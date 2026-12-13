@@ -16,6 +16,7 @@
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, lstatSync, existsSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { buildInWorker, engineLimits } from './toolchain.js';
+import { outputCollision } from './artifacts.js';
 import { abiGate } from './abi.js';
 import { libraryPackages, lockGate } from './libraries.js';
 import { deploymentsShape, scriptDigest } from './deploy.js';
@@ -105,6 +106,12 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
       generated: [] };
   }
   for (const d of r.diagnostics) (d.severity === 'error' ? console.error : log)(diagnosticLine(d));
+  const collision = r.ok && outputCollision(r.contracts, r.validators);
+  if (collision) {
+    const error = { severity: 'error', message: collision };
+    console.error(diagnosticLine(error));
+    return { ok: false, contracts: [], diagnostics: [...r.diagnostics, error] };
+  }
   const dir = resolve(root, out);
   // ADR-0018 D12: the ABI gate first. Accepting is for a build that succeeded only.
   const refused = new Set();

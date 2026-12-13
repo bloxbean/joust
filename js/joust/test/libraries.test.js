@@ -4,7 +4,7 @@
 // @julclang/joust-runtime/engine/ (./gradlew :julc-state-toolchain:toolchainWasm :julc-state-runtime-wasm:runtimeWasm).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -308,4 +308,21 @@ test("offline: the template's counter on an in-memory ledger, the validators eva
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.match(run.stdout, /# pass [1-9]/);
   assert.match(run.stdout, /# fail 0/);
+});
+
+// #200: a successful flat build must be able to publish every contract it reports.
+test('same short name in two packages is diagnosed before writing clients or manifests', { skip }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'joust-names-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const input = readFileSync(join(COUNTER, 'Counter.jsc'), 'utf8');
+  for (const pkg of ['red', 'blue']) {
+    mkdirSync(join(root, 'contracts', pkg), { recursive: true });
+    writeFileSync(join(root, 'contracts', pkg, 'Counter.jsc'), input.replace('package app', 'package ' + pkg));
+  }
+  const result = await build({ root, acceptAbi: true, log: quiet });
+  assert.equal(result.ok, false);
+  const errors = result.diagnostics.map((d) => d.message).join('\n');
+  for (const name of ['red.Counter', 'blue.Counter', 'Counter.js']) assert.ok(errors.includes(name), errors);
+  assert.equal(existsSync(join(root, 'build/joust/Counter.js')), false);
+  assert.equal(existsSync(join(root, 'contracts/red/Counter.abi.json')), false);
 });

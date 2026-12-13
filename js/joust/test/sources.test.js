@@ -40,3 +40,14 @@ test('sources: node_modules, dot-directories and links under the source director
   assert.ok(!Object.keys(root).some((k) => k.startsWith('contracts/shared') || k === 'contracts/app/Linked.jsc'), Object.keys(root).join(', '));
   assert.deepEqual(Object.keys(root).filter((k) => k.endsWith('Require.java')), ['contracts/app/Require.java']);
 });
+
+test('output collisions include validators, case differences and reserved bundle names (#200)', async () => {
+  const { outputCollision } = await import('../src/artifacts.js');
+  const box = { packageName: 'alpha', name: 'Box' };
+  const other = { packageName: 'beta', name: 'BOX' };
+  assert.match(outputCollision([box], [other]), /alpha.Box.*beta.BOX.*BOX\.plutus/);
+  assert.match(outputCollision([], [box, other]), /BOX\.plutus/);
+  assert.match(outputCollision([{ ...box, name: 'Contracts' }]), /bundle.*Contracts\.json/);
+  assert.match(outputCollision([{ ...box, name: 'Validators' }]), /validator list.*Validators\.json/);
+  assert.equal(outputCollision([box], [{ ...other, name: 'Guard' }]), undefined);
+});

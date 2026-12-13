@@ -15,6 +15,16 @@ export { mapMirror, levelMirrorCache, claimsOf, EMPTY_ROOT } from './mirror.js';
 export { JoustContract, VerificationError, blockfrostChain, chainOf, blockfrostProvider, ogmiosProvider, toJson, runComposed, verifyComposed } from '@julclang/state-client';
 export { devWallet, deriveAccount, DEVKIT_MNEMONIC } from '@julclang/state-client/devwallet';
 
+// Match a qualified name exactly. A simple name is convenient only when it identifies a single entry.
+function byName(items, name, title) {
+  const matches = items.filter((item) => {
+    const full = title(item);
+    return full === name || (!name.includes('.') && full.endsWith('.' + name));
+  });
+  if (matches.length > 1) throw new Error(`${name} is ambiguous: ${matches.map(title).sort().join(', ')}. Use a qualified name.`);
+  return matches[0];
+}
+
 /**
  * A runtime over one chain: the options a generated client takes ({ service, chain, deployment }), per contract.
  *
@@ -37,8 +47,8 @@ export function joustRuntime(o) {
   const api = provider;
   const chain = chainOf(provider);
   const deployments = { ...(o.deployments ?? {}) };
-  const deploymentOf = (contract) => deployments[contract]
-    ?? Object.values(deployments).find((x) => x.contract === contract || x.contract.endsWith('.' + contract));
+  const deploymentOf = (contract) => Object.hasOwn(deployments, contract)
+    ? deployments[contract] : byName(Object.values(deployments), contract, (x) => x.contract);
 
   /**
    * The up-front needs (ADR-0015 D5), from the request and the deployment: the tip, the parameters, the wallet's UTxOs,
@@ -134,7 +144,7 @@ export function joustRuntime(o) {
      * Returns { name, script, hash, rewardAddress }: give it to a call as opts.governor = { governor, signers }.
      */
     async ensureGovernor(name, params, wallet) {
-        const v = (o.validators ?? []).find((x) => x.name === name || `${x.package}.${x.name}` === name);
+      const v = byName(o.validators ?? [], name, (x) => x.package ? `${x.package}.${x.name}` : x.name);
       if (!v) throw new Error(`no validator ${name} (pass validators: build/joust/validators.json)`);
       if (v.purpose !== 'withdraw' && v.purpose !== 'multi') throw new Error(`${name} is a ${v.purpose} validator, not a governor (withdraw)`);
       const ps = governorParams(v, params);
