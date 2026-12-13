@@ -1,12 +1,18 @@
+import { lstatSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { sha256 } from './abi.js';
+
 // The npm build publishes flat client and script paths. Preflight them as a set before accepting
 // any manifest or writing any output. Keep builds portable across case-sensitive and insensitive filesystems.
+const portableName = (name) => name.normalize('NFC').toLowerCase();
+
 export function outputCollision(contracts, validators = []) {
   const names = new Map([['contracts.json', 'the contract bundle'], ['validators.json', 'the validator list']]);
   function claim(item, suffixes) {
     const owner = item.packageName + '.' + item.name;
     for (const suffix of suffixes) {
       const path = item.name + suffix;
-      const key = path.normalize('NFC').toLowerCase();
+      const key = portableName(path);
       const previous = names.get(key);
       if (previous) return `${previous} and ${owner} both write ${path}. Choose distinct names for generated files.`;
       names.set(key, owner);
@@ -20,4 +26,49 @@ export function outputCollision(contracts, validators = []) {
     const error = claim(validator, ['.plutus']);
     if (error) return error;
   }
+}
+
+// ADR-0015 I7: remember the exact bytes of the flat outputs this build owns. Older locks have
+// no inventory, so keep their files. Never infer ownership from a file extension alone.
+export function artifactWriter(dir, log) {
+  const outputs = {};
+  function write(name, text) {
+    writeFileSync(join(dir, name), text);
+    outputs[name] = sha256(text);
+  }
+
+  function finish() {
+    const lock = join(dir, 'joust.lock.json');
+    let previous;
+    try {
+      if (!lstatSync(lock).isFile()) return outputs;
+      previous = JSON.parse(readFileSync(lock, 'utf8'))?.outputs;
+    } catch (e) {
+      if (e.code !== 'ENOENT') log(`warning: cannot read ${lock}, keeping previous outputs (${e.message})`);
+      return outputs;
+    }
+    if (!previous || typeof previous !== 'object' || Array.isArray(previous)) return outputs;
+    // A case-only rename can still refer to the file just written on macOS or Windows.
+    const current = new Map(Object.keys(outputs).map((name) => [portableName(name), name]));
+    for (const [name, digest] of Object.entries(previous)) {
+      if (Object.hasOwn(outputs, name)) continue;
+      if (!/^[\p{L}\p{N}\p{M}_$]+\.(?:js|d\.ts|json|plutus)$/u.test(name)
+        || /^(contracts|validators)\.json$/i.test(name) || !/^[a-f0-9]{64}$/.test(digest)) continue;
+      const file = join(dir, name);
+      const st = lstatSync(file, { throwIfNoEntry: false });
+      if (!st) continue;
+      const renamed = current.get(portableName(name));
+      if (renamed) {
+        const replacement = lstatSync(join(dir, renamed));
+        if (st.dev === replacement.dev && st.ino === replacement.ino) continue;
+      }
+      if (!st.isFile() || sha256(readFileSync(file)) !== digest) {
+        log(`warning: keeping modified output ${file}`);
+        continue;
+      }
+      unlinkSync(file);
+    }
+    return outputs;
+  }
+  return { write, finish };
 }

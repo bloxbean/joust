@@ -51,3 +51,22 @@ test('output collisions include validators, case differences and reserved bundle
   assert.match(outputCollision([{ ...box, name: 'Validators' }]), /validator list.*Validators\.json/);
   assert.equal(outputCollision([box], [{ ...other, name: 'Guard' }]), undefined);
 });
+
+test('artifact cleanup only removes unchanged flat outputs and handles case-only renames (#201)', async (t) => {
+  const { artifactWriter } = await import('../src/artifacts.js');
+  const { existsSync, rmSync, readFileSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'joust-outputs-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const first = artifactWriter(dir, assert.fail);
+  first.write('Box.js', 'same contents');
+  first.write('Old.js', 'same contents');
+  const outputs = first.finish();
+  put(dir, 'deployments.devkit.json', 'same contents');
+  put(dir, 'joust.lock.json', JSON.stringify({ outputs: { ...outputs, 'deployments.devkit.json': outputs['Box.js'] } }));
+  const next = artifactWriter(dir, assert.fail);
+  next.write('BOX.js', 'same contents');
+  next.finish();
+  assert.equal(readFileSync(join(dir, 'BOX.js'), 'utf8'), 'same contents');
+  assert.equal(existsSync(join(dir, 'Old.js')), false);
+  assert.ok(existsSync(join(dir, 'deployments.devkit.json')));
+});

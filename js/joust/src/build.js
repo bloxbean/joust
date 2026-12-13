@@ -16,7 +16,7 @@
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, lstatSync, existsSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { buildInWorker, engineLimits } from './toolchain.js';
-import { outputCollision } from './artifacts.js';
+import { outputCollision, artifactWriter } from './artifacts.js';
 import { abiGate } from './abi.js';
 import { libraryPackages, lockGate } from './libraries.js';
 import { deploymentsShape, scriptDigest } from './deploy.js';
@@ -136,6 +136,7 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
   for (const e of lockErrors) console.error(e);
   if (lockErrors.length) return { ok: false, contracts: [], diagnostics: r.diagnostics, lockErrors };
   mkdirSync(dir, { recursive: true });
+  const artifacts = artifactWriter(dir, log);
   const bundle = [];
   // ADR-0018 D12 (r12): each .jsc 2 contract's message map (the source map's `messages`): what every message its script
   // can trace means, at which File.jsc:line:col. The runtime names the position when it shows a refusal.
@@ -150,11 +151,11 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
   const { generate } = r.contracts.length ? await import('@julclang/state-client/codegen') : {};
   for (const c of r.contracts) {
     const description = JSON.parse(c.descriptionJson);
-    writeFileSync(join(dir, c.name + '.json'), JSON.stringify(description, null, 2) + '\n');
-    writeFileSync(join(dir, c.name + '.plutus'), c.scriptCborHex + '\n');
+    artifacts.write(c.name + '.json', JSON.stringify(description, null, 2) + '\n');
+    artifacts.write(c.name + '.plutus', c.scriptCborHex + '\n');
     const { js, dts } = generate(description);
-    writeFileSync(join(dir, c.name + '.js'), js);
-    writeFileSync(join(dir, c.name + '.d.ts'), dts);
+    artifacts.write(c.name + '.js', js);
+    artifacts.write(c.name + '.d.ts', dts);
     // The programs' manifest (ADR-0020 D8): the engine checks it before it runs any of them.
     const manifest = c.manifestJson ? JSON.parse(c.manifestJson) : null;
     const map = messagesOf[`${c.packageName.replaceAll('.', '/')}/${c.name}.java`];
@@ -172,12 +173,14 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
   const validators = (r.validators ?? []).map((v) => ({ name: v.name, package: v.packageName, purpose: v.purpose,
     script: v.scriptCborHex, scriptHash: v.scriptHash, params: v.params, built: { joust: VERSION } }));
   for (const v of r.validators ?? []) {
-    writeFileSync(join(dir, v.name + '.plutus'), v.scriptCborHex + '\n');
+    artifacts.write(v.name + '.plutus', v.scriptCborHex + '\n');
     log(`${v.packageName}.${v.name}: ${v.purpose} validator, ${v.scriptSizeBytes} bytes`
       + (v.params.length ? `, params ${v.params.map((p) => p.name + ': ' + p.type).join(', ')}` : `, hash ${v.scriptHash}`));
   }
-  if (validators.length) writeFileSync(join(dir, 'validators.json'), JSON.stringify(validators) + '\n');
+  writeFileSync(join(dir, 'validators.json'), JSON.stringify(validators) + '\n');
+  const outputs = artifacts.finish();
   writeFileSync(join(dir, 'joust.lock.json'), JSON.stringify({
+    outputs,
     joust: VERSION, engine: { joust: r.joust ?? null, julc: r.julc ?? null }, descriptionVersion: 2,
     contracts: Object.fromEntries(r.contracts.map((c) => [`${c.packageName}.${c.name}`, { scriptHash: c.scriptHash }])),
     ...(validators.length ? { validators: Object.fromEntries(validators.map((v) => [`${v.package}.${v.name}`, { purpose: v.purpose, scriptHash: v.scriptHash }])) } : {}),

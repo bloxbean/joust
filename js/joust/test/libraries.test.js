@@ -326,3 +326,35 @@ test('same short name in two packages is diagnosed before writing clients or man
   assert.equal(existsSync(join(root, 'build/joust/Counter.js')), false);
   assert.equal(existsSync(join(root, 'contracts/red/Counter.abi.json')), false);
 });
+
+test('rebuilding prunes obsolete outputs, keeping edited files and deployment history (#201)', { skip }, async (t) => {
+  const root = project({ contracts: {
+    'Counter.jsc': readFileSync(join(COUNTER, 'Counter.jsc'), 'utf8'),
+    'Counter.abi.json': readFileSync(join(COUNTER, 'Counter.abi.json'), 'utf8'),
+    'Guardian.java': readFileSync(join(ROOT, 'examples/treasury/src/main/java/org/julclang/state/examples/treasury/Guardian.java'), 'utf8'),
+  } });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const out = (file) => join(root, 'build/joust', file);
+  const src = (file) => join(root, 'contracts/app', file);
+  assert.equal((await build({ root, log: quiet })).ok, true);
+  assert.equal(JSON.parse(readFileSync(out('validators.json'))).length, 1);
+  const history = '{"contracts":{},"superseded":[{"title":"old.Counter"}]}';
+  writeFileSync(out('deployments.devkit.json'), history);
+  writeFileSync(out('Other.js'), 'user file');
+  writeFileSync(out('Counter.d.ts'), 'edited');
+  rmSync(src('Guardian.java'));
+  const counter = readFileSync(src('Counter.jsc'), 'utf8');
+  rmSync(src('Counter.jsc'));
+  writeFileSync(src('Total.jsc'), counter.replaceAll('Counter', 'Total'));
+  // A refused ABI must leave the last successful build available.
+  assert.equal((await build({ root, log: quiet })).ok, false);
+  assert.ok(existsSync(out('Guardian.plutus')));
+  assert.ok(existsSync(out('Counter.js')));
+  assert.equal((await build({ root, log: quiet, acceptAbi: true })).ok, true);
+  assert.deepEqual(JSON.parse(readFileSync(out('validators.json'))), []);
+  for (const old of ['Guardian.plutus', 'Counter.js', 'Counter.json', 'Counter.plutus']) assert.equal(existsSync(out(old)), false, old);
+  assert.ok(existsSync(out('Total.js')));
+  assert.equal(readFileSync(out('deployments.devkit.json'), 'utf8'), history);
+  assert.equal(readFileSync(out('Other.js'), 'utf8'), 'user file');
+  assert.equal(readFileSync(out('Counter.d.ts'), 'utf8'), 'edited');
+});
