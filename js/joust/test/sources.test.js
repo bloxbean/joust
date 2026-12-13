@@ -70,3 +70,23 @@ test('artifact cleanup only removes unchanged flat outputs and handles case-only
   assert.equal(existsSync(join(dir, 'Old.js')), false);
   assert.ok(existsSync(join(dir, 'deployments.devkit.json')));
 });
+
+test('generated directory exclusions are narrow and shared with editor builds (#202)', async (t) => {
+  const { rmSync, realpathSync } = await import('node:fs');
+  const { createReader } = await import('../src/lsp/inputs.js');
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'joust-tree-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const generated = join(root, 'build/joust/generated');
+  put(root, 'build/joust/generated/Old.java', 'old engine output');
+  put(root, 'old/generated/.joust-generated', '');
+  put(root, 'old/generated/Previous.java', 'earlier output');
+  put(root, 'build/joust/generated-other/Keep.java', 'handwritten');
+  put(root, 'src/generated/Keep.java', 'handwritten');
+  const expected = ['build/joust/generated-other/Keep.java', 'src/generated/Keep.java'];
+  const list = () => Object.keys(sources(root, undefined, generated)).map((p) => p.replaceAll('\\', '/')).sort();
+  assert.deepEqual(list(), expected);
+  put(root, 'build/joust/generated/.joust-generated', '');
+  const reader = createReader();
+  assert.deepEqual((await reader.list(root, '.', { max: 2 })).files.sort(), expected);
+  assert.equal((await reader.list(root, '.', { kind: 'gradle' })).files.length, 4);
+});

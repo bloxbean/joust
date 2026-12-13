@@ -358,3 +358,27 @@ test('rebuilding prunes obsolete outputs, keeping edited files and deployment hi
   assert.equal(readFileSync(out('Other.js'), 'utf8'), 'user file');
   assert.equal(readFileSync(out('Counter.d.ts'), 'utf8'), 'edited');
 });
+
+// #202: source discovery happens before cleanup. A second build and ABI diff must see only the inputs.
+test('project-root sources exclude default and custom generated directories on rebuild (#202)', { skip }, async (t) => {
+  const { compile } = await import('../src/build.js');
+  const { createReader } = await import('../src/lsp/inputs.js');
+  const { realpathSync } = await import('node:fs');
+  for (const out of ['build/joust', 'target/custom']) {
+    const root = project({ contracts: {
+      'Counter.jsc': readFileSync(join(COUNTER, 'Counter.jsc'), 'utf8'),
+      'Counter.abi.json': readFileSync(join(COUNTER, 'Counter.abi.json'), 'utf8'),
+    } });
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const options = { root, src: '.', out, log: quiet };
+    const first = await build(options);
+    assert.ok(first.ok);
+    assert.ok(existsSync(join(root, out, 'generated/app/Counter.java')));
+    const second = await build(options);
+    assert.ok(second.ok, JSON.stringify(second.diagnostics));
+    assert.equal(second.contracts[0].scriptHash, first.contracts[0].scriptHash);
+    assert.ok((await compile(options)).ok);
+    const files = await createReader().list(realpathSync(root), '.');
+    assert.deepEqual(files.files, ['contracts/app/Counter.jsc']);
+  }
+});

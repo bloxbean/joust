@@ -14,7 +14,7 @@
 // deployed instances.
 
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, lstatSync, existsSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { buildInWorker, engineLimits } from './toolchain.js';
 import { outputCollision, artifactWriter } from './artifacts.js';
 import { abiGate } from './abi.js';
@@ -30,10 +30,15 @@ export const VERSION = JSON.parse(readFileSync(new URL('../package.json', import
  * under joust-lib/): with `contracts: "."`, or a package installed under contracts/, a package's sources would otherwise
  * escape the split-package rule and joust.lock, and could replace the project's own Require.
  */
-export function sources(dir, keep = () => true) {
+export function sources(dir, keep = () => true, generatedDir) {
   const out = {};
   const walk = (d) => {
-    for (const n of readdirSync(d)) {
+    if (d === generatedDir) return;
+    const names = readdirSync(d);
+    // A previous output directory may still be under the sources after an out setting changed (#202).
+    if (d !== dir && basename(d) === 'generated' && names.includes('.joust-generated')
+      && lstatSync(join(d, '.joust-generated')).isFile()) return;
+    for (const n of names) {
       const p = join(d, n);
       const st = lstatSync(p);
       if (st.isSymbolicLink()) continue;
@@ -65,8 +70,8 @@ export function diagnosticLine(d) {
  * ADR-0021 D7a: the build's lowering only, in memory (`joust abi diff`): the engine's { ok, diagnostics, generated }, nothing
  * written.
  */
-export async function compile({ root = process.cwd(), src = 'contracts', options = {} } = {}) {
-  const files = sources(resolve(root, src));
+export async function compile({ root = process.cwd(), src = 'contracts', out = 'build/joust', options = {} } = {}) {
+  const files = sources(resolve(root, src), undefined, resolve(root, out, 'generated'));
   if (!Object.keys(files).length) throw new Error(`no .java or .jsc contracts under ${resolve(root, src)}`);
   const { packages, javaLibraries } = libraryPackages(root);
   return buildInWorker({ files, options, limits: engineLimits(), packages, javaLibraries });
@@ -75,7 +80,9 @@ export async function compile({ root = process.cwd(), src = 'contracts', options
 /** Builds {@code root}'s contracts; returns { ok, contracts, diagnostics }. */
 export async function build({ root = process.cwd(), src = 'contracts', out = 'build/joust', options = {}, log = console.log, keep,
   acceptAbi = false, acceptLock = false, traces = false } = {}) {
-  const files = sources(resolve(root, src), keep);
+  const dir = resolve(root, out);
+  const generatedDir = join(dir, 'generated');
+  const files = sources(resolve(root, src), keep, generatedDir);
   if (!Object.keys(files).length) throw new Error(`no .java or .jsc contracts under ${resolve(root, src)}`);
   // ADR-0018 D14 (M4c): the libraries the project's npm packages ship under joust-lib/ (.jsc, and Java on-chain sources).
   let packages;
@@ -112,17 +119,21 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
     console.error(diagnosticLine(error));
     return { ok: false, contracts: [], diagnostics: [...r.diagnostics, error] };
   }
-  const dir = resolve(root, out);
   // ADR-0018 D12: the ABI gate first. Accepting is for a build that succeeded only.
   const refused = new Set();
   const abiErrors = abiGate({ generated: r.generated ?? [], srcDir: src, root, acceptAbi: r.ok && acceptAbi, log, refused });
   for (const e of abiErrors) console.error(e);
   // Then the generated Java and its source map, on disk as on the Gradle path (also when the build failed), from a
   // clean directory. Java whose manifest was refused is not written, so nothing can compile it (security S9).
-  rmSync(join(dir, 'generated'), { recursive: true, force: true });
+  rmSync(generatedDir, { recursive: true, force: true });
+  // The editor can recognize a custom output tree without reading config.out (ADR-0021 D4b).
+  if (r.generated?.length) {
+    mkdirSync(generatedDir, { recursive: true });
+    writeFileSync(join(generatedDir, '.joust-generated'), '');
+  }
   for (const g of r.generated ?? []) {
     if (refused.has(g.javaFile)) continue;
-    const target = join(dir, 'generated', g.javaFile);
+    const target = join(generatedDir, g.javaFile);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, g.java);
     if (g.sourceMap) writeFileSync(target.replace(/\.java$/, '.jscmap.json'), g.sourceMap);

@@ -295,3 +295,23 @@ test('builds on save: in memory, the ABI comparison (JSC0003), withdrawn by a ne
     await r.stop();
   }
 });
+
+test('a workspace-root build skips marked generated Java under custom output (#202)', { skip, timeout: 60000 }, async () => {
+  const dir = tmp();
+  const file = realProject(dir);
+  writeFileSync(join(dir, 'joust.config.json'), '{"contracts":".","out":"custom"}');
+  const generated = join(dir, 'custom', 'generated');
+  mkdirSync(generated, { recursive: true });
+  writeFileSync(join(generated, '.joust-generated'), '');
+  writeFileSync(join(generated, 'Shop.java'), 'broken Java');
+  const lsp = await vscode(dir, { trusted: true });
+  try {
+    const uri = uriOf(file);
+    lsp.open(uri, SHOP);
+    await accepted(lsp, uri, 1);
+    const result = await lsp.request('joust/checkBuild', { uri });
+    assert.equal(result.contracts, 1, JSON.stringify(result));
+  } finally {
+    await lsp.stop();
+  }
+});

@@ -1817,7 +1817,7 @@ export function startServer({ connection, engineDir, workerEntry, storageDir: st
       if (p) disk.set((await real(p)) ?? p, hash(doc.getText()));
       return { files, versions, states, disk, dir: null, packages: {}, javaLibraries: {}, digest: digest.digest('hex') };
     }
-    const rel = sel.contractsRel.join('/');
+    const rel = sel.contractsRel.join('/') || '.';
     const listed = await reader.list(sel.folder, rel, { max: MAX_BUILD_FILES, kind: sel.kind === 'gradle' ? 'gradle' : 'npm' });
     if (listed.error) return { error: listed.error === 'too-many' ? `more than ${MAX_BUILD_FILES} source files` : `the contracts directory cannot be read (${listed.error})` };
     for (const f of listed.files) {
@@ -2038,7 +2038,7 @@ export function startServer({ connection, engineDir, workerEntry, storageDir: st
     const me = await moduleIdOf(uri, sel);
     if (me.error) return me;
     const target = targetId ?? me.id;
-    const rel = me.project ? sel.contractsRel.join('/') : '.';
+    const rel = me.project ? sel.contractsRel.join('/') || '.' : '.';
     const listed = await reader.list(sel.folder, rel, { exts: ['.jsc'], max: MAX_BUILD_FILES, kind: sel.kind === 'gradle' ? 'gradle' : 'npm' });
     if (listed.error) return { error: listed.error === 'too-many' ? `the project has more than ${MAX_BUILD_FILES} source files` : 'the contracts directory cannot be read' };
     const open = new Map();

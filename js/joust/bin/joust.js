@@ -149,7 +149,7 @@ async function project() {
       }
       const { compile } = await import('../src/build.js');
       const { abiDiff } = await import('../src/abi.js');
-      const r = await compile({ src: flag('src') ?? config.contracts });
+      const r = await compile({ src: flag('src') ?? config.contracts, out: config.out });
       if (!r.generated?.length) {
         for (const d of r.diagnostics ?? []) console.error(`${d.severity}${d.code ? `[${d.code}]` : ''}: ${d.message}`);
         return 1;
