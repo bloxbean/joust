@@ -425,6 +425,22 @@ public final class JscMain {
         return "META-INF/joust/java-libraries/" + contract + ".json";
     }
 
+    /** Stop before generation if stale sources or manifests could still be picked up by the next build. */
+    private static void cleanDirectory(Path dir, boolean keepRoot) throws IOException {
+        if (Files.notExists(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+        if (!Files.isDirectory(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            throw new java.nio.file.NotDirectoryException(dir.toString());
+        List<Path> paths;
+        try (var walk = Files.walk(dir)) {
+            paths = walk.sorted(java.util.Comparator.reverseOrder()).toList();
+        } catch (java.io.UncheckedIOException e) {
+            throw e.getCause();
+        }
+        for (var path : paths) {
+            if (!keepRoot || !path.equals(dir)) Files.deleteIfExists(path);
+        }
+    }
+
     /**
      * {@code JscMain --library-manifest <generatedDir> <classesDir>} (ADR-0018 D9, M4b; after {@code compileJava}): for
      * each contract built with {@code java:} libraries, the SHA-256 of every class file compiled from their certified
@@ -435,11 +451,7 @@ public final class JscMain {
      */
     public static int libraryManifest(Path generated, Path classes) throws IOException {
         Path dir = classes.resolve("META-INF/joust/java-libraries");
-        if (Files.isDirectory(dir)) {
-            try (Stream<Path> s = Files.walk(dir)) {
-                s.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
-            }
-        }
+        cleanDirectory(dir, false);
         Files.deleteIfExists(classes.resolve("META-INF/joust/java-libraries.json"));   // the r1 form: one file per output
         int n = 0;
         for (var e : libraryClasses(generated).entrySet()) {
@@ -817,11 +829,7 @@ public final class JscMain {
         var modules = modules(src, files);
         var used = new java.util.TreeMap<String, org.julclang.state.dsl.v2.JscV2.LibraryUse>();
         // Start clean: a deleted or renamed .jsc must not leave a stale contract behind.
-        if (Files.isDirectory(out)) {
-            try (Stream<Path> s = Files.walk(out)) {
-                s.sorted(java.util.Comparator.reverseOrder()).filter(p -> !p.equals(out)).forEach(p -> p.toFile().delete());
-            }
-        }
+        cleanDirectory(out, true);
         // ADR-0018 D9 (review r2: S2, S3, F5): the certified sources of the java: libraries the contracts use are written
         // beside the generated Java, and only they are compiled into the project (never a library jar's other sources).
         var librarySourcesWritten = new java.util.HashMap<Path, String>();
