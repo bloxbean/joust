@@ -21,6 +21,17 @@ const walk = (dir) => readdirSync(dir).flatMap((n) => {
 });
 
 let failures = 0;
+// A .jsc and a handwritten .java must not overwrite one another inside the engine (#199).
+const pair = [['app/Counter.java', 'package app; public class Counter {}'],
+  ['app/Counter.jsc', readFileSync(new URL('../../../../js/create-joust/variants/jsc/contracts/app/Counter.jsc', import.meta.url), 'utf8')]];
+for (const entries of [pair, [...pair].reverse()]) {
+  const r = engine.joust.build({ files: Object.fromEntries(entries), options: {}, javaLibraries: {} });
+  if (r.ok || !r.diagnostics.some((d) => pair.every(([path]) => d.message.includes(path)))) {
+    console.log('FAIL expected a diagnostic naming both Counter sources');
+    failures++;
+  }
+}
+
 for (const m of modules) {
   const files = {};
   for (const dir of ['src/main/java', 'src/main/jsc']) {
