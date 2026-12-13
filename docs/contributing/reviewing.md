@@ -110,7 +110,8 @@ The npm suites CI runs:
     `lang-in-node.mjs` (the JVM and Wasm document models and formatting byte for byte, L1, the nesting cap);
   - js/joust's `abi`, `accept-abi`, `cold-engine`, `fmt`, `libraries`, `offline-ledger`, `sources`, `worker-limits`,
     `write-regular` and `lsp/*`, and `measure-l10.mjs --check`;
-  - js/joust-runtime's `compat`, `exnref`, `keyed-window`, `messages` and `mirror`;
+  - js/joust-runtime's `compat`, `exnref`, `keyed-window`, `manifest`, `messages`, `mirror`, `mpf` and
+    `reference-scripts`;
   - create-joust built with the engine;
   - the tree-sitter package, and the editor configurations in real Neovim and Helix (`editors.test.mjs` with
     `JOUST_REQUIRE_EDITORS=1`);

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchNeed, emptySnapshot } from '../src/snapshot.js';
 import { engineService } from '../src/service.js';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { devkitMint, devkitSweep } from '../src/devkit.js';
@@ -58,9 +58,15 @@ test('devkitMint and devkitSweep never fund from a UTxO carrying a reference scr
   assert.deepEqual(inputsOf(sweep.sent[0]).sort(), ['a3'.repeat(32), 'b1'.repeat(32)].sort());
 });
 
-test('prepare with walletUtxos: an output carrying a reference script with no known hash never reaches the engine', async () => {
+test('prepare with walletUtxos: an output carrying a reference script with no known hash never reaches the engine', async (t) => {
   // A stand-in engine (the image's loading contract: onJulcReady), recording the snapshot it is asked to prepare from.
   const dir = mkdtempSync(join(tmpdir(), 'joust-engine-'));
+  t.after(() => {
+    delete globalThis.__joustSnapshot;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  // The loader hashes both engine files. Only the JS stub executes in this test.
+  writeFileSync(join(dir, 'joust-runtime.js.wasm'), new Uint8Array());
   writeFileSync(join(dir, 'package.json'), '{"type":"commonjs"}');
   writeFileSync(join(dir, 'joust-runtime.js'), `globalThis.onJulcReady({ joust: { prepare(r) {
     globalThis.__joustSnapshot = JSON.parse(r.snapshot);
