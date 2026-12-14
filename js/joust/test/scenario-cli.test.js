@@ -39,6 +39,17 @@ function project(t, language) {
   return { dir, run, fixture: JSON.parse(readFileSync(join(dir, 'scenarios/counter.json'))) };
 }
 
+test('abi diff --upgrade compiles the candidate without publishing it', t => {
+  const { dir } = project(t, 'jsc');
+  const result = spawnSync(process.execPath, [join(dir, 'node_modules/@julclang/joust/bin/joust.js'),
+    'abi', 'diff', 'Counter', '--upgrade', '--out', 'review.json'], { cwd: dir, encoding: 'utf8', timeout: 180_000 });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const { upgrade } = JSON.parse(readFileSync(join(dir, 'review.json')));
+  assert.equal(upgrade.manifest.status, 'unchanged');
+  assert.match(upgrade.digest, /^sha256:[a-f0-9]{64}$/);
+  assert.throws(() => readFileSync(join(dir, 'build/joust/contracts.json')), { code: 'ENOENT' });
+});
+
 test('replay a single Counter fixture with state assertions', t => {
   const { dir, run } = project(t, 'jsc');
   const result = run('replay', 'scenarios/counter.json', '--profile', '--min-coverage', '100');

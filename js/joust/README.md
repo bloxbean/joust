@@ -58,6 +58,18 @@ number. Keep fixture names distinct. A changed exercise shows **no match**. A po
 means the new run cost more. Wallets are fresh on each run and ledger parameters may change, so
 treat small differences as measurements of these two simulations. Use `joust` in Gradle projects.
 
+## Reviewing a JSC upgrade
+
+Run `npx joust abi diff app.Counter --upgrade --out review.json` in an npm project. This compiles in memory,
+shows which sections of the local ABI manifest changed and compares the candidate script against current
+and superseded records under the configured output directory. The optional JSON report includes an
+`upgrade` field. The command does not deploy or accept an ABI.
+
+Check every changed datum, redeemer and referenced type against the instances you plan to keep using.
+A matching script digest covers the code before parameters are applied. Older records without a digest
+can only be compared by policy for scripts without parameters. Unknown results require manual review.
+Deployments do not store historical ABI manifests, so the local diff alone cannot establish compatibility.
+
 ## Transition coverage
 
 Run `npx joust test --coverage` in an npm project. Each run starts fresh and combines all its

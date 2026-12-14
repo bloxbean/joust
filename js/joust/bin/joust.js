@@ -31,7 +31,7 @@ const COMMANDS = {
   build: 'build [--accept-abi[=<Contract>@<committed>..<new>]] [--accept-lock] [--traces]   compile contracts/ (.java, .jsc) into build/joust/',
   scenario: 'scenario replay <file.json> | scenario test [dir] [--profile] [--compare <file.json>] [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>]   replay Playground scenarios offline',
   visualize: 'visualize <Contract> --output <file.html>   export an offline instance lifecycle and operation list',
-  abi: 'abi diff <Contract> [--out <file>]   (<Contract>: package.Name, or a Name only one contract has) the committed ABI manifest and the one the build computes now, with their SHA-256',
+  abi: 'abi diff <Contract> [--upgrade] [--out <file>]   (<Contract>: package.Name, or a Name only one contract has) the committed ABI manifest and the one the build computes now, with their SHA-256',
   fmt: 'fmt [--check] [<file or dir>...]   format the .jsc files (contracts/ by default) in place; --check lists those that are not (exit 0 formatted, 1 not formatted, 2 refused, 3 usage)',
   test: 'test [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>] [-- <node --test args>]   build, then run test/*.test.js offline (an in-memory ledger: @julclang/joust/test)',
   deploy: 'deploy [--network <name>]   publish the reference scripts; write build/joust/deployments.<name>.json',
@@ -181,6 +181,11 @@ async function project() {
       console.log(`+++ now sha256 ${d.now.sha256}`);
       console.log(d.now.text);
       console.log(d.committed.sha256 === d.now.sha256 ? 'unchanged' : `accept it with: joust build --accept-abi=${d.contract}@${d.committed.sha256}..${d.now.sha256}`);
+      if (args.includes('--upgrade')) {
+        const { upgradeReport, printUpgrade } = await import('../src/upgrade.js');
+        d.upgrade = upgradeReport(d, r, config.out);
+        printUpgrade(d.upgrade);
+      }
       const out = flag('out');
       if (out) {
         const { writeFileSync } = await import('node:fs');
