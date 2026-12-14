@@ -606,6 +606,12 @@ for (const kind of ['java', 'jsc']) {
       await page.waitForSelector('body:not(.busy)');
       await page.click('#show-transitions');
       assert.match(await page.locator('#transitions .graph').innerText(), /Selected instance/);
+      assert.match(await page.locator('#coverage').innerText(), /2\/4 \(50%\)/);
+      assert.equal(await page.locator('#transitions svg a.covered').count(), 1);
+      assert.equal(await page.locator('#transitions svg a.partial').count(), 1);
+      await page.click('#missing-only');
+      assert.deepEqual(await page.locator('[data-transition]').evaluateAll(xs => xs.map(x => x.dataset.transition)), ['action:reset', 'destroy:close']);
+      await page.click('#missing-only');
       await page.locator('#transitions summary').first().click();
       const observed = await page.locator('#transitions details').first().innerText();
       assert.match(observed, /Alice: increment.*Confirmed/);
@@ -635,6 +641,10 @@ for (const kind of ['java', 'jsc']) {
       await page.waitForFunction(() => /declined/.test(document.querySelector('#history').innerText));
       // The decline is recorded before the discard and refresh requests finish.
       await page.waitForSelector('body:not(.busy)');
+      await page.click('#show-transitions');
+      assert.match(await page.locator('[data-transition="action:reset"]').innerText(), /Missing · 0 confirmed · 1 rejected/);
+      assert.match(await page.locator('[data-transition="action:increment"]').innerText(), /1 confirmed · 0 rejected/);
+      await page.click('#show-operations');
       const m = await confirmedCount();
       await page.click('[data-call="action:increment"] button.run');
       await approveAll((k) => document.querySelectorAll('#history li.ok').length > k, m);
@@ -713,6 +723,10 @@ for (const kind of ['java', 'jsc']) {
       await page.waitForFunction(() => /time advanced 120 s/.test(document.querySelector('#log').innerText));
       await page.click('#reset');
       await page.waitForFunction(() => /No instance yet/.test(document.querySelector('#instances').innerText));
+      await page.waitForSelector('body:not(.busy)');
+      await page.click('#show-transitions');
+      assert.match(await page.locator('#coverage').innerText(), /0\/4/);
+      await page.click('#show-operations');
       assert.deepEqual(errors, []);
     });
 

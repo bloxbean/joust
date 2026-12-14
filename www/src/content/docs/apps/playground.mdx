@@ -178,6 +178,14 @@ so a call can still be refused for the selected signer or inputs. After running 
 This list shows this contract's entries from the last 20 attempts in the session. Check **History** for
 settlement on DevKit.
 
+**Offline session** counts each declared transition once across all instances of this contract.
+After creating a Counter and incrementing it, you have covered 2 of 4 transitions. Select **Show missing only**
+to find `reset` and `close`. A dashed loop means you have confirmed some of its methods. A refused call
+appears in the rejection count and still needs a successful test. Declining a review leaves both counts unchanged.
+
+The counts include scenario replays and survive the recent calls list filling up. They start fresh with
+each session or ledger reset. On DevKit, use **History** to follow settlement.
+
 Choose **Download HTML** for a self-contained diagram with links to the declared methods.
 The file omits session data and runs no scripts. You can also generate it from the project directory.
 

@@ -11,6 +11,7 @@
 import { verifyPrepared, verifyPublication, publicationExpectation, parseTx, enterpriseAddress, walletView, addressParts,
   paymentKeyHash } from '@julclang/state-client';
 import { transitionHtml } from '../src/transition-html.js';
+import { contractCoverage, countEvent, summary, label as coverageLabel } from '../src/coverage.js';
 import { lifecycle, diagram } from '../src/transitions.js';
 import { devWallet, DEVKIT_MNEMONIC } from '@julclang/state-client/devwallet';
 import { Wallet, NetworkType } from '@cardano-foundation/cardano-connect-with-wallet-core';
@@ -138,6 +139,7 @@ const state = {
   instance: null,         // instance id
   history: [],
   trail: [],
+  coverage: new Map(),
   busy: false,
   // D10: the session's calls so far, as scenario steps, and what each created (for later steps' references).
   scenario: { steps: [], created: [] },
@@ -309,6 +311,7 @@ async function startSession(opts = {}) {
   // least recently used ends first) retires abandoned ones.
   state.session = await api('sessions/new', opts);
   state.trail = [];
+  state.coverage.clear();
   showTransitions(false);
   $('show-transitions').disabled = true;
   if (!state.identities.length) for (let i = 0; i < 3; i++) state.identities.push(newIdentity(i));
@@ -408,6 +411,7 @@ function drawBanner() {
         state.instance = null;
         state.history = [];
         state.trail = [];
+        state.coverage.clear();
         state.scenario = { steps: [], created: [], keptLedger: false, cip30: 0 };
         drawHistory();
         note('the ledger and the dev host were reset; identities funded again');
@@ -674,13 +678,31 @@ function svg(tag, attrs, ...children) {
   return node;
 }
 
+// The bounded trail is for inspection. Session counts survive contract changes and include
+// scenario replays. DevKit submissions may roll back, so its settlement history stays separate.
+function sessionCoverage(c) {
+  if (!state.coverage.has(c.name)) state.coverage.set(c.name, contractCoverage(lifecycle(c.description)));
+  return state.coverage.get(c.name);
+}
+
+function observeCall(request, outcome) {
+  if (!request || devkit() || request.contract !== state.contract?.name) return;
+  countEvent(sessionCoverage(state.contract), { contract: request.contract, key: request.kind + ':' + request.method, outcome });
+}
+
 function drawTransitions() {
   const c = state.contract;
   if ($('transitions').hidden || !c) return;
   const graph = lifecycle(c.description);
+  const coverage = devkit() ? null : sessionCoverage(c);
+  const counts = new Map(coverage?.calls.map(call => [call.key, call]));
+  const missing = coverage && c.missingOnly;
+  const groups = missing ? graph.groups.map(g => ({ ...g, calls: g.calls.filter(call => counts.get(call.key)?.confirmed === 0) }))
+    .filter(g => g.calls.length) : graph.groups;
   const cards = new Map([...document.querySelectorAll('#operations [data-call], #views [data-view]')]
     .map(el => [el.dataset.call ?? 'view:' + el.dataset.view, el]));
   const link = (call) => {
+    const hits = counts.get(call.key);
     const card = cards.get(call.key);
     const disabled = !card || card.classList.contains('disabled');
     const reason = disabled ? card?.querySelector('.badge')?.textContent ?? 'Unavailable here'
@@ -692,9 +714,17 @@ function drawTransitions() {
         card.focus({ preventScroll: true });
         card.scrollIntoView({ block: 'center' });
       } }, h('code', { text: call.signature }),
+      hits && h('strong', { class: hits.confirmed ? 'covered' : 'missing',
+        text: (hits.confirmed ? 'Covered' : 'Missing') + ' · ' + hits.confirmed + ' confirmed · ' + hits.rejected + ' rejected' }),
       h('small', { text: [call.notes, reason].filter(Boolean).join(' · ') }));
   };
-  const chart = diagram(graph, svg, !!c.selected);
+  const chart = diagram({ ...graph, groups }, svg, !!c.selected);
+  if (coverage) for (const a of chart.querySelectorAll('a')) {
+    const g = groups.find(group => '#transition-' + group.id === a.getAttribute('href'));
+    const n = g.calls.filter(call => counts.get(call.key)?.confirmed).length;
+    a.classList.add(!n ? 'missing' : n === g.calls.length ? 'covered' : 'partial');
+    a.setAttribute('aria-label', a.getAttribute('aria-label') + ' · ' + n + ' of ' + g.calls.length + ' covered');
+  }
   // Keep the page URL unchanged. A single method goes straight to its form, a group to its choices.
   for (const a of chart.querySelectorAll('a')) a.addEventListener('click', e => {
     e.preventDefault();
@@ -705,7 +735,15 @@ function drawTransitions() {
   });
   const trail = state.trail.filter(t => t.contract === c.name);
   fill($('transitions'),
-    h('div', { class: 'graph' }, chart,
+    coverage && h('div', { id: 'coverage' },
+      h('strong', { text: 'Offline session · ' + coverageLabel(summary([coverage])) }),
+      h('button', { type: 'button', id: 'missing-only', 'aria-pressed': String(!!missing),
+        text: missing ? 'Show all' : 'Show missing only', onclick: () => {
+          c.missingOnly = !missing;
+          drawTransitions();
+          $('missing-only').focus();
+        } })),
+    missing && !groups.length ? h('p', { text: 'No missing transitions.' }) : h('div', { class: 'graph' }, chart,
       h('p', { text: c.selected ? 'Selected instance · ' + short(c.selected.instance) : 'No instance selected' })),
     h('p', { class: 'muted', text: 'Declared operations. Select a call to open its form. Actual results depend on inputs and ledger state.' }),
     h('button', { type: 'button', id: 'export-transitions', text: 'Download HTML', onclick: () => {
@@ -713,7 +751,7 @@ function drawTransitions() {
       h('a', { href: url, download: graph.name + '.html' }).click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } }),
-    ...graph.groups.map(g => h('div', { class: 'transition-group', id: 'transition-' + g.id, tabindex: '-1' }, h('h4', { text: g.title }), g.calls.map(link))),
+    ...groups.map(g => h('div', { class: 'transition-group', id: 'transition-' + g.id, tabindex: '-1' }, h('h4', { text: g.title }), g.calls.map(link))),
     h('h4', { text: 'Recent calls · ' + graph.name }),
     trail.length ? h('div', { class: 'trail' }, trail.map(t => h('details', {},
       h('summary', { text: t.label + ' · ' + t.outcome }),
@@ -936,6 +974,7 @@ async function call2(request, meta, signer, cosigners, label) {
       await drawPendingOps();
       throw labelled({ ...e, message: `${e.message} (${what})` }, 'host', label);
     }
+    if (e.stage === 'host') observeCall(request, 'rejected');
     // A refused prepare: nothing of this operation left the page, so its designated input is free again (only while
     // the record has no attempt: one that was handed out may still land).
     if (op) await ops.step({ action: 'release', id: op.id }).catch(() => {});
@@ -1223,6 +1262,7 @@ async function reviewSignSubmit(r, label, signer, { predicted, request, publicat
       // is still released.
       if (devkit() && (e.code === 'nodeRefused' || e.code === 'alreadyRegistered')) report.submitted = true;
       else if (!report.submitted) await unjournal();
+      if (e.stage === 'ledger') observeCall(request, 'rejected');
       throw labelled(e, 'ledger', label);
     }
   }
@@ -1232,6 +1272,7 @@ async function reviewSignSubmit(r, label, signer, { predicted, request, publicat
     await ops.step({ action: 'removeIfFinal', id: op.id, designated: op.designated, txHash: r.prepared.txHash });
     await drawPendingOps();
   } : null);
+  observeCall(request, 'confirmed');
   record({ label, outcome: 'confirmed', txHash: res.txHash, slot: res.slot, attacks: res.attacks, accepted: res.acceptedAttacks });
   confirmedNotes(label, res);
   await refresh();

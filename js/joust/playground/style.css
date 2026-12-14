@@ -405,3 +405,9 @@ pre.view-result { background: var(--code-bg); border: 1px solid var(--line); bor
 .graph a { color: var(--accent); font-weight: 650; cursor: pointer; }
 .graph a text { text-decoration: underline; }
 .transition-group:focus { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: var(--radius-sm); }
+#coverage { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; font-size: 13px; }
+#coverage strong { margin-right: auto; }
+#transitions .covered { color: var(--ok); }
+#transitions .missing { color: var(--warn); }
+.graph a.partial path { stroke-dasharray: 5 3; }
+.transition-group strong { font-size: 12px; font-weight: 600; }
