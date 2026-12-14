@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { recordTransitions, testObserver } from '../src/test/record-transitions.js';
 import { memoryLedger, LedgerRefusal } from '../src/test/offline.js';
 import { devWallet, deriveAccount, DEVKIT_MNEMONIC } from '../../state-client/src/devwallet.js';
 import * as L from '../../state-client/src/ledger.js';
@@ -13,8 +14,8 @@ const { Serialization, Cardano } = await import(require.resolve('@cardano-sdk/co
 const ADA = 1_000_000n;
 const stub = { joust: { evaluate() { throw new Error('phase 2 reached'); }, attacks() { throw new Error('attacks reached'); } } };
 
-function setup() {
-  const ledger = memoryLedger({ engine: stub, attacks: false });
+function setup(recorder) {
+  const ledger = memoryLedger({ engine: stub, attacks: false, recorder });
   const chain = { utxos: (a) => ledger.utxos(a), submit: (c) => ledger.submit(c) };
   const a = devWallet({ chain, mnemonic: DEVKIT_MNEMONIC, index: 7 });
   return { ledger, a };
@@ -66,6 +67,24 @@ async function refused(ledger, cbor, rule) {
     return true;
   });
 }
+
+test('a corrected witness confirms the same prepared body once, even if onTransition throws', async t => {
+  const events = [];
+  const warning = t.mock.method(process, 'emitWarning', () => {});
+  const recorder = recordTransitions([{ description: '{"preamble":{"title":"app.Counter"}}', script: '00' }],
+    testObserver(event => { events.push(event.outcome); throw new Error('observer failed'); }), L.txHash);
+  const { ledger, a } = setup(recorder);
+  const cbor = rawTx({ inputs: [ledger.fund(a.address, 10n * ADA)], outputs: [{ address: a.address, lovelace: 9_800_000n }], fee: 200_000n });
+  const service = { async prepare() { return { cbor }; } };
+  recorder.observe(service);
+  await service.prepare({ contract: 'app.Counter', kind: 'action', method: 'increment' });
+  await refused(ledger, cbor, 'MissingVKeyWitnessesUTXOW');
+  const corrected = await signed(a, cbor);
+  assert.equal(await ledger.submit(corrected), L.txHash(cbor));
+  await ledger.submit(corrected);
+  assert.deepEqual(events, ['rejected', 'confirmed']);
+  assert.equal(warning.mock.callCount(), 2);
+});
 
 test('a script-locked input needs its script and a redeemer (C8, S3)', async () => {
   const { ledger, a } = setup();
@@ -170,12 +189,12 @@ test('concurrent submissions never spend one output twice (C9)', async () => {
 const SCRIPT = { __type: Cardano.ScriptType.Plutus, bytes: '4d01000033222220051200120011', version: Cardano.PlutusLanguageVersion.V3 };
 const PARAMS = JSON.parse((await import('node:fs')).readFileSync(new URL('../src/test/protocol-params.json', import.meta.url), 'utf8'));
 
-function scriptSetup(used = { mem: 500n, steps: 50_000n }) {
+function scriptSetup(used = { mem: 500n, steps: 50_000n }, recorder) {
   const engine = { joust: { evaluate: ({ tx }) => {
     const v = L.ledgerTx(tx);
     return { ok: true, redeemers: v.redeemers.map((r) => `${r.tag}:${r.index} ${used.steps} ${used.mem}`) };
   }, attacks() { throw new Error('attacks reached'); } } };
-  const ledger = memoryLedger({ engine, attacks: false });
+  const ledger = memoryLedger({ engine, attacks: false, recorder });
   const chain = { utxos: (x) => ledger.utxos(x), submit: (c) => ledger.submit(c) };
   const a = devWallet({ chain, mnemonic: DEVKIT_MNEMONIC, index: 7 });
   const hash = Serialization.Script.fromCore(SCRIPT).hash();
@@ -201,6 +220,18 @@ test('a valid Plutus spend applies (the control of the rules below)', async () =
   const locked = ledger.fund(scriptAddr, 10n * ADA);
   await ledger.submit(await scriptSpend(ledger, a, { locked, collateral: [ledger.fund(a.address, 5n * ADA)] }));
   assert.equal(await ledger.output(locked), null);
+});
+
+test('an attack suite error is not a ledger rejection', async () => {
+  const outcomes = [];
+  const { ledger, a, scriptAddr } = scriptSetup(undefined, { settle: (_, outcome) => outcomes.push(outcome) });
+  const cbor = await scriptSpend(ledger, a, { locked: ledger.fund(scriptAddr, 10n * ADA), collateral: [ledger.fund(a.address, 5n * ADA)] });
+  ledger.attacksEnabled = true;
+  await assert.rejects(ledger.submit(cbor), /attacks reached/);
+  assert.deepEqual(outcomes, []);
+  ledger.attacksEnabled = false;
+  await ledger.submit(cbor);
+  assert.deepEqual(outcomes, ['confirmed']);
 });
 
 test('collateral: enough, ADA only, as declared, not too many (F8)', async () => {
