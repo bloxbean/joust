@@ -78,11 +78,11 @@ export async function compile({ root = process.cwd(), src = 'contracts', out = '
 }
 
 /** Builds {@code root}'s contracts; returns { ok, contracts, diagnostics }. */
-export async function build({ root = process.cwd(), src = 'contracts', out = 'build/joust', options = {}, log = console.log, keep,
+export async function build({ root = process.cwd(), src = 'contracts', out = 'build/joust', options = {}, log = console.log, keep, sourceOut = out,
   acceptAbi = false, acceptLock = false, traces = false } = {}) {
   const dir = resolve(root, out);
   const generatedDir = join(dir, 'generated');
-  const files = sources(resolve(root, src), keep, generatedDir);
+  const files = sources(resolve(root, src), keep, resolve(root, sourceOut, 'generated'));
   if (!Object.keys(files).length) throw new Error(`no .java or .jsc contracts under ${resolve(root, src)}`);
   // ADR-0018 D14 (M4c): the libraries the project's npm packages ship under joust-lib/ (.jsc, and Java on-chain sources).
   let packages;

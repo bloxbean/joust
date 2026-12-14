@@ -289,6 +289,11 @@ log line carries the token), and the playground keeps its own token, `Host` and 
 
 ## `joust dev`
 
+Each save builds and prepares a deployment in a temporary directory. If the build, deployment or runtime setup
+fails, the server keeps the previous clients, scripts, deployment record and prepare service together. This
+protects local output. It cannot reverse transactions already submitted or ABI changes explicitly accepted
+with `--accept-abi`.
+
 ```sh
 npx joust dev                      # Yaci DevKit (Yaci Store's Blockfrost-compatible API), the default network
 BLOCKFROST_PREVIEW_PROJECT_ID=... JOUST_MNEMONIC='...' npx joust dev --network preview

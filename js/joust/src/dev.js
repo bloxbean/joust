@@ -20,8 +20,9 @@
 import { servePrepare } from './http-prepare.js';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync, statSync, watch, createReadStream } from 'node:fs';
-import { join, resolve, extname, normalize } from 'node:path';
+import { join, resolve, relative, extname, normalize } from 'node:path';
 import { spawn } from 'node:child_process';
+import { stageDevelopment } from './dev-stage.js';
 import { build } from './build.js';
 import { inside } from './lsp/paths.js';
 import { deploy } from './deploy.js';
@@ -105,18 +106,23 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
         again = false;
         // ADR-0018 D12: a changed ABI manifest fails the build (the last good build keeps serving) unless dev runs with
         // --accept-abi.
-        const r = await build({ root, src: config.contracts, out: config.out, log, acceptAbi });
-        if (!r.ok) {
-          log('build failed: fix the contract and save again');
-          continue;
-        }
         try {
-          deployed = await deploy({ root, config, networkName: name, log, fetchImpl: upstream });
-          const { joustRuntime } = await import('@julclang/joust-runtime');
-          const read = (f) => JSON.parse(readFileSync(join(out, f), 'utf8'));
-          runtime = joustRuntime({ chainUrl: net.chain, projectId: net.projectId, fetchImpl: upstream, contracts: read('contracts.json'),
-            validators: existsSync(join(out, 'validators.json')) ? read('validators.json') : [],
-            clock: net.clock, networkId: net.networkId, deployments: deployed, ttlMs: pageTtlMs(config, net) });
+          const ok = await stageDevelopment({
+            out, network: name, log,
+            build: dir => build({ root, src: config.contracts, out: relative(root, dir), sourceOut: config.out, log, acceptAbi }),
+            prepare: async dir => {
+              const deployments = await deploy({ root, config: { ...config, out: relative(root, dir) },
+                networkName: name, log, fetchImpl: upstream });
+              const { joustRuntime } = await import('@julclang/joust-runtime');
+              const read = f => JSON.parse(readFileSync(join(dir, f), 'utf8'));
+              const service = joustRuntime({ chainUrl: net.chain, projectId: net.projectId, fetchImpl: upstream,
+                contracts: read('contracts.json'), validators: read('validators.json'), clock: net.clock,
+                networkId: net.networkId, deployments, ttlMs: pageTtlMs(config, net) });
+              return { runtime: service, deployed: deployments };
+            },
+            activate: next => { ({ deployed, runtime } = next); },
+          });
+          if (!ok) log('build failed: fix the contract and save again');
         } catch (e) {
           log('deploy failed: ' + e.message);
         }
@@ -129,6 +135,7 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
   let timer = null;
   const watcher = existsSync(src) ? watch(src, { recursive: true }, (_, file) => {
     if (!file || !/\.(java|jsc)$/.test(file)) return;
+    if (file.split(/[/\\]/).some(part => part.startsWith('.joust-stage-'))) return;
     if (inside(resolve(src, file), join(out, 'generated'))) return;
     clearTimeout(timer);
     timer = setTimeout(() => { log(`${file} changed: rebuilding`); cycle(); }, 300);

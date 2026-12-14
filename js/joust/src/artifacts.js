@@ -37,38 +37,39 @@ export function artifactWriter(dir, log) {
     outputs[name] = sha256(text);
   }
 
-  function finish() {
-    const lock = join(dir, 'joust.lock.json');
-    let previous;
-    try {
-      if (!lstatSync(lock).isFile()) return outputs;
-      previous = JSON.parse(readFileSync(lock, 'utf8'))?.outputs;
-    } catch (e) {
-      if (e.code !== 'ENOENT') log(`warning: cannot read ${lock}, keeping previous outputs (${e.message})`);
-      return outputs;
-    }
-    if (!previous || typeof previous !== 'object' || Array.isArray(previous)) return outputs;
-    // A case-only rename can still refer to the file just written on macOS or Windows.
-    const current = new Map(Object.keys(outputs).map((name) => [portableName(name), name]));
-    for (const [name, digest] of Object.entries(previous)) {
-      if (Object.hasOwn(outputs, name)) continue;
-      if (!/^[\p{L}\p{N}\p{M}_$]+\.(?:js|d\.ts|json|plutus)$/u.test(name)
-        || /^(contracts|validators)\.json$/i.test(name) || !/^[a-f0-9]{64}$/.test(digest)) continue;
-      const file = join(dir, name);
-      const st = lstatSync(file, { throwIfNoEntry: false });
-      if (!st) continue;
-      const renamed = current.get(portableName(name));
-      if (renamed) {
-        const replacement = lstatSync(join(dir, renamed));
-        if (st.dev === replacement.dev && st.ino === replacement.ino) continue;
-      }
-      if (!st.isFile() || sha256(readFileSync(file)) !== digest) {
-        log(`warning: keeping modified output ${file}`);
-        continue;
-      }
-      unlinkSync(file);
-    }
+  return { write, finish: () => pruneOutputs(dir, outputs, log) };
+}
+
+export function pruneOutputs(dir, outputs, log, remove = unlinkSync) {
+  const lock = join(dir, 'joust.lock.json');
+  let previous;
+  try {
+    if (!lstatSync(lock).isFile()) return outputs;
+    previous = JSON.parse(readFileSync(lock, 'utf8'))?.outputs;
+  } catch (e) {
+    if (e.code !== 'ENOENT') log(`warning: cannot read ${lock}, keeping previous outputs (${e.message})`);
     return outputs;
   }
-  return { write, finish };
+  if (!previous || typeof previous !== 'object' || Array.isArray(previous)) return outputs;
+  // A case-only rename can still refer to the file just written on macOS or Windows.
+  const current = new Map(Object.keys(outputs).map((name) => [portableName(name), name]));
+  for (const [name, digest] of Object.entries(previous)) {
+    if (Object.hasOwn(outputs, name)) continue;
+    if (!/^[\p{L}\p{N}\p{M}_$]+\.(?:js|d\.ts|json|plutus)$/u.test(name)
+      || /^(contracts|validators)\.json$/i.test(name) || !/^[a-f0-9]{64}$/.test(digest)) continue;
+    const file = join(dir, name);
+    const st = lstatSync(file, { throwIfNoEntry: false });
+    if (!st) continue;
+    const renamed = current.get(portableName(name));
+    if (renamed) {
+      const replacement = lstatSync(join(dir, renamed));
+      if (st.dev === replacement.dev && st.ino === replacement.ino) continue;
+    }
+    if (!st.isFile() || sha256(readFileSync(file)) !== digest) {
+      log(`warning: keeping modified output ${file}`);
+      continue;
+    }
+    remove(file);
+  }
+  return outputs;
 }
