@@ -3,6 +3,7 @@
 #   devkit.sh start   start a new devnet with Yaci Store in the background (log: $RUNNER_TEMP/yaci-devkit.log)
 #   devkit.sh wait    wait until it is ready; if it is not, restart it once and wait again
 #   devkit.sh monitor log the node's and Yaci Store's block heights every 15 s (in the background, until the job ends)
+#   devkit.sh snapshot  record both heights and their lag, including on readiness or test failure
 # Ready means the admin API answers and Yaci Store follows the chain: its latest block height advances and is within
 # a few blocks of the node's (Ogmios). Once in three CI runs Yaci Store stayed at an early height after DevKit's
 # bootstrap while the node went on producing blocks ("Yaci Store did not reach chain tip within 60s. Proceeding
@@ -56,11 +57,29 @@ stop() {
   sleep 5
 }
 
+snapshot() {
+  local node store lag=unknown line
+  node=$(node_height)
+  store=$(store_height)
+  if [[ $node =~ ^[0-9]+$ && $store =~ ^[0-9]+$ ]]; then
+    lag=$((node - store))
+  else
+    [[ $node =~ ^[0-9]+$ ]] || node=unavailable
+    [[ $store =~ ^[0-9]+$ ]] || store=unavailable
+  fi
+  line="$(date -u +%FT%TZ) node $node store $store lag $lag"
+  echo "$line" | tee -a "$HEIGHTS"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    echo "- Yaci DevKit at failure · $line" >> "$GITHUB_STEP_SUMMARY"
+  fi
+}
+
 case "${1:-}" in
   start) start ;;
   wait)
     if ready_within 300; then echo "Yaci DevKit is up"; exit 0; fi
     echo "::warning::Yaci DevKit was not ready (Yaci Store not following the chain): restarting it"
+    GITHUB_STEP_SUMMARY= snapshot
     tail -n 60 "$LOG"
     stop
     echo "===== restart =====" >> "$LOG"
@@ -70,11 +89,12 @@ case "${1:-}" in
     tail -n 200 "$LOG"
     exit 1
     ;;
+  snapshot) snapshot ;;
   monitor)
     nohup bash -c 'while true; do echo "$(date -u +%H:%M:%S) node $('"$0"' node-height) store $('"$0"' store-height)"; sleep 15; done' \
-      > "$HEIGHTS" 2>&1 &
+      >> "$HEIGHTS" 2>&1 &
     ;;
   node-height) node_height ;;
   store-height) store_height ;;
-  *) echo "usage: $0 start|wait|monitor" >&2; exit 2 ;;
+  *) echo "usage: $0 start|wait|monitor|snapshot" >&2; exit 2 ;;
 esac

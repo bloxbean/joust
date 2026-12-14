@@ -593,6 +593,19 @@ jobs:
       - name: No case skipped
         run: python3 scripts/junit-no-skips.py build/npm-test-results/*.xml
 
+      - name: Capture chain and indexer heights on failure
+        if: failure()
+        run: .github/ci/devkit.sh snapshot
+
+      - name: Upload the Yaci DevKit log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: yaci-devkit-log-playground
+          path: |
+            ${{ runner.temp }}/yaci-devkit.log
+            ${{ runner.temp }}/yaci-devkit-heights.log
+
   cli:
     needs: engines
     runs-on: ubuntu-24.04
@@ -1139,6 +1152,10 @@ jobs:
         with:
           name: test-reports-devnet-${{ matrix.shard.index }}
           path: '**/build/reports/tests/test'
+
+      - name: Capture chain and indexer heights on failure
+        if: failure()
+        run: .github/ci/devkit.sh snapshot
 
       - name: Upload the Yaci DevKit log
         if: always()
