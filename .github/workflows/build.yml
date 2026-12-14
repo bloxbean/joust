@@ -306,6 +306,18 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
 
+      # This runner has no setup-gradle cache. Verify all plugin markers and their implementations
+      # (including nmcp) before compilation, then reuse the downloads for the engines.
+      - name: Resolve Gradle plugins from empty caches
+        shell: bash
+        run: |
+          set -euo pipefail
+          fresh="$(mktemp -d "$RUNNER_TEMP/joust-gradle.XXXXXXXX")"
+          export GRADLE_USER_HOME="$fresh/gradle"
+          echo "GRADLE_USER_HOME=$GRADLE_USER_HOME" >> "$GITHUB_ENV"
+          ./gradlew --no-daemon --no-build-cache --project-cache-dir "$fresh/project" \
+            -Dmaven.repo.local="$fresh/maven" help --stacktrace
+
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
