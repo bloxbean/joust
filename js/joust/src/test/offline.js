@@ -15,7 +15,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english';
 import { loadEngine, joustRuntime, devWallet } from '@julclang/joust-runtime';
-import { ledgerTx, verifyWitness, vkeyHash, addressParts, rewardAddress, scriptIntegrityHash, nativeScriptHolds, blake2b256 }
+import { recordTransitions } from './record-transitions.js';
+import { txHash, ledgerTx, verifyWitness, vkeyHash, addressParts, rewardAddress, scriptIntegrityHash, nativeScriptHolds, blake2b256 }
   from '@julclang/state-client/ledger';
 
 const PARAMS = JSON.parse(readFileSync(new URL('./protocol-params.json', import.meta.url), 'utf8'));
@@ -125,7 +126,7 @@ const DEREGISTER = new Set(['StakeDeregistration', 'UnRegistration']);
  * { slot }), and script(hash), a reference script's { type, cborHex } (ADR-0024 D4, the dev-host protocol's script read).
  */
 export function memoryLedger({ engine, zeroTimeMs = Math.floor(Date.now() / 1000) * 1000, slotLengthMs = 1000, attacks = true,
-  protocolParams = PARAMS, networkId = 0 } = {}) {
+  protocolParams = PARAMS, networkId = 0, recorder } = {}) {
   if (!engine?.joust?.evaluate) throw new Error('memoryLedger needs the runtime engine with joust.evaluate (loadEngine())');
   let slot = 1000;
   let genesis = 0;
@@ -538,8 +539,14 @@ export function memoryLedger({ engine, zeroTimeMs = Math.floor(Date.now() / 1000
       const run = queue.then(async () => {
         const v = ledgerTx(cbor);
         if (txs.has(v.hash)) return v.hash;
-        await check(cbor, v, { untimedWindow });
+        try {
+          await check(cbor, v, { untimedWindow });
+        } catch (error) {
+          recorder?.settle(v.hash, 'rejected');
+          throw error;
+        }
         apply(cbor, v);
+        recorder?.settle(v.hash, 'confirmed');
         return v.hash;
       });
       queue = run.catch(() => {});
@@ -563,13 +570,16 @@ export function memoryLedger({ engine, zeroTimeMs = Math.floor(Date.now() / 1000
 
 /**
  * Offline tests: the runtime engine, an in-memory ledger, and a runtime over it (joustRuntime: generated clients take
- * its options, as on a chain). {@code contracts}: build/joust/contracts.json (joust build).
+ * its options, as on a chain). Optional synchronous onTransition receives contract, scriptDigest, key and outcome.
+ * {@code contracts}: build/joust/contracts.json (joust build).
  */
-export async function offline({ contracts, validators, engine, attacks = true, ttlMs = 60_000 } = {}) {
+export async function offline({ contracts, validators, engine, onTransition, attacks = true, ttlMs = 60_000 } = {}) {
   const e = engine ?? (await loadEngine());
-  const ledger = memoryLedger({ engine: e, attacks });
+  const recorder = onTransition && recordTransitions(contracts, onTransition, txHash);
+  const ledger = memoryLedger({ engine: e, attacks, recorder });
   const runtime = joustRuntime({ provider: ledger, contracts, validators, clock: ledger.clock, networkId: 0, ttlMs,
     mapStore: undefined });
+  recorder?.observe(runtime.service);
   return {
     ledger,
     runtime,
