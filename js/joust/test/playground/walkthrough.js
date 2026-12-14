@@ -12,6 +12,8 @@ export const COUNTER = 'app.Counter';
 export async function walkthrough(page, { views = false } = {}) {
   const transcript = [];
   const observe = async (step) => {
+    // History updates before discard and refresh finish. The page ignores the next click while busy.
+    await page.waitForSelector('body:not(.busy)', { timeout: 180_000 });
     transcript.push({ step, ...(await page.evaluate(() => {
       const text = (e) => (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
       // The identities are new in every run: their key hashes are compared as such.

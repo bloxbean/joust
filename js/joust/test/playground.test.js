@@ -611,6 +611,8 @@ for (const kind of ['java', 'jsc']) {
       await page.click('[data-call="action:increment"] button.run');
       await page.click('#decline');
       await page.waitForFunction(() => /declined/.test(document.querySelector('#history').innerText));
+      // The decline is recorded before the discard and refresh requests finish.
+      await page.waitForSelector('body:not(.busy)');
       const m = await confirmedCount();
       await page.click('[data-call="action:increment"] button.run');
       await approveAll((k) => document.querySelectorAll('#history li.ok').length > k, m);
