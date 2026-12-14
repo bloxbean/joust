@@ -1,6 +1,14 @@
 pluginManagement {
     repositories {
         mavenLocal()
+        // The Plugin Portal redirects these markers to Central. Resolve them and the plugin directly
+        // so a portal lookup failure cannot stop an otherwise unrelated build before compilation.
+        mavenCentral {
+            content {
+                includeGroup("com.gradleup.nmcp")
+                includeGroup("com.gradleup.nmcp.aggregation")
+            }
+        }
         maven {
             url = uri("https://central.sonatype.com/repository/maven-snapshots")
             content { snapshotsOnly() }
