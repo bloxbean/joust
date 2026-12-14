@@ -173,6 +173,7 @@ jobs:
           mkdir -p js/node_modules/@julclang
           ln -sfn ../../state-client js/node_modules/@julclang/state-client
           ln -sfn ../../joust-runtime js/node_modules/@julclang/joust-runtime
+          node --test js/mutation/timing.test.mjs
           (cd js/joust && ../../scripts/node-test.sh joust-cli test/cli.test.js test/dev-stage.test.js test/upgrade.test.js test/deploy.test.js test/transitions.test.js test/coverage.test.js test/costs.test.js)
           # Unlinked again: npm installing into js/node_modules below would reify through the links and prune the
           # client's own node_modules, which the dApp page's build needs.

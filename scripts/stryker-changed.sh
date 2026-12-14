@@ -143,7 +143,19 @@ for n, b in sorted(before.items()):
   if [[ "${JOUST_STRYKER_DRY_RUN:-0}" == 1 ]]; then continue; fi
   if [[ $dir == js/joust && "${JOUST_REQUIRE_ENGINES:-0}" == 1 ]]; then
     tests="$(node -e "import('./$config').then(m => console.log(m.testFiles.join(' ')))")"
-    tap="$(cd "$dir" && node --test --test-concurrency=1 --test-reporter=tap $tests 2>&1 || true)"
+    filter=()
+    if [[ "$set" == joust ]]; then
+      skip=$(node -e "import('./$config').then(m => console.log(m.SLOW_CASES.source))")
+      filter=("--test-skip-pattern=$skip")
+    fi
+    started=$SECONDS
+    if ! tap="$(cd "$dir" && node --test --test-concurrency=1 --test-reporter=tap ${filter[@]+"${filter[@]}"} $tests 2>&1)"; then
+      echo "**$set preflight failed after $((SECONDS - started)) s**"
+      echo "$tap" >&2
+      status=1
+      continue
+    fi
+    echo "- $set engine preflight took $((SECONDS - started)) s"
     skipped="$(grep -c '# SKIP' <<<"$tap" || true)"
     if [[ "$skipped" != 0 ]]; then
       echo "**$set: $skipped of its tests skip** (the engine-backed cases must run: are js/joust/engine and js/joust-runtime/engine in place?)"
@@ -152,7 +164,8 @@ for n, b in sorted(before.items()):
     fi
   fi
   rm -rf "$dir/reports/mutation/$set"
-  ( cd "$dir" && JOUST_MUTATE="$(IFS=,; echo "${files[*]}")" node "$root/js/mutation/node_modules/@stryker-mutator/core/bin/stryker.js" run "$root/$config" >&2 ) || status=1
+  ( cd "$dir" && JOUST_MUTATE="$(IFS=,; echo "${files[*]}")" node "$root/js/mutation/node_modules/@stryker-mutator/core/bin/stryker.js" run "$root/$config" 2>&1 ) \
+    | node js/mutation/timing.mjs "$set" || status=1
   # Stryker's in-place run puts the files back without their executable bit: restore it from the index.
   git ls-files -s -- "$dir" | awk '$1 == "100755" {print $4}' | while read -r x; do chmod +x "$x"; done
   python3 "$root/scripts/stryker-summary.py" "$report" --prefix "$dir/" --baseline "$BASELINE" --floor "$floor" --kills "$KILLS" "${gates[@]}" || status=1
