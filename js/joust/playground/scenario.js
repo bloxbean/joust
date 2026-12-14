@@ -144,7 +144,7 @@ export function importScenario(text, current) {
     const advance = Number.isSafeInteger(st?.advanceMs) && st.advanceMs > 0;
     const call = st && typeof st.as === 'string' && st.call && typeof st.call.contract === 'string' && typeof st.call.kind === 'string'
       && typeof st.call.method === 'string';
-    if (call && 'advanceMs' in st) throw new Error(`step ${i}: a call cannot also advance time`);
+    if (st && typeof st === 'object' && 'advanceMs' in st && ['call', 'as', 'expect'].some(k => k in st)) throw new Error(`step ${i}: a call cannot also advance time`);
     if (st?.expectState !== undefined && (!call || st.expect !== 'confirmed' || !st.expectState ||
       typeof st.expectState !== 'object' || Array.isArray(st.expectState) || !Object.keys(st.expectState).length)) {
       throw new Error(`step ${i}: expectState needs fields on a confirmed call`);

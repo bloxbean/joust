@@ -16,6 +16,7 @@ test('optional state assertions can select nested fields and refer to fresh iden
   assert.equal(stateMismatch(expected, { ...state, owner: null }), 'state.owner');
   assert.equal(stateMismatch({ closed: null }, state), 'state.closed');
   const fixture = { scenario: 1, identities: ['Alice'], steps: [{ advanceMs: 1 }] };
+  assert.throws(() => importScenario(JSON.stringify({ ...fixture, steps: [{ advanceMs: 1, call: {}, expect: 'confirmed' }] })), /advance time/);
   assert.throws(() => importScenario(JSON.stringify({ ...fixture, identities: ['Alice', 'Alice'] })), /Duplicate/);
   assert.throws(() => importScenario(JSON.stringify({ ...fixture, steps: [{ advanceMs: 1, expectState: {} }] })), /expectState/);
 });

@@ -1464,8 +1464,16 @@ async function replay(text) {
         record({ label, outcome: 'failed', stage: e.stage, code: e.code, message: e.message });
       }
       created.push(id);
-      const mismatch = outcome === 'confirmed' && st.expectState
-        ? stateMismatch(concrete(st.expectState, state.identities, created), state.contract?.selected?.value) : null;
+      let mismatch;
+      if (outcome === 'confirmed' && st.expectState) {
+        try {
+          mismatch = stateMismatch(concrete(st.expectState, state.identities, created), state.contract?.selected?.value);
+        } catch (e) {
+          note(label + ': invalid assertion reference: ' + e.message, 'error');
+          results.push(false);
+          continue;
+        }
+      }
       const same = !mismatch && sameOutcome(outcome, st.expect);
       results.push(same);
       if (mismatch) {

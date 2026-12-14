@@ -669,11 +669,26 @@ describe('ADR-0024 M4 walkthrough in Chromium', { skip: skip || (!chromium && 'P
     const { mkdtempSync, writeFileSync: write } = await import('node:fs');
     const { tmpdir } = await import('node:os');
     const file = join(mkdtempSync(join(tmpdir(), 'joust-scenario-')), 'deadline.json');
+    const { replayScenario } = await import('../src/scenarios.js');
+    const fresh = await offlineSession({ id: 'deadline', root, engine: await theEngine(), clock: scenario.clock });
+    const events = [];
+    try {
+      assert.ok(await replayScenario(fresh, 'deadline.json', scenario, { observe: e => events.push(e) }));
+      assert.deepEqual(events.map(e => e.outcome), ['confirmed', 'confirmed']);
+    } finally {
+      await fresh.close();
+    }
     write(file, JSON.stringify(scenario));
     await page.evaluate(() => { delete document.body.dataset.replay; });
     await page.setInputFiles('#import-scenario', file);
     await page.waitForFunction(() => document.body.dataset.replay, null, { timeout: 240_000 })
       .catch(async (e) => assert.fail(`${e.message}\n${await page.locator('#log').innerText()}`));
     assert.equal(await page.evaluate(() => document.body.dataset.replay), '2/2', await page.locator('#log').innerText());
+    scenario.steps[0].expectState = { owner: { $identity: 'Unknown' } };
+    write(file, JSON.stringify(scenario));
+    await page.evaluate(() => { delete document.body.dataset.replay; });
+    await page.setInputFiles('#import-scenario', file);
+    await page.waitForFunction(() => document.body.dataset.replay === '1/2', null, { timeout: 120_000 });
+    assert.match(await page.locator('#log').innerText(), /invalid assertion reference/);
   });
 });

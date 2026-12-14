@@ -81,7 +81,10 @@ async function replayCall(s, step, identities, created, coverage) {
     if (!(e.stage === 'host' && e.kind === 'refusal') && e.stage !== 'ledger') throw e;
     outcome = outcomeOf(e);
   }
-  if (result?.res.settlement || result?.res.acceptedAttacks.length) throw new Error('Settlement or ledger checks failed');
+  if (result?.res.settlement) throw new Error('Settlement failed');
+  // As in the Playground, a mutation warning is separate from the outcome of the original call.
+  if (result?.res.acceptedAttacks.length) console.warn(call.contract + '.' + call.method + ': ' +
+    result.res.acceptedAttacks.length + ' mutation(s) accepted by the scripts');
   const id = result?.report.created ?? null;
   created.push(id);
   if (coverage) {
