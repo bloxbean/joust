@@ -4,7 +4,7 @@
 // @julclang/joust-runtime/engine/ (./gradlew :julc-state-toolchain:toolchainWasm :julc-state-runtime-wasm:runtimeWasm).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -308,4 +308,77 @@ test("offline: the template's counter on an in-memory ledger, the validators eva
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.match(run.stdout, /# pass [1-9]/);
   assert.match(run.stdout, /# fail 0/);
+});
+
+// #200: a successful flat build must be able to publish every contract it reports.
+test('same short name in two packages is diagnosed before writing clients or manifests', { skip }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'joust-names-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const input = readFileSync(join(COUNTER, 'Counter.jsc'), 'utf8');
+  for (const pkg of ['red', 'blue']) {
+    mkdirSync(join(root, 'contracts', pkg), { recursive: true });
+    writeFileSync(join(root, 'contracts', pkg, 'Counter.jsc'), input.replace('package app', 'package ' + pkg));
+  }
+  const result = await build({ root, acceptAbi: true, log: quiet });
+  assert.equal(result.ok, false);
+  const errors = result.diagnostics.map((d) => d.message).join('\n');
+  for (const name of ['red.Counter', 'blue.Counter', 'Counter.js']) assert.ok(errors.includes(name), errors);
+  assert.equal(existsSync(join(root, 'build/joust/Counter.js')), false);
+  assert.equal(existsSync(join(root, 'contracts/red/Counter.abi.json')), false);
+});
+
+test('rebuilding prunes obsolete outputs, keeping edited files and deployment history (#201)', { skip }, async (t) => {
+  const root = project({ contracts: {
+    'Counter.jsc': readFileSync(join(COUNTER, 'Counter.jsc'), 'utf8'),
+    'Counter.abi.json': readFileSync(join(COUNTER, 'Counter.abi.json'), 'utf8'),
+    'Guardian.java': readFileSync(join(ROOT, 'examples/treasury/src/main/java/org/julclang/state/examples/treasury/Guardian.java'), 'utf8'),
+  } });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const out = (file) => join(root, 'build/joust', file);
+  const src = (file) => join(root, 'contracts/app', file);
+  assert.equal((await build({ root, log: quiet })).ok, true);
+  assert.equal(JSON.parse(readFileSync(out('validators.json'))).length, 1);
+  const history = '{"contracts":{},"superseded":[{"title":"old.Counter"}]}';
+  writeFileSync(out('deployments.devkit.json'), history);
+  writeFileSync(out('Other.js'), 'user file');
+  writeFileSync(out('Counter.d.ts'), 'edited');
+  rmSync(src('Guardian.java'));
+  const counter = readFileSync(src('Counter.jsc'), 'utf8');
+  rmSync(src('Counter.jsc'));
+  writeFileSync(src('Total.jsc'), counter.replaceAll('Counter', 'Total'));
+  // A refused ABI must leave the last successful build available.
+  assert.equal((await build({ root, log: quiet })).ok, false);
+  assert.ok(existsSync(out('Guardian.plutus')));
+  assert.ok(existsSync(out('Counter.js')));
+  assert.equal((await build({ root, log: quiet, acceptAbi: true })).ok, true);
+  assert.deepEqual(JSON.parse(readFileSync(out('validators.json'))), []);
+  for (const old of ['Guardian.plutus', 'Counter.js', 'Counter.json', 'Counter.plutus']) assert.equal(existsSync(out(old)), false, old);
+  assert.ok(existsSync(out('Total.js')));
+  assert.equal(readFileSync(out('deployments.devkit.json'), 'utf8'), history);
+  assert.equal(readFileSync(out('Other.js'), 'utf8'), 'user file');
+  assert.equal(readFileSync(out('Counter.d.ts'), 'utf8'), 'edited');
+});
+
+// #202: source discovery happens before cleanup. A second build and ABI diff must see only the inputs.
+test('project-root sources exclude default and custom generated directories on rebuild (#202)', { skip }, async (t) => {
+  const { compile } = await import('../src/build.js');
+  const { createReader } = await import('../src/lsp/inputs.js');
+  const { realpathSync } = await import('node:fs');
+  for (const out of ['build/joust', 'target/custom']) {
+    const root = project({ contracts: {
+      'Counter.jsc': readFileSync(join(COUNTER, 'Counter.jsc'), 'utf8'),
+      'Counter.abi.json': readFileSync(join(COUNTER, 'Counter.abi.json'), 'utf8'),
+    } });
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const options = { root, src: '.', out, log: quiet };
+    const first = await build(options);
+    assert.ok(first.ok);
+    assert.ok(existsSync(join(root, out, 'generated/app/Counter.java')));
+    const second = await build(options);
+    assert.ok(second.ok, JSON.stringify(second.diagnostics));
+    assert.equal(second.contracts[0].scriptHash, first.contracts[0].scriptHash);
+    assert.ok((await compile(options)).ok);
+    const files = await createReader().list(realpathSync(root), '.');
+    assert.deepEqual(files.files, ['contracts/app/Counter.jsc']);
+  }
 });

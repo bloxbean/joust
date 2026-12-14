@@ -46,6 +46,9 @@ permissions:
   contents: read
 
 env:
+  # Parallel cold runners hit Central's HTTP 429 limit, including through Gradle Plugin Portal redirects.
+  # Use Google's Central mirror first for this workflow only. Local and release builds keep their defaults.
+  ORG_GRADLE_PROJECT_ciCentralMirror: https://maven-central.storage-download.googleapis.com/maven2
   # Where scripts/node-test.sh writes the npm tests' JUnit XML (the verification artifact).
   NODE_TEST_RESULTS: ${{ github.workspace }}/build/npm-test-results
   # The head every job but devnet builds: a pull request's own head commit, not the merge with its base that
@@ -454,7 +457,8 @@ jobs:
             test/fmt.test.js test/libraries.test.js test/offline-ledger.test.js test/sources.test.js test/worker-limits.test.js \
             test/write-regular.test.js)
           (cd js/joust-runtime && ../../scripts/node-test.sh joust-runtime --test-concurrency=1 test/compat.test.js \
-            test/exnref.test.js test/keyed-window.test.js test/messages.test.js test/mirror.test.js test/mpf.test.js)
+            test/exnref.test.js test/keyed-window.test.js test/manifest.test.js test/messages.test.js \
+            test/mirror.test.js test/mpf.test.js test/reference-scripts.test.js)
 
       # ADR-0024 M1: the offline playground of an npm project. Its server over this commit's npm dev host and a
       # memoryLedger (sessions, the server's token/Host/Origin surface, stale builds, isolation, no network), its forms,

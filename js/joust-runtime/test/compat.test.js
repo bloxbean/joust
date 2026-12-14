@@ -41,3 +41,18 @@ test('programs compiled by another JuLC are reported once the engine is loaded, 
   checkEngine(engine, engineContracts([{ description: description(2), script: '', transitions: { a: '00' },
     manifest: { manifest: 2, contract: 'app.Counter', julc: '0.1.0-pre21-rc1' } }]));
 });
+
+test('short names must be unique, independent of deployment or governor order (#200)', async () => {
+  const { joustRuntime } = await import('../src/index.js');
+  for (const packages of [['red', 'blue'], ['blue', 'red']]) {
+    const deployments = Object.fromEntries(packages.map((p) => [p + '.Box', { contract: p + '.Box' }]));
+    const validators = packages.map((p) => ({ package: p, name: 'Guardian', purpose: 'spend' }));
+    const rt = joustRuntime({ provider: {}, contracts: [], deployments, validators });
+    assert.equal(rt.options('red.Box').deployment.contract, 'red.Box');
+    assert.throws(() => rt.options('Box'), /ambiguous.*blue\.Box.*red\.Box/);
+    await assert.rejects(rt.ensureGovernor('Guardian'), /ambiguous.*blue\.Guardian.*red\.Guardian/);
+    await assert.rejects(rt.ensureGovernor('red.Guardian'), /spend validator/);
+  }
+  const rt = joustRuntime({ provider: {}, contracts: [], deployments: { 'app.Box': { contract: 'app.Box' } } });
+  assert.equal(rt.options('Box').deployment.contract, 'app.Box');
+});

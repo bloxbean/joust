@@ -14,8 +14,9 @@
 // deployed instances.
 
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, lstatSync, existsSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { buildInWorker, engineLimits } from './toolchain.js';
+import { outputCollision, artifactWriter } from './artifacts.js';
 import { abiGate } from './abi.js';
 import { libraryPackages, lockGate } from './libraries.js';
 import { deploymentsShape, scriptDigest } from './deploy.js';
@@ -29,10 +30,15 @@ export const VERSION = JSON.parse(readFileSync(new URL('../package.json', import
  * under joust-lib/): with `contracts: "."`, or a package installed under contracts/, a package's sources would otherwise
  * escape the split-package rule and joust.lock, and could replace the project's own Require.
  */
-export function sources(dir, keep = () => true) {
+export function sources(dir, keep = () => true, generatedDir) {
   const out = {};
   const walk = (d) => {
-    for (const n of readdirSync(d)) {
+    if (d === generatedDir) return;
+    const names = readdirSync(d);
+    // A previous output directory may still be under the sources after an out setting changed (#202).
+    if (d !== dir && basename(d) === 'generated' && names.includes('.joust-generated')
+      && lstatSync(join(d, '.joust-generated')).isFile()) return;
+    for (const n of names) {
       const p = join(d, n);
       const st = lstatSync(p);
       if (st.isSymbolicLink()) continue;
@@ -64,8 +70,8 @@ export function diagnosticLine(d) {
  * ADR-0021 D7a: the build's lowering only, in memory (`joust abi diff`): the engine's { ok, diagnostics, generated }, nothing
  * written.
  */
-export async function compile({ root = process.cwd(), src = 'contracts', options = {} } = {}) {
-  const files = sources(resolve(root, src));
+export async function compile({ root = process.cwd(), src = 'contracts', out = 'build/joust', options = {} } = {}) {
+  const files = sources(resolve(root, src), undefined, resolve(root, out, 'generated'));
   if (!Object.keys(files).length) throw new Error(`no .java or .jsc contracts under ${resolve(root, src)}`);
   const { packages, javaLibraries } = libraryPackages(root);
   return buildInWorker({ files, options, limits: engineLimits(), packages, javaLibraries });
@@ -74,7 +80,9 @@ export async function compile({ root = process.cwd(), src = 'contracts', options
 /** Builds {@code root}'s contracts; returns { ok, contracts, diagnostics }. */
 export async function build({ root = process.cwd(), src = 'contracts', out = 'build/joust', options = {}, log = console.log, keep,
   acceptAbi = false, acceptLock = false, traces = false } = {}) {
-  const files = sources(resolve(root, src), keep);
+  const dir = resolve(root, out);
+  const generatedDir = join(dir, 'generated');
+  const files = sources(resolve(root, src), keep, generatedDir);
   if (!Object.keys(files).length) throw new Error(`no .java or .jsc contracts under ${resolve(root, src)}`);
   // ADR-0018 D14 (M4c): the libraries the project's npm packages ship under joust-lib/ (.jsc, and Java on-chain sources).
   let packages;
@@ -105,17 +113,27 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
       generated: [] };
   }
   for (const d of r.diagnostics) (d.severity === 'error' ? console.error : log)(diagnosticLine(d));
-  const dir = resolve(root, out);
+  const collision = r.ok && outputCollision(r.contracts, r.validators);
+  if (collision) {
+    const error = { severity: 'error', message: collision };
+    console.error(diagnosticLine(error));
+    return { ok: false, contracts: [], diagnostics: [...r.diagnostics, error] };
+  }
   // ADR-0018 D12: the ABI gate first. Accepting is for a build that succeeded only.
   const refused = new Set();
   const abiErrors = abiGate({ generated: r.generated ?? [], srcDir: src, root, acceptAbi: r.ok && acceptAbi, log, refused });
   for (const e of abiErrors) console.error(e);
   // Then the generated Java and its source map, on disk as on the Gradle path (also when the build failed), from a
   // clean directory. Java whose manifest was refused is not written, so nothing can compile it (security S9).
-  rmSync(join(dir, 'generated'), { recursive: true, force: true });
+  rmSync(generatedDir, { recursive: true, force: true });
+  // The editor can recognize a custom output tree without reading config.out (ADR-0021 D4b).
+  if (r.generated?.length) {
+    mkdirSync(generatedDir, { recursive: true });
+    writeFileSync(join(generatedDir, '.joust-generated'), '');
+  }
   for (const g of r.generated ?? []) {
     if (refused.has(g.javaFile)) continue;
-    const target = join(dir, 'generated', g.javaFile);
+    const target = join(generatedDir, g.javaFile);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, g.java);
     if (g.sourceMap) writeFileSync(target.replace(/\.java$/, '.jscmap.json'), g.sourceMap);
@@ -129,6 +147,7 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
   for (const e of lockErrors) console.error(e);
   if (lockErrors.length) return { ok: false, contracts: [], diagnostics: r.diagnostics, lockErrors };
   mkdirSync(dir, { recursive: true });
+  const artifacts = artifactWriter(dir, log);
   const bundle = [];
   // ADR-0018 D12 (r12): each .jsc 2 contract's message map (the source map's `messages`): what every message its script
   // can trace means, at which File.jsc:line:col. The runtime names the position when it shows a refusal.
@@ -143,11 +162,11 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
   const { generate } = r.contracts.length ? await import('@julclang/state-client/codegen') : {};
   for (const c of r.contracts) {
     const description = JSON.parse(c.descriptionJson);
-    writeFileSync(join(dir, c.name + '.json'), JSON.stringify(description, null, 2) + '\n');
-    writeFileSync(join(dir, c.name + '.plutus'), c.scriptCborHex + '\n');
+    artifacts.write(c.name + '.json', JSON.stringify(description, null, 2) + '\n');
+    artifacts.write(c.name + '.plutus', c.scriptCborHex + '\n');
     const { js, dts } = generate(description);
-    writeFileSync(join(dir, c.name + '.js'), js);
-    writeFileSync(join(dir, c.name + '.d.ts'), dts);
+    artifacts.write(c.name + '.js', js);
+    artifacts.write(c.name + '.d.ts', dts);
     // The programs' manifest (ADR-0020 D8): the engine checks it before it runs any of them.
     const manifest = c.manifestJson ? JSON.parse(c.manifestJson) : null;
     const map = messagesOf[`${c.packageName.replaceAll('.', '/')}/${c.name}.java`];
@@ -165,12 +184,14 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
   const validators = (r.validators ?? []).map((v) => ({ name: v.name, package: v.packageName, purpose: v.purpose,
     script: v.scriptCborHex, scriptHash: v.scriptHash, params: v.params, built: { joust: VERSION } }));
   for (const v of r.validators ?? []) {
-    writeFileSync(join(dir, v.name + '.plutus'), v.scriptCborHex + '\n');
+    artifacts.write(v.name + '.plutus', v.scriptCborHex + '\n');
     log(`${v.packageName}.${v.name}: ${v.purpose} validator, ${v.scriptSizeBytes} bytes`
       + (v.params.length ? `, params ${v.params.map((p) => p.name + ': ' + p.type).join(', ')}` : `, hash ${v.scriptHash}`));
   }
-  if (validators.length) writeFileSync(join(dir, 'validators.json'), JSON.stringify(validators) + '\n');
+  writeFileSync(join(dir, 'validators.json'), JSON.stringify(validators) + '\n');
+  const outputs = artifacts.finish();
   writeFileSync(join(dir, 'joust.lock.json'), JSON.stringify({
+    outputs,
     joust: VERSION, engine: { joust: r.joust ?? null, julc: r.julc ?? null }, descriptionVersion: 2,
     contracts: Object.fromEntries(r.contracts.map((c) => [`${c.packageName}.${c.name}`, { scriptHash: c.scriptHash }])),
     ...(validators.length ? { validators: Object.fromEntries(validators.map((v) => [`${v.package}.${v.name}`, { purpose: v.purpose, scriptHash: v.scriptHash }])) } : {}),

@@ -197,6 +197,9 @@ export function createReader(fs = { ...realFs, descriptorPath }) {
       } catch {
         return;
       }
+      // #202: the npm generator marks its own Java directory, even for a custom output path.
+      if (kind === 'npm' && prefix.at(-1) === 'generated'
+        && entries.some((e) => e.name === '.joust-generated' && e.isFile())) return;
       entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
       for (const e of entries) {
         if (e.isDirectory()) {

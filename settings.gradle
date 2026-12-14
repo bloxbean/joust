@@ -15,6 +15,13 @@ pluginManagement {
             url = uri("https://repo.bloxbean.org/maven/releases")
             mavenContent { releasesOnly() }
         }
+        def mirror = providers.gradleProperty('ciCentralMirror')
+        if (mirror.isPresent()) {
+            maven {
+                url = uri(mirror.get())
+                mavenContent { releasesOnly() }
+            }
+        }
         gradlePluginPortal()
     }
 }

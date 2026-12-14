@@ -23,6 +23,7 @@ import { readFileSync, existsSync, statSync, watch, createReadStream } from 'nod
 import { join, resolve, extname, normalize } from 'node:path';
 import { spawn } from 'node:child_process';
 import { build } from './build.js';
+import { inside } from './lsp/paths.js';
 import { deploy } from './deploy.js';
 import { network } from './config.js';
 import { TYPES, chainRoutes, staticFile as file, notFound } from './routes.js';
@@ -128,6 +129,7 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
   let timer = null;
   const watcher = existsSync(src) ? watch(src, { recursive: true }, (_, file) => {
     if (!file || !/\.(java|jsc)$/.test(file)) return;
+    if (inside(resolve(src, file), join(out, 'generated'))) return;
     clearTimeout(timer);
     timer = setTimeout(() => { log(`${file} changed: rebuilding`); cycle(); }, 300);
   }) : null;

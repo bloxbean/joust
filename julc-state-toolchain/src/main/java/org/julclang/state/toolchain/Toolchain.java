@@ -396,6 +396,19 @@ public final class Toolchain {
         var diagnostics = new ArrayList<Diagnostic>();
         // 1. .jsc → Java. A .jsc 2 file's ./x.jsc imports name other files of the build, by path (ADR-0018 D9, M4); its
         //    java: imports name certified Java libraries (M4b), certified once, when the first one is needed.
+        // A lowered file and a handwritten one must never compete for the same sources entry (#199).
+        // Check before lowering so neither input order can leave an accepted manifest or a partial build.
+        var origins = new java.util.HashMap<java.nio.file.Path, String>();
+        for (String name : new java.util.TreeSet<>(files.keySet())) {
+            if (!name.endsWith(".java") && !name.endsWith(".jsc")) continue;
+            var unit = java.nio.file.Path.of(name.replace('\\', '/').replaceFirst("\\.jsc$", ".java")).normalize();
+            String previous = origins.putIfAbsent(unit, name);
+            if (previous != null) {
+                diagnostics.add(new Diagnostic(Severity.ERROR, previous + " and " + name
+                        + " both produce " + unit + ". Rename or remove one of the sources.", name, 1, 1, "toolchain", null));
+            }
+        }
+        if (hasErrors(diagnostics)) return new Result(false, List.of(), diagnostics);
         var sources = new LinkedHashMap<String, String>();
         // ADR-0018 D9: the build's .jsc files and its npm packages' libraries (M4), which import contract (M2c) and
         // library imports resolve to.

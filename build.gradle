@@ -102,6 +102,13 @@ subprojects {
 
     repositories {
         mavenLocal()
+        def mirror = providers.gradleProperty('ciCentralMirror')
+        if (mirror.isPresent()) {
+            maven {
+                url = uri(mirror.get())
+                mavenContent { releasesOnly() }
+            }
+        }
         mavenCentral()
         maven {
             url = uri("https://central.sonatype.com/repository/maven-snapshots")
