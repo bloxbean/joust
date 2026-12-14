@@ -35,9 +35,10 @@ async function deployer(root, net, rt) {
 /**
  * Deploys the build's contracts on a network and writes build/joust/deployments.<network>.json. `runtime` (a
  * joustRuntime-like factory) and `wallet` replace the runtime and the deployer's wallet: an offline test passes stubs
- * (issue #75); `joust deploy` passes neither.
+ * (issue #75). The dev server defers file reports until it publishes the staged records.
  */
-export async function deploy({ root = process.cwd(), config, networkName, log = console.log, fetchImpl, runtime, wallet: given } = {}) {
+export async function deploy({ root = process.cwd(), config, networkName, log = console.log, reportFile = log,
+  fetchImpl, runtime, wallet: given } = {}) {
   const net = await network(config, networkName);
   const bundleFile = join(root, config.out, 'contracts.json');
   if (!existsSync(bundleFile)) throw new Error('no build: run joust build first');
@@ -88,19 +89,19 @@ export async function deploy({ root = process.cwd(), config, networkName, log = 
     if (problem) {
       const kept = file.replace(/\.json$/, `.unreadable-${Date.now()}.json`);
       writeFileSync(kept, text);
-      log(`warning: ${file} could not be read (${problem}); kept as ${kept}`);
+      reportFile(`warning: ${file} could not be read (${problem}); kept as ${kept}`);
     } else {
       try {
         next = mergeDeployments(previous, current);
       } catch (e) {
         const kept = file.replace(/\.json$/, `.unmerged-${Date.now()}.json`);
         writeFileSync(kept, text);
-        log(`warning: ${file} could not be merged (${e.message}); kept as ${kept}`);
+        reportFile(`warning: ${file} could not be merged (${e.message}); kept as ${kept}`);
       }
     }
   }
   writeFileSync(file, JSON.stringify(next, null, 2) + '\n');
-  log(`wrote ${file}`);
+  reportFile(`wrote ${file}`);
   return out;
 }
 

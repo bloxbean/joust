@@ -79,10 +79,14 @@ export async function attach(config, name, { log = console.log, waitMs = 180_000
 
 /**
  * Runs the dev loop until {@code signal} aborts: build, deploy, serve; rebuild and redeploy when a contract changes.
- * Returns { url, port, close }.
+ * Returns { url, port, close }. The optional second argument lets offline tests substitute the compiler,
+ * engine files, runtime and wallet while exercising the real deploy and HTTP paths.
  */
 export async function dev({ root = process.cwd(), config, networkName, port = config.dev?.port ?? 5178, log = console.log, signal,
-  acceptAbi = false, playgroundPairTtlMs } = {}) {
+  acceptAbi = false, playgroundPairTtlMs } = {}, { compile = build, getEngineFiles = engineFiles, runtime, wallet } = {}) {
+  root = resolve(root);
+  const src = resolve(root, config.contracts);
+  if (!statSync(src, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`no contracts directory at ${src}`);
   const name = networkName ?? config.network;
   const net = await attach(config, name, { log });
   // One upstream session for everything this server reads (deploys, the prepare service, the page's /chain).
@@ -94,8 +98,7 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
   // Build and deploy, now and on every save (one run at a time; a save during a run queues one more).
   let running = null;
   let again = false;
-  let deployed = null;
-  let runtime = null;   // the prepare service over the current build and deployments
+  let live = null;   // the service and the bundle used to construct it, activated together
   async function cycle() {
     if (running) {
       again = true;
@@ -106,47 +109,54 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
         again = false;
         // ADR-0018 D12: a changed ABI manifest fails the build (the last good build keeps serving) unless dev runs with
         // --accept-abi.
+        let phase = 'build';
+        const reports = [];
         try {
           const ok = await stageDevelopment({
             out, network: name, log,
-            build: dir => build({ root, src: config.contracts, out: relative(root, dir), sourceOut: config.out, log, acceptAbi }),
+            build: dir => compile({ root, src: config.contracts, out: relative(root, dir), sourceOut: config.out, log, acceptAbi }),
             prepare: async dir => {
-              const deployments = await deploy({ root, config: { ...config, out: relative(root, dir) },
-                networkName: name, log, fetchImpl: upstream });
-              const { joustRuntime } = await import('@julclang/joust-runtime');
+              phase = 'deploy';
+              // A recovery copy or deployment record only becomes visible if publication succeeds.
+              const reportFile = message => reports.push(message.replaceAll(dir, () => out));
+              await deploy({ root, config: { ...config, out: relative(root, dir) },
+                networkName: name, log, reportFile, fetchImpl: upstream, runtime, wallet });
+              const makeRuntime = runtime ?? (await import('@julclang/joust-runtime')).joustRuntime;
               const read = f => JSON.parse(readFileSync(join(dir, f), 'utf8'));
-              const service = joustRuntime({ chainUrl: net.chain, projectId: net.projectId, fetchImpl: upstream,
-                contracts: read('contracts.json'), validators: read('validators.json'), clock: net.clock,
-                networkId: net.networkId, deployments, ttlMs: pageTtlMs(config, net) });
-              return { runtime: service, deployed: deployments };
+              // DevKit can restart between saves. Use this deployment's clock for both the service and the page.
+              const { clock, contracts: deployments } = read(`deployments.${name}.json`);
+              const bundle = { contracts: read('contracts.json'), validators: read('validators.json'), clock, deployments };
+              const { service } = makeRuntime({ chainUrl: net.chain, projectId: net.projectId, fetchImpl: upstream,
+                ...bundle, networkId: net.networkId, ttlMs: pageTtlMs(config, net) });
+              return { service, bundle };
             },
-            activate: next => { ({ deployed, runtime } = next); },
+            activate: next => { live = next; },
           });
           if (!ok) log('build failed: fix the contract and save again');
+          else for (const message of reports) log(message);
         } catch (e) {
-          log('deploy failed: ' + e.message);
+          log(phase + ' failed: ' + e.message);
         }
       } while (again);
     })().finally(() => { running = null; });
     return running;
   }
   await cycle();
-  const src = resolve(root, config.contracts);
   let timer = null;
-  const watcher = existsSync(src) ? watch(src, { recursive: true }, (_, file) => {
+  const watcher = watch(src, { recursive: true }, (_, file) => {
     if (!file || !/\.(java|jsc)$/.test(file)) return;
     if (file.split(/[/\\]/).some(part => part.startsWith('.joust-stage-'))) return;
     if (inside(resolve(src, file), join(out, 'generated'))) return;
     clearTimeout(timer);
     timer = setTimeout(() => { log(`${file} changed: rebuilding`); cycle(); }, 300);
-  }) : null;
+  });
 
   // The page: Vite when the project uses it (it proxies to this server), else the page directory's files.
   const pageDir = resolve(root, config.page ?? (existsSync(join(root, 'page')) ? 'page' : '.'));
 
   // The engine a page's worker loads: the one this server's own runtime uses. Large (about 20 MB of Wasm), so it is
   // streamed, with an ETag: a reload revalidates instead of downloading it again.
-  const engine = engineFiles();
+  const engine = getEngineFiles();
   const engineDir = engine.dir;
   function engineFile(req, res, rel) {
     const p = normalize(join(engineDir, rel));
@@ -192,16 +202,23 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
     try {
       if (await chainProxy.handle(req, res, url)) return;
       if (url.pathname === '/joust/network.json') {
-        // The engine with its hashes: the page's worker loads it as a built page does (SRI), from this server.
+        // Vite requests the entire active bundle in one response so a save cannot split its page load.
+        // Keep the original contracts URL for existing clients.
+        const inline = url.searchParams.has('bundle');
+        if (inline && !live) {
+          res.writeHead(503, { 'content-type': 'text/plain' });
+          return res.end('no deployment yet (see the dev server log)');
+        }
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ network: name, networkId: net.networkId, chain: '/chain',
           engine: { url: '/joust/engine/joust-runtime.js', integrity: { script: engine.script.integrity, wasm: engine.wasm.integrity } },
-          contracts: '/joust/contracts.json', service: '/joust/service',
-          clock: net.clock, ttlMs: pageTtlMs(config, net), explorer: net.explorer ?? null, deployments: deployed ?? {} }));
+          service: '/joust/service', ttlMs: pageTtlMs(config, net), explorer: net.explorer ?? null,
+          ...(inline ? live.bundle : { contracts: '/joust/contracts.json',
+            clock: live?.bundle.clock ?? net.clock, deployments: live?.bundle.deployments ?? {} }) }));
       }
       if (url.pathname === '/joust/service/prepare' && req.method === 'POST') {
-        if (!runtime) throw new Error('no deployment yet (see the dev server\'s log)');
-        return servePrepare(req, res, runtime.service);   // a cooldown keeps its retryAtSlot (http-prepare.js)
+        if (!live) throw new Error('no deployment yet (see the dev server\'s log)');
+        return servePrepare(req, res, live.service);   // a cooldown keeps its retryAtSlot (http-prepare.js)
       }
       if (url.pathname.startsWith('/joust/engine/')) return engineFile(req, res, url.pathname.slice('/joust/engine/'.length));
       if (url.pathname.startsWith('/joust/')) return file(res, out, url.pathname.slice('/joust/'.length));
@@ -251,7 +268,7 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
     clearInterval(refresh);
     launcher?.remove();
     await playground?.close();
-    watcher?.close();
+    watcher.close();
     clearTimeout(timer);
     await vite?.close();
     await new Promise((ok) => server.close(ok));

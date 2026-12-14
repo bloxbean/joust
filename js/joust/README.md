@@ -332,7 +332,8 @@ saved. It serves the page (with Vite when the project has it) and, for the page:
 | Path | What it serves |
 |---|---|
 | `/chain/...` | the network's chain API, proxied. A Blockfrost project id stays in the dev server and never reaches the page. |
-| `/joust/network.json` | the network, its slot clock and the current deployments |
+| `/joust/network.json` | the network, its slot clock, the contracts URL and the current deployments |
+| `/joust/network.json?bundle` | the same network with contracts and validators inline, so Vite loads one deployment in a single request |
 | `/joust/...` | the build (`contracts.json`, clients, deployments) |
 | `/dev/topup` | on a DevKit, funds a page's wallet: `POST { address, ada }` |
 
