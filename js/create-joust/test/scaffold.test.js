@@ -32,6 +32,7 @@ for (const template of TEMPLATES) {
 
       const pkg = json(dir, 'package.json');
       assert.equal(pkg.name, 'my-app');
+      assert.equal(pkg.scripts.test, 'joust test');
       const deps = Object.keys(pkg.dependencies);
       for (const d of ['@julclang/joust', '@julclang/joust-runtime', '@julclang/state-client', '@scure/bip39']) {
         assert.ok(deps.includes(d), d);
@@ -48,6 +49,8 @@ for (const template of TEMPLATES) {
       }
 
       const readme = readFileSync(join(dir, 'README.md'), 'utf8');
+      assert.match(readme, /npm test[^\n]*in-memory ledger/);
+      assert.match(readme, /node --test test\/devkit\/counter\.test\.js/);
       assert.doesNotMatch(readme, /\{\{/);
       assert.ok(readme.includes(`contracts/app/Counter.${lang}`));
       assert.ok(readme.includes(lang === 'jsc' ? "JOUST's .jsc language" : 'written in Java'));

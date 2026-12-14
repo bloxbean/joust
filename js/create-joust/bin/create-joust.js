@@ -50,13 +50,13 @@ console.log(o.template === 'node' ? `Created ${dir}: ${file} and index.js, a Nod
 
   cd ${name}
   npm install
-  npm start          # build, deploy and run index.js; needs a DevKit: yaci-devkit up --enable-yaci-store
-  npm test` : `Created ${dir}: ${file} and a page (page/) that calls it
+  npm test           # build and run the offline test
+  npm start          # build, deploy and run index.js; needs a DevKit: yaci-devkit up --enable-yaci-store` : `Created ${dir}: ${file} and a page (page/) that calls it
 
   cd ${name}
   npm install
+  npm test           # build and run the offline test
   npm run build
   npm run deploy     # needs a DevKit: yaci-devkit up --enable-yaci-store
-  npm test
   npm run dev        # the page at http://127.0.0.1:5178 (npm run dev:preview for Cardano's preview network)`);
 if (o.lang === 'jsc') console.log(`\nNote: ${LANGUAGE_PREVIEW}.`);

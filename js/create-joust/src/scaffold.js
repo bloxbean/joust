@@ -17,11 +17,10 @@ const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 
 /** ADR-0018 D14: the .jsc template is a preview, and ships its ABI manifest (a first build needs one: JSC0003). */
 const JSC_NOTE = `
-**\`.jsc\` 2 is a language preview** (ADR-0018), not to be confused with Cardano's preview network. The language and
-the compiler's output may change before it leaves preview, so the same \`Counter.jsc\` may compile to a different script
-hash in a later JOUST (milestone M1e changed once the hash of every \`.jsc\` 2 script with a generated check). Use it on DevKit and testnets, and don't
-deploy it to hold value. A deployed preview contract is rebuilt with the JOUST version recorded for it: each record of
-\`build/joust/deployments.<network>.json\` states it (\`build/\` is ignored: commit that file if you need it later).
+**\`.jsc\` is a language preview** (ADR-0018). The same \`Counter.jsc\` may compile to a different script
+hash in a later JOUST. Use it on DevKit and testnets and don't deploy it to hold value.
+To rebuild a deployed contract, use the JOUST version recorded in \`build/joust/deployments.<network>.json\`.
+Keep a copy of that file if you need it later, since Git ignores \`build/\`.
 
 \`contracts/app/Counter.abi.json\` beside the contract records how the state and the calls are encoded on chain:
 \`joust build\` fails when the encoding changes (JSC0002), until you accept the change with \`joust build --accept-abi\` and

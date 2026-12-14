@@ -27,13 +27,44 @@ through [SECURITY.md](SECURITY.md) instead, never a public issue.
 ./gradlew build -PnoDevnet          # everything except the DevKit tests (what CI's build job runs)
 ./gradlew build                     # everything; DevKit tests run if DevKit is up
 ./gradlew :examples:vault:test      # one module
-(cd js/state-client && npm ci && npm test)   # likewise js/joust-runtime and js/joust
 ```
 
 Snapshot and development builds are not signed; a release version signs unless you pass `-PskipSigning`.
 
 If a rebuilt module seems to be ignored by JuLC's source scan, stop the Gradle daemon (`./gradlew --stop`).
 [CLAUDE.md](CLAUDE.md) lists this and the other gotchas we have hit, including JuLC's Java subset.
+
+## JavaScript packages
+
+From the repository root, use the same setup script as CI. It runs `npm ci` in `js/state-client`,
+installs the other packages' pinned dependencies under `js/node_modules` and links this checkout's
+`@julclang` packages there. Run it again after any `npm install --prefix js`, which can prune the links.
+
+```sh
+bash scripts/setup-js.sh
+npm --prefix js/state-client test
+```
+
+For tests that build or run contracts, you also need the engines under `js/joust/engine` and
+`js/joust-runtime/engine`. [Fetch the matching CI build from a trusted checkout](docs/contributing/reviewing.md)
+or build them locally with GraalVM Web Image and Binaryen on `PATH`.
+
+```sh
+./gradlew :julc-state-runtime-wasm:runtimeWasm :julc-state-toolchain:toolchainWasm -PgraalvmHome="$GRAALVM_HOME"
+```
+
+Then try these offline checks. Some other suites need DevKit or a browser.
+
+```sh
+npm --prefix js/create-joust test
+(cd js/joust && node --test test/offline-ledger.test.js)
+(cd js/joust-runtime && node --test test/compat.test.js)
+(cd js/examples/counter && npm ci --ignore-scripts && npm test)
+```
+
+Inside a generated npm app, `npm test` builds and runs the offline tests. To run the separate DevKit
+test, start Yaci DevKit with Yaci Store, then run `npm run build`, `npm run deploy` and
+`node --test test/devkit/counter.test.js` in that app.
 
 ## Where things are
 
