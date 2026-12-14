@@ -29,6 +29,7 @@ const handedOver = deferredTo === SELF;
 
 const COMMANDS = {
   build: 'build [--accept-abi[=<Contract>@<committed>..<new>]] [--accept-lock] [--traces]   compile contracts/ (.java, .jsc) into build/joust/',
+  visualize: 'visualize <Contract> --output <file.html>   export an offline instance lifecycle and operation list',
   abi: 'abi diff <Contract> [--out <file>]   (<Contract>: package.Name, or a Name only one contract has) the committed ABI manifest and the one the build computes now, with their SHA-256',
   fmt: 'fmt [--check] [<file or dir>...]   format the .jsc files (contracts/ by default) in place; --check lists those that are not (exit 0 formatted, 1 not formatted, 2 refused, 3 usage)',
   test: 'test [-- <node --test args>]   build, then run test/*.test.js offline (an in-memory ledger: @julclang/joust/test)',
@@ -139,6 +140,17 @@ async function project() {
       const r = await build({ src: flag('src') ?? config.contracts, out: flag('out') ?? config.out, acceptAbi,
         acceptLock: args.includes('--accept-lock'), traces: args.includes('--traces') });
       return r.ok ? 0 : 1;
+    }
+    case 'visualize': {
+      const [, name, option, output] = args;
+      if (args.length !== 4 || !name || name.startsWith('-') || option !== '--output'
+        || output.startsWith('-') || !/\.html?$/i.test(output)) {
+        console.error('usage: joust ' + COMMANDS.visualize);
+        return 2;
+      }
+      const { visualize } = await import('../src/visualize.js');
+      await visualize({ name, output, config });
+      return 0;
     }
     case 'abi': {
       // ADR-0021 D7a: `joust abi diff <Contract>`, what Accept ABI… shows before anything is accepted. Writes nothing into

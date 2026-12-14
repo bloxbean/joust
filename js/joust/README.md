@@ -90,7 +90,20 @@ will succeed. **Recent calls** filters the session's last 20 attempts by contrac
 instance values where available (up to 4,096 characters each). The normal review shows predicted changes before
 signing. Use **History** for settlement, especially on DevKit. A new session or ledger reset clears the list.
 
-A two-identity Counter walkthrough:
+Choose **Download HTML** to share the diagram, operation names, arguments and declared policies.
+The file works offline, including its links. It omits session history, ledger data, network configuration and scripts.
+
+From an npm project you can also run the following command.
+
+```bash
+npx joust visualize app.Counter --output counter.html
+```
+
+A simple name like `Counter` works when unique. The npm command compiles the current sources in memory,
+as `abi diff` does. This previews the declaration even for an unaccepted ABI change. It does not accept changes
+or write build artifacts. The output path is relative to the project root. An existing regular HTML file is replaced.
+
+### A two-identity Counter walkthrough
 
 1. `npx joust playground` builds through the usual gates (a changed `.jsc` ABI or `joust.lock` fails unless
    `--accept-abi` or `--accept-lock` is given) and opens the page. Alice, Bob and Carol are created in the page with

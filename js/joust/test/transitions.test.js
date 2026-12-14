@@ -1,6 +1,7 @@
 // These tests run in the build job with Node built-ins alone.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { selectGraph, transitionHtml } from '../src/transition-html.js';
 import { lifecycle } from '../src/transitions.js';
 
 const description = { 'x-joust': {
@@ -33,4 +34,19 @@ test('a contract with only a destroy has no invented creation or update', () => 
   assert.deepEqual(graph.groups.map(g => g.id), ['close']);
   assert.equal(graph.name, 'One');
   assert.throws(() => lifecycle({}), /description/);
+});
+
+test('export resolves exact names, rejects ambiguous names and includes only declared metadata', () => {
+  const second = { 'x-joust': { ...description['x-joust'], package: 'other' } };
+  assert.throws(() => selectGraph([description, second], 'Vault'), /app.Vault.*other.Vault/);
+  assert.throws(() => selectGraph([description], 'Missing'), /Missing/);
+  assert.equal(selectGraph([description, second], 'app.Vault').name, 'app.Vault');
+  const page = transitionHtml(selectGraph([{ ...description, script: 'SENTINEL', 'x-joust': {
+    ...description['x-joust'], views: [{ name: '<b>name & "more"</b>' }],
+  } }], 'Vault'));
+  assert.match(page, /&lt;b&gt;name &amp;/);
+  assert.doesNotMatch(page, /<script|<b>name|SENTINEL|https?:\/\//);
+  assert.match(page, /href="#transition-update"/);
+  assert.match(page, /id="transition-update"/);
+  assert.match(page, /add\(by: Int\)/);
 });

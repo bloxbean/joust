@@ -10,6 +10,7 @@
 
 import { verifyPrepared, verifyPublication, publicationExpectation, parseTx, enterpriseAddress, walletView, addressParts,
   paymentKeyHash } from '@julclang/state-client';
+import { transitionHtml } from '../src/transition-html.js';
 import { lifecycle, diagram } from '../src/transitions.js';
 import { devWallet, DEVKIT_MNEMONIC } from '@julclang/state-client/devwallet';
 import { Wallet, NetworkType } from '@cardano-foundation/cardano-connect-with-wallet-core';
@@ -707,6 +708,11 @@ function drawTransitions() {
     h('div', { class: 'graph' }, chart,
       h('p', { text: c.selected ? 'Selected instance · ' + short(c.selected.instance) : 'No instance selected' })),
     h('p', { class: 'muted', text: 'Declared operations. Select a call to open its form. Actual results depend on inputs and ledger state.' }),
+    h('button', { type: 'button', id: 'export-transitions', text: 'Download HTML', onclick: () => {
+      const url = URL.createObjectURL(new Blob([transitionHtml(graph)], { type: 'text/html' }));
+      h('a', { href: url, download: graph.name + '.html' }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } }),
     ...graph.groups.map(g => h('div', { class: 'transition-group', id: 'transition-' + g.id, tabindex: '-1' }, h('h4', { text: g.title }), g.calls.map(link))),
     h('h4', { text: 'Recent calls · ' + graph.name }),
     trail.length ? h('div', { class: 'trail' }, trail.map(t => h('details', {},

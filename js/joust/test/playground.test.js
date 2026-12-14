@@ -610,6 +610,13 @@ for (const kind of ['java', 'jsc']) {
       const observed = await page.locator('#transitions details').first().innerText();
       assert.match(observed, /Alice: increment.*Confirmed/);
       assert.match(observed, /Before[\s\S]*"count": "0"[\s\S]*After[\s\S]*"count": "5"/);
+      const download = page.waitForEvent('download');
+      await page.click('#export-transitions');
+      const file = await download;
+      assert.equal(file.suggestedFilename(), 'app.Counter.html');
+      const html = readFileSync(await file.path(), 'utf8');
+      assert.match(html, /increment\(by/);
+      assert.doesNotMatch(html, /Alice|Recent calls|<script|#pair=/);
       await page.click('[data-transition="action:increment"]');
       // A form error is stage arguments, and nothing is prepared.
       await page.fill('[data-call="action:increment"] input[data-kind=integer]', '1.5');
