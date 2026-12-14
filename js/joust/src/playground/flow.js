@@ -1,37 +1,35 @@
 // A playground call driven in Node exactly as the page drives it (ADR-0024 D7): prerequisites and publications checked
 // by check.js, the call prepared by the session's dev host, checked (verifyHostResult over the pinned anchors, the
-// shared verifiers included), signed by every required identity, submitted. Tests of M4's call kinds use it.
+// shared verifiers included), signed by every required identity, submitted. Used by scenario replay and the M4 tests.
 
-import assert from 'node:assert/strict';
-import { anchorsOf, checkPublication, pageCheck } from '../../playground/check.js';
+import { parseTx, publicationExpectation, verifyPublication } from '@julclang/state-client';
+import { assemble } from '@julclang/state-client/ledger';
+import { engineVerifiers } from './server.js';
+import { anchorsOf, checkPublication, pageCheck, snapToUtxo } from '../../playground/check.js';
 
-export const MAX_FEE = 5_000_000n;
+const MAX_FEE = 5_000_000n;
+const bySession = new WeakMap();
 
 /** The anchors the page derives for a contract of a session's pinned build (its server's `contract` route). */
 export async function anchorsFor(s, contract) {
+  if (!bySession.has(s)) bySession.set(s, new Map());
+  const cache = bySession.get(s);
+  if (cache.has(contract)) return cache.get(contract);
   const entry = s.entries.find((e) => JSON.parse(e.description).preamble?.title === contract);
-  assert.ok(entry, `${contract} is in the build`);
-  let verifiers = s.verifiers;
-  if (!verifiers) {
-    const e = await (await import('@julclang/joust-runtime')).loadEngine();
-    verifiers = {};
-    for (const [k, v] of [['outputVerifier', 'OutputVerifier'], ['mapVerifier', 'MapVerifier']]) {
-      verifiers[k] = (await e.joust.validatorScript({ validator: v })).cborHex;
-    }
-  }
-  return anchorsOf({ description: JSON.parse(entry.description), script: entry.script, verifiers });
+  if (!entry) throw new Error('Unknown contract ' + contract);
+  const verifiers = s.verifiers ?? await engineVerifiers(null, s.engineFiles);
+  const anchors = anchorsOf({ description: JSON.parse(entry.description), script: entry.script, verifiers });
+  cache.set(contract, anchors);
+  return anchors;
 }
 
 export async function snapshotsOf(s, cbor) {
-  const { parseTx } = await import('@julclang/state-client');
   const tx = parseTx(cbor);
   return s.outputs([...new Set([...tx.inputs, ...tx.referenceInputs, ...tx.collateral].map((i) => (typeof i === 'string' ? i : i.ref)))]);
 }
 
 /** Every signer's witnesses on the body (the caller first), assembled. */
-export async function signedBy(wallets, prepared) {
-  const { assemble, ledgerTx } = await import('@julclang/state-client/ledger');
-  void ledgerTx;
+async function signedBy(wallets, prepared) {
   let cbor = prepared.cbor;
   for (const w of wallets) cbor = assemble(cbor, await w.signTx(prepared.cbor, true)).cbor;
   return cbor;
@@ -41,23 +39,31 @@ export async function signedBy(wallets, prepared) {
 export async function publishAll(s, contract, payer) {
   const anchors = await anchorsFor(s, contract);
   const params = await s.protocolParams();
-  for (let round = 0; round < 8; round++) {
+  for (let round = 0; round < 6; round++) {
     const missing = await s.prerequisites(contract);
     if (!missing.length) return;
     const p = missing[0];
     const r = await s.publish(contract, p.id, payer.address);
     if (!r?.prepared) continue;
-    const { publicationExpectation } = await import('@julclang/state-client');
     const { expected } = publicationExpectation({ prerequisite: p, anchors, networkId: 0 });
     const hash = p.id.split(':')[1];
-    const node = { scriptsAt: {}, registrations: { [hash]: await s.registered(hash) } };
-    if (expected?.target) node.scriptsAt[expected.target] = (await s.utxos(expected.target)).map((u) => u.reference_script_hash).filter(Boolean);
+    const scriptsAt = async addr => (await s.utxos(addr)).map(u => u.reference_script_hash).filter(Boolean);
+    const registration = scriptHash => s.registered(scriptHash);
+    const node = { scriptsAt: {}, registrations: {} };
+    if (expected?.target) node.scriptsAt[expected.target] = await scriptsAt(expected.target);
+    if (/^[0-9a-f]{56}$/.test(hash)) node.registrations[hash] = await registration(hash);
+    const snapshots = await snapshotsOf(s, r.prepared.cbor);
     const checked = checkPublication({ result: r, contract, prerequisite: p.id, address: payer.address, anchors,
-      snapshots: await snapshotsOf(s, r.prepared.cbor), node, params, maxFee: MAX_FEE });
-    assert.deepEqual(checked.sites, [], `the publication ${p.id}`);
-    await s.submit(r.prepared.reservation, await signedBy([payer], r.prepared));
+      snapshots, node, params, maxFee: MAX_FEE });
+    if (checked.problems.length) throw new Error('Publication refused: ' + checked.sites.join(', '));
+    const utxo = async ref => snapshots[ref] ? snapToUtxo(snapshots[ref]) : null;
+    const verified = await verifyPublication({ prepared: r.prepared, prerequisite: p, anchors, contract, payer: payer.address,
+      networkId: 0, now: r.now, ttlSlots: r.ttlSlots, chain: { params, utxo, scriptsAt, registration }, limits: { maxFee: MAX_FEE } });
+    if (verified.problems.length) throw new Error('Publication refused: ' + verified.problems.join(', '));
+    const receipt = await s.submit(r.prepared.reservation, await signedBy([payer], r.prepared));
+    if (receipt.settlement) throw new Error('Publication settlement failed');
   }
-  assert.fail('the prerequisites did not settle');
+  throw new Error('The prerequisites did not settle');
 }
 
 /**
@@ -68,7 +74,7 @@ export async function run(s, call, { caller, cosigners = [], pageLimits } = {}) 
   const anchors = await anchorsFor(s, call.contract);
   const params = await s.protocolParams();
   const request = { ...call, address: caller.address };
-  if (cosigners.length) request.cosigners = cosigners.map((w) => w.keyHash);
+  if (cosigners.length) request.cosigners = cosigners.map((w) => w.keyHash).sort();
   const r = await s.prepare(request);
   const x = anchors.description['x-joust'];
   const meta = [...x.actions, ...x.creations].find((m) => m.kind === request.kind && m.name === request.method);
@@ -77,7 +83,7 @@ export async function run(s, call, { caller, cosigners = [], pageLimits } = {}) 
     signer: { address: caller.address, keyHash: caller.keyHash }, walletUtxos: await s.utxos(caller.address) });
   if (checked.problems.length) {
     await s.discard(r.prepared.reservation).catch(() => {});
-    throw Object.assign(new Error('refused: ' + checked.problems.join('; ')), { problems: checked.problems });
+    throw Object.assign(new Error('refused: ' + checked.problems.join('; ')), { stage: 'verification', code: 'refused', problems: checked.problems });
   }
   const res = await s.submit(r.prepared.reservation, await signedBy([caller, ...cosigners], r.prepared));
   return { res, report: checked.report, prepared: r.prepared };

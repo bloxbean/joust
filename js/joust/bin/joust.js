@@ -29,6 +29,7 @@ const handedOver = deferredTo === SELF;
 
 const COMMANDS = {
   build: 'build [--accept-abi[=<Contract>@<committed>..<new>]] [--accept-lock] [--traces]   compile contracts/ (.java, .jsc) into build/joust/',
+  scenario: 'scenario replay <file.json> | scenario test [dir] [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>]   replay Playground scenarios offline',
   visualize: 'visualize <Contract> --output <file.html>   export an offline instance lifecycle and operation list',
   abi: 'abi diff <Contract> [--out <file>]   (<Contract>: package.Name, or a Name only one contract has) the committed ABI manifest and the one the build computes now, with their SHA-256',
   fmt: 'fmt [--check] [<file or dir>...]   format the .jsc files (contracts/ by default) in place; --check lists those that are not (exit 0 formatted, 1 not formatted, 2 refused, 3 usage)',
@@ -84,8 +85,8 @@ async function project() {
     return 2;
   }
   if (p.kind === 'gradle') {
-    // Both commands use the playground's Gradle snapshot and the build's own wrapper.
-    if (cmd !== 'playground' && cmd !== 'visualize') {
+    // These commands use the playground's Gradle snapshot and the build's own wrapper.
+    if (!['playground', 'visualize', 'scenario'].includes(cmd)) {
       console.error(`joust: ${p.root} is a Gradle build; this is the npm joust. Use ./gradlew (or the native joust:`
         + ' brew install bloxbean/tap/joust).');
       return 2;
@@ -139,6 +140,10 @@ async function project() {
       const r = await build({ src: flag('src') ?? config.contracts, out: flag('out') ?? config.out, acceptAbi,
         acceptLock: args.includes('--accept-lock'), traces: args.includes('--traces') });
       return r.ok ? 0 : 1;
+    }
+    case 'scenario': {
+      const { scenarioCommand } = await import('../src/scenarios.js');
+      return scenarioCommand(args.slice(1), config, p.kind === 'gradle');
     }
     case 'visualize': {
       const [, name, option, output] = args;

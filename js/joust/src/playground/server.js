@@ -82,7 +82,7 @@ const CONTRACT = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
  * ({@code pinned}); {} otherwise, or if none is at hand. Never compared with the files on disk now: those may have
  * changed (an upgrade) while the loaded engine still answers with the old scripts.
  */
-async function engineVerifiers(engine, pinned, log = () => {}) {
+export async function engineVerifiers(engine, pinned, log = () => {}) {
   let rt;
   try {
     rt = await import('@julclang/joust-runtime');

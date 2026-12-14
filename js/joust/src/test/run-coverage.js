@@ -48,10 +48,9 @@ function writeReports(out, contracts) {
   }
 }
 
-// One private directory per invocation. Node can run test files in separate processes, and
-// test output may be redirected to an arbitrary reporter. Keep events off stdout.
-export function withCoverage(build, run, out, { merge, minimum }) {
-  let contracts = build.map(c => contractCoverage(lifecycle(JSON.parse(c.descriptionJson)), scriptDigest(c.scriptCborHex)))
+// Scenario sessions run in this process. Node test workers feed the same collector via journals.
+export function coverageRun(entries, out, { merge, minimum }) {
+  let contracts = entries.map(c => contractCoverage(lifecycle(JSON.parse(c.description)), scriptDigest(c.script)))
     .sort((a, b) => a.name.localeCompare(b.name, 'en'));
   for (const file of merge) {
     const report = JSON.parse(readFileSync(file, 'utf8'));
@@ -60,17 +59,11 @@ export function withCoverage(build, run, out, { merge, minimum }) {
     contracts = contracts.map(c => readCoverage(report, c));
   }
   const byName = new Map(contracts.map(c => [c.name, c]));
-  const dir = mkdtempSync(join(tmpdir(), 'joust-coverage-'));
-  try {
-    const status = run({ JOUST_COVERAGE_DIR: dir });
-    for (const file of readdirSync(dir)) {
-      for (const line of readFileSync(join(dir, file), 'utf8').split('\n')) {
-        if (!line) continue;
-        const event = JSON.parse(line);
-        const contract = byName.get(event.contract);
-        if (contract) countEvent(contract, event);
-      }
-    }
+  function observe(event) {
+    const contract = byName.get(event.contract);
+    if (contract) countEvent(contract, event);
+  }
+  function finish(status) {
     console.log('\nTransition coverage · ' + label(summary(contracts)));
     for (const c of contracts) {
       console.log(c.name + ' · ' + label(summary([c])));
@@ -84,6 +77,24 @@ export function withCoverage(build, run, out, { merge, minimum }) {
       return status || 1;
     }
     return status;
+  }
+  return { observe, finish };
+}
+
+// One private directory per invocation. Node can run test files in separate processes, and
+// test output may be redirected to an arbitrary reporter. Keep events off stdout.
+export function withCoverage(build, run, out, options) {
+  const coverage = coverageRun(build.map(c => ({ description: c.descriptionJson, script: c.scriptCborHex })), out, options);
+  const dir = mkdtempSync(join(tmpdir(), 'joust-coverage-'));
+  try {
+    const status = run({ JOUST_COVERAGE_DIR: dir });
+    for (const file of readdirSync(dir)) {
+      for (const line of readFileSync(join(dir, file), 'utf8').split('\n')) {
+        if (!line) continue;
+        coverage.observe(JSON.parse(line));
+      }
+    }
+    return coverage.finish(status);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

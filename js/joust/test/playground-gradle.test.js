@@ -1112,6 +1112,11 @@ describe('ADR-0024 Q1: the native joust playground in a Gradle project', { skip:
       assert.match(exported, /app.Counter/);
       assert.match(exported, /increment\(by/);
       assert.doesNotMatch(exported, /<script|#pair=/);
+      const fixture = join(repo, 'js/create-joust/template/scenarios/counter.json');
+      const replay = spawnSync(CLI, ['scenario', 'replay', fixture, '--min-coverage', '100'],
+        { cwd: dir, env: { ...process.env, JOUST_PLAYGROUND_HOME: home }, encoding: 'utf8' });
+      assert.equal(replay.status, 0, replay.stderr + replay.stdout);
+      assert.match(replay.stdout, /Transition coverage · 4\/4/);
       const second = await start();
       try {
         assert.doesNotMatch(second.out(), /installing/);

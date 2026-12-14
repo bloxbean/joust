@@ -435,6 +435,20 @@ meant. A scenario from another build is allowed, with a warning that names the c
 Limits: a scenario is at most 1 MiB, 16 identities and 500 steps. A session that kept an earlier ledger cannot be
 exported.
 
+### Run your scenario in CI
+
+Save the download as `scenarios/counter.json` in an npm project and try it locally.
+
+```sh
+npx joust scenario replay scenarios/counter.json
+npx joust scenario test --coverage
+```
+
+The second command replays all the JSON fixtures in `scenarios/` on separate offline ledgers.
+Use `joust scenario test --coverage` in Gradle projects. To check a specific value, add
+`expectState` to a confirmed step before importing it or running it in CI.
+See [scenario tests](/reference/joust-cli/#scenario-tests) for a worked example.
+
 ## Special calls
 
 - **`@Quorum` calls** show a **co-signers** field: tick the identities that co-sign. Each one approves and signs the

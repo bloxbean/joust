@@ -58,7 +58,7 @@ final class Playground {
         this.versions = versions;
     }
 
-    /** Runs the cached package's playground or visualize command in {@code project} (the Gradle project's directory). */
+    /** Runs the cached package's playground, visualize or scenario command in {@code project} (the Gradle project's directory). */
     int run(Path project, List<String> args) {
         String command = "joust " + args.get(0);
         try {

@@ -30,6 +30,7 @@ Every command reads `joust.config.json` from the working directory (see [`joust.
 | `joust build` | `--src <dir>` (default config `contracts`), `--out <dir>` (default config `out`), `--accept-abi`, `--accept-lock`, `--traces` | compiles every `.java` and `.jsc` file under the source folder into the output folder, with the libraries of the project's npm packages (`joust-lib/`); exits 1 on a compile error, on a `.jsc` ABI manifest that is missing or changed unless `--accept-abi` writes it ([the ABI manifest](/languages/jsc/#the-abi-manifest)), or on a library from a package that `joust.lock` does not pin at its hash unless `--accept-lock` writes it ([library packages](/languages/jsc-reference/#library-packages-and-joustlock)). `--traces` keeps the contracts' traces in the scripts (larger scripts; for debugging) |
 | `joust fmt` | `[--check]`, `[<file or dir>...]` (default: the configured contracts directory, only inside the project) | formats `.jsc` files in place, changing only whitespace (style version 1: [editors](/languages/editors/)). A file that does not parse, is not valid UTF-8, or is read-only is refused and left as it was; a formatted file keeps its permissions. `--check` writes nothing and lists the files that are not formatted. Exits 0 formatted (with `--check`: already was), 1 not formatted (`--check`), 2 a file refused, 3 a usage error. Gradle projects use `JscMain --fmt [--check]`, with the same codes |
 | `joust test` | `[--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>] [-- <node --test args>]` | builds, then runs `test/*.test.js` with Node's test runner (one file at a time). Tests that use `@julclang/joust/test` run offline: see [offline tests](#offline-tests) |
+| `joust scenario` | `replay <file.json>` or `test [dir]`, with optional coverage flags | [Replay Playground scenarios](#scenario-tests) offline in npm or Gradle projects |
 | `joust deploy` | `--network <name>` | publishes each contract's reference script (once) and writes `<out>/deployments.<network>.json` |
 | `joust dev` | `--network <name>`, `--port <port>` (default config `dev.port`, else 5178), `--accept-abi` | attaches to the chain (starting it with the network's `start` command if needed), builds, deploys, serves the page; rebuilds and redeploys on save |
 | `joust serve` | `--network <name>`, `--dir <dir>` (default `dist`), `--port <port>` (default as `dev`) | serves a built page as static files, with the chain API at `/chain` and on DevKit the faucet |
@@ -38,7 +39,7 @@ Every command reads `joust.config.json` from the working directory (see [`joust.
 | `joust playground` | `--mode offline\|devkit` (default `offline`), `--network <name>` (with `--mode devkit`), `--port <port>`, `--accept-abi`, `--accept-lock`, `--no-open` | builds, then opens a browser playground for every contract: test identities, a form per call, an offline ledger or Yaci DevKit. In a Gradle project it runs `./gradlew build joustHostSpec` and the JVM dev host. See [The playground](/apps/playground/) |
 | `joust new` | | prints the `npm create joust` command to run (Gradle projects come from the native `joust`); creates nothing |
 
-In a project, a project command (`build`, `test`, `deploy`, `dev`, `serve`, `playground`) runs at the project's root (the nearest directory
+In a project, a project command (`build`, `test`, `deploy`, `dev`, `serve`, `playground`, `scenario`) runs at the project's root (the nearest directory
 with `joust.config.json`, or a `package.json` that depends on `@julclang/joust`), and by the project's own
 `@julclang/joust`: a global or other copy hands over to it, as [the native `joust`](#the-native-joust) does.
 
@@ -115,6 +116,56 @@ Store, Ogmios) refuses to start under it.
 
 The template's `test/counter.test.js` is such a test: `npm test` runs `joust test`. Its DevKit test is in `test/devkit/`.
 
+### Scenario tests
+
+Use a saved [Playground scenario](/apps/playground/#scenarios) as a regression test. Export an offline
+session and commit its JSON file under `scenarios/`. New npm projects include `scenarios/counter.json`.
+
+```sh
+npx joust scenario replay scenarios/counter.json
+npx joust scenario test --coverage
+npx joust scenario test scenarios/checkout --min-coverage 80
+```
+
+Use `joust` in place of `npx joust` in a Gradle project. The native command uses the same pinned package
+and verified `build joustHostSpec` snapshot as the Playground. In npm projects the dev host reads
+`build/joust`, so keep the default output directory. Each suite builds the project, then starts a fresh
+offline ledger and host for each file. No DevKit, browser or funded account is needed.
+
+- **replay** takes one file and prints each call's outcome.
+- **test** scans a directory recursively for `.json` files in sorted order. The default is `scenarios/`.
+  Paths start at the project root. Keep unrelated JSON outside the directory.
+- Both commands accept `--coverage`, `--min-coverage` and `--merge-coverage`. They use the same
+  [reports and thresholds](#transition-coverage) as offline tests. Save the JSON before the next run
+  if you want to combine both suites.
+- CI gets a non-zero exit for an empty suite, an invalid file, a different outcome, a failed assertion
+  or a missed coverage minimum. A different build fingerprint produces a warning so you can test changes.
+
+#### Check a state change
+
+The exported `expect` checks confirmation or the refusal's stage and code. To check values too, add
+`expectState` to a confirmed step. This example expects the new count to be five.
+
+```json
+{
+  "as": "Bob",
+  "call": {
+    "contract": "app.Counter",
+    "kind": "action",
+    "method": "increment",
+    "instance": { "$created": 0 },
+    "args": { "by": "5" }
+  },
+  "expect": "confirmed",
+  "expectState": { "count": "5" }
+}
+```
+
+The runner checks the parent instance after the call. Use the field names and JSON values shown by
+the Playground, including strings for integers. Only named fields are compared. Lists must match
+in length and order. Use this assertion while the instance is live. The CLI reports step numbers
+starting at 1, while `$created` refers to the zero-based step index, including any time advances.
+
 ### Transition coverage
 
 To find missing tests in an npm project, run the offline tests with coverage.
@@ -142,7 +193,7 @@ npx joust test --merge-coverage creation.json -- --test-name-pattern=close
 
 Use one `--merge-coverage` per saved file. Counts add, so use disjoint runs. JOUST checks the contract set,
 compiled script digests and method signatures and recalculates the totals. Paths start at the npm project root.
-Gradle projects run their own JVM tests and can use the Playground's offline session counts.
+Gradle projects can measure scenario coverage with `joust scenario test --coverage`. JVM unit tests run separately.
 
 #### Set a minimum in CI
 

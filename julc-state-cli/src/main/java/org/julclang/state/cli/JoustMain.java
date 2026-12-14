@@ -35,6 +35,7 @@ public final class JoustMain {
         COMMANDS.put("deploy", "deploy      npm: publish the reference scripts to a network (--network <name>)");
         COMMANDS.put("dev", "dev         npm: attach to a network, build, deploy, rebuild on save, serve the page");
         COMMANDS.put("serve", "serve       npm: serve a built page with the chain API proxied");
+        COMMANDS.put("scenario", "scenario replay <file.json> | scenario test [dir] [--coverage] [--min-coverage <percent>]   replay Playground scenarios offline");
         COMMANDS.put("visualize", "visualize <Contract> --output <file.html>   export a standalone transition diagram (npm and Gradle)");
         COMMANDS.put("playground", "playground  a browser playground, offline or on Yaci DevKit (--mode devkit): npm and Gradle (Gradle: Node.js 22+, ./gradlew build joustHostSpec)");
         COMMANDS.put("version", "version     this joust's version, and the npm project's @julclang/joust");
@@ -118,7 +119,7 @@ public final class JoustMain {
         out.println();
         out.println("In an npm project, every command but new, version and help goes to the project's own");
         out.println("@julclang/joust (node_modules), so it does exactly what npm run would. In a Gradle build, build, test");
-        out.println("and run go to its ./gradlew; playground and visualize run this joust's own @julclang/joust (installed once into");
+        out.println("and run go to its ./gradlew; playground, visualize and scenario run this joust's own @julclang/joust (installed once into");
         out.println("~/.joust/playground/<version>) over the build. https://github.com/bloxbean/joust");
         return 0;
     }
@@ -259,7 +260,7 @@ public final class JoustMain {
         String cmd = args.get(0);
         // ADR-0024 D3, Q1: the playground server of this joust's own version, from the per-user cache, in the project
         // directory (it runs ./gradlew build joustHostSpec itself).
-        if (cmd.equals("playground") || cmd.equals("visualize")) {
+        if (List.of("playground", "visualize", "scenario").contains(cmd)) {
             return new Playground(sys, versions).run(buildDir, args);
         }
         if (!List.of("build", "test", "run").contains(cmd)) {
@@ -267,7 +268,7 @@ public final class JoustMain {
                 sys.err().println("joust: '" + cmd + "' is a command of npm projects (the npm joust). In a Gradle"
                         + " project, deploy from Java: ./gradlew run runs the DevKit demo (CounterMain).");
             } else {
-                sys.err().println("joust: in a Gradle build, the native joust runs build, test, run, playground and visualize (./gradlew"
+                sys.err().println("joust: in a Gradle build, the native joust runs build, test, run, playground, visualize and scenario (./gradlew"
                         + " <task> otherwise). See joust help.");
             }
             return USAGE;

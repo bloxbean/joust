@@ -1,0 +1,29 @@
+{
+  "scenario": 1,
+  "identities": ["Alice", "Bob"],
+  "steps": [
+    {
+      "as": "Alice",
+      "call": { "contract": "app.Counter", "kind": "init", "method": "init", "args": {} },
+      "expect": "confirmed",
+      "expectState": { "count": "0" }
+    },
+    {
+      "as": "Bob",
+      "call": { "contract": "app.Counter", "kind": "action", "method": "increment", "instance": { "$created": 0 }, "args": { "by": "5" } },
+      "expect": "confirmed",
+      "expectState": { "count": "5" }
+    },
+    {
+      "as": "Alice",
+      "call": { "contract": "app.Counter", "kind": "action", "method": "reset", "instance": { "$created": 0 }, "args": {} },
+      "expect": "confirmed",
+      "expectState": { "count": "0" }
+    },
+    {
+      "as": "Alice",
+      "call": { "contract": "app.Counter", "kind": "destroy", "method": "close", "instance": { "$created": 0 }, "args": {} },
+      "expect": "confirmed"
+    }
+  ]
+}

@@ -21,6 +21,21 @@ project's root, pins each one the build uses by the hash of its on-chain sources
 the only part of a package the build compiles); a build with a library that is not pinned, or that changed, fails until
 it is accepted with `joust build --accept-lock` (ADR-0018 J12). `joust build --traces` keeps the contracts' traces in the scripts.
 
+## Scenario regression tests
+
+Save a Playground **Export scenario** download under `scenarios/` or use the starter Counter fixture.
+
+```sh
+npx joust scenario replay scenarios/counter.json
+npx joust scenario test --coverage
+```
+
+The suite runs each JSON file in that directory and its subdirectories on a fresh offline ledger.
+It checks confirmations and the stage and code of expected refusals. Add `"expectState": { "count": "5" }`
+to a confirmed step to check selected instance fields. Mismatches fail the command and identify the file
+and step. Use the default `build/joust` output directory for the npm dev host. For Gradle projects,
+use `joust scenario test` through the native CLI.
+
 ## Transition coverage
 
 Run `npx joust test --coverage` in an npm project. Each run starts fresh and combines all its

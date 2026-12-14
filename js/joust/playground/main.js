@@ -20,7 +20,7 @@ import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english';
 import { classify, encode, render, unsupportedPaths, FormError } from './form.js';
 import { anchorsOf, checkPublication, pageCheck, snapToUtxo, isKeyedRequest, foreignPayerInput } from './check.js';
-import { symbolic, concrete, outcomeOf, sameOutcome, exportScenario, importScenario, quorumKeyNames, recanonical } from './scenario.js';
+import { symbolic, concrete, outcomeOf, sameOutcome, exportScenario, importScenario, quorumKeyNames, restoreMaps, stateMismatch } from './scenario.js';
 import { operationId, operationRequest, reconcile as reconcileAttempts, decide, safeSlot, releasable, keyedRefusal, opDone } from './operations.js';
 
 const ADA = 1_000_000n;
@@ -1453,9 +1453,7 @@ async function replay(text) {
         }
         if (state.contract?.name !== call.contract) await selectContract(call.contract);
         const meta = metaOf(state.contract.description, call);
-        // Map arguments back in canonical key order (new key hashes may sort differently); positions and roles as recorded.
-        const defs = state.contract.description.definitions;
-        for (const a of meta?.args ?? []) if (call.args && a.name in call.args) call.args[a.name] = recanonical(call.args[a.name], classify(a.schema, defs, 'args.' + a.name));
+        restoreMaps(call, meta, state.contract.description);
         const cosigners = state.identities.filter((x) => (call.cosigners ?? []).includes(x.keyHash));
         delete call.cosigners;
         if (call.instance) state.instance = call.instance;
@@ -1466,8 +1464,14 @@ async function replay(text) {
         record({ label, outcome: 'failed', stage: e.stage, code: e.code, message: e.message });
       }
       created.push(id);
-      const same = sameOutcome(outcome, st.expect);
+      const mismatch = outcome === 'confirmed' && st.expectState
+        ? stateMismatch(concrete(st.expectState, state.identities, created), state.contract?.selected?.value) : null;
+      const same = !mismatch && sameOutcome(outcome, st.expect);
       results.push(same);
+      if (mismatch) {
+        note(`${label}: unexpected value at ${mismatch}`, 'error');
+        continue;
+      }
       note(`${label}: ${same ? 'the same outcome' : `ANOTHER outcome (expected ${JSON.stringify(st.expect)}, got ${JSON.stringify(outcome)})`}`, same ? 'ok' : 'error');
     }
   } finally {

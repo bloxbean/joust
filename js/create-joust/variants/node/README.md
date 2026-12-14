@@ -6,6 +6,7 @@ deploys and calls it. Built and used with npm only: no JDK or GraalVM.
 ```sh
 npm install
 npm start          # build, deploy and run index.js on a local Yaci DevKit
+npx joust scenario test --coverage  # replay scenarios/counter.json and check the expected count
 npm test           # joust test: the same calls, offline (an in-memory ledger; no DevKit)
 ```
 

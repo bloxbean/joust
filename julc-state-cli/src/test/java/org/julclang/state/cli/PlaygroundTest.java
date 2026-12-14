@@ -85,6 +85,16 @@ class PlaygroundTest {
     }
 
     @Test
+    void scenarioTestUsesThePinnedPackageAndPreservesCoverageOptions() {
+        FakeSys s = sys(project);
+        s.onRun = r -> fakeInstall(r, "0.1.0-pre1-rc8");
+        assertThat(new JoustMain(s, RELEASE).run(new String[]{"scenario", "test", "--min-coverage", "80"})).isZero();
+        assertThat(s.runs.get(1).command()).containsExactly(node.toString(),
+                Playground.bin(home.resolve("0.1.0-pre1-rc8")).toString(), "scenario", "test", "--min-coverage", "80");
+        assertThat(s.runs.get(1).dir()).isEqualTo(project);
+    }
+
+    @Test
     void visualizeUsesTheSamePinnedPackageAndPassesThroughTheCommand() {
         FakeSys s = sys(project);
         s.onRun = r -> fakeInstall(r, "0.1.0-pre1-rc8");
@@ -210,7 +220,7 @@ class PlaygroundTest {
         assertThat(new JoustMain(other, RELEASE).run(new String[]{"deploy"})).isEqualTo(JoustMain.USAGE);
         FakeSys unknown = sys(project);
         new JoustMain(unknown, RELEASE).run(new String[]{"lint"});
-        assertThat(unknown.errText()).contains("build, test, run, playground and visualize");
+        assertThat(unknown.errText()).contains("build, test, run, playground, visualize and scenario");
     }
 
     /** The one cache directory whose name starts with {@code prefix}. */
