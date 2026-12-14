@@ -541,11 +541,11 @@ export function memoryLedger({ engine, zeroTimeMs = Math.floor(Date.now() / 1000
         if (txs.has(v.hash)) return v.hash;
         try {
           await check(cbor, v, { untimedWindow });
+          apply(cbor, v);
         } catch (error) {
-          recorder?.settle(v.hash, 'rejected');
+          if (error instanceof LedgerRefusal) recorder?.settle(v.hash, 'rejected');
           throw error;
         }
-        apply(cbor, v);
         recorder?.settle(v.hash, 'confirmed');
         return v.hash;
       });
@@ -571,6 +571,7 @@ export function memoryLedger({ engine, zeroTimeMs = Math.floor(Date.now() / 1000
 /**
  * Offline tests: the runtime engine, an in-memory ledger, and a runtime over it (joustRuntime: generated clients take
  * its options, as on a chain). Optional synchronous onTransition receives contract, scriptDigest, key and outcome.
+ * An observer exception emits a warning and leaves the call result unchanged.
  * {@code contracts}: build/joust/contracts.json (joust build).
  */
 export async function offline({ contracts, validators, engine, onTransition, attacks = true, ttlMs = 60_000 } = {}) {

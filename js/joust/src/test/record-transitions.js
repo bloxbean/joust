@@ -33,7 +33,8 @@ export function recordTransitions(contracts, emit, hashOf) {
     settle(hash, outcome) {
       const calls = pending.get(hash);
       if (!calls) return;
-      pending.delete(hash);
+      // A new witness can fix a rejection without changing the prepared body hash.
+      if (outcome === 'confirmed') pending.delete(hash);
       publish(calls, outcome);
     },
   };
@@ -42,10 +43,15 @@ export function recordTransitions(contracts, emit, hashOf) {
 // A separate journal for each offline ledger prevents interleaved writes across workers.
 export function testObserver(observer) {
   const dir = process.env.JOUST_COVERAGE_DIR;
-  if (!dir) return observer;
-  const file = join(dir, randomUUID() + '.jsonl');
+  if (!dir && !observer) return;
+  const file = dir && join(dir, randomUUID() + '.jsonl');
   return event => {
-    appendFileSync(file, JSON.stringify(event) + '\n');
-    observer?.(event);
+    if (file) appendFileSync(file, JSON.stringify(event) + '\n');
+    // An optional observer must not replace a refusal or make an applied transaction appear to fail.
+    try {
+      observer?.(event);
+    } catch {
+      process.emitWarning('onTransition threw while observing a ' + event.outcome + ' call');
+    }
   };
 }
