@@ -91,9 +91,9 @@ async function replayCall(s, step, identities, created, coverage, measure) {
   if (coverage || measure) {
     const entry = s.entries.find(e => JSON.parse(e.description).preamble.title === call.contract);
     const digest = scriptDigest(entry.script);
-    if (result && measure) measure(digest, { ...s.ledger.cost(result.res.txHash), scriptBytes: unwrapScript(entry.script).length / 2 });
     coverage?.observe({ contract: call.contract, key: call.kind + ':' + call.method, scriptDigest: digest,
       outcome: result ? 'confirmed' : 'rejected' });
+    if (result && measure) measure(digest, { ...s.ledger.cost(result.res.txHash), scriptBytes: unwrapScript(entry.script).length / 2 });
   }
   const describe = x => x === 'confirmed' ? x : x.stage + '/' + x.code;
   if (!sameOutcome(outcome, step.expect)) throw new Error('expected ' + describe(step.expect) + ', got ' + describe(outcome));
@@ -120,7 +120,15 @@ export async function replayScenario(s, file, scenario, coverage, verbose, profi
       continue;
     }
     try {
-      const measure = profile && ((digest, cost) => profile.observe(file, scenario, index, digest, cost));
+      const measure = profile && ((digest, cost) => {
+        // Reporting failures must not skip state or outcome assertions on a confirmed call.
+        try {
+          profile.observe(file, scenario, index, digest, cost);
+        } catch (error) {
+          console.error(label + ' profile: ' + error.message);
+          passed = false;
+        }
+      });
       const outcome = await replayCall(s, step, identities, created, coverage, measure);
       if (verbose) console.log(label + ' ' + outcome);
     } catch (error) {
