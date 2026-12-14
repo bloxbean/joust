@@ -79,6 +79,7 @@ class HostSpecConsumerTest {
 
     GradleRunner runner(String... tasks) {
         var args = new ArrayList<>(List.of(tasks));
+        args.add("--offline");
         args.add("-PtestRepo=" + System.getProperty("joust.hostSpec.repository"));
         args.add("-PjoustVersion=" + VERSION);
         return GradleRunner.create().withTestKitDir(testKit.toFile()).withProjectDir(project.toFile()).withPluginClasspath().withArguments(args);
@@ -98,6 +99,9 @@ class HostSpecConsumerTest {
         assertTrue(app.contains(project.resolve("build/custom/classes").toString()));
         assertFalse(Files.exists(project.resolve("build/custom/resources")));
         assertTrue(app.contains(project.resolve("local.jar").toString()));
+        // A transitive dependency must come from the outer build's staged graph (#158).
+        Path jackson = Path.of(System.getProperty("joust.hostSpec.repository"), "com/fasterxml/jackson/core/jackson-databind");
+        assertTrue(app.stream().map(Path::of).anyMatch(path -> path.startsWith(jackson)), app.toString());
         var names = app.stream().map(p -> Path.of(p).getFileName().toString()).toList();
         assertTrue(names.containsAll(List.of("forced-2.jar", "replacement-1.jar")));
         assertFalse(names.contains("forced-1.jar"));

@@ -266,8 +266,14 @@ Some failures differ from the JVM host's:
 
 Run `./gradlew :julc-state-gradle-plugin:check :julc-state-host:check`. The plugin tests inject the plugin with
 Gradle TestKit. Its `hostSpecTestRepository` task stages this build's jars, on-chain classifier, generated POMs and
-Gradle module metadata under the plugin's build directory. Third-party dependencies resolve from the consumer's
-repositories. The host's normal JUnit suite replays every plain and owned recording over the wire; the gate requires them to cover Counter's init, action and destroy, Bank's init and action, and Bank's owned init, action and destroy (it checks coverage, not a count, so a re-recorded flow of another length still passes). The plugin check also depends on it.
+Gradle module metadata under the plugin's build directory. It also stages the outer build's third-party jars with
+minimal POMs for the selected compile and runtime dependencies. The TestKit consumer runs with `--offline` and
+uses only that repository and its own fixture modules. The outer build still needs the dependencies in its Gradle
+cache or access to the configured repositories.
+
+The plugin check also runs the host's normal JUnit suite, which replays every plain and owned recording over the
+wire. The gate requires init, action and destroy for Counter, init and action for Bank, and owned init, action
+and destroy for Bank. It checks coverage, so a re-recorded flow of another length still passes.
 
 | ADR-0022 invariant | Executable coverage |
 | --- | --- |
