@@ -1,0 +1,13 @@
+{
+  "name": "joust-counter-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.js && tsc --strict --target es2022 --module nodenext --outDir build client.ts",
+    "test": "npm run build && node run.js"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.30",
+    "typescript": "5.8.3"
+  }
+}
