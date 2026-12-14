@@ -41,12 +41,20 @@ function project(t, language) {
 
 test('replay a single Counter fixture with state assertions', t => {
   const { dir, run } = project(t, 'jsc');
-  const result = run('replay', 'scenarios/counter.json', '--min-coverage', '100');
+  const result = run('replay', 'scenarios/counter.json', '--profile', '--min-coverage', '100');
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /PASS scenarios\/counter.json/);
   const report = JSON.parse(readFileSync(join(dir, 'build/joust/joust.coverage.json')));
   assert.equal(report.covered, 4);
   assert.equal(report.total, 4);
+  const { rows } = JSON.parse(readFileSync(join(dir, 'build/joust/joust.costs.json')));
+  assert.equal(rows.length, 4);
+  for (const { cost } of rows) {
+    assert.ok(cost.cpu > 0 && cost.cpu <= cost.budgetCpu);
+    assert.ok(cost.memory > 0 && cost.memory <= cost.budgetMemory);
+    assert.ok(cost.txBytes > 0 && cost.scriptBytes > 0 && cost.referenceBytes >= cost.scriptBytes);
+    assert.ok(cost.referenceFee > 0 && cost.fee > cost.referenceFee);
+  }
 });
 
 test('a suite uses independent ledgers, checks refusals and reports each mismatch', t => {

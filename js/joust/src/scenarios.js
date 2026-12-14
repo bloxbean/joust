@@ -10,7 +10,8 @@ import { devWallet } from '@julclang/state-client/devwallet';
 import { offlineSession } from './playground/session.js';
 import { anchorsFor, publishAll, run } from './playground/flow.js';
 import { buildWarnings, importScenario, concrete, outcomeOf, sameOutcome, restoreMaps, stateMismatch } from '../playground/scenario.js';
-import { isKeyedRequest, snapToUtxo } from '../playground/check.js';
+import { costReport } from './test/costs.js';
+import { isKeyedRequest, snapToUtxo, unwrapScript } from '../playground/check.js';
 import { operationRequest } from '../playground/operations.js';
 import { coverageOptions, coverageRun } from './test/run-coverage.js';
 import { scriptDigest } from './test/record-transitions.js';
@@ -55,7 +56,7 @@ async function designate(s, call, caller) {
   call.operation = operationRequest({ ...call, key: call.object, attempts: [] });
 }
 
-async function replayCall(s, step, identities, created, coverage) {
+async function replayCall(s, step, identities, created, coverage, measure) {
   const call = concrete(step.call, identities, created);
   const caller = identities.find(i => i.label === step.as);
   const { description } = await anchorsFor(s, call.contract);
@@ -87,9 +88,11 @@ async function replayCall(s, step, identities, created, coverage) {
     result.res.acceptedAttacks.length + ' mutation(s) accepted by the scripts');
   const id = result?.report.created ?? null;
   created.push(id);
-  if (coverage) {
+  if (coverage || measure) {
     const entry = s.entries.find(e => JSON.parse(e.description).preamble.title === call.contract);
-    coverage.observe({ contract: call.contract, key: call.kind + ':' + call.method, scriptDigest: scriptDigest(entry.script),
+    const digest = scriptDigest(entry.script);
+    if (result && measure) measure(digest, { ...s.ledger.cost(result.res.txHash), scriptBytes: unwrapScript(entry.script).length / 2 });
+    coverage?.observe({ contract: call.contract, key: call.kind + ':' + call.method, scriptDigest: digest,
       outcome: result ? 'confirmed' : 'rejected' });
   }
   const describe = x => x === 'confirmed' ? x : x.stage + '/' + x.code;
@@ -102,7 +105,7 @@ async function replayCall(s, step, identities, created, coverage) {
   return describe(outcome);
 }
 
-export async function replayScenario(s, file, scenario, coverage, verbose) {
+export async function replayScenario(s, file, scenario, coverage, verbose, profile) {
   const contracts = {};
   for (const c of s.status().contracts.filter(c => c.served)) contracts[c.name] = { spend: (await anchorsFor(s, c.name)).policy };
   for (const warning of buildWarnings(scenario, { fingerprint: s.fingerprint, contracts })) console.warn(file + ': ' + warning);
@@ -117,7 +120,8 @@ export async function replayScenario(s, file, scenario, coverage, verbose) {
       continue;
     }
     try {
-      const outcome = await replayCall(s, step, identities, created, coverage);
+      const measure = profile && ((digest, cost) => profile.observe(file, scenario, index, digest, cost));
+      const outcome = await replayCall(s, step, identities, created, coverage, measure);
       if (verbose) console.log(label + ' ' + outcome);
     } catch (error) {
       // Preserve indexes even for failures. A confirmed creation with a failed assertion still exists.
@@ -135,9 +139,18 @@ export async function scenarioCommand([mode, ...args], config, gradle) {
     console.error('usage: joust scenario replay <file.json> | joust scenario test [dir] [--coverage]');
     return 2;
   }
-  let options;
+  let options, profile;
   try {
-    options = coverageOptions(args);
+    let compare;
+    const flags = [];
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === '--compare') {
+        if (compare || !args[i + 1] || args[i + 1].startsWith('-')) throw new Error('--compare needs one baseline JSON file');
+        compare = args[++i];
+      } else if (args[i] !== '--profile') flags.push(args[i]);
+    }
+    options = coverageOptions(flags);
+    if (compare || args.includes('--profile')) profile = costReport(config.out, compare);
   } catch (e) {
     console.error(e.message);
     return 2;
@@ -162,11 +175,11 @@ export async function scenarioCommand([mode, ...args], config, gradle) {
     let session;
     try {
       const scenario = readScenario(file);
-      session = await offlineSession({ id: 'scenario-' + index, root, engine, source, clock: scenario.clock });
+      session = await offlineSession({ id: 'scenario-' + index, root, engine, source, clock: scenario.clock, profile: !!profile });
       fingerprint ??= session.fingerprint;
       if (fingerprint !== session.fingerprint) throw new Error('Build changed during the suite');
       if (options.enabled) coverage ??= coverageRun(session.entries, config.out, options);
-      const ok = await replayScenario(session, file, scenario, coverage, mode === 'replay');
+      const ok = await replayScenario(session, file, scenario, coverage, mode === 'replay', profile);
       console.log((ok ? 'PASS ' : 'FAIL ') + file);
       if (ok) passed++;
     } catch (e) {
@@ -177,5 +190,6 @@ export async function scenarioCommand([mode, ...args], config, gradle) {
   }
   console.log('Scenarios passed: ' + passed + '/' + files.length);
   const status = passed === files.length ? 0 : 1;
+  profile?.finish();
   return coverage ? coverage.finish(status) : status;
 }

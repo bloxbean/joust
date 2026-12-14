@@ -126,13 +126,14 @@ const DEREGISTER = new Set(['StakeDeregistration', 'UnRegistration']);
  * { slot }), and script(hash), a reference script's { type, cborHex } (ADR-0024 D4, the dev-host protocol's script read).
  */
 export function memoryLedger({ engine, zeroTimeMs = Math.floor(Date.now() / 1000) * 1000, slotLengthMs = 1000, attacks = true,
-  protocolParams = PARAMS, networkId = 0, recorder } = {}) {
+  protocolParams = PARAMS, networkId = 0, recorder, profile = false } = {}) {
   if (!engine?.joust?.evaluate) throw new Error('memoryLedger needs the runtime engine with joust.evaluate (loadEngine())');
   let slot = 1000;
   let genesis = 0;
   const utxos = new Map();          // ref -> Utxo (unspent)
   const txs = new Map();            // hash -> cbor
   const included = new Map();       // hash -> the slot it was applied at (ADR-0024 D4)
+  const costs = profile ? new Map() : null;
   let attacksOn = attacks;          // the attack suite, switchable at run time (ADR-0024 Q7)
   const scripts = new Map();        // hash -> cbor
   const scriptViews = new Map();    // hash -> { kind, size, native? } (reference scripts, for phase 1)
@@ -379,7 +380,8 @@ export function memoryLedger({ engine, zeroTimeMs = Math.floor(Date.now() / 1000
     const [mn, md] = ratio(p.price_mem);
     const [sn, sd] = ratio(p.price_step);
     const units = ceilDiv(mem * mn * sd + steps * sn * md, md * sd);
-    const minFee = BigInt(p.min_fee_a) * BigInt(v.size) + BigInt(p.min_fee_b) + units + refScriptFee(refBytes, p.min_fee_ref_script_cost_per_byte ?? 0);
+    const referenceFee = refScriptFee(refBytes, p.min_fee_ref_script_cost_per_byte ?? 0);
+    const minFee = BigInt(p.min_fee_a) * BigInt(v.size) + BigInt(p.min_fee_b) + units + referenceFee;
     if (v.fee < minFee) throw new LedgerRefusal('FeeTooSmallUTxO', `a fee of ${v.fee}, under the minimum ${minFee}`);
     if (plutus.length) {
       // Collateral (review r2 F1d, C10).
@@ -413,9 +415,17 @@ export function memoryLedger({ engine, zeroTimeMs = Math.floor(Date.now() / 1000
       if (!e.ok) throw new LedgerRefusal('ScriptFailure', e.error);
       // Each redeemer's declared units cover what its script consumed (a node runs it with the declared budget).
       const declared = new Map(v.redeemers.map((r) => [key(r.tag, r.index), r]));
+      let cpu = 0n;
+      let memory = 0n;
+      const measured = costs && new Set();
       for (const line of e.redeemers ?? []) {
         const [tagIndex, used, usedMem] = line.split(' ');
         const r = declared.get(tagIndex);
+        if (measured && r && !measured.has(tagIndex)) {
+          measured.add(tagIndex);
+          cpu += BigInt(used);
+          memory += BigInt(usedMem);
+        }
         if (r && (BigInt(used) > r.steps || BigInt(usedMem) > r.mem)) {
           throw new LedgerRefusal('ScriptFailure', `the redeemer ${tagIndex} declares ${r.mem} mem, ${r.steps} steps; its script uses ${usedMem}, ${used}`);
         }
@@ -427,6 +437,11 @@ export function memoryLedger({ engine, zeroTimeMs = Math.floor(Date.now() / 1000
           slotLengthMs: BigInt(slotLengthMs), untimedWindow: !!untimedWindow });
         if (!a.ok) throw new Error('the attack suite could not run: ' + a.error);
         for (const x of a.attacks) attackLog.push({ tx: v.hash, name: x.name, invariant: x.invariant, refused: x.refused, detail: x.detail });
+      }
+      // Only the original transaction is measured. A missing evaluation is never a zero cost.
+      if (measured && measured.size === declared.size) {
+        return { cpu: Number(cpu), memory: Number(memory), budgetCpu: Number(steps), budgetMemory: Number(mem),
+          fee: Number(v.fee), referenceFee: Number(referenceFee), referenceBytes: refBytes, txBytes: v.size };
       }
     }
   }
@@ -492,6 +507,7 @@ export function memoryLedger({ engine, zeroTimeMs = Math.floor(Date.now() / 1000
     set attacksEnabled(on) {
       attacksOn = !!on;
     },
+    cost(hash) { return costs?.get(hash); },
     /** The slot at which the transaction {@code hash} was applied, or null (unknown). */
     inclusion(hash) {
       return included.get(hash) ?? null;
@@ -540,8 +556,9 @@ export function memoryLedger({ engine, zeroTimeMs = Math.floor(Date.now() / 1000
         const v = ledgerTx(cbor);
         if (txs.has(v.hash)) return v.hash;
         try {
-          await check(cbor, v, { untimedWindow });
+          const measured = await check(cbor, v, { untimedWindow });
           apply(cbor, v);
+          if (measured) costs.set(v.hash, measured);
         } catch (error) {
           if (error instanceof LedgerRefusal) recorder?.settle(v.hash, 'rejected');
           throw error;

@@ -111,12 +111,12 @@ export function ledgerReads(ledger, { networkId = 0 } = {}) {
  * @param o.attacks  run the attack suite on every script transaction (default true, Q7)
  */
 export async function offlineSession({ id, root, engine, ledger, attacks = true, launch = launchNpmHost, onEnd = () => {},
-  source = npmSource(root, { launch }), clock = null }) {
+  source = npmSource(root, { launch }), clock = null, profile = false }) {
   const fp = await source.open();
   const entries = fp.entries;
   // A scenario's replay brings its clock (origin and slot length), so absolute times in it mean what they meant (D10).
 
-  const chain = ledger ?? memoryLedger({ engine, attacks, ...(clock ? { zeroTimeMs: clock.zeroTimeMs, slotLengthMs: clock.slotLengthMs } : {}) });
+  const chain = ledger ?? memoryLedger({ engine, attacks, profile, ...(clock ? { zeroTimeMs: clock.zeroTimeMs, slotLengthMs: clock.slotLengthMs } : {}) });
   const read = ledgerReads(chain);
   // The keyed recovery records belong to the ledger: a new session that keeps the ledger keeps them too (D2); a new
   // ledger starts with none.

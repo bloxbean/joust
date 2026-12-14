@@ -36,6 +36,28 @@ to a confirmed step to check selected instance fields. Mismatches fail the comma
 and step. Use the default `build/joust` output directory for the npm dev host. For Gradle projects,
 use `joust scenario test` through the native CLI.
 
+### Compare transaction costs
+
+Run the same fixture before and after changing a validator. Save the first JSON report outside the
+scenario directory.
+
+```sh
+npx joust scenario test --profile
+cp build/joust/joust.costs.json baseline.json
+# Change the contract, then replay the same calls.
+npx joust scenario test --compare baseline.json
+```
+
+Open `build/joust/joust.costs.html` for the comparison. Each confirmed step lists the fee in lovelace,
+the signed transaction and validator sizes in bytes, and the CPU steps and memory units consumed
+by all scripts. The declared budgets show how much execution the transaction allowed. The reference
+script fee is already part of the total fee. The report excludes setup transactions and refused calls.
+
+Matching uses the fixture filename, identity labels, clock, symbolic inputs, call sequence and step
+number. Keep fixture names distinct. A changed exercise shows **no match**. A positive difference
+means the new run cost more. Wallets are fresh on each run and ledger parameters may change, so
+treat small differences as measurements of these two simulations. Use `joust` in Gradle projects.
+
 ## Transition coverage
 
 Run `npx joust test --coverage` in an npm project. Each run starts fresh and combines all its
