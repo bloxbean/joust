@@ -55,7 +55,14 @@
       </section>
       <div id="views"></div>
       <section class="panel">
-        <div class="panel-head"><h3>Operations</h3><span class="panel-hint">every call is checked and reviewed before it is signed</span></div>
+        <div class="panel-head call-switch">
+          <div role="group" aria-label="Contract tools">
+            <button id="show-operations" aria-pressed="true" aria-controls="operations">Operations</button>
+            <button id="show-transitions" aria-pressed="false" aria-controls="transitions" disabled>Transitions</button>
+          </div>
+          <span class="panel-hint">every call is checked and reviewed before it is signed</span>
+        </div>
+        <div id="transitions" hidden></div>
         <div id="operations" class="operations"></div>
       </section>
       <!-- A modal dialog (showModal): the rest of the page is inert while a body is under review. -->

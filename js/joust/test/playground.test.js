@@ -584,6 +584,13 @@ for (const kind of ['java', 'jsc']) {
       await page.waitForSelector('[data-call="init:init"] button.run');
       // The named view is unsupported on the npm host: shown disabled with its code (I8).
       assert.match(await page.locator('[data-call="view:count"]').innerText(), /unsupported: views/i);
+      await page.click('#show-transitions');
+      assert.equal(await page.locator('#transitions svg').count(), 1);
+      assert.match(await page.locator('#transitions').innerText(), /No instance selected/);
+      assert.equal(await page.locator('#operations').isHidden(), true);
+      await page.click('#transitions svg a[href="#transition-create"] text');
+      assert.equal(await page.locator('[data-call="init:init"]').evaluate(el => el === document.activeElement), true);
+      assert.equal(await page.locator('#review').isHidden(), true);
       // Alice creates: the reference-script publication, then the creation, each reviewed and approved.
       await page.click('[data-call="init:init"] button.run');
       await approveAll(() => document.querySelectorAll('#history li.ok').length >= 2);
@@ -596,6 +603,14 @@ for (const kind of ['java', 'jsc']) {
       await page.click('[data-call="action:increment"] button.run');
       await approveAll((k) => document.querySelectorAll('#history li.ok').length > k, n);
       await page.waitForFunction(() => /"count": "5"/.test(document.querySelector('#instances li.selected pre')?.textContent ?? ''));
+      await page.waitForSelector('body:not(.busy)');
+      await page.click('#show-transitions');
+      assert.match(await page.locator('#transitions .graph').innerText(), /Selected instance/);
+      await page.locator('#transitions summary').first().click();
+      const observed = await page.locator('#transitions details').first().innerText();
+      assert.match(observed, /Alice: increment.*Confirmed/);
+      assert.match(observed, /Before[\s\S]*"count": "0"[\s\S]*After[\s\S]*"count": "5"/);
+      await page.click('[data-transition="action:increment"]');
       // A form error is stage arguments, and nothing is prepared.
       await page.fill('[data-call="action:increment"] input[data-kind=integer]', '1.5');
       await page.click('[data-call="action:increment"] button.run');

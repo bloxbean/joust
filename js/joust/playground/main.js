@@ -10,6 +10,7 @@
 
 import { verifyPrepared, verifyPublication, publicationExpectation, parseTx, enterpriseAddress, walletView, addressParts,
   paymentKeyHash } from '@julclang/state-client';
+import { lifecycle, diagram } from '../src/transitions.js';
 import { devWallet, DEVKIT_MNEMONIC } from '@julclang/state-client/devwallet';
 import { Wallet, NetworkType } from '@cardano-foundation/cardano-connect-with-wallet-core';
 import { assemble } from '@julclang/state-client/ledger';
@@ -135,6 +136,7 @@ const state = {
   contract: null,         // { name, describe, description, script, anchors, deployment }
   instance: null,         // instance id
   history: [],
+  trail: [],
   busy: false,
   // D10: the session's calls so far, as scenario steps, and what each created (for later steps' references).
   scenario: { steps: [], created: [] },
@@ -305,6 +307,9 @@ async function startSession(opts = {}) {
   // tab inherits sessionStorage and would end the original tab's live session. The server's bound (four sessions,
   // least recently used ends first) retires abandoned ones.
   state.session = await api('sessions/new', opts);
+  state.trail = [];
+  showTransitions(false);
+  $('show-transitions').disabled = true;
   if (!state.identities.length) for (let i = 0; i < 3; i++) state.identities.push(newIdentity(i));
   if (!opts.keepLedgerOf || devkit()) for (const id of state.identities) await fund(id);
   state.instance = null;
@@ -401,6 +406,7 @@ function drawBanner() {
         for (const id of state.identities) await sapi('fund', { address: id.address, lovelace: String(FUND_ADA * ADA) });
         state.instance = null;
         state.history = [];
+        state.trail = [];
         state.scenario = { steps: [], created: [], keptLedger: false, cip30: 0 };
         drawHistory();
         note('the ledger and the dev host were reset; identities funded again');
@@ -561,6 +567,8 @@ async function selectContract(name) {
   }
   const missing = sends && !anchors.outputVerifier ? 'unsupported: this build carries no output verifier for its sends'
     : maps && !anchors.mapVerifier ? 'unsupported: this build carries no map verifier for its MerkleMaps' : null;
+  showTransitions(false);
+  $('show-transitions').disabled = false;
   state.contract = { name, describe: r.describe, description: r.description, script: r.script, anchors, deployment, missing };
   state.instance = null;
   $('contract-title').replaceChildren(h('span', { text: name.split('.').at(-1) }), ' ',
@@ -575,6 +583,7 @@ async function selectContract(name) {
 async function drawInstances() {
   const box = $('instances');
   const c = state.contract;
+  c.selected = null;
   let listing;
   try {
     listing = await sapi('instances', { contract: c.name, limit: 50 });
@@ -584,6 +593,7 @@ async function drawInstances() {
       listing = { ...more, items: [...listing.items, ...more.items] };
     }
   } catch (e) {
+    drawTransitions();
     box.replaceChildren(h('p', { class: 'error', text: `instances: ${e.message}` }));
     return;
   }
@@ -598,6 +608,8 @@ async function drawInstances() {
   fill(box, h('ul', {}, rows), foreign ? h('p', { class: 'muted', text: `${foreign} other output(s) at the contract address (reference scripts, foreign or old outputs)` }) : null,
     items.length ? null : h('p', { class: 'empty', text: 'No instance yet: create one with an operation below.' }));
   if (state.instance && !items.some((it) => it.instance === state.instance)) state.instance = null;
+  c.selected = items.find(it => it.instance === state.instance);
+  drawTransitions();
   await drawObjects();
 }
 
@@ -626,6 +638,84 @@ const PAGE_KINDS = new Set([...CREATION_KINDS, ...NEEDS_INSTANCE]);
 function metaOf(description, call) {
   const x = description['x-joust'] ?? {};
   return [...(x.actions ?? []), ...(x.creations ?? [])].find((m) => m.name === call.method && m.kind === call.kind) ?? null;
+}
+
+// Switching views never rebuilds a form or runs a call. The existing operation owns validation,
+// review and signing. Use the exact kind and method to find its card, including unsupported calls.
+function showTransitions(on) {
+  $('operations').hidden = on;
+  $('transitions').hidden = !on;
+  $('show-operations').setAttribute('aria-pressed', String(!on));
+  $('show-transitions').setAttribute('aria-pressed', String(on));
+  if (on) drawTransitions();
+  else $('transitions').replaceChildren();
+}
+$('show-operations').onclick = () => showTransitions(false);
+$('show-transitions').onclick = () => showTransitions(true);
+
+function observed(instance) {
+  const item = state.contract?.selected;
+  if (!instance || item?.instance !== instance) return null;
+  const value = show(item.value) ?? '';
+  return value.length > 4096 ? value.slice(0, 4096) + '…' : value;
+}
+
+function trace(request, label, instance, before, after, outcome) {
+  state.trail.unshift({ contract: request.contract, label, instance, before, after, outcome });
+  state.trail.length = Math.min(20, state.trail.length);
+  drawTransitions();
+}
+
+function svg(tag, attrs, ...children) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  node.append(...children);
+  return node;
+}
+
+function drawTransitions() {
+  const c = state.contract;
+  if ($('transitions').hidden || !c) return;
+  const graph = lifecycle(c.description);
+  const cards = new Map([...document.querySelectorAll('#operations [data-call], #views [data-view]')]
+    .map(el => [el.dataset.call ?? 'view:' + el.dataset.view, el]));
+  const link = (call) => {
+    const card = cards.get(call.key);
+    const disabled = !card || card.classList.contains('disabled');
+    const reason = disabled ? card?.querySelector('.badge')?.textContent ?? 'Unavailable here'
+      : card.querySelector('button.run:disabled, button.run-view:disabled') ? (!state.instance && call.kind !== 'init' ? 'Select an instance' : 'See requirements') : '';
+    return h('button', { type: 'button', 'data-transition': call.key, disabled: !card,
+      onclick: () => {
+        showTransitions(false);
+        card.tabIndex = -1;
+        card.focus({ preventScroll: true });
+        card.scrollIntoView({ block: 'center' });
+      } }, h('code', { text: call.signature }),
+      h('small', { text: [call.notes, reason].filter(Boolean).join(' · ') }));
+  };
+  const chart = diagram(graph, svg, !!c.selected);
+  // Keep the page URL unchanged. A single method goes straight to its form, a group to its choices.
+  for (const a of chart.querySelectorAll('a')) a.addEventListener('click', e => {
+    e.preventDefault();
+    const group = $(a.getAttribute('href').slice(1));
+    const buttons = group.querySelectorAll('button');
+    if (buttons.length === 1 && !buttons[0].disabled) buttons[0].click();
+    else group.focus();
+  });
+  const trail = state.trail.filter(t => t.contract === c.name);
+  fill($('transitions'),
+    h('div', { class: 'graph' }, chart,
+      h('p', { text: c.selected ? 'Selected instance · ' + short(c.selected.instance) : 'No instance selected' })),
+    h('p', { class: 'muted', text: 'Declared operations. Select a call to open its form. Actual results depend on inputs and ledger state.' }),
+    ...graph.groups.map(g => h('div', { class: 'transition-group', id: 'transition-' + g.id, tabindex: '-1' }, h('h4', { text: g.title }), g.calls.map(link))),
+    h('h4', { text: 'Recent calls · ' + graph.name }),
+    trail.length ? h('div', { class: 'trail' }, trail.map(t => h('details', {},
+      h('summary', { text: t.label + ' · ' + t.outcome }),
+      t.instance ? h('code', { text: short(t.instance), title: t.instance }) : null,
+      t.before ? h('pre', { text: 'Before\n' + t.before }) : null,
+      t.after ? h('pre', { text: 'After\n' + t.after }) : null,
+      h('small', { text: 'Observed values when available. See History for transaction status.' }))))
+      : h('p', { class: 'muted', text: 'Run an operation to inspect its observed state here.' }));
 }
 
 function drawOperations() {
@@ -689,6 +779,7 @@ function drawOperations() {
   }
   if (!c.describe.calls.some((call) => call.kind !== 'view')) box.append(h('p', { class: 'empty', text: 'This contract has no calls to make.' }));
   drawViews();
+  drawTransitions();
 }
 
 // ---- named views (D6.2): run by the host when it advertises capability `views` (the JVM host of a Gradle project);
@@ -776,10 +867,14 @@ async function call1(request, meta, signer, cosigners, label) {
   if (cosigners.length) request.cosigners = cosigners.map((x) => x.keyHash).sort();
   const step = { as: signer.label, call: symbolic(stripped(request), state.identities, state.scenario.created,
     { sorted: quorumKeyNames(state.contract?.description) }) };
+  const before = observed(request.instance);
   try {
     const created = await call2(request, meta, signer, cosigners, label);
     recordStep({ ...step, expect: 'confirmed' }, created, signer);
+    const instance = request.instance ?? created;
+    trace(request, label, instance, before, observed(instance), devkit() ? 'See settlement in History' : 'Confirmed');
   } catch (e) {
+    trace(request, label, request.instance, before, null, e.code === 'declined' ? 'Declined' : e.stage ?? 'Error');
     // A declined review is no outcome of the contract's: not a step.
     if (!(e.code === 'declined' && e.stage === 'wallet')) recordStep({ ...step, expect: outcomeOf(e) }, null, signer);
     throw e;

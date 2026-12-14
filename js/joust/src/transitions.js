@@ -1,0 +1,59 @@
+// The declaration describes operations, not every reachable value of the datum. Only the root
+// operations belong on the instance diagram. An owned object can disappear while its parent lives.
+const groups = [
+  ['create', 'Create instance', ['init', 'migrate']],
+  ['update', 'Update instance', ['action']],
+  ['close', 'Close instance', ['destroy']],
+  ['object', 'Owned and keyed objects', ['ownedInit', 'ownedAction', 'ownedDestroy', 'keyedInit', 'keyedAction', 'keyedRemove', 'keyedRetire']],
+  ['view', 'Read-only views', ['view']],
+  ['other', 'Other operations', []],
+];
+
+export function lifecycle(description) {
+  const x = description?.['x-joust'];
+  if (!x?.contract) throw new Error('Expected a JOUST contract description');
+  const rows = groups.map(([id, title]) => ({ id, title, calls: [] }));
+  const add = (m, kind) => {
+    const index = groups.findIndex(([, , kinds]) => kinds.includes(kind));
+    const args = (m.args ?? []).map(a => a.type ? `${a.name}: ${a.type}` : a.name);
+    const notes = [
+      m.policies?.signedBy?.length && 'Signed by ' + m.policies.signedBy.join(', '),
+      m.policies?.quorum && 'Quorum', m.payable && 'Payable', m.returns?.payouts && 'Payouts',
+      m.returns?.sends && 'Sends', m.returns?.events && 'Events', m.policies?.migrateTo && 'Migration',
+    ].filter(Boolean).join(' · ');
+    // Unrecognised kinds belong to the last group (other), never a guessed edge.
+    rows.at(index).calls.push({ name: m.name, kind, key: kind + ':' + m.name, signature: m.name + '(' + args.join(', ') + ')', notes });
+  };
+  for (const m of [...(x.creations ?? []), ...(x.actions ?? [])]) add(m, m.kind);
+  for (const m of x.views ?? []) add(m, 'view');
+  for (const m of x.purposes ?? []) add(m, m.purpose);
+  return { name: x.package ? x.package + '.' + x.contract : x.contract, groups: rows.filter(g => g.calls.length) };
+}
+
+// Both the live DOM and the standalone document render the same small diagram. Keep arbitrary
+// method names in the wrapping list underneath it, with the same group labels as the arrows.
+export function diagram(graph, svg, selected = false) {
+  const labels = new Map(graph.groups.map(g => [g.id, g.calls.map(c => c.name).join(' · ')]));
+  const line = (d) => svg('path', { d, fill: 'none', stroke: 'currentColor', 'stroke-width': 2 });
+  const text = (x, y, label) => svg('text', { x, y, 'text-anchor': 'middle', 'font-size': 14, fill: 'currentColor' }, label);
+  const edge = (id, x, y, fallback, path) => {
+    const names = labels.get(id);
+    const label = names.length <= (id === 'update' ? 33 : 8) ? names : fallback;
+    return svg('a', { href: '#transition-' + id, 'aria-label': fallback + ' · ' + names },
+      line(path), text(x, y, label));
+  };
+  const node = (x, label, active) => [
+    svg('rect', { x, y: 85, width: 116, height: 48, rx: 13, stroke: 'currentColor',
+      'stroke-width': active ? 3 : 1, fill: 'currentColor', 'fill-opacity': active ? 0.18 : 0.04 }),
+    text(x + 58, 114, label),
+  ];
+  const parts = [...node(202, selected ? 'Selected' : 'Active', selected)];
+  if (labels.has('create')) parts.push(...node(4, 'No instance'),
+    edge('create', 160, 94, 'Create', 'M120 109 H200 M192 102 L200 109 L192 116'));
+  if (labels.has('update')) parts.push(edge('update', 260, 27, 'Update',
+    'M231 85 V59 Q231 42 248 42 H272 Q289 42 289 59 V82 M282 74 L289 82 L296 74'));
+  if (labels.has('close')) parts.push(...node(400, 'Closed'),
+    edge('close', 358, 94, 'Close', 'M318 109 H398 M390 102 L398 109 L390 116'));
+  return svg('svg', { viewBox: labels.has('update') ? '0 0 520 150' : '0 68 520 82', role: 'img',
+    'aria-label': 'Instance lifecycle. ' + graph.groups.map(g => g.title).join(', ') }, ...parts);
+}

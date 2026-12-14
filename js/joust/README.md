@@ -79,6 +79,17 @@ that copy, only while it is yours and private (mode 0700, no links) and complete
 views (on npm the page says views are not available). A rebuild during a session (`./gradlew build joustHostSpec`) marks
 it stale; a new session runs the build again and uses the new snapshot.
 
+### Transitions
+
+Choose a contract and switch from **Operations** to **Transitions**. Follow a labelled arrow or select a method
+to open its existing form. Only **Review** starts a call. On Counter, increment and reset both loop back to the
+same live instance. Closing ends that instance. Owned and keyed objects have their own operations.
+
+The diagram shows declared calls. It cannot infer every condition in the implementation or guarantee that a call
+will succeed. **Recent calls** filters the session's last 20 attempts by contract. Expand a row to compare observed
+instance values where available (up to 4,096 characters each). The normal review shows predicted changes before
+signing. Use **History** for settlement, especially on DevKit. A new session or ledger reset clears the list.
+
 A two-identity Counter walkthrough:
 
 1. `npx joust playground` builds through the usual gates (a changed `.jsc` ABI or `joust.lock` fails unless
