@@ -30,7 +30,7 @@ public final class JoustMain {
     static {
         COMMANDS.put("new", "new <dir> [-t gradle|node|web] [-l java|jsc] [-p <package>]   create a project");
         COMMANDS.put("build", "build       npm: compile contracts/ into build/joust/ · Gradle: ./gradlew build (and tests)");
-        COMMANDS.put("test", "test        Gradle: ./gradlew test · npm: npm test");
+        COMMANDS.put("test", "test        Gradle: ./gradlew test · npm: test [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>]");
         COMMANDS.put("run", "run         Gradle: ./gradlew run (the DevKit demo) · npm: the project's joust run");
         COMMANDS.put("deploy", "deploy      npm: publish the reference scripts to a network (--network <name>)");
         COMMANDS.put("dev", "dev         npm: attach to a network, build, deploy, rebuild on save, serve the page");
@@ -270,6 +270,13 @@ public final class JoustMain {
                 sys.err().println("joust: in a Gradle build, the native joust runs build, test, run, playground and visualize (./gradlew"
                         + " <task> otherwise). See joust help.");
             }
+            return USAGE;
+        }
+        if (cmd.equals("test") && args.stream().takeWhile(a -> !a.equals("--")).anyMatch(a ->
+                a.equals("--coverage") || a.equals("--merge-coverage") || a.equals("--min-coverage")
+                        || a.startsWith("--min-coverage="))) {
+            sys.err().println("joust: transition coverage runs with offline tests in npm projects. "
+                    + "For a Gradle project use joust playground and open Transitions for session coverage.");
             return USAGE;
         }
         Path root = locator.gradleBuildRoot(buildDir);

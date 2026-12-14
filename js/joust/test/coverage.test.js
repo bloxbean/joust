@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { coverageHtml } from '../src/coverage-html.js';
 import { format, readCoverage, contractCoverage, countEvent, summary, label } from '../src/coverage.js';
+import { coverageOptions, meetsMinimum } from '../src/test/run-coverage.js';
 import { lifecycle } from '../src/transitions.js';
 
 function fixture(pkg) {
@@ -52,4 +53,18 @@ test('coverage HTML escapes project text, includes missed methods and has no scr
   assert.match(page, /&lt;img/);
   assert.match(page, /Missing/);
   assert.doesNotMatch(page, /<script|<img|https?:/);
+});
+
+test('minimum coverage is inclusive and compares the exact fraction before display rounding', () => {
+  assert.equal(coverageOptions([]).enabled, false);
+  assert.equal(coverageOptions(['--min-coverage', '0']).enabled, true);
+  for (const value of [undefined, '--coverage', 'NaN', '', '1e1', '-1', '80%', '0.001', '100.01']) {
+    assert.throws(() => coverageOptions(['--min-coverage', value]), /--min-coverage/);
+  }
+  assert.throws(() => coverageOptions(['--min-coverage', '70', '--min-coverage', '80']));
+  assert.equal(meetsMinimum({ covered: 2, total: 3 }, 66.67), false);
+  assert.equal(meetsMinimum({ covered: 2, total: 3 }, 66.66), true);
+  assert.equal(meetsMinimum({ covered: 3, total: 4 }, 75), true);
+  assert.equal(meetsMinimum({ covered: 0, total: 0 }, 1), false);
+  assert.equal(meetsMinimum({ covered: 0, total: 0 }, 0), true);
 });

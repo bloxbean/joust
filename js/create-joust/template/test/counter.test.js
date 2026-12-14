@@ -10,7 +10,7 @@ import { Counter } from '../build/joust/Counter.js';
 
 const contracts = JSON.parse(readFileSync(new URL('../build/joust/contracts.json', import.meta.url), 'utf8'));
 
-test('a counter: create, increment, refuse, close (offline)', { timeout: 300_000 }, async () => {
+test('a counter: create, increment, refuse, reset, close (offline)', { timeout: 300_000 }, async () => {
   const net = await offline({ contracts });
   const owner = await net.wallet(100);
   const counter = new Counter(await net.options('app.Counter', owner));
@@ -19,8 +19,11 @@ test('a counter: create, increment, refuse, close (offline)', { timeout: 300_000
   await instance.increment(owner, { by: 2n });
   assert.equal((await instance.state()).count, 7n);
   await assert.rejects(instance.increment(owner, { by: 0n }), /increment must be positive/);
-  // Only the owner closes it.
+  // Only the owner can reset or close it.
   const stranger = await net.wallet(10);
+  await assert.rejects(instance.reset(stranger));
+  await instance.reset(owner);
+  assert.equal((await instance.state()).count, 0n);
   await assert.rejects(instance.close(stranger));
   await instance.close(owner);
   assert.equal(await instance.state(), null);

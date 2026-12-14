@@ -10,11 +10,18 @@ import { scriptDigest } from './record-transitions.js';
 export function coverageOptions(args) {
   const merge = [];
   let enabled = false;
+  let minimum;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--traces') continue;
     if (arg === '--coverage') enabled = true;
-    else if (arg === '--merge-coverage') {
+    else if (arg === '--min-coverage' || arg.startsWith('--min-coverage=')) {
+      const value = arg === '--min-coverage' ? args[++i] : arg.slice('--min-coverage='.length);
+      if (minimum !== undefined || !/^\d{1,3}(?:\.\d{1,2})?$/.test(value) || Number(value) > 100)
+        throw new Error('--min-coverage expects one percentage from 0 to 100 with at most two decimal places');
+      minimum = Number(value);
+      enabled = true;
+    } else if (arg === '--merge-coverage') {
       const file = args[++i];
       if (!file || file.startsWith('-')) throw new Error('--merge-coverage needs a JSON report path');
       const path = resolve(file);
@@ -23,7 +30,12 @@ export function coverageOptions(args) {
       enabled = true;
     } else throw new Error('unknown test option ' + arg + ' (pass Node options after --)');
   }
-  return { enabled, merge };
+  return { enabled, merge, minimum };
+}
+
+// Compare integer basis points. A rounded display of 66.67% for 2/3 cannot pass a 66.67% floor.
+export function meetsMinimum({ covered, total }, minimum) {
+  return minimum === 0 || (total > 0 && covered * 10000 >= total * Math.round(minimum * 100));
 }
 
 function writeReports(out, contracts) {
@@ -38,7 +50,7 @@ function writeReports(out, contracts) {
 
 // One private directory per invocation. Node can run test files in separate processes, and
 // test output may be redirected to an arbitrary reporter. Keep events off stdout.
-export function withCoverage(build, run, out, { merge }) {
+export function withCoverage(build, run, out, { merge, minimum }) {
   let contracts = build.map(c => contractCoverage(lifecycle(JSON.parse(c.descriptionJson)), scriptDigest(c.scriptCborHex)))
     .sort((a, b) => a.name.localeCompare(b.name, 'en'));
   for (const file of merge) {
@@ -66,6 +78,11 @@ export function withCoverage(build, run, out, { merge }) {
         + '  ' + call.confirmed + ' confirmed, ' + call.rejected + ' rejected');
     }
     writeReports(out, contracts);
+    const totals = summary(contracts);
+    if (minimum !== undefined && !meetsMinimum(totals, minimum)) {
+      console.error('Transition coverage ' + label(totals) + ' is below the required ' + minimum + '%');
+      return status || 1;
+    }
     return status;
   } finally {
     rmSync(dir, { recursive: true, force: true });

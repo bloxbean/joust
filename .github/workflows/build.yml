@@ -460,6 +460,24 @@ jobs:
             test/exnref.test.js test/keyed-window.test.js test/manifest.test.js test/messages.test.js \
             test/mirror.test.js test/mpf.test.js test/reference-scripts.test.js)
 
+      - name: Require full transition coverage in the starter Counter
+        shell: bash
+        run: |
+          set -euo pipefail
+          project="$RUNNER_TEMP/counter-coverage"
+          mkdir -p "$project"
+          cp -R js/create-joust/template/{contracts,test,package.json,joust.config.json} "$project/"
+          ln -s "$PWD/js/node_modules" "$project/node_modules"
+          (cd "$project" && node node_modules/@julclang/joust/bin/joust.js test --min-coverage 100)
+      - name: Upload the Counter coverage reports
+        if: success() || failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: counter-coverage
+          path: ${{ runner.temp }}/counter-coverage/build/joust/joust.coverage.*
+          if-no-files-found: ignore
+          retention-days: 14
+
       # ADR-0024 M1: the offline playground of an npm project. Its server over this commit's npm dev host and a
       # memoryLedger (sessions, the server's token/Host/Origin surface, stale builds, isolation, no network), its forms,
       # and its page in Chromium: the Counter walkthrough in Java and .jsc. Chromium is required here, never skipped.

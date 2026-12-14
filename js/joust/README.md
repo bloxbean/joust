@@ -35,6 +35,10 @@ in the Playground. Both files follow the configured output directory. To include
 and use `npx joust test --merge-coverage saved.json`. The contract set, scripts and signatures must match.
 Counts add across reports. Only use each run once.
 
+For CI, `npx joust test --min-coverage 80` enables the reports and fails below 80% across the project.
+Use 0–100 with up to two decimal places. The exact fraction decides the result, and a positive minimum
+requires at least one declared transition. Failed tests always fail the command.
+
 ## `joust-host --stdio`
 
 An IDE or another protocol-1 client can launch the dev host after `joust build`. Run the installed entry from the project root.

@@ -29,7 +29,7 @@ Every command reads `joust.config.json` from the working directory (see [`joust.
 |---|---|---|
 | `joust build` | `--src <dir>` (default config `contracts`), `--out <dir>` (default config `out`), `--accept-abi`, `--accept-lock`, `--traces` | compiles every `.java` and `.jsc` file under the source folder into the output folder, with the libraries of the project's npm packages (`joust-lib/`); exits 1 on a compile error, on a `.jsc` ABI manifest that is missing or changed unless `--accept-abi` writes it ([the ABI manifest](/languages/jsc/#the-abi-manifest)), or on a library from a package that `joust.lock` does not pin at its hash unless `--accept-lock` writes it ([library packages](/languages/jsc-reference/#library-packages-and-joustlock)). `--traces` keeps the contracts' traces in the scripts (larger scripts; for debugging) |
 | `joust fmt` | `[--check]`, `[<file or dir>...]` (default: the configured contracts directory, only inside the project) | formats `.jsc` files in place, changing only whitespace (style version 1: [editors](/languages/editors/)). A file that does not parse, is not valid UTF-8, or is read-only is refused and left as it was; a formatted file keeps its permissions. `--check` writes nothing and lists the files that are not formatted. Exits 0 formatted (with `--check`: already was), 1 not formatted (`--check`), 2 a file refused, 3 a usage error. Gradle projects use `JscMain --fmt [--check]`, with the same codes |
-| `joust test` | `[--coverage] [--merge-coverage <file.json>] [-- <node --test args>]` | builds, then runs `test/*.test.js` with Node's test runner (one file at a time). Tests that use `@julclang/joust/test` run offline: see [offline tests](#offline-tests) |
+| `joust test` | `[--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>] [-- <node --test args>]` | builds, then runs `test/*.test.js` with Node's test runner (one file at a time). Tests that use `@julclang/joust/test` run offline: see [offline tests](#offline-tests) |
 | `joust deploy` | `--network <name>` | publishes each contract's reference script (once) and writes `<out>/deployments.<network>.json` |
 | `joust dev` | `--network <name>`, `--port <port>` (default config `dev.port`, else 5178), `--accept-abi` | attaches to the chain (starting it with the network's `start` command if needed), builds, deploys, serves the page; rebuilds and redeploys on save |
 | `joust serve` | `--network <name>`, `--dir <dir>` (default `dist`), `--port <port>` (default as `dev`) | serves a built page as static files, with the chain API at `/chain` and on DevKit the faucet |
@@ -143,6 +143,18 @@ npx joust test --merge-coverage creation.json -- --test-name-pattern=close
 Use one `--merge-coverage` per saved file. Counts add, so use disjoint runs. JOUST checks the contract set,
 compiled script digests and method signatures and recalculates the totals. Paths start at the npm project root.
 Gradle projects run their own JVM tests and can use the Playground's offline session counts.
+
+#### Set a minimum in CI
+
+```sh
+npx joust test --min-coverage 80
+```
+
+This enables both reports and exits with status 1 when fewer than 80% of the project's declared
+transitions have a confirmed call. With four transitions you need all four. The threshold accepts 0 to 100
+with up to two decimal places. The comparison uses the exact fraction before rounding for display.
+A project without transitions fails a positive minimum. A failing test still fails the command.
+In CI, collect `build/joust/joust.coverage.*` even when the threshold fails to see which calls are missing.
 
 ### `joust deploy`
 
