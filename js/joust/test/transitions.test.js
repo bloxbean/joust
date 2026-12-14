@@ -50,3 +50,22 @@ test('export resolves exact names, rejects ambiguous names and includes only dec
   assert.match(page, /id="transition-update"/);
   assert.match(page, /add\(by: Int\)/);
 });
+
+test('offline reference shows state and expandable declarations without raw recipes', () => {
+  const graph = lifecycle({
+    definitions: { 'app.State': { anyOf: [{ title: 'State', fields: [{ title: '<owner>', dataType: 'bytes' }] }] } },
+    'x-joust': { contract: 'Vault', state: { $ref: '#/definitions/app.State' }, actions: [{
+      kind: 'action', name: 'add', args: [{ name: 'by', type: 'Int', schema: { dataType: 'integer' } }],
+      redeemer: { purpose: 'spend', constructor: 'Increase', index: 0 }, returns: { state: true },
+      policies: { validBefore: ['deadline'] }, recipe: { transition: 'PRIVATE' },
+    }] },
+  });
+  const html = transitionHtml(graph);
+  assert.match(html, /href="#state"/);
+  assert.match(html, /&lt;owner&gt;.*bytes/);
+  assert.match(html, /<details><summary>.*add\(by: Int\)/);
+  assert.match(html, /by · integer/);
+  assert.match(html, /spend · Increase \(index 0\)/);
+  assert.match(html, /Valid before.*deadline/);
+  assert.doesNotMatch(html, /PRIVATE|<script|<owner>/);
+});

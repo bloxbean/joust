@@ -9,6 +9,48 @@ const groups = [
   ['other', 'Other operations', []],
 ];
 
+// Keep the shareable page limited to declaration fields. Descriptions also contain
+// recipes and build metadata, which the document never needs.
+function typeLabel(schema) {
+  if (schema?.$ref?.startsWith('#/definitions/')) return schema.$ref.slice(14);
+  return schema?.dataType;
+}
+
+function operationDetails(m, kind) {
+  const fields = [];
+  const add = (title, value) => { if (value) fields.push([title, value]); };
+  const inputs = (m.args ?? []).map(arg => {
+    const type = typeLabel(arg.schema);
+    return arg.name + (type ? ' · ' + type : arg.type ? ' · ' + arg.type : '');
+  });
+  add('Arguments', inputs.join(', ') || 'None');
+  const r = m.redeemer;
+  if (r?.purpose && typeof r.constructor === 'string' && Number.isInteger(r.index)) {
+    add('Redeemer', r.purpose + ' · ' + r.constructor + ' (index ' + r.index + ')');
+  }
+  if (m.ctx) add('Context', 'Uses the transaction context');
+  if (m.takesAssets) add('Assets', 'Accepts native assets');
+  for (const [key, label] of [['signedBy', 'Signed by'], ['validAfter', 'Valid after'], ['validBefore', 'Valid before']]) {
+    const values = m.policies?.[key];
+    if (Array.isArray(values)) add(label, values.filter(v => typeof v === 'string').join(', '));
+  }
+  if (kind === 'view') add('Returns', typeLabel(m.returns));
+  else {
+    const results = ['state', 'payouts', 'sends', 'mint', 'accepted', 'events', 'deposits'];
+    add('Declared outputs', results.filter(key => m.returns?.[key] === true).join(', '));
+  }
+  return fields;
+}
+
+function stateFields(description, schema) {
+  const key = typeLabel(schema);
+  const types = description.definitions?.[key]?.anyOf ?? [];
+  return types.map(type => ({
+    name: type.title ?? key,
+    fields: (type.fields ?? []).map(field => [field.title, typeLabel(field) ?? 'data']),
+  }));
+}
+
 export function lifecycle(description) {
   const x = description?.['x-joust'];
   if (!x?.contract) throw new Error('Expected a JOUST contract description');
@@ -22,12 +64,14 @@ export function lifecycle(description) {
       m.returns?.sends && 'Sends', m.returns?.events && 'Events', m.policies?.migrateTo && 'Migration',
     ].filter(Boolean).join(' · ');
     // Unrecognised kinds belong to the last group (other), never a guessed edge.
-    rows.at(index).calls.push({ name: m.name, kind, key: kind + ':' + m.name, signature: m.name + '(' + args.join(', ') + ')', notes });
+    rows.at(index).calls.push({ name: m.name, kind, key: kind + ':' + m.name, signature: m.name + '(' + args.join(', ') + ')', notes,
+      details: operationDetails(m, kind) });
   };
   for (const m of [...(x.creations ?? []), ...(x.actions ?? [])]) add(m, m.kind);
   for (const m of x.views ?? []) add(m, 'view');
   for (const m of x.purposes ?? []) add(m, m.purpose);
-  return { name: x.package ? x.package + '.' + x.contract : x.contract, groups: rows.filter(g => g.calls.length) };
+  return { name: x.package ? x.package + '.' + x.contract : x.contract, groups: rows.filter(g => g.calls.length),
+    state: stateFields(description, x.state) };
 }
 
 // Both the live DOM and the standalone document render the same small diagram. Keep arbitrary

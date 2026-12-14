@@ -30,7 +30,10 @@ Every command reads `joust.config.json` from the working directory (see [`joust.
 | `joust build` | `--src <dir>` (default config `contracts`), `--out <dir>` (default config `out`), `--accept-abi`, `--accept-lock`, `--traces` | compiles every `.java` and `.jsc` file under the source folder into the output folder, with the libraries of the project's npm packages (`joust-lib/`); exits 1 on a compile error, on a `.jsc` ABI manifest that is missing or changed unless `--accept-abi` writes it ([the ABI manifest](/languages/jsc/#the-abi-manifest)), or on a library from a package that `joust.lock` does not pin at its hash unless `--accept-lock` writes it ([library packages](/languages/jsc-reference/#library-packages-and-joustlock)). `--traces` keeps the contracts' traces in the scripts (larger scripts; for debugging) |
 | `joust fmt` | `[--check]`, `[<file or dir>...]` (default: the configured contracts directory, only inside the project) | formats `.jsc` files in place, changing only whitespace (style version 1: [editors](/languages/editors/)). A file that does not parse, is not valid UTF-8, or is read-only is refused and left as it was; a formatted file keeps its permissions. `--check` writes nothing and lists the files that are not formatted. Exits 0 formatted (with `--check`: already was), 1 not formatted (`--check`), 2 a file refused, 3 a usage error. Gradle projects use `JscMain --fmt [--check]`, with the same codes |
 | `joust test` | `[--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>] [-- <node --test args>]` | builds, then runs `test/*.test.js` with Node's test runner (one file at a time). Tests that use `@julclang/joust/test` run offline: see [offline tests](#offline-tests) |
-| `joust scenario` | `replay <file.json>` or `test [dir]`, with optional coverage flags | [Replay Playground scenarios](#scenario-tests) offline in npm or Gradle projects |
+| `joust visualize` | `<Contract> --output <file.html>` | export an offline [diagram and interactive reference](/apps/playground/#transitions) |
+| `joust abi diff` | `<Contract> [--upgrade] [--out <file.json>]` | inspect a JSC manifest and optionally [compare scripts](#reviewing-deployments) |
+| `joust explore` | `<Contract> --output <file.html> [--network <name> [--instance <unit>]]` | browse current and superseded [deployments](#reviewing-deployments) |
+| `joust scenario` | `replay <file.json>` or `test [dir]`, with optional coverage, `--profile` and `--compare` flags | [Replay Playground scenarios](#scenario-tests) offline in npm or Gradle projects |
 | `joust deploy` | `--network <name>` | publishes each contract's reference script (once) and writes `<out>/deployments.<network>.json` |
 | `joust dev` | `--network <name>`, `--port <port>` (default config `dev.port`, else 5178), `--accept-abi` | attaches to the chain (starting it with the network's `start` command if needed), builds, deploys, serves the page; rebuilds and redeploys on save |
 | `joust serve` | `--network <name>`, `--dir <dir>` (default `dist`), `--port <port>` (default as `dev`) | serves a built page as static files, with the chain API at `/chain` and on DevKit the faucet |
@@ -39,7 +42,7 @@ Every command reads `joust.config.json` from the working directory (see [`joust.
 | `joust playground` | `--mode offline\|devkit` (default `offline`), `--network <name>` (with `--mode devkit`), `--port <port>`, `--accept-abi`, `--accept-lock`, `--no-open` | builds, then opens a browser playground for every contract: test identities, a form per call, an offline ledger or Yaci DevKit. In a Gradle project it runs `./gradlew build joustHostSpec` and the JVM dev host. See [The playground](/apps/playground/) |
 | `joust new` | | prints the `npm create joust` command to run (Gradle projects come from the native `joust`); creates nothing |
 
-In a project, a project command (`build`, `test`, `deploy`, `dev`, `serve`, `playground`, `scenario`) runs at the project's root (the nearest directory
+In a project, a project command (`build`, `test`, `deploy`, `dev`, `serve`, `playground`, `scenario`, `abi`, `explore`, `visualize`) runs at the project's root (the nearest directory
 with `joust.config.json`, or a `package.json` that depends on `@julclang/joust`), and by the project's own
 `@julclang/joust`: a global or other copy hands over to it, as [the native `joust`](#the-native-joust) does.
 
@@ -229,6 +232,32 @@ with up to two decimal places. The comparison uses the exact fraction before rou
 A project without transitions fails a positive minimum. A failing test still fails the command.
 In CI, collect `build/joust/joust.coverage.*` even when the threshold fails to see which calls are missing.
 
+### Reviewing deployments
+
+In an npm project, compare the pending JSC manifest and compiled script, then open the
+deployment report in a browser.
+
+```sh
+npx joust abi diff app.Counter --upgrade --out review.json
+npx joust explore app.Counter --output deployments.html
+```
+
+Both commands run offline. The ABI diff compares the manifest on disk with the candidate.
+Deployments contain no historical ABI baseline. The upgrade report compares the script before
+parameters with recorded scripts. A matching digest alone cannot establish that old instances
+work with a new client. Check changed fields, constructor indexes and applied parameters separately.
+
+The deployment page includes current and superseded records for Java and JSC contracts.
+Use `--network preview` to filter the records. To include transactions moving a particular
+instance token, pass the policy ID followed by the instance ID in lowercase hex.
+
+```sh
+npx joust explore app.Counter --network preview --instance "$POLICY$INSTANCE_ID" --output history.html
+```
+
+Only the history lookup contacts the configured Blockfrost-style API. It may require the network's
+project ID. Transaction links use its configured explorer. The indexer can lag behind the chain.
+
 ### `joust deploy`
 
 `<out>/deployments.<network>.json` is `{ network, networkId, chain, clock, contracts: { <title>: deployment } }`, each
@@ -252,6 +281,10 @@ without them.
 A command on a network whose `projectIdEnv` is not set stops and names the variable.
 
 ## The dev server
+
+On each save, `joust dev` stages the build and deployment before switching the clients, scripts and
+prepare service together. If a redeploy fails, the previous generation stays available. Already submitted
+transactions and explicitly accepted changes to source manifests cannot be rolled back.
 
 `joust dev` serves one origin (default `http://127.0.0.1:5178`):
 

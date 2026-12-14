@@ -173,7 +173,8 @@ instance values where available (up to 4,096 characters each). The normal review
 signing. Use **History** for settlement, especially on DevKit. A new session or ledger reset clears the list.
 
 Choose **Download HTML** to share the diagram, operation names, arguments and declared policies.
-The file works offline, including its links. It omits session history, ledger data, network configuration and scripts.
+Follow the section links to the state fields or expand a method to inspect its inputs, redeemer
+constructor, declared outputs and signer requirements. The file works offline, including its links. It omits session history, ledger data, network configuration and scripts.
 
 From an npm project you can also run the following command.
 

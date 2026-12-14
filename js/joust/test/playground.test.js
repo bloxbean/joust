@@ -639,6 +639,20 @@ for (const kind of ['java', 'jsc']) {
       const html = readFileSync(await file.path(), 'utf8');
       assert.match(html, /increment\(by/);
       assert.doesNotMatch(html, /Alice|Recent calls|<script|#pair=/);
+      const reference = await browser.newPage({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
+      try {
+        await reference.setContent(html);
+        await reference.getByRole('link', { name: 'State fields' }).click();
+        assert.match(await reference.locator('#state').innerText(), /count[\s\S]*owner/);
+        const call = reference.locator('details').filter({ hasText: 'increment(' });
+        await call.locator('summary').focus();
+        await reference.keyboard.press('Enter');
+        await call.locator('dl').waitFor({ state: 'visible' });
+        assert.match(await call.innerText(), /by · integer/);
+        assert.equal(await reference.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      } finally {
+        await reference.close();
+      }
       await page.click('[data-transition="action:increment"]');
       // A form error is stage arguments, and nothing is prepared.
       await page.fill('[data-call="action:increment"] input[data-kind=integer]', '1.5');
