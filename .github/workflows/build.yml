@@ -46,6 +46,8 @@ permissions:
   contents: read
 
 env:
+  # Verification stages Maven artifacts locally. Only the release workflows need the Central publisher.
+  ORG_GRADLE_PROJECT_skipCentralPublisher: 'true'
   # Where scripts/node-test.sh writes the npm tests' JUnit XML (the verification artifact).
   NODE_TEST_RESULTS: ${{ github.workspace }}/build/npm-test-results
   # The head every job but devnet builds: a pull request's own head commit, not the merge with its base that
