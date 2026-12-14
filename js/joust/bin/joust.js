@@ -32,7 +32,7 @@ const COMMANDS = {
   visualize: 'visualize <Contract> --output <file.html>   export an offline instance lifecycle and operation list',
   abi: 'abi diff <Contract> [--out <file>]   (<Contract>: package.Name, or a Name only one contract has) the committed ABI manifest and the one the build computes now, with their SHA-256',
   fmt: 'fmt [--check] [<file or dir>...]   format the .jsc files (contracts/ by default) in place; --check lists those that are not (exit 0 formatted, 1 not formatted, 2 refused, 3 usage)',
-  test: 'test [-- <node --test args>]   build, then run test/*.test.js offline (an in-memory ledger: @julclang/joust/test)',
+  test: 'test [--coverage] [-- <node --test args>]   build, then run test/*.test.js offline (an in-memory ledger: @julclang/joust/test)',
   deploy: 'deploy [--network <name>]   publish the reference scripts; write build/joust/deployments.<name>.json',
   dev: 'dev [--network <name>] [--port <port>] [--accept-abi]   build, deploy, rebuild on save, serve the page',
   playground: 'playground [--mode offline|devkit] [--network <name>] [--port <port>] [--accept-abi] [--accept-lock] [--no-open]   build, then a browser playground for every contract: identities, forms, an offline ledger or Yaci DevKit (ADR-0024); in a Gradle project: ./gradlew build joustHostSpec and the JVM dev host',
@@ -243,8 +243,9 @@ async function project() {
       // ADR-0018 D14 (M4c): build, then the project's tests (test/*.test.js) with Node's runner. They run offline when
       // they use @julclang/joust/test (an in-memory ledger, the validators evaluated by the runtime engine); nothing here
       // needs a chain.
+      const options = args.slice(1, end < 0 ? undefined : end);
       const { build } = await import('../src/build.js');
-      const r = await build({ src: config.contracts, out: config.out, traces: args.includes('--traces') });
+      const r = await build({ src: config.contracts, out: config.out, traces: options.includes('--traces') });
       if (!r.ok) return 1;
       const { readdirSync } = await import('node:fs');
       const tests = existsSync('test') ? readdirSync('test').filter((f) => f.endsWith('.test.js')).sort().map((f) => `test/${f}`) : [];
@@ -252,9 +253,11 @@ async function project() {
         console.error('joust test: no test/*.test.js');
         return 1;
       }
-      const t = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...(end >= 0 ? args.slice(end + 1) : []), ...tests],
-        { stdio: 'inherit', env: { ...process.env, JOUST_OFFLINE: '1' } });
-      return t.status ?? 1;
+      const run = env => spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...(end >= 0 ? args.slice(end + 1) : []), ...tests],
+        { stdio: 'inherit', env: { ...process.env, JOUST_OFFLINE: '1', ...env } }).status ?? 1;
+      if (!options.includes('--coverage')) return run();
+      const { withCoverage } = await import('../src/test/run-coverage.js');
+      return withCoverage(r.contracts, run);
     }
     default:
       console.error(`joust: unknown command '${cmd}' (this is the npm joust, @julclang/joust ${VERSION})\n\n${usage()}`);

@@ -1,4 +1,6 @@
-import { createHash } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 
 export const scriptDigest = script => createHash('sha256').update(script).digest('hex');
 
@@ -34,5 +36,16 @@ export function recordTransitions(contracts, emit, hashOf) {
       pending.delete(hash);
       publish(calls, outcome);
     },
+  };
+}
+
+// A separate journal for each offline ledger prevents interleaved writes across workers.
+export function testObserver(observer) {
+  const dir = process.env.JOUST_COVERAGE_DIR;
+  if (!dir) return observer;
+  const file = join(dir, randomUUID() + '.jsonl');
+  return event => {
+    appendFileSync(file, JSON.stringify(event) + '\n');
+    observer?.(event);
   };
 }

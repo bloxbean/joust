@@ -21,6 +21,15 @@ project's root, pins each one the build uses by the hash of its on-chain sources
 the only part of a package the build compiles); a build with a library that is not pinned, or that changed, fails until
 it is accepted with `joust build --accept-lock` (ADR-0018 J12). `joust build --traces` keeps the contracts' traces in the scripts.
 
+## Transition coverage
+
+Run `npx joust test --coverage` in an npm project. Each run starts fresh and combines all its
+`@julclang/joust/test` offline ledgers. Each declared creation, update, close or owned/keyed operation
+counts once when its transaction is applied. The total includes contracts that no test used. Views and
+non-spending purposes are excluded. A refused preparation or submission appears separately, and a
+declined wallet review earns no credit. For a composed transaction the outcome applies to each call.
+This measures exercised methods, leaving input ranges, assertions and branches for your tests to check.
+
 ## `joust-host --stdio`
 
 An IDE or another protocol-1 client can launch the dev host after `joust build`. Run the installed entry from the project root.

@@ -15,7 +15,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english';
 import { loadEngine, joustRuntime, devWallet } from '@julclang/joust-runtime';
-import { recordTransitions } from './record-transitions.js';
+import { recordTransitions, testObserver } from './record-transitions.js';
 import { txHash, ledgerTx, verifyWitness, vkeyHash, addressParts, rewardAddress, scriptIntegrityHash, nativeScriptHolds, blake2b256 }
   from '@julclang/state-client/ledger';
 
@@ -575,7 +575,8 @@ export function memoryLedger({ engine, zeroTimeMs = Math.floor(Date.now() / 1000
  */
 export async function offline({ contracts, validators, engine, onTransition, attacks = true, ttlMs = 60_000 } = {}) {
   const e = engine ?? (await loadEngine());
-  const recorder = onTransition && recordTransitions(contracts, onTransition, txHash);
+  const emit = testObserver(onTransition);
+  const recorder = emit && recordTransitions(contracts, emit, txHash);
   const ledger = memoryLedger({ engine: e, attacks, recorder });
   const runtime = joustRuntime({ provider: ledger, contracts, validators, clock: ledger.clock, networkId: 0, ttlMs,
     mapStore: undefined });
