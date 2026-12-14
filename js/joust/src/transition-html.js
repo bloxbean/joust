@@ -21,7 +21,7 @@ export function transitionHtml(graph) {
   const list = fields => '<dl>' + fields.map(([label, value]) =>
     `<dt>${escape(label)}</dt><dd>${escape(value)}</dd>`).join('') + '</dl>';
   const state = graph.state?.length ? `<section id="state" tabindex="-1"><h2>State fields</h2>
-    ${graph.state.map(t => `<h3>${escape(t.name)}</h3>${list(t.fields)}`).join('')}</section>` : '';
+    ${graph.state.map(t => `<h3>${escape(t.name)}</h3>${list(t.fields)}`).join('')}<a class="top" href="#diagram">Back to diagram ↑</a></section>` : '';
   const navigation = graph.groups.map(g => `<a href="#transition-${g.id}">${escape(g.title)} (${g.calls.length})</a>`);
   if (state) navigation.unshift('<a href="#state">State fields</a>');
   const groups = graph.groups.map(g => `

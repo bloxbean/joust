@@ -69,3 +69,18 @@ test('offline reference shows state and expandable declarations without raw reci
   assert.match(html, /Valid before.*deadline/);
   assert.doesNotMatch(html, /PRIVATE|<script|<owner>/);
 });
+
+test('inline schemas, signing policies and batch-only intents appear in the reference', () => {
+  const x = { contract: 'Pool', keyed: [{ simple: 'Ballot', signedKey: true, key: 'voter' }],
+    creations: [{ name: 'cast', kind: 'keyedInit', keyed: 'Ballot' }],
+    actions: [{ name: 'freeze', kind: 'action', policies: { authorizedBy: ['params.guardian'],
+      quorum: { keys: 'params.members', threshold: 'params.minimum' } } }],
+    views: [{ name: 'open', returns: { anyOf: [{ title: 'False' }, { title: 'True' }] } },
+      { name: 'who', returns: { anyOf: [{ title: 'Some', fields: [{ dataType: 'bytes' }] }, { title: 'None' }] } }],
+    intents: { calls: [{ name: 'buy', only: true, call: { constructor: 'Buy', index: 1 } }] } };
+  const graph = lifecycle({ 'x-joust': x });
+  const html = transitionHtml(graph);
+  for (const text of ['Signed key voter', 'params.guardian', 'params.members', 'params.minimum', 'Bool',
+    'Optional&lt;bytes&gt;', 'Batch-only intents', 'Buy (index 1)']) assert.ok(html.includes(text), text);
+  assert.deepEqual(graph.groups.find(g => g.id === 'intent').calls.map(c => c.name), ['buy']);
+});

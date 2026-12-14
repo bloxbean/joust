@@ -23,7 +23,8 @@ Gradle build does. Source: [`js/joust`](https://github.com/bloxbean/joust/tree/m
 ## Commands
 
 Every command reads `joust.config.json` from the working directory (see [`joust.config.json`](/reference/config/)).
-`--network <name>` defaults to the config's `network` (`devkit`).
+`--network <name>` defaults to the config's `network` (`devkit`). The exception is `explore`, which
+shows all recorded networks by default and requires an explicit network for instance history.
 
 | Command | Flags | What it does |
 |---|---|---|
@@ -59,9 +60,9 @@ with `joust.config.json`, or a `package.json` that depends on `@julclang/joust`)
 | `<Contract>.plutus` | the validator, CBOR hex |
 | `<Contract>.js`, `<Contract>.d.ts` | the typed client and its types |
 | `generated/<package path>/<Contract>.java`, `.jscmap.json` | the Java a `.jsc` file lowered to, and its source map (`.jsc` only) |
-| `validators.json` | plain JuLC validators: `[{ name, package, purpose, script, scriptHash, params, built }]` (only if there are any) |
+| `validators.json` | plain JuLC validators: `[{ name, package, purpose, script, scriptHash, params, built }]` (empty array if there are none) |
 | `<Validator>.plutus` | each plain validator's script, parameters not applied |
-| `joust.lock.json` | `{ joust, descriptionVersion, contracts: { <title>: { scriptHash } }, validators? }` |
+| `joust.lock.json` | `{ joust, engine, outputs, descriptionVersion, contracts: { <title>: { scriptHash } }, validators? }` |
 
 ### Offline tests
 
@@ -291,6 +292,7 @@ transactions and explicitly accepted changes to source manifests cannot be rolle
 | Route | Method | Answers |
 |---|---|---|
 | `/chain/<path>` | GET, POST (`/chain/tx/submit`) | the network's chain API, proxied with its project id; one upstream session (Blockfrost's affinity cookie) |
+| `/joust/network.json?bundle` | GET | current network with inline contracts, validators and deployments. Returns 503 until the first successful deployment |
 | `/joust/network.json` | GET | `{ network, networkId, chain: "/chain", engine: { url, integrity: { script, wasm } }, contracts: "/joust/contracts.json", service: "/joust/service", clock, ttlMs, explorer, deployments }` |
 | `/joust/engine/<file>` | GET | the runtime engine (`joust-runtime.js`, `joust-runtime.js.wasm`), streamed, with an ETag |
 | `/joust/service/prepare` | POST | the engine in the dev server as a prepare service (`httpService('/joust/service')`); 422 `{ error }` on a contract's refusal |
@@ -351,8 +353,8 @@ The default export, in a build:
 
 A build emits the engine's two files to `joust/engine-<id>/` (`id`: 8 hex characters from the files' hashes) and fails
 without `contracts.json` or `deployments.<network>.json`. Under `joust dev`, the module instead fetches
-`/joust/network.json` and then its `contracts` when the page loads (the fields of the dev server's `network.json`,
-above).
+`/joust/network.json?bundle` when the page loads. The response includes the contracts, validators and deployments
+for that generation. With older servers the module follows the returned contracts URL.
 
 ## The native `joust`
 

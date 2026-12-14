@@ -6,17 +6,26 @@ const groups = [
   ['close', 'Close instance', ['destroy']],
   ['object', 'Owned and keyed objects', ['ownedInit', 'ownedAction', 'ownedDestroy', 'keyedInit', 'keyedAction', 'keyedRemove', 'keyedRetire']],
   ['view', 'Read-only views', ['view']],
+  ['intent', 'Batch-only intents', ['intent']],
   ['other', 'Other operations', []],
 ];
 
 // Keep the shareable page limited to declaration fields. Descriptions also contain
 // recipes and build metadata, which the document never needs.
-function typeLabel(schema) {
-  if (schema?.$ref?.startsWith('#/definitions/')) return schema.$ref.slice(14);
-  return schema?.dataType;
+function typeLabel(schema, depth = 0) {
+  if (!schema || depth > 12) return;
+  const nested = child => typeLabel(child, depth + 1) ?? 'Data';
+  if (schema.$ref?.startsWith('#/definitions/')) return schema.$ref.slice(14);
+  if (schema.dataType === 'list') return 'List<' + nested(schema.items) + '>';
+  if (schema.dataType === 'map') return 'Map<' + nested(schema.keys) + ', ' + nested(schema.values) + '>';
+  const alternatives = schema.anyOf?.map(item => item.title).join(',');
+  if (alternatives === 'False,True') return 'Bool';
+  if (alternatives === 'Some,None') return 'Optional<' + nested(schema.anyOf[0].fields?.[0]) + '>';
+  if (schema.description === 'Any Plutus data.') return 'Data';
+  return schema.dataType;
 }
 
-function operationDetails(m, kind) {
+function operationDetails(m, kind, signedKey) {
   const fields = [];
   const add = (title, value) => { if (value) fields.push([title, value]); };
   const inputs = (m.args ?? []).map(arg => {
@@ -30,10 +39,17 @@ function operationDetails(m, kind) {
   }
   if (m.ctx) add('Context', 'Uses the transaction context');
   if (m.takesAssets) add('Assets', 'Accepts native assets');
-  for (const [key, label] of [['signedBy', 'Signed by'], ['validAfter', 'Valid after'], ['validBefore', 'Valid before']]) {
+  for (const [key, label] of [['signedBy', 'Signed by'], ['authorizedBy', 'Authorized by'], ['validAfter', 'Valid after'], ['validBefore', 'Valid before']]) {
     const values = m.policies?.[key];
     if (Array.isArray(values)) add(label, values.filter(v => typeof v === 'string').join(', '));
   }
+  if (signedKey) add('Signed key', signedKey);
+  const quorum = m.policies?.quorum;
+  if (quorum) {
+    add('Quorum keys', quorum.keys);
+    add('Quorum threshold', quorum.threshold);
+  }
+  if (kind === 'intent' && m.call) add('Intent', m.call.constructor + ' (index ' + m.call.index + ')');
   if (kind === 'view') add('Returns', typeLabel(m.returns));
   else {
     const results = ['state', 'payouts', 'sends', 'mint', 'accepted', 'events', 'deposits'];
@@ -58,16 +74,20 @@ export function lifecycle(description) {
   const add = (m, kind) => {
     const index = groups.findIndex(([, , kinds]) => kinds.includes(kind));
     const args = (m.args ?? []).map(a => a.type ? `${a.name}: ${a.type}` : a.name);
+    const signedKey = kind === 'keyedInit' && x.keyed?.find(t => t.simple === m.keyed && t.signedKey)?.key;
     const notes = [
+      signedKey && 'Signed key ' + signedKey,
+      m.policies?.authorizedBy?.length && 'Authorized by ' + m.policies.authorizedBy.join(', '),
       m.policies?.signedBy?.length && 'Signed by ' + m.policies.signedBy.join(', '),
       m.policies?.quorum && 'Quorum', m.payable && 'Payable', m.returns?.payouts && 'Payouts',
       m.returns?.sends && 'Sends', m.returns?.events && 'Events', m.policies?.migrateTo && 'Migration',
     ].filter(Boolean).join(' · ');
     // Unrecognised kinds belong to the last group (other), never a guessed edge.
     rows.at(index).calls.push({ name: m.name, kind, key: kind + ':' + m.name, signature: m.name + '(' + args.join(', ') + ')', notes,
-      details: operationDetails(m, kind) });
+      details: operationDetails(m, kind, signedKey) });
   };
   for (const m of [...(x.creations ?? []), ...(x.actions ?? [])]) add(m, m.kind);
+  for (const m of x.intents?.calls ?? []) if (m.only) add(m, 'intent');
   for (const m of x.views ?? []) add(m, 'view');
   for (const m of x.purposes ?? []) add(m, m.purpose);
   return { name: x.package ? x.package + '.' + x.contract : x.contract, groups: rows.filter(g => g.calls.length),
