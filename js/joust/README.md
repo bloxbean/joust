@@ -103,6 +103,11 @@ A simple name like `Counter` works when unique. The npm command compiles the cur
 as `abi diff` does. This previews the declaration even for an unaccepted ABI change. It does not accept changes
 or write build artifacts. The output path is relative to the project root. An existing regular HTML file is replaced.
 
+From a Gradle project use `joust visualize app.Counter --output counter.html`. The native CLI reuses the
+Playground's versioned npm package and Node.js requirement. It runs the project's `./gradlew build joustHostSpec`,
+including the ABI and lock checks, then reads descriptions from the same verified snapshot as the Playground.
+The snapshot is released after reading. No browser, server or wallet is needed.
+
 ### A two-identity Counter walkthrough
 
 1. `npx joust playground` builds through the usual gates (a changed `.jsc` ABI or `joust.lock` fails unless

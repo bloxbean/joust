@@ -84,9 +84,8 @@ async function project() {
     return 2;
   }
   if (p.kind === 'gradle') {
-    // ADR-0024 D3: the playground is the one command of this package a Gradle build runs (the native joust runs it from
-    // its per-user cache); it builds through the build's own ./gradlew.
-    if (cmd !== 'playground') {
+    // Both commands use the playground's Gradle snapshot and the build's own wrapper.
+    if (cmd !== 'playground' && cmd !== 'visualize') {
       console.error(`joust: ${p.root} is a Gradle build; this is the npm joust. Use ./gradlew (or the native joust:`
         + ' brew install bloxbean/tap/joust).');
       return 2;
@@ -149,7 +148,7 @@ async function project() {
         return 2;
       }
       const { visualize } = await import('../src/visualize.js');
-      await visualize({ name, output, config });
+      await visualize({ name, output, config, gradle: p.kind === 'gradle' });
       return 0;
     }
     case 'abi': {

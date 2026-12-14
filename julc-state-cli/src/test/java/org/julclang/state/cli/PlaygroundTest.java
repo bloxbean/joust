@@ -85,6 +85,17 @@ class PlaygroundTest {
     }
 
     @Test
+    void visualizeUsesTheSamePinnedPackageAndPassesThroughTheCommand() {
+        FakeSys s = sys(project);
+        s.onRun = r -> fakeInstall(r, "0.1.0-pre1-rc8");
+        assertThat(new JoustMain(s, RELEASE).run(new String[]{"visualize", "app.Counter", "--output", "map.html"})).isZero();
+        assertThat(s.runs).hasSize(2);
+        assertThat(s.runs.get(1).command()).containsExactly(node.toString(),
+                Playground.bin(home.resolve("0.1.0-pre1-rc8")).toString(), "visualize", "app.Counter", "--output", "map.html");
+        assertThat(s.runs.get(1).dir()).isEqualTo(project);
+    }
+
+    @Test
     void aSubdirectoryRunsInTheNearestGradleProjectDirectory() throws IOException {
         Path sub = Files.createDirectories(project.resolve("contracts"));
         Files.writeString(sub.resolve("build.gradle"), "");
@@ -199,7 +210,7 @@ class PlaygroundTest {
         assertThat(new JoustMain(other, RELEASE).run(new String[]{"deploy"})).isEqualTo(JoustMain.USAGE);
         FakeSys unknown = sys(project);
         new JoustMain(unknown, RELEASE).run(new String[]{"lint"});
-        assertThat(unknown.errText()).contains("build, test, run and playground");
+        assertThat(unknown.errText()).contains("build, test, run, playground and visualize");
     }
 
     /** The one cache directory whose name starts with {@code prefix}. */
