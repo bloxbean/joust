@@ -1,5 +1,7 @@
 package org.julclang.state.examples.counter;
 
+import org.julclang.ledger.TxId;
+import org.julclang.ledger.TxOutRef;
 import org.julclang.state.api.Ctx;
 import org.julclang.state.api.Payouts;
 import org.julclang.state.api.RequireException;
@@ -78,6 +80,25 @@ class CounterTest {
             assertEquals(4, coverage.calls().stream().mapToLong(TransitionCoverage.Call::accepted).sum());
             assertEquals(0, snapshot.get(2).accepted());
             assertThrows(IllegalArgumentException.class, () -> coverage.assertMinimum(101));
+        }
+
+        @Test
+        void aSecondInputWithTheSameShortReferenceCannotHideARejectedCall() {
+            var coverage = TransitionCoverage.of(Counter.class);
+            h.coverage(coverage);
+            var state = Counter.init(aliceCtx(BigInteger.ZERO));
+            var live = h.live(state, BigInteger.ZERO);
+            var tx = h.act(live, new CounterValidator.Increment(BigInteger.TEN), state, null, null);
+            var hash = live.ref().txId().hash().clone();
+            hash[31] ^= 1;
+            var other = new TxOutRef(new TxId(hash), live.ref().index());
+            var combined = h.withInstance(tx, StateHarness.fill(32, 0x25), other, state,
+                    new CounterValidator.Increment(BigInteger.TEN), Counter.increment(state, BigInteger.TEN), live.lovelace());
+            var verdict = h.evaluate(combined);
+            assertEquals(2, verdict.results().size());
+            assertEquals(1, verdict.results().values().stream().filter(r -> r.isSuccess()).count());
+            assertEquals(new TransitionCoverage.Call("action", "increment", 0, 2), coverage.calls().get(1));
+            assertThrows(AssertionError.class, () -> coverage.assertMinimum(1));
         }
 
         @Test

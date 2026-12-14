@@ -429,7 +429,7 @@ public final class StateHarness<S> {
             }
             PlutusData datum = in.resolved().datum() instanceof OutputDatum.OutputDatumInline d ? d.datum() : null;
             var b = ScriptContextTestBuilder.spending(e.getKey(), datum).redeemer(e.getValue());
-            results.put("SPEND " + e.getKey().index() + "@" + shortHex(e.getKey().txId().hash()),
+            results.put("SPEND " + e.getKey().index() + "@" + HexFormat.of().formatHex(e.getKey().txId().hash()),
                     ValidatorTest.evaluate(program, fill(b, tx).buildPlutusData()));
         }
         if (tx.mintRedeemer != null) {
@@ -917,10 +917,6 @@ public final class StateHarness<S> {
         var a = new byte[len];
         Arrays.fill(a, (byte) b);
         return a;
-    }
-
-    private static String shortHex(byte[] b) {
-        return HexFormat.of().formatHex(b).substring(0, 8);
     }
 
     /** Strips CBOR byte-string headers (scripts are CBOR-wrapped flat, sometimes twice). */
