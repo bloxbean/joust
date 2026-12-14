@@ -1128,6 +1128,10 @@ jobs:
           if [ "$TASKS" = ":julc-state-host:test" ]; then extra+=(-PjoustHostE2e); fi
           ./gradlew $TASKS -PdevnetOnly "${extra[@]}" --continue --stacktrace
 
+      - name: Capture chain and indexer heights on failure
+        if: failure()
+        run: .github/ci/devkit.sh snapshot
+
       # Per-module test time (to rebalance .github/ci/devnet-shards.txt) and every skipped test: DevKit tests skip
       # themselves when a prerequisite is missing, which would otherwise pass silently.
       - name: Summarize the DevKit tests
@@ -1153,10 +1157,6 @@ jobs:
         with:
           name: test-reports-devnet-${{ matrix.shard.index }}
           path: '**/build/reports/tests/test'
-
-      - name: Capture chain and indexer heights on failure
-        if: failure()
-        run: .github/ci/devkit.sh snapshot
 
       - name: Upload the Yaci DevKit log
         if: always()

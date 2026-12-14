@@ -102,6 +102,8 @@ def hostSpecClasspath = { usage ->
             dependencies.project(path: ':julc-state-server'),
             dependencies.project(path: ':julc-state-processor'),
             dependencies.create(libs.julc.annotation.processor.get()))
+    // The standalone consumer resolves published JuLC coordinates even in a composite developer build.
+    classpath.resolutionStrategy.useGlobalDependencySubstitutionRules = false
     classpath.attributes {
         attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, usage))
         attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.LIBRARY))
