@@ -30,6 +30,7 @@ const handedOver = deferredTo === SELF;
 const COMMANDS = {
   build: 'build [--accept-abi[=<Contract>@<committed>..<new>]] [--accept-lock] [--traces]   compile contracts/ (.java, .jsc) into build/joust/',
   scenario: 'scenario replay <file.json> | scenario test [dir] [--profile] [--compare <file.json>] [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>]   replay Playground scenarios offline',
+  explore: 'explore <Contract> --output <file.html> [--network <name> [--instance <unit>]]   browse deployments and optional token history',
   visualize: 'visualize <Contract> --output <file.html>   export an offline instance lifecycle and operation list',
   abi: 'abi diff <Contract> [--upgrade] [--out <file>]   (<Contract>: package.Name, or a Name only one contract has) the committed ABI manifest and the one the build computes now, with their SHA-256',
   fmt: 'fmt [--check] [<file or dir>...]   format the .jsc files (contracts/ by default) in place; --check lists those that are not (exit 0 formatted, 1 not formatted, 2 refused, 3 usage)',
@@ -144,6 +145,10 @@ async function project() {
     case 'scenario': {
       const { scenarioCommand } = await import('../src/scenarios.js');
       return scenarioCommand(args.slice(1), config, p.kind === 'gradle');
+    }
+    case 'explore': {
+      const { exploreCommand } = await import('../src/explore.js');
+      return exploreCommand(args.slice(1), config);
     }
     case 'visualize': {
       const [, name, option, output] = args;

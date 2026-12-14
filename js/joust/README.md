@@ -70,6 +70,21 @@ A matching script digest covers the code before parameters are applied. Older re
 can only be compared by policy for scripts without parameters. Unknown results require manual review.
 Deployments do not store historical ABI manifests, so the local diff alone cannot establish compatibility.
 
+## Browsing deployments and instance history
+
+```sh
+npx joust explore app.Counter --output deployments.html
+npx joust explore app.Counter --network preview --instance "$POLICY$INSTANCE_ID" --output history.html
+```
+
+The first command reads local records from the npm project's output directory and works offline.
+Open the report in a browser to see addresses, policies, reference transactions and superseded scripts.
+A network filter alone stays offline. With `--instance`, JOUST reads the selected network's Blockfrost-style
+API and lists transactions moving the instance token in chronological order. Use the 56-character policy
+ID and 64-character instance ID together, in lowercase hex. For a single recorded policy the instance ID
+alone works. The indexer may lag. The history shows token movements without inferring the action or state.
+Transaction links use the network's configured explorer. No wallet is needed.
+
 ## Transition coverage
 
 Run `npx joust test --coverage` in an npm project. Each run starts fresh and combines all its
