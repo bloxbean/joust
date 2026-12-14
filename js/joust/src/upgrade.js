@@ -27,7 +27,7 @@ export function upgradeReport(diff, result, out) {
   if (!digest) warnings.push('no compiled script for ' + diff.contract + '. Check compiler diagnostics');
   function compare(row) {
     if (!digest) return 'unknown';
-    if (row.scriptDigest) return /^sha256:[0-9a-f]{64}$/.test(row.scriptDigest)
+    if (row.hasDigest) return /^sha256:[0-9a-f]{64}$/.test(row.scriptDigest)
       ? (row.scriptDigest === digest ? 'same' : 'different') : 'unknown';
     if (!row.parameterized && candidate.scriptHash && /^[0-9a-f]{56}$/.test(row.policy)) {
       return candidate.scriptHash === row.policy ? 'same' : 'different';

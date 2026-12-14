@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { scriptDigest } from '../src/deploy.js';
@@ -31,4 +31,17 @@ test('ABI sections and script identity are separate, including parameterized and
   assert.equal(failed.manifest.status, 'no baseline');
   assert.ok(failed.deployments.every(d => d.script === 'unknown'));
   assert.equal(upgradeReport({ ...diff, committed: { text: '?' } }, build, out).manifest.status, 'unknown');
+});
+
+test('only absent script digests and absent parameters allow a policy comparison', t => {
+  const out = mkdtempSync(join(tmpdir(), 'joust-legacy-'));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const superseded = [{ scriptDigest: [1] }, { scriptDigest: '' }, { params: null }, { policy: 'cd'.repeat(28) }]
+    .map(fields => ({ title, policy, ...fields }));
+  writeFileSync(join(out, 'deployments.preview.json'), JSON.stringify({ superseded: [...superseded, {}] }));
+  writeFileSync(join(out, 'deployments.old.json'), JSON.stringify({ network: 'preview', superseded }));
+  mkdirSync(join(out, 'deployments.dir.json'));
+  const r = upgradeReport(diff, build, out);
+  assert.deepEqual(r.deployments.map(d => d.script), ['unknown', 'unknown', 'unknown', 'different']);
+  assert.equal(r.warnings.length, 5);
 });

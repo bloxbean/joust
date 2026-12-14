@@ -27,8 +27,11 @@ export function deploymentRecords(out) {
         }
         const string = key => typeof item[key] === 'string' ? item[key] : null;
         const references = Array.isArray(item.referenceScripts) ? item.referenceScripts.filter(x => typeof x === 'string') : [];
+        const hasDigest = Object.hasOwn(item, 'scriptDigest');
+        const scriptDigest = string('scriptDigest');
+        if (hasDigest && !/^sha256:[0-9a-f]{64}$/.test(scriptDigest)) warnings.push(file + ': invalid script digest for ' + title);
         records.push({ file, network, title, state, policy: string('policy'), address: string('address'),
-          scriptDigest: string('scriptDigest'), parameterized: item.params != null, references,
+          scriptDigest, hasDigest, parameterized: Object.hasOwn(item, 'params'), references,
           supersededAt: string('supersededAt'), reason: string('reason') });
       }
       for (const [title, item] of Object.entries(data.contracts ?? {})) add(title, 'current', item);

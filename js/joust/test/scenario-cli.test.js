@@ -41,10 +41,15 @@ function project(t, language) {
 
 test('abi diff --upgrade compiles the candidate without publishing it', t => {
   const { dir } = project(t, 'jsc');
+  mkdirSync(join(dir, 'build/joust'), { recursive: true });
+  writeFileSync(join(dir, 'build/joust/deployments.preview.json'), JSON.stringify({
+    superseded: [{ title: 'app.Counter', scriptDigest: 'sha256:' + '00'.repeat(32) }],
+  }));
   const result = spawnSync(process.execPath, [join(dir, 'node_modules/@julclang/joust/bin/joust.js'),
     'abi', 'diff', 'Counter', '--upgrade', '--out', 'review.json'], { cwd: dir, encoding: 'utf8', timeout: 180_000 });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const { upgrade } = JSON.parse(readFileSync(join(dir, 'review.json')));
+  assert.equal(upgrade.deployments[0].script, 'different');
   assert.equal(upgrade.manifest.status, 'unchanged');
   assert.match(upgrade.digest, /^sha256:[a-f0-9]{64}$/);
   assert.throws(() => readFileSync(join(dir, 'build/joust/contracts.json')), { code: 'ENOENT' });
