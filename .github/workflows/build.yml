@@ -473,6 +473,12 @@ jobs:
             test/exnref.test.js test/keyed-window.test.js test/manifest.test.js test/messages.test.js \
             test/mirror.test.js test/mpf.test.js test/reference-scripts.test.js)
 
+      - name: Typecheck and exercise one client against Java and JSC Counter
+        working-directory: js/examples/counter
+        run: |
+          npm ci --ignore-scripts
+          npm test
+
       - name: Require full transition coverage in the starter Counter
         shell: bash
         run: |
