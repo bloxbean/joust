@@ -141,7 +141,7 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
     })().finally(() => { running = null; });
     return running;
   }
-  await cycle();
+  const engine = getEngineFiles();
   let timer = null;
   const watcher = watch(src, { recursive: true }, (_, file) => {
     if (!file || !/\.(java|jsc)$/.test(file)) return;
@@ -151,12 +151,18 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
     timer = setTimeout(() => { log(`${file} changed: rebuilding`); cycle(); }, 300);
   });
 
+  const stopWatching = () => {
+    watcher.close();
+    clearTimeout(timer);
+  };
+  // A first deployment can wait minutes for the chain. Queue edits made while it runs.
+  await cycle().catch(error => { stopWatching(); throw error; });
+
   // The page: Vite when the project uses it (it proxies to this server), else the page directory's files.
   const pageDir = resolve(root, config.page ?? (existsSync(join(root, 'page')) ? 'page' : '.'));
 
   // The engine a page's worker loads: the one this server's own runtime uses. Large (about 20 MB of Wasm), so it is
   // streamed, with an ETag: a reload revalidates instead of downloading it again.
-  const engine = getEngineFiles();
   const engineDir = engine.dir;
   function engineFile(req, res, rel) {
     const p = normalize(join(engineDir, rel));
@@ -184,7 +190,7 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
     }
   };
   const playground = await mountPlayground({ root, config, net, log, pairTtlMs: playgroundPairTtlMs,
-    onPaired: () => freshLink('the last one was used') });
+    onPaired: () => freshLink('the last one was used') }).catch(error => { stopWatching(); throw error; });
 
   const server = createServer(async (req, res) => {
     // Parsed once, before anything else (FD1): a request line no URL parses (`GET //`) is answered 400, never thrown.
@@ -248,7 +254,14 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
     }
   }
 
-  await new Promise((ok, fail) => server.listen(port, '127.0.0.1', ok).on('error', fail));
+  try {
+    await new Promise((ok, fail) => server.listen(port, '127.0.0.1', ok).on('error', fail));
+  } catch (error) {
+    stopWatching();
+    await vite?.close();
+    await playground?.close();
+    throw error;
+  }
   const url = `http://127.0.0.1:${server.address().port}`;
   log(`joust dev on ${url}: the page at /, the chain at /chain, the build at /joust${net.admin ? ', faucet at /dev/topup' : ''}`);
   // The playground's token is in no link, file or log line (ADR-0024 D8, S8): a private launcher file holds a
@@ -268,8 +281,7 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
     clearInterval(refresh);
     launcher?.remove();
     await playground?.close();
-    watcher.close();
-    clearTimeout(timer);
+    stopWatching();
     await vite?.close();
     await new Promise((ok) => server.close(ok));
     await running;

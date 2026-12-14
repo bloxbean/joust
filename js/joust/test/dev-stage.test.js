@@ -169,3 +169,30 @@ test('dev serves the same scripts, deployment and clock to Vite and prepare acro
   const saved = await verify('bb', 2000);
   assert.deepEqual(saved.superseded.map(d => d.policy), ['aa']);
 });
+
+test('a save during the initial compile queues another build', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'joust-first-save-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const net = { chain: 'http://chain.invalid', networkId: 0, clock: {} };
+  const config = { contracts: 'contracts', out: 'custom', network: 'test', networks: { test: net } };
+  mkdirSync(join(root, config.contracts));
+  t.mock.method(globalThis, 'fetch', async () => new Response('{}'));
+  const saved = Promise.withResolvers();
+  let builds = 0, timeout;
+  const server = await dev({ root, config, port: 0, log: line => {
+    if (line.includes('changed: rebuilding')) saved.resolve();
+  } }, {
+    getEngineFiles: () => ({ script: {}, wasm: {} }),
+    compile: async () => {
+      if (++builds === 1) {
+        writeFileSync(join(root, 'contracts', 'Counter.java'), 'edit');
+        timeout = setTimeout(saved.resolve, 5000);
+        await saved.promise;
+        clearTimeout(timeout);
+      }
+      return { ok: false };
+    },
+  });
+  t.after(() => server.close());
+  assert.equal(builds, 2);
+});
