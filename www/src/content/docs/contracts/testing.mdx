@@ -159,6 +159,26 @@ var tx = h.act(live, new VaultValidator.Deposit(claimed), Vault.deposit(live.sta
 h.assertRejected(tx, "ctx.received must match the value added");
 ```
 
+### JVM transition coverage
+
+Attach one recorder to the harnesses for a contract. Share it across tests if the threshold
+applies to a whole suite, and call `assertMinimum` after all those tests have run.
+
+```java
+var coverage = org.julclang.state.testkit.TransitionCoverage.of(Counter.class);
+var h = StateHarness.of(CounterClient.SPEC).coverage(coverage);
+var ctx = h.ctx(ALICE, BigInteger.ZERO, BigInteger.ZERO);
+h.assertAccepted(h.create(new CounterValidator.CreateInstance(h.seed(), ctx), Counter.init(ctx), ctx));
+coverage.calls().forEach(System.out::println);
+coverage.assertMinimum(25); // One of Counter's four transitions
+```
+
+The harness identifies calls by the mint or spend redeemer constructor in the generated description.
+Each evaluated call gets the verdict of the entire harness evaluation. An accepted evaluation earns
+coverage, and rejected evaluations appear in a separate count. A destroy's burn earns no extra credit.
+Views, unrelated script inputs and failures before validator evaluation do not count. This measures
+validator tests locally. It is independent of confirmed calls in npm and scenario coverage reports.
+
 ## The attack suite
 
 `Attacks.assertAllRejected(h, tx)` takes a transaction the harness accepts, applies every mutation the invariants of

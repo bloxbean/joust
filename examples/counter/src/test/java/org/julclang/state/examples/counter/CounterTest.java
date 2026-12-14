@@ -5,6 +5,7 @@ import org.julclang.state.api.Payouts;
 import org.julclang.state.api.RequireException;
 import org.julclang.state.testkit.Attacks;
 import org.julclang.state.testkit.StateHarness;
+import org.julclang.state.testkit.TransitionCoverage;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -50,6 +51,33 @@ class CounterTest {
 
         Ctx aliceCtx(BigInteger balance) {
             return h.ctx(ALICE, BigInteger.ZERO, balance);
+        }
+
+        @Test
+        void coverageCountsTheEvaluatedRedeemerAndOnlyAcceptedTransactionsPassTheGate() {
+            var coverage = TransitionCoverage.of(Counter.class);
+            h.coverage(coverage);
+            assertEquals(4, coverage.calls().size());
+            Ctx ctx = aliceCtx(BigInteger.ZERO);
+            var state = Counter.init(ctx);
+            h.assertAccepted(h.create(new CounterValidator.CreateInstance(h.seed(), ctx), state, ctx));
+            var live = h.live(state, BigInteger.ZERO);
+            h.assertAccepted(h.act(live, new CounterValidator.Increment(BigInteger.TEN),
+                    Counter.increment(state, BigInteger.TEN), null, null));
+            h.assertRejected(h.act(live, new CounterValidator.Reset(), Counter.reset(state), BOB, null), "wrong owner");
+            var snapshot = coverage.calls();
+            assertEquals(new TransitionCoverage.Call("action", "reset", 0, 1), snapshot.get(2));
+            coverage.assertMinimum(50);
+            var failure = assertThrows(AssertionError.class, () -> coverage.assertMinimum(51));
+            assertEquals("2/4 transitions covered, expected at least 51%. Missing [action:reset, destroy:close]", failure.getMessage());
+            h.assertAccepted(h.act(live, new CounterValidator.Reset(), Counter.reset(state), ALICE, null));
+            Ctx close = aliceCtx(live.lovelace());
+            h.assertAccepted(h.destroy(live, new CounterValidator.Close(close), new CounterValidator.BurnInstance(),
+                    Counter.close(state, close), ALICE, close));
+            coverage.assertMinimum(100);
+            assertEquals(4, coverage.calls().stream().mapToLong(TransitionCoverage.Call::accepted).sum());
+            assertEquals(0, snapshot.get(2).accepted());
+            assertThrows(IllegalArgumentException.class, () -> coverage.assertMinimum(101));
         }
 
         @Test
