@@ -21,3 +21,28 @@ export function label({ covered, total }) {
   const percent = total ? Number((100 * covered / total).toFixed(2)) + '%' : 'n/a';
   return covered + '/' + total + ' (' + percent + ')';
 }
+
+export const format = 'joust-transition-coverage-v1';
+
+// Reconstruct counts against the current declaration. Never import labels, percentages or
+// calls from the report. The Playground can select one contract out of a multi-contract run.
+export function readCoverage(report, expected) {
+  const invalid = () => { throw new Error('Invalid coverage or different build for ' + expected.name); };
+  if (report?.format !== format || !Array.isArray(report.contracts)) invalid();
+  const matches = report.contracts.filter(c => c?.name === expected.name);
+  const [source] = matches;
+  if (matches.length !== 1 || source.scriptDigest !== expected.scriptDigest ||
+      !Array.isArray(source.calls) || source.calls.length !== expected.calls.length) invalid();
+  const rows = new Map(source.calls.map(call => [call?.key, call]));
+  const calls = expected.calls.map(call => {
+    const row = rows.get(call.key);
+    if (row?.signature !== call.signature) invalid();
+    const merged = { ...call };
+    for (const field of ['confirmed', 'rejected']) {
+      if (!Number.isSafeInteger(row[field]) || row[field] < 0 || !Number.isSafeInteger(call[field] + row[field])) invalid();
+      merged[field] += row[field];
+    }
+    return merged;
+  });
+  return { ...expected, calls };
+}

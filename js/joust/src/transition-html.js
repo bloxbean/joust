@@ -9,7 +9,7 @@ export function selectGraph(descriptions, name) {
   return matches[0];
 }
 
-const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+export const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 
 // diagram supplies fixed tags and attributes. Only a text element receives a raw string child.
 function svg(tag, attrs, ...children) {

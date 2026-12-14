@@ -30,6 +30,11 @@ non-spending purposes are excluded. A refused preparation or submission appears 
 declined wallet review earns no credit. For a composed transaction the outcome applies to each call.
 This measures exercised methods, leaving input ranges, assertions and branches for your tests to check.
 
+Open `build/joust/joust.coverage.html` offline or load `joust.coverage.json` under **Transitions → Load test JSON**
+in the Playground. Both files follow the configured output directory. To include another run, save its JSON
+and use `npx joust test --merge-coverage saved.json`. The contract set, scripts and signatures must match.
+Counts add across reports. Only use each run once.
+
 ## `joust-host --stdio`
 
 An IDE or another protocol-1 client can launch the dev host after `joust build`. Run the installed entry from the project root.

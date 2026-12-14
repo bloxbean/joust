@@ -29,7 +29,7 @@ Every command reads `joust.config.json` from the working directory (see [`joust.
 |---|---|---|
 | `joust build` | `--src <dir>` (default config `contracts`), `--out <dir>` (default config `out`), `--accept-abi`, `--accept-lock`, `--traces` | compiles every `.java` and `.jsc` file under the source folder into the output folder, with the libraries of the project's npm packages (`joust-lib/`); exits 1 on a compile error, on a `.jsc` ABI manifest that is missing or changed unless `--accept-abi` writes it ([the ABI manifest](/languages/jsc/#the-abi-manifest)), or on a library from a package that `joust.lock` does not pin at its hash unless `--accept-lock` writes it ([library packages](/languages/jsc-reference/#library-packages-and-joustlock)). `--traces` keeps the contracts' traces in the scripts (larger scripts; for debugging) |
 | `joust fmt` | `[--check]`, `[<file or dir>...]` (default: the configured contracts directory, only inside the project) | formats `.jsc` files in place, changing only whitespace (style version 1: [editors](/languages/editors/)). A file that does not parse, is not valid UTF-8, or is read-only is refused and left as it was; a formatted file keeps its permissions. `--check` writes nothing and lists the files that are not formatted. Exits 0 formatted (with `--check`: already was), 1 not formatted (`--check`), 2 a file refused, 3 a usage error. Gradle projects use `JscMain --fmt [--check]`, with the same codes |
-| `joust test` | `[-- <node --test args>]` | builds, then runs `test/*.test.js` with Node's test runner (one file at a time). Tests that use `@julclang/joust/test` run offline: see [offline tests](#offline-tests) |
+| `joust test` | `[--coverage] [--merge-coverage <file.json>] [-- <node --test args>]` | builds, then runs `test/*.test.js` with Node's test runner (one file at a time). Tests that use `@julclang/joust/test` run offline: see [offline tests](#offline-tests) |
 | `joust deploy` | `--network <name>` | publishes each contract's reference script (once) and writes `<out>/deployments.<network>.json` |
 | `joust dev` | `--network <name>`, `--port <port>` (default config `dev.port`, else 5178), `--accept-abi` | attaches to the chain (starting it with the network's `start` command if needed), builds, deploys, serves the page; rebuilds and redeploys on save |
 | `joust serve` | `--network <name>`, `--dir <dir>` (default `dist`), `--port <port>` (default as `dev`) | serves a built page as static files, with the chain API at `/chain` and on DevKit the faucet |
@@ -114,6 +114,35 @@ every attack with its outcome; `ledger.acceptedAttacks()` lists those the script
 Store, Ogmios) refuses to start under it.
 
 The template's `test/counter.test.js` is such a test: `npm test` runs `joust test`. Its DevKit test is in `test/devkit/`.
+
+### Transition coverage
+
+To find missing tests in an npm project, run the offline tests with coverage.
+
+```sh
+npx joust test --coverage
+```
+
+Open `build/joust/joust.coverage.html` in a browser or load `joust.coverage.json` in
+[Playground transitions](/apps/playground/#transitions). Both files go under the configured `out` directory.
+They contain declarations and counts. You can share them without including wallet details or call arguments.
+
+Each creation, update, close or owned/keyed operation needs one confirmed call. The total includes unused
+contracts. A composed transaction counts once for each call it contains. Preparation and ledger refusals
+appear separately. A declined review, a view or an internal test mutation earns no credit. This measures
+the methods reached by `offline()` clients. It cannot tell you which inputs or branches your assertions cover.
+
+Each run starts fresh. To combine runs of the same build, save the first report, then pass it to the second run.
+
+```sh
+npx joust test --coverage -- --test-name-pattern=create
+cp build/joust/joust.coverage.json creation.json
+npx joust test --merge-coverage creation.json -- --test-name-pattern=close
+```
+
+Use one `--merge-coverage` per saved file. Counts add, so use disjoint runs. JOUST checks the contract set,
+compiled script digests and method signatures and recalculates the totals. Paths start at the npm project root.
+Gradle projects run their own JVM tests and can use the Playground's offline session counts.
 
 ### `joust deploy`
 

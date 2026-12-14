@@ -186,6 +186,11 @@ appears in the rejection count and still needs a successful test. Declining a re
 The counts include scenario replays and survive the recent calls list filling up. They start fresh with
 each session or ledger reset. On DevKit, use **History** to follow settlement.
 
+To inspect [offline test coverage](/reference/joust-cli/#transition-coverage), choose **Load test JSON**
+and select `build/joust/joust.coverage.json` (up to 8 MiB). The page reads it locally and checks the
+selected contract's script and declared methods. **Close report** returns to your session counts.
+You can try missing calls without changing the test result.
+
 Choose **Download HTML** for a self-contained diagram with links to the declared methods.
 The file omits session data and runs no scripts. You can also generate it from the project directory.
 

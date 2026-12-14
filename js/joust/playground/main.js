@@ -11,7 +11,7 @@
 import { verifyPrepared, verifyPublication, publicationExpectation, parseTx, enterpriseAddress, walletView, addressParts,
   paymentKeyHash } from '@julclang/state-client';
 import { transitionHtml } from '../src/transition-html.js';
-import { contractCoverage, countEvent, summary, label as coverageLabel } from '../src/coverage.js';
+import { contractCoverage, readCoverage, countEvent, summary, label as coverageLabel } from '../src/coverage.js';
 import { lifecycle, diagram } from '../src/transitions.js';
 import { devWallet, DEVKIT_MNEMONIC } from '@julclang/state-client/devwallet';
 import { Wallet, NetworkType } from '@cardano-foundation/cardano-connect-with-wallet-core';
@@ -690,11 +690,27 @@ function observeCall(request, outcome) {
   countEvent(sessionCoverage(state.contract), { contract: request.contract, key: request.kind + ':' + request.method, outcome });
 }
 
+// A report is display-only and stays in this tab. Read counts against the selected contract's
+// script and declarations, keeping the session's live observations independent.
+async function loadReport(file, c, graph) {
+  if (!file) return;
+  try {
+    if (file.size > 8 * 1024 * 1024) throw new Error('Choose a coverage report of at most 8 MiB');
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(c.script));
+    const digest = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+    c.testReport = readCoverage(JSON.parse(await file.text()), contractCoverage(graph, digest));
+    c.reportError = null;
+  } catch (error) {
+    c.reportError = error instanceof SyntaxError ? 'Invalid JSON coverage report' : error.message;
+  }
+  if (state.contract === c) drawTransitions();
+}
+
 function drawTransitions() {
   const c = state.contract;
   if ($('transitions').hidden || !c) return;
   const graph = lifecycle(c.description);
-  const coverage = devkit() ? null : sessionCoverage(c);
+  const coverage = c.testReport ?? (devkit() ? null : sessionCoverage(c));
   const counts = new Map(coverage?.calls.map(call => [call.key, call]));
   const missing = coverage && c.missingOnly;
   const groups = missing ? graph.groups.map(g => ({ ...g, calls: g.calls.filter(call => counts.get(call.key)?.confirmed === 0) }))
@@ -735,14 +751,21 @@ function drawTransitions() {
   });
   const trail = state.trail.filter(t => t.contract === c.name);
   fill($('transitions'),
-    coverage && h('div', { id: 'coverage' },
-      h('strong', { text: 'Offline session · ' + coverageLabel(summary([coverage])) }),
-      h('button', { type: 'button', id: 'missing-only', 'aria-pressed': String(!!missing),
+    h('div', { id: 'coverage' },
+      coverage && h('strong', { text: (c.testReport ? 'Test report · ' : 'Offline session · ') + coverageLabel(summary([coverage])) }),
+      h('input', { id: 'coverage-file', type: 'file', accept: '.json', hidden: true, onchange: e => loadReport(e.target.files[0], c, graph) }),
+      c.testReport ? h('button', { type: 'button', id: 'clear-coverage', text: 'Close report', onclick: () => {
+        c.testReport = null;
+        c.missingOnly = false;
+        drawTransitions();
+      } }) : h('button', { type: 'button', text: 'Load test JSON', onclick: () => $('coverage-file').click() }),
+      coverage && h('button', { type: 'button', id: 'missing-only', 'aria-pressed': String(!!missing),
         text: missing ? 'Show all' : 'Show missing only', onclick: () => {
           c.missingOnly = !missing;
           drawTransitions();
           $('missing-only').focus();
         } })),
+    c.reportError && h('p', { id: 'coverage-error', role: 'alert', text: c.reportError }),
     missing && !groups.length ? h('p', { text: 'No missing transitions.' }) : h('div', { class: 'graph' }, chart,
       h('p', { text: c.selected ? 'Selected instance · ' + short(c.selected.instance) : 'No instance selected' })),
     h('p', { class: 'muted', text: 'Declared operations. Select a call to open its form. Actual results depend on inputs and ledger state.' }),

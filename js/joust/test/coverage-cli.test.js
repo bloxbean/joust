@@ -31,6 +31,17 @@ test('joust test aggregates isolated files and starts each invocation clean', t 
   assert.match(r.stdout, /app.Counter · 3\/4 \(75%\)/);
   assert.match(r.stdout, /action:increment  4 confirmed, 2 rejected/);
   assert.match(r.stdout, /missing  action:reset/);
+  const report = join(dir, 'build/joust/joust.coverage.json');
+  const result = JSON.parse(readFileSync(report, 'utf8'));
+  assert.equal(result.covered, 3);
+  assert.equal(result.total, 4);
+  assert.doesNotMatch(JSON.stringify(result), /wallet|args|mnemonic|txHash|Alice/i);
+  const page = readFileSync(join(dir, 'build/joust/joust.coverage.html'), 'utf8');
+  assert.match(page, /Transition coverage · 3\/4/);
+  assert.match(page, /4 confirmed · 2 rejected/);
+  const merged = run('--merge-coverage', report, '--', '--test-name-pattern=unmatched');
+  assert.equal(merged.status, 0, merged.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(report, 'utf8')), result);
   const empty = run('--coverage', '--', '--test-name-pattern=unmatched');
   assert.equal(empty.status, 0, empty.stderr);
   assert.match(empty.stdout, /Transition coverage · 0\/4/);
