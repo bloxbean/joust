@@ -118,14 +118,19 @@ def mavenPath = { id -> "${id.group.replace('.', '/')}/${id.module}/${id.version
 def jarPaths = libraries.resolvedArtifacts.map { artifacts ->
     artifacts.collectEntries { [(it.file): "${mavenPath(it.id.componentIdentifier)}/${it.file.name}"] }
 }
-def edges = { incoming ->
-    incoming.resolutionResult.allComponents.findAll { it.id instanceof ModuleComponentIdentifier }.collectEntries { component ->
-        [(component.id): component.dependencies.findAll { !it.constraint }.collect { it.selected.id }]
+// Gradle module metadata can add platforms such as jackson-bom to the graph.
+// Their constraints have already selected our versions. Emit POMs and dependency
+// edges only for the actual runtime jars copied into the consumer repository.
+def edges = { incoming, staged ->
+    incoming.resolutionResult.allComponents.findAll { staged.contains(it.id) }.collectEntries { component ->
+        def children = component.dependencies.findAll { !it.constraint }.collect { it.selected.id }
+        [(component.id): children.findAll { staged.contains(it) }]
     }
 }
-def libraryPoms = providers.provider {
-    def api = edges(hostSpecApi)
-    edges(hostSpecRuntime).collectEntries { id, children ->
+def libraryPoms = libraries.resolvedArtifacts.map { artifacts ->
+    def staged = artifacts.collect { it.id.componentIdentifier }.toSet()
+    def api = edges(hostSpecApi, staged)
+    edges(hostSpecRuntime, staged).collectEntries { id, children ->
         def xml = new StringWriter()
         def pom = new MarkupBuilder(xml)
         pom.project {
