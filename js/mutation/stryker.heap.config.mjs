@@ -10,6 +10,9 @@ export { testFiles };
 
 export default {
   ...joust,
+  // This set includes both heap stress cases. CI took 357 s before instrumentation,
+  // exceeding Stryker's five-minute initial-run limit. Leave per-mutant timeouts intact.
+  dryRunTimeoutMinutes: 15,
   mutate,
   tap: {
     testFiles,
