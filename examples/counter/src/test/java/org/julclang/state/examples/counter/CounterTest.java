@@ -14,7 +14,9 @@ import org.junit.jupiter.api.Test;
 import java.math.BigInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The same Counter source, tested two ways:
@@ -96,7 +98,9 @@ class CounterTest {
                     new CounterValidator.Increment(BigInteger.TEN), Counter.increment(state, BigInteger.TEN), live.lovelace());
             var verdict = h.evaluate(combined);
             assertEquals(2, verdict.results().size());
-            assertEquals(1, verdict.results().values().stream().filter(r -> r.isSuccess()).count());
+            assertFalse(verdict.spend(live.ref()).isSuccess());
+            assertTrue(verdict.spend(other).isSuccess());
+            assertThrows(IllegalArgumentException.class, () -> verdict.spend(h.seed()));
             assertEquals(new TransitionCoverage.Call("action", "increment", 0, 2), coverage.calls().get(1));
             assertThrows(AssertionError.class, () -> coverage.assertMinimum(1));
         }

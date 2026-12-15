@@ -341,6 +341,18 @@ public final class StateHarness<S> {
 
     /** Per-script results of one transaction. */
     public record Verdict(Map<String, EvalResult> results) {
+        private static String spendKey(TxOutRef ref) {
+            return "SPEND " + ref.index() + "@" + HexFormat.of().formatHex(ref.txId().hash());
+        }
+
+        /** The result for the exact input reference. Fails if the harness did not evaluate this spend. */
+        public EvalResult spend(TxOutRef ref) {
+            var key = spendKey(ref);
+            var result = results.get(key);
+            if (result == null) throw new IllegalArgumentException("No result for " + key + " in " + results.keySet());
+            return result;
+        }
+
         public boolean accepted() {
             return !results.isEmpty() && results.values().stream().allMatch(EvalResult::isSuccess);
         }
@@ -429,7 +441,7 @@ public final class StateHarness<S> {
             }
             PlutusData datum = in.resolved().datum() instanceof OutputDatum.OutputDatumInline d ? d.datum() : null;
             var b = ScriptContextTestBuilder.spending(e.getKey(), datum).redeemer(e.getValue());
-            results.put("SPEND " + e.getKey().index() + "@" + HexFormat.of().formatHex(e.getKey().txId().hash()),
+            results.put(Verdict.spendKey(e.getKey()),
                     ValidatorTest.evaluate(program, fill(b, tx).buildPlutusData()));
         }
         if (tx.mintRedeemer != null) {
