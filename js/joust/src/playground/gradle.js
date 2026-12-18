@@ -733,7 +733,7 @@ export function gradleSource(root, { built = true, gatedSpec, gradle, log = cons
     let ran = false;
     for (let attempt = 0; attempt < 4; attempt++) {
       if (needBuild) {
-        log('joust playground: the build changed: ./gradlew build joustHostSpec');
+        log('Running ./gradlew build joustHostSpec');
         await run(['build', 'joustHostSpec']);
         gated = specNow();
         needBuild = false;

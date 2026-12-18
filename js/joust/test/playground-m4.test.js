@@ -5,7 +5,7 @@
 //   keyed   keyed calls (Registry) with a designated input and an operation record
 //   D11     @Params and @AuthorizedBy shown unsupported with the host's code (ADR-0023 is not implemented yet)
 //   D10     scenarios: export without secrets (I1), import with a warning for another build, replay to the same outcomes
-// Each call goes through check.js's pageCheck, the function the page runs (test/playground/flow.js); the Chromium
+// Each call goes through check.js's pageCheck, the function the page runs (src/playground/flow.js); the Chromium
 // walkthrough drives the page itself.
 
 import { test, describe, before, after } from 'node:test';
@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { install, repo } from './host/client.js';
 import { offlineSession } from '../src/playground/session.js';
 import { startPlayground } from '../src/playground/server.js';
-import { anchorsFor, publishAll, run } from './playground/flow.js';
+import { anchorsFor, publishAll, run } from '../src/playground/flow.js';
 import { chromiumOrNull } from './playground/walkthrough.js';
 import { symbolic, concrete, exportScenario, importScenario, sameOutcome, outcomeOf, quorumKeyNames, recanonical } from '../playground/scenario.js';
 import { operationRequest, reconcile, safeSlot, decide, releasable, keyedRefusal, opDone } from '../playground/operations.js';
@@ -95,7 +95,7 @@ describe('ADR-0024 M4 call kinds, through the page\'s check', { skip }, () => {
     // A host naming another map verifier is refused before signing.
     const r = await s.prepare({ contract: TOKEN, kind: 'action', method: 'mint', instance, address: alice.address, args: { to: bob.keyHash, amount: '1' } });
     const { pageCheck } = await import('../playground/check.js');
-    const { snapshotsOf } = await import('./playground/flow.js');
+    const { snapshotsOf } = await import('../src/playground/flow.js');
     const x = anchors.description['x-joust'];
     const meta = x.actions.find((m) => m.name === 'mint');
     const forged = { ...anchors, mapVerifier: { ...anchors.mapVerifier, hash: 'ab'.repeat(28) } };
@@ -640,6 +640,15 @@ describe('ADR-0024 M4 walkthrough in Chromium', { skip: skip || (!chromium && 'P
     const hashes = await keyHashes();
     for (const k of hashes) assert.ok(!text.includes(k), 'a key hash in the export');
     assert.doesNotMatch(text, /mnemonic|xprv|"cbor"/);
+    // Exercise the CLI runner with the exact file exported by the browser, including the
+    // quorum, owned and keyed operations and the expected refusal.
+    const { replayScenario } = await import('../src/scenarios.js');
+    const fresh = await offlineSession({ id: 'headless', root, engine: await theEngine(), clock: scenario.clock });
+    try {
+      assert.ok(await replayScenario(fresh, 'export.json', scenario));
+    } finally {
+      await fresh.close();
+    }
     await page.setInputFiles('#import-scenario', file);
     await page.waitForFunction(() => document.body.dataset.replay, null, { timeout: 240_000 })
       .catch(async (e) => assert.fail(`${e.message}\n${await page.locator('#log').innerText()}\n${await page.locator('#history').innerText()}`));
@@ -660,11 +669,26 @@ describe('ADR-0024 M4 walkthrough in Chromium', { skip: skip || (!chromium && 'P
     const { mkdtempSync, writeFileSync: write } = await import('node:fs');
     const { tmpdir } = await import('node:os');
     const file = join(mkdtempSync(join(tmpdir(), 'joust-scenario-')), 'deadline.json');
+    const { replayScenario } = await import('../src/scenarios.js');
+    const fresh = await offlineSession({ id: 'deadline', root, engine: await theEngine(), clock: scenario.clock });
+    const events = [];
+    try {
+      assert.ok(await replayScenario(fresh, 'deadline.json', scenario, { observe: e => events.push(e) }));
+      assert.deepEqual(events.map(e => e.outcome), ['confirmed', 'confirmed']);
+    } finally {
+      await fresh.close();
+    }
     write(file, JSON.stringify(scenario));
     await page.evaluate(() => { delete document.body.dataset.replay; });
     await page.setInputFiles('#import-scenario', file);
     await page.waitForFunction(() => document.body.dataset.replay, null, { timeout: 240_000 })
       .catch(async (e) => assert.fail(`${e.message}\n${await page.locator('#log').innerText()}`));
     assert.equal(await page.evaluate(() => document.body.dataset.replay), '2/2', await page.locator('#log').innerText());
+    scenario.steps[0].expectState = { owner: { $identity: 'Unknown' } };
+    write(file, JSON.stringify(scenario));
+    await page.evaluate(() => { delete document.body.dataset.replay; });
+    await page.setInputFiles('#import-scenario', file);
+    await page.waitForFunction(() => document.body.dataset.replay === '1/2', null, { timeout: 120_000 });
+    assert.match(await page.locator('#log').innerText(), /invalid assertion reference/);
   });
 });

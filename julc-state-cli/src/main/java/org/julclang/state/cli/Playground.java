@@ -58,24 +58,25 @@ final class Playground {
         this.versions = versions;
     }
 
-    /** Runs the cached package's {@code joust playground <args>} in {@code project} (the Gradle project's directory). */
+    /** Runs the cached package's playground, visualize or scenario command in {@code project} (the Gradle project's directory). */
     int run(Path project, List<String> args) {
+        String command = "joust " + args.get(0);
         try {
-            Path node = node();
-            Path npm = sys.which("npm").orElseThrow(() -> new Refused("joust playground needs npm on PATH (it comes with Node.js)"));
-            Path bin = installed(node, npm);
-            List<String> cmd = new ArrayList<>(List.of(node.toString(), bin.toString(), "playground"));
+            Path node = node(command);
+            Path npm = sys.which("npm").orElseThrow(() -> new Refused(command + " needs npm on PATH (it comes with Node.js)"));
+            Path bin = installed(node, npm, command);
+            List<String> cmd = new ArrayList<>(List.of(node.toString(), bin.toString()));
             cmd.addAll(args);
             return sys.run(cmd, project, Scaffold.childEnv(sys.env()));
         } catch (Refused e) {
-            sys.err().println("joust playground: " + e.getMessage());
+            sys.err().println(command + ": " + e.getMessage());
             return 1;
         }
     }
 
     /** {@code node} on PATH, version 22 or later. */
-    Path node() throws Refused {
-        Path node = sys.which("node").orElseThrow(() -> new Refused("the Gradle playground needs Node.js " + MIN_NODE
+    Path node(String command) throws Refused {
+        Path node = sys.which("node").orElseThrow(() -> new Refused(command + " needs Node.js " + MIN_NODE
                 + "+ (node on PATH): https://nodejs.org"));
         Optional<Integer> major = sys.capture(List.of(node.toString(), "--version"), Scaffold.childEnv(sys.env()), 10)
                 .map(String::trim).flatMap(v -> {
@@ -84,7 +85,7 @@ final class Playground {
                 });
         if (major.isEmpty()) throw new Refused("cannot tell the version of " + node + " (node --version)");
         if (major.get() < MIN_NODE) {
-            throw new Refused("the Gradle playground needs Node.js " + MIN_NODE + "+; " + node + " is version " + major.get());
+            throw new Refused(command + " needs Node.js " + MIN_NODE + "+; " + node + " is version " + major.get());
         }
         return node;
     }
@@ -111,7 +112,7 @@ final class Playground {
      * names exactly the install wanted, and bin/joust.js resolves inside it: before a cache hit, and before accepting a
      * concurrent install that won the rename.
      */
-    Path installed(Path node, Path npm) throws Refused {
+    Path installed(Path node, Path npm, String command) throws Refused {
         String version = versions.cli();
         if (!SAFE_VERSION.matcher(version).matches()) throw new Refused("this joust's version " + version + " is not a plain version");
         List<String> specs = specs(version);
@@ -137,7 +138,7 @@ final class Playground {
             try {
                 // tmp is npm's local prefix: a project's or an ancestor's package.json and .npmrc are never consulted.
                 Files.writeString(tmp.resolve("package.json"), "{\"name\": \"joust-playground-cache\", \"private\": true}\n");
-                sys.out().println("joust playground: installing @julclang/joust " + version + " into " + dir + " (once)");
+                sys.out().println(command + ": installing @julclang/joust " + version + " into " + dir + " (once)");
                 List<String> install = new ArrayList<>(List.of("install", "--workspaces=false", "--no-audit", "--no-fund",
                         "--ignore-scripts", "--save-exact", "--loglevel=warn"));
                 install.addAll(specs);

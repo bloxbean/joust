@@ -1,3 +1,6 @@
+import groovy.xml.MarkupBuilder
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+
 plugins {
     id 'java-gradle-plugin'
 }
@@ -90,7 +93,76 @@ def servePartialJar = tasks.register('servePartialJar', Jar) {
     from(serve.sourceSets.main.output) { include 'org/julclang/state/serve/JsonValues.class' }
 }
 
+// Resolve the consumer's external libraries once in the outer build (#158). Keep the actual JOUST
+// publications below. For third-party jars, record the selected compile/runtime edges as minimal POMs:
+// copying upstream POMs would also require staging their parent POMs and imported BOMs.
+def hostSpecClasspath = { usage ->
+    def classpath = configurations.detachedConfiguration(
+            dependencies.project(path: ':julc-state-host'),
+            dependencies.project(path: ':julc-state-server'),
+            dependencies.project(path: ':julc-state-processor'),
+            dependencies.create(libs.julc.annotation.processor.get()))
+    // The standalone consumer resolves published JuLC coordinates even in a composite developer build.
+    classpath.resolutionStrategy.useGlobalDependencySubstitutionRules = false
+    classpath.attributes {
+        attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, usage))
+        attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.LIBRARY))
+        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements, LibraryElements.JAR))
+    }
+    classpath.incoming
+}
+def hostSpecApi = hostSpecClasspath(Usage.JAVA_API)
+def hostSpecRuntime = hostSpecClasspath(Usage.JAVA_RUNTIME)
+def libraries = hostSpecRuntime.artifactView { componentFilter { it instanceof ModuleComponentIdentifier } }.artifacts
+def mavenPath = { id -> "${id.group.replace('.', '/')}/${id.module}/${id.version}" }
+def jarPaths = libraries.resolvedArtifacts.map { artifacts ->
+    artifacts.collectEntries { [(it.file): "${mavenPath(it.id.componentIdentifier)}/${it.file.name}"] }
+}
+// Gradle module metadata can add platforms such as jackson-bom to the graph.
+// Their constraints have already selected our versions. Emit POMs and dependency
+// edges only for the actual runtime jars copied into the consumer repository.
+def edges = { incoming, staged ->
+    incoming.resolutionResult.allComponents.findAll { staged.contains(it.id) }.collectEntries { component ->
+        def children = component.dependencies.findAll { !it.constraint }.collect { it.selected.id }
+        [(component.id): children.findAll { staged.contains(it) }]
+    }
+}
+def libraryPoms = libraries.resolvedArtifacts.map { artifacts ->
+    def staged = artifacts.collect { it.id.componentIdentifier }.toSet()
+    def api = edges(hostSpecApi, staged)
+    edges(hostSpecRuntime, staged).collectEntries { id, children ->
+        def xml = new StringWriter()
+        def pom = new MarkupBuilder(xml)
+        pom.project {
+            pom.modelVersion('4.0.0')
+            pom.groupId(id.group)
+            pom.artifactId(id.module)
+            pom.version(id.version)
+            pom.dependencies {
+                children.each { child ->
+                    pom.dependency {
+                        pom.groupId(child.group)
+                        pom.artifactId(child.module)
+                        pom.version(child.version)
+                        pom.scope(api[id]?.contains(child) ? 'compile' : 'runtime')
+                    }
+                }
+            }
+        }
+        [("${mavenPath(id)}/${id.module}-${id.version}.pom".toString()): xml.toString()]
+    }
+}
+
 def hostSpecRepo = tasks.register('hostSpecTestRepository', Sync) {
+    inputs.property('libraryPoms', libraryPoms)
+    from(libraries.artifactFiles) {
+        eachFile { it.path = jarPaths.get()[it.file] }
+    }
+    doLast {
+        libraryPoms.get().each { path, pom ->
+            new File(destinationDir, path).text = pom
+        }
+    }
     into layout.buildDirectory.dir('host-spec-test-repository')
     for (String suffix : ['api', 'processor', 'runtime', 'verifier', 'serve', 'host', 'server']) {
         def module = project(":julc-state-${suffix}")

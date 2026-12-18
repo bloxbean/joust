@@ -166,6 +166,60 @@ instance's **Owned objects** below it.
 nothing. Named views run only on the JVM dev host, so only in Gradle projects. In an npm project the page says that
 views are not available there; the instance's state is still shown.
 
+### Transitions
+
+Choose a contract and select **Transitions** beside **Operations**. On Counter, follow `init` to the creation
+form. After creating an instance, try the loop above **Selected**. Both `increment` and `reset` update that
+instance. The `close` arrow ends it. Calls on owned objects and read-only views are listed separately.
+
+Selecting a method takes you to its existing form. It does not run the call. The diagram lists declarations,
+so a call can still be refused for the selected signer or inputs. After running a call, return to
+**Transitions** and expand a row in **Recent calls** to compare observed state where available.
+This list shows this contract's entries from the last 20 attempts in the session. Check **History** for
+settlement on DevKit.
+
+**Offline session** counts each declared transition once across all instances of this contract.
+After creating a Counter and incrementing it, you have covered 2 of 4 transitions. Select **Show missing only**
+to find `reset` and `close`. A dashed loop means you have confirmed some of its methods. A refused call
+appears in the rejection count and still needs a successful test. Declining a review leaves both counts unchanged.
+
+The counts include scenario replays and survive the recent calls list filling up. They start fresh with
+each session or ledger reset. On DevKit, use **History** to follow settlement.
+
+To inspect [offline test coverage](/reference/joust-cli/#transition-coverage), choose **Load test JSON**
+and select `build/joust/joust.coverage.json` (up to 8 MiB). The page reads it locally and checks the
+selected contract's script and declared methods. **Close report** returns to your session counts.
+You can try missing calls without changing the test result.
+
+Choose **Download HTML** for a self-contained diagram with links to the declared methods.
+Follow the section links to inspect the state fields. Expand a method to see its arguments,
+redeemer constructor, declared outputs and signer requirements. The file omits session data and runs no scripts. You can also generate it from the project directory.
+
+<Tabs>
+<TabItem label="Gradle project">
+
+```sh
+joust visualize app.Counter --output counter.html
+```
+
+The native CLI uses the same cached package and Gradle build checks as the playground. It reads the
+contract descriptions from a temporary build snapshot without starting a server.
+
+</TabItem>
+<TabItem label="npm project">
+
+```sh
+npx joust visualize app.Counter --output counter.html
+```
+
+The npm CLI compiles in memory. You can preview changes before accepting an ABI update.
+
+</TabItem>
+</Tabs>
+
+Use a short name such as `Counter` when unique. Relative paths start at the project root.
+The command replaces an existing regular HTML file at that path.
+
 ### The review dialog
 
 Before any identity signs, the page shows a review dialog. Everything in it is read from the transaction body and
@@ -381,6 +435,20 @@ meant. A scenario from another build is allowed, with a warning that names the c
 
 Limits: a scenario is at most 1 MiB, 16 identities and 500 steps. A session that kept an earlier ledger cannot be
 exported.
+
+### Run your scenario in CI
+
+Save the download as `scenarios/counter.json` in an npm project and try it locally.
+
+```sh
+npx joust scenario replay scenarios/counter.json
+npx joust scenario test --coverage
+```
+
+The second command replays all the JSON fixtures in `scenarios/` on separate offline ledgers.
+Use `joust scenario test --coverage` in Gradle projects. To check a specific value, add
+`expectState` to a confirmed step before importing it or running it in CI.
+See [scenario tests](/reference/joust-cli/#scenario-tests) for a worked example.
 
 ## Special calls
 

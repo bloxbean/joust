@@ -1,5 +1,8 @@
 # JOUST examples
 
+For a Node-only walkthrough, run [the Java and JSC starter contracts with one TypeScript client](../js/examples/counter/README.md).
+The Gradle examples below exercise contracts on the JVM and on DevKit.
+
 Each example contains:
 - the contract, the only file a developer writes;
 - for `counter`, `vault`, `escrow`, `crowdfund`, `token`, `bank` and `dapp`, an app (`./gradlew :examples:<name>:run`)

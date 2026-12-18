@@ -65,8 +65,11 @@ function builtNetwork(ctx, root, name, base, mode) {
 }
 
 // Under joust dev: what the dev server says now (it redeploys on save).
-const DEV_NETWORK = `const net = await (await fetch('/joust/network.json', { cache: 'no-store' })).json();
-net.contracts = await (await fetch(net.contracts, { cache: 'no-store' })).json();
+const DEV_NETWORK = `const response = await fetch('/joust/network.json?bundle', { cache: 'no-store' });
+if (!response.ok) throw new Error(await response.text());
+const net = await response.json();
+// Older dev servers return a URL even when asked for the bundle.
+if (typeof net.contracts === 'string') net.contracts = await (await fetch(net.contracts, { cache: 'no-store' })).json();
 export default net;
 `;
 

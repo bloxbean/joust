@@ -12,6 +12,8 @@ import { join, relative } from 'node:path';
 import net from 'node:net';
 import { execFileSync } from 'node:child_process';
 import { request } from 'node:http';
+import { contractCoverage, format } from '../src/coverage.js';
+import { lifecycle } from '../src/transitions.js';
 import { install, repo } from './host/client.js';
 import { offlineSession, ledgerReads } from '../src/playground/session.js';
 import { startPlayground, TOKEN_HEADER } from '../src/playground/server.js';
@@ -584,6 +586,13 @@ for (const kind of ['java', 'jsc']) {
       await page.waitForSelector('[data-call="init:init"] button.run');
       // The named view is unsupported on the npm host: shown disabled with its code (I8).
       assert.match(await page.locator('[data-call="view:count"]').innerText(), /unsupported: views/i);
+      await page.click('#show-transitions');
+      assert.equal(await page.locator('#transitions svg').count(), 1);
+      assert.match(await page.locator('#transitions').innerText(), /No instance selected/);
+      assert.equal(await page.locator('#operations').isHidden(), true);
+      await page.click('#transitions svg a[href="#transition-create"] text');
+      assert.equal(await page.locator('[data-call="init:init"]').evaluate(el => el === document.activeElement), true);
+      assert.equal(await page.locator('#review').isHidden(), true);
       // Alice creates: the reference-script publication, then the creation, each reviewed and approved.
       await page.click('[data-call="init:init"] button.run');
       await approveAll(() => document.querySelectorAll('#history li.ok').length >= 2);
@@ -596,6 +605,55 @@ for (const kind of ['java', 'jsc']) {
       await page.click('[data-call="action:increment"] button.run');
       await approveAll((k) => document.querySelectorAll('#history li.ok').length > k, n);
       await page.waitForFunction(() => /"count": "5"/.test(document.querySelector('#instances li.selected pre')?.textContent ?? ''));
+      await page.waitForSelector('body:not(.busy)');
+      await page.click('#show-transitions');
+      assert.match(await page.locator('#transitions .graph').innerText(), /Selected instance/);
+      assert.match(await page.locator('#coverage').innerText(), /2\/4 \(50%\)/);
+      assert.equal(await page.locator('#transitions svg a.covered').count(), 1);
+      assert.equal(await page.locator('#transitions svg a.partial').count(), 1);
+      await page.click('#missing-only');
+      assert.deepEqual(await page.locator('[data-transition]').evaluateAll(xs => xs.map(x => x.dataset.transition)), ['action:reset', 'destroy:close']);
+      await page.click('#missing-only');
+      const [bundle] = JSON.parse(readFileSync(join(root, 'build/joust/contracts.json'), 'utf8'));
+      const digest = createHash('sha256').update(bundle.script).digest('hex');
+      const entry = contractCoverage(lifecycle(JSON.parse(bundle.description)), digest);
+      const load = () => page.setInputFiles('#coverage-file', { name: 'joust.coverage.json', mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify({ format, contracts: [entry] })) });
+      await load();
+      await page.waitForSelector('#clear-coverage');
+      assert.match(await page.locator('#coverage').innerText(), /Test report · 0\/4/);
+      await page.click('#clear-coverage');
+      assert.match(await page.locator('#coverage').innerText(), /Offline session · 2\/4/);
+      entry.scriptDigest = 'old';
+      await load();
+      await page.waitForSelector('#coverage-error');
+      assert.match(await page.locator('#coverage-error').innerText(), /different build/);
+      await page.locator('#transitions summary').first().click();
+      const observed = await page.locator('#transitions details').first().innerText();
+      assert.match(observed, /Alice: increment.*Confirmed/);
+      assert.match(observed, /Before[\s\S]*"count": "0"[\s\S]*After[\s\S]*"count": "5"/);
+      const download = page.waitForEvent('download');
+      await page.click('#export-transitions');
+      const file = await download;
+      assert.equal(file.suggestedFilename(), 'app.Counter.html');
+      const html = readFileSync(await file.path(), 'utf8');
+      assert.match(html, /increment\(by/);
+      assert.doesNotMatch(html, /Alice|Recent calls|<script|#pair=/);
+      const reference = await browser.newPage({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
+      try {
+        await reference.setContent(html);
+        await reference.getByRole('link', { name: 'State fields' }).click();
+        assert.match(await reference.locator('#state').innerText(), /count[\s\S]*owner/);
+        const call = reference.locator('details').filter({ hasText: 'increment(' });
+        await call.locator('summary').focus();
+        await reference.keyboard.press('Enter');
+        await call.locator('dl').waitFor({ state: 'visible' });
+        assert.match(await call.innerText(), /by · integer/);
+        assert.equal(await reference.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      } finally {
+        await reference.close();
+      }
+      await page.click('[data-transition="action:increment"]');
       // A form error is stage arguments, and nothing is prepared.
       await page.fill('[data-call="action:increment"] input[data-kind=integer]', '1.5');
       await page.click('[data-call="action:increment"] button.run');
@@ -613,6 +671,10 @@ for (const kind of ['java', 'jsc']) {
       await page.waitForFunction(() => /declined/.test(document.querySelector('#history').innerText));
       // The decline is recorded before the discard and refresh requests finish.
       await page.waitForSelector('body:not(.busy)');
+      await page.click('#show-transitions');
+      assert.match(await page.locator('[data-transition="action:reset"]').innerText(), /Missing · 0 confirmed · 1 rejected/);
+      assert.match(await page.locator('[data-transition="action:increment"]').innerText(), /1 confirmed · 0 rejected/);
+      await page.click('#show-operations');
       const m = await confirmedCount();
       await page.click('[data-call="action:increment"] button.run');
       await approveAll((k) => document.querySelectorAll('#history li.ok').length > k, m);
@@ -691,6 +753,10 @@ for (const kind of ['java', 'jsc']) {
       await page.waitForFunction(() => /time advanced 120 s/.test(document.querySelector('#log').innerText));
       await page.click('#reset');
       await page.waitForFunction(() => /No instance yet/.test(document.querySelector('#instances').innerText));
+      await page.waitForSelector('body:not(.busy)');
+      await page.click('#show-transitions');
+      assert.match(await page.locator('#coverage').innerText(), /0\/4/);
+      await page.click('#show-operations');
       assert.deepEqual(errors, []);
     });
 

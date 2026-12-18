@@ -7,6 +7,7 @@ import org.julclang.state.dsl.v2.Interpreter.Opt;
 import org.julclang.state.dsl.v2.Interpreter.Rec;
 import org.julclang.state.dsl.v2.Interpreter.Tx;
 import org.julclang.state.dsl.v2.Interpreter.ValueV;
+import org.julclang.state.testkit.StateHarness;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -269,16 +270,16 @@ class JscV2M3a3FourWayTest {
 
     /** The two halves' verdicts in the last validator run of an admits action: the arriving object's spend, the destination's. */
     static boolean[] halves(FourWay f) {
-        var r = f.lastVerdict.results();
-        return new boolean[]{r.get("SPEND 2@0b0b0b0b").isSuccess(), r.get("SPEND 1@7a7a7a7a").isSuccess()};
+        var verdict = f.lastVerdict;
+        return new boolean[]{verdict.spend(StateHarness.OBJECT_REF).isSuccess(), verdict.spend(StateHarness.LIVE_REF).isSuccess()};
     }
 
     /** The same for a move's run: the moving object's spend, the destination's (the partner instance, OTHER_REF). */
     static boolean[] moveHalves(FourWay f) {
-        var r = f.lastVerdict.results();
-        var object = r.entrySet().stream().filter(e -> e.getKey().startsWith("SPEND") && !e.getKey().contains("@0c0c0c0c")).toList();
-        assertEquals(1, object.size(), "one object spend: " + r.keySet());
-        return new boolean[]{object.get(0).getValue().isSuccess(), r.get("SPEND 0@0c0c0c0c").isSuccess()};
+        var verdict = f.lastVerdict;
+        var keys = verdict.results().keySet();
+        assertEquals(2, keys.stream().filter(key -> key.startsWith("SPEND ")).count(), "one object and one destination spend: " + keys);
+        return new boolean[]{verdict.spend(StateHarness.OBJECT_REF).isSuccess(), verdict.spend(FourWay.OTHER_REF).isSuccess()};
     }
 
     static Rec ferry(long arrivals) {

@@ -29,9 +29,12 @@ const handedOver = deferredTo === SELF;
 
 const COMMANDS = {
   build: 'build [--accept-abi[=<Contract>@<committed>..<new>]] [--accept-lock] [--traces]   compile contracts/ (.java, .jsc) into build/joust/',
-  abi: 'abi diff <Contract> [--out <file>]   (<Contract>: package.Name, or a Name only one contract has) the committed ABI manifest and the one the build computes now, with their SHA-256',
+  scenario: 'scenario replay <file.json> | scenario test [dir] [--profile] [--compare <file.json>] [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>]   replay Playground scenarios offline',
+  explore: 'explore <Contract> --output <file.html> [--network <name> [--instance <unit>]]   browse deployments and optional token history',
+  visualize: 'visualize <Contract> --output <file.html>   export an offline instance lifecycle and operation list',
+  abi: 'abi diff <Contract> [--upgrade] [--out <file>]   (<Contract>: package.Name, or a Name only one contract has) the committed ABI manifest and the one the build computes now, with their SHA-256',
   fmt: 'fmt [--check] [<file or dir>...]   format the .jsc files (contracts/ by default) in place; --check lists those that are not (exit 0 formatted, 1 not formatted, 2 refused, 3 usage)',
-  test: 'test [-- <node --test args>]   build, then run test/*.test.js offline (an in-memory ledger: @julclang/joust/test)',
+  test: 'test [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>] [-- <node --test args>]   build, then run test/*.test.js offline (an in-memory ledger: @julclang/joust/test)',
   deploy: 'deploy [--network <name>]   publish the reference scripts; write build/joust/deployments.<name>.json',
   dev: 'dev [--network <name>] [--port <port>] [--accept-abi]   build, deploy, rebuild on save, serve the page',
   playground: 'playground [--mode offline|devkit] [--network <name>] [--port <port>] [--accept-abi] [--accept-lock] [--no-open]   build, then a browser playground for every contract: identities, forms, an offline ledger or Yaci DevKit (ADR-0024); in a Gradle project: ./gradlew build joustHostSpec and the JVM dev host',
@@ -83,9 +86,8 @@ async function project() {
     return 2;
   }
   if (p.kind === 'gradle') {
-    // ADR-0024 D3: the playground is the one command of this package a Gradle build runs (the native joust runs it from
-    // its per-user cache); it builds through the build's own ./gradlew.
-    if (cmd !== 'playground') {
+    // These commands use the playground's Gradle snapshot and the build's own wrapper.
+    if (!['playground', 'visualize', 'scenario'].includes(cmd)) {
       console.error(`joust: ${p.root} is a Gradle build; this is the npm joust. Use ./gradlew (or the native joust:`
         + ' brew install bloxbean/tap/joust).');
       return 2;
@@ -140,6 +142,25 @@ async function project() {
         acceptLock: args.includes('--accept-lock'), traces: args.includes('--traces') });
       return r.ok ? 0 : 1;
     }
+    case 'scenario': {
+      const { scenarioCommand } = await import('../src/scenarios.js');
+      return scenarioCommand(args.slice(1), config, p.kind === 'gradle');
+    }
+    case 'explore': {
+      const { exploreCommand } = await import('../src/explore.js');
+      return exploreCommand(args.slice(1), config);
+    }
+    case 'visualize': {
+      const [, name, option, output] = args;
+      if (args.length !== 4 || !name || name.startsWith('-') || option !== '--output'
+        || output.startsWith('-') || !/\.html?$/i.test(output)) {
+        console.error('usage: joust ' + COMMANDS.visualize);
+        return 2;
+      }
+      const { visualize } = await import('../src/visualize.js');
+      await visualize({ name, output, config, gradle: p.kind === 'gradle' });
+      return 0;
+    }
     case 'abi': {
       // ADR-0021 D7a: `joust abi diff <Contract>`, what Accept ABI… shows before anything is accepted. Writes nothing into
       // the project (the build runs in memory); --out writes the diff as JSON (the extension's own storage).
@@ -165,6 +186,11 @@ async function project() {
       console.log(`+++ now sha256 ${d.now.sha256}`);
       console.log(d.now.text);
       console.log(d.committed.sha256 === d.now.sha256 ? 'unchanged' : `accept it with: joust build --accept-abi=${d.contract}@${d.committed.sha256}..${d.now.sha256}`);
+      if (args.includes('--upgrade')) {
+        const { upgradeReport, printUpgrade } = await import('../src/upgrade.js');
+        d.upgrade = upgradeReport(d, r, config.out);
+        printUpgrade(d.upgrade);
+      }
       const out = flag('out');
       if (out) {
         const { writeFileSync } = await import('node:fs');
@@ -232,8 +258,17 @@ async function project() {
       // ADR-0018 D14 (M4c): build, then the project's tests (test/*.test.js) with Node's runner. They run offline when
       // they use @julclang/joust/test (an in-memory ledger, the validators evaluated by the runtime engine); nothing here
       // needs a chain.
+      const options = args.slice(1, end < 0 ? undefined : end);
+      const { coverageOptions, withCoverage } = await import('../src/test/run-coverage.js');
+      let coverage;
+      try {
+        coverage = coverageOptions(options);
+      } catch (error) {
+        console.error('joust test: ' + error.message);
+        return 2;
+      }
       const { build } = await import('../src/build.js');
-      const r = await build({ src: config.contracts, out: config.out, traces: args.includes('--traces') });
+      const r = await build({ src: config.contracts, out: config.out, traces: options.includes('--traces') });
       if (!r.ok) return 1;
       const { readdirSync } = await import('node:fs');
       const tests = existsSync('test') ? readdirSync('test').filter((f) => f.endsWith('.test.js')).sort().map((f) => `test/${f}`) : [];
@@ -241,9 +276,9 @@ async function project() {
         console.error('joust test: no test/*.test.js');
         return 1;
       }
-      const t = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...(end >= 0 ? args.slice(end + 1) : []), ...tests],
-        { stdio: 'inherit', env: { ...process.env, JOUST_OFFLINE: '1' } });
-      return t.status ?? 1;
+      const run = env => spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...(end >= 0 ? args.slice(end + 1) : []), ...tests],
+        { stdio: 'inherit', env: { ...process.env, JOUST_OFFLINE: '1', ...env } }).status ?? 1;
+      return coverage.enabled ? withCoverage(r.contracts, run, config.out, coverage) : run();
     }
     default:
       console.error(`joust: unknown command '${cmd}' (this is the npm joust, @julclang/joust ${VERSION})\n\n${usage()}`);

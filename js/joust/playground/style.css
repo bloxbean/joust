@@ -385,3 +385,29 @@ pre.view-result { background: var(--code-bg); border: 1px solid var(--line); bor
 
 /* ---- scrollbars */
 * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+
+/* Contract lifecycle. A diagram link focuses the existing form, including a disabled one. */
+.call-switch, .call-switch [role=group] { display: flex; gap: 6px; flex-wrap: wrap; }
+.call-switch [aria-pressed=true] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+#operations[hidden] { display: none; }
+.operation:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.graph { background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 12px; color: var(--accent); text-align: center; }
+.graph svg { width: 100%; max-width: 620px; }
+.graph p { margin: 0; font: 12px var(--mono); overflow-wrap: anywhere; }
+.transition-group { display: flex; flex-wrap: wrap; gap: 7px; }
+#transitions h4 { width: 100%; margin: 14px 0 3px; font-size: 13px; }
+.transition-group button { flex-direction: column; align-items: start; white-space: normal; overflow-wrap: anywhere; text-align: left; max-width: 100%; }
+.transition-group small { color: var(--muted); }
+.transition-group small:empty { display: none; }
+.trail details { padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
+.trail summary { cursor: pointer; }
+.trail pre { white-space: pre-wrap; }
+.graph a { color: var(--accent); font-weight: 650; cursor: pointer; }
+.graph a text { text-decoration: underline; }
+.transition-group:focus { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: var(--radius-sm); }
+#coverage { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; font-size: 13px; }
+#coverage strong { margin-right: auto; }
+#transitions .covered { color: var(--ok); }
+#transitions .missing { color: var(--warn); }
+.graph a.partial path { stroke-dasharray: 5 3; }
+.transition-group strong { font-size: 12px; font-weight: 600; }

@@ -5,12 +5,13 @@ deploys and calls it. Built and used with npm only: no JDK or GraalVM.
 {{jscNote}}
 ```sh
 npm install
-npm start          # build, deploy and run index.js on a local Yaci DevKit
-npm test           # joust test: the same calls, offline (an in-memory ledger; no DevKit)
+npm test           # builds and runs test/counter.test.js on an in-memory ledger
+npx joust scenario test --coverage  # replay scenarios/counter.json and check the expected count
 ```
 
-You need a DevKit: `yaci-devkit up --enable-yaci-store` (Yaci Store on `:8080`, admin API on `:10000`), the network
-in `joust.config.json`.
+For a local network, start `yaci-devkit up --enable-yaci-store` (Yaci Store on `:8080`, admin API on `:10000`),
+then run `npm start` to build, deploy and run `index.js`. After deployment,
+`node --test test/devkit/counter.test.js` runs the separate DevKit test.
 
 ## What happens
 

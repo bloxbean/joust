@@ -341,6 +341,18 @@ public final class StateHarness<S> {
 
     /** Per-script results of one transaction. */
     public record Verdict(Map<String, EvalResult> results) {
+        private static String spendKey(TxOutRef ref) {
+            return "SPEND " + ref.index() + "@" + HexFormat.of().formatHex(ref.txId().hash());
+        }
+
+        /** The result for the exact input reference. Fails if the harness did not evaluate this spend. */
+        public EvalResult spend(TxOutRef ref) {
+            var key = spendKey(ref);
+            var result = results.get(key);
+            if (result == null) throw new IllegalArgumentException("No result for " + key + " in " + results.keySet());
+            return result;
+        }
+
         public boolean accepted() {
             return !results.isEmpty() && results.values().stream().allMatch(EvalResult::isSuccess);
         }
@@ -401,6 +413,15 @@ public final class StateHarness<S> {
         return this;
     }
 
+    private TransitionCoverage coverage;
+
+    /** Record subsequent evaluations against this validator's declared transitions. */
+    public StateHarness<S> coverage(TransitionCoverage recorder) {
+        recorder.checkValidator(spec.validatorClass());
+        coverage = recorder;
+        return this;
+    }
+
     public Verdict evaluate(TxModel tx) {
         var results = new LinkedHashMap<String, EvalResult>();
         String ledger = ledgerRules ? ledgerProblem(tx) : null;
@@ -408,15 +429,19 @@ public final class StateHarness<S> {
             results.put("LEDGER", new EvalResult.Failure("the ledger refuses this transaction: " + ledger, new org.julclang.vm.ExBudget(0, 0), List.of()));
             return new Verdict(results);
         }
+        var spending = coverage == null ? null : new ArrayList<PlutusData>();
         for (var e : tx.spendRedeemers.entrySet()) {
             TxInInfo in = tx.inputs.stream().filter(i -> i.outRef().equals(e.getKey())).findFirst()
                     .orElseThrow(() -> new IllegalStateException("spend redeemer for a missing input"));
             // Another contract's input in the same transaction (ADR-0011 composition) is that contract's harness's job.
             if (in.resolved().address().credential() instanceof Credential.ScriptCredential sc
                     && !java.util.Arrays.equals(sc.hash().hash(), policy)) continue;
+            if (spending != null && in.resolved().address().credential() instanceof Credential.ScriptCredential) {
+                spending.add(e.getValue());
+            }
             PlutusData datum = in.resolved().datum() instanceof OutputDatum.OutputDatumInline d ? d.datum() : null;
             var b = ScriptContextTestBuilder.spending(e.getKey(), datum).redeemer(e.getValue());
-            results.put("SPEND " + e.getKey().index() + "@" + shortHex(e.getKey().txId().hash()),
+            results.put(Verdict.spendKey(e.getKey()),
                     ValidatorTest.evaluate(program, fill(b, tx).buildPlutusData()));
         }
         if (tx.mintRedeemer != null) {
@@ -431,7 +456,13 @@ public final class StateHarness<S> {
             var b = ScriptContextTestBuilder.rewarding(outputVerifierCredential()).redeemer(outputClaimsData(tx));
             results.put("OUTPUT VERIFIER", ValidatorTest.evaluate(outputVerifier, fill(b, tx).buildPlutusData()));
         }
-        return new Verdict(results);
+        var verdict = new Verdict(results);
+        if (spending != null) {
+            boolean accepted = verdict.accepted();
+            for (var redeemer : spending) coverage.observe("spend", redeemer, accepted);
+            if (tx.mintRedeemer != null) coverage.observe("mint", tx.mintRedeemer, accepted);
+        }
+        return verdict;
     }
 
     public Verdict assertAccepted(TxModel tx) {
@@ -898,10 +929,6 @@ public final class StateHarness<S> {
         var a = new byte[len];
         Arrays.fill(a, (byte) b);
         return a;
-    }
-
-    private static String shortHex(byte[] b) {
-        return HexFormat.of().formatHex(b).substring(0, 8);
     }
 
     /** Strips CBOR byte-string headers (scripts are CBOR-wrapped flat, sometimes twice). */

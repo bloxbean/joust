@@ -2,7 +2,7 @@
 // what pages and apps pin (ADR-0013 D2). Paid and signed by the deployer's key, which never enters the engine.
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { network } from './config.js';
 
 /** The deployer's wallet: JOUST_MNEMONIC, else (DevKit only) a key kept in .joust/<network>-wallet.json, topped up. */
@@ -35,11 +35,12 @@ async function deployer(root, net, rt) {
 /**
  * Deploys the build's contracts on a network and writes build/joust/deployments.<network>.json. `runtime` (a
  * joustRuntime-like factory) and `wallet` replace the runtime and the deployer's wallet: an offline test passes stubs
- * (issue #75); `joust deploy` passes neither.
+ * (issue #75). The dev server defers file reports until it publishes the staged records.
  */
-export async function deploy({ root = process.cwd(), config, networkName, log = console.log, fetchImpl, runtime, wallet: given } = {}) {
+export async function deploy({ root = process.cwd(), config, networkName, log = console.log, reportFile = log,
+  fetchImpl, runtime, wallet: given } = {}) {
   const net = await network(config, networkName);
-  const bundleFile = join(root, config.out, 'contracts.json');
+  const bundleFile = resolve(root, config.out, 'contracts.json');
   if (!existsSync(bundleFile)) throw new Error('no build: run joust build first');
   const contracts = JSON.parse(readFileSync(bundleFile, 'utf8'));
   let makeRuntime = runtime;
@@ -69,7 +70,7 @@ export async function deploy({ root = process.cwd(), config, networkName, log = 
     out[title] = { ...d, scriptDigest: scriptDigest(c.script), built: c.built ?? null };
     log(`${title}: ${d.address} (reference script ${d.referenceScripts[0]})`);
   }
-  const file = join(root, config.out, `deployments.${net.name}.json`);
+  const file = resolve(root, config.out, `deployments.${net.name}.json`);
   // Review r2 S1, r3 S7: merged, never rewritten from scratch: a record this deploy replaces or no longer makes is kept
   // under "superseded", since instances deployed from it still hold funds. A file that cannot be read, or whose shape is
   // not a deployments file's, is kept beside the new one, with a warning; the new records are always written.
@@ -88,19 +89,19 @@ export async function deploy({ root = process.cwd(), config, networkName, log = 
     if (problem) {
       const kept = file.replace(/\.json$/, `.unreadable-${Date.now()}.json`);
       writeFileSync(kept, text);
-      log(`warning: ${file} could not be read (${problem}); kept as ${kept}`);
+      reportFile(`warning: ${file} could not be read (${problem}); kept as ${kept}`);
     } else {
       try {
         next = mergeDeployments(previous, current);
       } catch (e) {
         const kept = file.replace(/\.json$/, `.unmerged-${Date.now()}.json`);
         writeFileSync(kept, text);
-        log(`warning: ${file} could not be merged (${e.message}); kept as ${kept}`);
+        reportFile(`warning: ${file} could not be merged (${e.message}); kept as ${kept}`);
       }
     }
   }
   writeFileSync(file, JSON.stringify(next, null, 2) + '\n');
-  log(`wrote ${file}`);
+  reportFile(`wrote ${file}`);
   return out;
 }
 

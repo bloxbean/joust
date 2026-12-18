@@ -85,3 +85,10 @@ test('deploy without a build refuses, and writes nothing', async () => {
   await assert.rejects(deploy({ root, config, log: () => {}, wallet: {}, runtime: stubRuntime(() => 'aa', []) }), /no build: run joust build first/);
   assert.equal(existsSync(join(root, 'build', 'joust', 'deployments.offline.json')), false);
 });
+
+test('deployment reads and writes the same absolute output directory as build', async () => {
+  const { root, config } = project();
+  config.out = join(root, config.out);
+  await deploy({ root, config, log: () => {}, wallet: {}, runtime: stubRuntime(() => 'aa', []) });
+  assert.ok(existsSync(join(config.out, 'deployments.offline.json')));
+});

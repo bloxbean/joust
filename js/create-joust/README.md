@@ -28,7 +28,9 @@ my-app/                          --template node (the default)
 ├── contracts/app/Counter.jsc    a counter: anyone increments it, its owner resets or closes it (Counter.java with --lang java)
 ├── contracts/app/Counter.abi.json  how its state and calls are encoded on chain (.jsc; commit it, review its changes)
 ├── index.js                     deploys a counter on a local Yaci DevKit and calls it, through the generated client
-├── test/counter.test.js         the same calls as a test (node --test)
+├── test/counter.test.js         offline test (npm test)
+├── test/devkit/counter.test.js  separate test on a local DevKit
+├── scenarios/counter.json       offline replay fixture
 ├── joust.config.json            the contracts directory, the build output (build/joust) and the networks
 ├── package.json                 the scripts below; depends on @julclang/joust, @julclang/joust-runtime, @julclang/state-client
 ├── README.md                    the app's own guide: what joust build generates and how index.js uses it
@@ -59,16 +61,19 @@ Worker, and checks each one against the contract's description and the chain bef
 ```sh
 cd my-app
 npm install
-npm start           # node template: build, deploy and run index.js on the DevKit
-npm test            # creates a counter and calls it, on the DevKit
+npm test            # builds and tests the counter on an in-memory ledger
 ```
+
+For a local chain, start Yaci DevKit with Yaci Store. In the node template, `npm start` builds,
+deploys and runs `index.js`. For either template, use `npm run build`, `npm run deploy` and
+`node --test test/devkit/counter.test.js` for the separate DevKit test.
 
 | Script | Template | What it runs |
 |---|---|---|
 | `npm start` | node | `joust build && joust deploy && node index.js` |
 | `npm run build` | both | `joust build` |
 | `npm run deploy` | both | `joust deploy` (on DevKit); `deploy:preview` in the web template |
-| `npm test` | both | `node --test test/*.test.js` |
+| `npm test` | both | `joust test` builds and runs `test/*.test.js` offline |
 | `npm run dev` / `dev:preview` | web | `joust dev`: build, deploy, serve the page at http://127.0.0.1:5178, rebuild on save |
 | `npm run build:page` / `build:page:preview` | web | `vite build`: the page as static files in `dist/` |
 | `npm run serve` / `serve:preview` | web | `joust serve`: serves `dist/`, with the chain API at `/chain` |

@@ -382,3 +382,19 @@ test('project-root sources exclude default and custom generated directories on r
     assert.deepEqual(files.files, ['contracts/app/Counter.jsc']);
   }
 });
+
+test('a staged dev build checks deployment records on every network without copying them', { skip }, async (t) => {
+  const root = project({ contracts: {
+    'Counter.jsc': readFileSync(join(COUNTER, 'Counter.jsc'), 'utf8'),
+    'Counter.abi.json': readFileSync(join(COUNTER, 'Counter.abi.json'), 'utf8'),
+  } });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sourceOut = 'target/custom', out = 'target/.joust-stage-test/next';
+  mkdirSync(join(root, sourceOut), { recursive: true });
+  const preview = 'deployments.preview.json';
+  writeFileSync(join(root, sourceOut, preview), JSON.stringify({ contracts: { 'app.Counter': { policy: 'old' } } }));
+  const lines = [];
+  assert.ok((await build({ root, sourceOut, out, log: line => lines.push(line) })).ok);
+  assert.ok(lines.some(line => line.includes(preview) && line.includes('app.Counter at script old')), lines.join('\n'));
+  assert.equal(existsSync(join(root, out, preview)), false);
+});

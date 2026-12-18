@@ -78,11 +78,11 @@ export async function compile({ root = process.cwd(), src = 'contracts', out = '
 }
 
 /** Builds {@code root}'s contracts; returns { ok, contracts, diagnostics }. */
-export async function build({ root = process.cwd(), src = 'contracts', out = 'build/joust', options = {}, log = console.log, keep,
+export async function build({ root = process.cwd(), src = 'contracts', out = 'build/joust', options = {}, log = console.log, keep, sourceOut = out,
   acceptAbi = false, acceptLock = false, traces = false } = {}) {
   const dir = resolve(root, out);
   const generatedDir = join(dir, 'generated');
-  const files = sources(resolve(root, src), keep, generatedDir);
+  const files = sources(resolve(root, src), keep, resolve(root, sourceOut, 'generated'));
   if (!Object.keys(files).length) throw new Error(`no .java or .jsc contracts under ${resolve(root, src)}`);
   // ADR-0018 D14 (M4c): the libraries the project's npm packages ship under joust-lib/ (.jsc, and Java on-chain sources).
   let packages;
@@ -196,8 +196,10 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
     contracts: Object.fromEntries(r.contracts.map((c) => [`${c.packageName}.${c.name}`, { scriptHash: c.scriptHash }])),
     ...(validators.length ? { validators: Object.fromEntries(validators.map((v) => [`${v.package}.${v.name}`, { purpose: v.purpose, scriptHash: v.scriptHash }])) } : {}),
   }, null, 2) + '\n');
-  for (const w of staleDeployments(dir, r.contracts)) log(w);
-  log(`built ${r.contracts.length} contract(s) into ${relative(root, dir)} in ${Date.now() - t} ms`);
+  // During joust dev only the active network is staged. Check every live deployment before redeploying.
+  for (const w of staleDeployments(resolve(root, sourceOut), r.contracts)) log(w);
+  const destination = sourceOut === out ? ` into ${relative(root, dir)}` : ' for redeployment';
+  log(`built ${r.contracts.length} contract(s)${destination} in ${Date.now() - t} ms`);
   return { ok: true, contracts: r.contracts, validators, diagnostics: r.diagnostics };
 }
 

@@ -21,6 +21,88 @@ project's root, pins each one the build uses by the hash of its on-chain sources
 the only part of a package the build compiles); a build with a library that is not pinned, or that changed, fails until
 it is accepted with `joust build --accept-lock` (ADR-0018 J12). `joust build --traces` keeps the contracts' traces in the scripts.
 
+## Scenario regression tests
+
+Save a Playground **Export scenario** download under `scenarios/` or use the starter Counter fixture.
+
+```sh
+npx joust scenario replay scenarios/counter.json
+npx joust scenario test --coverage
+```
+
+The suite runs each JSON file in that directory and its subdirectories on a fresh offline ledger.
+It checks confirmations and the stage and code of expected refusals. Add `"expectState": { "count": "5" }`
+to a confirmed step to check selected instance fields. Mismatches fail the command and identify the file
+and step. Use the default `build/joust` output directory for the npm dev host. For Gradle projects,
+use `joust scenario test` through the native CLI.
+
+### Compare transaction costs
+
+Run the same fixture before and after changing a validator. Save the first JSON report outside the
+scenario directory.
+
+```sh
+npx joust scenario test --profile
+cp build/joust/joust.costs.json baseline.json
+# Change the contract, then replay the same calls.
+npx joust scenario test --compare baseline.json
+```
+
+Open `build/joust/joust.costs.html` for the comparison. Each confirmed step lists the fee in lovelace,
+the signed transaction and validator sizes in bytes, and the CPU steps and memory units consumed
+by all scripts. The declared budgets show how much execution the transaction allowed. The reference
+script fee is already part of the total fee. The report excludes setup transactions and refused calls.
+
+Matching uses the fixture filename, identity labels, clock, symbolic inputs, call sequence and step
+number. Keep fixture names distinct. A changed exercise shows **no match**. A positive difference
+means the new run cost more. Wallets are fresh on each run and ledger parameters may change, so
+treat small differences as measurements of these two simulations. Use `joust` in Gradle projects.
+
+## Reviewing a JSC upgrade
+
+Run `npx joust abi diff app.Counter --upgrade --out review.json` in an npm project. This compiles in memory,
+shows which sections of the local ABI manifest changed and compares the candidate script against current
+and superseded records under the configured output directory. The optional JSON report includes an
+`upgrade` field. The command does not deploy or accept an ABI.
+
+Check every changed datum, redeemer and referenced type against the instances you plan to keep using.
+A matching script digest covers the code before parameters are applied. Older records without a digest
+can only be compared by policy for scripts without parameters. Unknown results require manual review.
+Deployments do not store historical ABI manifests, so the local diff alone cannot establish compatibility.
+
+## Browsing deployments and instance history
+
+```sh
+npx joust explore app.Counter --output deployments.html
+npx joust explore app.Counter --network preview --instance "$POLICY$INSTANCE_ID" --output history.html
+```
+
+The first command reads local records from the npm project's output directory and works offline.
+Open the report in a browser to see addresses, policies, reference transactions and superseded scripts.
+A network filter alone stays offline. With `--instance`, JOUST reads the selected network's Blockfrost-style
+API and lists transactions moving the instance token in chronological order. Use the 56-character policy
+ID and 64-character instance ID together, in lowercase hex. For a single recorded policy the instance ID
+alone works. The indexer may lag. The history shows token movements without inferring the action or state.
+Transaction links use the network's configured explorer. No wallet is needed.
+
+## Transition coverage
+
+Run `npx joust test --coverage` in an npm project. Each run starts fresh and combines all its
+`@julclang/joust/test` offline ledgers. Each declared creation, update, close or owned/keyed operation
+counts once when its transaction is applied. The total includes contracts that no test used. Views and
+non-spending purposes are excluded. A refused preparation or submission appears separately, and a
+declined wallet review earns no credit. For a composed transaction the outcome applies to each call.
+This measures exercised methods, leaving input ranges, assertions and branches for your tests to check.
+
+Open `build/joust/joust.coverage.html` offline or load `joust.coverage.json` under **Transitions → Load test JSON**
+in the Playground. Both files follow the configured output directory. To include another run, save its JSON
+and use `npx joust test --merge-coverage saved.json`. The contract set, scripts and signatures must match.
+Counts add across reports. Only use each run once.
+
+For CI, `npx joust test --min-coverage 80` enables the reports and fails below 80% across the project.
+Use 0–100 with up to two decimal places. The exact fraction decides the result, and a positive minimum
+requires at least one declared transition. Failed tests always fail the command.
+
 ## `joust-host --stdio`
 
 An IDE or another protocol-1 client can launch the dev host after `joust build`. Run the installed entry from the project root.
@@ -79,7 +161,37 @@ that copy, only while it is yours and private (mode 0700, no links) and complete
 views (on npm the page says views are not available). A rebuild during a session (`./gradlew build joustHostSpec`) marks
 it stale; a new session runs the build again and uses the new snapshot.
 
-A two-identity Counter walkthrough:
+### Transitions
+
+Choose a contract and switch from **Operations** to **Transitions**. Follow a labelled arrow or select a method
+to open its existing form. Only **Review** starts a call. On Counter, increment and reset both loop back to the
+same live instance. Closing ends that instance. Owned and keyed objects have their own operations.
+
+The diagram shows declared calls. It cannot infer every condition in the implementation or guarantee that a call
+will succeed. **Recent calls** filters the session's last 20 attempts by contract. Expand a row to compare observed
+instance values where available (up to 4,096 characters each). The normal review shows predicted changes before
+signing. Use **History** for settlement, especially on DevKit. A new session or ledger reset clears the list.
+
+Choose **Download HTML** to share the diagram, operation names, arguments and declared policies.
+Follow the section links to the state fields or expand a method to inspect its inputs, redeemer
+constructor, declared outputs and signer requirements. The file works offline, including its links. It omits session history, ledger data, network configuration and scripts.
+
+From an npm project you can also run the following command.
+
+```bash
+npx joust visualize app.Counter --output counter.html
+```
+
+A simple name like `Counter` works when unique. The npm command compiles the current sources in memory,
+as `abi diff` does. This previews the declaration even for an unaccepted ABI change. It does not accept changes
+or write build artifacts. The output path is relative to the project root. An existing regular HTML file is replaced.
+
+From a Gradle project use `joust visualize app.Counter --output counter.html`. The native CLI reuses the
+Playground's versioned npm package and Node.js requirement. It runs the project's `./gradlew build joustHostSpec`,
+including the ABI and lock checks, then reads descriptions from the same verified snapshot as the Playground.
+The snapshot is released after reading. No browser, server or wallet is needed.
+
+### A two-identity Counter walkthrough
 
 1. `npx joust playground` builds through the usual gates (a changed `.jsc` ABI or `joust.lock` fails unless
    `--accept-abi` or `--accept-lock` is given) and opens the page. Alice, Bob and Carol are created in the page with
@@ -205,6 +317,11 @@ log line carries the token), and the playground keeps its own token, `Host` and 
 
 ## `joust dev`
 
+Each save builds and prepares a deployment in a temporary directory. If the build, deployment or runtime setup
+fails, the server keeps the previous clients, scripts, deployment record and prepare service together. This
+protects local output. It cannot reverse transactions already submitted or ABI changes explicitly accepted
+with `--accept-abi`.
+
 ```sh
 npx joust dev                      # Yaci DevKit (Yaci Store's Blockfrost-compatible API), the default network
 BLOCKFROST_PREVIEW_PROJECT_ID=... JOUST_MNEMONIC='...' npx joust dev --network preview
@@ -216,7 +333,8 @@ saved. It serves the page (with Vite when the project has it) and, for the page:
 | Path | What it serves |
 |---|---|
 | `/chain/...` | the network's chain API, proxied. A Blockfrost project id stays in the dev server and never reaches the page. |
-| `/joust/network.json` | the network, its slot clock and the current deployments |
+| `/joust/network.json` | the network, its slot clock, the contracts URL and the current deployments |
+| `/joust/network.json?bundle` | the same network with contracts and validators inline, so Vite loads one deployment in a single request |
 | `/joust/...` | the build (`contracts.json`, clients, deployments) |
 | `/dev/topup` | on a DevKit, funds a page's wallet: `POST { address, ada }` |
 

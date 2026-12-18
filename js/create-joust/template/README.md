@@ -5,9 +5,17 @@ or GraalVM.
 {{jscNote}}
 ```sh
 npm install
-npm run build      # contracts/ -> build/joust/: the validator, its description, a typed JS client
+npm test           # builds and runs test/counter.test.js on an in-memory ledger
+npx joust scenario test --coverage  # replay scenarios/counter.json and check the expected count
+npx joust test --min-coverage 100  # check all four transitions and open build/joust/joust.coverage.html afterwards
+```
+
+To run the page and the separate DevKit test, start `yaci-devkit up --enable-yaci-store` in another terminal.
+
+```sh
+npm run build      # contracts/ -> build/joust/ (validator, description, typed JS client)
 npm run deploy     # publishes the reference script on the network in joust.config.json (DevKit by default)
-npm test           # joust test: builds, then creates a counter and calls it offline (an in-memory ledger)
+node --test test/devkit/counter.test.js
 npm run dev        # builds, deploys and serves the page (page/) at http://127.0.0.1:5178; redeploys on save
 ```
 

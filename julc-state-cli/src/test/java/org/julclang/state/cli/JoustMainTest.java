@@ -228,6 +228,18 @@ class JoustMainTest {
     }
 
     @Test
+    void gradleProjectsExplainWhereTransitionCoverageIsAvailable() throws IOException {
+        Path build = Files.createDirectories(tmp.resolve("coverage"));
+        Files.writeString(build.resolve("settings.gradle"), "");
+        exe(build.resolve("gradlew"));
+        FakeSys s = sys(build);
+        assertThat(run(s, "test", "--coverage")).isEqualTo(JoustMain.USAGE);
+        assertThat(run(s, "test", "--min-coverage=90")).isEqualTo(JoustMain.USAGE);
+        assertThat(s.errText()).contains("npm projects").contains("joust playground");
+        assertThat(s.runs).isEmpty();
+    }
+
+    @Test
     void gradleBuildsExplainNpmCommandsAndNeedAWrapper() throws IOException {
         Path build = Files.createDirectories(tmp.resolve("nowrapper"));
         Files.writeString(build.resolve("settings.gradle"), "");

@@ -13,7 +13,7 @@
 // a quorum's key list (an argument named by a method's @Quorum keys, and the cosigners) is written { "$sorted": [...] }
 // and sorted with the new keys, and a map argument's entries go back to canonical key order (recanonical).
 
-import { canonicalPairs } from './form.js';
+import { canonicalPairs, classify } from './form.js';
 
 export const SCENARIO_VERSION = 1;
 export const MAX_IDENTITIES = 16;
@@ -139,19 +139,53 @@ export function importScenario(text, current) {
     && c.slotLengthMs >= 1 && c.slotLengthMs <= 3_600_000)) {
     throw new Error('not a scenario: its clock is { zeroTimeMs, slotLengthMs }');
   }
+  if (new Set(s.identities).size !== s.identities.length) throw new Error('Duplicate scenario identity');
   for (const [i, st] of s.steps.entries()) {
     const advance = Number.isSafeInteger(st?.advanceMs) && st.advanceMs > 0;
     const call = st && typeof st.as === 'string' && st.call && typeof st.call.contract === 'string' && typeof st.call.kind === 'string'
       && typeof st.call.method === 'string';
+    if (st && typeof st === 'object' && 'advanceMs' in st && ['call', 'as', 'expect'].some(k => k in st)) throw new Error(`step ${i}: a call cannot also advance time`);
+    if (st?.expectState !== undefined && (!call || st.expect !== 'confirmed' || !st.expectState ||
+      typeof st.expectState !== 'object' || Array.isArray(st.expectState) || !Object.keys(st.expectState).length)) {
+      throw new Error(`step ${i}: expectState needs fields on a confirmed call`);
+    }
     if (!advance && !call) throw new Error(`step ${i}: neither a call nor an advance`);
     if (call && !s.identities.includes(st.as)) throw new Error(`step ${i}: ${st.as} is not one of the scenario's identities`);
   }
+  return { scenario: s, warnings: current ? buildWarnings(s, current) : [] };
+}
+
+export function buildWarnings(s, current) {
   // A build with another fingerprint is allowed, with a warning naming the contracts whose scripts differ.
   const warnings = [];
-  if (s.build?.fingerprint !== current.fingerprint) {
+  if (s.build && s.build.fingerprint !== current.fingerprint) {
     const differ = Object.entries(s.build?.contracts ?? {}).filter(([name, c]) => current.contracts[name]?.spend !== c?.spend).map(([n]) => n);
     warnings.push(`another build (fingerprint ${String(s.build?.fingerprint).slice(0, 12)}…, this session's ${current.fingerprint.slice(0, 12)}…)`
       + (differ.length ? `: the scripts of ${differ.join(', ')} differ` : ': the contracts\' scripts are the same'));
   }
-  return { scenario: s, warnings };
+  return warnings;
+}
+
+// Replacing symbolic keys can change a map's sort order. Both replay front ends use the
+// current description when restoring the canonical order.
+export function restoreMaps(call, meta, description) {
+  for (const a of meta?.args ?? []) if (call.args && a.name in call.args) {
+    call.args[a.name] = recanonical(call.args[a.name], classify(a.schema, description.definitions, 'args.' + a.name));
+  }
+}
+
+// Assertions select object fields. Arrays (including map entries) must match in order and length.
+// Report a path without writing the whole state into a CI log.
+export function stateMismatch(expected, actual, path = 'state') {
+  if (expected === actual) return null;
+  if (!expected || !actual || typeof expected !== 'object' || typeof actual !== 'object'
+      || Array.isArray(expected) !== Array.isArray(actual)
+      || (Array.isArray(expected) && expected.length !== actual.length)) return path;
+  for (const [key, value] of Object.entries(expected)) {
+    const field = path + '.' + key;
+    if (!Object.hasOwn(actual, key)) return field;
+    const mismatch = stateMismatch(value, actual[key], field);
+    if (mismatch) return mismatch;
+  }
+  return null;
 }
