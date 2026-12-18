@@ -2,7 +2,7 @@
 
 > JOUST: write Cardano smart contracts in Java as state plus actions. The same method runs on chain and off; JOUST generates the validator and a typed client on cardano-client-lib. Also .jsc, and JavaScript (experimental).
 
-Source: https://joust.julc.dev/ (generated 2026-11-27)
+Source: https://joust.julc.dev/ (generated 2026-12-18)
 
 ## Start here
 
@@ -9674,6 +9674,26 @@ var tx = h.act(live, new VaultValidator.Deposit(claimed), Vault.deposit(live.sta
 h.assertRejected(tx, "ctx.received must match the value added");
 ```
 
+###### JVM transition coverage
+
+Attach one recorder to the harnesses for a contract. Share it across tests if the threshold
+applies to a whole suite, and call `assertMinimum` after all those tests have run.
+
+```java
+var coverage = org.julclang.state.testkit.TransitionCoverage.of(Counter.class);
+var h = StateHarness.of(CounterClient.SPEC).coverage(coverage);
+var ctx = h.ctx(ALICE, BigInteger.ZERO, BigInteger.ZERO);
+h.assertAccepted(h.create(new CounterValidator.CreateInstance(h.seed(), ctx), Counter.init(ctx), ctx));
+coverage.calls().forEach(System.out::println);
+coverage.assertMinimum(25); // One of Counter's four transitions
+```
+
+The harness identifies calls by the mint or spend redeemer constructor in the generated description.
+Each evaluated call gets the verdict of the entire harness evaluation. An accepted evaluation earns
+coverage, and rejected evaluations appear in a separate count. A destroy's burn earns no extra credit.
+Views, unrelated script inputs and failures before validator evaluation do not count. This measures
+validator tests locally. It is independent of confirmed calls in npm and scenario coverage reports.
+
 ##### The attack suite
 
 `Attacks.assertAllRejected(h, tx)` takes a transaction the harness accepts, applies every mutation the invariants of
@@ -10568,6 +10588,55 @@ instance's **Owned objects** below it.
 nothing. Named views run only on the JVM dev host, so only in Gradle projects. In an npm project the page says that
 views are not available there; the instance's state is still shown.
 
+###### Transitions
+
+Choose a contract and select **Transitions** beside **Operations**. On Counter, follow `init` to the creation
+form. After creating an instance, try the loop above **Selected**. Both `increment` and `reset` update that
+instance. The `close` arrow ends it. Calls on owned objects and read-only views are listed separately.
+
+Selecting a method takes you to its existing form. It does not run the call. The diagram lists declarations,
+so a call can still be refused for the selected signer or inputs. After running a call, return to
+**Transitions** and expand a row in **Recent calls** to compare observed state where available.
+This list shows this contract's entries from the last 20 attempts in the session. Check **History** for
+settlement on DevKit.
+
+**Offline session** counts each declared transition once across all instances of this contract.
+After creating a Counter and incrementing it, you have covered 2 of 4 transitions. Select **Show missing only**
+to find `reset` and `close`. A dashed loop means you have confirmed some of its methods. A refused call
+appears in the rejection count and still needs a successful test. Declining a review leaves both counts unchanged.
+
+The counts include scenario replays and survive the recent calls list filling up. They start fresh with
+each session or ledger reset. On DevKit, use **History** to follow settlement.
+
+To inspect [offline test coverage](https://joust.julc.dev/reference/joust-cli/#transition-coverage), choose **Load test JSON**
+and select `build/joust/joust.coverage.json` (up to 8 MiB). The page reads it locally and checks the
+selected contract's script and declared methods. **Close report** returns to your session counts.
+You can try missing calls without changing the test result.
+
+Choose **Download HTML** for a self-contained diagram with links to the declared methods.
+Follow the section links to inspect the state fields. Expand a method to see its arguments,
+redeemer constructor, declared outputs and signer requirements. The file omits session data and runs no scripts. You can also generate it from the project directory.
+
+**Gradle project:**
+
+```sh
+joust visualize app.Counter --output counter.html
+```
+
+The native CLI uses the same cached package and Gradle build checks as the playground. It reads the
+contract descriptions from a temporary build snapshot without starting a server.
+
+**npm project:**
+
+```sh
+npx joust visualize app.Counter --output counter.html
+```
+
+The npm CLI compiles in memory. You can preview changes before accepting an ABI update.
+
+Use a short name such as `Counter` when unique. Relative paths start at the project root.
+The command replaces an existing regular HTML file at that path.
+
 ###### The review dialog
 
 Before any identity signs, the page shows a review dialog. Everything in it is read from the transaction body and
@@ -10778,6 +10847,20 @@ meant. A scenario from another build is allowed, with a warning that names the c
 
 Limits: a scenario is at most 1 MiB, 16 identities and 500 steps. A session that kept an earlier ledger cannot be
 exported.
+
+###### Run your scenario in CI
+
+Save the download as `scenarios/counter.json` in an npm project and try it locally.
+
+```sh
+npx joust scenario replay scenarios/counter.json
+npx joust scenario test --coverage
+```
+
+The second command replays all the JSON fixtures in `scenarios/` on separate offline ledgers.
+Use `joust scenario test --coverage` in Gradle projects. To check a specific value, add
+`expectState` to a confirmed step before importing it or running it in CI.
+See [scenario tests](https://joust.julc.dev/reference/joust-cli/#scenario-tests) for a worked example.
 
 ##### Special calls
 
@@ -17415,13 +17498,18 @@ Gradle build does. Source: [`js/joust`](https://github.com/bloxbean/joust/tree/m
 ##### Commands
 
 Every command reads `joust.config.json` from the working directory (see [`joust.config.json`](https://joust.julc.dev/reference/config/)).
-`--network <name>` defaults to the config's `network` (`devkit`).
+`--network <name>` defaults to the config's `network` (`devkit`). The exception is `explore`, which
+shows all recorded networks by default and requires an explicit network for instance history.
 
 | Command | Flags | What it does |
 |---|---|---|
 | `joust build` | `--src <dir>` (default config `contracts`), `--out <dir>` (default config `out`), `--accept-abi`, `--accept-lock`, `--traces` | compiles every `.java` and `.jsc` file under the source folder into the output folder, with the libraries of the project's npm packages (`joust-lib/`); exits 1 on a compile error, on a `.jsc` ABI manifest that is missing or changed unless `--accept-abi` writes it ([the ABI manifest](https://joust.julc.dev/languages/jsc/#the-abi-manifest)), or on a library from a package that `joust.lock` does not pin at its hash unless `--accept-lock` writes it ([library packages](https://joust.julc.dev/languages/jsc-reference/#library-packages-and-joustlock)). `--traces` keeps the contracts' traces in the scripts (larger scripts; for debugging) |
 | `joust fmt` | `[--check]`, `[<file or dir>...]` (default: the configured contracts directory, only inside the project) | formats `.jsc` files in place, changing only whitespace (style version 1: [editors](https://joust.julc.dev/languages/editors/)). A file that does not parse, is not valid UTF-8, or is read-only is refused and left as it was; a formatted file keeps its permissions. `--check` writes nothing and lists the files that are not formatted. Exits 0 formatted (with `--check`: already was), 1 not formatted (`--check`), 2 a file refused, 3 a usage error. Gradle projects use `JscMain --fmt [--check]`, with the same codes |
-| `joust test` | `[-- <node --test args>]` | builds, then runs `test/*.test.js` with Node's test runner (one file at a time). Tests that use `@julclang/joust/test` run offline: see [offline tests](#offline-tests) |
+| `joust test` | `[--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>] [-- <node --test args>]` | builds, then runs `test/*.test.js` with Node's test runner (one file at a time). Tests that use `@julclang/joust/test` run offline: see [offline tests](#offline-tests) |
+| `joust visualize` | `<Contract> --output <file.html>` | export an offline [diagram and interactive reference](https://joust.julc.dev/apps/playground/#transitions) |
+| `joust abi diff` | `<Contract> [--upgrade] [--out <file.json>]` | inspect a JSC manifest and optionally [compare scripts](#reviewing-deployments) |
+| `joust explore` | `<Contract> --output <file.html> [--network <name> [--instance <unit>]]` | browse current and superseded [deployments](#reviewing-deployments) |
+| `joust scenario` | `replay <file.json>` or `test [dir]`, with optional coverage, `--profile` and `--compare` flags | [Replay Playground scenarios](#scenario-tests) offline in npm or Gradle projects |
 | `joust deploy` | `--network <name>` | publishes each contract's reference script (once) and writes `<out>/deployments.<network>.json` |
 | `joust dev` | `--network <name>`, `--port <port>` (default config `dev.port`, else 5178), `--accept-abi` | attaches to the chain (starting it with the network's `start` command if needed), builds, deploys, serves the page; rebuilds and redeploys on save |
 | `joust serve` | `--network <name>`, `--dir <dir>` (default `dist`), `--port <port>` (default as `dev`) | serves a built page as static files, with the chain API at `/chain` and on DevKit the faucet |
@@ -17430,7 +17518,7 @@ Every command reads `joust.config.json` from the working directory (see [`joust.
 | `joust playground` | `--mode offline\|devkit` (default `offline`), `--network <name>` (with `--mode devkit`), `--port <port>`, `--accept-abi`, `--accept-lock`, `--no-open` | builds, then opens a browser playground for every contract: test identities, a form per call, an offline ledger or Yaci DevKit. In a Gradle project it runs `./gradlew build joustHostSpec` and the JVM dev host. See [The playground](https://joust.julc.dev/apps/playground/) |
 | `joust new` | | prints the `npm create joust` command to run (Gradle projects come from the native `joust`); creates nothing |
 
-In a project, a project command (`build`, `test`, `deploy`, `dev`, `serve`, `playground`) runs at the project's root (the nearest directory
+In a project, a project command (`build`, `test`, `deploy`, `dev`, `serve`, `playground`, `scenario`, `abi`, `explore`, `visualize`) runs at the project's root (the nearest directory
 with `joust.config.json`, or a `package.json` that depends on `@julclang/joust`), and by the project's own
 `@julclang/joust`: a global or other copy hands over to it, as [the native `joust`](#the-native-joust) does.
 
@@ -17447,9 +17535,9 @@ with `joust.config.json`, or a `package.json` that depends on `@julclang/joust`)
 | `<Contract>.plutus` | the validator, CBOR hex |
 | `<Contract>.js`, `<Contract>.d.ts` | the typed client and its types |
 | `generated/<package path>/<Contract>.java`, `.jscmap.json` | the Java a `.jsc` file lowered to, and its source map (`.jsc` only) |
-| `validators.json` | plain JuLC validators: `[{ name, package, purpose, script, scriptHash, params, built }]` (only if there are any) |
+| `validators.json` | plain JuLC validators: `[{ name, package, purpose, script, scriptHash, params, built }]` (empty array if there are none) |
 | `<Validator>.plutus` | each plain validator's script, parameters not applied |
-| `joust.lock.json` | `{ joust, descriptionVersion, contracts: { <title>: { scriptHash } }, validators? }` |
+| `joust.lock.json` | `{ joust, engine, outputs, descriptionVersion, contracts: { <title>: { scriptHash } }, validators? }` |
 
 ###### Offline tests
 
@@ -17507,6 +17595,145 @@ Store, Ogmios) refuses to start under it.
 
 The template's `test/counter.test.js` is such a test: `npm test` runs `joust test`. Its DevKit test is in `test/devkit/`.
 
+###### Scenario tests
+
+Use a saved [Playground scenario](https://joust.julc.dev/apps/playground/#scenarios) as a regression test. Export an offline
+session and commit its JSON file under `scenarios/`. New npm projects include `scenarios/counter.json`.
+
+```sh
+npx joust scenario replay scenarios/counter.json
+npx joust scenario test --coverage
+npx joust scenario test scenarios/checkout --min-coverage 80
+```
+
+Use `joust` in place of `npx joust` in a Gradle project. The native command uses the same pinned package
+and verified `build joustHostSpec` snapshot as the Playground. In npm projects the dev host reads
+`build/joust`, so keep the default output directory. Each suite builds the project, then starts a fresh
+offline ledger and host for each file. No DevKit, browser or funded account is needed.
+
+- **replay** takes one file and prints each call's outcome.
+- **test** scans a directory recursively for `.json` files in sorted order. The default is `scenarios/`.
+  Paths start at the project root. Keep unrelated JSON outside the directory.
+- Both commands accept `--coverage`, `--min-coverage` and `--merge-coverage`. They use the same
+  [reports and thresholds](#transition-coverage) as offline tests. Save the JSON before the next run
+  if you want to combine both suites.
+- CI gets a non-zero exit for an empty suite, an invalid file, a different outcome, a failed assertion
+  or a missed coverage minimum. A different build fingerprint produces a warning so you can test changes.
+
+###### Check a state change
+
+The exported `expect` checks confirmation or the refusal's stage and code. To check values too, add
+`expectState` to a confirmed step. This example expects the new count to be five.
+
+```json
+{
+  "as": "Bob",
+  "call": {
+    "contract": "app.Counter",
+    "kind": "action",
+    "method": "increment",
+    "instance": { "$created": 0 },
+    "args": { "by": "5" }
+  },
+  "expect": "confirmed",
+  "expectState": { "count": "5" }
+}
+```
+
+The runner checks the parent instance after the call. Use the field names and JSON values shown by
+the Playground, including strings for integers. Only named fields are compared. Lists must match
+in length and order. Use this assertion while the instance is live. The CLI reports step numbers
+starting at 1, while `$created` refers to the zero-based step index, including any time advances.
+
+###### Compare transaction costs
+
+Run the same fixture before and after changing a validator. Save the first JSON report outside the
+scenario directory.
+
+```sh
+npx joust scenario test --profile
+cp build/joust/joust.costs.json baseline.json
+#### Change the contract, then replay the same calls.
+npx joust scenario test --compare baseline.json
+```
+
+Open `build/joust/joust.costs.html` for the comparison. Each confirmed step lists the fee in lovelace,
+the signed transaction and validator sizes in bytes, and the CPU steps and memory units consumed
+by all scripts. The declared budgets show how much execution the transaction allowed. The reference
+script fee is already part of the total fee. The report excludes setup transactions and refused calls.
+
+Matching uses the fixture filename, identity labels, clock, symbolic inputs, call sequence and step
+number. Keep fixture names distinct. A changed exercise shows **no match**. A positive difference
+means the new run cost more. Wallets are fresh on each run and ledger parameters may change, so
+treat small differences as measurements of these two simulations. Use `joust` in Gradle projects.
+
+###### Transition coverage
+
+To find missing tests in an npm project, run the offline tests with coverage.
+
+```sh
+npx joust test --coverage
+```
+
+Open `build/joust/joust.coverage.html` in a browser or load `joust.coverage.json` in
+[Playground transitions](https://joust.julc.dev/apps/playground/#transitions). Both files go under the configured `out` directory.
+They contain declarations and counts. You can share them without including wallet details or call arguments.
+
+Each creation, update, close or owned/keyed operation needs one confirmed call. The total includes unused
+contracts. A composed transaction counts once for each call it contains. Preparation and ledger refusals
+appear separately. A declined review, a view or an internal test mutation earns no credit. This measures
+the methods reached by `offline()` clients. It cannot tell you which inputs or branches your assertions cover.
+
+Each run starts fresh. To combine runs of the same build, save the first report, then pass it to the second run.
+
+```sh
+npx joust test --coverage -- --test-name-pattern=create
+cp build/joust/joust.coverage.json creation.json
+npx joust test --merge-coverage creation.json -- --test-name-pattern=close
+```
+
+Use one `--merge-coverage` per saved file. Counts add, so use disjoint runs. JOUST checks the contract set,
+compiled script digests and method signatures and recalculates the totals. Paths start at the npm project root.
+Gradle projects can measure scenario coverage with `joust scenario test --coverage`. JVM unit tests run separately.
+
+###### Set a minimum in CI
+
+```sh
+npx joust test --min-coverage 80
+```
+
+This enables both reports and exits with status 1 when fewer than 80% of the project's declared
+transitions have a confirmed call. With four transitions you need all four. The threshold accepts 0 to 100
+with up to two decimal places. The comparison uses the exact fraction before rounding for display.
+A project without transitions fails a positive minimum. A failing test still fails the command.
+In CI, collect `build/joust/joust.coverage.*` even when the threshold fails to see which calls are missing.
+
+###### Reviewing deployments
+
+In an npm project, compare the pending JSC manifest and compiled script, then open the
+deployment report in a browser.
+
+```sh
+npx joust abi diff app.Counter --upgrade --out review.json
+npx joust explore app.Counter --output deployments.html
+```
+
+Both commands run offline. The ABI diff compares the manifest on disk with the candidate.
+Deployments contain no historical ABI baseline. The upgrade report compares the script before
+parameters with recorded scripts. A matching digest alone cannot establish that old instances
+work with a new client. Check changed fields, constructor indexes and applied parameters separately.
+
+The deployment page includes current and superseded records for Java and JSC contracts.
+Use `--network preview` to filter the records. To include transactions moving a particular
+instance token, pass the policy ID followed by the instance ID in lowercase hex.
+
+```sh
+npx joust explore app.Counter --network preview --instance "$POLICY$INSTANCE_ID" --output history.html
+```
+
+Only the history lookup contacts the configured Blockfrost-style API. It may require the network's
+project ID. Transaction links use its configured explorer. The indexer can lag behind the chain.
+
 ###### `joust deploy`
 
 `<out>/deployments.<network>.json` is `{ network, networkId, chain, clock, contracts: { <title>: deployment } }`, each
@@ -17531,11 +17758,16 @@ A command on a network whose `projectIdEnv` is not set stops and names the varia
 
 ##### The dev server
 
+On each save, `joust dev` stages the build and deployment before switching the clients, scripts and
+prepare service together. If a redeploy fails, the previous generation stays available. Already submitted
+transactions and explicitly accepted changes to source manifests cannot be rolled back.
+
 `joust dev` serves one origin (default `http://127.0.0.1:5178`):
 
 | Route | Method | Answers |
 |---|---|---|
 | `/chain/<path>` | GET, POST (`/chain/tx/submit`) | the network's chain API, proxied with its project id; one upstream session (Blockfrost's affinity cookie) |
+| `/joust/network.json?bundle` | GET | current network with inline contracts, validators and deployments. Returns 503 until the first successful deployment |
 | `/joust/network.json` | GET | `{ network, networkId, chain: "/chain", engine: { url, integrity: { script, wasm } }, contracts: "/joust/contracts.json", service: "/joust/service", clock, ttlMs, explorer, deployments }` |
 | `/joust/engine/<file>` | GET | the runtime engine (`joust-runtime.js`, `joust-runtime.js.wasm`), streamed, with an ETag |
 | `/joust/service/prepare` | POST | the engine in the dev server as a prepare service (`httpService('/joust/service')`); 422 `{ error }` on a contract's refusal |
@@ -17596,8 +17828,8 @@ The default export, in a build:
 
 A build emits the engine's two files to `joust/engine-<id>/` (`id`: 8 hex characters from the files' hashes) and fails
 without `contracts.json` or `deployments.<network>.json`. Under `joust dev`, the module instead fetches
-`/joust/network.json` and then its `contracts` when the page loads (the fields of the dev server's `network.json`,
-above).
+`/joust/network.json?bundle` when the page loads. The response includes the contracts, validators and deployments
+for that generation. With older servers the module follows the returned contracts URL.
 
 ##### The native `joust`
 
