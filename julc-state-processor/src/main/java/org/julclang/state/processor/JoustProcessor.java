@@ -37,7 +37,8 @@ public class JoustProcessor extends AbstractProcessor {
 
     @Override
     public Set<String> getSupportedAnnotationTypes() {
-        return Set.of(ContractReader.STATE_CONTRACT, ONCHAIN_LIBRARY);
+        return Set.of(ContractReader.STATE_CONTRACT, ONCHAIN_LIBRARY,
+                ProofLint.PROOF_INVARIANT, ProofLint.VERIFY_INVARIANT, ProofLint.ENSURES);
     }
 
     /**
@@ -74,6 +75,10 @@ public class JoustProcessor extends AbstractProcessor {
             return false;
         }
         for (TypeElement annotation : annotations) {
+            if (ProofLint.ANNOTATIONS.contains(annotation.getQualifiedName().toString())) {
+                lint.enableProofChecks();
+                continue;
+            }
             boolean library = annotation.getQualifiedName().contentEquals(ONCHAIN_LIBRARY);
             for (Element element : roundEnv.getElementsAnnotatedWith(annotation)) {
                 if (library) {

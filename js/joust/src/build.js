@@ -17,7 +17,7 @@ import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, 
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { buildInWorker, engineLimits } from './toolchain.js';
 import { outputCollision, artifactWriter } from './artifacts.js';
-import { abiGate } from './abi.js';
+import { abiGate, manifestPath } from './abi.js';
 import { libraryPackages, lockGate } from './libraries.js';
 import { deploymentsShape, scriptDigest } from './deploy.js';
 
@@ -79,7 +79,8 @@ export async function compile({ root = process.cwd(), src = 'contracts', out = '
 
 /** Builds {@code root}'s contracts; returns { ok, contracts, diagnostics }. */
 export async function build({ root = process.cwd(), src = 'contracts', out = 'build/joust', options = {}, log = console.log, keep, sourceOut = out,
-  acceptAbi = false, acceptLock = false, traces = false } = {}) {
+  acceptAbi = false, acceptLock = false, traces = false, forVerification = false } = {}) {
+  if (forVerification && (acceptAbi || acceptLock)) throw new Error('verification cannot accept ABI or lock changes');
   const dir = resolve(root, out);
   const generatedDir = join(dir, 'generated');
   const files = sources(resolve(root, src), keep, resolve(root, sourceOut, 'generated'));
@@ -90,6 +91,7 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
   try {
     ({ packages, javaLibraries } = libraryPackages(root));
   } catch (e) {
+    if (forVerification) console.error('error: ' + e.message);
     return { ok: false, contracts: [], diagnostics: [{ severity: 'error', message: e.message }] };
   }
   // ADR-0018 D12: joust build --traces keeps the contracts' traces in the scripts (Gradle: -Pjoust.traces).
@@ -119,6 +121,10 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
     console.error(diagnosticLine(error));
     return { ok: false, contracts: [], diagnostics: [...r.diagnostics, error] };
   }
+  // ADR-0025 D7. Preserve the checked build inputs and outputs in memory for verify. Re-reading
+  // the project (including a generated/ directory or a concurrently edited file) could prove a
+  // different contract from the one that passed the ABI and lock gates.
+  const snapshot = forVerification ? { files, engine: r.joust, artifacts: new Map() } : null;
   // ADR-0018 D12: the ABI gate first. Accepting is for a build that succeeded only.
   const refused = new Set();
   const abiErrors = abiGate({ generated: r.generated ?? [], srcDir: src, root, acceptAbi: r.ok && acceptAbi, log, refused });
@@ -131,23 +137,34 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
     mkdirSync(generatedDir, { recursive: true });
     writeFileSync(join(generatedDir, '.joust-generated'), '');
   }
+  function writeGenerated(target, text) {
+    writeFileSync(target, text);
+    snapshot?.artifacts.set(relative(dir, target), text);
+  }
   for (const g of r.generated ?? []) {
     if (refused.has(g.javaFile)) continue;
+    if (snapshot && g.abi) files[relative(resolve(root, src), manifestPath(g, src, root))] = g.abi;
     const target = join(generatedDir, g.javaFile);
     mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, g.java);
-    if (g.sourceMap) writeFileSync(target.replace(/\.java$/, '.jscmap.json'), g.sourceMap);
+    writeGenerated(target, g.java);
+    if (g.sourceMap) writeGenerated(target.replace(/\.java$/, '.jscmap.json'), g.sourceMap);
     // ADR-0018 D15 (M1b): the checked IR, which the JavaScript reference interpreter evaluates.
-    if (g.ir) writeFileSync(target.replace(/\.java$/, '.ir.json'), g.ir);
+    if (g.ir) writeGenerated(target.replace(/\.java$/, '.ir.json'), g.ir);
   }
   if (!r.ok) return { ok: false, contracts: [], diagnostics: r.diagnostics, ...(abiErrors.length ? { abiErrors } : {}) };
   if (abiErrors.length) return { ok: false, contracts: [], diagnostics: r.diagnostics, abiErrors };
   // ADR-0018 J12: the build names every library it used with its hash; joust.lock pins those from outside the sources.
-  const lockErrors = lockGate({ generated: r.generated ?? [], libraries: r.libraries ?? [], root, acceptLock, log });
+  const lockErrors = lockGate({ generated: r.generated ?? [], libraries: r.libraries ?? [], root, acceptLock, log,
+    onLock: snapshot ? (text) => { files['joust.lock'] = text; } : undefined });
   for (const e of lockErrors) console.error(e);
   if (lockErrors.length) return { ok: false, contracts: [], diagnostics: r.diagnostics, lockErrors };
   mkdirSync(dir, { recursive: true });
   const artifacts = artifactWriter(dir, log);
+  function publish(name, text, flat = false) {
+    if (flat) artifacts.write(name, text);
+    else writeFileSync(join(dir, name), text);
+    snapshot?.artifacts.set(name, text);
+  }
   const bundle = [];
   // ADR-0018 D12 (r12): each .jsc 2 contract's message map (the source map's `messages`): what every message its script
   // can trace means, at which File.jsc:line:col. The runtime names the position when it shows a refusal.
@@ -162,8 +179,8 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
   const { generate } = r.contracts.length ? await import('@julclang/state-client/codegen') : {};
   for (const c of r.contracts) {
     const description = JSON.parse(c.descriptionJson);
-    artifacts.write(c.name + '.json', JSON.stringify(description, null, 2) + '\n');
-    artifacts.write(c.name + '.plutus', c.scriptCborHex + '\n');
+    publish(c.name + '.json', JSON.stringify(description, null, 2) + '\n', true);
+    publish(c.name + '.plutus', c.scriptCborHex + '\n', true);
     const { js, dts } = generate(description);
     artifacts.write(c.name + '.js', js);
     artifacts.write(c.name + '.d.ts', dts);
@@ -179,18 +196,18 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
     log(`${c.packageName}.${c.name}: ${c.scriptSizeBytes} bytes, hash ${c.scriptHash || '(parameterised)'}, `
       + `${Object.keys(c.transitions).length} transitions`);
   }
-  writeFileSync(join(dir, 'contracts.json'), JSON.stringify(bundle) + '\n');
+  publish('contracts.json', JSON.stringify(bundle) + '\n');
   // Plain JuLC validators (a governor for @AuthorizedBy, ADR-0009 D3): their scripts, parameters applied at deployment.
   const validators = (r.validators ?? []).map((v) => ({ name: v.name, package: v.packageName, purpose: v.purpose,
     script: v.scriptCborHex, scriptHash: v.scriptHash, params: v.params, built: { joust: VERSION } }));
   for (const v of r.validators ?? []) {
-    artifacts.write(v.name + '.plutus', v.scriptCborHex + '\n');
+    publish(v.name + '.plutus', v.scriptCborHex + '\n', true);
     log(`${v.packageName}.${v.name}: ${v.purpose} validator, ${v.scriptSizeBytes} bytes`
       + (v.params.length ? `, params ${v.params.map((p) => p.name + ': ' + p.type).join(', ')}` : `, hash ${v.scriptHash}`));
   }
-  writeFileSync(join(dir, 'validators.json'), JSON.stringify(validators) + '\n');
+  publish('validators.json', JSON.stringify(validators) + '\n');
   const outputs = artifacts.finish();
-  writeFileSync(join(dir, 'joust.lock.json'), JSON.stringify({
+  publish('joust.lock.json', JSON.stringify({
     outputs,
     joust: VERSION, engine: { joust: r.joust ?? null, julc: r.julc ?? null }, descriptionVersion: 2,
     contracts: Object.fromEntries(r.contracts.map((c) => [`${c.packageName}.${c.name}`, { scriptHash: c.scriptHash }])),
@@ -200,7 +217,7 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
   for (const w of staleDeployments(resolve(root, sourceOut), r.contracts)) log(w);
   const destination = sourceOut === out ? ` into ${relative(root, dir)}` : ' for redeployment';
   log(`built ${r.contracts.length} contract(s)${destination} in ${Date.now() - t} ms`);
-  return { ok: true, contracts: r.contracts, validators, diagnostics: r.diagnostics };
+  return { ok: true, contracts: r.contracts, validators, diagnostics: r.diagnostics, ...(snapshot && { snapshot }) };
 }
 
 /**

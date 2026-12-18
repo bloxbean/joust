@@ -51,6 +51,8 @@ class JscTextMateTest {
         var std = new TreeSet<String>();
         for (var b : JscV2.bindings()) std.add(b.name());
         for (var set : java.util.List.of(v2, Checker.BUILTINS, Checker.PRELUDE, std)) known.addAll(set);
+        // ADR-0025: contextual names bound only by ProofChecker.
+        known.addAll(Set.of("old", "next", "args", "signedBy", "paidTo"));
         // Forward: every word the front ends know is in the grammar (type names are matched by their own rule).
         var missing = new TreeSet<String>(known);
         missing.removeAll(grammar);

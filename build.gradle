@@ -57,7 +57,7 @@ apply from: 'gradle/plutus-scripts.gradle'
 
 // The modules published to Maven Central and the BloxBean Maven repository; examples are never published.
 def publishedModules = ['julc-state-api', 'julc-state-processor', 'julc-state-runtime', 'julc-state-testkit',
-                        'julc-state-verifier', 'julc-state-dsl', 'julc-state-serve', 'julc-state-host', 'julc-state-server',
+                        'julc-state-verifier', 'julc-state-dsl', 'julc-state-proof', 'julc-state-serve', 'julc-state-host', 'julc-state-server',
                         'julc-state-gradle-plugin']
 
 subprojects {
@@ -301,7 +301,7 @@ tasks.matching {
 tasks.register('npmPublishLocal', Exec) {
     group = 'publishing'
     description = 'Publishes @julclang/state-client, @julclang/joust-runtime, @julclang/joust and create-joust to the local registry'
-    dependsOn ':julc-state-runtime-wasm:runtimeWasm', ':julc-state-toolchain:toolchainWasm'
+    dependsOn ':julc-state-runtime-wasm:runtimeWasm', ':julc-state-toolchain:toolchainWasm', ':julc-state-proof:stageNpmProof'
     commandLine 'bash', 'js/publish-local.sh'
 }
 tasks.register('npmAcceptance', Exec) {

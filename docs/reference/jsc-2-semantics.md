@@ -21,6 +21,10 @@ answer, §2.4). `.jsc` libraries (M4) are covered: a library fn is a `fn` (§3.9
 is an ordinary action's, the same in a batch and in a direct call; batch execution itself (the batcher's order, the
 fold over intents, refunds) is the validator's and the batcher's, not a call's.
 
+[Verification declarations](verification.md) are checked by the front end and excluded from this
+executable IR. They add neither evaluation steps nor output checks. The verification guide
+defines the input assumptions and observation points for the supported source subset.
+
 ## 1. Values
 
 | Type | Values | Notes |

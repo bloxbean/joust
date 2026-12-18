@@ -23,6 +23,20 @@
       "}"
     ]
   },
+  "verify invariant": {
+    "prefix": "verify invariant",
+    "description": "Check an existing runtime invariant by name",
+    "body": ["verify invariant ${1:name}"]
+  },
+  "verify action": {
+    "prefix": "verify action",
+    "description": "Check a postcondition on an action",
+    "body": [
+      "verify action ${1:name} {",
+      "  ensures ${2:grows} = ${3:next.count > old.count}",
+      "}"
+    ]
+  },
   "match": {
     "prefix": "match",
     "description": "A match over an enum or an Option: one arm per case",

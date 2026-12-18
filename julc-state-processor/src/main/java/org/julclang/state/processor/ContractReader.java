@@ -538,6 +538,9 @@ final class ContractReader {
             messager.printMessage(Diagnostic.Kind.WARNING, "this @StateContract has no @Destroy method: an instance can"
                     + " never end, so its min-ADA deposit (" + minAda + " lovelace) is locked forever", type);
         }
+        // These declarations never enter the executable IR or any generated artifact.
+        checkProofSignatures(type, stateType, actions, actionIRs);
+
         // ---- @Invariant methods (ADR-0009 D4)
         List<ContractIR.InvariantIR> invariants = new ArrayList<>();
         for (ExecutableElement m : invariantMethods) {
@@ -1461,6 +1464,54 @@ final class ContractReader {
             for (RecordComponentElement c : Records.components(e)) if (mentionsMap(c.asType(), seen)) return true;
         }
         return false;
+    }
+
+    /** ADR-0025 D5. Match javac types against the exact user arguments identified by the transition reader. */
+    private void checkProofSignatures(TypeElement type, TypeMirror state, List<ExecutableElement> actions,
+                                      List<TransitionIR> transitions) {
+        var methods = ElementFilter.methodsIn(type.getEnclosedElements());
+        for (var m : methods) {
+            boolean invariant = annotation(m, ProofLint.PROOF_INVARIANT).isPresent();
+            boolean select = annotation(m, ProofLint.VERIFY_INVARIANT).isPresent();
+            var ensures = annotation(m, ProofLint.ENSURES);
+            if (!invariant && !select && ensures.isEmpty()) continue;
+            if (select != annotation(m, INVARIANT).isPresent()
+                    || (invariant ? 1 : 0) + (select ? 1 : 0) + (ensures.isPresent() ? 1 : 0) != 1) {
+                error(m, "choose one proof role: @ProofInvariant, @Ensures or @VerifyInvariant with @Invariant");
+            }
+            for (var a : m.getAnnotationMirrors()) {
+                String name = ((TypeElement) a.getAnnotationType().asElement()).getQualifiedName().toString();
+                if (name.startsWith(API) && !name.equals(INVARIANT) && !ProofLint.ANNOTATIONS.contains(name))
+                    error(m, "proof methods cannot carry @" + simple(name));
+            }
+            if (!m.getModifiers().contains(Modifier.STATIC) || m.getReturnType().getKind() != TypeKind.BOOLEAN
+                    || !m.getTypeParameters().isEmpty() || m.isVarArgs() || !m.getThrownTypes().isEmpty()
+                    || m.getModifiers().contains(Modifier.SYNCHRONIZED)) {
+                error(m, "proof methods must be non-generic static boolean methods without varargs, synchronization or throws");
+            }
+            if (methods.stream().filter(other -> other.getSimpleName().equals(m.getSimpleName())).count() != 1)
+                error(m, "proof method names must not be overloaded");
+            var expected = new ArrayList<TypeMirror>();
+            expected.add(state);
+            if (ensures.isPresent()) {
+                String target = value(ensures.get(), "action").map(a -> a.getValue().toString()).orElse("");
+                var action = transitions.stream().filter(t -> t.method().equals(target)).findFirst().orElse(null);
+                if (action == null || action.batchOnly()
+                        || methods.stream().filter(t -> t.getSimpleName().contentEquals(target)).count() != 1) {
+                    error(m, "@Ensures must name one unambiguous direct @Action: " + target);
+                    continue;
+                }
+                var args = actions.get(transitions.indexOf(action)).getParameters();
+                for (var arg : action.params()) {
+                    for (var p : args) if (p.getSimpleName().contentEquals(arg.name())) expected.add(p.asType());
+                }
+                expected.add(state);
+            }
+            var params = m.getParameters();
+            boolean match = params.size() == expected.size();
+            for (int i = 0; match && i < params.size(); i++) match = same(params.get(i).asType(), expected.get(i));
+            if (!match) error(m, "wrong proof parameters, expected " + expected);
+        }
     }
 
     private boolean isPayoutList(TypeMirror t) {

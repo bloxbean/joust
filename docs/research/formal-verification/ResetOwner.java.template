@@ -1,0 +1,23 @@
+package verification;
+
+import org.julclang.verification.dsl.*;
+import org.julclang.verification.dsl.ir.*;
+import org.julclang.verification.dsl.type.*;
+import static org.julclang.verification.dsl.VerificationDsl.property;
+
+/** Projection probe only. No certificate from this experiment is consumed by joust verify. */
+public final class ResetOwner implements VerificationSpecification {
+    @Override
+    public DslPropertySet properties() {
+        var model = new PilotModel();
+        var state = new NominalTypeRef("@STATE@", NominalTypeRef.NominalKind.RECORD);
+        var bytes = new BuiltinTypeRef(BuiltinTypeRef.BuiltinKind.BYTE_STRING);
+        var reset = model.redeemer().exists(call -> call.isReset());
+        var authorized = model.ownInput().exists(input ->
+                input.resolved().datum().whenInlineDecoded(state, decoded -> {
+                    var key = TypedExpressions.field(decoded, state, "owner", bytes);
+                    return model.context().txInfo().signatories().contains(new ByteStringExpr(key.node()));
+                }));
+        return model.properties(property("counter.reset-owner", DslDomain.NONE, reset.implies(authorized)));
+    }
+}

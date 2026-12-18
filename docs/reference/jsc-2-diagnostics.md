@@ -57,7 +57,7 @@ that still happens in the front end is JSC0005, never a crash.
 | JSC0122 | error | the state is a block: state { count: Int, owner: Key } | Parser |
 | JSC0123 | error | there is no ' … ' in .jsc: a call runs in one transaction; write 'action name(…) { … }' | Parser |
 | JSC0124 | error | a contract holds state, init, actions, destroys, views, fns and types: put a constant in a fn (fn limit(): Int = 10) | Parser |
-| JSC0125 | error | expected state, params, event, invariant, init, action, destroy, view, fn, type or enum but found | Parser |
+| JSC0125 | error | expected state, params, event, invariant, verify, init, action, destroy, view, owned, withdraw, certify, vote, propose, fn, type or enum but found | Parser |
 | JSC0126 | error | the contract declares no state { … } | Parser |
 | JSC0127 | error | an expression's value is unused here: only the last one is the block's value | Parser |
 | JSC0128 | error | values are immutable in .jsc: write 'const … = …' | Parser |
@@ -550,6 +550,10 @@ JSC1209), an initializer takes only `payable` (JSC0405, as every owned init), an
 | JSC1339 | error | init migrate takes no modifiers: the new instance holds exactly the previous one's lovelace, so it is not payable, and the previous version's migrating destroy says who may migrate (ADR-0011 D4) | Checker (M3c) |
 | JSC1340 | error | a withdraw handler's result is its sends: send(to, Value.lovelace(n)), totalling the amount (ADR-0010 D1); it has no value / a withdraw handler sends lovelace only: send(to, Value.lovelace(n)), as written; a native asset can never allocate a withdrawal (ADR-0010 D1, I37) | Checker (M3c) |
 | JSC1341 | error | … decides: it evaluates to a Bool (= expr, or a block ending in one) | Checker (M3c) |
+| JSC1401 | error | Duplicate verification block, property name or redefinition of an executable invariant | ProofChecker |
+| JSC1402 | error | Unknown runtime invariant or missing direct action | ProofChecker |
+| JSC1403 | error | Wrong type, field, argument or scope in a verification predicate | ProofChecker |
+| JSC1404 | error | Unsupported operation, partial expression or excessive depth in a verification predicate | ProofChecker |
 
 M3c also reads earlier rules at the new positions: a handler's audience is checked by JSC0439 and JSC0311 (quorum's and
 authorized's field types), a withdrawal's arguments are checked inputs (D5), and JSC1244 (keyed types) now also refuses

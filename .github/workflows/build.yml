@@ -174,7 +174,7 @@ jobs:
           ln -sfn ../../state-client js/node_modules/@julclang/state-client
           ln -sfn ../../joust-runtime js/node_modules/@julclang/joust-runtime
           node --test js/mutation/timing.test.mjs
-          (cd js/joust && ../../scripts/node-test.sh joust-cli test/cli.test.js test/dev-stage.test.js test/upgrade.test.js test/deploy.test.js test/transitions.test.js test/coverage.test.js test/costs.test.js)
+          (cd js/joust && ../../scripts/node-test.sh joust-cli test/cli.test.js test/dev-stage.test.js test/upgrade.test.js test/deploy.test.js test/transitions.test.js test/coverage.test.js test/costs.test.js test/verify.test.js)
           # Unlinked again: npm installing into js/node_modules below would reify through the links and prune the
           # client's own node_modules, which the dApp page's build needs.
           rm -r js/node_modules/@julclang
@@ -352,9 +352,35 @@ jobs:
           command -v wasm-as
           wasm-as --version
 
+      # ADR-0025 D7. The JVM and npm checks use the same solver. Extract only the Linux
+      # x86_64 executable from the pinned z3-solver wheel, without installing Python packages.
+      - name: Install Z3 for contract verification
+        shell: bash
+        env:
+          Z3_SHA256: 8c42de82b6e3ff7ee61287d03c7af8a99f9f6554cdd1204c6b9bca96ff1cb7fb
+        run: |
+          set -euo pipefail
+          wheel=z3_solver-4.13.0.0-py2.py3-none-manylinux2014_x86_64.whl
+          curl -fsSL -o "$RUNNER_TEMP/$wheel" \
+            "https://files.pythonhosted.org/packages/c6/79/0255fe0efee7ea9db8987ced14c70028a0007d4d4aaaed8965310bbd7bb1/$wheel"
+          echo "$Z3_SHA256  $RUNNER_TEMP/$wheel" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/solver"
+          unzip -p "$RUNNER_TEMP/$wheel" z3_solver-4.13.0.0.data/data/bin/z3 > "$RUNNER_TEMP/solver/z3"
+          chmod +x "$RUNNER_TEMP/solver/z3"
+          "$RUNNER_TEMP/solver/z3" -version
+          echo "$RUNNER_TEMP/solver" >> "$GITHUB_PATH"
+          echo "JOUST_Z3_VERSION=4.13.0" >> "$GITHUB_ENV"
+
+      - name: Test the JVM proof runner
+        run: |
+          export JOUST_JSC_RUN_VECTORS="$PWD/js/jsc-interpreter/bin/run-vectors.js"
+          ./gradlew :julc-state-proof:test :julc-state-proof:verifyContracts --stacktrace \
+            --args='--src src/test/resources/verified --expected src/test/resources/Counter.expected.json'
+
       - name: Build the engines
         run: >-
           ./gradlew :julc-state-runtime-wasm:runtimeWasm :julc-state-toolchain:toolchainWasm
+          :julc-state-proof:stageNpmProof
           -PgraalvmHome="$GRAALVM_HOME" --stacktrace
 
       # The digests are written before anything runs the engines, from the files the build wrote.
@@ -397,6 +423,10 @@ jobs:
           cd js/create-joust
           ../../scripts/node-test.sh create-joust-engine test/*.test.js 2>&1 | tee "$RUNNER_TEMP/create-joust.tap"
           if grep -q '# SKIP\|﹣ .*# SKIP\|skipped [1-9]' "$RUNNER_TEMP/create-joust.tap"; then echo "::error::the template build was skipped"; exit 1; fi
+
+      - name: Verify contracts with the npm CLI and the matching Wasm and JVM builds
+        working-directory: js/joust
+        run: ../../scripts/node-test.sh joust-verify test/verify-engine.test.mjs
 
       # ADR-0021 M5a, M5b: the language core in this commit's engine. JscLangTest writes the JVM's document models; the
       # engine's must be byte-identical, the build's errors must be among its diagnostics (L1, on the path the server

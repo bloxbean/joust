@@ -35,6 +35,9 @@
 (call_expression function: (identifier) @function.call)
 (method_call method: (identifier) @function.method.call)
 (action_declaration name: (identifier) @function.method)
+(verify_invariant_declaration name: (identifier) @function)
+(verify_action_declaration name: (identifier) @function.method)
+(ensures_clause name: (identifier) @function)
 (destroy_declaration name: (identifier) @function.method)
 (view_declaration name: (identifier) @function.method)
 (contract_declaration name: (identifier) @type)
@@ -58,7 +61,7 @@
 (version) @keyword.directive
 
 [
-  "package" "library" "import" "from" "type" "enum" "fn" "contract" "state" "init" "action" "destroy" "view" "params" "event" "invariant" "owned"
+  "package" "library" "import" "from" "type" "enum" "fn" "contract" "state" "init" "action" "destroy" "view" "params" "event" "invariant" "verify" "ensures" "owned"
 ] @keyword
 
 [
