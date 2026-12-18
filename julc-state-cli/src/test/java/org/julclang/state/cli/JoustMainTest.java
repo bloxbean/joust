@@ -240,6 +240,33 @@ class JoustMainTest {
     }
 
     @Test
+    void verificationIsExplicitAndKeepsSelectorsAndExitCode() throws IOException {
+        var root = Files.createDirectories(tmp.resolve("verify"));
+        Files.writeString(root.resolve("settings.gradle"), "");
+        var wrapper = exe(root.resolve("gradlew"));
+        FakeSys s = sys(root);
+        s.onRun = r -> 1;
+        assertThat(run(s, "verify", "--help")).isZero();
+        assertThat(s.outText()).contains("--property", "--assurance high", "--expected");
+        assertThat(s.runs).isEmpty();
+        assertThat(run(s, "verify", "--property", "demo.C/action/a/x", "--property", "demo.C/invariant/y",
+                "--assurance", "high", "--expected", "proof file.json")).isEqualTo(1);
+        assertThat(s.runs.get(0).command()).containsExactly(wrapper.toString(), "joustVerify",
+                "--property=demo.C/action/a/x", "--property=demo.C/invariant/y", "--assurance=high", "--expected=proof file.json");
+        assertThat(run(s, "build", "--verify", "--backend", "z3")).isEqualTo(1);
+        assertThat(s.runs.get(1).command()).containsExactly(wrapper.toString(), "build", "joustVerify", "--backend=z3");
+        assertThat(run(s, "verify", "--property")).isEqualTo(JoustMain.USAGE);
+        assertThat(run(s, "build", "--verify", "--verify")).isEqualTo(JoustMain.USAGE);
+        assertThat(run(s, "verify", "--backend", "invalid", "--backend", "z3")).isEqualTo(JoustMain.USAGE);
+        assertThat(run(s, "verify", "acceptJscAbi")).isEqualTo(JoustMain.USAGE);
+        assertThat(run(s, "verify", "--property", "--help-prime")).isEqualTo(JoustMain.USAGE);
+        assertThat(s.runs).hasSize(2);
+        FakeSys npm = sys(npmProject("app", "1.0.0"));
+        assertThat(run(npm, "verify", "--assurance", "high")).isZero();
+        assertThat(npm.runs.get(0).command()).endsWith("verify", "--assurance", "high");
+    }
+
+    @Test
     void gradleBuildsExplainNpmCommandsAndNeedAWrapper() throws IOException {
         Path build = Files.createDirectories(tmp.resolve("nowrapper"));
         Files.writeString(build.resolve("settings.gradle"), "");

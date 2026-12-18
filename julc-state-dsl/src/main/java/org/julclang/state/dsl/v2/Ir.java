@@ -31,7 +31,15 @@ final class Ir {
                    Map<String, RecordType> records, Map<String, EnumType> enums, RecordType state, List<Method> methods,
                    List<Fn> fns, Set<String> timeFields, Set<String> recursiveFns, List<Warning> warnings, RecordType params,
                    List<Invariant> invariants, Map<String, Foreign> contracts, boolean library, List<Library> libraries,
+                   List<JavaLib> javaLibraries, List<String> owned, Map<String, Keyed> keyed, List<Proof> proofs) {
+        Program(String pkg, String fileName, String name, List<ContractOption> options,
+                   Map<String, RecordType> records, Map<String, EnumType> enums, RecordType state, List<Method> methods,
+                   List<Fn> fns, Set<String> timeFields, Set<String> recursiveFns, List<Warning> warnings, RecordType params,
+                   List<Invariant> invariants, Map<String, Foreign> contracts, boolean library, List<Library> libraries,
                    List<JavaLib> javaLibraries, List<String> owned, Map<String, Keyed> keyed) {
+            this(pkg, fileName, name, options, records, enums, state, methods, fns, timeFields, recursiveFns, warnings, params,
+                    invariants, contracts, library, libraries, javaLibraries, owned, keyed, List.of());
+        }
 
         /** M3a's shape: no keyed types (M3b). */
         Program(String pkg, String fileName, String name, List<ContractOption> options, Map<String, RecordType> records,
@@ -265,6 +273,9 @@ final class Ir {
 
     /** The events' sum type (M2b, ADR-0009 D5): its variants are the contract's {@code event} declarations. */
     static final String EVENT = "Event";
+
+    // Kept outside the executable IR export. The runner checks source afresh.
+    record Proof(String name, String action, Expr predicate, Pos pos) {}
 
     /** {@code invariant name = body} (ADR-0009 D4): a Bool over the state ({@code StateRef}/{@code StateField}) and the params. */
     record Invariant(String name, Block body, Pos pos, String on) {

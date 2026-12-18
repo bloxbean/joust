@@ -176,6 +176,8 @@ module.exports = grammar({
       $.params_declaration,
       $.event_declaration,
       $.invariant_declaration,
+      $.verify_invariant_declaration,
+      $.verify_action_declaration,
       // M3a (ADR-0003, ADR-0012): owned types and their methods.
       $.owned_declaration,
       $.owned_init_declaration,
@@ -252,6 +254,19 @@ module.exports = grammar({
       // M3a (ADR-0012 D1): invariant T.name, an owned type's.
       'invariant', optional(seq(field('type', $.identifier), '.')), field('name', $.identifier),
       choice(seq('=', field('value', $._expression)), field('body', $.block)),
+    ),
+
+    // ADR-0025 D1: proof-only requests. A missing value selects an existing invariant.
+    verify_invariant_declaration: $ => seq(
+      'verify', 'invariant', field('name', $.identifier),
+      optional(seq('=', field('value', $._expression))),
+    ),
+    verify_action_declaration: $ => seq(
+      'verify', 'action', field('name', $.identifier),
+      '{', repeat1(seq($.ensures_clause, repeat(';'))), '}',
+    ),
+    ensures_clause: $ => seq(
+      'ensures', field('name', $.identifier), '=', field('value', $._expression),
     ),
 
     init_declaration: $ => seq(

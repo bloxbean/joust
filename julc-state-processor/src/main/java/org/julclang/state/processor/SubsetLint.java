@@ -86,6 +86,13 @@ public final class SubsetLint {
     }
     /** Trees of the context javac compiles in after processing (taken in the final round); see {@link #finalRound}. */
     private volatile Trees finalTrees;
+    private boolean proofChecks;
+
+    void enableProofChecks() {
+        proofChecks = true;
+        if (trees == null) env.getMessager().printMessage(Diagnostic.Kind.ERROR,
+                "JOUST proof declarations require javac attribution");
+    }
 
     /** For embedders: lints over an already attributed model (no task listener; both passes run at once). */
     private SubsetLint(Trees trees, Reporter reporter) {
@@ -116,11 +123,15 @@ public final class SubsetLint {
             task.addTaskListener(new TaskListener() {
                 @Override
                 public void finished(TaskEvent e) {
-                    if (e.getKind() == TaskEvent.Kind.ANALYZE && e.getTypeElement() != null
-                            && pending.remove(e.getTypeElement().getQualifiedName().toString())) {
+                    if (e.getKind() != TaskEvent.Kind.ANALYZE || e.getTypeElement() == null) return;
+                    boolean checkSubset = pending.remove(e.getTypeElement().getQualifiedName().toString());
+                    if (checkSubset || proofChecks) {
                         // After annotation processing javac works in a fresh context: use the task's Trees and the
                         // event's own compilation unit, not what was captured during processing.
                         Trees typedTrees = finalTrees != null ? finalTrees : Trees.instance(task);
+                        // Scan other compilation units too: helpers must not call or reference a proof method.
+                        if (proofChecks) ProofLint.check(typedTrees, e.getTypeElement(), reporter);
+                        if (!checkSubset) return;
                         label = labels.getOrDefault(e.getTypeElement().getQualifiedName().toString(), "a @StateContract");
                         typed(typedTrees, e.getCompilationUnit(), e.getTypeElement().getSimpleName().toString());
                     }

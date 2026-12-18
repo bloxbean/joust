@@ -1,0 +1,2 @@
+# JscCorpusTest writes a space after every label, including a final empty list.
+shapes.txt whitespace=-blank-at-eol

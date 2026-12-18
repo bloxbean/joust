@@ -29,7 +29,8 @@ public final class JoustMain {
 
     static {
         COMMANDS.put("new", "new <dir> [-t gradle|node|web] [-l java|jsc] [-p <package>]   create a project");
-        COMMANDS.put("build", "build       npm: compile contracts/ into build/joust/ · Gradle: ./gradlew build (and tests)");
+        COMMANDS.put("build", "build [--verify]   npm: compile contracts/ into build/joust/ · Gradle: ./gradlew build (and tests)");
+        COMMANDS.put("verify", "verify [--property <id>]... [--backend z3] [--assurance high] [--expected <file>]   check contract properties (JDK 25 and Z3)");
         COMMANDS.put("test", "test        Gradle: ./gradlew test · npm: test [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>]");
         COMMANDS.put("run", "run         Gradle: ./gradlew run (the DevKit demo) · npm: the project's joust run");
         COMMANDS.put("deploy", "deploy      npm: publish the reference scripts to a network (--network <name>)");
@@ -118,7 +119,7 @@ public final class JoustMain {
         for (String line : COMMANDS.values()) out.println("  " + line);
         out.println();
         out.println("In an npm project, every command but new, version and help goes to the project's own");
-        out.println("@julclang/joust (node_modules), so it does exactly what npm run would. In a Gradle build, build, test");
+        out.println("@julclang/joust (node_modules), so it does exactly what npm run would. In a Gradle build, build, test, verify");
         out.println("and run go to its ./gradlew; playground, visualize and scenario run this joust's own @julclang/joust (installed once into");
         out.println("~/.joust/playground/<version>) over the build. https://github.com/bloxbean/joust");
         return 0;
@@ -263,12 +264,12 @@ public final class JoustMain {
         if (List.of("playground", "visualize", "scenario").contains(cmd)) {
             return new Playground(sys, versions).run(buildDir, args);
         }
-        if (!List.of("build", "test", "run").contains(cmd)) {
+        if (!List.of("build", "test", "run", "verify").contains(cmd)) {
             if (List.of("deploy", "dev", "serve").contains(cmd)) {
                 sys.err().println("joust: '" + cmd + "' is a command of npm projects (the npm joust). In a Gradle"
                         + " project, deploy from Java: ./gradlew run runs the DevKit demo (CounterMain).");
             } else {
-                sys.err().println("joust: in a Gradle build, the native joust runs build, test, run, playground, visualize and scenario (./gradlew"
+                sys.err().println("joust: in a Gradle build, the native joust runs build, test, run, verify, playground, visualize and scenario (./gradlew"
                         + " <task> otherwise). See joust help.");
             }
             return USAGE;
@@ -289,7 +290,28 @@ public final class JoustMain {
         }
         List<String> command = new ArrayList<>();
         command.add(gradlew.toAbsolutePath().toString());
-        command.addAll(args);
+        if (cmd.equals("verify") || cmd.equals("build") && args.contains("--verify")) {
+            if (cmd.equals("build")) command.add("build");
+            command.add("joustVerify");
+            // Gradle treats stray positional arguments as extra tasks. Only pass documented proof options.
+            var seen = new java.util.HashSet<String>();
+            for (int i = 1; i < args.size(); i++) {
+                String option = args.get(i);
+                if (!option.equals("--property") && !seen.add(option)) {
+                    sys.err().println("joust: duplicate option " + option);
+                    return USAGE;
+                }
+                if (option.equals("--verify") && cmd.equals("build")) continue;
+                if (!List.of("--property", "--backend", "--assurance", "--expected").contains(option)
+                        || ++i >= args.size() || args.get(i).startsWith("-") || args.get(i).isBlank()) {
+                    sys.err().println("joust: expected " + COMMANDS.get("verify"));
+                    return USAGE;
+                }
+                command.add(option + "=" + args.get(i));
+            }
+        } else {
+            command.addAll(args);
+        }
         return sys.run(command, sys.cwd(), Scaffold.childEnv(sys.env()));
     }
 }

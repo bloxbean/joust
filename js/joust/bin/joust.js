@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // joust: JOUST contracts with npm only (ADR-0015 D9), the npm side of ADR-0017's one `joust` command.
 //   joust build                 compile contracts/ (.java, .jsc) into build/joust/
+//   joust verify                build and check declared properties with the JVM runner and Z3 (ADR-0025)
 //   joust fmt [--check] [paths] format the .jsc files (contracts/ by default) in place
 //   joust deploy [--network n]  publish the reference scripts; write build/joust/deployments.<n>.json
 //   joust dev [--network n] [--port p]  attach to the chain (DevKit/Yaci Store, or Blockfrost), build, deploy, rebuild
@@ -28,7 +29,8 @@ delete process.env.JOUST_DEFERRED;
 const handedOver = deferredTo === SELF;
 
 const COMMANDS = {
-  build: 'build [--accept-abi[=<Contract>@<committed>..<new>]] [--accept-lock] [--traces]   compile contracts/ (.java, .jsc) into build/joust/',
+  verify: 'verify [--property <id>]... [--backend z3] [--assurance high] [--expected <file>] [--traces] [--src <dir>] [--out <dir>]   build and check properties (JDK 25 and Z3)',
+  build: 'build [--verify | [--accept-abi[=<Contract>@<committed>..<new>]] [--accept-lock]] [--traces]   compile contracts/ (.java, .jsc) into build/joust/',
   scenario: 'scenario replay <file.json> | scenario test [dir] [--profile] [--compare <file.json>] [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>]   replay Playground scenarios offline',
   explore: 'explore <Contract> --output <file.html> [--network <name> [--instance <unit>]]   browse deployments and optional token history',
   visualize: 'visualize <Contract> --output <file.html>   export an offline instance lifecycle and operation list',
@@ -123,6 +125,10 @@ async function project() {
     const i = args.indexOf('--' + name);
     return i >= 0 ? args[i + 1] : undefined;
   };
+  if (cmd === 'verify' || (cmd === 'build' && args.some((a) => /^--verify(?:=|$)/.test(a)))) {
+    const { verify } = await import('../src/verify.js');
+    return verify(config, args);
+  }
   switch (cmd) {
     case 'build': {
       const { build } = await import('../src/build.js');

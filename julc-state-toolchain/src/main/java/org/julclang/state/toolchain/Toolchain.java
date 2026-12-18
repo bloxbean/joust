@@ -17,6 +17,7 @@ import org.julclang.state.dsl.JscMain;
 import org.julclang.state.dsl.v2.AbiCheck;
 import org.julclang.state.processor.JoustGenerators;
 import org.julclang.state.processor.OnchainBindings;
+import org.julclang.state.processor.ProofLint;
 import org.julclang.state.processor.SubsetLint;
 import org.julclang.stdlib.StdlibRegistry;
 
@@ -785,10 +786,16 @@ public final class Toolchain {
                 }
             }
             if (diagnostics.size() > before) return false;
+            SubsetLint.Reporter lintReporter = (trees, node, cu, message) -> {
+                long pos = trees.getSourcePositions().getStartPosition(cu, node);
+                diagnostics.add(new Diagnostic(Severity.ERROR, message, cu.getSourceFile().getName(),
+                        pos < 0 ? -1 : cu.getLineMap().getLineNumber(pos), "joust-lint"));
+            };
             for (CompilationUnitTree unit : attribution.roots()) {
                 for (Tree decl : unit.getTypeDecls()) {
                     if (!(decl instanceof ClassTree)) continue;
                     var element = attribution.trees().getElement(new TreePath(new TreePath(unit), decl));
+                    if (element instanceof TypeElement root) ProofLint.check(attribution.trees(), root, lintReporter);
                     if (element instanceof TypeElement type && validatorPurpose(type) != null) {
                         String qualified = type.getQualifiedName().toString();
                         try {
@@ -803,19 +810,11 @@ public final class Toolchain {
                     // A .jsc library's generated class is checked by SubsetLint's rules too (ADR-0018 D1, D9; M4).
                     if (element instanceof TypeElement lib && isOnchainLibrary(lib)
                             && generatedPaths.contains(unit.getSourceFile().getName().replaceFirst("^/", ""))) {
-                        SubsetLint.lint(attribution.trees(), lib, (trees, node, cu, message) -> {
-                            long pos = trees.getSourcePositions().getStartPosition(cu, node);
-                            diagnostics.add(new Diagnostic(Severity.ERROR, message, cu.getSourceFile().getName(),
-                                    pos < 0 ? -1 : cu.getLineMap().getLineNumber(pos), "joust-lint"));
-                        });
+                        SubsetLint.lint(attribution.trees(), lib, lintReporter);
                         continue;
                     }
                     if (!(element instanceof TypeElement type) || !isStateContract(type)) continue;
-                    boolean clean = SubsetLint.lint(attribution.trees(), type, (trees, node, cu, message) -> {
-                        long pos = trees.getSourcePositions().getStartPosition(cu, node);
-                        diagnostics.add(new Diagnostic(Severity.ERROR, message, cu.getSourceFile().getName(),
-                                pos < 0 ? -1 : cu.getLineMap().getLineNumber(pos), "joust-lint"));
-                    });
+                    boolean clean = SubsetLint.lint(attribution.trees(), type, lintReporter);
                     if (!clean) continue;
                     try {
                         var o = JoustGenerators.Options.of(env);

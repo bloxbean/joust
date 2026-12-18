@@ -234,7 +234,9 @@ final class JscLangIndex {
             Tok t = (Tok) lr[0];
             String kind = (String) lr[1];
             String input = inputAt(t.line(), t.col());
-            Spans.Decl d = kind.equals("params") ? decl("field", "params." + t.text())
+            Spans.Decl d = kind.equals("verifyAction") ? decl("action", t.text())
+                    : kind.equals("verifyInvariant") ? decl("invariant", t.text())
+                    : kind.equals("params") ? decl("field", "params." + t.text())
                     // #130 r1 (X2): an owned type's name (a method's or invariant's qualifier, admits T), a keyed type's key
                     : kind.equals("type") ? typeDecl(t.text())
                     : kind.startsWith("field:") ? field(kind.substring("field:".length()), t.text())
@@ -325,6 +327,7 @@ final class JscLangIndex {
                 if (name == null) return;
                 switch (ir) {
                     case Ir.GetField g -> ref(name, field(g.record(), g.field()), 0);
+                    case Ir.LocalRef r -> ref(name, spans.anchored(r.local().pos.line(), r.local().pos.col(), r.local().name), 0);
                     case Ir.ParamsRef p -> ref(name, decl("field", "params." + p.field()), 0);
                     default -> {
                     }

@@ -1,0 +1,213 @@
+# Verifying a contract
+
+The preview checks source properties on direct calls. It runs a local Z3 process and replays
+concrete witnesses. A passing result makes no claim about ledger acceptance, script size, fees,
+execution budgets, or deployed bytes. See [ADR-0025](../adr/0025-native-formal-verification.md).
+
+## Try the checked example
+
+Use JDK 25 and put Z3 on PATH. The CI version is 4.13.0, available from the
+`z3-solver==4.13.0.0` Python wheel in a virtual environment. Set `JOUST_Z3_VERSION=4.13.0`
+to reject other versions. From the repo root, run the [Counter example](../../julc-state-proof/src/test/resources/verified/Counter.jsc).
+
+```sh
+./gradlew :julc-state-proof:verifyContracts --args='--src src/test/resources/verified'
+```
+
+This development runner reads the source directory relative to the proof module. It bypasses
+project build checks. In an application with the matching plugin or npm package, run one of
+
+```sh
+joust verify
+joust verify --property demo.Counter/action/increment/grows
+joust build --verify
+./gradlew joustVerify
+```
+
+The application commands compile first. Resolve any ABI or lock changes through the normal build
+review process. Regular builds check the declarations without starting Z3. The npm verification
+command requires Java too. Neither runner installs a solver.
+
+## Declare checks
+
+Inside the contract, select an existing executable invariant or define a proof-only predicate.
+Use one block per action. A proof-only declaration has no on-chain cost.
+
+```text
+verify invariant nonNegative
+verify invariant staticLowerBound = state.count >= 0
+verify action increment {
+  ensures grows = next.count > old.count
+  ensures exactDelta = next.count == old.count + args.by
+}
+verify action reset {
+  ensures authorized = signedBy(old.owner)
+}
+```
+
+The example reports eight rows. The existing invariant generates three checks, on creation,
+increment and reset. The other five check individual postconditions. Close destroys the instance
+and has no successor. Adding the second invariant above generates three more rows.
+Each step assumes only its own invariant. Action clauses assume no invariants. Typed inputs can
+include unreachable states. A counterexample can therefore show that a stronger invariant is needed.
+
+Try weakening the positive increment guard to `by >= 0`. A zero increment refutes `grows`
+while preserving `exactDelta`. Replacing addition with subtraction can violate the invariant
+before the output check rejects the call. The report distinguishes those two outcomes.
+
+## Review evidence
+
+Each run creates a new directory under `build/joust/verification` (npm uses the configured output's
+`verification` directory). Read the path printed by this invocation. The report includes the source
+hashes, inventory, SMT queries, statuses and replay data. With the JVM runner, set
+`JOUST_JSC_RUN_VECTORS` to the absolute path of `js/jsc-interpreter/bin/run-vectors.js`
+for a second check of JSC counterexamples. The npm command supplies that path.
+
+Only `MODEL-VALID` passes the source gate. Each passing route also needs a successful call.
+A false property, contradictory guards, unsupported translation, empty selection, missing solver,
+timeout or tool error fails verification. Repeat `--property` for a partial run. An existing
+runtime invariant can be selected by ID without a verify declaration.
+
+For strict CI, review the successful run's `inventory.json`, copy it outside the output tree,
+commit it and pass `--expected path/to/reviewed.json` with the same selection. The runner solves
+again and compares sources, checks, selection, statuses, query digests, limits and solver version.
+It never trusts a previous success report. Review any changed inventory before replacing it.
+
+## Exact validator assurance
+
+`--assurance high` currently **always fails**. It records the candidate, checks the encoded
+Plutus V3 script hash, and reports the required mint or spend dispatch separately from each
+source row. This is an integrity check on build outputs. It does not establish equivalence
+between source and validator. Missing or inconsistent artifacts are errors.
+[The JuLC pre22 pilot](../research/formal-verification/baseline.md) reproduced the exact
+Counter scripts but could not project their inline State decoder. Reset, increment and mint
+remain unsupported. No Blaster certificate is produced or accepted.
+
+## Java contracts
+
+The [Java Counter](../../examples/counter/src/main/java/org/julclang/state/examples/counter/Counter.java)
+uses static, source-retained declarations.
+
+```java
+@ProofInvariant
+static boolean nonNegative(State state) {
+    return state.count().signum() >= 0;
+}
+
+@Ensures(action = "increment")
+static boolean exactDelta(State old, BigInteger by, State next) {
+    return next.count().equals(old.count().add(by));
+}
+```
+
+Use `@VerifyInvariant` together with an existing `@Invariant` to check its executable predicate.
+Proof methods have one pure return expression. A postcondition takes the old state, user arguments
+in declaration order and the new state. Java verification reads resolved javac symbols with
+annotation processing disabled. The initial subset includes the nested State record, BigInteger
+arithmetic and comparisons, direct guards, caller, `@OnlyOwner` and `@SignedBy`. Unsupported
+bodies and modifiers fail the affected checks. Avoid primitive arithmetic and reference equality.
+The report replays the attributed projection through the interpreter. The Counter example tests
+separately exercise compiled Java methods. The verifier does not load user classes to execute proofs.
+
+## Time, parameters and payouts
+
+In [Vault](../../examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Vault.jsc), add these members
+before the contract's closing brace. [The regression test](../../julc-state-proof/src/test/java/org/julclang/state/dsl/v2/VaultProofTest.java)
+does this in memory against the real example.
+
+```text
+verify invariant solvent = state.total >= 0
+verify action deposit {
+  ensures credited = next.total == old.total + received
+  ensures positive = received > 0
+}
+verify action withdraw {
+  ensures unlocked = validFrom >= old.unlockAt
+  ensures authorized = signedBy(old.owner)
+  ensures debited = next.total == old.total - args.amount
+  ensures paid = paidTo(old.owner) == args.amount
+}
+```
+
+The model checks nine obligations. It assumes a signed caller for a call with context, a finite
+window with `0 < validTo - validFrom <= maxValidityMs` (default 3,600,000 ms), and a nonnegative
+`received` for payable calls, zero otherwise. These assumptions restrict the input domain compared
+with arbitrary raw interpreter calls. `before(t)` uses the end of the window, `validTo <= t`.
+`after(t)` uses its start, `validFrom >= t`. Balance is a symbolic integer with no ledger relation.
+Use `params.field` in either kind of predicate. Parameters are symbolic and fixed across a transition.
+An induction proof applies to every modeled deployment. A feasibility witness shows one possible call,
+not that every possible configuration permits one.
+
+`paidTo(key)` sums declared lovelace payments to a matching key on the executed branches.
+A negative amount refuses the call. A zero amount adds no payment. Replay compares the ordered
+payouts. The check does not prove that a transaction delivers funds.
+
+## More JSC properties
+
+[Desk](../../examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Desk.jsc) reads a price from
+an Oracle. Its action declares `p: reads params.feed`. In a postcondition, name the read by
+the parameter field, `reads.feed`. Only reads declared by that action are in scope.
+
+```text
+verify action quote {
+  ensures copied = next.price == reads.feed.price
+}
+```
+
+This proves that the action copies the supplied price. Changing the assignment to keep the old
+price produces a replayable counterexample. The model allows every well-typed snapshot, so a
+positive price, a recent timestamp or a particular on-chain origin needs separate evidence.
+The snapshot appears under `vector.tx.reads` in replay data.
+
+[StakedCounterV1](../../examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/StakedCounterV1.jsc)
+only lets the admin set a successor while the old byte string is empty. The empty string
+`#` differs from the single zero byte `#00`. The action permits an empty replacement. The invariant below covers creation, increment and setting the successor.
+
+```text
+verify invariant nonNegative = state.count >= 0
+verify action setSuccessor {
+  ensures wasEmpty = old.successor == #
+  ensures copied = next.successor == args.next
+  ensures authorized = signedBy(old.admin)
+}
+```
+
+[Pledges](../../examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Pledges.jsc) lets the owner
+set or clear an optional key. One equality checks both cases, including the key inside `Some`.
+
+```text
+verify action setBacker {
+  ensures assigned = next.lastBacker == args.who
+}
+```
+
+### Current JSC limits
+
+| Feature | What the source model checks |
+| --- | --- |
+| Bytes and hashes | Content equality, literals, conditional selection, widening to Bytes and the 28-byte checks in `asKey` and `asHash`. |
+| Options and enums | Construction, copying and equality of the active payload, plus lazy `??` in executable code. Pattern matching remains unsupported. |
+| Lists of primitive values | Empty literals, copying, `.length` and `.isEmpty`. Membership, element access, iteration and list equality remain unsupported. |
+| Quorum | A successful call must satisfy each applicable output quorum check. No output filter is assumed when searching for a violation. Actions requiring a signing quorum remain unsupported. |
+| Other fields | Direct state writers can carry maps, BigMaps, composite lists, credentials, addresses and asset values. The model supports empty map construction. It rejects content comparisons, map operations and asset operations. |
+| Helpers | Nonrecursive JSC functions whose bodies translate, including `min`, `max` and `abs`. |
+| Owned objects | Ordinary instance writers can coexist with owned declarations. Proofs of owned methods, admissions and transfers remain unsupported. |
+
+Replay uses concrete representatives for unobserved data, including empty maps and ascending keys.
+It refuses oversized witnesses instead of bounding the solver's input domain. Closing payouts,
+batches, migration, division, nonlinear products and cross-contract execution remain outside the preview.
+The Java frontend retains the narrower subset described above.
+
+### Reproduce the coverage count
+
+From the repository root with the CI solver and Node available, run
+
+```sh
+JOUST_Z3_VERSION=4.13.0 JOUST_JSC_RUN_VECTORS="$PWD/js/jsc-interpreter/bin/run-vectors.js" \
+  ./gradlew :julc-state-proof:test --tests '*ExampleCoverageTest' --info
+```
+
+The [corpus test](../../julc-state-proof/src/test/java/org/julclang/state/dsl/v2/ExampleCoverageTest.java)
+checks translation and asks for one successful call on each supported route. It prints the exclusions
+and totals. The [property tests](../../julc-state-proof/src/test/java/org/julclang/state/dsl/v2/ExpandedCoverageTest.java)
+separately exercise correct and deliberately broken contracts.

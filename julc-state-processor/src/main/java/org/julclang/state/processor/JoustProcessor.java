@@ -208,6 +208,14 @@ public class JoustProcessor extends AbstractProcessor {
             return false;
         }
         refuseMisplacedMarks(roundEnv);
+        // Query the round directly even if another processor has claimed a proof annotation.
+        for (String name : ProofLint.ANNOTATIONS) {
+            TypeElement mark = processingEnv.getElementUtils().getTypeElement(name);
+            if (mark != null && !roundEnv.getElementsAnnotatedWith(mark).isEmpty()) {
+                lint.enableProofChecks();
+                break;
+            }
+        }
         // The annotations by their elements, not by the set this processor was offered (which holds only those no earlier
         // processor claimed).
         TypeElement libraryAnnotation = processingEnv.getElementUtils().getTypeElement(ONCHAIN_LIBRARY);

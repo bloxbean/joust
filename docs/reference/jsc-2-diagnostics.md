@@ -57,7 +57,7 @@ that still happens in the front end is JSC0005, never a crash.
 | JSC0122 | error | the state is a block: state { count: Int, owner: Key } | Parser |
 | JSC0123 | error | there is no ' … ' in .jsc: a call runs in one transaction; write 'action name(…) { … }' | Parser |
 | JSC0124 | error | a contract holds state, init, actions, destroys, views, fns and types: put a constant in a fn (fn limit(): Int = 10) | Parser |
-| JSC0125 | error | expected state, params, event, invariant, init, action, destroy, view, fn, type or enum but found | Parser |
+| JSC0125 | error | expected state, params, event, invariant, verify, init, action, destroy, view, owned, withdraw, certify, vote, propose, fn, type or enum but found | Parser |
 | JSC0126 | error | the contract declares no state { … } | Parser |
 | JSC0127 | error | an expression's value is unused here: only the last one is the block's value | Parser |
 | JSC0128 | error | values are immutable in .jsc: write 'const … = …' | Parser |
@@ -582,6 +582,15 @@ JuLC instead (I7). JSC1400–JSC1419 are reserved for the backend.
 | JSC1403 | error | the vendored Aiken stdlib does not match its pinned tree hash | the processor, the toolchain (ADR-0026 D5) |
 | JSC1404 | error | the generated Aiken of … does not compile (or has a warning): … (an internal error of the Aiken backend: please report it) | the processor, the toolchain (ADR-0026 D5) |
 | JSC1405 | error | the Aiken binding file of … is missing, stale (its hash differs from the generated Java's marker), or belongs to no marked contract | the processor (ADR-0026 D3a) |
+
+## Source verification (ADR-0025)
+
+| Code | Severity | Message | Raised by |
+| --- | --- | --- | --- |
+| JSC1501 | error | Duplicate verification block, property name or redefinition of an executable invariant | ProofChecker |
+| JSC1502 | error | Unknown runtime invariant or missing direct action | ProofChecker |
+| JSC1503 | error | Wrong type, field, argument or scope in a verification predicate | ProofChecker |
+| JSC1504 | error | Unsupported operation, partial expression or excessive depth in a verification predicate | ProofChecker |
 
 ## Retired codes (ADR-0018 r26)
 
