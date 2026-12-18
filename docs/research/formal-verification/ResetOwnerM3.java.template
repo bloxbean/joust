@@ -1,0 +1,22 @@
+package verification;
+
+import org.julclang.verification.dsl.*;
+import org.julclang.verification.dsl.ir.*;
+import static org.julclang.verification.dsl.VerificationDsl.property;
+
+/** Pilot only. A valid transaction cannot spend the same reference twice. */
+public final class ResetOwner implements VerificationSpecification {
+    @Override
+    public DslPropertySet properties() {
+        var model = new PilotModel();
+        var tx = model.context().txInfo();
+        var reset = model.redeemer().exists(call -> call.isReset());
+        // Lean finds the first matching input, ContextsLib the last. Require existence
+        // and restrict the signature claim to a unique matching reference.
+        var authorized = model.ownInput().exists(own ->
+                tx.inputs().exactlyOne(i -> i.outRef().eq(own.outRef())).implies(
+                        model.whenInlineState(own.resolved().datum(), state ->
+                                tx.signatories().contains(state.owner()))));
+        return model.properties(property("counter.reset-owner", DslDomain.NONE, reset.implies(authorized)));
+    }
+}

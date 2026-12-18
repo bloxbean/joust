@@ -38,7 +38,7 @@ class JscLangRecoveryTest {
     record Member(String kind, String name, JscLang.Range range) {}
 
     static final Set<String> MEMBER_KINDS = Set.of("import", "type", "enum", "fn", "state", "params", "event", "invariant", "init", "action",
-            "destroy", "view", "contract",
+            "destroy", "view", "contract", "verifyInvariant", "verifyAction",
             // ADR-0018 M3: owned types and methods, the purposes' handlers, init migrate
             "owned", "ownedInit", "ownedAction", "ownedDestroy", "withdraw", "certify", "vote", "propose", "migrate");
 
@@ -277,6 +277,46 @@ class JscLangRecoveryTest {
         var errors = m.diagnostics().stream().filter(d -> d.severity().equals("error")).toList();
         assertEquals(1, errors.size(), errors.toString());
         assertEquals(List.of("JSC0201", e.line, e.col), List.of(errors.get(0).code(), errors.get(0).line(), errors.get(0).col()));
+    }
+
+    @Test
+    void verificationTracksMembersAndSkipsTargetsDroppedByRecovery() {
+        String src = """
+                jsc 1
+                package t
+                contract C {
+                  state { n: Int }
+                  verify invariant positive
+                  verify action go {
+                    ensures grows = next.n > old.n
+                  }
+                  invariant positive = n > 0
+                  init() { return { n: 1 } }
+                  action go() { return { n: n + 1 } }
+                }
+                """;
+        var model = JscLang.analyze(src, "C.jsc");
+        assertTrue(model.accepted(), model.diagnostics().toString());
+        var ms = members(model);
+        assertEquals("verifyInvariant", memberAt(ms, 4, 2).kind());
+        assertEquals("verifyAction", memberAt(ms, 6, 5).kind());
+        // The target token still resolves to the real declaration for navigation and rename.
+        for (var target : Map.of("invariant", 4, "action", 5).entrySet()) {
+            var d = model.declarations().stream().filter(x -> x.kind().equals(target.getKey())).findFirst().orElseThrow();
+            int line = target.getValue(), col = src.lines().toList().get(line).indexOf(d.name());
+            assertTrue(model.index().refs.stream().anyMatch(r -> r.line() == line && r.col() == col && r.decl() == d.id()));
+            assertTrue(model.declarations().stream().noneMatch(x -> contains(x.nameRange(), line, col)));
+        }
+        for (String broken : List.of(src.replace("positive = n", "positive = = n"), src.replace("go()", "go(:)"))) {
+            var m = JscLang.analyze(broken, "C.jsc");
+            assertFalse(m.accepted());
+            assertTrue(m.diagnostics().stream().noneMatch(d -> "JSC1402".equals(d.code())), m.diagnostics().toString());
+        }
+        // A missing target in a complete file is a build error.
+        for (String missing : List.of(src.replace("verify invariant positive", "verify invariant absent"),
+                src.replace("verify action go", "verify action absent"))) {
+            assertTrue(JscLang.analyze(missing, "C.jsc").diagnostics().stream().anyMatch(d -> "JSC1402".equals(d.code())));
+        }
     }
 
     @Test

@@ -124,7 +124,7 @@ export function lockDecision({ used, lock }) {
  * J12: reports every library the build used, and checks (or, accepting, writes) {@code root}/joust.lock for those from
  * outside the project's sources. Returns the errors, as lines.
  */
-export function lockGate({ generated, libraries = [], root, acceptLock = false, log = console.log }) {
+export function lockGate({ generated, libraries = [], root, acceptLock = false, log = console.log, onLock }) {
   const used = librariesUsed(generated, libraries);
   // Review r2 (#79 F4): a java: import is certified statically; its per-function vectors are the library's own tests.
   const label = (l) => (!l.external ? "the project's" : l.kind === 'java' ? 'statically certified; pinned'
@@ -140,6 +140,7 @@ export function lockGate({ generated, libraries = [], root, acceptLock = false, 
       lock = { unreadable: e.message };
     }
   }
+  if (lock?.text !== undefined) onLock?.(lock.text);  // use the same bytes for the verification inventory
   const d = lockDecision({ used, lock });
   if (d.lockError && !acceptLock) return [d.lockError.line];
   // Accepting rewrites a lock that cannot be read (#121 F4: also when nothing needs pinning, as JSC0732 advises); one

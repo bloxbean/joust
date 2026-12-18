@@ -1,0 +1,22 @@
+jsc 1
+package demo
+
+contract Verification {
+  state { next: Int, owner: Key }
+
+  verify invariant positive
+  verify invariant nonnegative = state.next >= 0
+  verify action increase {
+    ensures exact = next.next == old.next + args.verify
+    ensures grows = next.next > old.next;
+    ensures authorized = signedBy(old.owner)
+  }
+
+  invariant positive = next > 0
+  init() { return { next: 1, owner: caller } }
+  action increase(verify: Int) only owner {
+    require(verify > 0, "positive")
+    const ensures = next + verify
+    return { ...state, next: ensures }
+  }
+}

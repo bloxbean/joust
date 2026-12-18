@@ -78,6 +78,9 @@ final class Syntax {
         }
     }
 
+    // ADR-0025 D1. A null predicate selects an executable invariant.
+    record Proof(String name, String action, Expr predicate, Pos pos, boolean startsBlock) {}
+
     /**
      * A contract. M2b: {@code params} (the deploy-time parameters' fields, null when none: ADR-0009 D1), {@code events}
      * (each {@code event Name { … }}, in declaration order: the variants of the contract's {@code Event}) and
@@ -85,11 +88,11 @@ final class Syntax {
      */
     record Contract(String name, List<Option> options, List<FieldDecl> state, List<Method> methods, List<Fn> fns,
                     List<TypeDecl> types, List<EnumDecl> enums, Pos pos, List<FieldDecl> params, Pos paramsPos,
-                    List<VariantDecl> events, List<InvariantDecl> invariants, List<TypeDecl> owned) {
+                    List<VariantDecl> events, List<InvariantDecl> invariants, List<TypeDecl> owned, List<Proof> proofs) {
         Contract(String name, List<Option> options, List<FieldDecl> state, List<Method> methods, List<Fn> fns,
                  List<TypeDecl> types, List<EnumDecl> enums, Pos pos, List<FieldDecl> params, Pos paramsPos,
                  List<VariantDecl> events, List<InvariantDecl> invariants) {
-            this(name, options, state, methods, fns, types, enums, pos, params, paramsPos, events, invariants, List.of());
+            this(name, options, state, methods, fns, types, enums, pos, params, paramsPos, events, invariants, List.of(), List.of());
         }
     }
 

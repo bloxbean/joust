@@ -1,0 +1,26 @@
+jsc 1
+package demo
+
+contract Tally {
+  state { count: Int, owner: Key, frozen: Bool }
+
+  init() { return { count: 0, owner: caller, frozen: false } }
+
+  action add(by: Int) {
+    require(by > 0, "positive")
+    require(!frozen, "frozen")
+    const updated = count + by
+    return { ...state, count: updated }
+  }
+
+  action reset() only owner {
+    return { ...state, count: 0, frozen: true }
+  }
+
+  destroy close() only owner {
+    pay(owner, balance)
+  }
+
+  invariant nonNegative = count >= 0
+  invariant frozenEmpty = !frozen || count == 0
+}

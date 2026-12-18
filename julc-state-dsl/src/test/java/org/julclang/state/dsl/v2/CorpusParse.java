@@ -77,6 +77,10 @@ public final class CorpusParse {
         if (!c.invariants().isEmpty()) {
             out.add("invariants: " + join(c.invariants().stream().map(i -> i.on() == null ? i.name() : i.on() + "." + i.name()).toList()));
         }
+        if (!c.proofs().isEmpty()) {
+            out.add("proofs: " + join(c.proofs().stream().map(p -> p.action() != null ? p.action() + "." + p.name()
+                    : (p.predicate() == null ? "ref " : "invariant ") + p.name()).toList()));
+        }
         out.add("methods: " + String.join("; ", c.methods().stream().map(m -> {
             // M3a: owned init T.m, owned action T.m, owned destroy T.m.
             String kind = m.owned() ? "owned " + m.kind().name().toLowerCase().substring(6) + " " + m.on() + "."

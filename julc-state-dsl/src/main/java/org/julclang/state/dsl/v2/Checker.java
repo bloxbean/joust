@@ -320,7 +320,7 @@ final class Checker {
      * Recovering (D5): a name the file uses that the language core cannot judge (a declaration the parser dropped, or a
      * name of another file it does not read until M5c) stops the declaration's check without an error of its own.
      */
-    private void unchecked(String name) {
+    void unchecked(String name) {
         if (facts != null && facts.suppressed(name)) throw Facts.poisonedUse(name);
     }
 
@@ -716,9 +716,14 @@ final class Checker {
                     + " newlines do not end statements in .jsc; if that is meant, join the lines or put the expression in parentheses;"
                     + " if the line is meant to stand alone, end the line above with ';'");
         }
+        var proofs = new ArrayList<Ir.Proof>();
+        if (file.contract() != null && (facts == null || facts.errors.isEmpty() && !facts.incomplete)) {
+            var check = new ProofChecker(p, facts, c);
+            for (Syntax.Proof proof : file.contract().proofs()) c.guard(() -> proofs.add(check.check(proof)));
+        }
         return new Ir.Program(p.pkg(), p.fileName(), p.name(), p.options(), p.records(), p.enums(), p.state(), p.methods(), p.fns(),
                 Set.copyOf(c.timeFields), c.recursive(), List.copyOf(c.warnings), p.params(), p.invariants(), Map.copyOf(c.contracts),
-                p.library(), p.libraries(), p.javaLibraries(), List.copyOf(c.ownedTypes), Collections.unmodifiableMap(new LinkedHashMap<>(c.keyed)));
+                p.library(), p.libraries(), p.javaLibraries(), List.copyOf(c.ownedTypes), Collections.unmodifiableMap(new LinkedHashMap<>(c.keyed)), List.copyOf(proofs));
     }
 
     private void resetRound() {
@@ -1843,7 +1848,7 @@ final class Checker {
         return fieldTypes(name);
     }
 
-    private static void checkUserName(String n, Pos p, String what) {
+    static void checkUserName(String n, Pos p, String what) {
         if (n.contains("__")) throw p.error("JSC0210", "names cannot contain '__' (reserved for generated code): " + n);
         if (RESERVED.contains(n)) throw p.error("JSC0211", "'" + n + "' is reserved and cannot be a " + what + " name");
         // M1c review F4: 'only f', 'after f' and 'before f' name a state field after a modifier, and 'batched only' is
@@ -2022,7 +2027,7 @@ final class Checker {
         for (TypeDecl t : c.owned()) recs.put(t.name(), new Ir.RecordType(t.name(), records.get(t.name()), t.pos()));
         return new Ir.Program(file.pkg(), fileName, c.name(), options, recs, enumsIrOf(main),
                 new Ir.RecordType("State", stateFields, c.pos()), methods, own, Set.of(), Set.of(), List.of(),
-                paramsFields == null ? null : new Ir.RecordType(Ir.PARAMS, paramsFields, c.paramsPos()), invariants, Map.of(), false,
+                paramsFields == null ? null : new Ir.RecordType(Ir.PARAMS, paramsFields, c.paramsPos()), invariants, Map.copyOf(contracts), false,
                 List.copyOf(libs), java, List.copyOf(ownedTypes), Collections.unmodifiableMap(new LinkedHashMap<>(keyed)));
     }
 
@@ -4967,17 +4972,21 @@ final class Checker {
             case "==", "!=" -> {
                 timeCompare(b, l, r);
                 Ty t = unify(l.type(), r.type(), b.pos());
-                if (Ty.hasBigMap(t, this::components) || t.equals(inTy()) && inFields().values().stream().anyMatch(x -> x instanceof Ty.BigMapT)) {
-                    throw b.pos().error("JSC0812", "a BigMap is not comparable: it is a witness of a Merkle root, not its contents (ADR-0018 D6)");
-                }
-                notComparable(t, b.pos());
-                if (hasOpaque(t)) {
-                    throw b.pos().error("JSC0725", "an opaque Java library record is not comparable: only through an equality fn its library"
-                            + " exports (ADR-0018 D6, D9)");
-                }
+                comparable(t, b.pos());
                 return new Ir.Equals(op.equals("!="), l, r, t, Ty.BOOL, 0, b.pos());
             }
             default -> throw b.pos().error("JSC0335", "unknown operator " + op);
+        }
+    }
+
+    void comparable(Ty t, Pos pos) {
+        if (Ty.hasBigMap(t, this::components) || t.equals(inTy()) && inFields().values().stream().anyMatch(x -> x instanceof Ty.BigMapT)) {
+            throw pos.error("JSC0812", "a BigMap is not comparable: it is a witness of a Merkle root, not its contents (ADR-0018 D6)");
+        }
+        notComparable(t, pos);
+        if (hasOpaque(t)) {
+            throw pos.error("JSC0725", "an opaque Java library record is not comparable: only through an equality fn its library"
+                    + " exports (ADR-0018 D6, D9)");
         }
     }
 

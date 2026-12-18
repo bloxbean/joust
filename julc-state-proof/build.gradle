@@ -1,0 +1,56 @@
+description = 'Joust source verification and counterexample replay (ADR-0025)'
+
+dependencies {
+    implementation project(':julc-state-dsl')
+    implementation project(':julc-state-api')
+    implementation libs.jackson.databind
+    implementation libs.bouncycastle.bcprov
+}
+
+tasks.register('verifyContracts', JavaExec) {
+    group = 'verification'
+    description = 'Run the proof CLI with --args="--src <directory> ..."'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'org.julclang.state.dsl.v2.ProofMain'
+}
+
+// ADR-0025 D7. Package the same proof runtime as Gradle with the matching Wasm build.
+// Sync removes obsolete versions. No solver, Node dependencies or JDK are installed here.
+tasks.register('stageNpmProof', Sync) {
+    group = 'distribution'
+    description = 'Stage the JVM proof runner and JSC replay interpreter for @julclang/joust'
+    into rootProject.layout.projectDirectory.dir('js/joust/proof')
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    into('lib') {
+        from tasks.named('jar')
+        from configurations.runtimeClasspath
+    }
+    into('jsc-interpreter') {
+        from rootProject.layout.projectDirectory.dir('js/jsc-interpreter')
+        include 'bin/run-vectors.js', 'src/**'
+    }
+}
+
+// Keep a plain build independent of a local solver. CI explicitly opts in to the pinned worker.
+tasks.named('test') {
+    if (!project.hasProperty('joustProof') && !providers.environmentVariable('JOUST_Z3_VERSION').isPresent()) {
+        useJUnitPlatform { excludeTags 'z3' }
+    }
+    inputs.property('z3Version', providers.environmentVariable('JOUST_Z3_VERSION').orElse('unversioned'))
+    inputs.dir(rootProject.file('examples/dsl/src/main/jsc'))
+    def replay = providers.environmentVariable('JOUST_JSC_RUN_VECTORS').orElse('').get()
+    inputs.property('jsReplay', replay)
+    if (!replay.isBlank()) {
+        inputs.file(replay)
+        inputs.dir(rootProject.file('js/jsc-interpreter/src'))
+    }
+}
+
+tasks.named('jar') {
+    manifest.attributes('Implementation-Version': project.version.toString(), 'JuLC-Version': libs.versions.julc.get())
+}
+
+// The Gradle test worker has a separate classloader. Supply javac the same library path as the CLI.
+tasks.named('test') {
+    systemProperty 'proof.test.classpath', sourceSets.main.runtimeClasspath.asPath
+}

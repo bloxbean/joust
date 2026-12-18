@@ -90,6 +90,49 @@
           }
         },
         {
+          "match": "\\bverify\\b(?=\\s+invariant\\b)",
+          "name": "keyword.other.verification.jsc"
+        },
+        {
+          "begin": "\\b(verify)\\s+(action)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.other.verification.jsc"
+            },
+            "2": {
+              "name": "storage.type.function.jsc"
+            },
+            "3": {
+              "name": "entity.name.function.jsc"
+            }
+          },
+          "end": "\\}",
+          "patterns": [
+            {
+              "match": "\\b(ensures)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*=)",
+              "captures": {
+                "1": {
+                  "name": "keyword.other.verification.jsc"
+                },
+                "2": {
+                  "name": "entity.name.function.jsc"
+                }
+              }
+            },
+            {
+              "name": "variable.language.jsc",
+              "match": "(?<!\\.)\\b(old|next|args|reads)\\b(?=\\s*\\.)"
+            },
+            {
+              "name": "support.function.builtin.jsc",
+              "match": "(?<!\\.)\\b(signedBy|paidTo)\\b(?=\\s*\\()"
+            },
+            {
+              "include": "#code"
+            }
+          ]
+        },
+        {
           "match": "\\b(fn|action|destroy|view|invariant)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": {

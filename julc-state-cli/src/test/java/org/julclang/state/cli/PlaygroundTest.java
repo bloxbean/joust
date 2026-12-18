@@ -220,7 +220,7 @@ class PlaygroundTest {
         assertThat(new JoustMain(other, RELEASE).run(new String[]{"deploy"})).isEqualTo(JoustMain.USAGE);
         FakeSys unknown = sys(project);
         new JoustMain(unknown, RELEASE).run(new String[]{"lint"});
-        assertThat(unknown.errText()).contains("build, test, run, playground, visualize and scenario");
+        assertThat(unknown.errText()).contains("build, test, run, verify, playground, visualize and scenario");
     }
 
     /** The one cache directory whose name starts with {@code prefix}. */

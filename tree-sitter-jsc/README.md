@@ -48,7 +48,8 @@ refused. Only parsing is compared (lexer and parser), not the checker.
   checks its own, so a difference that disappears or changes is noticed.
 - **Structure, not only verdicts** (review r2 F5): for the valid corpus files and the repository's files, the
   declarations each parser reads (package, imports, types, enums, fns, the contract's options, state fields, methods
-  with their parameters and modifiers) must be the ones in `corpus/shapes.txt`, which `JscCorpusTest` writes
+  with their parameters and modifiers, invariant references, proof-only invariants and named action postconditions)
+  must be the ones in `corpus/shapes.txt`, which `JscCorpusTest` writes
   (`-Djsc.writeShapes=true`) and checks for Java, and `test/shared-corpus.mjs` checks for tree-sitter.
 
 The Java side is `julc-state-dsl/src/test/java/org/julclang/state/dsl/JscCorpusTest.java`

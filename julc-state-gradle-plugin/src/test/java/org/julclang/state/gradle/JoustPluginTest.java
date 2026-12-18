@@ -261,6 +261,56 @@ class JoustPluginTest {
     }
 
     @org.junit.jupiter.api.Test
+    void proofToolIsIsolatedAndOnlyReceivesAuthoredSources() throws IOException {
+        Path root = dir.toRealPath();
+        Path jsc = Files.createDirectories(root.resolve("src/main/jsc"));
+        Project p = project();
+        assertThat(deps(p, "joustProof")).containsExactly("org.julclang:julc-state-proof:" + versions().getProperty("joust"));
+        var verify = (JoustVerify) p.getTasks().getByName("joustVerify");
+        verify.getContractClasspath().setFrom(p.files("compile.jar"));
+        assertThat(verify.getDependsOn()).contains("classes", "checkJscAbi");
+        assertThat(verify.arguments()).containsExactly("--src", jsc.toFile().getAbsolutePath(),
+                "--out", root.resolve("build/joust/verification").toString(),
+                "--artifacts", root.resolve("build/classes/java/main").toString(),
+                "--classpath", root.resolve("compile.jar").toString(),
+                "--ir-root", root.resolve("build/generated/sources/jsc/java/main").toString());
+        Files.createDirectories(root.resolve("build/generated/sources/jsc/java/main"));
+        Files.createDirectories(root.resolve("src/main/java"));
+        assertThat(verify.arguments()).containsSubsequence("--src", root.resolve("src/main/java").toString())
+                .doesNotContainSequence("--src", root.resolve("build/generated/sources/jsc/java/main").toString());
+        assertThat(p.getTasks().getByName("build").getDependsOn()).doesNotContain(verify);
+    }
+
+    @org.junit.jupiter.api.Test
+    void proofOptionsReachTheWorkerAfterClassesAndAreNeverSkippedByTheCache() throws IOException {
+        // A recording worker, separate from the actual solver, so TestKit can run fully offline.
+        Path src = Files.createDirectories(dir.resolve("src/main/java"));
+        Files.writeString(src.resolve("ProofMain.java"), """
+                package org.julclang.state.dsl.v2;
+                public class ProofMain {
+                    public static void main(String[] args) { System.out.println(String.join("|", args)); }
+                }
+                """);
+        String script = """
+                plugins { id 'org.julclang.joust' }
+                joust.blockfrost = false
+                configurations.implementation.dependencies.clear()
+                configurations.annotationProcessor.dependencies.clear()
+                joustVerify.runnerClasspath.setFrom(files('build/classes/java/main'))
+                """;
+        String[] opts = {"joustVerify", "--property=app.C/action/a/x", "--property=app.C/invariant/y",
+                "--backend=z3", "--assurance=high", "--expected=proof file.json", "--offline", "--configuration-cache"};
+        for (int i = 0; i < 2; i++) {
+            var result = runner(script, opts).build();
+            assertThat(result.task(":classes")).isNotNull();
+            assertThat(result.task(":test")).isNull();
+            assertThat(result.getOutput()).contains("--src|" + src.toRealPath(),
+                    "--property|app.C/action/a/x|--property|app.C/invariant/y|--backend|z3|--assurance|high|--expected|proof file.json",
+                    i == 0 ? "Configuration cache entry stored" : "Configuration cache entry reused");
+        }
+    }
+
+    @org.junit.jupiter.api.Test
     void configurationCacheCompatible() throws IOException {
         Files.createDirectories(dir.resolve("src/main/jsc/app"));
         String build = "plugins { id 'org.julclang.joust' }\n";

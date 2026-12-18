@@ -1,0 +1,38 @@
+jsc 1
+package demo
+
+contract Counter(maxDatumBytes = 128) {
+  state { count: Int, owner: Key }
+
+  init() {
+    return { count: 0, owner: caller }
+  }
+
+  action increment(by: Int) {
+    require(by > 0, "increment must be positive")
+    return { ...state, count: count + by }
+  }
+
+  action reset() only owner {
+    return { ...state, count: 0 }
+  }
+
+  destroy close() only owner {
+    pay(owner, balance)
+  }
+
+  invariant nonNegative = count >= 0
+
+  verify invariant nonNegative
+
+  verify action increment {
+    ensures exactDelta = next.count == old.count + args.by
+    ensures grows = next.count > old.count
+    ensures sameOwner = next.owner == old.owner
+  }
+
+  verify action reset {
+    ensures clears = next.count == 0
+    ensures authorized = signedBy(old.owner)
+  }
+}
