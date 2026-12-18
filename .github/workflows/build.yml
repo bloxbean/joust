@@ -705,6 +705,8 @@ jobs:
             && npx playwright install --with-deps chromium)
           ln -sfn "$pw/node_modules/playwright" js/joust/node_modules/playwright
           ln -sfn "$pw/node_modules/playwright-core" js/joust/node_modules/playwright-core
+          # Reuse the isolated CLI build's mirror and dependency cache for the generated Counters.
+          export GRADLE_USER_HOME="$RUNNER_TEMP/e2e/gradle-home"
           export JOUST_PLAYGROUND_GRADLE_REPO="$RUNNER_TEMP/staging"
           export JOUST_CLI="$GITHUB_WORKSPACE/julc-state-cli/build/native/nativeCompile/joust"
           JOUST_PLAYGROUND_TARBALLS="$(ls "$tgz"/*.tgz | paste -sd: -)"
