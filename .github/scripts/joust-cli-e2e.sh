@@ -31,6 +31,21 @@ NODE=$(command -v node)
 
 step "3. Gradle projects from this build's artifacts (joust $V)"
 export GRADLE_USER_HOME="$W/gradle-home"
+# Generated builds don't inherit this repository's build.gradle. Prefer the CI mirror
+# for releases in this isolated home, leaving pluginManagement and staged modules alone.
+if [[ -n "${ORG_GRADLE_PROJECT_ciCentralMirror:-}" ]]; then
+  mkdir -p "$GRADLE_USER_HOME/init.d"
+  cat > "$GRADLE_USER_HOME/init.d/joust-mirror.gradle" <<'GRADLE'
+allprojects { project ->
+    def mirror = project.providers.gradleProperty('ciCentralMirror').orNull
+    if (!mirror) return
+    project.repositories.maven {
+        url = project.uri(mirror)
+        mavenContent { releasesOnly() }
+    }
+}
+GRADLE
+fi
 for l in java jsc; do
   "$B" new "$W/g-$l" -l "$l" --joust-repository "file://$STAGING"
   (cd "$W/g-$l" && "$B" build --no-daemon --stacktrace)
@@ -43,6 +58,8 @@ done
 cat > "$W/resolved.gradle" <<'GRADLE'
 allprojects {
     tasks.register('joustResolved') {
+        def mirror = providers.environmentVariable('ORG_GRADLE_PROJECT_ciCentralMirror').orNull
+        if (mirror) assert project.repositories.first().url == project.uri(mirror)
         def files = ['runtimeClasspath', 'annotationProcessor', 'testRuntimeClasspath']
             .collect { configurations.getByName(it).incoming.files }
         doLast { files.each { fc -> fc.files.each { println "RESOLVED ${it}" } } }
