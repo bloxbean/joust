@@ -144,13 +144,17 @@ class AikenBackendTest {
     }
 
     @Test
-    void recordedChecks_aConjunctNothingRecords_isKeptAsCheckLocal() {
-        // An asset-aware contract's arms are not instrumented check by check (M2): their conjuncts are kept as check:<local>.
+    void recordedChecks_assetAwareArms_areInstrumentedCheckByCheck() {
+        // ADR-0026 M2: an asset-aware contract's arms record each conjunct under its own identifier (no check:<local>),
+        // the settlement as its parts.
         String src = COUNTER.replace("@Action public static S bump(S s, BigInteger by)",
                 "@Action public static S bump(S s, BigInteger by, Ctx ctx, Funds funds)");
         var checks = ValidatorGenerator.checks(AikenTestSupport.ir("t/C.java", src));
-        assertTrue(checks.get("mint:CreateInstance").contains("assets"), checks.toString());
-        assertTrue(checks.get("mint:CreateInstance").stream().anyMatch(s -> s.startsWith("check:")), checks.toString());
+        assertEquals(List.of("assets", "seedSpent", "mintsExactlyOne", "uniqueOutput", "stateAddress", "noRefScript",
+                "ctxValid:0:fixed", "run:init", "datum", "datumFits", "valueExact:minAda+received"), checks.get("mint:CreateInstance"));
+        assertEquals(List.of("ownInput", "lifecycleToken", "kind:instance", "inlineDatum", "assets", "ctxValid:in-minAda:fixed",
+                "run:bump", "settle:continue:received", "payouts:none"), checks.get("spend:Bump"));
+        assertTrue(checks.values().stream().flatMap(List::stream).noneMatch(s -> s.startsWith("check:")), checks.toString());
     }
 
     // ------------------------------------------------------------------ the check map and the classification (JSC1400)
