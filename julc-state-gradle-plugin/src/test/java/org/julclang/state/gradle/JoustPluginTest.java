@@ -269,4 +269,91 @@ class JoustPluginTest {
         BuildResult second = runner(build, "tasks", "--configuration-cache").build();
         assertThat(second.getOutput()).contains("Configuration cache entry reused");
     }
+
+    // ---- ADR-0026 D1, D6: joust { onchain = 'aiken' }
+
+    /** A build script printing what the plugin passes to generateJsc and the processor, and compileJava's inputs. */
+    static final String PRINT_WIRING = """
+            plugins { id 'org.julclang.joust' }
+            tasks.register('printWiring') {
+                def gen = tasks.named('generateJsc', JavaExec).get()
+                def jc = tasks.named('compileJava', JavaCompile).get()
+                doLast {
+                    def genArgs = gen.argumentProviders.collectMany { it.asArguments() as List }
+                    def jcArgs = jc.options.allCompilerArgs
+                    println "GEN=" + genArgs.join('|')
+                    println "JAVAC=" + jcArgs.findAll { it.startsWith('-Ajoust') }.join('|')
+                    println "ONCHAIN=" + jc.inputs.properties['joustOnchain']
+                    println "COMPILER=" + jc.inputs.properties['joustAikenCompiler']
+                    println "VERSION=" + jc.inputs.properties['joustAikenVersion']
+                }
+            }
+            """;
+
+    static String line(BuildResult r, String key) {
+        return r.getOutput().lines().filter(l -> l.startsWith(key + "=")).findFirst().orElseThrow().substring(key.length() + 1);
+    }
+
+    @org.junit.jupiter.api.Test
+    void onchainDefaultsToJulc_andChangesNothing() throws IOException {
+        Files.createDirectories(dir.resolve("src/main/jsc/app"));
+        BuildResult r = runner(PRINT_WIRING, "printWiring").build();
+        assertThat(line(r, "GEN")).doesNotContain("--onchain").doesNotContain("--aiken-out");
+        assertThat(line(r, "JAVAC")).isEmpty();
+        assertThat(line(r, "ONCHAIN")).isEqualTo("julc");
+        assertThat(line(r, "COMPILER")).isEmpty();
+    }
+
+    @org.junit.jupiter.api.Test
+    void onchainAiken_passesTheBackendToTheLoweringAndTheProcessor_withTheCompilerAsAnInput() throws IOException {
+        Files.createDirectories(dir.resolve("src/main/jsc/app"));
+        // A stand-in for the compiler: the plugin only reads its version (the processor checks it, JSC1401).
+        Path fake = dir.resolve("tools/aiken");
+        Files.createDirectories(fake.getParent());
+        Files.writeString(fake, "#!/bin/sh\necho 'aiken v1.1.23+test'\n");
+        fake.toFile().setExecutable(true);
+        BuildResult r = runner(PRINT_WIRING + "joust { onchain = 'aiken' }\n", "printWiring", "-Pjoust.aiken=tools/aiken", "-Pjoust.traces").build();
+        Path root = dir.toRealPath();
+        Path tool = fake.toRealPath();
+        List<String> gen = List.of(line(r, "GEN").split("\\|"));
+        assertThat(gen.subList(gen.size() - 4, gen.size())).containsExactly("--onchain", "aiken", "--aiken-out",
+                root.resolve("build/generated/aiken").toString());
+        List<String> javac = List.of(line(r, "JAVAC").split("\\|"));
+        assertThat(javac).contains("-Ajoust.onchain=aiken", "-Ajoust.aiken.emitted=" + root.resolve("build/generated/aiken"),
+                "-Ajoust.aiken.work=" + root.resolve("build/aiken"), "-Ajoust.aiken.compiler=" + tool, "-Ajoust.traces=true");
+        assertThat(line(r, "ONCHAIN")).isEqualTo("aiken");
+        assertThat(line(r, "COMPILER")).isEqualTo(tool.toString());
+        assertThat(line(r, "VERSION")).isEqualTo("aiken v1.1.23+test");
+        // -Pjoust.onchain is the convention.
+        BuildResult byProperty = runner(PRINT_WIRING, "printWiring", "-Pjoust.onchain=aiken", "-Pjoust.aiken=tools/aiken").build();
+        assertThat(line(byProperty, "JAVAC")).contains("-Ajoust.onchain=aiken").doesNotContain("-Ajoust.traces");
+    }
+
+    @org.junit.jupiter.api.Test
+    void onchainAiken_withoutACompiler_leavesTheSearchToTheProcessor_whichFailsClosed() throws IOException {
+        Files.createDirectories(dir.resolve("src/main/jsc/app"));
+        // A configured path that is not there is passed as given: the processor names it in its error (JSC1401).
+        BuildResult r = runner(PRINT_WIRING, "printWiring", "-Pjoust.onchain=aiken", "-Pjoust.aiken=/no/such/aiken").build();
+        assertThat(line(r, "JAVAC")).contains("-Ajoust.onchain=aiken", "-Ajoust.aiken.compiler=" + new java.io.File("/no/such/aiken").getAbsolutePath());
+        assertThat(line(r, "VERSION")).isEmpty();
+        assertThat(JoustPlugin.locateAiken(null, null, "", dir.toFile(), dir.toString())).isEmpty();
+        assertThat(JoustPlugin.locateAiken(null, "/opt/aiken", "", dir.toFile(), dir.toString())).isEqualTo(new java.io.File("/opt/aiken").getAbsolutePath());
+    }
+
+    @org.junit.jupiter.api.Test
+    void anUnknownBackendIsRefused() throws IOException {
+        Files.createDirectories(dir.resolve("src/main/jsc/app"));
+        BuildResult r = runner("plugins { id 'org.julclang.joust' }\njoust { onchain = 'plutarch' }\n", "help").buildAndFail();
+        assertThat(r.getOutput()).contains("joust { onchain = 'plutarch' }").contains("'julc' (the default) or 'aiken'");
+    }
+
+    @org.junit.jupiter.api.Test
+    void configurationCacheCompatibleUnderAiken() throws IOException {
+        Files.createDirectories(dir.resolve("src/main/jsc/app"));
+        String build = "plugins { id 'org.julclang.joust' }\njoust { onchain = 'aiken' }\n";
+        BuildResult first = runner(build, "tasks", "--configuration-cache", "-Pjoust.aiken=/no/such/aiken").build();
+        assertThat(first.getOutput()).contains("Configuration cache entry stored");
+        BuildResult second = runner(build, "tasks", "--configuration-cache", "-Pjoust.aiken=/no/such/aiken").build();
+        assertThat(second.getOutput()).contains("Configuration cache entry reused");
+    }
 }

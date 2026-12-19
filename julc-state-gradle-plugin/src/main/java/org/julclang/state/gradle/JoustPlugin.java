@@ -38,7 +38,9 @@ import java.util.Properties;
  *   <li>the JOUST processor, JuLC's processor and the on-chain API sources on the annotation processor path;</li>
  *   <li>{@code -parameters}, UTF-8, native access for tests and {@code run}, MerkleMap mirrors in memory for tests;</li>
  *   <li>{@code generateJsc}, when {@code src/main/jsc} exists: {@code .jsc} lowered to Java before compiling; with it
- *       {@code acceptJscAbi}, {@code checkJscAbi} and {@code remapJscDiagnostics} (ADR-0018).</li>
+ *       {@code acceptJscAbi}, {@code checkJscAbi} and {@code remapJscDiagnostics} (ADR-0018);</li>
+ *   <li>{@code joust { onchain = 'aiken' }}: the {@code .jsc} contracts' validators built by the pinned Aiken compiler
+ *       (ADR-0026 D1, D6); {@code -Pjoust.traces}: each failing validator check traces its name (debugging only).</li>
  * </ul>
  *
  * <p>Every version comes from the JOUST build that produced the plugin ({@code META-INF/joust/gradle-plugin.properties}),
@@ -49,6 +51,8 @@ public class JoustPlugin implements Plugin<Project> {
     public static final String ID = "org.julclang.joust";
     static final int JAVA = 25;
     static final String MAIN_JSC = "src/main/jsc";
+    static final String ONCHAIN_JULC = "julc";
+    static final String ONCHAIN_AIKEN = "aiken";
 
     @Override
     public void apply(Project project) {
@@ -56,6 +60,7 @@ public class JoustPlugin implements Plugin<Project> {
         project.getPluginManager().apply(JavaPlugin.class);
         JoustExtension joust = project.getExtensions().create("joust", JoustExtension.class);
         joust.getBlockfrost().convention(true);
+        joust.getOnchain().convention(project.getProviders().gradleProperty("joust.onchain").orElse(ONCHAIN_JULC));
 
         JavaPluginExtension java = project.getExtensions().getByType(JavaPluginExtension.class);
         java.getToolchain().getLanguageVersion().convention(JavaLanguageVersion.of(JAVA));
@@ -98,13 +103,103 @@ public class JoustPlugin implements Plugin<Project> {
 
         HostClasspath.register(project, java, jv);
 
+        // -Pjoust.traces: each failing validator check traces its name, under either backend (debugging only: larger
+        // scripts). Without it nothing changes.
+        boolean traces = project.getProviders().gradleProperty("joust.traces").map(v -> !"false".equals(v)).getOrElse(false);
+        if (traces) {
+            project.getTasks().named(JavaPlugin.COMPILE_JAVA_TASK_NAME, JavaCompile.class,
+                    t -> t.getOptions().getCompilerArgs().add("-Ajoust.traces=true"));
+        }
+        project.afterEvaluate(p -> {
+            String onchain = joust.getOnchain().get();
+            if (!ONCHAIN_JULC.equals(onchain) && !ONCHAIN_AIKEN.equals(onchain)) {
+                throw new GradleException("joust { onchain = '" + onchain + "' }: the on-chain backend is 'julc' (the default) or"
+                        + " 'aiken' (ADR-0026 D1)");
+            }
+        });
+
         if (project.file(MAIN_JSC).isDirectory()) {
-            jsc(project, versions);
+            jsc(project, versions, joust);
         }
     }
 
+    /**
+     * ADR-0026 D1, D6: under {@code onchain = 'aiken'}, {@code generateJsc} also writes the contracts' Aiken modules and
+     * binding files ({@code --onchain aiken --aiken-out build/generated/aiken}), and the processor builds each marked
+     * contract's validator with the compiler ({@code -Ajoust.onchain}, {@code -Ajoust.aiken.emitted},
+     * {@code -Ajoust.aiken.compiler}, {@code -Ajoust.aiken.work}). The compiler's path and the version it reports, the
+     * binding directory and the backend are inputs of {@code compileJava}, so a different compiler rebuilds. The processor
+     * checks the version (JSC1401) and fails without a compiler; the plugin never chooses JuLC instead (I7).
+     */
+    private static void aiken(Project project, JoustExtension joust, TaskProvider<JavaExec> generate) {
+        Provider<Boolean> on = joust.getOnchain().map(ONCHAIN_AIKEN::equals);
+        Provider<Directory> emitted = project.getLayout().getBuildDirectory().dir("generated/aiken");
+        Provider<Directory> work = project.getLayout().getBuildDirectory().dir("aiken");
+        // Read here (configuration-cache inputs); the provider below captures only these values.
+        var providers = project.getProviders();
+        String explicit = providers.gradleProperty("joust.aiken").getOrNull();
+        String env = providers.environmentVariable("JOUST_AIKEN").getOrNull();
+        String path = providers.environmentVariable("PATH").getOrElse("");
+        File dir = project.getProjectDir();
+        String home = System.getProperty("user.home");
+        Provider<String> compiler = on.map(a -> a ? locateAiken(explicit, env, path, dir, home) : "");
+        generate.configure(t -> {
+            t.getOutputs().dir(emitted).withPropertyName("aiken");
+            t.getInputs().property("joustOnchain", joust.getOnchain());
+            t.getArgumentProviders().add(() -> on.get()
+                    ? List.of("--onchain", ONCHAIN_AIKEN, "--aiken-out", emitted.get().getAsFile().getAbsolutePath())
+                    : List.of());
+        });
+        Provider<String> version = compiler.flatMap(binary -> {
+            File f = new File(binary);
+            if (binary.isEmpty() || !f.isFile() || !f.canExecute()) return providers.provider(() -> "");
+            return providers.exec(spec -> {
+                spec.commandLine(binary, "--version");
+                spec.setIgnoreExitValue(true);
+            }).getStandardOutput().getAsText().map(String::strip);
+        });
+        project.getTasks().named(JavaPlugin.COMPILE_JAVA_TASK_NAME, JavaCompile.class, t -> {
+            t.getInputs().property("joustOnchain", joust.getOnchain());
+            t.getInputs().property("joustAikenCompiler", compiler);
+            t.getInputs().property("joustAikenVersion", version);
+            t.getInputs().files(on.map(a -> a ? List.of(emitted.get()) : List.of())).withPropertyName("joustAikenEmitted")
+                    .withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE);
+            t.getOptions().getCompilerArgumentProviders().add(() -> {
+                if (!on.get()) return List.of();
+                var args = new java.util.ArrayList<>(List.of("-Ajoust.onchain=" + ONCHAIN_AIKEN,
+                        "-Ajoust.aiken.emitted=" + emitted.get().getAsFile().getAbsolutePath(),
+                        "-Ajoust.aiken.work=" + work.get().getAsFile().getAbsolutePath()));
+                // Not found: the processor looks for it again (JOUST_AIKEN, PATH) and fails with the install hint (JSC1401).
+                if (!compiler.get().isEmpty()) args.add("-Ajoust.aiken.compiler=" + compiler.get());
+                return args;
+            });
+        });
+    }
+
+    /**
+     * The Aiken compiler, in AikenCompiler.locate's order: {@code -Pjoust.aiken=<path>}, else {@code JOUST_AIKEN}, else
+     * {@code aiken} on {@code PATH}; only when none is configured, aikup's {@code ~/.aiken/bin/aiken}. {@code ""}: none
+     * found. A configured path is returned as given, found or not (the processor then names it in its error).
+     */
+    static String locateAiken(String explicit, String env, String path, File projectDir, String home) {
+        if (explicit != null && !explicit.isBlank()) {
+            File f = new File(explicit.strip());
+            return (f.isAbsolute() ? f : new File(projectDir, explicit.strip())).getAbsolutePath();
+        }
+        if (env != null && !env.isBlank()) return new File(env.strip()).getAbsolutePath();
+        for (String d : path.split(File.pathSeparator)) {
+            if (d.isEmpty()) continue;
+            for (String n : List.of("aiken", "aiken.exe")) {
+                File f = new File(d, n);
+                if (f.isFile() && f.canExecute()) return f.getAbsolutePath();
+            }
+        }
+        File aikup = new File(home, ".aiken/bin/aiken");
+        return aikup.isFile() && aikup.canExecute() ? aikup.getAbsolutePath() : "";
+    }
+
     /** {@code .jsc} lowered to Java (ADR-0005 D5) before {@code compileJava}; the result compiles like hand-written contracts. */
-    private static void jsc(Project project, Versions versions) {
+    private static void jsc(Project project, Versions versions, JoustExtension joust) {
         Configuration tool = project.getConfigurations().create("joustJsc", c -> {
             c.setCanBeConsumed(false);
             c.setCanBeResolved(true);
@@ -193,6 +288,7 @@ public class JoustPlugin implements Plugin<Project> {
             });
             t.getArgumentProviders().add(javaLibraries);
         });
+        aiken(project, joust, generate);
         SourceSet main = project.getExtensions().getByType(JavaPluginExtension.class).getSourceSets()
                 .getByName(SourceSet.MAIN_SOURCE_SET_NAME);
         main.getJava().srcDir(project.files(out).builtBy(generate));
