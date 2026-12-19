@@ -74,10 +74,10 @@ class AikenBackendTest {
         var expected = new LinkedHashMap<String, List<String>>();
         expected.put("mint:BurnInstance", List.of("onlyBurns"));
         expected.put("mint:CreateInstance", List.of("seedSpent", "mintsExactlyOne", "uniqueOutput", "stateAddress", "noRefScript",
-                "ctxValid", "run:init", "datum", "datumFits", "exactValue"));
-        expected.put("spend:Bump", List.of("ownInput", "instanceId", "kind:instance", "inlineDatum", "run:bump", "continues"));
-        expected.put("spend:Close", List.of("ownInput", "instanceId", "kind:instance", "inlineDatum", "signed:owner", "ctxValid",
-                "run:close", "allocated", "burned", "paid"));
+                "ctxValid:0:fixed", "run:init", "datum", "datumFits", "exactValue:minAda+received"));
+        expected.put("spend:Bump", List.of("ownInput", "instanceId", "kind:instance", "inlineDatum", "run:bump", "continues:in"));
+        expected.put("spend:Close", List.of("ownInput", "instanceId", "kind:instance", "inlineDatum", "signed:owner", "ctxValid:in:fixed",
+                "run:close", "allocated:in+received", "burned", "paid"));
         assertEquals(expected, checks);
     }
 
@@ -102,12 +102,23 @@ class AikenBackendTest {
     @Test
     void recordedChecks_timeWindowPayableAndAPayingAction() {
         var checks = ValidatorGenerator.checks(AikenTestSupport.ir("t/aiken/Timed.java", TIMED));
-        assertEquals(List.of("seedSpent", "mintsExactlyOne", "uniqueOutput", "stateAddress", "noRefScript", "ctxValid", "run:init",
-                "datum", "datumFits", "exactValue"), checks.get("mint:CreateInstance"));
-        assertEquals(List.of("ownInput", "instanceId", "kind:instance", "inlineDatum", "after:start", "ctxValid", "run:fund",
-                "continues"), checks.get("spend:Fund"));
-        assertEquals(List.of("ownInput", "instanceId", "kind:instance", "inlineDatum", "signed:owner", "before:end", "ctxValid",
-                "run:skim", "payouts:result", "continues:paying", "paid"), checks.get("spend:Skim"));
+        assertEquals(List.of("seedSpent", "mintsExactlyOne", "uniqueOutput", "stateAddress", "noRefScript", "ctxValid:0:payable",
+                "run:init", "datum", "datumFits", "exactValue:minAda+received"), checks.get("mint:CreateInstance"));
+        assertEquals(List.of("ownInput", "instanceId", "kind:instance", "inlineDatum", "after:start", "ctxValid:in-minAda:payable",
+                "run:fund", "continues:in+received"), checks.get("spend:Fund"));
+        assertEquals(List.of("ownInput", "instanceId", "kind:instance", "inlineDatum", "signed:owner", "before:end",
+                "ctxValid:in-minAda:fixed", "run:skim", "payouts:result", "continues:in+received-payouts", "paid"), checks.get("spend:Skim"));
+    }
+
+    @Test
+    void operands_abbreviateTheJulcExpressions_andKeepAnUnknownOneVerbatim() {
+        assertEquals("0", ValidatorGenerator.operand("BigInteger.ZERO"));
+        assertEquals("in-minAda", ValidatorGenerator.operand("inLovelace.subtract(MIN_ADA)"));
+        assertEquals("minAda", ValidatorGenerator.operand("MIN_ADA.add(BigInteger.ZERO)"));
+        assertEquals("minAda+received", ValidatorGenerator.operand("MIN_ADA.add(cr.ctx().received())"));
+        assertEquals("in+received-payouts", ValidatorGenerator.operand("inLovelace.add(r.ctx().received()).subtract(Payouts.total(payouts))"));
+        assertEquals("in-payouts", ValidatorGenerator.operand("inLovelace.add(BigInteger.ZERO).subtract(Payouts.total(payouts))"));
+        assertEquals("inLovelace.multiply(TWO)", ValidatorGenerator.operand("inLovelace.multiply(TWO)"));
     }
 
     @Test
@@ -138,15 +149,6 @@ class AikenBackendTest {
         assertTrue(checks.get("mint:CreateInstance").stream().anyMatch(s -> s.startsWith("check:")), checks.toString());
     }
 
-    @Test
-    void recordingDoesNotChangeTheJulcValidator() {
-        ContractIR ir = AikenTestSupport.ir("t/C.java", COUNTER);
-        String before = ValidatorGenerator.generate(ir);
-        ValidatorGenerator.checks(ir);
-        assertEquals(before, ValidatorGenerator.generate(ir));
-        assertEquals(ValidatorGenerator.generate(ir, true), ValidatorGenerator.generate(ir, true));
-    }
-
     // ------------------------------------------------------------------ the check map and the classification (JSC1400)
 
     @Test
@@ -168,6 +170,119 @@ class AikenBackendTest {
         other.put("mint:CreateIntent", List.of(new ValidatorGenerator.Check("createIntent", null)));
         var e2 = assertThrows(AikenException.class, () -> AikenValidatorGenerator.generate(ir, binding, other, false));
         assertTrue(e2.getMessage().contains("mint:CreateIntent"), e2.getMessage());
+    }
+
+    /** The Counter2 fixture's IR and binding. */
+    record Fixture(ContractIR ir, AikenBindingReader.Binding binding) {}
+
+    static Fixture fixture(String name) throws Exception {
+        Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
+        String contract = Character.toUpperCase(name.charAt(0)) + name.substring(1);
+        String java = AikenTestSupport.fixture(name, emitted, s -> s);
+        ContractIR ir = AikenTestSupport.ir("t/aiken/" + contract + ".java", java);
+        var binding = AikenBindingReader.parse(Files.readAllBytes(emitted.resolve(AikenBindingReader.path("t.aiken." + contract))));
+        return new Fixture(ir, binding);
+    }
+
+    @Test
+    void droppingAnyRecordedCheck_orArm_isRefused() throws Exception {
+        // Review V1/C8 (I3's "no surviving mutant"): the core checks of every arm come from the State IR, not the recorder.
+        for (String name : List.of("counter2", "timed", "single", "closing", "bump")) {
+            Fixture f = fixture(name);
+            var full = ValidatorGenerator.recorded(f.ir());
+            AikenValidatorGenerator.generate(f.ir(), f.binding(), full, false);
+            for (String arm : full.keySet()) {
+                var noArm = new LinkedHashMap<>(full);
+                noArm.remove(arm);
+                assertThrows(IllegalStateException.class, () -> AikenValidatorGenerator.generate(f.ir(), f.binding(), noArm, false),
+                        name + ": without " + arm);
+                var empty = new LinkedHashMap<>(full);
+                empty.put(arm, List.of());
+                assertThrows(IllegalStateException.class, () -> AikenValidatorGenerator.generate(f.ir(), f.binding(), empty, false),
+                        name + ": " + arm + " empty");
+                for (int i = 0; i < full.get(arm).size(); i++) {
+                    var cs = new ArrayList<>(full.get(arm));
+                    var dropped = cs.remove(i);
+                    var mutant = new LinkedHashMap<>(full);
+                    mutant.put(arm, cs);
+                    var e = assertThrows(IllegalStateException.class, () -> AikenValidatorGenerator.generate(f.ir(), f.binding(), mutant, false),
+                            name + ": " + arm + " without " + dropped.id());
+                    assertTrue(e.getMessage().contains(dropped.id()) || (cs.isEmpty() && e.getMessage().contains("records no checks")),
+                            e.getMessage());
+                }
+            }
+        }
+    }
+
+    @Test
+    void aCheckWithOtherOperands_isRefused() throws Exception {
+        // Review V5: an operand change in the JuLC validator changes the identifier, which the IR's core list then lacks.
+        Fixture f = fixture("timed");
+        var recorded = new LinkedHashMap<>(ValidatorGenerator.recorded(f.ir()));
+        var fund = new ArrayList<ValidatorGenerator.Check>();
+        for (var ch : recorded.get("spend:Fund")) {
+            fund.add(ch.id().equals("ctxValid:in-minAda:payable") ? new ValidatorGenerator.Check("ctxValid:in:payable", ch.trace()) : ch);
+        }
+        recorded.put("spend:Fund", fund);
+        var e = assertThrows(IllegalStateException.class, () -> AikenValidatorGenerator.generate(f.ir(), f.binding(), recorded, false));
+        assertTrue(e.getMessage().contains("ctxValid:in-minAda:payable"), e.getMessage());
+    }
+
+    @Test
+    void aContractWithoutSpendArms_isJsc1400() throws Exception {
+        // Review C9: without a spend handler the state's type is not in the blueprint, so the wire check could not see it.
+        Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
+        String java = AikenTestSupport.counter2(emitted);
+        String viewOnly = java.replaceAll("(?s)    // Counter2.jsc:1[0-9]:3\n    @Action.*?\n    }\n", "")
+                .replaceAll("(?s)    // Counter2.jsc:[0-9]+:3\n    @Destroy.*?\n    }\n", "");
+        ContractIR ir = AikenTestSupport.ir("t/aiken/Counter2.java", viewOnly);
+        assertTrue(ir.spendTransitions().isEmpty(), viewOnly);
+        var binding = AikenBindingReader.parse(Files.readAllBytes(emitted.resolve(AikenBindingReader.path("t.aiken.Counter2"))));
+        var e = assertThrows(AikenException.class, () -> AikenValidatorGenerator.generate(ir, binding, false));
+        assertEquals("JSC1400", e.code());
+        assertTrue(e.getMessage().contains("without actions or destroys"), e.getMessage());
+    }
+
+    @Test
+    void spendConstructors_arePrefixed_andACollisionIsRefused() throws Exception {
+        // Review C7: an action called none, some or script must not become None, Some or Script.
+        Fixture f = fixture("counter2");
+        String ak = AikenValidatorGenerator.generate(f.ir(), f.binding(), false).source();
+        assertTrue(ak.contains("  CallIncrement { by: Int }\n  CallReset\n  CallClose { ctx: Ctx }\n"), ak);
+        assertTrue(ak.contains("CallReset -> {"), ak);
+        var b = f.binding();
+        var fields = new LinkedHashMap<>(b.fields());
+        fields.put("CallReset", List.of());
+        var clash = new AikenBindingReader.Binding(b.contract(), b.source(), b.module(), b.typesModule(), b.transitionsModule(), b.files(),
+                b.types(), b.variants(), b.methods(), fields);
+        var e = assertThrows(AikenException.class, () -> AikenValidatorGenerator.generate(f.ir(), clash, false));
+        assertTrue(e.getMessage().contains("CallReset") && e.getMessage().contains("collides"), e.getMessage());
+    }
+
+    @Test
+    void singleSpendArms_destructureTheirOnlyConstructor() throws Exception {
+        // Review C6: Aiken refuses a one-clause `when` under -D.
+        String single = AikenValidatorGenerator.generate(fixture("single").ir(), fixture("single").binding(), false).source();
+        assertEquals(1, single.split("when redeemer is", -1).length - 1, single);   // the mint handler's only
+        assertTrue(single.contains("let CallSet { max_validity_ms: r__max_validity_ms } = redeemer"), single);
+        // Review V6: the redeemer label max_validity_ms is not the constant, which nothing uses here.
+        assertFalse(single.contains("const max_validity_ms"), single);
+        String closing = AikenValidatorGenerator.generate(fixture("closing").ir(), fixture("closing").binding(), false).source();
+        assertTrue(closing.contains("let CallClose { ctx } = redeemer"), closing);
+        String bump = AikenValidatorGenerator.generate(fixture("bump").ir(), fixture("bump").binding(), false).source();
+        assertTrue(bump.contains("_redeemer: Calls"), bump);
+        assertEquals(1, bump.split("when redeemer is", -1).length - 1, bump);
+    }
+
+    @Test
+    void transitionResults_areTyped() throws Exception {
+        // Review C2: the result of every transition is annotated, so a function returning another type fails to compile.
+        String ak = AikenValidatorGenerator.generate(fixture("timed").ir(), fixture("timed").binding(), false).source();
+        assertTrue(ak.contains("let initial: State = transitions.init(r__start, r__end, ctx)"), ak);
+        assertTrue(ak.contains("let next: State = transitions.fund(current, ctx)"), ak);
+        assertTrue(ak.contains("let result: Outcome = transitions.skim(current, r__amount, ctx)"), ak);
+        assertTrue(ak.contains("let payouts: List<Payout> = transitions.close(current, ctx)"), ak);
+        assertTrue(ak.contains("use t/aiken/timed/types.{Outcome, State}"), ak);
     }
 
     @Test
@@ -272,6 +387,83 @@ class AikenBackendTest {
                 "import org.julclang.state.api.Init;\nimport org.julclang.state.api.Invariant;");
         var r = compileCounter2(java, "-Ajoust.aiken.emitted=" + emitted, NO_COMPILER);
         assertTrue(r.hasError("error[JSC1400]") && r.hasError("invariants"), r.errors().toString());
+    }
+
+    @Test
+    void aBindingWithoutAModuleHash_isJsc1405() {
+        // Review C4/V3: both module hashes are required; a missing one never disables the stale-module check.
+        Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
+        String java = AikenTestSupport.counter2(emitted, s -> s.replaceAll(", \"transitions.ak\": \"[0-9a-f]{64}\"", ""));
+        var r = compileCounter2(java, "-Ajoust.aiken.emitted=" + emitted, NO_COMPILER);
+        assertTrue(r.hasError("error[JSC1405]") && r.hasError("files has no SHA-256 of transitions.ak"), r.errors().toString());
+    }
+
+    @Test
+    void aMistypedBinding_isJsc1405_notACrash() {
+        // Review V9.
+        for (var edit : List.<java.util.function.UnaryOperator<String>>of(
+                s -> s.replace("\"hasCtx\": false", "\"hasCtx\": \"no\""),
+                s -> s.replace("\"BigInteger\": \"Int\"", "\"BigInteger\": 1"),
+                s -> s.replaceFirst("\"files\": \\{[^}]*\\}", "\"files\": \"none\""),
+                s -> s.replace("{\"name\": \"count\", \"aiken\": \"count\", \"type\": \"Int\"}", "\"count\""))) {
+            Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
+            String java = AikenTestSupport.counter2(emitted, edit);
+            var r = compileCounter2(java, "-Ajoust.aiken.emitted=" + emitted, NO_COMPILER);
+            assertTrue(r.hasError("error[JSC1405]"), r.errors().toString());
+            assertFalse(r.errors().stream().anyMatch(e -> e.contains("Exception")), r.errors().toString());
+        }
+    }
+
+    @Test
+    void aBindingThatMapsTwoFieldsToOne_isJsc1405() {
+        // Review C1: the fields section is a bijection.
+        Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
+        String java = AikenTestSupport.fixture("timed", emitted, s -> s.replace("{\"name\": \"end\", \"aiken\": \"end\"",
+                "{\"name\": \"end\", \"aiken\": \"start\""));
+        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Timed.java", java)),
+                List.of("-Ajoust.aiken.emitted=" + emitted, NO_COMPILER));
+        assertTrue(r.hasError("error[JSC1405]") && r.hasError("maps two fields to start"), r.errors().toString());
+    }
+
+    @Test
+    void bindingFields_areCheckedAgainstTheJavaRecordsByPosition() throws Exception {
+        Fixture f = fixture("timed");
+        AikenBindingReader.verifyFields(f.binding(), f.ir(), java -> null);
+        var b = f.binding();
+        var swapped = new ArrayList<>(b.fields().get("State"));
+        java.util.Collections.swap(swapped, 2, 3);
+        var fields = new LinkedHashMap<>(b.fields());
+        fields.put("State", swapped);
+        var bad = new AikenBindingReader.Binding(b.contract(), b.source(), b.module(), b.typesModule(), b.transitionsModule(), b.files(),
+                b.types(), b.variants(), b.methods(), fields);
+        var e = assertThrows(IllegalStateException.class, () -> AikenBindingReader.verifyFields(bad, f.ir(), java -> null));
+        assertTrue(e.getMessage().contains("[total, owner, end, start]"), e.getMessage());
+        // A record other than the state is compared with its Java components.
+        fields = new LinkedHashMap<>(b.fields());
+        fields.put("Share", List.of(new AikenBindingReader.Field("to", "to", "ByteArray")));
+        var types = new LinkedHashMap<>(b.types());
+        types.put("Timed.Share", "Share");
+        var withShare = new AikenBindingReader.Binding(b.contract(), b.source(), b.module(), b.typesModule(), b.transitionsModule(), b.files(),
+                types, b.variants(), b.methods(), fields);
+        AikenBindingReader.verifyFields(withShare, f.ir(), java -> java.equals("Timed.Share") ? List.of("to") : null);
+        var e2 = assertThrows(IllegalStateException.class,
+                () -> AikenBindingReader.verifyFields(withShare, f.ir(), java -> java.equals("Timed.Share") ? List.of("bps") : null));
+        assertTrue(e2.getMessage().contains("Share"), e2.getMessage());
+    }
+
+    @Test
+    void anUnmarkedJscContract_inAnAikenBuild_isJsc1405_butHandwrittenJavaBuildsWithJulc() {
+        // Review C5/V8: stale output of a julc generateJsc never falls back to JuLC under -Ajoust.onchain=aiken.
+        String lowered = AikenTestSupport.counter2Java(null);
+        assertTrue(lowered.contains("GENERATED from Counter2.jsc by julc-state-dsl"), lowered);
+        Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
+        var r = compileCounter2(lowered, "-Ajoust.onchain=aiken", "-Ajoust.aiken.emitted=" + emitted, NO_COMPILER);
+        assertTrue(r.hasError("error[JSC1405]") && r.hasError("without the Aiken marker"), r.errors().toString());
+        // Without -Ajoust.onchain=aiken, the same Java is a JuLC contract.
+        var julc = compileCounter2(lowered);
+        assertTrue(julc.success(), julc.errors().toString());
+        var hand = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/C.java", COUNTER)), List.of("-Ajoust.onchain=aiken", NO_COMPILER));
+        assertTrue(hand.success(), hand.errors().toString());
     }
 
     @Test

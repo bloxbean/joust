@@ -14,6 +14,7 @@ import org.julclang.state.processor.ir.ContractIR;
 
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.Element;
+import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.TypeElement;
 import javax.tools.Diagnostic;
 import javax.tools.StandardLocation;
@@ -21,6 +22,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.io.Writer;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -47,7 +49,9 @@ import java.util.stream.Stream;
  * marked contract in a build that says {@code julc} is refused), {@code joust.aiken.emitted} (the dsl's Aiken output
  * directory: {@code bindings/<fqcn>.aiken.json} and {@code lib/<module>/*.ak}), {@code joust.aiken.compiler} (the
  * compiler's path; else {@code JOUST_AIKEN}, else {@code aiken} on {@code PATH}), {@code joust.aiken.work} (where the
- * project is assembled and kept; else a temporary directory) and {@code joust.traces} (build {@code -t compact}).
+ * project is assembled and kept, in {@code <work>/project}, replaced only when JOUST made it; else a temporary directory,
+ * removed after a successful build) and {@code joust.traces} (build {@code -t compact}). Under
+ * {@code -Ajoust.onchain=aiken} a contract generated from a {@code .jsc} file must carry the marker.
  * <p>
  * Refusals are errors at the contract, {@code error[JSC14xx]: …}: JSC1400 (a feature or check with no Aiken twin), JSC1401
  * (no compiler, or not the pinned one), JSC1402 ({@code java:} library), JSC1403 (stdlib hash), JSC1404 (the Aiken build
@@ -130,8 +134,27 @@ final class AikenBackend {
         return m.find() ? m.group(1).toLowerCase(Locale.ROOT) : "";
     }
 
-    /** An unmarked contract with a binding file in the emitted directory is refused (a stale binding, JSC1405). */
+    /**
+     * The provenance line julc-state-dsl writes into a generated contract's Javadoc ({@code GENERATED from X.jsc by
+     * julc-state-dsl}): a contract generated from a {@code .jsc} file.
+     */
+    private static final Pattern DSL_PROVENANCE = Pattern.compile("GENERATED from \\S+\\.jsc by julc-state-dsl");
+
+    /**
+     * An unmarked contract is refused (JSC1405) when a binding file for it is in the emitted directory (a stale binding),
+     * or when the build chose {@code -Ajoust.onchain=aiken} and the contract was generated from a {@code .jsc} file (stale
+     * Java of a julc generateJsc: nothing falls back to JuLC, I7; review C5/V8). Handwritten contracts build with JuLC.
+     */
     void checkUnmarked(ContractIR ir, TypeElement type) {
+        if ("aiken".equals(onchain)) {
+            String doc = env.getElementUtils().getDocComment(type);
+            if (doc != null && DSL_PROVENANCE.matcher(doc).find()) {
+                error(type, BINDING, fqcn(ir) + " was generated from a .jsc file without the Aiken marker, but this build chose -A"
+                        + OPT_ONCHAIN + "=aiken: its Java is stale output of generateJsc with onchain = julc; regenerate it with"
+                        + " onchain = aiken");
+                return;
+            }
+        }
         if (emitted == null) return;
         Path binding = emitted.resolve(AikenBindingReader.path(fqcn(ir)));
         if (Files.exists(binding)) {
@@ -171,6 +194,7 @@ final class AikenBackend {
         AikenValidatorGenerator.Output out;
         try {
             AikenBindingReader.verify(binding, ir);
+            AikenBindingReader.verifyFields(binding, ir, java -> components(type, java));
             out = AikenValidatorGenerator.generate(ir, binding, ValidatorGenerator.recorded(ir), traces);
         } catch (AikenException e) {
             error(type, e.code(), message(e));
@@ -189,6 +213,26 @@ final class AikenBackend {
         if (!ok) return false;
         queue.add(new Queued(ir, type, binding, libs, out, description));
         return true;
+    }
+
+    /**
+     * The record components, in order, of the Java type {@code java} ({@code Pledges.Share}: a member of the contract
+     * {@code type}, by simple names), or null when it is not a record of the contract.
+     */
+    private static List<String> components(TypeElement type, String java) {
+        String[] parts = java.split("\\.");
+        if (parts.length < 2 || !parts[0].equals(type.getSimpleName().toString())) return null;
+        Element cur = type;
+        for (int i = 1; i < parts.length; i++) {
+            Element next = null;
+            for (Element e : cur.getEnclosedElements()) {
+                if (e instanceof TypeElement te && te.getSimpleName().contentEquals(parts[i])) next = te;
+            }
+            if (next == null) return null;
+            cur = next;
+        }
+        if (cur.getKind() != ElementKind.RECORD) return null;
+        return Records.components((TypeElement) cur).stream().map(rc -> rc.getSimpleName().toString()).toList();
     }
 
     /** The pinned compiler, located once; null after reporting why not (JSC1401). */
@@ -244,7 +288,8 @@ final class AikenBackend {
                 throw new AikenException(BINDING, "no Aiken module " + file + " for " + b.contract() + "; run generateJsc with onchain = aiken");
             }
             String want = b.files().get(p.substring(p.lastIndexOf('/') + 1));
-            if (want != null && !want.equals(AikenBindingReader.sha256(bytes))) {
+            // Both hashes are required (the reader refuses a binding without them; review C4): never skip the comparison.
+            if (want == null || !want.equals(AikenBindingReader.sha256(bytes))) {
                 throw new AikenException(BINDING, "the Aiken module " + file + " is not the one the binding of " + b.contract()
                         + " was written with: stale output; regenerate");
             }
@@ -261,6 +306,8 @@ final class AikenBackend {
     void finish(boolean errorRaised) {
         if (queue.isEmpty() || failed || errorRaised) return;
         Element at = queue.get(0).origin();
+        Path dir = null;
+        boolean ok = false;
         try {
             var builder = AikenProject.builder("joust/contracts");
             for (Queued q : queue) {
@@ -268,7 +315,8 @@ final class AikenBackend {
                 builder.file(q.validator().path(), q.validator().source());
             }
             AikenProject project = builder.build();
-            Path dir = projectDir();
+            dir = projectDir();
+            if (dir == null) return;
             var level = traces ? AikenCompiler.TraceLevel.COMPACT : AikenCompiler.TraceLevel.SILENT;
             Queued first = queue.get(0);
             AikenBuild.Result r = AikenBuild.build(compiler, project, dir, first.validator().blueprintName(), first.holder(), level);
@@ -281,6 +329,7 @@ final class AikenBackend {
                         rec.joustVersion(), rec.supportTreeHash(), rec.traceLevel(), v.hash());
                 try {
                     AikenWireCheck.check(r.blueprint(), q.validator().blueprintName(), q.description());
+                    AikenWireCheck.checkFields(r.blueprint(), q.binding());
                 } catch (IllegalStateException e) {
                     env.getMessager().printMessage(Diagnostic.Kind.ERROR, e.getMessage() + " (project kept in " + dir + ")", q.origin());
                     continue;
@@ -288,27 +337,60 @@ final class AikenBackend {
                 for (String p : handOff.resourcePaths()) resource(p, handOff.json(), q.origin());
                 resource(BuildRecord.resourcePath(q.ir().packageName(), q.ir().name()), record.json(), q.origin());
             }
+            ok = !failed;
         } catch (AikenException e) {
-            error(at, e.code(), message(e));
+            error(at, e.code(), message(e) + (dir == null ? "" : " (project kept in " + dir + ")"));
         } catch (RuntimeException e) {
-            env.getMessager().printMessage(Diagnostic.Kind.ERROR, "JOUST could not build the Aiken validators: " + e, at);
+            failed = true;
+            env.getMessager().printMessage(Diagnostic.Kind.ERROR, "JOUST could not build the Aiken validators: " + e
+                    + (dir == null ? "" : " (project kept in " + dir + ")"), at);
+        } finally {
+            // The processor's own temporary project is removed after a successful build (review V7); a -A work directory is
+            // kept, and so is a temporary one after a failure (ADR-0026 D5: it is what to look at).
+            if (ok && work == null && dir != null) deleteQuietly(dir.getParent());
         }
     }
 
-    /** {@code <work>/project}, emptied (it is the processor's own); a fresh temporary directory without a work option. */
+    /** The file in {@code <work>} that says {@code <work>/project} is the processor's (review C3). */
+    static final String OWNER = ".joust-aiken-project";
+
+    /**
+     * {@code <work>/project}, emptied when it is the processor's own (an {@value #OWNER} file beside it, written before
+     * every build): an existing one without it is refused, never deleted (review C3). Without a work option, a fresh
+     * temporary directory. Null after reporting a refusal.
+     */
     private Path projectDir() {
         try {
             if (work == null) return Files.createTempDirectory("joust-aiken-").resolve("project");
             Path dir = work.resolve("project");
-            if (Files.exists(dir)) {
-                try (Stream<Path> s = Files.walk(dir)) {
-                    for (Path p : s.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
+            Path owner = work.resolve(OWNER);
+            if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
+                if (!Files.isRegularFile(owner) || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+                    error(queue.get(0).origin(), AikenException.BUILD, "-A" + OPT_WORK + "=" + work + ": " + dir + " exists and was not"
+                            + " made by JOUST (no " + owner + "); JOUST will not delete it: choose an empty work directory, or remove it");
+                    return null;
                 }
+                deleteTree(dir);
             }
             Files.createDirectories(work);
+            Files.writeString(owner, "The Aiken project beside this file is JOUST's (ADR-0026 D5); it is replaced on every build.\n");
             return dir;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        }
+    }
+
+    private static void deleteTree(Path dir) throws IOException {
+        try (Stream<Path> s = Files.walk(dir)) {
+            for (Path p : s.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
+        }
+    }
+
+    private static void deleteQuietly(Path dir) {
+        try {
+            if (dir != null && Files.exists(dir)) deleteTree(dir);
+        } catch (IOException | UncheckedIOException e) {
+            // A temporary directory left behind is harmless.
         }
     }
 

@@ -29,11 +29,16 @@ import java.util.regex.Pattern;
  *  "files": {"types.ak": sha256, "transitions.ak": sha256},
  *  "types": {javaTypeText: aikenTypeExpression, …},
  *  "variants": [{"java", "type", "constructor", "tag"}, …],
+ *  "variants": [{"java", "type", "constructor", "tag"}, …],
+ *  "fields": {aikenTypeOrConstructor: [{"name", "aiken", "type"}, …], …},   (declaration order = field index)
  *  "methods": [{"method", "kind", "function",
  *               "params": [{"java", "javaType", "aiken", "type"}, …],   (state "s__" first, "ctx" last)
- *               "hasCtx", "returns": {"kind": state|outcome|payouts|value, "javaType", "type"}}, …],
- *  "fields": {javaTypeText: {javaField: aikenField}}                  (optional; see {@link Binding#field})}
+ *               "hasCtx", "returns": {"kind": state|outcome|payouts|value, "javaType", "type"}}, …]}
  * </pre>
+ * {@code fields} names, for {@code State}, each record and each enum variant, the {@code .jsc} (Java component) name, the
+ * Aiken field and its type in declaration order. It is checked to be a bijection, against the Java record components by
+ * position ({@link #verifyFields}) and, after the build, against the blueprint's field titles by position
+ * ({@code AikenWireCheck.checkFields}), so a remapped or swapped field is refused.
  */
 public final class AikenBindingReader {
     private AikenBindingReader() {}
@@ -44,6 +49,9 @@ public final class AikenBindingReader {
     /** The Java parameter name a binding gives the state ({@code s__}) and the transaction facts ({@code ctx}). */
     public static final String STATE_PARAM = "s__";
     public static final String CTX_PARAM = "ctx";
+
+    /** The module files whose hashes a binding records. */
+    public static final List<String> MODULE_FILES = List.of("types.ak", "transitions.ak");
 
     /** A parameter of a generated transition, by position. */
     public record Param(String java, String javaType, String aiken, String type) {}
@@ -57,10 +65,13 @@ public final class AikenBindingReader {
     /** An enum variant: its Java record, its Aiken type, constructor and tag. */
     public record Variant(String java, String type, String constructor, int tag) {}
 
+    /** A field of a record or variant: its {@code .jsc}/Java name, its Aiken name and Aiken type. */
+    public record Field(String name, String aiken, String type) {}
+
     /** A binding file. */
     public record Binding(String contract, String source, String module, String typesModule, String transitionsModule,
                           Map<String, String> files, Map<String, String> types, List<Variant> variants, List<Method> methods,
-                          Map<String, Map<String, String>> fields) {
+                          Map<String, List<Field>> fields) {
 
         /** The method {@code name}, or null. */
         public Method method(String name) {
@@ -83,14 +94,20 @@ public final class AikenBindingReader {
             return module.substring(module.lastIndexOf('/') + 1);
         }
 
+        /** The Aiken type the binding gives the Java type text {@code javaType} ({@code Counter2.State}), or null. */
+        public String aikenType(String javaType) {
+            return types.get(javaType);
+        }
+
         /**
-         * The Aiken name of field {@code javaField} of the record {@code javaType} ({@code Counter2.State}): the binding's
-         * {@code fields} entry when it has one, else the dsl's naming rule ({@link #aikenValue}).
+         * The Aiken name of field {@code javaField} of the Aiken record or constructor {@code aikenType} ({@code State}), from
+         * the binding's {@code fields}; a field it does not name is a JOUST bug (IllegalStateException).
          */
-        public String field(String javaType, String javaField) {
-            Map<String, String> fs = fields.get(javaType);
-            if (fs != null && fs.containsKey(javaField)) return fs.get(javaField);
-            return aikenValue(javaField);
+        public String field(String aikenType, String javaField) {
+            List<Field> fs = fields.get(aikenType);
+            if (fs != null) for (Field f : fs) if (f.name().equals(javaField)) return f.aiken();
+            throw new IllegalStateException("JOUST internal error (ADR-0026 D3a): the binding of " + contract + " names no field "
+                    + javaField + " of " + aikenType);
         }
     }
 
@@ -104,8 +121,7 @@ public final class AikenBindingReader {
         return AikenResources.sha256Hex(bytes);
     }
 
-    /** Parses a binding file; refuses another schema or a malformed one (IllegalArgumentException). */
-    @SuppressWarnings("unchecked")
+    /** Parses a binding file; refuses another schema or a malformed or mistyped one (IllegalArgumentException). */
     public static Binding parse(byte[] bytes) {
         Map<String, Object> m;
         try {
@@ -116,34 +132,62 @@ public final class AikenBindingReader {
         if (!SCHEMA.equals(m.get("schema"))) {
             throw new IllegalArgumentException("schema " + m.get("schema") + ", not " + SCHEMA + " (rebuild with the same JOUST version)");
         }
-        var modules = (Map<String, Object>) need(m, "modules", Map.class);
+        var modules = obj(m, "modules");
         var files = new LinkedHashMap<String, String>();
-        ((Map<String, Object>) need(m, "files", Map.class)).forEach((k, v) -> files.put(k, (String) v));
+        obj(m, "files").forEach((k, v) -> files.put(k, string(v, "files." + k)));
+        for (String f : MODULE_FILES) {
+            String h = files.get(f);
+            if (h == null || !SHA256.matcher(h).matches()) {
+                throw new IllegalArgumentException("files has no SHA-256 of " + f + " (" + h + ")");
+            }
+        }
+        if (files.size() != MODULE_FILES.size()) throw new IllegalArgumentException("files names " + files.keySet() + ", not " + MODULE_FILES);
         var types = new LinkedHashMap<String, String>();
-        ((Map<String, Object>) need(m, "types", Map.class)).forEach((k, v) -> types.put(k, (String) v));
+        obj(m, "types").forEach((k, v) -> types.put(k, string(v, "types." + k)));
         var variants = new ArrayList<Variant>();
-        for (Object o : (List<Object>) m.getOrDefault("variants", List.of())) {
-            var v = (Map<String, Object>) o;
-            variants.add(new Variant(str(v, "java"), str(v, "type"), str(v, "constructor"), ((Number) need(v, "tag", Number.class)).intValue()));
+        for (Object o : list(m, "variants")) {
+            var v = obj(o, "a variant");
+            Object tag = v.get("tag");
+            if (!(tag instanceof Number n) || n.doubleValue() != Math.rint(n.doubleValue()) || n.intValue() < 0) {
+                throw new IllegalArgumentException("variant tag " + tag + " is not a natural number");
+            }
+            variants.add(new Variant(str(v, "java"), str(v, "type"), str(v, "constructor"), n.intValue()));
         }
         var methods = new ArrayList<Method>();
-        for (Object o : (List<Object>) need(m, "methods", List.class)) {
-            var mm = (Map<String, Object>) o;
+        for (Object o : list(m, "methods")) {
+            var mm = obj(o, "a method");
             var params = new ArrayList<Param>();
-            for (Object p : (List<Object>) need(mm, "params", List.class)) {
-                var pm = (Map<String, Object>) p;
+            for (Object p : list(mm, "params")) {
+                var pm = obj(p, "a parameter");
                 params.add(new Param(str(pm, "java"), str(pm, "javaType"), str(pm, "aiken"), str(pm, "type")));
             }
-            var r = (Map<String, Object>) need(mm, "returns", Map.class);
-            methods.add(new Method(str(mm, "method"), str(mm, "kind"), str(mm, "function"), List.copyOf(params),
-                    Boolean.TRUE.equals(need(mm, "hasCtx", Boolean.class)), new Returns(str(r, "kind"), str(r, "javaType"), str(r, "type"))));
+            var r = obj(mm, "returns");
+            Object hasCtx = mm.get("hasCtx");
+            if (!(hasCtx instanceof Boolean hc)) throw new IllegalArgumentException("hasCtx of " + mm.get("method") + " is not a boolean");
+            methods.add(new Method(str(mm, "method"), str(mm, "kind"), str(mm, "function"), List.copyOf(params), hc,
+                    new Returns(str(r, "kind"), str(r, "javaType"), str(r, "type"))));
         }
-        var fields = new LinkedHashMap<String, Map<String, String>>();
-        ((Map<String, Object>) m.getOrDefault("fields", Map.of())).forEach((type, fs) -> {
-            var f = new LinkedHashMap<String, String>();
-            ((Map<String, Object>) fs).forEach((k, v) -> f.put(k, (String) v));
-            fields.put(type, Collections.unmodifiableMap(f));
+        var fields = new LinkedHashMap<String, List<Field>>();
+        obj(m, "fields").forEach((type, fs) -> {
+            if (!UPNAME.matcher(type).matches()) throw new IllegalArgumentException("fields: " + type + " is not an Aiken type name");
+            var f = new ArrayList<Field>();
+            var aiken = new java.util.HashSet<String>();
+            var names = new java.util.HashSet<String>();
+            if (!(fs instanceof List<?> l)) throw new IllegalArgumentException("fields." + type + " is not a list");
+            for (Object o : l) {
+                var fm = obj(o, "a field of " + type);
+                var field = new Field(str(fm, "name"), str(fm, "aiken"), str(fm, "type"));
+                if (!LOWNAME.matcher(field.aiken()).matches()) {
+                    throw new IllegalArgumentException("fields." + type + ": " + field.aiken() + " is not an Aiken field name");
+                }
+                // A bijection: no two Java fields share an Aiken field, and no Java field is named twice.
+                if (!aiken.add(field.aiken())) throw new IllegalArgumentException("fields." + type + " maps two fields to " + field.aiken());
+                if (!names.add(field.name())) throw new IllegalArgumentException("fields." + type + " names " + field.name() + " twice");
+                f.add(field);
+            }
+            fields.put(type, List.copyOf(f));
         });
+        if (!fields.containsKey("State")) throw new IllegalArgumentException("fields has no State");
         String module = str(m, "module");
         if (!MODULE.matcher(module).matches()) throw new IllegalArgumentException("not an Aiken module path: " + module);
         return new Binding(str(m, "contract"), str(m, "source"), module, str(modules, "types"), str(modules, "transitions"),
@@ -151,16 +195,38 @@ public final class AikenBindingReader {
                 Collections.unmodifiableMap(fields));
     }
 
-    private static final Pattern MODULE = Pattern.compile("[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*");
+    private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
+    private static final Pattern UPNAME = Pattern.compile("[A-Z][A-Za-z0-9]*");
+    private static final Pattern LOWNAME = Pattern.compile("[a-z][a-z0-9_]*");
 
-    private static Object need(Map<String, Object> m, String key, Class<?> type) {
-        Object v = m.get(key);
-        if (!type.isInstance(v)) throw new IllegalArgumentException("no " + key + " (" + type.getSimpleName() + ")");
-        return v;
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> obj(Object v, String what) {
+        if (!(v instanceof Map<?, ?> mm)) throw new IllegalArgumentException(what + " is not an object");
+        return (Map<String, Object>) mm;
     }
 
+    private static Map<String, Object> obj(Map<String, Object> m, String key) {
+        if (!m.containsKey(key)) throw new IllegalArgumentException("no " + key);
+        return obj(m.get(key), key);
+    }
+
+    private static List<?> list(Map<String, Object> m, String key) {
+        Object v = m.get(key);
+        if (!(v instanceof List<?> l)) throw new IllegalArgumentException("no " + key + " (a list)");
+        return l;
+    }
+
+    private static String string(Object v, String what) {
+        if (!(v instanceof String s)) throw new IllegalArgumentException(what + " is not a string");
+        return s;
+    }
+
+    private static final Pattern MODULE = Pattern.compile("[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*");
+
     private static String str(Map<String, Object> m, String key) {
-        return (String) need(m, key, String.class);
+        Object v = m.get(key);
+        if (!(v instanceof String s)) throw new IllegalArgumentException("no " + key + " (a string)");
+        return s;
     }
 
     /**
@@ -192,6 +258,33 @@ public final class AikenBindingReader {
         }
     }
 
+    /**
+     * Checks the binding's {@code fields} against the Java records (review C1): {@code State} is the state record's Aiken
+     * type, and each entry is the Java record it stands for ({@code State}: the state; a record: the type the binding maps
+     * to it; a variant: its Java record), field by field in position. {@code components} answers a Java type text
+     * ({@code Pledges.Share}) with its record components in order, or null. A mismatch is a JOUST bug (IllegalStateException).
+     */
+    public static void verifyFields(Binding b, ContractIR c, java.util.function.Function<String, List<String>> components) {
+        if (!"State".equals(b.aikenType(c.stateType()))) fail(b, "maps the state " + c.stateType() + " to " + b.aikenType(c.stateType()));
+        var state = c.stateComponents().stream().map(ParamIR::name).toList();
+        for (var e : b.fields().entrySet()) {
+            String key = e.getKey();
+            String java;
+            if (key.equals("State")) {
+                java = c.stateType();
+            } else {
+                java = null;
+                for (Variant v : b.variants()) if (v.constructor().equals(key)) java = v.java();
+                if (java == null) for (var t : b.types().entrySet()) if (t.getValue().equals(key)) java = t.getKey();
+                if (java == null) fail(b, "has fields for " + key + ", which no Java record maps to");
+            }
+            var names = e.getValue().stream().map(Field::name).toList();
+            List<String> want = key.equals("State") ? state : components.apply(java);
+            if (want == null) fail(b, "has fields for " + key + " (" + java + "), which is not a record of the contract");
+            if (!names.equals(want)) fail(b, "gives " + key + " (" + java + ") the fields " + names + ", not " + want + " in that order");
+        }
+    }
+
     private static void check(Binding b, TransitionIR t, String kind, boolean takesState, Set<String> seen) {
         Method m = b.method(t.method());
         if (m == null) fail(b, "has no " + kind + " " + t.method());
@@ -219,40 +312,5 @@ public final class AikenBindingReader {
     private static void fail(Binding b, String what) {
         throw new IllegalStateException("JOUST internal error (ADR-0026 D3a): the binding of " + b.contract() + " " + what
                 + "; generateJsc wrote both the binding and the Java, so this is a bug, please report it");
-    }
-
-    // ------------------------------------------------------------------ the dsl's naming rule (AikenNames.value)
-
-    /*
-     * Mirror of julc-state-dsl's AikenNames.value, used only when a binding has no "fields" entry for a record: a plain
-     * camelCase name in snake_case; anything else (a_b, a keyword, a module alias, a fixed name) u_<hex of its UTF-8>.
-     * AikenBindingTest keeps the sets equal to the dsl's.
-     */
-    static final Set<String> KEYWORDS = Set.of("as", "and", "bench", "const", "else", "expect", "fail", "fn", "if", "is", "let",
-            "once", "opaque", "or", "pub", "test", "todo", "trace", "type", "use", "validator", "via", "when");
-    static final Set<String> MODULE_ALIASES = Set.of("builtin", "list", "jlist", "payout", "context", "bytes", "math", "crypto",
-            "time", "debug", "instance", "checks", "types", "transitions", "option", "interval", "assets", "address", "transaction",
-            "cbor", "dict", "pairs", "bytearray", "int", "string", "collection", "primitive", "aiken", "cardano", "joust", "certificate",
-            "governance");
-    static final Set<String> FIXED_VALUES = Set.of("always", "flip", "identity", "not", "fst", "snd", "state", "ctx", "self");
-    private static final Pattern CAMEL = Pattern.compile("[a-z][a-z0-9]*([A-Z][a-z0-9]*)*");
-
-    /** The Aiken value name the dsl gives a {@code .jsc} name. */
-    static String aikenValue(String name) {
-        String s = null;
-        if (CAMEL.matcher(name).matches()) {
-            var out = new StringBuilder();
-            for (char ch : name.toCharArray()) {
-                if (Character.isUpperCase(ch)) out.append('_').append(Character.toLowerCase(ch));
-                else out.append(ch);
-            }
-            s = out.toString();
-        }
-        if (s == null || KEYWORDS.contains(s) || MODULE_ALIASES.contains(s) || FIXED_VALUES.contains(s)) {
-            var out = new StringBuilder("u_");
-            for (byte by : name.getBytes(StandardCharsets.UTF_8)) out.append(String.format("%02x", by & 0xff));
-            return out.toString();
-        }
-        return s;
     }
 }

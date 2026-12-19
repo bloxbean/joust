@@ -37,10 +37,16 @@ class AikenBackendEndToEndTest {
     }
 
     static Built build(String fixture, boolean traces) {
+        return build(fixture, traces, s -> s, s -> s, s -> s, null);
+    }
+
+    static Built build(String fixture, boolean traces, java.util.function.UnaryOperator<String> editBinding,
+                       java.util.function.UnaryOperator<String> editTypes, java.util.function.UnaryOperator<String> editTransitions,
+                       Path workDir) {
         Path aiken = AikenTestSupport.aiken();
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
-        Path work = AikenTestSupport.tempDir("joust-aiken-work-");
-        String java = AikenTestSupport.fixture(fixture, emitted, s -> s);
+        Path work = workDir != null ? workDir : AikenTestSupport.tempDir("joust-aiken-work-");
+        String java = AikenTestSupport.fixture(fixture, emitted, editBinding, editTypes, editTransitions);
         String contract = Character.toUpperCase(fixture.charAt(0)) + fixture.substring(1);
         var options = new java.util.ArrayList<>(List.of("-Ajoust.onchain=aiken", "-Ajoust.aiken.emitted=" + emitted,
                 "-Ajoust.aiken.compiler=" + aiken, "-Ajoust.aiken.work=" + work));
@@ -127,5 +133,66 @@ class AikenBackendEndToEndTest {
         assertTrue(ak.contains("@\"Close: paid\""), ak);
         var record = BuildRecord.parse(Files.readString(b.result().out().resolve(BuildRecord.resourcePath("t.aiken", "Counter2"))));
         assertEquals("compact", record.traceLevel());
+    }
+
+    @Test
+    void oneActionOnly_andOneDestroyOnly_buildWithAiken() throws Exception {
+        // Review C6 (a single-constructor Calls) and V6 (a redeemer label named like an unused constant).
+        for (String f : List.of("single", "closing", "bump")) {
+            Built b = build(f, false);
+            assertTrue(b.result().success(), f + ": " + b.result().errors());
+            String contract = Character.toUpperCase(f.charAt(0)) + f.substring(1);
+            assertCheckParity(b, contract);
+        }
+    }
+
+    @Test
+    void aBindingThatSwapsTwoFields_isRefusedByTheBlueprintCheck() {
+        // Review C1: a bijection that maps start to end and end to start passes the reader, and is refused against the
+        // blueprint's field positions (so after:start can never read the end).
+        Built b = build("timed", false, s -> s.replace("{\"name\": \"start\", \"aiken\": \"start\"", "{\"name\": \"start\", \"aiken\": \"@\"")
+                .replace("{\"name\": \"end\", \"aiken\": \"end\"", "{\"name\": \"end\", \"aiken\": \"start\"")
+                .replace("\"aiken\": \"@\"", "\"aiken\": \"end\""), s -> s, s -> s, null);
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("has the fields [total, owner, start, end] in the blueprint"), b.result().errors().toString());
+        assertFalse(Files.exists(b.result().out().resolve("META-INF/plutus/TimedValidator.plutus.json")));
+    }
+
+    @Test
+    void typesWhoseFieldsAreSwapped_areRefusedByTheBlueprintCheck() {
+        // Review C1: two Int fields swapped in types.ak (the binding's hashes updated) keep every shape the same.
+        Built b = build("timed", false, s -> s, s -> s.replace("  start: Int,\n  end: Int,\n", "  end: Int,\n  start: Int,\n"), s -> s, null);
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("has the fields [total, owner, end, start] in the blueprint"), b.result().errors().toString());
+    }
+
+    @Test
+    void aTransitionReturningAnotherType_failsToCompile() {
+        // Review C2: increment returning the count (an Int) instead of the state.
+        Built b = build("counter2", false, s -> s, s -> s, s -> s.replace("pub fn increment(state: State, by: Int) -> State {",
+                "pub fn increment(state: State, by: Int) -> Int {").replace("  State { ..state, count: state.count + by }\n}",
+                "  state.count + by\n}"), null);
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("JSC1404"), b.result().errors().toString());
+    }
+
+    @Test
+    void aWorkDirectoryJoustDidNotMake_isNeverDeleted() throws Exception {
+        // Review C3.
+        Path work = AikenTestSupport.tempDir("joust-aiken-work-");
+        Path mine = work.resolve("project/notes.txt");
+        Files.createDirectories(mine.getParent());
+        Files.writeString(mine, "mine");
+        Built b = build("counter2", false, s -> s, s -> s, s -> s, work);
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("was not made by JOUST"), b.result().errors().toString());
+        assertEquals("mine", Files.readString(mine));
+        // A project JOUST made is replaced on the next build.
+        Files.delete(mine);
+        Files.delete(mine.getParent());
+        assertTrue(build("counter2", false, s -> s, s -> s, s -> s, work).result().success());
+        assertTrue(Files.exists(work.resolve(AikenBackend.OWNER)));
+        Built again = build("counter2", false, s -> s, s -> s, s -> s, work);
+        assertTrue(again.result().success(), again.result().errors().toString());
     }
 }

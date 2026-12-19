@@ -50,6 +50,48 @@ public final class AikenWireCheck {
         }
     }
 
+    /**
+     * Checks the binding's {@code fields} against the blueprint (ADR-0026 I1, review C1): for each record and constructor
+     * the binding names that the blueprint defines (in the contract's types module), the blueprint's field titles in order
+     * are the binding's Aiken fields in order, so the field a generated check reads ({@code current.<field>}) sits at the
+     * position of the Java component it stands for. {@code State} must be defined. Throws IllegalStateException.
+     */
+    @SuppressWarnings("unchecked")
+    public static void checkFields(Blueprint blueprint, AikenBindingReader.Binding binding) {
+        String prefix = binding.typesModule() + "/";
+        var constructors = new java.util.LinkedHashMap<String, List<String>>();
+        for (var e : blueprint.definitions().entrySet()) {
+            if (!e.getKey().startsWith(prefix) || !(e.getValue() instanceof Map<?, ?> def)) continue;
+            if (!(def.get("anyOf") instanceof List<?> alts)) continue;
+            for (Object alt : alts) {
+                if (!(alt instanceof Map<?, ?> a) || !"constructor".equals(a.get("dataType"))) continue;
+                var titles = new ArrayList<String>();
+                List<?> fs = a.get("fields") instanceof List<?> l ? l : List.of();
+                for (Object f : fs) {
+                    titles.add(f instanceof Map<?, ?> fm && fm.get("title") instanceof String t ? t : null);
+                }
+                List<String> before = constructors.put((String) a.get("title"), titles);
+                if (before != null && !before.equals(titles)) {
+                    throw new IllegalStateException("JOUST internal error (ADR-0026 I1): the blueprint defines two constructors "
+                            + a.get("title") + " in " + binding.typesModule());
+                }
+            }
+        }
+        if (!constructors.containsKey("State")) {
+            throw new IllegalStateException("JOUST internal error (ADR-0026 I1): the Aiken blueprint defines no " + prefix + "State");
+        }
+        for (var e : binding.fields().entrySet()) {
+            List<String> titles = constructors.get(e.getKey());
+            if (titles == null) continue;   // not part of the validator's wire types
+            var want = e.getValue().stream().map(AikenBindingReader.Field::aiken).toList();
+            if (!titles.equals(want)) {
+                throw new IllegalStateException("JOUST internal error (ADR-0026 I1): the Aiken type " + e.getKey() + " of " + binding.contract()
+                        + " has the fields " + titles + " in the blueprint, but the binding maps the Java components to " + want
+                        + " in that order");
+            }
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static Object schema(Map<String, Object> handler, String which) {
         Object w = handler.get(which);

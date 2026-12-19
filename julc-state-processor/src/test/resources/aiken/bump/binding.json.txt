@@ -1,0 +1,25 @@
+{
+  "schema": "joust.aiken.binding/1",
+  "contract": "t.aiken.Bump",
+  "source": "Bump.jsc",
+  "module": "t/aiken/bump",
+  "modules": {"types": "t/aiken/bump/types", "transitions": "t/aiken/bump/transitions"},
+  "files": {"types.ak": "@TYPES@", "transitions.ak": "@TRANSITIONS@"},
+  "types": {
+    "BigInteger": "Int",
+    "Bump.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "n", "aiken": "n", "type": "Int"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "owner", "javaType": "byte[]", "aiken": "owner", "type": "ByteArray"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Bump.State", "type": "State"}},
+    {"method": "bump", "kind": "action", "function": "bump",
+     "params": [{"java": "s__", "javaType": "Bump.State", "aiken": "state", "type": "State"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Bump.State", "type": "State"}}
+  ]
+}
