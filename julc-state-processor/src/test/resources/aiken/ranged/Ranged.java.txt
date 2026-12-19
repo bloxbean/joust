@@ -1,0 +1,33 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.state.api.*;
+
+/**
+ * Test fixture (ADR-0026 M1, reviews C11, C12): a record and an enum on the wire (redeemer fields), each read by a
+ * transition, so a field or variant swapped between Java and Aiken would change a verdict.
+ * @MARKER@
+ */
+@StateContract
+public class Ranged {
+    public record State(byte[] owner, BigInteger n) {}
+    public record Bounds(BigInteger lo, BigInteger hi) {}
+    public sealed interface Pick permits First, Second {}
+    public record First() implements Pick {}
+    public record Second() implements Pick {}
+
+    @Init
+    public static State init(byte[] owner) {
+        return new State(owner, BigInteger.ZERO);
+    }
+
+    @Action @SignedBy("owner")
+    public static State set(State s__, Bounds b) {
+        return new State(s__.owner(), b.lo());
+    }
+
+    @Action @SignedBy("owner")
+    public static State choose(State s__, Pick p) {
+        return new State(s__.owner(), p instanceof First ? BigInteger.ONE : BigInteger.ZERO);
+    }
+}

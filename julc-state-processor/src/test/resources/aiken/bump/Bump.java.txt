@@ -4,7 +4,7 @@ import java.math.BigInteger;
 import org.julclang.state.api.*;
 
 /**
- * Test fixture (ADR-0026 M1, review C6): one action without arguments (a single redeemer constructor without fields).
+ * Test fixture (ADR-0026 M1, review C6): one action without arguments (named apart from the contract, so it has a JuLC twin) (a single redeemer constructor without fields).
  * @MARKER@
  */
 @StateContract
@@ -17,7 +17,7 @@ public class Bump {
     }
 
     @Action @SignedBy("owner")
-    public static State bump(State s__) {
+    public static State step(State s__) {
         return new State(s__.owner(), s__.n().add(BigInteger.ONE));
     }
 }

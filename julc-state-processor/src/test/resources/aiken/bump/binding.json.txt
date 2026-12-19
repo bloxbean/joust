@@ -18,7 +18,7 @@
     {"method": "init", "kind": "init", "function": "init",
      "params": [{"java": "owner", "javaType": "byte[]", "aiken": "owner", "type": "ByteArray"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Bump.State", "type": "State"}},
-    {"method": "bump", "kind": "action", "function": "bump",
+    {"method": "step", "kind": "action", "function": "step",
      "params": [{"java": "s__", "javaType": "Bump.State", "aiken": "state", "type": "State"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Bump.State", "type": "State"}}
   ]

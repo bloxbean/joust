@@ -38,7 +38,7 @@ import java.util.regex.Pattern;
  * {@code fields} names, for {@code State}, each record and each enum variant, the {@code .jsc} (Java component) name, the
  * Aiken field and its type in declaration order. It is checked to be a bijection, against the Java record components by
  * position ({@link #verifyFields}) and, after the build, against the blueprint's field titles by position
- * ({@code AikenWireCheck.checkFields}), so a remapped or swapped field is refused.
+ * ({@code AikenWireCheck}, walking both type graphs), so a remapped or swapped field is refused.
  */
 public final class AikenBindingReader {
     private AikenBindingReader() {}
@@ -147,11 +147,16 @@ public final class AikenBindingReader {
         var variants = new ArrayList<Variant>();
         for (Object o : list(m, "variants")) {
             var v = obj(o, "a variant");
+            // Review C18: an explicit JSON integer, non-negative and within int, checked before any narrowing.
             Object tag = v.get("tag");
-            if (!(tag instanceof Number n) || n.doubleValue() != Math.rint(n.doubleValue()) || n.intValue() < 0) {
-                throw new IllegalArgumentException("variant tag " + tag + " is not a natural number");
+            if (!(tag instanceof java.math.BigInteger || tag instanceof Integer || tag instanceof Long)) {
+                throw new IllegalArgumentException("variant tag " + tag + " is not an integer");
             }
-            variants.add(new Variant(str(v, "java"), str(v, "type"), str(v, "constructor"), n.intValue()));
+            var t = new java.math.BigInteger(tag.toString());
+            if (t.signum() < 0 || t.compareTo(java.math.BigInteger.valueOf(Integer.MAX_VALUE)) > 0) {
+                throw new IllegalArgumentException("variant tag " + tag + " is not a natural number in range");
+            }
+            variants.add(new Variant(str(v, "java"), str(v, "type"), str(v, "constructor"), t.intValueExact()));
         }
         var methods = new ArrayList<Method>();
         for (Object o : list(m, "methods")) {

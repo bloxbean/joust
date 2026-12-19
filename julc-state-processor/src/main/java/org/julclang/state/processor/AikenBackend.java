@@ -49,7 +49,7 @@ import java.util.stream.Stream;
  * marked contract in a build that says {@code julc} is refused), {@code joust.aiken.emitted} (the dsl's Aiken output
  * directory: {@code bindings/<fqcn>.aiken.json} and {@code lib/<module>/*.ak}), {@code joust.aiken.compiler} (the
  * compiler's path; else {@code JOUST_AIKEN}, else {@code aiken} on {@code PATH}), {@code joust.aiken.work} (where the
- * project is assembled and kept, in {@code <work>/project}, replaced only when JOUST made it; else a temporary directory,
+ * project is assembled and kept, in a fresh {@code <work>/project-<random>} per build; else a temporary directory,
  * removed after a successful build) and {@code joust.traces} (build {@code -t compact}). Under
  * {@code -Ajoust.onchain=aiken} a contract generated from a {@code .jsc} file must carry the marker.
  * <p>
@@ -328,9 +328,14 @@ final class AikenBackend {
                 var record = new BuildRecord(rec.compilerVersion(), rec.compilerSha256(), rec.stdlibVersion(), rec.stdlibTreeHash(),
                         rec.joustVersion(), rec.supportTreeHash(), rec.traceLevel(), v.hash());
                 try {
-                    AikenWireCheck.check(r.blueprint(), q.validator().blueprintName(), q.description());
-                    AikenWireCheck.checkFields(r.blueprint(), q.binding());
+                    AikenWireCheck.check(r.blueprint(), q.validator().blueprintName(), q.description(), q.binding(),
+                            q.validator().lifecycle(), q.validator().calls());
+                } catch (AikenException e) {
+                    error(q.origin(), e.code(), message(e) + " (project kept in " + dir + ")");
+                    continue;
                 } catch (IllegalStateException e) {
+                    // A failure before the cleanup decision (review C16): the project named here is kept.
+                    failed = true;
                     env.getMessager().printMessage(Diagnostic.Kind.ERROR, e.getMessage() + " (project kept in " + dir + ")", q.origin());
                     continue;
                 }
@@ -351,29 +356,23 @@ final class AikenBackend {
         }
     }
 
-    /** The file in {@code <work>} that says {@code <work>/project} is the processor's (review C3). */
-    static final String OWNER = ".joust-aiken-project";
-
     /**
-     * {@code <work>/project}, emptied when it is the processor's own (an {@value #OWNER} file beside it, written before
-     * every build): an existing one without it is refused, never deleted (review C3). Without a work option, a fresh
-     * temporary directory. Null after reporting a refusal.
+     * A fresh directory for this build's project (reviews C3, C13): under {@code <work>}, {@code project-<random>}, created
+     * exclusively (never an existing directory, never through a symbolic link), so nothing this run did not create is
+     * ever deleted or overwritten; it is kept, and named in a note. Without a work option, a fresh temporary directory
+     * (removed after a successful build). Null after reporting a refusal.
      */
     private Path projectDir() {
         try {
             if (work == null) return Files.createTempDirectory("joust-aiken-").resolve("project");
-            Path dir = work.resolve("project");
-            Path owner = work.resolve(OWNER);
-            if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
-                if (!Files.isRegularFile(owner) || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
-                    error(queue.get(0).origin(), AikenException.BUILD, "-A" + OPT_WORK + "=" + work + ": " + dir + " exists and was not"
-                            + " made by JOUST (no " + owner + "); JOUST will not delete it: choose an empty work directory, or remove it");
-                    return null;
-                }
-                deleteTree(dir);
+            if (Files.isSymbolicLink(work) || (Files.exists(work) && !Files.isDirectory(work, LinkOption.NOFOLLOW_LINKS))) {
+                error(queue.get(0).origin(), AikenException.BUILD, "-A" + OPT_WORK + "=" + work + " is not a directory (or is a symbolic"
+                        + " link); JOUST builds only in a directory it can create its project in");
+                return null;
             }
             Files.createDirectories(work);
-            Files.writeString(owner, "The Aiken project beside this file is JOUST's (ADR-0026 D5); it is replaced on every build.\n");
+            Path dir = Files.createTempDirectory(work, "project-");
+            env.getMessager().printMessage(Diagnostic.Kind.NOTE, "JOUST: the Aiken project of this build is " + dir);
             return dir;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -401,6 +400,7 @@ final class AikenBackend {
                 w.write(text);
             }
         } catch (IOException e) {
+            failed = true;
             env.getMessager().printMessage(Diagnostic.Kind.ERROR, "JOUST could not write " + path + ": " + e.getMessage(), origin);
         }
     }
