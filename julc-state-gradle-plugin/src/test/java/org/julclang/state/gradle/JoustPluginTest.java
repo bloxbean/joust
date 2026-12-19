@@ -392,11 +392,27 @@ class JoustPluginTest {
         assertThatThrownBy(() -> JoustPlugin.EmptyDirectory.empty(outside, project)).hasMessageContaining("not inside the project");
     }
 
-    /** #234 review D6: a JuLC build does not read PATH (a changed PATH reuses its configuration cache); an Aiken build does. */
+    /**
+     * #234 review D6: configuring a build never reads PATH (a changed PATH reuses the configuration cache, under julc and
+     * under aiken); only the Aiken tasks resolve the compiler, when they run.
+     */
     @org.junit.jupiter.api.Test
-    void pathIsReadOnlyUnderAiken() throws IOException {
+    void pathIsNotReadAtConfiguration() throws IOException {
         Files.createDirectories(dir.resolve("src/main/jsc/app"));
-        java.util.function.BiFunction<String, String, BuildResult> run = (build, path) -> {
+        java.util.function.BiFunction<String, String, BuildResult> run = (build, path) -> runIn(build, path, "help");
+        String path = System.getenv().getOrDefault("PATH", "");
+        String julc = "plugins { id 'org.julclang.joust' }\n";
+        assertThat(run.apply(julc, path).getOutput()).contains("Configuration cache entry stored");
+        assertThat(run.apply(julc, path + java.io.File.pathSeparator + "/joust/elsewhere").getOutput()).contains("Configuration cache entry reused");
+        String aiken = "plugins { id 'org.julclang.joust' }\njoust { onchain = 'aiken' }\n";
+        // Under aiken too, PATH is not read at configuration: the compiler is a provider that the Aiken tasks resolve when
+        // they run (a reused cache entry still sees the PATH of the build that runs).
+        assertThat(run.apply(aiken, path).getOutput()).contains("Configuration cache entry stored");
+        assertThat(run.apply(aiken, path + java.io.File.pathSeparator + "/joust/elsewhere").getOutput()).contains("Configuration cache entry reused");
+    }
+
+    BuildResult runIn(String build, String path, String... tasks) {
+        {
             var env = new java.util.HashMap<>(System.getenv());
             env.put("PATH", path);
             env.remove("JOUST_AIKEN");
@@ -406,16 +422,11 @@ class JoustPluginTest {
             } catch (IOException e) {
                 throw new java.io.UncheckedIOException(e);
             }
+            var args = new java.util.ArrayList<>(java.util.List.of(tasks));
+            args.add("--configuration-cache");
             return GradleRunner.create().withProjectDir(dir.toFile()).withPluginClasspath().withEnvironment(env)
-                    .withArguments("help", "--configuration-cache").build();
-        };
-        String path = System.getenv().getOrDefault("PATH", "");
-        String julc = "plugins { id 'org.julclang.joust' }\n";
-        assertThat(run.apply(julc, path).getOutput()).contains("Configuration cache entry stored");
-        assertThat(run.apply(julc, path + java.io.File.pathSeparator + "/joust/elsewhere").getOutput()).contains("Configuration cache entry reused");
-        String aiken = "plugins { id 'org.julclang.joust' }\njoust { onchain = 'aiken' }\n";
-        assertThat(run.apply(aiken, path).getOutput()).contains("Configuration cache entry stored");
-        assertThat(run.apply(aiken, path + java.io.File.pathSeparator + "/joust/elsewhere").getOutput()).doesNotContain("Configuration cache entry reused");
+                    .withArguments(args).build();
+        }
     }
 
     /** #234 review C2: a --version that exits non-zero is no version (the processor then refuses the compiler, JSC1401). */

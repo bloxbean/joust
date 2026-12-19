@@ -33,9 +33,15 @@ class JoustAikenScriptTest {
         // A module as the JOUST build's are: a generateJsc task, then the script.
         Files.writeString(project.resolve("build.gradle"), """
                 plugins { id 'java' }
+                // Stands in for JscMain: creates the outputs the script declares as compileJava inputs.
                 tasks.register('generateJsc', JavaExec) { mainClass = 'none' }
                 apply from: '%s'
-                tasks.named('generateJsc') { enabled = false }
+                tasks.named('generateJsc') {
+                    def out = layout.buildDirectory.dir('generated/aiken')
+                    actions.clear()
+                    doLast { out.get().asFile.mkdirs() }
+                }
+                tasks.named('compileJava') { dependsOn 'generateJsc' }
                 """.formatted(System.getProperty("joust.aiken.script").replace("\\", "/")));
         Files.createDirectories(project.resolve("src/main/java"));
         Files.writeString(project.resolve("src/main/java/App.java"), "class App {}\n");
@@ -66,7 +72,8 @@ class JoustAikenScriptTest {
             assertTrue(r.getOutput().contains(bad.equals("broken") ? "--version exited with 3" : "not the pinned v1.1.23"), bad + ": " + r.getOutput());
         }
         // Not required: the module is skipped with a notice.
-        BuildResult skipped = runner("compileJava", "-Pjoust.aiken=tools/rc").build();
+        // (-P...=false: the test JVM's -Djoust.aiken.required=true can reach TestKit's daemon, and the script reads it.)
+        BuildResult skipped = runner("compileJava", "-Pjoust.aiken=tools/rc", "-Pjoust.aiken.required=false").build();
         assertTrue(skipped.getOutput().contains("SKIPPED"), skipped.getOutput());
         assertEquals(TaskOutcome.SKIPPED, skipped.task(":compileJava").getOutcome());
     }
