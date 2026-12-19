@@ -1,0 +1,221 @@
+package org.julclang.state.examples.dsl;
+
+import org.julclang.core.types.JulcList;
+import org.julclang.ledger.Interval;
+import org.julclang.ledger.IntervalBound;
+import org.julclang.ledger.IntervalBoundType;
+import org.julclang.ledger.TxOut;
+import org.julclang.ledger.Value;
+import org.julclang.state.api.Ctx;
+import org.julclang.state.api.Payout;
+import org.julclang.state.testkit.Attacks;
+import org.julclang.state.testkit.StateHarness;
+import org.julclang.state.testkit.TxModel;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigInteger;
+
+import static org.julclang.state.testkit.StateHarness.T0;
+import static org.julclang.state.testkit.StateHarness.WINDOW_MS;
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * ADR-0026 D10 (#234 review D1, D2): the transactions that decide the checks no M1 example decides alone, on the test-only
+ * contract {@code Probe} (src/probe/jsc). Each refused transaction is one the method itself accepts (the JVM computes its
+ * result), so that only the validator's check can refuse it: both validators must, and a mutant without the check does
+ * not. Each accepted one runs the attack suite too.
+ */
+class ProbeAikenTest {
+    static final byte[] OWNER = StateHarness.fill(28, 0xA1), OTHER = StateHarness.fill(28, 0xB2);
+    static final BigInteger ADA = BigInteger.valueOf(1_000_000), FUNDS = ADA.multiply(BigInteger.TEN);
+    /** The deadline of the live instance: after the harness window, so that late() is accepted in it. */
+    static final BigInteger DEADLINE = T0.add(WINDOW_MS).add(BigInteger.valueOf(60_000));
+
+    final StateHarness<Probe.State> h = AikenLegs.of(ProbeClient.SPEC);
+    final Probe.State s = new Probe.State(OWNER, BigInteger.ZERO, BigInteger.ZERO, new byte[0], DEADLINE);
+    final StateHarness.Live<Probe.State> live = h.live(s, FUNDS);
+
+    @BeforeAll
+    static void crypto() {
+        org.julclang.stdlib.Builtins.setCryptoProvider(new org.julclang.state.runtime.CclCryptoProvider());
+    }
+
+    /** An action's Ctx: its balance is the instance's funds (the input's lovelace less the deposit). */
+    Ctx ctx(BigInteger received) {
+        return h.ctx(OWNER, received, FUNDS);
+    }
+
+    /** A destroy's Ctx: its balance is the input's lovelace, deposit included. */
+    Ctx destroyCtx() {
+        return h.ctx(OWNER, BigInteger.ZERO, live.lovelace());
+    }
+
+    /** Accepted, with the attack suite and a token of another kind in the state UTxO refused ({@code next}: null for a destroy). */
+    void accepted(TxModel tx, Probe.State next) {
+        h.assertAccepted(tx);
+        Attacks.assertAllRejected(h, tx);
+        if (tx.kind != TxModel.Kind.CREATE) M1RefusalsAikenTest.kinds(h, tx, live, next, "a probe call");
+    }
+
+    @Test
+    void theCallsAsTheRuntimeBuildsThem_areAccepted() {
+        Ctx c0 = h.ctx(OWNER, BigInteger.ZERO, BigInteger.ZERO);
+        accepted(h.create(new ProbeValidator.CreateInstance(h.seed(), DEADLINE, c0), Probe.init(DEADLINE, c0), c0), null);
+        Ctx c = ctx(BigInteger.ZERO);
+        accepted(h.act(live, new ProbeValidator.Bump(c), Probe.bump(s, c), OWNER, c), Probe.bump(s, c));
+        Ctx paid = ctx(ADA);
+        accepted(h.act(live, new ProbeValidator.Give(paid), Probe.give(s, paid), OWNER, paid), Probe.give(s, paid));
+        accepted(h.act(live, new ProbeValidator.Note(c), Probe.note(s, c), OWNER, c), Probe.note(s, c));
+        byte[] three = {1, 2, 3};
+        accepted(h.act(live, new ProbeValidator.Store(three), Probe.store(s, three), null, null), Probe.store(s, three));
+        var take = Probe.take(s, ADA);
+        accepted(h.act(live, new ProbeValidator.Take(ADA), take.state(), take.payouts(), OWNER, null), take.state());
+        accepted(h.act(live, new ProbeValidator.Late(c), Probe.late(s, c), OWNER, c), Probe.late(s, c));
+        BigInteger part = ADA.multiply(BigInteger.valueOf(3));
+        Ctx d = destroyCtx();
+        accepted(h.destroy(live, new ProbeValidator.Split(part, BigInteger.ZERO, d), new ProbeValidator.BurnInstance(),
+                Probe.split(s, part, BigInteger.ZERO, d), OWNER, d), null);
+        // The window's width may be exactly maxValidityMs.
+        Ctx widest = new Ctx(OWNER, BigInteger.ZERO, FUNDS, T0, T0.add(BigInteger.valueOf(h.spec().maxValidityMs())));
+        Probe.State far = new Probe.State(OWNER, BigInteger.ZERO, BigInteger.ZERO, new byte[0], widest.validTo());
+        var farLive = h.live(far, FUNDS);
+        h.assertAccepted(h.act(farLive, new ProbeValidator.Bump(widest), Probe.bump(far, widest), OWNER, widest));
+    }
+
+    @Test
+    void aCallThatIsNotPayable_withLovelaceReceived_isRefused() {
+        // context.verify: received == 0 unless payable. The continuing output holds the input plus what was received.
+        Ctx c = ctx(ADA);
+        h.assertRejected(h.act(live, new ProbeValidator.Bump(c), Probe.bump(s, c), OWNER, c), "bump() is not payable");
+    }
+
+    @Test
+    void aPayableCall_withANegativeAmountReceived_isRefused() {
+        // context.verify: received >= 0 when payable (give() never reads it).
+        Ctx c = ctx(ADA.negate());
+        h.assertRejected(h.act(live, new ProbeValidator.Give(c), Probe.give(s, c), OWNER, c), "a negative amount received");
+    }
+
+    @Test
+    void aBalanceOtherThanTheInstances_isRefused() {
+        // context.verify: ctx.balance == the instance's funds (note() stores it; the continuing value is unchanged).
+        for (BigInteger lie : java.util.List.of(FUNDS.add(BigInteger.ONE), FUNDS.subtract(BigInteger.ONE), live.lovelace())) {
+            Ctx c = h.ctx(OWNER, BigInteger.ZERO, lie);
+            h.assertRejected(h.act(live, new ProbeValidator.Note(c), Probe.note(s, c), OWNER, c), "the balance " + lie);
+        }
+    }
+
+    @Test
+    void aWindowWiderThanMaxValidity_withTheCtxWidenedToMatch_isRefused() {
+        // context.verify: validTo - validFrom <= maxValidityMs. The Ctx and the transaction's range agree (the attack
+        // suite widens only the range, which starts_at refuses first).
+        BigInteger to = T0.add(BigInteger.valueOf(h.spec().maxValidityMs() + 1));
+        Ctx wide = new Ctx(OWNER, BigInteger.ZERO, FUNDS, T0, to);
+        Probe.State far = new Probe.State(OWNER, BigInteger.ZERO, BigInteger.ZERO, new byte[0], to);
+        var farLive = h.live(far, FUNDS);
+        h.assertRejected(h.act(farLive, new ProbeValidator.Bump(wide), Probe.bump(far, wide), OWNER, wide), "a window 1 ms too wide");
+        Ctx wideLate = new Ctx(OWNER, BigInteger.ZERO, FUNDS, T0, to);
+        h.assertRejected(h.act(farLive, new ProbeValidator.Late(wideLate), Probe.late(far, wideLate), OWNER, wideLate), "late, 1 ms too wide");
+    }
+
+    @Test
+    void aNextStateOverMaxDatumBytes_isRefused() {
+        // instance.continues: datum_fits(next) on an action (inits are covered by M1RefusalsAikenTest).
+        byte[] big = new byte[200];
+        h.assertRejected(h.act(live, new ProbeValidator.Store(big), Probe.store(s, big), null, null), "a state over 128 bytes");
+    }
+
+    @Test
+    void anActionLeavingLessThanTheDeposit_isRefused() {
+        // instance.continues: lovelace >= min_ada (I14: an action never spends the deposit).
+        BigInteger amount = FUNDS.add(BigInteger.ONE);
+        var take = Probe.take(s, amount);
+        h.assertRejected(h.act(live, new ProbeValidator.Take(amount), take.state(), take.payouts(), OWNER, null), "1 lovelace under the deposit");
+    }
+
+    @Test
+    void twoPayoutsToOneKey_paidOnlyTheLargerOne_areRefused() {
+        // payout.paid: the outputs to a key must hold the sum of its payouts, not each one alone.
+        BigInteger part = ADA.multiply(BigInteger.valueOf(3));
+        Ctx d = destroyCtx();
+        JulcList<Payout> payouts = Probe.split(s, part, BigInteger.ZERO, d);
+        TxModel tx = h.destroy(live, new ProbeValidator.Split(part, BigInteger.ZERO, d), new ProbeValidator.BurnInstance(), payouts, OWNER, d);
+        assertEquals(1, tx.payoutOutputs.size(), "the harness pays one key in one output");
+        int i = tx.payoutOutputs.get(0);
+        TxOut o = tx.outputs.get(i);
+        tx.outputs.set(i, new TxOut(o.address(), Value.lovelace(live.lovelace().subtract(part).max(part)), o.datum(), o.referenceScript()));
+        h.assertRejected(tx, "the outputs pay the larger payout only");
+    }
+
+    @Test
+    void aDestroyThatLeavesFundsUnallocated_isRefused() {
+        // The destroy arm's allocated check: the payouts total the input's lovelace plus what was received.
+        Ctx d = destroyCtx();
+        BigInteger part = ADA;
+        JulcList<Payout> payouts = Probe.split(s, part, BigInteger.ONE, d);   // the method returns: only the validator refuses
+        h.assertRejected(h.destroy(live, new ProbeValidator.Split(part, BigInteger.ONE, d), new ProbeValidator.BurnInstance(), payouts, OWNER, d),
+                "1 lovelace unallocated");
+    }
+
+    @Test
+    void theBeforeModifier_refusesAWindowEndingAfterTheDeadline() {
+        // context.ends_at_or_before (before deadline): validTo <= deadline.
+        Ctx c = ctx(BigInteger.ZERO);
+        Probe.State due = new Probe.State(OWNER, BigInteger.ZERO, BigInteger.ZERO, new byte[0], c.validTo().subtract(BigInteger.ONE));
+        var dueLive = h.live(due, FUNDS);
+        h.assertRejected(h.act(dueLive, new ProbeValidator.Late(c), Probe.late(due, c), OWNER, c), "the window ends 1 ms after the deadline");
+        Probe.State exact = new Probe.State(OWNER, BigInteger.ZERO, BigInteger.ZERO, new byte[0], c.validTo());
+        h.assertAccepted(h.act(h.live(exact, FUNDS), new ProbeValidator.Late(c), Probe.late(exact, c), OWNER, c));
+    }
+
+    @Test
+    void boundsOfAnotherShape_areRefused() {
+        // context.starts_at / ends_at: a closed lower and an open upper bound, as the ledger builds them. Other shapes are
+        // not on a Conway ledger, but the JuLC validator refuses them, so the Aiken one must (I2 on any data).
+        Ctx c = ctx(BigInteger.ZERO);
+        TxModel open = h.act(live, new ProbeValidator.Bump(c), Probe.bump(s, c), OWNER, c);
+        open.range = new Interval(new IntervalBound(new IntervalBoundType.Finite(c.validFrom()), false), open.range.to());
+        h.assertRejected(open, "an open lower bound");
+        TxModel closed = h.act(live, new ProbeValidator.Bump(c), Probe.bump(s, c), OWNER, c);
+        closed.range = new Interval(closed.range.from(), new IntervalBound(new IntervalBoundType.Finite(c.validTo()), true));
+        h.assertRejected(closed, "a closed upper bound");
+        // An upper bound 1 ms off the Ctx's validTo, the lower bound unchanged (the width stays within the maximum).
+        for (long delta : new long[]{-1, 1}) {
+            TxModel off = h.act(live, new ProbeValidator.Bump(c), Probe.bump(s, c), OWNER, c);
+            off.range = new Interval(off.range.from(), new IntervalBound(new IntervalBoundType.Finite(c.validTo().add(BigInteger.valueOf(delta))), false));
+            h.assertRejected(off, "an upper bound " + delta + " ms off validTo");
+        }
+    }
+
+    @Test
+    void anInitialStateOverMaxDatumBytes_isRefused() {
+        // The mint arm's datum_fits: init(deadline) stores any Int.
+        BigInteger huge = BigInteger.TWO.pow(1000);
+        Ctx c0 = h.ctx(OWNER, BigInteger.ZERO, BigInteger.ZERO);
+        h.assertRejected(h.create(new ProbeValidator.CreateInstance(h.seed(), huge, c0), Probe.init(huge, c0), c0), "an initial state over 128 bytes");
+    }
+
+    @Test
+    void aStrangerIsRefused() {
+        Ctx c = h.ctx(OTHER, BigInteger.ZERO, live.lovelace());   // a destroy's
+        var take = Probe.take(s, ADA);
+        h.assertRejected(h.act(live, new ProbeValidator.Take(ADA), take.state(), take.payouts(), OTHER, null), "take, signed by a stranger");
+        // The requires: the JVM refuses a stranger's bump, give and note, and so does each validator (the state unchanged).
+        Ctx a = h.ctx(OTHER, BigInteger.ZERO, FUNDS), paid = h.ctx(OTHER, ADA, FUNDS);
+        for (Object call : java.util.List.<Object>of(new ProbeValidator.Bump(a), new ProbeValidator.Give(paid), new ProbeValidator.Note(a))) {
+            Ctx cx = call instanceof ProbeValidator.Give g ? g.ctx() : a;
+            String key = call instanceof ProbeValidator.Bump ? "only the owner bumps" : call instanceof ProbeValidator.Give ? "only the owner gives" : "only the owner notes";
+            var refused = assertThrows(org.julclang.state.api.RequireException.class, () -> {
+                if (call instanceof ProbeValidator.Bump) Probe.bump(s, cx);
+                else if (call instanceof ProbeValidator.Give) Probe.give(s, cx);
+                else Probe.note(s, cx);
+            });
+            assertEquals(key, refused.getMessage());
+            AikenLegs.expecting(key, () -> h.assertRejected(h.act(live, call, s, OTHER, cx), key));
+        }
+        h.assertRejected(h.destroy(live, new ProbeValidator.Split(ADA, BigInteger.ZERO, c), new ProbeValidator.BurnInstance(),
+                Probe.split(s, ADA, BigInteger.ZERO, c), OTHER, c),
+                "split, signed by a stranger");
+    }
+}

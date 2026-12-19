@@ -55,15 +55,12 @@ public final class AikenCheckIds {
         }
     }
 
-    /** The validators of every contract in {@code generatedJava} (the jsc lowering's output), by contract name. */
-    public static Map<String, Generated> generate(Path generatedJava, Path emitted) {
-        var sources = new ArrayList<Path>();
-        try (var s = Files.walk(generatedJava)) {
-            s.filter(p -> p.toString().endsWith(".java")).forEach(sources::add);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        var irs = new LinkedHashMap<String, ContractIR>();
+    interface Reader {
+        void read(ContractIR ir, TypeElement type, javax.annotation.processing.ProcessingEnvironment env);
+    }
+
+    /** Reads every {@code @StateContract} of {@code sources} (javac {@code -proc:only}), as the processor does. */
+    static void read(List<Path> sources, Reader reader) {
         var capture = new AbstractProcessor() {
             @Override
             public Set<String> getSupportedAnnotationTypes() {
@@ -77,10 +74,10 @@ public final class AikenCheckIds {
 
             @Override
             public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment round) {
-                var reader = new ContractReader(processingEnv);
+                var contracts = new ContractReader(processingEnv);
                 for (TypeElement a : annotations) {
                     for (var e : round.getElementsAnnotatedWith(a)) {
-                        if (e instanceof TypeElement t) reader.read(t).ifPresent(ir -> irs.put(ir.name(), ir));
+                        if (e instanceof TypeElement t) contracts.read(t).ifPresent(ir -> reader.read(ir, t, processingEnv));
                     }
                 }
                 return false;
@@ -97,6 +94,35 @@ public final class AikenCheckIds {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /** A contract's transition program (ADR-0015 M4: the portable transitions), as generated from {@code source}. */
+    public record Transitions(String className, String source, List<String> methods, Map<String, List<String>> args) {}
+
+    /**
+     * The transition programs of {@code contracts} (simple names) from their lowered Java ({@code <dir>/<pkg path>/<name>.java}):
+     * the I6 comparison generates them from examples/dsl's lowering and from examples:dsl-aiken's (#234 review C8).
+     */
+    public static Map<String, Transitions> transitions(Path dir, String pkgPath, List<String> contracts) {
+        var sources = contracts.stream().map(c -> dir.resolve(pkgPath).resolve(c + ".java")).toList();
+        var out = new java.util.TreeMap<String, Transitions>();
+        read(sources, (ir, type, env) -> {
+            var t = org.julclang.state.processor.gen.TransitionsGenerator.generate(ir, type, env);
+            out.put(ir.name(), new Transitions(t.className(), t.source(), t.methods(), t.args()));
+        });
+        return out;
+    }
+
+    /** The validators of every contract in {@code generatedJava} (the jsc lowering's output), by contract name. */
+    public static Map<String, Generated> generate(Path generatedJava, Path emitted) {
+        var sources = new ArrayList<Path>();
+        try (var s = Files.walk(generatedJava)) {
+            s.filter(p -> p.toString().endsWith(".java")).forEach(sources::add);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        var irs = new LinkedHashMap<String, ContractIR>();
+        read(sources, (ir, type, env) -> irs.put(ir.name(), ir));
         var out = new LinkedHashMap<String, Generated>();
         irs.forEach((name, ir) -> {
             String fqcn = ir.packageName().isEmpty() ? name : ir.packageName() + "." + name;
