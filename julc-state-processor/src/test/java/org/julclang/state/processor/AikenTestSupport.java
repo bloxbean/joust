@@ -162,24 +162,37 @@ final class AikenTestSupport {
 
     /** Counter2's emitted files written into {@code emitted}; returns its Java source, marked with the binding's hash. */
     static String counter2(Path emitted) {
-        return counter2(emitted, binding -> binding);
+        return fixture("counter2", emitted, binding -> binding);
     }
 
     /** As above, with the binding file text changed by {@code edit} before it is hashed. */
     static String counter2(Path emitted, java.util.function.UnaryOperator<String> edit) {
-        String types = resource("aiken/counter2/types.ak");
-        String transitions = resource("aiken/counter2/transitions.ak");
-        write(emitted.resolve("lib/t/aiken/counter2/types.ak"), types);
-        write(emitted.resolve("lib/t/aiken/counter2/transitions.ak"), transitions);
-        String binding = edit.apply(resource("aiken/counter2/binding.json.txt")
-                .replace("@TYPES@", sha(types)).replace("@TRANSITIONS@", sha(transitions)));
-        write(emitted.resolve(AikenBindingReader.path("t.aiken.Counter2")), binding);
-        return counter2Java(sha(binding));
+        return fixture("counter2", emitted, edit);
     }
 
     /** Counter2's Java, marked with {@code sha} (null: unmarked). */
     static String counter2Java(String sha) {
-        String java = resource("aiken/counter2/Counter2.java.txt");
+        return marked(resource("aiken/counter2/Counter2.java.txt"), sha);
+    }
+
+    /**
+     * The fixture {@code aiken/<name>/} (contract {@code t.aiken.<Name>}, module {@code t/aiken/<name>}): its Aiken modules
+     * and binding (changed by {@code edit} before it is hashed) written into {@code emitted}; returns its marked Java.
+     */
+    static String fixture(String name, Path emitted, java.util.function.UnaryOperator<String> edit) {
+        String contract = Character.toUpperCase(name.charAt(0)) + name.substring(1);
+        String types = resource("aiken/" + name + "/types.ak");
+        String transitions = resource("aiken/" + name + "/transitions.ak");
+        write(emitted.resolve("lib/t/aiken/" + name + "/types.ak"), types);
+        write(emitted.resolve("lib/t/aiken/" + name + "/transitions.ak"), transitions);
+        String binding = edit.apply(resource("aiken/" + name + "/binding.json.txt")
+                .replace("@TYPES@", sha(types)).replace("@TRANSITIONS@", sha(transitions)));
+        write(emitted.resolve(AikenBindingReader.path("t.aiken." + contract)), binding);
+        return marked(resource("aiken/" + name + "/" + contract + ".java.txt"), sha(binding));
+    }
+
+    /** {@code java} with its {@code @MARKER@} line replaced by the Aiken marker and {@code sha} (null: removed). */
+    static String marked(String java, String sha) {
         return sha == null ? java.replace(" * @MARKER@\n", "") : java.replace("@MARKER@", AikenBackend.AIKEN_MARKER + " " + sha);
     }
 

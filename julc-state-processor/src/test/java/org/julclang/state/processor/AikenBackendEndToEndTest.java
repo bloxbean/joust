@@ -33,15 +33,47 @@ class AikenBackendEndToEndTest {
     record Built(AikenTestSupport.Result result, Path work, Path emitted, String java) {}
 
     static Built build(boolean traces) {
+        return build("counter2", traces);
+    }
+
+    static Built build(String fixture, boolean traces) {
         Path aiken = AikenTestSupport.aiken();
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
         Path work = AikenTestSupport.tempDir("joust-aiken-work-");
-        String java = AikenTestSupport.counter2(emitted);
+        String java = AikenTestSupport.fixture(fixture, emitted, s -> s);
+        String contract = Character.toUpperCase(fixture.charAt(0)) + fixture.substring(1);
         var options = new java.util.ArrayList<>(List.of("-Ajoust.onchain=aiken", "-Ajoust.aiken.emitted=" + emitted,
                 "-Ajoust.aiken.compiler=" + aiken, "-Ajoust.aiken.work=" + work));
         if (traces) options.add("-Ajoust.traces=true");
-        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Counter2.java", java)), options);
+        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", java)), options);
         return new Built(r, work, emitted, java);
+    }
+
+    /** I3 over a built fixture: the generator's emitted checks equal the recorded ones, as sets, per arm. */
+    static void assertCheckParity(Built b, String contract) throws Exception {
+        ContractIR ir = AikenTestSupport.ir("t/aiken/" + contract + ".java", b.java());
+        var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken." + contract))));
+        var gen = AikenValidatorGenerator.generate(ir, binding, false);
+        var recorded = ValidatorGenerator.checks(ir);
+        assertEquals(recorded.keySet(), gen.emitted().keySet());
+        for (var e : recorded.entrySet()) {
+            assertEquals(new TreeSet<>(e.getValue()), new TreeSet<>(gen.emitted().get(e.getKey())), e.getKey());
+        }
+        assertEquals(gen.source(), Files.readString(b.work().resolve("project/" + gen.path())));
+    }
+
+    @Test
+    void timed_payableTimeWindowAndPayingAction_buildWithAiken() throws Exception {
+        Built b = build("timed", false);
+        assertTrue(b.result().success(), b.result().errors().toString());
+        assertTrue(Files.exists(b.result().out().resolve("META-INF/plutus/TimedValidator.plutus.json")));
+        String ak = Files.readString(b.work().resolve("project/validators/timed.ak"));
+        assertTrue(ak.contains("context.starts_at_or_after(self.validity_range, current.start)"), ak);
+        assertTrue(ak.contains("context.ends_at_or_before(self.validity_range, current.end)"), ak);
+        assertTrue(ak.contains("context.verify(ctx, self, in_lovelace - min_ada, True, max_validity_ms)"), ak);
+        assertTrue(ak.contains("in_lovelace + ctx.received - payout.total(payouts)"), ak);
+        assertTrue(ak.contains("instance.exact_value(output.value, policy, id, min_ada + ctx.received)"), ak);
+        assertCheckParity(b, "Timed");
     }
 
     @Test
@@ -82,15 +114,7 @@ class AikenBackendEndToEndTest {
         assertEquals(Map.of("backend", "aiken"), xj.get("onchain"));
 
         // I3: the checks the Aiken validator emits equal, as sets, those the JuLC validator records, arm by arm.
-        ContractIR ir = AikenTestSupport.ir("t/aiken/Counter2.java", b.java());
-        var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken.Counter2"))));
-        var gen = AikenValidatorGenerator.generate(ir, binding, false);
-        var recorded = ValidatorGenerator.checks(ir);
-        assertEquals(recorded.keySet(), gen.emitted().keySet());
-        for (var e : recorded.entrySet()) {
-            assertEquals(new TreeSet<>(e.getValue()), new TreeSet<>(gen.emitted().get(e.getKey())), e.getKey());
-        }
-        assertEquals(gen.source(), Files.readString(b.work().resolve("project/validators/counter2.ak")));
+        assertCheckParity(b, "Counter2");
     }
 
     @Test
