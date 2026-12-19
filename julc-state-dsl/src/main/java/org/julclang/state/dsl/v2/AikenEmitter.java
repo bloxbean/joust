@@ -94,10 +94,16 @@ final class AikenEmitter {
         var functions = new ArrayList<Function>();
         boolean outcome = false;
         for (Ir.Method m : p.methods()) {
+            int from = body.length();
             functions.add(method(m, body));
+            shallow(body.substring(from), m.pos());
             if (m.kind() == Ir.Kind.ACTION && "Outcome".equals(Effects.actionRecord(p, m))) outcome = true;
         }
-        for (Ir.Fn f : p.fns()) fn(f, body);
+        for (Ir.Fn f : p.fns()) {
+            int from = body.length();
+            fn(f, body);
+            shallow(body.substring(from), f.pos());
+        }
         for (String h : helpers.values()) body.append(h);
         String types = types(outcome);
         String transitions = header("transitions", "one function per init, action, destroy and view of the .jsc, in source order,"
@@ -131,6 +137,48 @@ final class AikenEmitter {
 
     private String mark(Syntax.Pos pos) {
         return file + ":" + pos.line() + ":" + pos.col();
+    }
+
+    /**
+     * The deepest nesting of blocks and brackets a generated function may have (C19, review r3 on #229). Aiken v1.1.23
+     * parses and compiles nesting by recursion: a chain of 400 failing {@code else if} conditions (depth 403) compiles
+     * and runs under {@code aiken check -D}, 600 overflows a compiler thread's stack. Most nesting is the source's own,
+     * but a chain of {@code else if}s whose conditions can fail, or of {@code &&}/{@code ||} whose right sides can, nests
+     * one level per element in Aiken; 128 leaves a wide margin.
+     */
+    static final int MAX_DEPTH = 128;
+
+    /**
+     * Refused ({@link AikenGate#tooDeep}) when {@code code} (one generated function) nests deeper than {@link #MAX_DEPTH}: at the last statement
+     * mark ({@code // File.jsc:L:C}) before the limit is crossed, else at {@code pos}. Comments and strings are skipped.
+     */
+    private void shallow(String code, Syntax.Pos pos) {
+        int depth = 0, max = 0;
+        Syntax.Pos at = null;
+        String mark = "// " + file + ":";
+        for (int i = 0; i < code.length(); i++) {
+            char c = code.charAt(i);
+            if (c == '/' && code.startsWith("//", i)) {
+                int end = code.indexOf('\n', i);
+                if (end < 0) end = code.length();
+                if (code.startsWith(mark, i) && depth <= MAX_DEPTH) {
+                    String[] lc = code.substring(i + mark.length(), end).strip().split(":");
+                    if (lc.length == 2 && lc[0].matches("\\d+") && lc[1].matches("\\d+"))
+                        at = new Syntax.Pos(Integer.parseInt(lc[0]), Integer.parseInt(lc[1]));
+                }
+                i = end;
+            } else if (c == '"') {
+                for (i++; i < code.length() && code.charAt(i) != '"'; i++) if (code.charAt(i) == '\\') i++;
+            } else if (c == '{' || c == '(' || c == '[') {
+                max = Math.max(max, ++depth);
+            } else if (c == '}' || c == ')' || c == ']') {
+                depth--;
+            }
+        }
+        if (max > MAX_DEPTH) {
+            Syntax.Pos where = at != null ? at : pos != null ? pos : new Syntax.Pos(1, 1);
+            throw AikenGate.tooDeep(where, max, MAX_DEPTH);
+        }
     }
 
     // ------------------------------------------------------------------ types.ak
@@ -535,8 +583,9 @@ final class AikenEmitter {
         }
 
         Seq child() {
-            // Indentation stops growing past 24 levels: deep nesting (a long else-if chain) stays linear in size (C14).
-            return new Seq(ind.length() >= 48 ? ind : ind + "  ");
+            // Past the nesting limit the function is refused ({@link #shallow}); indentation stops growing there, so a
+            // chain of thousands of levels does not cost quadratic memory before that refusal.
+            return new Seq(ind.length() > 2 * MAX_DEPTH + 8 ? ind : ind + "  ");
         }
 
         void line(String s) {

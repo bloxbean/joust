@@ -185,6 +185,28 @@ class JscV2AikenCompileTest {
     }
 
     /**
+     * C19 (review r3 on #229): a function at the backend's nesting limit ({@link AikenEmitter#MAX_DEPTH}: a chain of
+     * else-ifs whose conditions can fail, one level each) compiles under {@code aiken check -D} and runs, both through
+     * the first branch and past every condition. One more level is refused by the gate (JscV2AikenGateTest).
+     */
+    @Test
+    void theDeepestNestingTheGateAllowsCompilesAndRuns(@TempDir Path dir) throws Exception {
+        var a = JscV2.lowerAiken(JscV2AikenGateTest.chain(JscV2AikenGateTest.DEEPEST), "Deep.jsc");
+        String key = "#\"" + "ab".repeat(28) + "\"";
+        String state = "o(State { owner: " + key + ", n: 7 })";
+        String tests = "use " + a.modulePath() + "/transitions as t\nuse " + a.modulePath() + "/types.{State}\n\n" + OPAQUE
+                + "test first_branch() {\n  t.go(" + state + ", o(0)).n == 0\n}\n\n"
+                + "test past_every_condition() {\n  t.go(" + state + ", o(1000000)).n == 1000000\n}\n";
+        project(dir, List.of(a), Map.of("lib/deeptest.ak", tests));
+        var report = check(dir, false, "-D");
+        int ran = 0;
+        @SuppressWarnings("unchecked")
+        var modules = (List<Map<String, Object>>) report.get("modules");
+        for (var m : modules) if ("deeptest".equals(m.get("name"))) ran = ((List<?>) m.get("tests")).size();
+        assertEquals(2, ran);
+    }
+
+    /**
      * E9 (review r2 on #229): forcing a value costs a constant amount, whatever its size. {@code expect t == t} walked the
      * value, so a recursion over a list was quadratic ({@code build(400)} went from 0.55 G to 23.6 G CPU, over the 10 G
      * per-transaction limit). The same module without its forces (they are what keep the evaluation order, and the
@@ -301,6 +323,21 @@ class JscV2AikenCompileTest {
         assertTrue(report.refused >= 1000 && report.byMessage.size() >= 20, report.toString());
     }
 
+    /**
+     * The forcing under {@code -t silent} (review r3 note): with no traces, Aiken's optimizer has the most freedom to
+     * drop or move a binding, so the verdicts of the random programs must still agree (refusal messages are not traced).
+     */
+    @Test
+    void verdictsAgreeUnderSilentTraces(@TempDir Path dir) throws Exception {
+        var sources = new LinkedHashMap<String, String>();
+        long seed = Long.getLong("jsc.aikenSeed", 20261220L) + 1000;
+        for (int i = 0; i < PROGRAMS / 2; i++) sources.put("S" + i + ".jsc", RandomJsc.program(seed + i, i));
+        var report = differential(keep(dir, "silent"), sources, PROGRAM_CASES, "silent");
+        report.print(PROGRAMS / 2 + " random programs under -t silent (seed " + seed + ")");
+        report.assertAgreement();
+        assertTrue(report.refused >= 500, report.toString());
+    }
+
     private static Path keep(Path dir, String name) throws IOException {
         String k = System.getProperty("jsc.aikenKeep");
         return k == null ? dir : Files.createDirectories(Path.of(k, name));
@@ -359,6 +396,11 @@ class JscV2AikenCompileTest {
      * value, or (a {@code fail} test) refuses with the interpreter's message.
      */
     static Report differential(Path dir, Map<String, String> sources, int cases) throws Exception {
+        return differential(dir, sources, cases, "compact");
+    }
+
+    /** The differential run under trace level {@code traces}; under {@code silent} only verdicts and values are compared. */
+    static Report differential(Path dir, Map<String, String> sources, int cases, String traces0) throws Exception {
         var report = new Report();
         var lowered = new ArrayList<JscV2.AikenLowered>();
         var tests = new LinkedHashMap<String, String>();
@@ -446,7 +488,7 @@ class JscV2AikenCompileTest {
             tests.put("lib/" + mod + ".ak", body.toString());
         }
         project(dir, lowered, tests);
-        var json = check(dir, true, "-t", "compact");
+        var json = check(dir, true, "-t", traces0);
         @SuppressWarnings("unchecked")
         var modules = (List<Map<String, Object>>) json.get("modules");
         for (var m : modules) {
@@ -462,7 +504,7 @@ class JscV2AikenCompileTest {
                     continue;
                 }
                 String want = traces.get(key);
-                if (want == null) continue;
+                if (want == null || traces0.equals("silent")) continue;
                 @SuppressWarnings("unchecked")
                 var got = (List<String>) t.get("traces");
                 report.compared++;

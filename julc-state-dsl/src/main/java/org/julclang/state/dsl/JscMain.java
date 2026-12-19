@@ -4,7 +4,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -52,44 +54,105 @@ public final class JscMain {
 
     /**
      * ADR-0026 D1: why {@code --onchain}/{@code --aiken-out} are not a valid pair (null when they are): {@code aiken}
-     * needs an Aiken output directory apart from the Java one (each is cleaned), {@code julc} (the default) takes none.
+     * needs an Aiken output directory, {@code julc} (the default) takes none.
      */
-    static String onchainUsage(String onchain, Path aikenOut, Path out, Path src) {
+    static String onchainUsage(String onchain, Path aikenOut) {
         if (onchain != null && !onchain.equals("julc") && !onchain.equals("aiken")) return "--onchain is julc or aiken, not " + onchain;
         boolean aiken = "aiken".equals(onchain);
         if (aiken && aikenOut == null) return "--onchain aiken needs --aiken-out <dir>";
         if (!aiken && aikenOut != null) return "--aiken-out is only for --onchain aiken";
-        if (!aiken) return null;
-        // The paths as the file system resolves them ({@link #real}), the ones the run then reads and cleans (C2, C11):
-        // the Aiken output is cleaned before the sources are read, so it may not be, contain or sit inside them.
-        if (aikenOut == null || out == null || src == null) return "--aiken-out, the output and the source directory must resolve";
-        if (aikenOut.startsWith(out) || out.startsWith(aikenOut)) return "--aiken-out and the output directory must not contain each other";
-        if (aikenOut.startsWith(src) || src.startsWith(aikenOut)) return "--aiken-out and the source directory must not contain each other";
         return null;
     }
 
     /**
-     * {@code p} as the file system resolves it: its longest existing prefix through {@code toRealPath} (links followed,
-     * {@code ..} after a link meaning the link target's parent, the volume's own spelling), then the rest, which does not
-     * exist yet (so holds no link) and is normalised. Never normalised before the file system has seen it (C11: {@code
-     * link/../src} is the target's sibling, not {@code ./src}). Null when it cannot be resolved: the caller refuses.
+     * ADR-0026 D1, a friendly early error under {@code aiken} (null when there is none): the Aiken output, the Java
+     * output and the sources, each as {@code toRealPath} has it (the outputs exist by now), may not contain one another.
+     * Safety does not rest on it: the Aiken output is cleaned only of the files its manifest lists ({@link AikenOut}).
      */
-    static Path real(Path p) {
-        Path abs = p.toAbsolutePath();
-        Path root = abs.getRoot();
-        int n = abs.getNameCount();
-        for (int k = n; k >= 0; k--) {
-            Path prefix = k == 0 ? root : root.resolve(abs.subpath(0, k));
-            if (!Files.exists(prefix)) continue;
-            try {
-                Path r = prefix.toRealPath();
-                for (int i = k; i < n; i++) r = r.resolve(abs.getName(i).toString());
-                return r.normalize();
-            } catch (IOException e) {
-                return null;
-            }
-        }
+    static String overlap(Path aikenOut, Path out, Path src) {
+        if (aikenOut.startsWith(out) || out.startsWith(aikenOut)) return "--aiken-out and the output directory must not contain each other";
+        if (src != null && (aikenOut.startsWith(src) || src.startsWith(aikenOut))) return "--aiken-out and the source directory must not contain each other";
+        if (src != null && (out.startsWith(src) || src.startsWith(out))) return "the output and the source directory must not contain each other";
         return null;
+    }
+
+    /**
+     * ADR-0026 D3a (review r3 on #229, C15–C18, E12): the Aiken output directory, cleaned only of what jsc wrote there.
+     * Each run lists the files it writes in {@value #AIKEN_MANIFEST} (created exclusively, never through a link). The
+     * next run deletes only the regular files that list names, each inside the directory by {@code toRealPath}, then the
+     * directories they leave empty. A directory that is not empty and has no manifest is refused, and nothing deleted:
+     * no recursive delete, and nothing depends on how a path is spelled.
+     */
+    static final class AikenOut {
+        static final String AIKEN_MANIFEST = ".joust-aiken-out";
+        private static final String HEADER = "# The files jsc wrote here (ADR-0026 D3a); the next run deletes them. Do not edit.";
+        final Path root;
+        private final List<Path> stale;
+        private final Path manifest;
+
+        private AikenOut(Path root, List<Path> stale) {
+            this.root = root;
+            this.stale = stale;
+            this.manifest = root.resolve(AIKEN_MANIFEST);
+        }
+
+        /** Creates the directory if missing and checks it; deletes nothing. Throws {@link JscException} on a refusal. */
+        static AikenOut open(Path dir) throws IOException {
+            Path root;
+            try {
+                Files.createDirectories(dir);
+                root = dir.toRealPath();
+            } catch (IOException e) {
+                throw new JscException(1, 1, "--aiken-out " + dir + " is not a directory jsc can create or resolve (" + e + ")");
+            }
+            Path m = root.resolve(AIKEN_MANIFEST);
+            var stale = new ArrayList<Path>();
+            if (!Files.exists(m, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                try (Stream<Path> l = Files.list(root)) {
+                    if (l.findAny().isPresent()) throw new JscException(1, 1, "--aiken-out " + root + " is not empty and has no "
+                            + AIKEN_MANIFEST + " (jsc did not write it): name a new or empty directory; nothing was deleted");
+                }
+                return new AikenOut(root, stale);
+            }
+            if (!Files.isRegularFile(m, java.nio.file.LinkOption.NOFOLLOW_LINKS)) throw new JscException(1, 1, m + " is not a regular file; nothing was deleted");
+            for (String line : Files.readAllLines(m)) {
+                if (line.isBlank() || line.startsWith("#")) continue;
+                Path rel = Path.of(line);
+                boolean plain = !rel.isAbsolute() && rel.getNameCount() > 0;
+                for (Path part : rel) plain &= !part.toString().equals("..") && !part.toString().equals(".") && !part.toString().isEmpty();
+                if (!plain) throw new JscException(1, 1, m + " names " + line + ", which is not a plain relative path; nothing was deleted");
+                Path f = root.resolve(rel);
+                if (!Files.exists(f, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                if (!Files.isRegularFile(f, java.nio.file.LinkOption.NOFOLLOW_LINKS) || !f.toRealPath().equals(f))
+                    throw new JscException(1, 1, f + " (listed in " + AIKEN_MANIFEST + ") is not a regular file in " + root + " any more; nothing was deleted");
+                stale.add(f);
+            }
+            return new AikenOut(root, stale);
+        }
+
+        /** Deletes the files of the last run and the directories they leave empty, then starts the new manifest. */
+        void clean() throws IOException {
+            var dirs = new TreeSet<Path>(Comparator.comparingInt(Path::getNameCount).reversed().thenComparing(Comparator.naturalOrder()));
+            for (Path f : stale) {
+                Files.deleteIfExists(f);
+                for (Path d = f.getParent(); d != null && !d.equals(root) && d.startsWith(root); d = d.getParent()) dirs.add(d);
+            }
+            for (Path d : dirs) {
+                if (!Files.isDirectory(d, java.nio.file.LinkOption.NOFOLLOW_LINKS) || !d.toRealPath().equals(d)) continue;
+                try (Stream<Path> l = Files.list(d)) {
+                    if (l.findAny().isPresent()) continue;
+                }
+                Files.delete(d);
+            }
+            Files.deleteIfExists(manifest);
+            Files.writeString(manifest, HEADER + "\n", java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE);
+        }
+
+        /** Lists {@code f} (under the root) in the manifest, before it is written. */
+        void record(Path f) throws IOException {
+            String rel = root.relativize(f).toString().replace('\\', '/');
+            Files.writeString(manifest, rel + "\n", java.nio.file.StandardOpenOption.APPEND, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        }
     }
 
     /** A located warning: line and column in the .jsc file, and its stable code (D12). */
@@ -829,7 +892,7 @@ public final class JscMain {
         for (int i = 0; i < args.length; i++) {
             if (args[i].equals("--java-libraries") && i + 1 < args.length) javaDir = Path.of(args[++i]);
             else if (args[i].equals("--onchain") && i + 1 < args.length) onchain = args[++i];
-            else if (args[i].equals("--aiken-out") && i + 1 < args.length) aikenOut = Path.of(args[++i]);   // resolved below (C11)
+            else if (args[i].equals("--aiken-out") && i + 1 < args.length) aikenOut = Path.of(args[++i]);   // opened below (AikenOut)
             else if (args[i].equals("--lock") && i + 1 < args.length) lock = Path.of(args[++i]);   // J12: joust.lock
             else if (args[i].equals("--accept-lock")) acceptLock = true;
             else rest.add(args[i]);
@@ -857,18 +920,26 @@ public final class JscMain {
         Path src = Path.of(args[0]);
         // Codex C15 (r3): one normalised, absolute root for resolution, containment and collisions (./out is out).
         Path out = Path.of(args[1]).toAbsolutePath().normalize();
-        if ("aiken".equals(onchain) && aikenOut != null) {
-            // ADR-0026 (C2, C11): under aiken, one resolved path each for the sources, the Java and the Aiken output: the
-            // containment check, the discovery of the sources and the cleaning all use these.
-            src = real(src);
-            aikenOut = real(aikenOut);
+        String onchainUsage = onchainUsage(onchain, aikenOut);
+        boolean aiken = "aiken".equals(onchain);
+        AikenOut aikenDir = null;
+        if (onchainUsage == null && aiken) {
+            // ADR-0026 D1, D3a: both outputs exist from here on, so toRealPath names each exactly (links, .., case).
+            try {
+                aikenDir = AikenOut.open(aikenOut);
+                Files.createDirectories(out);
+                onchainUsage = overlap(aikenDir.root, out.toRealPath(), Files.exists(src) ? src.toRealPath() : null);
+            } catch (JscException e) {
+                onchainUsage = e.getMessage();
+            } catch (IOException e) {
+                onchainUsage = "the output " + out + " cannot be created or resolved (" + e + ")";
+            }
+            if (aikenDir != null) aikenOut = aikenDir.root;
         }
-        String onchainUsage = onchainUsage(onchain, aikenOut, "aiken".equals(onchain) && aikenOut != null ? real(out) : out, src);
         if (onchainUsage != null) {
             System.err.println("usage: JscMain <srcDir> <outDir> [--onchain julc | --onchain aiken --aiken-out <dir>]: " + onchainUsage);
             return 2;
         }
-        boolean aiken = "aiken".equals(onchain);
         List<Path> files = new ArrayList<>();
         if (Files.isDirectory(src)) {
             try (Stream<Path> s = Files.walk(src)) {
@@ -893,8 +964,9 @@ public final class JscMain {
         var used = new java.util.TreeMap<String, org.julclang.state.dsl.v2.JscV2.LibraryUse>();
         // Start clean: a deleted or renamed .jsc must not leave a stale contract behind.
         cleanDirectory(out, true);
-        // ADR-0026 D3a: so is the Aiken output (a module or binding file of a deleted contract would pair with nothing).
-        if (aiken) cleanDirectory(aikenOut, true);
+        // ADR-0026 D3a: so is the Aiken output (a module or binding file of a deleted contract would pair with nothing),
+        // of the files the last run listed only.
+        if (aiken) aikenDir.clean();
         var aikenWritten = new java.util.HashSet<Path>();
         // ADR-0018 D9 (review r2: S2, S3, F5): the certified sources of the java: libraries the contracts use are written
         // beside the generated Java, and only they are compiled into the project (never a library jar's other sources).
@@ -950,6 +1022,7 @@ public final class JscMain {
                 Files.createDirectories(target.getParent());
                 Files.writeString(target, java);
                 for (var e : aikenFiles.entrySet()) {
+                    aikenDir.record(e.getKey());
                     Files.createDirectories(e.getKey().getParent());
                     Files.writeString(e.getKey(), e.getValue());
                 }

@@ -73,6 +73,14 @@ final class AikenGate {
                 + "); or build with onchain = julc");
     }
 
+    /** JSC1400 at {@code pos}: the generated Aiken would nest {@code depth} levels, past {@code max} (C19, {@link AikenEmitter#MAX_DEPTH}). */
+    static JscException tooDeep(Pos pos, int depth, int max) {
+        Pos at = pos == null ? new Pos(1, 1) : pos;
+        return new JscException(at.line(), at.col(), "JSC1400", "nesting too deep for the Aiken backend: " + depth + " > " + max
+                + " levels of blocks and brackets in the generated Aiken (Aiken v1.1.23 overflows its stack on deep nesting);"
+                + " split it into fns, or build with onchain = julc");
+    }
+
     /** JSC1402 at {@code pos}: a {@code java:} import or a call of one. */
     static JscException javaImport(Pos pos, String what) {
         Pos at = pos == null ? new Pos(1, 1) : pos;

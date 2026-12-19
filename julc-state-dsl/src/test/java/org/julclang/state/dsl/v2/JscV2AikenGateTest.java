@@ -68,6 +68,45 @@ class JscV2AikenGateTest {
         assertTrue(e.getMessage().contains("(ADR-0026 M2)"), e.getMessage());
     }
 
+    /**
+     * A contract whose action has an {@code if} and then {@code n} {@code else if}s whose conditions can fail (a division
+     * by the argument): each nests one level deeper in Aiken (C14, C19).
+     */
+    static String chain(int n) {
+        var src = new StringBuilder("""
+                jsc 1
+                package t.deep
+                contract Deep {
+                  state { owner: Key, n: Int }
+                  init() { return { owner: caller, n: 0 } }
+                  action go(z: Int) {
+                    if z == 0 { require(true, "zero") }
+                """);
+        for (int i = 0; i < n; i++) src.append("    else if 1 / z == ").append(i + 2).append(" { require(true, \"ok\") }\n");
+        src.append("    else { require(true, \"none\") }\n    return { ...state, n: z }\n  }\n}\n");
+        return src.toString();
+    }
+
+    /** The longest such chain inside {@link AikenEmitter#MAX_DEPTH} (the function body and the {@code expect if} add three). */
+    static final int DEEPEST = AikenEmitter.MAX_DEPTH - 3;
+
+    @Test
+    void nestingDeeperThanTheLimitIsRefused() {
+        // C19 (review r3 on #229): Aiken v1.1.23 overflows its stack on deep nesting (600 levels), so the backend refuses
+        // a function nested deeper than MAX_DEPTH, at the statement where the limit is crossed. 6,000 branches lower
+        // without a StackOverflowError (C14) to this refusal.
+        assertDoesNotThrow(() -> JscV2.lowerAiken(chain(DEEPEST), "Deep.jsc"));
+        for (int n : new int[] {DEEPEST + 1, 6000}) {
+            var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(chain(n), "Deep.jsc"));
+            String f = e.format("Deep.jsc");
+            assertEquals("JSC1400", e.code, f);
+            // At the statement where the limit is crossed: around the 126th branch, whatever follows it.
+            int line = Integer.parseInt(f.split(":")[1]);
+            assertTrue(f.startsWith("Deep.jsc:") && line > 7 && line <= 8 + AikenEmitter.MAX_DEPTH, f);
+            assertTrue(f.contains("error[JSC1400]: nesting too deep for the Aiken backend: " + (n + 3) + " > " + AikenEmitter.MAX_DEPTH), f);
+        }
+    }
+
     @Test
     void anEventDeclarationIsRefusedWithoutAnEmit() {
         // C10: declared events are the checker's Event enum; with no emit statement they once passed the gate.
