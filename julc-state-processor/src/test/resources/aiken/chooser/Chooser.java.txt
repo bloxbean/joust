@@ -1,0 +1,27 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.state.api.*;
+
+/**
+ * Test fixture (ADR-0026 M1, review C17): an enum whose variants are named False and True, one with a field, so a wire
+ * check that took a sum titled False/True for a Bool would refuse it.
+ * @MARKER@
+ */
+@StateContract
+public class Chooser {
+    public record State(byte[] owner, BigInteger n) {}
+    public sealed interface Choice permits False, True {}
+    public record False(BigInteger n) implements Choice {}
+    public record True() implements Choice {}
+
+    @Init
+    public static State init(byte[] owner) {
+        return new State(owner, BigInteger.ZERO);
+    }
+
+    @Action @SignedBy("owner")
+    public static State choose(State s__, Choice c) {
+        return new State(s__.owner(), c instanceof False f ? f.n() : BigInteger.ONE);
+    }
+}

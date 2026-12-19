@@ -279,6 +279,33 @@ class AikenBackendEndToEndTest {
         assertTrue(b.result().hasError("error[JSC1405]") && b.result().hasError("gives the tag 0 to Ranged.Second"), b.result().errors().toString());
     }
 
+    // ---- review C17/C18: the wire walk decides kinds from the Java side; tags are explicit and in range
+
+    @Test
+    void anEnumWithVariantsNamedFalseAndTrue_buildsWithAiken() throws Exception {
+        // Review C17: Choice { False { n: Int }, True } is the contract's enum, not a Bool.
+        Built b = build("chooser", false);
+        assertTrue(b.result().success(), b.result().errors().toString());
+        assertCheckParity(b, "Chooser");
+    }
+
+    @Test
+    void aBindingGivingTwoVariantsTheSameTag_isJsc1405() {
+        Built b = build("ranged", false, s -> s.replace("\"constructor\": \"First\", \"tag\": 0", "\"constructor\": \"First\", \"tag\": 1"),
+                s -> s, s -> s, null);
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("error[JSC1405]") && b.result().hasError("gives two variants of Pick the tag 1"), b.result().errors().toString());
+    }
+
+    @Test
+    void aBindingTagBeyondInt_isRefusedBeforeItIsNarrowed() {
+        // Review C18: 4294967296 narrowed to an int is 0, First's tag; it must be refused as it stands.
+        Built b = build("ranged", false, s -> s.replace("\"constructor\": \"First\", \"tag\": 0", "\"constructor\": \"First\", \"tag\": 4294967296"),
+                s -> s, s -> s, null);
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("variant tag 4294967296 is not a natural number in range"), b.result().errors().toString());
+    }
+
     @Test
     void aWireCheckFailure_keepsTheTemporaryProjectItNames() throws Exception {
         // Review C16: without a work option, the project named in the diagnostic still exists after the compile.
