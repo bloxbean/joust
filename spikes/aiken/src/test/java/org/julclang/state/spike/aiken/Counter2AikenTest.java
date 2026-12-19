@@ -64,6 +64,31 @@ class Counter2AikenTest {
         report(julc, aiken);
     }
 
+    /**
+     * Malformed redeemers (not something the generated client builds): how strictly each script decodes them. Printed,
+     * not asserted: the spike reports the difference (docs/research/aiken-backend-spike.md, encodings).
+     */
+    @Test
+    void malformedRedeemers() {
+        for (var spec : java.util.List.of(JULC, AIKEN)) {
+            var h = StateHarness.of(spec);
+            var live = h.live(new Counter2.State(n(4), OWNER), BigInteger.ZERO);
+            var next = new Counter2.State(n(9), OWNER);
+            var cases = new LinkedHashMap<String, org.julclang.core.PlutusData>();
+            cases.put("Increment with an extra field", org.julclang.core.PlutusData.constr(0, org.julclang.core.PlutusData.integer(5),
+                    org.julclang.core.PlutusData.integer(99)));
+            cases.put("constructor 7 (no such call)", org.julclang.core.PlutusData.constr(7, org.julclang.core.PlutusData.integer(5)));
+            cases.put("Reset with a field", org.julclang.core.PlutusData.constr(1, org.julclang.core.PlutusData.integer(5)));
+            var line = new StringBuilder("[aiken spike] malformed redeemers, " + (spec == JULC ? "julc " : "aiken") + ":");
+            for (var e : cases.entrySet()) {
+                var tx = h.act(live, e.getValue(), e.getKey().startsWith("Reset") ? new Counter2.State(BigInteger.ZERO, OWNER) : next,
+                        OWNER, null);
+                line.append("  ").append(e.getKey()).append(" -> ").append(h.evaluate(tx).accepted() ? "ACCEPTED" : "refused");
+            }
+            System.out.println(line);
+        }
+    }
+
     record Budget(long cpu, long mem, int attacks) {}
 
     static Map<String, Budget> scenario(StateHarness<Counter2.State> h, String label) {
