@@ -185,25 +185,43 @@ class JscV2AikenCompileTest {
     }
 
     /**
-     * C19 (review r3 on #229): a function at the backend's nesting limit ({@link AikenEmitter#MAX_DEPTH}: a chain of
-     * else-ifs whose conditions can fail, one level each) compiles under {@code aiken check -D} and runs, both through
-     * the first branch and past every condition. One more level is refused by the gate (JscV2AikenGateTest).
+     * C19, C25, C26 (reviews r3 and r4 on #229): the largest programs the gate allows (JscV2AikenGateTest#atTheLimits:
+     * nesting 128, a flat and a mixed chain of 200 branches, 250 statements of checks and of payouts) compile under a full
+     * {@code aiken check -D} (the support library's tests too, as the compile test runs it) and run, and a validator
+     * calling each builds. The limits are at most a quarter of the measured crash points of Aiken v1.1.23.
      */
     @Test
-    void theDeepestNestingTheGateAllowsCompilesAndRuns(@TempDir Path dir) throws Exception {
-        var a = JscV2.lowerAiken(JscV2AikenGateTest.chain(JscV2AikenGateTest.DEEPEST), "Deep.jsc");
+    void theLargestProgramsTheGateAllowsCompileAndRun(@TempDir Path dir) throws Exception {
+        var lowered = new ArrayList<JscV2.AikenLowered>();
         String key = "#\"" + "ab".repeat(28) + "\"";
-        String state = "o(State { owner: " + key + ", n: 7 })";
-        String tests = "use " + a.modulePath() + "/transitions as t\nuse " + a.modulePath() + "/types.{State}\n\n" + OPAQUE
-                + "test first_branch() {\n  t.go(" + state + ", o(0)).n == 0\n}\n\n"
-                + "test past_every_condition() {\n  t.go(" + state + ", o(1000000)).n == 1000000\n}\n";
-        project(dir, List.of(a), Map.of("lib/deeptest.ak", tests));
+        var tests = new StringBuilder(OPAQUE);
+        var validators = new StringBuilder("use cardano/transaction.{OutputReference, Transaction}\n");
+        var uses = new StringBuilder();
+        var vuses = new StringBuilder();
+        int n = 0;
+        for (var e : JscV2AikenGateTest.atTheLimits().entrySet()) {
+            var a = JscV2.lowerAiken(e.getValue(), e.getKey());
+            lowered.add(a);
+            String alias = "m" + ++n;
+            uses.append("use ").append(a.modulePath()).append("/transitions as ").append(alias).append("\n")
+                    .append("use ").append(a.modulePath()).append("/types as ").append(alias).append("t\n");
+            vuses.append("use ").append(a.modulePath()).append("/transitions as ").append(alias).append("\n")
+                    .append("use ").append(a.modulePath()).append("/types as ").append(alias).append("t\n");
+            String state = alias + "t.State { owner: " + key + ", n: 7 }";
+            tests.append("test ").append(alias).append("_past_every_check() {\n  let r = ").append(alias).append(".go(o(").append(state)
+                    .append("), o(1000000))\n  r == r\n}\n\n");
+            validators.append("\nvalidator v").append(n).append(" {\n  spend(_d: Option<Data>, r: Int, _o: OutputReference, _t: Transaction) {\n")
+                    .append("    let s = ").append(alias).append(".go(").append(state).append(", r)\n    s == s\n  }\n\n  else(_) {\n    fail\n  }\n}\n");
+        }
+        project(dir, lowered, Map.of("lib/limittest.ak", uses + "\n" + tests, "validators/limits.ak", vuses + validators.toString()));
         var report = check(dir, false, "-D");
         int ran = 0;
         @SuppressWarnings("unchecked")
         var modules = (List<Map<String, Object>>) report.get("modules");
-        for (var m : modules) if ("deeptest".equals(m.get("name"))) ran = ((List<?>) m.get("tests")).size();
-        assertEquals(2, ran);
+        for (var m : modules) if ("limittest".equals(m.get("name"))) ran = ((List<?>) m.get("tests")).size();
+        assertEquals(n, ran);
+        var build = aiken.run(dir, List.of("build"));
+        assertEquals(0, build.exitCode(), build.stderr() + build.stdout());
     }
 
     /**
