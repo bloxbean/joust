@@ -187,7 +187,7 @@ class JscV2AikenEmitterTest {
                   }
                 }
                 """, "Lazy.jsc");
-        assertTrue(a.transitionsAk().contains("let q = math.quot(100, d)\n  expect q == q\n"), a.transitionsAk());
+        assertTrue(a.transitionsAk().contains("let q = math.quot(100, d)\n  expect j__seq(q)\n"), a.transitionsAk());
     }
 
     @Test
@@ -268,6 +268,27 @@ class JscV2AikenEmitterTest {
                 }
                 """, "S.jsc");
         assertTrue(a.transitionsAk().contains("State { owner: state.owner, xs: ys }"), a.transitionsAk());
+    }
+
+    @Test
+    void aLongChainOfFailingConditionsDoesNotOverflow() {
+        // C14 (r2): each else-if whose condition can fail nests one level; the lowering walks them without recursion.
+        var src = new StringBuilder("""
+                jsc 1
+                package t
+                contract S {
+                  state { owner: Key, n: Int }
+                  init() { return { owner: caller, n: 0 } }
+                  action go(z: Int) {
+                    if z == 0 { require(true, "zero") }
+                """);
+        for (int i = 0; i < 6000; i++) src.append("    else if 1 / z == ").append(i + 2).append(" { require(true, \"ok\") }\n");
+        src.append("    else { require(false, \"none\") }\n    return { ...state, n: z }\n  }\n}\n");
+        var a = JscV2.lowerAiken(src.toString(), "S.jsc");
+        String ak = a.transitionsAk();
+        // Source order: the first condition, then each later one forced inside the else of the one before.
+        assertEquals(6000, ak.split("= math.quot\\(1, z\\)", -1).length - 1, "one forced division per branch");
+        assertTrue(ak.indexOf("z == 0") < ak.indexOf("j__v1 == 2") && ak.indexOf("j__v1 == 2") < ak.indexOf("j__v6000 == 6001"), "order");
     }
 
     @Test

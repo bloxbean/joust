@@ -128,6 +128,22 @@ class JscMainAikenTest {
             assertEquals("2", r[0], a);
             assertTrue(Files.exists(jsc), "the source survives --aiken-out " + a);
         }
+        // C11: ".." after a link is the link target's parent, not the lexical one: link -> actual/inner, so link/../src
+        // is actual/src, whichever side names it that way.
+        Path actual = Files.createDirectories(dir.resolve("actual/inner")).getParent();
+        Path real = copy(Files.createDirectory(actual.resolve("src")), "Counter2");
+        Path inner = Files.createSymbolicLink(dir.resolve("link"), actual.resolve("inner"));
+        String viaLink = inner + "/../src";
+        for (String[] pair : List.of(new String[] {viaLink, real.toString()}, new String[] {real.toString(), viaLink},
+                new String[] {viaLink, inner + "/../src/sub"}, new String[] {viaLink, inner + "/.."})) {
+            String[] r = run(pair[0], out, "--onchain", "aiken", "--aiken-out", pair[1]);
+            assertEquals("2", r[0], String.join(" ", pair) + ": " + r[1]);
+            assertTrue(Files.exists(real.resolve("Counter2.jsc")), "the source survives " + String.join(" ", pair));
+        }
+        // The sources found through the link are the ones checked: a build through it works.
+        String[] viaOk = run(viaLink, out, "--onchain", "aiken", "--aiken-out", dir.resolve("aiken2").toString());
+        assertEquals("0", viaOk[0], viaOk[1]);
+        assertTrue(Files.exists(dir.resolve("aiken2/bindings/org.julclang.state.examples.dsl.Counter2.aiken.json")));
         // An output elsewhere still works.
         String[] ok = run(src.toString(), out, "--onchain", "aiken", "--aiken-out", dir.resolve("aiken").toString());
         assertEquals("0", ok[0], ok[1]);

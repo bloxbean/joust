@@ -4,6 +4,7 @@
 //// the same arguments and result as the Java method the .jsc lowering writes, and the contract's fns. The validator
 //// re-runs them; authorisation and every transaction check live in the validator, as in the Java lowering.
 
+use aiken/builtin
 use aiken/collection/list
 use joust/bytes
 use joust/context.{Ctx}
@@ -19,23 +20,23 @@ pub fn init(ctx: Ctx) -> State {
 /// Vectors.jsc:16:3 `action cut(b: Bytes, start: Int, n: Int)`
 pub fn cut(state: State, b: ByteArray, start: Int, n: Int) -> State {
   let j__v1 = bytes.slice(b, j__opaque(start), j__opaque(n))
-  expect j__v1 == j__v1
+  expect j__seq(j__v1)
   State { owner: state.owner, cut: j__v1, octet: state.octet, size: bytes.length(b), q: state.q, r: state.r, flags: state.flags, seen: state.seen }
 }
 
 /// Vectors.jsc:21:3 `action pick(b: Bytes, i: Int)`
 pub fn pick(state: State, b: ByteArray, i: Int) -> State {
   let j__v2 = bytes.byte_at(b, i)
-  expect j__v2 == j__v2
+  expect j__seq(j__v2)
   State { owner: state.owner, cut: state.cut, octet: j__v2, size: state.size, q: state.q, r: state.r, flags: state.flags, seen: state.seen }
 }
 
 /// Vectors.jsc:26:3 `action divide(a: Int, d: Int)`
 pub fn divide(state: State, a: Int, d: Int) -> State {
   let j__v3 = math.quot(a, d)
-  expect j__v3 == j__v3
+  expect j__seq(j__v3)
   let j__v4 = math.rem(a, d)
-  expect j__v4 == j__v4
+  expect j__seq(j__v4)
   State { owner: state.owner, cut: state.cut, octet: state.octet, size: state.size, q: j__v3, r: j__v4, flags: state.flags, seen: state.seen }
 }
 
@@ -48,7 +49,7 @@ pub fn flag(state: State, fs: List<Bool>, f: Bool) -> State {
 pub fn give(state: State, b: ByteArray, amount: Int) -> Outcome {
   // Vectors.jsc:37:5
   let j__v5 = bytes.as_key(b)
-  expect j__v5 == j__v5
+  expect j__seq(j__v5)
   expect or {
       amount >= 0,
       fail @"#pay:spend4.1",
@@ -85,4 +86,10 @@ fn j__opaque(n: Int) -> Int {
   } else {
     j__opaque(n)
   }
+}
+
+/// (generated) True, after `x` is evaluated: binding a value and expecting this keeps it computed where it is
+/// written, at a constant cost (the value is wrapped as Data, not walked), whatever reads it later.
+fn j__seq(x: Data) -> Bool {
+  builtin.choose_data(x, True, True, True, True, True)
 }
