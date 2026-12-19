@@ -69,7 +69,8 @@ def aikenWork = layout.buildDirectory.dir('aiken')
 def checkAiken = tasks.register('checkAikenCompiler') {
     description = 'Checks that the pinned Aiken compiler is available (ADR-0026 D5); fails only under -Pjoust.aiken.required=true'
     def why = reason
-    onlyIf { why != null }
+    def mustHave = required
+    onlyIf { why != null && mustHave }
     doLast {
         throw new GradleException("${project.path}: the Aiken compiler is required (-Pjoust.aiken.required=true): ${why}")
     }
