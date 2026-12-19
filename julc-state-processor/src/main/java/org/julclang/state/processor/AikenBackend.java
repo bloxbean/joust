@@ -193,6 +193,8 @@ final class AikenBackend {
         if (binding == null) return false;
         AikenValidatorGenerator.Output out;
         try {
+            // An unsupported feature is the user's diagnostic (JSC1400), before the binding is compared with the State IR.
+            AikenValidatorGenerator.classify(ir);
             AikenBindingReader.verify(binding, ir);
             AikenBindingReader.verifyFields(binding, ir, java -> components(type, java));
             out = AikenValidatorGenerator.generate(ir, binding, ValidatorGenerator.recorded(ir), traces);

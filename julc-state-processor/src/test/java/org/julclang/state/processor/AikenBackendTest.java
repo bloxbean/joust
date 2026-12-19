@@ -284,8 +284,7 @@ class AikenBackendTest {
         var b = f.binding();
         var fields = new LinkedHashMap<>(b.fields());
         fields.put("CallReset", List.of());
-        var clash = new AikenBindingReader.Binding(b.contract(), b.source(), b.module(), b.typesModule(), b.transitionsModule(), b.files(),
-                b.types(), b.variants(), b.methods(), fields);
+        var clash = rebuilt(b, b.types(), fields);
         var e = assertThrows(AikenException.class, () -> AikenValidatorGenerator.generate(f.ir(), clash, false));
         assertTrue(e.getMessage().contains("CallReset") && e.getMessage().contains("collides"), e.getMessage());
     }
@@ -459,26 +458,24 @@ class AikenBackendTest {
     @Test
     void bindingFields_areCheckedAgainstTheJavaRecordsByPosition() throws Exception {
         Fixture f = fixture("timed");
-        AikenBindingReader.verifyFields(f.binding(), f.ir(), java -> null);
+        AikenBindingReader.verifyFields(f.binding(), f.ir(), AikenBackendTest::outcome);
         var b = f.binding();
         var swapped = new ArrayList<>(b.fields().get("State"));
         java.util.Collections.swap(swapped, 2, 3);
         var fields = new LinkedHashMap<>(b.fields());
         fields.put("State", swapped);
-        var bad = new AikenBindingReader.Binding(b.contract(), b.source(), b.module(), b.typesModule(), b.transitionsModule(), b.files(),
-                b.types(), b.variants(), b.methods(), fields);
-        var e = assertThrows(IllegalStateException.class, () -> AikenBindingReader.verifyFields(bad, f.ir(), java -> null));
+        var bad = rebuilt(b, b.types(), fields);
+        var e = assertThrows(IllegalStateException.class, () -> AikenBindingReader.verifyFields(bad, f.ir(), AikenBackendTest::outcome));
         assertTrue(e.getMessage().contains("[total, owner, end, start]"), e.getMessage());
         // A record other than the state is compared with its Java components.
         fields = new LinkedHashMap<>(b.fields());
         fields.put("Share", List.of(new AikenBindingReader.Field("to", "to", "ByteArray")));
         var types = new LinkedHashMap<>(b.types());
         types.put("Timed.Share", "Share");
-        var withShare = new AikenBindingReader.Binding(b.contract(), b.source(), b.module(), b.typesModule(), b.transitionsModule(), b.files(),
-                types, b.variants(), b.methods(), fields);
-        AikenBindingReader.verifyFields(withShare, f.ir(), java -> java.equals("Timed.Share") ? List.of("to") : null);
+        var withShare = rebuilt(b, types, fields);
+        AikenBindingReader.verifyFields(withShare, f.ir(), java -> java.equals("Timed.Share") ? List.of("to") : outcome(java));
         var e2 = assertThrows(IllegalStateException.class,
-                () -> AikenBindingReader.verifyFields(withShare, f.ir(), java -> java.equals("Timed.Share") ? List.of("bps") : null));
+                () -> AikenBindingReader.verifyFields(withShare, f.ir(), java -> java.equals("Timed.Share") ? List.of("bps") : outcome(java)));
         assertTrue(e2.getMessage().contains("Share"), e2.getMessage());
     }
 
@@ -539,5 +536,17 @@ class AikenBackendTest {
         var b = AikenBindingReader.parse(Files.readAllBytes(emitted.resolve(AikenBindingReader.path("t.aiken.Counter2"))));
         var e = assertThrows(IllegalStateException.class, () -> AikenBindingReader.verify(b, ir));
         assertTrue(e.getMessage().contains("increment") && e.getMessage().contains("internal error"), e.getMessage());
+    }
+
+    /** {@code b} with other {@code types} and {@code fields}. */
+    static AikenBindingReader.Binding rebuilt(AikenBindingReader.Binding b, Map<String, String> types,
+                                              Map<String, List<AikenBindingReader.Field>> fields) {
+        return new AikenBindingReader.Binding(b.contract(), b.source(), b.module(), b.typesModule(), b.transitionsModule(), b.files(),
+                types, b.variants(), b.methods(), fields, b.typeModules(), b.params(), b.events(), b.results(), b.invariants(), b.foreign());
+    }
+
+    /** Timed's result record's components (the only record of the fixtures besides the state). */
+    static List<String> outcome(String java) {
+        return java.equals("Timed.Outcome") ? List.of("state", "payouts") : null;
     }
 }
