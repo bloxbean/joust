@@ -1,0 +1,19 @@
+name = "joust/counter2"
+version = "0.0.0"
+compiler = "v1.1.23"
+plutus = "v3"
+license = "Apache-2.0"
+description = "JOUST Aiken backend spike: Counter2.jsc, as a future generator would emit it"
+
+[repository]
+user = "bloxbean"
+project = "joust"
+platform = "github"
+
+# Pinned: v3.0.0 needs compiler >= v1.1.19. (v4.0.0 is what `aiken new` offers, but it declares compiler v1.1.24.)
+[[dependencies]]
+name = "aiken-lang/stdlib"
+version = "v3.0.0"
+source = "github"
+
+[config]

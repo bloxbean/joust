@@ -1,0 +1,56 @@
+description = 'Spike: an Aiken backend for .jsc contracts (docs/research/aiken-backend-spike.md)'
+
+// The Aiken projects a future generator would emit, hand-written for the spike. `aiken build` writes plutus.json, and
+// `aiken export` writes each transition as a standalone UPLC program for the differential test.
+def aiken = providers.gradleProperty('aiken').orElse("${System.getProperty('user.home')}/.aiken/bin/aiken")
+def counter2 = file('counter2')
+def exports = layout.buildDirectory.dir('aiken/counter2')
+def transitions = ['init', 'increment', 'reset', 'close', 'current']
+
+def aikenBuild = tasks.register('aikenBuild', Exec) {
+    description = 'Builds spikes/aiken/counter2 with aiken (plutus.json, traces silent)'
+    workingDir counter2
+    commandLine aiken.get(), 'build', '--trace-level', 'silent'
+    inputs.files(fileTree(counter2) { include 'aiken.toml', 'lib/**', 'validators/**' })
+    outputs.file(new File(counter2, 'plutus.json'))
+}
+def aikenCheck = tasks.register('aikenCheck', Exec) {
+    description = 'Runs the Aiken unit tests of spikes/aiken/counter2 (aiken check)'
+    workingDir counter2
+    commandLine aiken.get(), 'check'
+    inputs.files(fileTree(counter2) { include 'aiken.toml', 'lib/**', 'validators/**' })
+    outputs.upToDateWhen { true }
+}
+def aikenExport = tasks.register('aikenExport') {
+    description = 'Exports each Counter2 transition as a standalone UPLC program (aiken export)'
+    dependsOn aikenBuild
+    inputs.files(fileTree(counter2) { include 'aiken.toml', 'lib/**' })
+    outputs.dir(exports)
+    doLast {
+        def dir = exports.get().asFile
+        dir.mkdirs()
+        transitions.each { name ->
+            new File(dir, "${name}.json").withOutputStream { out ->
+                providers.exec {
+                    workingDir counter2
+                    commandLine aiken.get(), 'export', '--module', 'counter2/transitions', '--name', name, '--trace-level', 'silent'
+                }.with { r -> out << r.standardOutput.asBytes }
+            }
+        }
+    }
+}
+
+dependencies {
+    testImplementation project(':examples:dsl')
+    testImplementation project(':julc-state-testkit')
+    testImplementation libs.julc.vm.api
+}
+
+tasks.named('test') {
+    dependsOn aikenBuild, aikenExport, aikenCheck
+    inputs.file(new File(counter2, 'plutus.json'))
+    inputs.dir(exports)
+    systemProperty 'aiken.counter2.plutus', new File(counter2, 'plutus.json').path
+    systemProperty 'aiken.counter2.exports', exports.get().asFile.path
+    testLogging { showStandardStreams = true }
+}

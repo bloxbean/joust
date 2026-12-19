@@ -64,6 +64,8 @@ include 'examples:fees'
 include 'examples:locker'
 include 'examples:wallet'
 include 'examples:dapp'
+// The Aiken backend spike (docs/research/aiken-backend-spike.md): needs aiken v1.1.23 (-Paiken=/path/to/aiken).
+include 'spikes:aiken'
 
 // Local development against a JuLC checkout (opt-in, untested so far):
 //   ./gradlew build -PuseLocalJulc            (expects ../julc)

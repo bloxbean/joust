@@ -1,0 +1,111 @@
+//// GENERATED from Counter2.jsc (spike: hand-written as the Aiken emitter would write it). Do not edit.
+////
+//// Counter2's validator: one script per contract type, so policy id == script hash == address credential. `mint`
+//// creates (CreateInstance) or burns (BurnInstance) instances; `spend` applies the contract's actions and destroys
+//// (ADR-0001 §4). The check list is ValidatorGenerator's, invariant for invariant; the transitions it re-runs are
+//// `counter2/transitions`.
+
+use cardano/address.{Script}
+use cardano/assets.{PolicyId}
+use cardano/transaction.{InlineDatum, OutputReference, Transaction}
+use counter2/transitions
+use counter2/types.{
+  BurnInstance, Calls, Close, CreateInstance, Increment, Lifecycle, Reset, State,
+  max_datum_bytes, max_validity_ms, min_ada,
+}
+use joust/context.{Ctx}
+use joust/instance
+use joust/payout
+
+validator counter2 {
+  mint(redeemer: Lifecycle, policy: PolicyId, self: Transaction) {
+    when redeemer is {
+      CreateInstance { seed, ctx } -> create(seed, ctx, policy, self)
+      BurnInstance -> instance.only_burns(self.mint, policy)
+    }
+  }
+
+  spend(
+    datum: Option<State>,
+    redeemer: Calls,
+    own_ref: OutputReference,
+    self: Transaction,
+  ) {
+    expect Some(own) = transaction.find_input(self.inputs, own_ref)
+    expect Script(policy) = own.output.address.payment_credential
+    // Only a UTxO holding an instance token can be spent; anything else is junk (I10).
+    let id = instance.id_of(own.output.value, policy)
+    expect instance.is_instance_token(id)
+    expect Some(current) = datum
+    let in_lovelace = assets.lovelace_of(own.output.value)
+    when redeemer is {
+      Increment { by } -> {
+        let next = transitions.increment(current, by)
+        instance.continues(
+          self,
+          own,
+          policy,
+          id,
+          next,
+          in_lovelace,
+          min_ada,
+          max_datum_bytes,
+        )
+      }
+      Reset -> {
+        let next = transitions.reset(current)
+        and {
+          context.signed_by(self, current.owner),
+          instance.continues(
+            self,
+            own,
+            policy,
+            id,
+            next,
+            in_lovelace,
+            min_ada,
+            max_datum_bytes,
+          ),
+        }
+      }
+      Close { ctx } -> {
+        let payouts = transitions.close(current, ctx)
+        and {
+          context.signed_by(self, current.owner),
+          context.verify(ctx, self, in_lovelace, False, max_validity_ms),
+          // The instance ends: everything it holds, deposit included, is allocated (I8).
+          payout.total(payouts) == in_lovelace + ctx.received,
+          assets.quantity_of(self.mint, policy, id) == -1,
+          payout.paid(self.outputs, own_ref, payouts),
+        }
+      }
+    }
+  }
+
+  else(_) {
+    fail
+  }
+}
+
+/// CreateInstance: the seed is spent, exactly one thread token is minted, and it sits in the single state output at
+/// the script's address with `init`'s state inline and exactly the deposit plus what the call received.
+fn create(
+  seed: OutputReference,
+  ctx: Ctx,
+  policy: PolicyId,
+  self: Transaction,
+) -> Bool {
+  let id = instance.token_name(seed)
+  let output = instance.unique_output_with(self.outputs, policy, id)
+  let initial = transitions.init(ctx)
+  and {
+    instance.seed_consumed(self.inputs, seed),
+    instance.mints_exactly_one(self.mint, policy, id),
+    instance.is_state_address(output.address, policy),
+    output.reference_script == None,
+    context.verify(ctx, self, 0, False, max_validity_ms),
+    output.datum == InlineDatum(initial),
+    instance.datum_fits(initial, max_datum_bytes),
+    instance.exact_value(output.value, policy, id, min_ada + ctx.received),
+  }
+}
