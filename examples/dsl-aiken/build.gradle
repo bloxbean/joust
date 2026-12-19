@@ -29,6 +29,7 @@ dependencies {
 
     testImplementation project(':julc-state-testkit')
     testImplementation project(':julc-state-aiken')   // the blueprint reader and the build record, for the I4/I5 checks
+    testImplementation project(':julc-state-processor')   // each arm's check identifiers, which name the mutants (AikenCheckIds)
     testImplementation rootProject.libs.junit.platform.launcher   // the scenarios run once per mutant (AikenMutationTest)
 }
 
