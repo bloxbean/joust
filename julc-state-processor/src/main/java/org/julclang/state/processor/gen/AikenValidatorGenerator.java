@@ -514,12 +514,13 @@ public final class AikenValidatorGenerator {
                 case "noRefScript" -> a.conj(ch, "output.reference_script == None");
                 case "ctxValid" -> a.conj(ch, "context.verify(ctx, self, 0, " + bool(init.payable()) + ", max_validity_ms)");
                 case "true" -> a.covered(id);
-                case "datum" -> a.conj(ch, "output.datum == InlineDatum(initial)");
+                // As JuLC's OutputLib.getInlineDatum: an output without an inline datum fails rather than answering False.
+                case "datum" -> a.conj(ch, "instance.inline_datum(output) == initial_data");
                 case "datumFits" -> a.conj(ch, "instance.datum_fits(initial, max_datum_bytes)");
                 case "exactValue" -> a.conj(ch, "instance.exact_value(output.value, policy, id, min_ada" + received + ")");
                 default -> {
                     if (id.equals("run:" + init.method())) {
-                        a.stmt(id, "let initial = " + call(init, null));
+                        a.stmt(id, "let initial = " + call(init, null) + "\nlet initial_data: Data = initial");
                     } else {
                         throw noTwin(armName, id);
                     }
@@ -560,8 +561,8 @@ public final class AikenValidatorGenerator {
         sb.append("  expect Script(policy) = own.output.address.payment_credential\n");
         sb.append("  // Only a UTxO holding an instance token can be spent; anything else is junk (I10).\n");
         sb.append("  let id = instance.id_of(own.output.value, policy)\n");
-        sb.append("  expect InlineDatum(own_datum) = own.output.datum\n");
-        sb.append("  expect current: State = own_datum\n");
+        // As JuLC's OutputLib.getInlineDatum(ownOut): no inline datum (none, or a hash) fails.
+        sb.append("  expect current: State = instance.inline_datum(own.output)\n");
         if (uses(arms.toString(), "in_lovelace")) sb.append("  let in_lovelace = assets.lovelace_of(own.output.value)\n");
         sb.append("  when redeemer is {\n");
         sb.append(indent(arms.toString(), 4));
