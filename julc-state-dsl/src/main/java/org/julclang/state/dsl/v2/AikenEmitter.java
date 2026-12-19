@@ -25,6 +25,13 @@ import java.util.regex.Pattern;
  *       would then fail later, or not at all. The Java lowering (and the interpreter) evaluate every {@code const} and
  *       every argument where it is written. So a binding whose value can fail and that is read once is forced where it is
  *       bound ({@code expect x == x}), and a call's arguments that can fail are bound and forced first.</li>
+ *   <li><b>Ranges</b> are never built: {@code range(a, b)} with {@code any/all/filter/map/fold} or {@code for} calls the
+ *       support library's walkers ({@code jlist.range_any … range_fold}, the accumulator first).</li>
+ *   <li><b>Constant slices.</b> Aiken v1.1.23 panics (a compiler crash, TryFromBigIntError) when its optimizer folds a
+ *       {@code sliceByteString} whose arguments are all constants and an integer one exceeds 64 bits, even on the branch
+ *       the support library's domain check never takes. When the bytes of a slice, take or drop may be known at compile
+ *       time ({@link #runtime}), its integer arguments go through {@code j__opaque} (the identity, recursive, so never
+ *       folded): the program compiles and refuses at run time with the Java lowering's message.</li>
  * </ul>
  */
 final class AikenEmitter {
@@ -52,6 +59,13 @@ final class AikenEmitter {
     private final Map<String, String> redeemers;
     /** How often each local is read (identity), as written in the emitted Aiken. */
     private final IdentityHashMap<Ir.Local, Integer> uses = new IdentityHashMap<>();
+    /**
+     * For {@link #runtime}: the locals whose values come from the transaction (a method's parameters) or from a loop the
+     * optimizer does not unroll (for, lambda parameters), and each const's and match binding's defining expression. A
+     * fn's parameters are neither: a call with constants may be inlined.
+     */
+    private final Set<Ir.Local> opened = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final IdentityHashMap<Ir.Local, Ir.Expr> defs = new IdentityHashMap<>();
     private final LinkedHashMap<String, String> helpers = new LinkedHashMap<>();
     private final Set<String> messages = new TreeSet<>();
     private int counter;
@@ -219,6 +233,7 @@ final class AikenEmitter {
     /** Counts each local's reads in every body (a checked parameter is read once more, by its check). */
     private void countUses() {
         for (Ir.Method m : p.methods()) {
+            opened.addAll(m.params());
             new Counter().block(m.body());
             for (Ir.Local l : m.checked()) uses.merge(l, 1, Integer::sum);
         }
@@ -234,7 +249,10 @@ final class AikenEmitter {
 
         void stmt(Ir.Stmt s) {
             switch (s) {
-                case Ir.Let l -> expr(l.value());
+                case Ir.Let l -> {
+                    defs.put(l.local(), l.value());
+                    expr(l.value());
+                }
                 case Ir.Require r -> expr(r.cond());
                 case Ir.Pay y -> {
                     expr(y.to());
@@ -248,12 +266,16 @@ final class AikenEmitter {
                     block(i.otherwise());
                 }
                 case Ir.For f -> {
+                    opened.add(f.var());
                     expr(f.list());
                     block(f.body());
                 }
                 case Ir.MatchStmt m -> {
                     expr(m.scrutinee());
-                    m.arms().forEach(a -> block(a.body()));
+                    m.arms().forEach(a -> {
+                        a.binds().forEach(b -> defs.put(b, m.scrutinee()));
+                        block(a.body());
+                    });
                 }
                 case Ir.Send x -> throw new IllegalStateException("not ported");
                 case Ir.Mint x -> throw new IllegalStateException("not ported");
@@ -277,17 +299,23 @@ final class AikenEmitter {
                     block(i.otherwise());
                 }
                 case Ir.Hof h -> {
+                    opened.add(h.x());
                     expr(h.list());
                     block(h.body());
                 }
                 case Ir.Fold f -> {
+                    opened.add(f.x());
+                    opened.add(f.acc());
                     expr(f.list());
                     expr(f.init());
                     block(f.body());
                 }
                 case Ir.Match m -> {
                     expr(m.scrutinee());
-                    m.arms().forEach(a -> block(a.body()));
+                    m.arms().forEach(a -> {
+                        a.binds().forEach(b -> defs.put(b, m.scrutinee()));
+                        block(a.body());
+                    });
                 }
                 default -> children(e).forEach(this::expr);
             }
@@ -752,32 +780,96 @@ final class AikenEmitter {
         return compound(e) ? "(" + s + ")" : s;
     }
 
+    /**
+     * Whether {@code e}'s value depends on the transaction (the state, the context, a method's arguments) or on a loop:
+     * if not, Aiken's optimizer may fold it to a constant. Conservative towards "no" (a const's value is followed, a
+     * fn's parameters count as constants).
+     */
+    private boolean runtime(Ir.Expr e) {
+        return runtime(e, Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    private boolean runtime(Ir.Expr e, Set<Ir.Local> seen) {
+        return switch (e) {
+            case Ir.StateRef s -> true;
+            case Ir.StateField s -> true;
+            case Ir.CtxRef c -> true;
+            case Ir.LocalRef r -> opened.contains(r.local())
+                    || defs.containsKey(r.local()) && seen.add(r.local()) && runtime(defs.get(r.local()), seen);
+            case Ir.BlockValue b -> result(b.block(), seen);
+            // A choice is unknown only when every outcome is (the optimizer may resolve or distribute it otherwise).
+            case Ir.IfValue i -> i.branches().stream().allMatch(b -> result(b.then(), seen)) && result(i.otherwise(), seen);
+            case Ir.Match m -> m.arms().stream().allMatch(a -> result(a.body(), seen));
+            // The walkers are recursive: never evaluated at compile time.
+            case Ir.Hof h -> runtime(h.list(), seen);
+            case Ir.Fold f -> runtime(f.list(), seen) || runtime(f.init(), seen);
+            default -> {
+                for (Ir.Expr c : children(e)) if (runtime(c, seen)) yield true;
+                yield false;
+            }
+        };
+    }
+
+    private boolean result(Ir.Block b, Set<Ir.Local> seen) {
+        return b != null && b.result() != null && runtime(b.result(), seen);
+    }
+
+    /** The support functions over {@code sliceByteString}, by their integer arguments' positions. */
+    private static final Map<String, Set<Integer>> SLICES = Map.of("bytes.slice", Set.of(1, 2), "bytes.take", Set.of(1), "bytes.drop", Set.of(1));
+
+    /** {@code j__opaque(n)}: n, out of reach of Aiken's constant folding (a recursive fn is never evaluated at compile time). */
+    private static final String OPAQUE = """
+            /// (generated) `n` itself, hidden from Aiken's constant folding: Aiken v1.1.23 panics when it folds a sliceByteString
+            /// whose arguments are all constants and an integer one exceeds 64 bits, even on a branch its domain check never takes.
+            fn j__opaque(n: Int) -> Int {
+              if n == n {
+                n
+              } else {
+                j__opaque(n)
+              }
+            }
+
+            """;
+
     /** A call {@code f(args)}: arguments that can fail are bound and forced first, in order (see the class comment). */
     private String call(String f, List<String> lead, List<Ir.Expr> args, String ind) {
+        return call(f, lead, args, ind, Set.of());
+    }
+
+    /** As above, each argument at a position of {@code opaque} through {@code j__opaque}. */
+    private String call(String f, List<String> lead, List<Ir.Expr> args, String ind, Set<Integer> opaque) {
         var parts = new ArrayList<>(lead);
+        if (!opaque.isEmpty()) helpers.putIfAbsent("j__opaque", OPAQUE);
         boolean bind = args.stream().anyMatch(AikenEmitter::mayFail);
         if (!bind) {
-            for (Ir.Expr a : args) parts.add(ex(a, ind));
+            for (int i = 0; i < args.size(); i++) parts.add(wrap(ex(args.get(i), ind), opaque.contains(i)));
             return f + "(" + String.join(", ", parts) + ")";
         }
         String inner = ind + "  ";
         var out = new StringBuilder("{\n");
-        for (Ir.Expr a : args) {
+        for (int i = 0; i < args.size(); i++) {
+            Ir.Expr a = args.get(i);
             if (mayFail(a)) {
                 String t = fresh("arg");
                 let(out, inner, t, ex(a, inner), true, 1);
-                parts.add(t);
+                parts.add(wrap(t, opaque.contains(i)));
             } else {
-                parts.add(ex(a, inner));
+                parts.add(wrap(ex(a, inner), opaque.contains(i)));
             }
         }
         out.append(inner).append(f).append("(").append(String.join(", ", parts)).append(")\n").append(ind).append("}");
         return out.toString();
     }
 
+    private static String wrap(String arg, boolean opaque) {
+        return opaque ? "j__opaque(" + arg + ")" : arg;
+    }
+
     private String twin(AikenStd.Twin t, List<Ir.Expr> args, String ind) {
         messages.addAll(t.messages());
-        return call(t.function(), t.ctx() ? List.of("ctx") : List.of(), args, ind);
+        // A slice of a byte string the optimizer may know: its integer arguments are hidden from folding (see OPAQUE).
+        Set<Integer> opaque = SLICES.containsKey(t.function()) && !runtime(args.get(0)) ? SLICES.get(t.function()) : Set.of();
+        return call(t.function(), t.ctx() ? List.of("ctx") : List.of(), args, ind, opaque);
     }
 
     String ex(Ir.Expr e, String ind) {
@@ -944,75 +1036,16 @@ final class AikenEmitter {
         return code.append(ind).append("}").toString();
     }
 
-    /** The range walkers (§3.6, ADR-0026 C2): {@code range(a, b)} visited in ascending order without building a list. */
-    private static final Map<String, String> RANGE_HELPERS = Map.of(
-            "any", """
-                    fn j__range_any(a: Int, b: Int, f: fn(Int) -> Bool) -> Bool {
-                      if a >= b {
-                        False
-                      } else if f(a) {
-                        True
-                      } else {
-                        j__range_any(a + 1, b, f)
-                      }
-                    }
-                    """,
-            "all", """
-                    fn j__range_all(a: Int, b: Int, f: fn(Int) -> Bool) -> Bool {
-                      if a >= b {
-                        True
-                      } else if f(a) {
-                        j__range_all(a + 1, b, f)
-                      } else {
-                        False
-                      }
-                    }
-                    """,
-            "fold", """
-                    fn j__range_fold(a: Int, b: Int, acc: x, f: fn(x, Int) -> x) -> x {
-                      if a >= b {
-                        acc
-                      } else {
-                        j__range_fold(a + 1, b, f(acc, a), f)
-                      }
-                    }
-                    """,
-            "filter", """
-                    fn j__range_filter(a: Int, b: Int, f: fn(Int) -> Bool) -> List<Int> {
-                      if a >= b {
-                        []
-                      } else if f(a) {
-                        [a, ..j__range_filter(a + 1, b, f)]
-                      } else {
-                        j__range_filter(a + 1, b, f)
-                      }
-                    }
-                    """,
-            "map", """
-                    fn j__range_map(a: Int, b: Int, f: fn(Int) -> x) -> List<x> {
-                      if a >= b {
-                        []
-                      } else {
-                        let y = f(a)
-                        [y, ..j__range_map(a + 1, b, f)]
-                      }
-                    }
-                    """);
-
     /**
-     * {@code range(a, b).<kind>(…)}: the walker {@code j__range_<kind>(a, b, rest…)}, written once into the module when
-     * used (a, then b, then the rest, as the interpreter evaluates them). The support library's {@code joust/list}
-     * gains the same walkers ({@code range_any}, …); these stay local until its names settle.
+     * {@code range(a, b).<kind>(…)}: the support library's walker {@code jlist.range_<kind>(a, b, rest…)} (any, all,
+     * fold with the accumulator first, filter, map), which visits a, a + 1, …, b - 1 in order without building the range
+     * (§3.6).
      */
     private String range(String kind, Ir.Range r, List<String> rest, String ind) {
-        String h = "j__range_" + kind;
-        String text = RANGE_HELPERS.get(kind);
-        if (text == null) throw new IllegalStateException("range ." + kind);
-        helpers.putIfAbsent(h, "/// (generated) `range(a, b)." + kind + "(…)`: the integers a, a + 1, …, b - 1 in order, never built as"
-                + " a list (§3.6).\n" + text + "\n");
+        if (!Set.of("any", "all", "fold", "filter", "map").contains(kind)) throw new IllegalStateException("range ." + kind);
         var args = new ArrayList<String>(List.of(ex(r.from(), ind), ex(r.to(), ind)));
         args.addAll(rest);
-        return h + "(" + String.join(", ", args) + ")";
+        return "jlist.range_" + kind + "(" + String.join(", ", args) + ")";
     }
 
     /** A match arm's pattern: a variant with its bound fields, {@code Some(x)}/{@code None}, or {@code _} for several. */

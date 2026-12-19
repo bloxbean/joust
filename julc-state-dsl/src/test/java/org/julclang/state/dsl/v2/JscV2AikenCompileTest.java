@@ -1,5 +1,9 @@
 package org.julclang.state.dsl.v2;
 
+import org.julclang.state.aiken.AikenCompiler;
+import org.julclang.state.aiken.AikenException;
+import org.julclang.state.aiken.AikenPins;
+import org.julclang.state.aiken.AikenProject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -23,9 +27,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * computes) on random calls: the same value, or a refusal on both sides. Each call is an Aiken {@code test}: an equality
  * with the interpreter's result, or a {@code fail} test when the interpreter refuses.
  * <p>
- * The support library is {@code julc-state-aiken}'s ({@code ../julc-state-aiken/src/main/aiken/lib/joust}) when the module
- * is there, else this module's stand-in ({@code src/test/resources/aiken/joust}, until julc-state-aiken is merged). The
- * stdlib v3.0.0 is julc-state-aiken's vendored copy, {@code -Djoust.aikenStdlib=<dir>}, or Aiken's own package cache.
+ * The projects are julc-state-aiken's ({@link AikenProject}: its support library and vendored stdlib v3.0.0), compiled
+ * offline with its runner ({@link AikenCompiler}). Without the pinned compiler the tests are skipped, and fail instead
+ * under {@code -Pjoust.aiken.required=true}.
  */
 class JscV2AikenCompileTest {
 
@@ -38,145 +42,75 @@ class JscV2AikenCompileTest {
     static String jscName(Path f) {
         return f.getFileName().toString().replace(".jsc.txt", ".jsc");
     }
-    static Path aiken;
+    static final boolean REQUIRED = Boolean.getBoolean("joust.aiken.required");
+    static AikenCompiler aiken;
 
+    /**
+     * The pinned compiler, found as julc-state-aiken's tests find it: {@code -Pjoust.aiken} (system property
+     * {@code joust.aiken}), else {@code JOUST_AIKEN}, else {@code aiken} on PATH; only when none of these is configured,
+     * aikup's {@code ~/.aiken/bin/aiken}. Absent or not v1.1.23: skipped, or a failure under {@code joust.aiken.required}.
+     */
     @BeforeAll
-    static void compiler() throws Exception {
-        String configured = System.getenv("JOUST_AIKEN") != null ? System.getenv("JOUST_AIKEN")
-                : System.getProperty("joust.aiken", System.getProperty("user.home") + "/.aiken/bin/aiken");
-        Path p = Path.of(configured);
-        assumeTrue(Files.isExecutable(p), "no Aiken compiler at " + p + " (ADR-0026 pins v1.1.23)");
-        var r = exec(List.of(p.toString(), "--version"), null, 30);
-        assumeTrue(r.out.contains("v1.1.23"), "Aiken " + r.out.strip() + " is not the pinned v1.1.23");
-        aiken = p;
-    }
-
-    record Result(int code, String out, String err) {}
-
-    static Result exec(List<String> cmd, Path dir, int seconds) throws IOException, InterruptedException {
-        var pb = new ProcessBuilder(cmd).redirectInput(ProcessBuilder.Redirect.from(new java.io.File("/dev/null")));
-        if (dir != null) pb.directory(dir.toFile());
-        Path out = Files.createTempFile("aiken", ".out"), err = Files.createTempFile("aiken", ".err");
+    static void compiler() {
+        String explicit = System.getProperty("joust.aiken");
+        AikenException missing;
         try {
-            pb.redirectOutput(out.toFile()).redirectError(err.toFile());
-            Process proc = pb.start();
-            if (!proc.waitFor(seconds, TimeUnit.SECONDS)) {
-                proc.destroyForcibly();
-                fail("timed out: " + cmd);
+            aiken = AikenCompiler.locate(explicit == null || explicit.isBlank() ? null : Path.of(explicit));
+            return;
+        } catch (AikenException e) {
+            missing = e;
+        }
+        Path aikup = Path.of(System.getProperty("user.home"), ".aiken", "bin", "aiken");
+        String env = System.getenv("JOUST_AIKEN");
+        if (explicit == null && (env == null || env.isBlank()) && Files.isExecutable(aikup)) {
+            try {
+                aiken = AikenCompiler.at(aikup);
+                return;
+            } catch (AikenException e) {
+                missing = e;
             }
-            return new Result(proc.exitValue(), Files.readString(out), Files.readString(err));
-        } finally {
-            Files.deleteIfExists(out);
-            Files.deleteIfExists(err);
         }
+        if (REQUIRED) fail("the pinned Aiken compiler is required (joust.aiken.required=true): " + missing.getMessage(), missing);
+        System.out.println("[aiken] SKIPPED: " + missing.getMessage() + " (set -Pjoust.aiken.required=true to fail instead)");
+        assumeTrue(false, "Aiken " + AikenPins.COMPILER_VERSION + " is not available: " + missing.getMessage());
     }
 
-    // ------------------------------------------------------------------ the project
-
-    static Path supportLibrary() {
-        Path m1a = Path.of("../julc-state-aiken/src/main/aiken/lib/joust");
-        return Files.isDirectory(m1a) ? m1a : Path.of("src/test/resources/aiken/joust");
-    }
-
-    static Path stdlib() {
-        String prop = System.getProperty("joust.aikenStdlib");
-        if (prop != null) return Path.of(prop);
-        Path m1a = Path.of("../julc-state-aiken/src/main/aiken-stdlib/v3.0.0");
-        return Files.isDirectory(m1a) ? m1a : null;
-    }
-
-    /** A project holding the support library, the stdlib and the contracts' modules (and {@code extra} files). */
-    static void project(Path dir, List<JscV2.AikenLowered> contracts, Map<String, String> extra) throws IOException {
-        Files.writeString(dir.resolve("aiken.toml"), """
-                name = "joust/emitted"
-                version = "0.0.0"
-                compiler = "v1.1.23"
-                plutus = "v3"
-
-                [[dependencies]]
-                name = "aiken-lang/stdlib"
-                version = "v3.0.0"
-                source = "github"
-                """);
-        Files.writeString(dir.resolve("aiken.lock"), """
-                # This file was generated by Aiken
-                # You typically do not need to edit this file
-
-                [[requirements]]
-                name = "aiken-lang/stdlib"
-                version = "v3.0.0"
-                source = "github"
-
-                [[packages]]
-                name = "aiken-lang/stdlib"
-                version = "v3.0.0"
-                requirements = []
-                source = "github"
-
-                [etags]
-                """);
-        Path std = stdlib();
-        if (std != null) {
-            Path to = dir.resolve("build/packages/aiken-lang-stdlib");
-            copyTree(std, to);
-            Files.writeString(dir.resolve("build/packages/packages.toml"),
-                    "[[packages]]\nname = \"aiken-lang/stdlib\"\nversion = \"v3.0.0\"\nsource = \"github\"\n");
-        }
-        copyTree(supportLibrary(), dir.resolve("lib/joust"));
+    /**
+     * The contracts' modules (and {@code extra} files) in a hermetic project ({@link AikenProject}: the shipped support
+     * library and the vendored, tree-hash-checked stdlib), written to {@code dir}.
+     */
+    static void project(Path dir, List<JscV2.AikenLowered> contracts, Map<String, String> extra) {
+        var b = AikenProject.builder("joust/emitted");
         for (var c : contracts) {
-            write(dir.resolve(c.typesPath()), c.typesAk());
-            write(dir.resolve(c.transitionsPath()), c.transitionsAk());
+            b.file(c.typesPath(), c.typesAk());
+            b.file(c.transitionsPath(), c.transitionsAk());
         }
-        for (var e : extra.entrySet()) write(dir.resolve(e.getKey()), e.getValue());
+        extra.forEach(b::file);
+        b.build().writeTo(dir);
     }
 
-    static void write(Path f, String text) throws IOException {
-        Files.createDirectories(f.getParent());
-        Files.writeString(f, text);
-    }
-
-    static void copyTree(Path from, Path to) throws IOException {
-        try (Stream<Path> s = Files.walk(from)) {
-            for (Path p : s.toList()) {
-                Path t = to.resolve(from.relativize(p).toString());
-                if (Files.isDirectory(p)) Files.createDirectories(t);
-                else if (p.toString().endsWith(".ak") || p.toString().endsWith(".toml") || !p.getFileName().toString().startsWith(".")) {
-                    Files.createDirectories(t.getParent());
-                    Files.copy(p, t);
-                }
-            }
-        }
-    }
-
-    /** {@code aiken check} in {@code dir}; on failure the compiler's own text (it prints it only to a terminal). */
-    static Map<String, Object> check(Path dir, String... flags) throws Exception {
-        var cmd = new ArrayList<>(List.of(aiken.toString(), "check"));
-        cmd.addAll(List.of(flags));
-        var r = exec(cmd, dir, 600);
-        if (r.code == 0 && r.out.isBlank()) return Map.of();   // --skip-tests prints no report
-        if (r.code != 0 && r.out.strip().startsWith("{")) {
-            // Failing tests: the report still comes (each test's status is read by the caller).
+    /**
+     * {@code aiken check <flags>} in {@code dir}: its JSON report (empty under {@code --skip-tests}); also the report of a
+     * run whose tests fail (the caller reads each test's status). A compile error or warning fails with the compiler's
+     * diagnostics ({@link AikenCompiler#check}, which reruns it under a terminal).
+     */
+    static Map<String, Object> check(Path dir, String... flags) {
+        var args = new ArrayList<>(List.of("check"));
+        args.addAll(List.of(flags));
+        var r = aiken.run(dir, args);
+        if (r.exitCode() == 0 && r.stdout().isBlank()) return Map.of();   // --skip-tests prints no report
+        if (r.stdout().strip().startsWith("{")) {
             @SuppressWarnings("unchecked")
-            var report = (Map<String, Object>) AbiCheck.Json.parse(r.out);
+            var report = (Map<String, Object>) AbiCheck.Json.parse(r.stdout());
             if (report.get("modules") != null) return report;
         }
-        if (r.code != 0) {
-            String text = r.err;
-            // macOS and Linux: a pseudo-terminal makes Aiken print its diagnostics.
-            boolean mac = System.getProperty("os.name").toLowerCase().contains("mac");
-            var tty = mac ? new ArrayList<>(List.of("script", "-q", "/dev/null")) : new ArrayList<>(List.of("script", "-qec", String.join(" ", cmd), "/dev/null"));
-            if (mac) tty.addAll(cmd);
-            try {
-                text = exec(tty, dir, 600).out.replaceAll("\u001b\\[[0-9;]*m", "");
-            } catch (IOException ignored) {
-                // no script(1): the exit code alone
-            }
-            assumeTrue(!text.contains("Failed to fetch") && !text.contains("network"), "the stdlib is not available offline: " + text);
-            fail("aiken check " + String.join(" ", flags) + " failed (exit " + r.code + ") in " + dir + ":\n" + text);
+        try {
+            aiken.check(dir);
+        } catch (AikenException e) {
+            fail("aiken " + String.join(" ", args) + " failed (exit " + r.exitCode() + "):\n" + e.getMessage());
         }
-        @SuppressWarnings("unchecked")
-        var json = (Map<String, Object>) AbiCheck.Json.parse(r.out);
-        return json;
+        fail("aiken " + String.join(" ", args) + " failed (exit " + r.exitCode() + ") in " + dir + ": " + r.stderr());
+        return Map.of();
     }
 
     static List<JscV2.AikenLowered> contracts() throws Exception {
@@ -239,8 +173,8 @@ class JscV2AikenCompileTest {
             }
             if (emitted.outcome()) names.add("Outcome");
             body.append("use joust/context.{Ctx}\nuse joust/payout.{Payout}\nuse ").append(a.modulePath()).append("/transitions as t\nuse ")
-                    .append(a.modulePath()).append("/types.{").append(String.join(", ", names)).append("}\n\n");
-            boolean fnSlices = p.fns().stream().anyMatch(fn -> SLICES.matcher(body(a.transitionsAk(), emittedName(fn.name()))).find());
+                    .append(a.modulePath()).append("/types.{").append(String.join(", ", names)).append("}\n\n")
+                    .append(OPAQUE);
             for (AikenEmitter.Function f : emitted.functions()) {
                 Ir.Method m = p.method(f.method());
                 for (int k = 0; k < CASES; k++) {
@@ -283,13 +217,10 @@ class JscV2AikenCompileTest {
                         else if (prm.java().equals("s__")) call.add(gen.lit(state, Ty.STATE));
                         else call.add(gen.lit(args.get(m.params().stream().map(l -> l.name).toList().indexOf(prm.java())), prm.type()));
                     }
-                    String invocation = "t." + f.function() + "(" + String.join(", ", call) + ")";
-                    // Aiken v1.1.23 crashes (TryFromBigIntError, a compiler panic) when a constant beyond 64 bits reaches
-                    // sliceByteString even on a branch the guard never takes: a constant-folding defect, not reachable with
-                    // the redeemer's runtime values. Such calls, and calls whose literals are too large to compile quickly,
-                    // are left out.
-                    if (BIG.matcher(invocation).find() && (SLICES.matcher(body(a.transitionsAk(), f.function())).find() || fnSlices)) continue;
-                    if (invocation.length() + expected.length() > 6000) continue;
+                    // Each argument through o(): a validator passes runtime values, never constants the optimizer folds
+                    // into the body (see OPAQUE).
+                    String invocation = "t." + f.function() + "(" + String.join(", ", call.stream().map(c -> "o(" + c + ")").toList()) + ")";
+                    if (invocation.length() + expected.length() > 6000) continue;   // too large to compile quickly
                     String title = "c" + (++n);
                     if (refused) {
                         refusals++;
@@ -324,18 +255,22 @@ class JscV2AikenCompileTest {
         assertTrue(refusals > 50 && n - refusals > 300, "calls " + n + ", refused " + refusals);
     }
 
-    static final java.util.regex.Pattern BIG = java.util.regex.Pattern.compile("\\d{19,}");
-    static final java.util.regex.Pattern SLICES = java.util.regex.Pattern.compile("bytes\\.(slice|take|drop|byte_at)\\(");
+    /**
+     * {@code o(x)}: x, out of reach of Aiken's constant folding (a recursive function is never evaluated at compile
+     * time), so that a test calls a transition as the validator does, with values the compiler does not know. Aiken
+     * v1.1.23 panics (TryFromBigIntError) when it folds a sliceByteString whose arguments are all constants with an
+     * integer beyond 64 bits: generated code never lets it (the emitter's j__opaque), and these tests must not either.
+     */
+    static final String OPAQUE = """
+            fn o(x: a) -> a {
+              if x == x {
+                x
+              } else {
+                o(x)
+              }
+            }
 
-    static String emittedName(String fn) {
-        return AikenNames.value(fn);
-    }
-
-    /** The text of {@code pub fn name} in a module. */
-    static String body(String module, String name) {
-        int i = module.indexOf("pub fn " + name + "(");
-        return module.substring(i, module.indexOf("\n}\n", i));
-    }
+            """;
 
     static String payouts(Gen g, List<Interpreter.Payment> ps) {
         var out = new ArrayList<String>();
@@ -458,19 +393,6 @@ class JscV2AikenCompileTest {
             int i = 0;
             for (var f : rt.fields().entrySet()) parts.add(AikenNames.field(f.getKey()) + ": " + lit(v.fields().get(i++), f.getValue()));
             return (rt == p.state() ? "State" : rt.name()) + " { " + String.join(", ", parts) + " }";
-        }
-    }
-
-    @Test
-    void theStandInMatchesTheSupportLibrarysSignatures() throws Exception {
-        // While julc-state-aiken is not merged here, the stand-in must keep the support library's names (ADR-0026 D4).
-        Path m1a = Path.of("../julc-state-aiken/src/main/aiken/lib/joust");
-        assumeTrue(Files.isDirectory(m1a), "julc-state-aiken is not in this tree yet");
-        for (String f : AikenStd.supportFunctions()) {
-            String module = f.substring(0, f.indexOf('.')), fn = f.substring(f.indexOf('.') + 1);
-            String file = module.equals("jlist") ? "list" : module;
-            String text = Files.readString(m1a.resolve(file + ".ak"), StandardCharsets.UTF_8);
-            assertTrue(text.contains("pub fn " + fn + "("), f + " in julc-state-aiken's joust/" + file);
         }
     }
 }

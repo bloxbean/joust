@@ -137,6 +137,7 @@ final class AikenStd {
         for (Twin t : LISTS.values()) out.add(t.function());
         out.add("payout.add");
         out.addAll(List.of(QUOTIENT, REMAINDER, BYTES_LESS, BYTES_LESS_EQ));
+        for (String k : List.of("any", "all", "fold", "filter", "map")) out.add("jlist.range_" + k);
         out.removeIf(f -> f.startsWith("builtin.") || f.startsWith("list."));
         return List.copyOf(out);
     }

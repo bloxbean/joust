@@ -1,9 +1,11 @@
 package org.julclang.state.dsl.v2;
 
+import org.julclang.state.aiken.AikenResources;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -186,5 +188,33 @@ class JscV2AikenEmitterTest {
                 }
                 """, "Lazy.jsc");
         assertTrue(a.transitionsAk().contains("let q = math.quot(100, d)\n  expect q == q\n"), a.transitionsAk());
+    }
+
+    @Test
+    void aSliceOfKnownBytesHidesItsIntegersFromConstantFolding() throws Exception {
+        // Aiken v1.1.23 panics when it folds a sliceByteString of constants with an integer beyond 64 bits (even on the
+        // branch the domain check never takes): the integers of a slice whose bytes the optimizer may know go through
+        // j__opaque; a slice of transaction data is left alone. JscV2AikenCompileTest compiles and runs these.
+        var src = Files.readString(Path.of("src/test/resources/aiken/stress/Constants.jsc.txt"));
+        var t = JscV2.lowerAiken(src, "Constants.jsc").transitionsAk();
+        assertTrue(t.contains("bytes.slice(#\"010203\", j__opaque(1267650600228229401496703205376), j__opaque(1))"), t);
+        assertTrue(t.contains("bytes.drop(#\"616263\", j__opaque(0 - 1267650600228229401496703205376))"), t);
+        assertTrue(t.contains("bytes.take(b, j__opaque(n))"), t);    // a fn: its arguments may be constants
+        assertTrue(t.contains("pub fn from_args(_state: State, b: ByteArray, n: Int) -> ByteArray {\n  bytes.take(b, n)\n}"), t);
+        assertEquals(1, t.split("fn j__opaque\\(", -1).length - 1, "one helper");
+        // Without a constant slice there is no helper.
+        assertFalse(aiken("Counter2").transitionsAk().contains("j__opaque"));
+    }
+
+    @Test
+    void theSupportLibraryHasEveryFunctionTheEmitterCalls() {
+        // Without the compiler too: every support function AikenStd names is a pub fn of the shipped library (ADR-0026 D4).
+        var lib = AikenResources.supportLibrary();
+        for (String f : AikenStd.supportFunctions()) {
+            String module = f.substring(0, f.indexOf('.')), fn = f.substring(f.indexOf('.') + 1);
+            String file = "lib/joust/" + (module.equals("jlist") ? "list" : module) + ".ak";
+            assertNotNull(lib.get(file), file);
+            assertTrue(new String(lib.get(file), StandardCharsets.UTF_8).contains("pub fn " + fn + "("), f + " in " + file);
+        }
     }
 }
