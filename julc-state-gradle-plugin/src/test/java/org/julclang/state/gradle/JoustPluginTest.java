@@ -20,6 +20,7 @@ import java.util.Properties;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** ADR-0017 D1: what applying {@code org.julclang.joust} configures (I6, plugin part). */
 class JoustPluginTest {
@@ -355,5 +356,77 @@ class JoustPluginTest {
         assertThat(first.getOutput()).contains("Configuration cache entry stored");
         BuildResult second = runner(build, "tasks", "--configuration-cache", "-Pjoust.aiken=/no/such/aiken").build();
         assertThat(second.getOutput()).contains("Configuration cache entry reused");
+    }
+
+    /** #234 review C1: the work directory is emptied without following a link; a linked directory is refused. */
+    @org.junit.jupiter.api.Test
+    void emptyDirectory_removesANestedLinkWithoutFollowingIt_andRefusesALinkedRootOrAncestor() throws IOException {
+        Path project = dir.resolve("project");
+        Path outside = Files.createDirectories(dir.resolve("outside"));
+        Files.writeString(outside.resolve("keep.txt"), "not the build's");
+        // A nested link inside the work directory: removed, its target untouched.
+        Path work = Files.createDirectories(project.resolve("build/aiken"));
+        Files.createDirectories(work.resolve("project-1/sub"));
+        Files.writeString(work.resolve("project-1/sub/a.ak"), "x");
+        Files.createSymbolicLink(work.resolve("project-1/link"), outside);
+        Files.createSymbolicLink(work.resolve("file-link"), outside.resolve("keep.txt"));
+        JoustPlugin.EmptyDirectory.empty(work, project);
+        assertThat(work).isEmptyDirectory();
+        assertThat(outside.resolve("keep.txt")).hasContent("not the build's");
+        // The work directory itself a link: refused, the target untouched.
+        Path linkedProject = dir.resolve("linked");
+        Files.createDirectories(linkedProject.resolve("build"));
+        Files.createSymbolicLink(linkedProject.resolve("build/aiken"), outside);
+        assertThatThrownBy(() -> JoustPlugin.EmptyDirectory.empty(linkedProject.resolve("build/aiken"), linkedProject))
+                .hasMessageContaining("is a symbolic link");
+        assertThat(outside.resolve("keep.txt")).exists();
+        // An ancestor inside the project a link (build -> elsewhere): refused.
+        Path ancestorProject = Files.createDirectories(dir.resolve("ancestor"));
+        Files.createDirectories(outside.resolve("aiken"));
+        Files.writeString(outside.resolve("aiken/keep.txt"), "x");
+        Files.createSymbolicLink(ancestorProject.resolve("build"), outside);
+        assertThatThrownBy(() -> JoustPlugin.EmptyDirectory.empty(ancestorProject.resolve("build/aiken"), ancestorProject))
+                .hasMessageContaining(ancestorProject.resolve("build") + " is a symbolic link");
+        assertThat(outside.resolve("aiken/keep.txt")).exists();
+        // Outside the project: refused.
+        assertThatThrownBy(() -> JoustPlugin.EmptyDirectory.empty(outside, project)).hasMessageContaining("not inside the project");
+    }
+
+    /** #234 review D6: a JuLC build does not read PATH (a changed PATH reuses its configuration cache); an Aiken build does. */
+    @org.junit.jupiter.api.Test
+    void pathIsReadOnlyUnderAiken() throws IOException {
+        Files.createDirectories(dir.resolve("src/main/jsc/app"));
+        java.util.function.BiFunction<String, String, BuildResult> run = (build, path) -> {
+            var env = new java.util.HashMap<>(System.getenv());
+            env.put("PATH", path);
+            env.remove("JOUST_AIKEN");
+            try {
+                Files.writeString(dir.resolve("build.gradle"), build);
+                Files.writeString(dir.resolve("settings.gradle"), "rootProject.name = 'app'\n");
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+            return GradleRunner.create().withProjectDir(dir.toFile()).withPluginClasspath().withEnvironment(env)
+                    .withArguments("help", "--configuration-cache").build();
+        };
+        String path = System.getenv().getOrDefault("PATH", "");
+        String julc = "plugins { id 'org.julclang.joust' }\n";
+        assertThat(run.apply(julc, path).getOutput()).contains("Configuration cache entry stored");
+        assertThat(run.apply(julc, path + java.io.File.pathSeparator + "/joust/elsewhere").getOutput()).contains("Configuration cache entry reused");
+        String aiken = "plugins { id 'org.julclang.joust' }\njoust { onchain = 'aiken' }\n";
+        assertThat(run.apply(aiken, path).getOutput()).contains("Configuration cache entry stored");
+        assertThat(run.apply(aiken, path + java.io.File.pathSeparator + "/joust/elsewhere").getOutput()).doesNotContain("Configuration cache entry reused");
+    }
+
+    /** #234 review C2: a --version that exits non-zero is no version (the processor then refuses the compiler, JSC1401). */
+    @org.junit.jupiter.api.Test
+    void aVersionProbeThatFails_isNoVersion() throws IOException {
+        Files.createDirectories(dir.resolve("src/main/jsc/app"));
+        Path fake = dir.resolve("tools/aiken");
+        Files.createDirectories(fake.getParent());
+        Files.writeString(fake, "#!/bin/sh\necho 'aiken v1.1.23+test'\nexit 3\n");
+        fake.toFile().setExecutable(true);
+        BuildResult r = runner(PRINT_WIRING + "joust { onchain = 'aiken' }\n", "printWiring", "-Pjoust.aiken=tools/aiken").build();
+        assertThat(line(r, "VERSION")).isEqualTo("unusable: --version exited with 3: aiken v1.1.23+test");
     }
 }

@@ -135,14 +135,16 @@ public class JoustPlugin implements Plugin<Project> {
         Provider<Boolean> on = joust.getOnchain().map(ONCHAIN_AIKEN::equals);
         Provider<Directory> emitted = project.getLayout().getBuildDirectory().dir("generated/aiken");
         Provider<Directory> work = project.getLayout().getBuildDirectory().dir("aiken");
-        // Read here (configuration-cache inputs); the provider below captures only these values.
+        // The compiler's search reads -Pjoust.aiken, JOUST_AIKEN and PATH only under onchain = 'aiken' (#234 review D6): a
+        // JuLC build's configuration cache does not depend on them.
         var providers = project.getProviders();
-        String explicit = providers.gradleProperty("joust.aiken").getOrNull();
-        String env = providers.environmentVariable("JOUST_AIKEN").getOrNull();
-        String path = providers.environmentVariable("PATH").getOrElse("");
         File dir = project.getProjectDir();
         String home = System.getProperty("user.home");
-        Provider<String> compiler = on.map(a -> a ? locateAiken(explicit, env, path, dir, home) : "");
+        Provider<String> compiler = on.flatMap(a -> !a ? providers.provider(() -> "")
+                : providers.gradleProperty("joust.aiken").orElse("")
+                        .zip(providers.environmentVariable("JOUST_AIKEN").orElse(""), (explicit, env) -> List.of(explicit, env))
+                        .zip(providers.environmentVariable("PATH").orElse(""),
+                                (configured, path) -> locateAiken(configured.get(0), configured.get(1), path, dir, home)));
         generate.configure(t -> {
             t.getOutputs().dir(emitted).withPropertyName("aiken");
             t.getInputs().property("joustOnchain", joust.getOnchain());
@@ -150,25 +152,29 @@ public class JoustPlugin implements Plugin<Project> {
                     ? List.of("--onchain", ONCHAIN_AIKEN, "--aiken-out", emitted.get().getAsFile().getAbsolutePath())
                     : List.of());
         });
+        // The whole answer to --version, from a run that exits 0 within a time limit (AikenVersion); the processor checks
+        // it against the pin (JSC1401). The binary is an input too, by content: another build at the same path rebuilds.
         Provider<String> version = compiler.flatMap(binary -> {
             File f = new File(binary);
             if (binary.isEmpty() || !f.isFile() || !f.canExecute()) return providers.provider(() -> "");
-            return providers.exec(spec -> {
-                spec.commandLine(binary, "--version");
-                spec.setIgnoreExitValue(true);
-            }).getStandardOutput().getAsText().map(String::strip);
+            return providers.of(AikenVersion.class, spec -> spec.getParameters().getBinary().set(binary));
+        });
+        Provider<List<File>> binaryFile = compiler.map(binary -> {
+            File f = new File(binary);
+            return !binary.isEmpty() && f.isFile() ? List.of(f) : List.<File>of();
         });
         project.getTasks().named(JavaPlugin.COMPILE_JAVA_TASK_NAME, JavaCompile.class, t -> {
             t.getInputs().property("joustOnchain", joust.getOnchain());
             t.getInputs().property("joustAikenCompiler", compiler);
             t.getInputs().property("joustAikenVersion", version);
+            t.getInputs().files(binaryFile).withPropertyName("joustAikenBinary").withPathSensitivity(org.gradle.api.tasks.PathSensitivity.NONE);
             t.getInputs().files(on.map(a -> a ? List.of(emitted.get()) : List.of())).withPropertyName("joustAikenEmitted")
                     .withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE);
             // The compiler's work directory (the kept project): an output, so that removing it rebuilds. The processor makes a
             // fresh <work>/project-<random> per build and never deletes one; build/aiken is the build's, so it is emptied
             // first and holds exactly the last build's project.
             t.getOutputs().dirs(on.map(a -> a ? List.of(work.get()) : List.of())).withPropertyName("joustAikenWork");
-            t.doFirst(new EmptyDirectory(on, work.map(Directory::getAsFile)));
+            t.doFirst(new EmptyDirectory(on, work.map(Directory::getAsFile), dir));
             t.getOptions().getCompilerArgumentProviders().add(() -> {
                 if (!on.get()) return List.of();
                 var args = new java.util.ArrayList<>(List.of("-Ajoust.onchain=" + ONCHAIN_AIKEN,
@@ -442,26 +448,64 @@ public class JoustPlugin implements Plugin<Project> {
     static final class EmptyDirectory implements Action<Task> {
         private final Provider<Boolean> on;
         private final Provider<File> dir;
+        private final File projectDir;
 
-        EmptyDirectory(Provider<Boolean> on, Provider<File> dir) {
+        EmptyDirectory(Provider<Boolean> on, Provider<File> dir, File projectDir) {
             this.on = on;
             this.dir = dir;
+            this.projectDir = projectDir;
         }
 
         @Override
         public void execute(Task task) {
             if (!on.get()) return;
-            File d = dir.get();
             try {
-                if (d.exists()) {
-                    try (var walk = Files.walk(d.toPath())) {
-                        for (var p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(p);
-                    }
-                }
-                Files.createDirectories(d.toPath());
+                empty(dir.get().toPath(), projectDir.toPath());
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
+        }
+
+        /**
+         * Empties {@code dir} (creating it) without following a symbolic link (#234 review C1): {@code dir} must be inside
+         * {@code projectDir}, and neither it nor a directory between them may be a link (else this throws); inside it, a
+         * link is removed, never followed. A file that cannot be removed is an error.
+         */
+        static void empty(java.nio.file.Path dir, java.nio.file.Path projectDir) throws IOException {
+            java.nio.file.Path d = dir.toAbsolutePath().normalize(), root = projectDir.toAbsolutePath().normalize();
+            if (!d.startsWith(root) || d.equals(root)) {
+                throw new org.gradle.api.GradleException("refusing to empty " + d + ": it is not inside the project directory " + root);
+            }
+            for (java.nio.file.Path p = d; !p.equals(root); p = p.getParent()) {
+                if (Files.isSymbolicLink(p)) throw new org.gradle.api.GradleException("refusing to empty " + d + ": " + p + " is a symbolic link");
+            }
+            if (Files.exists(d, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                if (!Files.isDirectory(d, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    throw new org.gradle.api.GradleException("refusing to empty " + d + ": it is not a directory");
+                }
+                // Without FOLLOW_LINKS a link is visited as a file: the link is deleted, its target is not entered.
+                Files.walkFileTree(d, new java.nio.file.SimpleFileVisitor<>() {
+                    @Override
+                    public java.nio.file.FileVisitResult visitFile(java.nio.file.Path f, java.nio.file.attribute.BasicFileAttributes a)
+                            throws IOException {
+                        Files.delete(f);
+                        return java.nio.file.FileVisitResult.CONTINUE;
+                    }
+
+                    @Override
+                    public java.nio.file.FileVisitResult visitFileFailed(java.nio.file.Path f, IOException e) throws IOException {
+                        throw e;
+                    }
+
+                    @Override
+                    public java.nio.file.FileVisitResult postVisitDirectory(java.nio.file.Path sub, IOException e) throws IOException {
+                        if (e != null) throw e;
+                        if (!sub.equals(d)) Files.delete(sub);
+                        return java.nio.file.FileVisitResult.CONTINUE;
+                    }
+                });
+            }
+            Files.createDirectories(d);
         }
     }
 
