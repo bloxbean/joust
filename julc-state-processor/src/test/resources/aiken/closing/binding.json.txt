@@ -1,0 +1,26 @@
+{
+  "schema": "joust.aiken.binding/1",
+  "contract": "t.aiken.Closing",
+  "source": "Closing.jsc",
+  "module": "t/aiken/closing",
+  "modules": {"types": "t/aiken/closing/types", "transitions": "t/aiken/closing/transitions"},
+  "files": {"types.ak": "@TYPES@", "transitions.ak": "@TRANSITIONS@"},
+  "types": {
+    "Closing.State": "State",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "byte[]": "ByteArray"
+  },
+  "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Closing.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Closing.State", "aiken": "state", "type": "State"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ]
+}

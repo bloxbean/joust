@@ -1,0 +1,24 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.state.api.*;
+
+/**
+ * Test fixture (ADR-0026 M1, review C6, V6): one action (a single redeemer constructor, with a field), no Ctx anywhere,
+ * and a parameter named maxValidityMs (the label of a constant the validator does not use).
+ * @MARKER@
+ */
+@StateContract
+public class Single {
+    public record State(byte[] owner, BigInteger n) {}
+
+    @Init
+    public static State init(byte[] owner) {
+        return new State(owner, BigInteger.ZERO);
+    }
+
+    @Action @SignedBy("owner")
+    public static State set(State s__, BigInteger maxValidityMs) {
+        return new State(s__.owner(), maxValidityMs);
+    }
+}

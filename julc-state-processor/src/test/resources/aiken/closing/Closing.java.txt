@@ -1,0 +1,23 @@
+package t.aiken;
+
+import org.julclang.core.types.JulcList;
+import org.julclang.state.api.*;
+
+/**
+ * Test fixture (ADR-0026 M1, review C6): one destroy (a single redeemer constructor), no action.
+ * @MARKER@
+ */
+@StateContract
+public class Closing {
+    public record State(byte[] owner) {}
+
+    @Init
+    public static State init(Ctx ctx) {
+        return new State(ctx.caller());
+    }
+
+    @Destroy @SignedBy("owner")
+    public static JulcList<Payout> close(State s__, Ctx ctx) {
+        return Payouts.add(Payouts.none(), s__.owner(), ctx.balance());
+    }
+}

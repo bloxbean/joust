@@ -440,7 +440,7 @@ public final class ValidatorGenerator {
         rec("noRefScript", "shapeOk");
         if (init.hasCtx()) {
             w.line("boolean ctxOk = ctxValid(tx, cr.ctx(), BigInteger.ZERO, " + init.payable() + ");");
-            rec("ctxValid", "ctxOk");
+            rec(ctxValidId("BigInteger.ZERO", init.payable()), "ctxOk");
         } else {
             w.line("boolean ctxOk = true;");
             rec("true", "ctxOk");
@@ -468,8 +468,9 @@ public final class ValidatorGenerator {
         w.line("        && datumFits((PlutusData) (Object) initial);");
         rec("datum", "datumOk");
         rec("datumFits", "datumOk");
-        w.line("boolean valueOk = exactValue(out.value(), policy, id, MIN_ADA.add(" + received("cr", init) + "));");
-        rec("exactValue", "valueOk");
+        String lovelace = "MIN_ADA.add(" + received("cr", init) + ")";
+        w.line("boolean valueOk = exactValue(out.value(), policy, id, " + lovelace + ");");
+        rec("exactValue:" + operand(lovelace), "valueOk");
         var extra = new ArrayList<String>();
         outputChecks(null, "initial", extra);
         paramsQuorumChecks(extra);
@@ -601,7 +602,7 @@ public final class ValidatorGenerator {
             // A retiring destroy sees everything but the deposit, which stays in the retired node (ADR-0016 I55).
             String balance = t.destroys() && !t.retire() ? "inLovelace" : "inLovelace.subtract(MIN_ADA)";
             w.line("boolean ctxOk = ctxValid(tx, r.ctx(), " + balance + ", " + t.payable() + ");");
-            rec("ctxValid", "ctxOk");
+            rec(ctxValidId(balance, t.payable()), "ctxOk");
             checks.add("ctxOk");
         }
         authChecks(t, checks);
@@ -640,10 +641,10 @@ public final class ValidatorGenerator {
                 w.line(S + " next = " + committed(t, call) + ";");
                 rec("run:" + t.method(), null);
                 if (opensMaps(t)) rec("mapsCommitted", null);
-                w.line("boolean continues = continues(tx, own, policy, id, " + datum.apply("next") + ", inLovelace.add("
-                        + received("r", t) + "));");
+                String lovelace = "inLovelace.add(" + received("r", t) + ")";
+                w.line("boolean continues = continues(tx, own, policy, id, " + datum.apply("next") + ", " + lovelace + ");");
                 if (datumCheck != null) rec(datumCheck, "continues");
-                rec("continues", "continues");
+                rec("continues:" + operand(lovelace), "continues");
                 checks.add("continues");
                 outputChecks(t.ownedType(), "next", checks);
             }
@@ -652,10 +653,11 @@ public final class ValidatorGenerator {
                 rec("run:" + t.method(), null);
                 w.line("JulcList<Payout> payouts = " + (t.resultPayouts() ? "result.payouts()" : "JulcList.empty()") + ";");
                 rec(t.resultPayouts() ? "payouts:result" : "payouts:none", null);
-                w.line("boolean allocated = Payouts.total(payouts).compareTo(inLovelace.add(" + received("r", t) + ")) == 0;");
+                String settled = "inLovelace.add(" + received("r", t) + ")";
+                w.line("boolean allocated = Payouts.total(payouts).compareTo(" + settled + ") == 0;");
                 w.line("boolean burned = ValuesLib.assetOf(tx.mint(), policy, id).compareTo(BigInteger.valueOf(-1)) == 0;");
                 w.line("boolean paid = payoutsPaid(tx.outputs(), own, payouts);");
-                rec("allocated", "allocated");
+                rec("allocated:" + operand(settled), "allocated");
                 rec("burned", "burned");
                 rec("paid", "paid");
                 checks.add("allocated");
@@ -670,11 +672,11 @@ public final class ValidatorGenerator {
                 rec(t.resultPayouts() ? "payouts:result" : "payouts:none", null);
                 w.line(S + " next = " + committed(t, "result.state()") + ";");
                 if (opensMaps(t)) rec("mapsCommitted", null);
-                w.line("boolean continues = continues(tx, own, policy, id, " + datum.apply("next") + ","
-                        + " inLovelace.add(" + received("r", t) + ").subtract(Payouts.total(payouts)));");
+                String kept = "inLovelace.add(" + received("r", t) + ").subtract(Payouts.total(payouts))";
+                w.line("boolean continues = continues(tx, own, policy, id, " + datum.apply("next") + ", " + kept + ");");
                 w.line("boolean paid = payoutsPaid(tx.outputs(), own, payouts);");
                 if (datumCheck != null) rec(datumCheck, "continues");
-                rec("continues:paying", "continues");
+                rec("continues:" + operand(kept), "continues");
                 rec("paid", "paid");
                 checks.add("continues");
                 checks.add("paid");
@@ -689,8 +691,9 @@ public final class ValidatorGenerator {
                     rec("migrated", "allocated");
                 } else {
                     w.line("// The instance ends: everything it holds, deposit included, is allocated (I8).");
-                    w.line("boolean allocated = Payouts.total(payouts).compareTo(inLovelace.add(" + received("r", t) + ")) == 0;");
-                    rec("allocated", "allocated");
+                    String settled = "inLovelace.add(" + received("r", t) + ")";
+                    w.line("boolean allocated = Payouts.total(payouts).compareTo(" + settled + ") == 0;");
+                    rec("allocated:" + operand(settled), "allocated");
                 }
                 w.line("boolean burned = ValuesLib.assetOf(tx.mint(), policy, id).compareTo(BigInteger.valueOf(-1)) == 0;");
                 w.line("boolean paid = payoutsPaid(tx.outputs(), own, payouts);");
@@ -3124,6 +3127,46 @@ public final class ValidatorGenerator {
         if (t.hasCtx()) out.add(redeemerVar + ".ctx()");
         if (t.hasFunds()) out.add("funds");
         return String.join(", ", out);
+    }
+
+    /**
+     * The identifier of a {@code ctxValid} check with its operands (ADR-0026 D3a, review V5): the balance and the payable flag,
+     * so a change to either changes the identifier and a backend's twin must follow it.
+     */
+    private static String ctxValidId(String balance, boolean payable) {
+        return "ctxValid:" + operand(balance) + ":" + (payable ? "payable" : "fixed");
+    }
+
+    /**
+     * A lovelace operand of a recorded check, as a token ({@code 0}, {@code in}, {@code in-minAda}, {@code minAda+received},
+     * {@code in+received-payouts}, …): the Java expression the JuLC validator uses, abbreviated; one this method does not
+     * know is kept verbatim (so no backend has a twin for it).
+     */
+    public static String operand(String java) {
+        String s = java.replaceAll("\\b(cr|r)\\.ctx\\(\\)\\.received\\(\\)", "received");
+        s = s.replace(".add(BigInteger.ZERO)", "");
+        if (s.equals("BigInteger.ZERO")) return "0";
+        var out = new StringBuilder();
+        String rest = s;
+        String head = rest.startsWith("inLovelace") ? "in" : rest.startsWith("MIN_ADA") ? "minAda" : null;
+        if (head == null) return java;
+        out.append(head);
+        rest = rest.substring(head.equals("in") ? "inLovelace".length() : "MIN_ADA".length());
+        while (!rest.isEmpty()) {
+            if (rest.startsWith(".add(received)")) {
+                out.append("+received");
+                rest = rest.substring(".add(received)".length());
+            } else if (rest.startsWith(".subtract(MIN_ADA)")) {
+                out.append("-minAda");
+                rest = rest.substring(".subtract(MIN_ADA)".length());
+            } else if (rest.startsWith(".subtract(Payouts.total(payouts))")) {
+                out.append("-payouts");
+                rest = rest.substring(".subtract(Payouts.total(payouts))".length());
+            } else {
+                return java;
+            }
+        }
+        return out.toString();
     }
 
     private static String received(String redeemerVar, TransitionIR t) {

@@ -60,7 +60,7 @@ final class AikenTestSupport {
         var diags = new DiagnosticCollector<JavaFileObject>();
         Path out;
         try {
-            out = Files.createTempDirectory("joust-aiken-proc-");
+            out = Files.createTempDirectory(root(), "out-");
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -180,9 +180,15 @@ final class AikenTestSupport {
      * and binding (changed by {@code edit} before it is hashed) written into {@code emitted}; returns its marked Java.
      */
     static String fixture(String name, Path emitted, java.util.function.UnaryOperator<String> edit) {
+        return fixture(name, emitted, edit, s -> s, s -> s);
+    }
+
+    /** As above, with {@code types.ak} and {@code transitions.ak} changed before they are hashed (a consistent binding). */
+    static String fixture(String name, Path emitted, java.util.function.UnaryOperator<String> edit,
+                          java.util.function.UnaryOperator<String> editTypes, java.util.function.UnaryOperator<String> editTransitions) {
         String contract = Character.toUpperCase(name.charAt(0)) + name.substring(1);
-        String types = resource("aiken/" + name + "/types.ak");
-        String transitions = resource("aiken/" + name + "/transitions.ak");
+        String types = editTypes.apply(resource("aiken/" + name + "/types.ak"));
+        String transitions = editTransitions.apply(resource("aiken/" + name + "/transitions.ak"));
         write(emitted.resolve("lib/t/aiken/" + name + "/types.ak"), types);
         write(emitted.resolve("lib/t/aiken/" + name + "/transitions.ak"), transitions);
         String binding = edit.apply(resource("aiken/" + name + "/binding.json.txt")
@@ -211,9 +217,32 @@ final class AikenTestSupport {
 
     static Path tempDir(String prefix) {
         try {
-            return Files.createTempDirectory(prefix);
+            return Files.createTempDirectory(root(), prefix);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    private static Path root;
+
+    /**
+     * One temporary directory per test JVM for every compile output, emitted and work directory, deleted when the JVM
+     * exits (review V7); {@code -Djoust.aiken.keep=true} keeps it to look at.
+     */
+    private static synchronized Path root() throws IOException {
+        if (root == null) {
+            root = Files.createTempDirectory("joust-aiken-tests-");
+            Path r = root;
+            if (!Boolean.getBoolean("joust.aiken.keep")) {
+                Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                    try (var s = Files.walk(r)) {
+                        for (Path p : s.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+                    } catch (IOException | UncheckedIOException e) {
+                        // best effort
+                    }
+                }));
+            }
+        }
+        return root;
     }
 }

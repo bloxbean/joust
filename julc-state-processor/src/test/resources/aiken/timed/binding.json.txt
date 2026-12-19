@@ -14,6 +14,9 @@
     "byte[]": "ByteArray"
   },
   "variants": [],
+  "fields": {
+    "State": [{"name": "total", "aiken": "total", "type": "Int"}, {"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "start", "aiken": "start", "type": "Int"}, {"name": "end", "aiken": "end", "type": "Int"}]
+  },
   "methods": [
     {"method": "init", "kind": "init", "function": "init",
      "params": [{"java": "start", "javaType": "BigInteger", "aiken": "start", "type": "Int"}, {"java": "end", "javaType": "BigInteger", "aiken": "end", "type": "Int"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
