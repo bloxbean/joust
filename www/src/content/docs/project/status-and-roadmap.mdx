@@ -153,7 +153,7 @@ The process is in [`docs/release-ops.md`](https://github.com/bloxbean/joust/blob
 
 The published Maven modules are `julc-state-api` (with its `onchain` jar, the on-chain sources for a consumer's
 annotation processor path), `julc-state-dsl`, `julc-state-processor`, `julc-state-runtime`, `julc-state-serve`, `julc-state-host`, `julc-state-server`,
-`julc-state-testkit` and `julc-state-verifier`, and the Gradle plugin `julc-state-gradle-plugin` (`org.julclang.joust`).
+`julc-state-testkit`, `julc-state-verifier` and `julc-state-aiken` (the optional Aiken backend's build side), and the Gradle plugin `julc-state-gradle-plugin` (`org.julclang.joust`).
 The toolchain and the runtime engine ship only inside the npm packages.
 
 Before a release, the npm packages can be tried from a local registry: `./gradlew npmPublishLocal -PgraalvmHome=...`
