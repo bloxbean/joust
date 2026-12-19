@@ -4,7 +4,8 @@ The optional Aiken on-chain backend's module (ADR-0026 D4–D6). It holds no dsl
 dependencies; the processor puts it on its path.
 
 - **The JOUST Aiken support library**, `src/main/aiken/lib/joust/*.ak`: hand-written Aiken twins of the JuLC
-  validator's checks (`context`, `instance`, `payout`, `debug`) and of the `.jsc` standard library's adapters with
+  validator's checks (`context`, `instance`, `payout`, `debug`; from M2 `auth` for quorum and `authorized`, `reads` for
+  reference-input reads) and of the `.jsc` standard library's adapters with
   JOUST's meaning (`bytes`, `math`, `crypto`, `list`, `time`). Each function names its JuLC twin and has `aiken check`
   tests; failures trace the JVM adapters' messages word for word. Shipped as `META-INF/joust/aiken/support/**` (with an
   `index.txt`) and copied into every generated project as `lib/joust/`.

@@ -55,8 +55,8 @@ class SupportLibraryCheckTest {
         assertThat(((BigInteger) summary.get("failed")).intValue()).isZero();
         assertThat(((BigInteger) summary.get("total")).intValue()).isGreaterThanOrEqualTo(85);
         var modules = ((List<Object>) report.get("modules")).stream().map(m -> ((Map<String, Object>) m).get("name")).toList();
-        assertThat(modules).contains("joust/bytes", "joust/context", "joust/crypto", "joust/debug", "joust/instance", "joust/list",
-                "joust/math", "joust/payout", "joust/time");
+        assertThat(modules).contains("joust/auth", "joust/bytes", "joust/context", "joust/crypto", "joust/debug", "joust/instance", "joust/list",
+                "joust/math", "joust/payout", "joust/reads", "joust/time");
     }
 
     /**
