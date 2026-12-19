@@ -1,6 +1,5 @@
 package org.julclang.state.dsl.v2;
 
-import org.julclang.state.dsl.JscException;
 import org.julclang.state.dsl.v2.Syntax.Pos;
 
 import java.nio.charset.StandardCharsets;
@@ -91,8 +90,7 @@ final class AikenNames {
     private void function(String name, Pos pos) {
         String a = value(name);
         if (functions.containsKey(name) || !functionNames.add(a)) {
-            throw new JscException(pos.line(), pos.col(), "JSC1400", "a method and a fn both named '" + name
-                    + "' are not supported by the Aiken backend yet (ADR-0026 M1: one namespace for both); rename one, or build with onchain = julc");
+            throw AikenGate.name(pos, "a method and a fn both named '" + name + "' are", "Aiken has one namespace for both; rename one");
         }
         functions.put(name, a);
     }
@@ -100,8 +98,7 @@ final class AikenNames {
     /** A type, enum or variant name, as Aiken writes it: the same, unless reserved (JSC1400). */
     static String type(String name, Pos pos) {
         if (RESERVED_TYPES.contains(name) || !Character.isUpperCase(name.charAt(0))) {
-            throw new JscException(pos.line(), pos.col(), "JSC1400", "the type name '" + name + "' is not supported by the Aiken backend yet"
-                    + " (ADR-0026 M1: the generated Aiken uses it for itself); rename it, or build with onchain = julc");
+            throw AikenGate.name(pos, "the type name '" + name + "' is", "the generated Aiken uses it for itself; rename it");
         }
         return name;
     }

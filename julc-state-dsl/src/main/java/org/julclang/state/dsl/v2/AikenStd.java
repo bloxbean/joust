@@ -122,6 +122,14 @@ final class AikenStd {
         return ROWS.get(new Id(b.module(), b.name()));
     }
 
+    /** Every twin of the table: the std rows', the prelude's and the list operations'. */
+    static List<Twin> twins() {
+        var out = new java.util.ArrayList<Twin>(ROWS.values());
+        out.addAll(PRELUDE.values());
+        out.addAll(LISTS.values());
+        return out;
+    }
+
     /** Every support-library function the table names ({@code joust/…}), for the alignment with the support library. */
     static List<String> supportFunctions() {
         var out = new java.util.TreeSet<String>();

@@ -52,6 +52,13 @@ final class AikenGate {
                 + "); build with onchain = julc");
     }
 
+    /** JSC1400 at {@code pos} for a name the generated Aiken cannot take ({@link AikenNames}): {@code why}, then the way out. */
+    static JscException name(Pos pos, String what, String why) {
+        Pos at = pos == null ? new Pos(1, 1) : pos;
+        return new JscException(at.line(), at.col(), "JSC1400", what + " not supported by the Aiken backend yet (" + why
+                + "); or build with onchain = julc");
+    }
+
     /** JSC1402 at {@code pos}: a {@code java:} import or a call of one. */
     static JscException javaImport(Pos pos, String what) {
         Pos at = pos == null ? new Pos(1, 1) : pos;

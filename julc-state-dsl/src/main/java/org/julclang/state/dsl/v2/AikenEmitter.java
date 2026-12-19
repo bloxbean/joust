@@ -419,8 +419,13 @@ final class AikenEmitter {
 
     /** {@code let name = value}, forced when the value can fail and the name is read once (see the class comment). */
     private void let(StringBuilder out, String ind, String name, String value, boolean mayFail, int reads) {
+        if (name.startsWith("_")) {
+            // Never read (the checker refuses an unused const, so only defensively): Aiken drops an unused let, not an expect.
+            out.append(ind).append(mayFail ? "expect _ = " : "let " + name + " = ").append(value).append("\n");
+            return;
+        }
         out.append(ind).append("let ").append(name).append(" = ").append(value).append("\n");
-        if (mayFail && reads == 1 && !name.startsWith("_")) out.append(ind).append("expect ").append(name).append(" == ").append(name).append("\n");
+        if (mayFail && reads == 1) out.append(ind).append("expect ").append(name).append(" == ").append(name).append("\n");
     }
 
     // ------------------------------------------------------------------ methods and fns

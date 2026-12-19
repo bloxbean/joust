@@ -30,7 +30,8 @@ class JscV2DiagnosticsTest {
     void everyDiagnosticHasACode_andTheCatalogueListsExactlyThem() throws Exception {
         var used = new TreeMap<String, String>();   // code -> severity
         var raisedIn = new TreeMap<String, java.util.Set<String>>();   // code -> source files (review r3: no code reused)
-        for (String f : List.of("Lexer.java", "Parser.java", "Depth.java", "Checker.java", "JscV2.java")) {
+        for (String f : List.of("Lexer.java", "Parser.java", "Depth.java", "Checker.java", "JscV2.java", "AikenGate.java", "AikenNames.java",
+                "AikenEmitter.java", "AikenStd.java", "AikenBinding.java")) {
             String s = source(f);
             // Every exception the front end builds goes through Pos.error(code, …) or the coded constructor.
             var bare = Pattern.compile("new JscException\\(([^\"]*?), \"(?!JSC)").matcher(s);
@@ -63,6 +64,9 @@ class JscV2DiagnosticsTest {
         // M3 final pass: the toolchain's warnings (a Diagnostic of Severity.WARNING naming its code), JSC9015.
         var toolWarning = Pattern.compile("new Diagnostic\\(Severity\\.WARNING[^;]*?\"(JSC\\d{4})\"").matcher(toolchain);
         while (toolWarning.find()) used.put(toolWarning.group(1), "warning");
+        // ADR-0026 §7: the Aiken backend's codes raised after generateJsc, by the processor and the toolchain (their own PRs of
+        // the stack, which add their sources here when they land).
+        for (String code : AIKEN_PENDING) used.putIfAbsent(code, "error");
         // One code, one rule: a code is raised from one file (JSC0930, nested patterns, is the parser's and the checker's).
         raisedIn.forEach((code, in) -> assertTrue(in.size() == 1 || code.equals("JSC0930"), code + " is raised in " + in));
         assertTrue(used.size() > 200, "codes found: " + used.size());
@@ -72,6 +76,9 @@ class JscV2DiagnosticsTest {
         while (row.find()) assertNull(listed.put(row.group(1), row.group(2)), row.group(1) + " is listed twice");
         assertEquals(used, listed, "the catalogue lists exactly the codes the front end raises, with their severities");
     }
+
+    /** ADR-0026 §7: codes of the Aiken backend raised outside this module (compiler, stdlib, compile errors, binding files). */
+    static final List<String> AIKEN_PENDING = List.of("JSC1401", "JSC1403", "JSC1404", "JSC1405");
 
     static int count(String s, String regex) {
         var m = Pattern.compile(regex).matcher(s);

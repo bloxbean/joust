@@ -1,0 +1,187 @@
+package org.julclang.state.dsl.v2;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * ADR-0026 M1 (D3, D3a): the Aiken emitter's output for the M1 contracts (golden files), the binding file, the Java
+ * marker, the message keys shared with the Java lowering (I8), and the JuLC lowering left unchanged.
+ * {@code -Djsc.writeAikenGolden=true} rewrites the golden files (review the diff).
+ */
+class JscV2AikenEmitterTest {
+
+    static final Path EXAMPLES = Path.of("../examples/dsl/src/main/jsc/org/julclang/state/examples/dsl");
+    static final Path GOLDEN = Path.of("src/test/resources/aiken/golden");
+    /** The M1 contracts (ADR-0026 §8): the examples the Aiken backend builds at M1. */
+    static final List<String> M1 = List.of("Counter2", "Pledges", "Vectors", "Vault", "Escrow", "Oracle", "Guards", "Branches", "StdMath");
+
+    static List<String> m1() {
+        return M1;
+    }
+
+    static String source(String name) throws Exception {
+        return Files.readString(EXAMPLES.resolve(name + ".jsc"));
+    }
+
+    static JscV2.AikenLowered aiken(String name) throws Exception {
+        return JscV2.lowerAiken(source(name), name + ".jsc");
+    }
+
+    @ParameterizedTest
+    @MethodSource("m1")
+    void theM1ContractsMatchTheirGoldenModules(String name) throws Exception {
+        var a = aiken(name);
+        var files = Map.of("types.ak", a.typesAk(), "transitions.ak", a.transitionsAk(), a.contract() + ".aiken.json", a.bindingJson());
+        Path dir = GOLDEN.resolve(name);
+        if (Boolean.getBoolean("jsc.writeAikenGolden")) {
+            Files.createDirectories(dir);
+            for (var e : files.entrySet()) Files.writeString(dir.resolve(e.getKey()), e.getValue());
+            return;
+        }
+        for (var e : files.entrySet()) {
+            Path f = dir.resolve(e.getKey());
+            assertTrue(Files.exists(f), f + " is missing: run with -Djsc.writeAikenGolden=true");
+            assertEquals(Files.readString(f), e.getValue(), name + "'s " + e.getKey() + " changed: run with -Djsc.writeAikenGolden=true and review");
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("m1")
+    void theJavaIsTheJulcLoweringPlusTheMarker(String name) throws Exception {
+        var a = aiken(name);
+        var julc = JscV2.lower(source(name), name + ".jsc");
+        String line = " * " + JscV2.AIKEN_MARKER + " " + a.bindingSha256() + "\n";
+        assertTrue(a.lowered().java().contains(line), "the marker line");
+        assertEquals(julc.java(), a.lowered().java().replace(line, ""), "only the marker line differs from the JuLC lowering");
+        assertFalse(julc.java().contains(JscV2.AIKEN_MARKER), "a JuLC build's Java has no marker");
+        assertEquals(AikenBinding.sha256(a.bindingJson()), a.bindingSha256());
+        // The marker is in the Javadoc, before the class.
+        String java = a.lowered().java();
+        assertTrue(java.indexOf(line) < java.indexOf(" */\n") + 1 && java.indexOf(line) > java.indexOf("/**"));
+        assertEquals(julc.abiJson(), a.lowered().abiJson());
+        assertEquals(julc.irJson(), a.lowered().irJson());
+        assertEquals(julc.messages(), a.lowered().messages());
+    }
+
+    /** I8: the Aiken code traces exactly the messages the Java lowering's script can (requires, keys, adapters' domains). */
+    @ParameterizedTest
+    @MethodSource("m1")
+    void theMessageKeysAreTheJavaLoweringsKeys(String name) throws Exception {
+        var a = aiken(name);
+        var java = a.lowered().messages().stream().map(JscV2.Site::message).collect(Collectors.toCollection(TreeSet::new));
+        assertEquals(java, new TreeSet<>(a.messages()), name);
+        // And every one of them is in the Aiken source, as a literal or in a support function the source calls.
+        for (String m : a.messages()) {
+            boolean literal = a.transitionsAk().contains("fail @" + AikenEmitter.str(m));
+            boolean adapter = AikenStd.twins().stream().anyMatch(t -> t.messages().contains(m)
+                    && a.transitionsAk().contains(t.function() + "("));
+            assertTrue(literal || adapter, name + ": " + m);
+        }
+    }
+
+    @Test
+    void theBindingFileNamesEveryJavaTypeAndMethod() throws Exception {
+        var a = aiken("Pledges");
+        @SuppressWarnings("unchecked")
+        var b = (Map<String, Object>) AbiCheck.Json.parseStrict(a.bindingJson());
+        assertEquals(AikenBinding.SCHEMA, b.get("schema"));
+        assertEquals("org.julclang.state.examples.dsl.Pledges", b.get("contract"));
+        assertEquals("org/julclang/state/examples/dsl/pledges", b.get("module"));
+        assertEquals("Pledges.jsc", b.get("source"));
+        @SuppressWarnings("unchecked")
+        var types = (Map<String, Object>) b.get("types");
+        assertEquals("State", types.get("Pledges.State"));
+        assertEquals("Share", types.get("Pledges.Share"));
+        assertEquals("List<Share>", types.get("JulcList<Pledges.Share>"));
+        assertEquals("Option<ByteArray>", types.get("Optional<byte[]>"));
+        assertEquals("Int", types.get("BigInteger"));
+        assertEquals("ByteArray", types.get("byte[]"));
+        assertEquals("Ctx", types.get("Ctx"));
+        assertEquals("List<Payout>", types.get("JulcList<Payout>"));
+        @SuppressWarnings("unchecked")
+        var files = (Map<String, Object>) b.get("files");
+        assertEquals(AikenBinding.sha256(a.typesAk()), files.get("types.ak"));
+        assertEquals(AikenBinding.sha256(a.transitionsAk()), files.get("transitions.ak"));
+        @SuppressWarnings("unchecked")
+        var methods = (List<Map<String, Object>>) b.get("methods");
+        var ir = JscV2.check(source("Pledges"), "Pledges.jsc", null);
+        assertEquals(ir.methods().stream().map(Ir.Method::name).toList(), methods.stream().map(m -> m.get("method")).toList());
+        var shareOf = methods.stream().filter(m -> m.get("method").equals("shareOf")).findFirst().orElseThrow();
+        assertEquals("share_of", shareOf.get("function"));
+        assertEquals("view", shareOf.get("kind"));
+        assertEquals(List.of(Map.of("java", "s__", "javaType", "Pledges.State", "aiken", "state", "type", "State"),
+                Map.of("java", "who", "javaType", "byte[]", "aiken", "who", "type", "ByteArray")), shareOf.get("params"));
+        assertEquals(Map.of("kind", "value", "javaType", "BigInteger", "type", "Int"), shareOf.get("returns"));
+        var distribute = methods.stream().filter(m -> m.get("method").equals("distribute")).findFirst().orElseThrow();
+        assertEquals(Boolean.TRUE, distribute.get("hasCtx"));
+        assertEquals(Map.of("kind", "payouts", "javaType", "JulcList<Payout>", "type", "List<Payout>"), distribute.get("returns"));
+        // Every Aiken function the binding names is a pub fn of transitions.ak, with the parameters it lists.
+        for (var m : methods) {
+            @SuppressWarnings("unchecked")
+            var params = (List<Map<String, Object>>) m.get("params");
+            String sig = "pub fn " + m.get("function") + "(" + params.stream().map(x -> x.get("aiken") + ": " + x.get("type"))
+                    .collect(Collectors.joining(", ")) + ") -> " + ((Map<?, ?>) m.get("returns")).get("type") + " {";
+            assertTrue(a.transitionsAk().contains(sig), sig);
+        }
+    }
+
+    @Test
+    void anOutcomeAndEnumsAreBound() throws Exception {
+        var a = JscV2.lowerAiken("""
+                jsc 1
+                package t
+                enum Phase { Open, Closed { since: Int } }
+                contract Shop {
+                  state { owner: Key, phase: Phase }
+                  init() { return { owner: caller, phase: Open } }
+                  action sell(to: Key, n: Int) only owner {
+                    pay(to, n)
+                    return { ...state, phase: Closed { since: n } }
+                  }
+                  destroy close() only owner { pay(owner, balance) }
+                }
+                """, "Shop.jsc");
+        @SuppressWarnings("unchecked")
+        var b = (Map<String, Object>) AbiCheck.Json.parseStrict(a.bindingJson());
+        assertEquals(List.of(Map.of("java", "Shop.Open", "type", "Phase", "constructor", "Open", "tag", 0L),
+                Map.of("java", "Shop.Closed", "type", "Phase", "constructor", "Closed", "tag", 1L)), b.get("variants"));
+        @SuppressWarnings("unchecked")
+        var types = (Map<String, Object>) b.get("types");
+        assertEquals("Outcome", types.get("Shop.Outcome"));
+        assertEquals("Phase", types.get("Shop.Phase"));
+        assertTrue(a.typesAk().contains("pub type Outcome {\n  state: State,\n  payouts: List<Payout>,\n}"), a.typesAk());
+        assertTrue(a.typesAk().contains("pub type Phase {\n  Open\n  Closed { since: Int }\n}"), a.typesAk());
+        assertTrue(a.transitionsAk().contains("pub fn sell(state: State, to: ByteArray, n: Int) -> Outcome {"), a.transitionsAk());
+        assertEquals("t/shop", a.modulePath());
+        assertEquals("lib/t/shop/types.ak", a.typesPath());
+        assertEquals("bindings/t.Shop.aiken.json", a.bindingPath());
+    }
+
+    @Test
+    void aStrictBindingIsForcedWhereItIsBound() {
+        // const q = 100 / d is read once, in a lazy arm: Aiken would inline it there, so it is forced where it is bound.
+        var a = JscV2.lowerAiken("""
+                jsc 1
+                package t
+                contract Lazy {
+                  state { owner: Key, n: Int }
+                  init() { return { owner: caller, n: 0 } }
+                  action set(d: Int, c: Bool) {
+                    const q = 100 / d
+                    return { ...state, n: c ? q : 0 }
+                  }
+                }
+                """, "Lazy.jsc");
+        assertTrue(a.transitionsAk().contains("let q = builtin.quotient_integer(100, d)\n  expect q == q\n"), a.transitionsAk());
+    }
+}

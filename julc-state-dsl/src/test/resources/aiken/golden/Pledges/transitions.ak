@@ -1,0 +1,201 @@
+//// GENERATED from Pledges.jsc by julc-state-dsl (ADR-0026, the Aiken backend). Do not edit: change the .jsc file.
+////
+//// Pledges's transitions: one function per init, action, destroy and view of the .jsc, in source order, each with
+//// the same arguments and result as the Java method the .jsc lowering writes, and the contract's fns. The validator
+//// re-runs them; authorisation and every transaction check live in the validator, as in the Java lowering.
+
+use aiken/builtin
+use aiken/collection/list
+use joust/bytes
+use joust/context.{Ctx}
+use joust/crypto
+use joust/payout.{Payout}
+use joust/time
+use org/julclang/state/examples/dsl/pledges/types.{Share, State}
+
+/// Pledges.jsc:26:3 `init(goal: Int, deadline: Int, shares: List<Share>, label: Bytes)`
+pub fn init(goal: Int, deadline: Int, shares: List<Share>, label: ByteArray, ctx: Ctx) -> State {
+  expect or {
+      check__list__share(shares),
+      fail @"#input:mint0.3",
+    }
+  // Pledges.jsc:27:5
+  expect or {
+      goal > 0,
+      fail @"the goal must be positive",
+    }
+  // Pledges.jsc:28:5
+  expect or {
+      list.all(shares, fn(s) { s.bps > 0 }),
+      fail @"every share must be positive",
+    }
+  // Pledges.jsc:29:5
+  expect or {
+      total(shares) == 10000,
+      fail @"shares must total 100%",
+    }
+  // Pledges.jsc:30:5
+  expect or {
+      bytes.length(label) <= 64,
+      fail @"label too long",
+    }
+  State { owner: ctx.caller, goal: goal, deadline: deadline, raised: 0, shares: shares, tag: bytes.slice(crypto.blake2b_224(label), 0, 8), last_backer: None }
+}
+
+/// Pledges.jsc:34:3 `action pledge() payable`
+pub fn pledge(state: State, ctx: Ctx) -> State {
+  // Pledges.jsc:35:5
+  expect or {
+      ctx.received >= 1000000,
+      fail @"pledge at least 1 ADA",
+    }
+  // Pledges.jsc:36:5
+  expect or {
+      time.before(ctx, state.deadline),
+      fail @"pledging closed",
+    }
+  State { owner: state.owner, goal: state.goal, deadline: state.deadline, raised: state.raised + ctx.received, shares: state.shares, tag: state.tag, last_backer: Some(ctx.caller) }
+}
+
+/// Pledges.jsc:41:3 `view shareOf(who: Key): Int`
+pub fn share_of(state: State, who: ByteArray) -> Int {
+  (when list.find(state.shares, fn(s) { s.to == who }) is {
+    Some(j__some1) -> j__some1
+    None -> Share { to: who, bps: 0 }
+  }).bps
+}
+
+/// Pledges.jsc:43:3 `view isShareholder(who: Key): Bool`
+pub fn is_shareholder(state: State, who: ByteArray) -> Bool {
+  list.has(list.map(state.shares, fn(s) { s.to }), who)
+}
+
+/// Pledges.jsc:45:3 `view digitsRaised(): Int`
+pub fn digits_raised(state: State) -> Int {
+  digits(state.raised)
+}
+
+/// Pledges.jsc:48:3 `action reassign(from: Share, to: Key) only owner`
+pub fn reassign(state: State, from: Share, to: ByteArray) -> State {
+  expect or {
+      check__share(from),
+      fail @"#input:spend1.0",
+    }
+  expect or {
+      check__key(to),
+      fail @"#input:spend1.1",
+    }
+  // Pledges.jsc:49:5
+  expect or {
+      list.has(state.shares, from),
+      fail @"no such share",
+    }
+  // Pledges.jsc:50:5
+  let moved = list.map(state.shares, fn(s) {
+    if s == from {
+      Share { to: to, bps: s.bps }
+    } else {
+      s
+    }
+  })
+  State { owner: state.owner, goal: state.goal, deadline: state.deadline, raised: state.raised, shares: moved, tag: state.tag, last_backer: state.last_backer }
+}
+
+/// Pledges.jsc:55:3 `action setBacker(who: Option<Key>) only owner`
+pub fn set_backer(state: State, who: Option<ByteArray>) -> State {
+  expect or {
+      check__opt__key(who),
+      fail @"#input:spend2.0",
+    }
+  State { owner: state.owner, goal: state.goal, deadline: state.deadline, raised: state.raised, shares: state.shares, tag: state.tag, last_backer: who }
+}
+
+/// Pledges.jsc:60:3 `destroy distribute() only owner`
+pub fn distribute(state: State, ctx: Ctx) -> List<Payout> {
+  // Pledges.jsc:61:5
+  expect or {
+      time.after(ctx, state.deadline) || (state.raised == 0),
+      fail @"too early",
+    }
+  // Pledges.jsc:62:5
+  let j__payouts10 = if state.raised >= state.goal {
+    // Pledges.jsc:63:7
+    let j__payouts3 = list.foldl(state.shares, [], fn(s, j__payouts2) {
+      // Pledges.jsc:64:9
+      let j__amount4 = builtin.quotient_integer(ctx.balance * s.bps, 10000)
+      expect or {
+          j__amount4 >= 0,
+          fail @"#pay:spend3.1",
+        }
+      let j__payouts5 = if j__amount4 == 0 {
+          j__payouts2
+        } else {
+          payout.add(j__payouts2, s.to, j__amount4)
+        }
+      j__payouts5
+    })
+    // Pledges.jsc:66:7
+    let j__amount6 = ctx.balance - list.foldl(state.shares, 0, fn(s, acc) { acc + builtin.quotient_integer(ctx.balance * s.bps, 10000) })
+    expect or {
+        j__amount6 >= 0,
+        fail @"#pay:spend3.2",
+      }
+    let j__payouts7 = if j__amount6 == 0 {
+        j__payouts3
+      } else {
+        payout.add(j__payouts3, state.owner, j__amount6)
+      }
+    j__payouts7
+  } else {
+    // Pledges.jsc:68:7
+    let j__amount8 = ctx.balance
+    expect or {
+        j__amount8 >= 0,
+        fail @"#pay:spend3.3",
+      }
+    let j__payouts9 = if j__amount8 == 0 {
+        []
+      } else {
+        payout.add([], state.owner, j__amount8)
+      }
+    j__payouts9
+  }
+  list.reverse(j__payouts10)
+}
+
+/// Pledges.jsc:10:1 `fn total`
+pub fn total(shares: List<Share>) -> Int {
+  list.foldl(shares, 0, fn(s, acc) { acc + s.bps })
+}
+
+/// Pledges.jsc:13:1 `fn digits`
+pub fn digits(n: Int) -> Int {
+  if n < 10 {
+    1
+  } else {
+    1 + digits(builtin.quotient_integer(n, 10))
+  }
+}
+
+/// (generated) A List<Share> input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__list__share(v: List<Share>) -> Bool {
+  list.all(v, fn(x) { check__share(x) })
+}
+
+/// (generated) A Share input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__share(v: Share) -> Bool {
+  check__key(v.to)
+}
+
+/// (generated) A Key input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__key(v: ByteArray) -> Bool {
+  builtin.length_of_bytearray(v) == 28
+}
+
+/// (generated) A Option<Key> input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__opt__key(v: Option<ByteArray>) -> Bool {
+  when v is {
+    Some(x) -> check__key(x)
+    None -> True
+  }
+}

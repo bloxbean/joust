@@ -41,9 +41,26 @@ public final class JscMain {
     /** As above, with the certified Java libraries its {@code java:} imports may name (ADR-0018 D9, M4b). */
     public static Lowered lowerWithWarnings(String source, String fileName, String id, org.julclang.state.dsl.v2.JscModules modules,
                                             org.julclang.state.dsl.v2.JavaLibraries javaLibraries) {
-        var r = org.julclang.state.dsl.v2.JscV2.lower(source, fileName, id, modules, javaLibraries);
+        return lowered(org.julclang.state.dsl.v2.JscV2.lower(source, fileName, id, modules, javaLibraries), fileName);
+    }
+
+    /** {@link JscMain.Lowered} of the dsl's lowering (as {@link #lowerWithWarnings} returns it). */
+    static Lowered lowered(org.julclang.state.dsl.v2.JscV2.Lowered r, String fileName) {
         return new Lowered(r.java(), r.diagnostics().stream().map(w -> new Warning(w.line(), w.col(), w.code(), w.message())).toList(),
                 fileName, r.sourceMapJson(), r.abiJson(), r.irJson(), r.libraries());
+    }
+
+    /**
+     * ADR-0026 D1: why {@code --onchain}/{@code --aiken-out} are not a valid pair (null when they are): {@code aiken}
+     * needs an Aiken output directory apart from the Java one (each is cleaned), {@code julc} (the default) takes none.
+     */
+    static String onchainUsage(String onchain, Path aikenOut, Path out) {
+        if (onchain != null && !onchain.equals("julc") && !onchain.equals("aiken")) return "--onchain is julc or aiken, not " + onchain;
+        boolean aiken = "aiken".equals(onchain);
+        if (aiken && aikenOut == null) return "--onchain aiken needs --aiken-out <dir>";
+        if (!aiken && aikenOut != null) return "--aiken-out is only for --onchain aiken";
+        if (aiken && (aikenOut.startsWith(out) || out.startsWith(aikenOut))) return "--aiken-out and the output directory must not contain each other";
+        return null;
     }
 
     /** A located warning: line and column in the .jsc file, and its stable code (D12). */
@@ -777,8 +794,13 @@ public final class JscMain {
         Path javaDir = null;
         Path lock = null;
         boolean acceptLock = false;
+        // ADR-0026 D1, D3: --onchain <julc|aiken> and --aiken-out <dir>, the Aiken modules' and binding files' root.
+        String onchain = null;
+        Path aikenOut = null;
         for (int i = 0; i < args.length; i++) {
             if (args[i].equals("--java-libraries") && i + 1 < args.length) javaDir = Path.of(args[++i]);
+            else if (args[i].equals("--onchain") && i + 1 < args.length) onchain = args[++i];
+            else if (args[i].equals("--aiken-out") && i + 1 < args.length) aikenOut = Path.of(args[++i]).toAbsolutePath().normalize();
             else if (args[i].equals("--lock") && i + 1 < args.length) lock = Path.of(args[++i]);   // J12: joust.lock
             else if (args[i].equals("--accept-lock")) acceptLock = true;
             else rest.add(args[i]);
@@ -806,6 +828,12 @@ public final class JscMain {
         Path src = Path.of(args[0]);
         // Codex C15 (r3): one normalised, absolute root for resolution, containment and collisions (./out is out).
         Path out = Path.of(args[1]).toAbsolutePath().normalize();
+        String onchainUsage = onchainUsage(onchain, aikenOut, out);
+        if (onchainUsage != null) {
+            System.err.println("usage: JscMain <srcDir> <outDir> [--onchain julc | --onchain aiken --aiken-out <dir>]: " + onchainUsage);
+            return 2;
+        }
+        boolean aiken = "aiken".equals(onchain);
         List<Path> files = new ArrayList<>();
         if (Files.isDirectory(src)) {
             try (Stream<Path> s = Files.walk(src)) {
@@ -830,6 +858,9 @@ public final class JscMain {
         var used = new java.util.TreeMap<String, org.julclang.state.dsl.v2.JscV2.LibraryUse>();
         // Start clean: a deleted or renamed .jsc must not leave a stale contract behind.
         cleanDirectory(out, true);
+        // ADR-0026 D3a: so is the Aiken output (a module or binding file of a deleted contract would pair with nothing).
+        if (aiken) cleanDirectory(aikenOut, true);
+        var aikenWritten = new java.util.HashSet<Path>();
         // ADR-0018 D9 (review r2: S2, S3, F5): the certified sources of the java: libraries the contracts use are written
         // beside the generated Java, and only they are compiled into the project (never a library jar's other sources).
         var librarySourcesWritten = new java.util.HashMap<Path, String>();
@@ -844,8 +875,22 @@ public final class JscMain {
                     if (l != null) javaUsed.add(fqcn);
                     return l;
                 };
-                var lowered = frontEnd == DEFAULT ? lowerWithWarnings(text, f.getFileName().toString(), id(src, f), modules, tracked)
+                // ADR-0026 D2, D9: under aiken the gate runs first (in lowerAiken): a refused file writes nothing.
+                org.julclang.state.dsl.v2.JscV2.AikenLowered aikenLowered = aiken
+                        ? org.julclang.state.dsl.v2.JscV2.lowerAiken(text, f.getFileName().toString(), id(src, f), modules, tracked) : null;
+                var lowered = aikenLowered != null ? lowered(aikenLowered.lowered(), f.getFileName().toString())
+                        : frontEnd == DEFAULT ? lowerWithWarnings(text, f.getFileName().toString(), id(src, f), modules, tracked)
                         : frontEnd.lower(text, f.getFileName().toString());
+                var aikenFiles = new java.util.LinkedHashMap<Path, String>();
+                if (aikenLowered != null) {
+                    aikenFiles.put(aikenOut.resolve(aikenLowered.typesPath()).normalize(), aikenLowered.typesAk());
+                    aikenFiles.put(aikenOut.resolve(aikenLowered.transitionsPath()).normalize(), aikenLowered.transitionsAk());
+                    aikenFiles.put(aikenOut.resolve(aikenLowered.bindingPath()).normalize(), aikenLowered.bindingJson());
+                    for (Path t : aikenFiles.keySet()) {
+                        if (!t.startsWith(aikenOut)) throw new JscException(1, 1, "the Aiken output " + t + " is not under " + aikenOut);
+                        if (!aikenWritten.add(t)) throw new JscException(1, 1, "another .jsc file already generates " + aikenOut.relativize(t));
+                    }
+                }
                 lowered.diagnostics().forEach(w -> System.err.println(w.format(name)));
                 for (var u : lowered.libraries()) used.put(u.name(), u);
                 String java = lowered.java();
@@ -869,6 +914,10 @@ public final class JscMain {
                 }
                 Files.createDirectories(target.getParent());
                 Files.writeString(target, java);
+                for (var e : aikenFiles.entrySet()) {
+                    Files.createDirectories(e.getKey().getParent());
+                    Files.writeString(e.getKey(), e.getValue());
+                }
                 if (!javaUsed.isEmpty()) {
                     var classes = new java.util.TreeSet<String>();
                     for (String fqcn : javaUsed) {

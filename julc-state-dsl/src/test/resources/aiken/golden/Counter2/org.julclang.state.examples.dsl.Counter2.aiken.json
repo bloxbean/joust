@@ -1,0 +1,33 @@
+{
+  "schema": "joust.aiken.binding/1",
+  "contract": "org.julclang.state.examples.dsl.Counter2",
+  "source": "Counter2.jsc",
+  "module": "org/julclang/state/examples/dsl/counter2",
+  "modules": {"types": "org/julclang/state/examples/dsl/counter2/types", "transitions": "org/julclang/state/examples/dsl/counter2/transitions"},
+  "files": {"types.ak": "5af57911afb6995c29450e109cfd5878310e1508d031ec6a4bd2ec8e78d22b8a", "transitions.ak": "2d5f244754cf4912dcb201c05153cec0fcf1e27baabb9aa2450991783cda7cad"},
+  "types": {
+    "BigInteger": "Int",
+    "Counter2.State": "State",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "byte[]": "ByteArray"
+  },
+  "variants": [],
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Counter2.State", "type": "State"}},
+    {"method": "increment", "kind": "action", "function": "increment",
+     "params": [{"java": "s__", "javaType": "Counter2.State", "aiken": "state", "type": "State"}, {"java": "by", "javaType": "BigInteger", "aiken": "by", "type": "Int"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Counter2.State", "type": "State"}},
+    {"method": "reset", "kind": "action", "function": "reset",
+     "params": [{"java": "s__", "javaType": "Counter2.State", "aiken": "state", "type": "State"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Counter2.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Counter2.State", "aiken": "state", "type": "State"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
+    {"method": "current", "kind": "view", "function": "current",
+     "params": [{"java": "s__", "javaType": "Counter2.State", "aiken": "state", "type": "State"}],
+     "hasCtx": false, "returns": {"kind": "value", "javaType": "BigInteger", "type": "Int"}}
+  ]
+}
