@@ -131,6 +131,7 @@ class JscV2AikenGateTest {
         m.put("Mixed.jsc", chain("Mixed", AikenEmitter.MAX_BRANCHES - 1, 20));          // 200 branches, 10 dividing
         m.put("Reqs.jsc", requires("Reqs", AikenEmitter.MAX_STATEMENTS));                // 250 statements
         m.put("Pays.jsc", pays("Pays", AikenEmitter.MAX_STATEMENTS / 2));               // 250 statements
+        m.put("Nested.jsc", nestedChains("Nested", 5, AikenEmitter.MAX_BRANCHES / 5));  // 200 branches over 5 nested chains
         return m;
     }
 
@@ -182,9 +183,31 @@ class JscV2AikenGateTest {
             var e = tooBig(src);
             String f = e.format("Lim.jsc");
             assertEquals("JSC1400", e.code, f);
-            assertTrue(f.contains("branches in one if/else-if chain > " + AikenEmitter.MAX_BRANCHES), f);
+            assertTrue(f.contains("if/else-if branches in one function > " + AikenEmitter.MAX_BRANCHES), f);
             assertEquals(7 + AikenEmitter.MAX_BRANCHES, line(e), f);
         }
+        // E13 (review r5): the budget is the function's, its chains summed: five nested chains of 199 (995 branches)
+        // are refused in the second chain (which starts on line 7 + 199), at its second branch: the 201st.
+        var e = tooBig(nestedChains("Lim", 5, 199));
+        String f = e.format("Lim.jsc");
+        assertTrue(f.contains("if/else-if branches in one function > " + AikenEmitter.MAX_BRANCHES), f);
+        assertEquals(7 + 199 + 1, line(e), f);
+        assertDoesNotThrow(() -> JscV2.lowerAiken(nestedChains("Lim", 5, 40), "Lim.jsc"));
+    }
+
+    /**
+     * {@code levels} chains, each of {@code n} branches, each in the last arm of the one before (one branch per line: the
+     * outer chain's branches on lines 7…, then the next chain's).
+     */
+    static String nestedChains(String name, int levels, int n) {
+        var b = new ArrayList<String>();
+        for (int l = 0; l < levels; l++) {
+            int base = 1000 * l;
+            b.add((l == 0 ? "" : "else { ") + "if z == " + base + " { require(true, \"c" + l + "\") }");
+            for (int i = 1; i < n; i++) b.add("else if z == " + (base + i) + " { require(true, \"c" + l + "\") }");
+        }
+        b.add("else { require(true, \"none\") }" + " }".repeat(levels - 1));
+        return contract(name, b, false);
     }
 
     @Test

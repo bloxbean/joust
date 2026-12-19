@@ -161,12 +161,15 @@ final class AikenEmitter {
     static final int MAX_STATEMENTS = 250;
 
     /**
-     * The most branches one {@code if}/{@code else if} chain may have (C25). Aiken folds a flat chain into nested
-     * conditionals. Measured as above: a flat chain compiles at 1,000 branches and crashes at 1,250; a mixed one (every
+     * The most {@code if}/{@code else if} branches one generated function may have, its chains summed, nested or not
+     * (C25; E13, review r5 on #229: five nested chains of 199 crashed). Aiken folds a chain into nested conditionals. Measured as above: a flat chain compiles at 1,000 branches and crashes at 1,250; a mixed one (every
      * twentieth condition dividing) compiles at 900 and crashes at 1,000. 200 is under a quarter of the lowest. An
      * arithmetic or boolean chain of 3,000 operators compiles: expressions need no gate.
      */
     static final int MAX_BRANCHES = 200;
+
+    /** The branches of the function being emitted so far ({@link #MAX_BRANCHES}). */
+    private int branchesSoFar;
 
     /**
      * The deepest nesting of grouping parentheses ({@code (a - (b - c))}, not a call's) one generated function may have
@@ -655,7 +658,9 @@ final class AikenEmitter {
          * came after it, that binding's value itself, with the binding and its force removed. Parity (review r4 on
          * #229): a block evaluates its last expression as its value, at its end and only then, so the value is computed
          * at the same point and in the same order as the force did; the force only matters for a binding read
-         * elsewhere (a lazy place, an unused argument, nowhere), and this one is read nowhere else.
+         * elsewhere (a lazy place, an unused argument, nowhere), and this one is read nowhere else. Applied to fn and
+         * transition bodies, the arms of if, match and ?: values and lambda bodies; the lazy right side of {@code &&} and
+         * {@code ||} keeps its force (written without a block), which is conservative.
          */
         String tail(String result) {
             if (forced == null || !result.equals(forced) || out.length() != forcedEnd) return result;
@@ -739,6 +744,7 @@ final class AikenEmitter {
     private static final String NONE = "[]";
 
     private Function method(Ir.Method m, StringBuilder out) {
+        branchesSoFar = 0;
         var counts = new HashMap<String, Integer>();
         countPays(m.body().stmts(), counts, false);
         once = counts.getOrDefault("pay", 0) == 1 ? Set.of("pay") : Set.of();
@@ -837,6 +843,7 @@ final class AikenEmitter {
     }
 
     private void fn(Ir.Fn f, StringBuilder out) {
+        branchesSoFar = 0;
         redeemer = null;
         ordinals = Map.of();
         once = Set.of();
@@ -934,10 +941,13 @@ final class AikenEmitter {
      * fail is lazy (Java evaluates it only when the earlier ones are false), so it is written inside the else arm.
      */
     private String chain(List<Ir.Branch> branches, int from, Ir.Block otherwise, Seq s0, Arm arm) {
-        // C25 (review r4 on #229): a chain longer than MAX_BRANCHES is refused at the first branch past it.
-        if (branches.size() - from > MAX_BRANCHES)
-            throw AikenGate.tooLong(branches.get(from + MAX_BRANCHES).pos(), (branches.size() - from) + " branches in one if/else-if chain", MAX_BRANCHES,
-                    "Aiken v1.1.23 overflows its stack on long chains");
+        // C25, E13 (reviews r4, r5 on #229): one budget of branches per function, over all its chains (counted as they
+        // are emitted, an outer chain before the chains in its arms); refused at the first branch past it.
+        int before = branchesSoFar;
+        branchesSoFar += branches.size() - from;
+        if (branchesSoFar > MAX_BRANCHES)
+            throw AikenGate.tooLong(branches.get(from + MAX_BRANCHES - before).pos(), branchesSoFar
+                    + " if/else-if branches in one function", MAX_BRANCHES, "Aiken v1.1.23 overflows its stack on long or nested chains");
         // Iterative (C14): a flat chain of thousands of else-ifs, each condition able to fail, nests as deep in Aiken,
         // but not on the Java stack. Each lazy condition opens a level: its frame keeps the code before it, the Seq it
         // sits in and the else arm's Seq that receives the condition's checks; the levels are closed in reverse.
