@@ -6,6 +6,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -48,17 +49,31 @@ public final class AikenCompiler {
 
     private static final List<String> PROXY_VARIABLES = List.of("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy",
             "https_proxy", "all_proxy");
-    private static final Pattern VERSION = Pattern.compile("aiken\\s+(v\\d+\\.\\d+\\.\\d+)(\\+[0-9A-Za-z.-]+)?");
-    private static final long TIMEOUT_SECONDS = 600;
+    /**
+     * The whole of what {@code aiken --version} prints (stripped): the release and at most a {@code +commit} build tag.
+     * Anything else (a pre-release such as {@code v1.1.23-alpha}, a fourth component, extra text) is not the pin.
+     */
+    private static final Pattern VERSION = Pattern.compile("aiken (v\\d+\\.\\d+\\.\\d+)(\\+[0-9A-Za-z]+)?");
+    /** How long {@code aiken --version} may take. */
+    static final Duration VERSION_TIMEOUT = Duration.ofSeconds(60);
+    /** How long a build, check or export may take. */
+    static final Duration RUN_TIMEOUT = Duration.ofSeconds(600);
 
     private final Path binary;
     private final String version;
     private final String sha256;
+    private final Duration timeout;
 
-    private AikenCompiler(Path binary, String version, String sha256) {
+    private AikenCompiler(Path binary, String version, String sha256, Duration timeout) {
         this.binary = binary;
         this.version = version;
         this.sha256 = sha256;
+        this.timeout = timeout;
+    }
+
+    /** This compiler with another limit on each run (tests). */
+    AikenCompiler withTimeout(Duration limit) {
+        return new AikenCompiler(binary, version, sha256, limit);
     }
 
     /** The compiler at {@code explicit} if given, else {@code JOUST_AIKEN}, else {@code aiken} on {@code PATH}. */
@@ -71,26 +86,31 @@ public final class AikenCompiler {
         return at(find(explicit, env));
     }
 
-    /** The compiler at {@code binary}, after checking that it is the pinned version (JSC1401). */
+    /**
+     * The compiler at {@code binary} (made absolute: the compiler runs in the project directory), after checking that
+     * it is the pinned version (JSC1401): {@code aiken --version} must exit 0 within {@link #VERSION_TIMEOUT} and print
+     * exactly {@code aiken v1.1.23} or {@code aiken v1.1.23+<commit>}.
+     */
     public static AikenCompiler at(Path binary) {
+        return at(binary, VERSION_TIMEOUT);
+    }
+
+    /** {@link #at(Path)} with another limit on {@code --version} (tests). */
+    static AikenCompiler at(Path binary, Duration versionTimeout) {
+        binary = binary.toAbsolutePath().normalize();
         if (!Files.isRegularFile(binary) || !Files.isExecutable(binary)) {
             throw new AikenException(AikenException.COMPILER, "the Aiken compiler " + binary + " is not an executable file. " + installHint());
         }
-        String out;
+        Run r;
         try {
-            var p = new ProcessBuilder(binary.toString(), "--version").redirectErrorStream(true)
-                    .redirectInput(ProcessBuilder.Redirect.from(nullFile())).start();
-            byte[] bytes = p.getInputStream().readAllBytes();
-            if (!p.waitFor(60, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
-                throw new AikenException(AikenException.COMPILER, binary + " --version did not finish. " + installHint());
-            }
-            out = new String(bytes, StandardCharsets.UTF_8).strip();
-        } catch (IOException e) {
-            throw new AikenException(AikenException.COMPILER, "cannot run " + binary + " --version: " + e.getMessage() + ". " + installHint(), e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AikenException(AikenException.COMPILER, "interrupted while running " + binary + " --version");
+            r = exec(binary.getParent(), List.of(binary.toString(), "--version"), Map.of(), versionTimeout);
+        } catch (AikenException e) {
+            throw new AikenException(AikenException.COMPILER, e.getMessage().substring(e.code().length() + 2) + ". " + installHint(), e);
+        }
+        String out = (r.stdout() + r.stderr()).strip();
+        if (r.exitCode() != 0) {
+            throw new AikenException(AikenException.COMPILER, binary + " --version exited with " + r.exitCode() + " (\"" + out
+                    + "\"). " + installHint());
         }
         String version = parseVersion(out);
         if (version == null || !release(version).equals(AikenPins.COMPILER_VERSION)) {
@@ -98,16 +118,19 @@ public final class AikenCompiler {
                     + AikenPins.COMPILER_VERSION + " (ADR-0026 D5: every version gives other script hashes). " + installHint());
         }
         try {
-            return new AikenCompiler(binary, version, AikenResources.sha256Hex(Files.readAllBytes(binary)));
+            return new AikenCompiler(binary, version, AikenResources.sha256Hex(Files.readAllBytes(binary)), RUN_TIMEOUT);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
     }
 
-    /** The full version {@code aiken --version} printed, such as {@code v1.1.23+8949565}; null when there is none. */
+    /**
+     * The full version {@code aiken --version} printed, such as {@code v1.1.23+8949565}; null unless the whole output
+     * (stripped) is {@code aiken v<major>.<minor>.<patch>} with at most a {@code +<commit>} tag.
+     */
     public static String parseVersion(String versionOutput) {
-        var m = VERSION.matcher(versionOutput);
-        if (!m.find()) return null;
+        var m = VERSION.matcher(versionOutput.strip());
+        if (!m.matches()) return null;
         return m.group(1) + (m.group(2) == null ? "" : m.group(2));
     }
 
@@ -117,17 +140,18 @@ public final class AikenCompiler {
         return plus < 0 ? version : version.substring(0, plus);
     }
 
+    /** Where the compiler is, as an absolute path (a relative one would resolve against the project directory). */
     static Path find(Path explicit, Map<String, String> env) {
-        if (explicit != null) return explicit;
+        if (explicit != null) return explicit.toAbsolutePath().normalize();
         String fromEnv = env.get("JOUST_AIKEN");
-        if (fromEnv != null && !fromEnv.isBlank()) return Path.of(fromEnv);
+        if (fromEnv != null && !fromEnv.isBlank()) return Path.of(fromEnv).toAbsolutePath().normalize();
         String path = env.get("PATH");
         if (path != null) {
             boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
             for (String dir : path.split(Pattern.quote(File.pathSeparator))) {
                 if (dir.isBlank()) continue;
                 Path candidate = Path.of(dir, windows ? "aiken.exe" : "aiken");
-                if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate;
+                if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate.toAbsolutePath().normalize();
             }
         }
         throw new AikenException(AikenException.COMPILER, "no Aiken compiler found: give its path with -Pjoust.aiken=<path> or the"
@@ -167,10 +191,16 @@ public final class AikenCompiler {
             throw new UncheckedIOException(e);
         }
         runOrFail(project, List.of("build", "-D", "-t", level.flag()));
+        String text;
         try {
-            return Blueprint.parse(Files.readString(out));
+            text = Files.readString(out);
         } catch (IOException e) {
             throw new AikenException(AikenException.BUILD, "aiken build succeeded in " + project + " but wrote no plutus.json", e);
+        }
+        try {
+            return Blueprint.parse(text);
+        } catch (IllegalArgumentException e) {
+            throw new AikenException(AikenException.BUILD, "the blueprint aiken build wrote in " + project + " is malformed: " + e.getMessage(), e);
         }
     }
 
@@ -198,14 +228,14 @@ public final class AikenCompiler {
         var command = new ArrayList<String>();
         command.add(binary.toString());
         command.addAll(args);
-        return exec(dir, command, extraEnv);
+        return exec(dir, command, extraEnv, timeout);
     }
 
     private Run runOrFail(Path dir, List<String> args) {
         Run r = run(dir, args);
         if (r.exitCode() == 0) return r;
         String shown = "aiken " + String.join(" ", args);
-        String diagnostics = underTerminal(dir, r.command());
+        String diagnostics = underTerminal(dir, r.command(), timeout);
         var msg = new StringBuilder("`" + shown + "` failed (exit " + r.exitCode() + ") in " + dir + ". A compile error or warning in"
                 + " generated Aiken is a JOUST bug: please report it with the project directory, which is kept.");
         if (diagnostics != null && !diagnostics.isBlank()) {
@@ -222,7 +252,7 @@ public final class AikenCompiler {
      * The output of {@code command} re-run under a pseudo-terminal ({@code script}), where the platform has one: macOS
      * {@code script -q /dev/null cmd…}, Linux {@code script -qec "cmd…" /dev/null}. Null elsewhere or when it fails.
      */
-    private static String underTerminal(Path dir, List<String> command) {
+    private static String underTerminal(Path dir, List<String> command, Duration timeout) {
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         Path script = Path.of("/usr/bin/script");
         if (!Files.isExecutable(script)) return null;
@@ -238,7 +268,7 @@ public final class AikenCompiler {
             return null;
         }
         try {
-            Run r = exec(dir, wrapped, Map.of());
+            Run r = exec(dir, wrapped, Map.of(), timeout);
             return clean(r.stdout() + r.stderr());
         } catch (RuntimeException e) {
             return null;
@@ -265,12 +295,20 @@ public final class AikenCompiler {
         return sb.toString();
     }
 
-    private static Run exec(Path dir, List<String> command, Map<String, String> extraEnv) {
-        Path err = null;
+    /**
+     * Runs {@code command} in {@code dir}, offline, with stdin from the null device and stdout and stderr to temporary
+     * files (so that the limit applies however much the process prints, and whether or not it closes its streams). On
+     * the limit the process and its descendants ({@code script} leaves one) are killed and reaped: JSC1404.
+     */
+    static Run exec(Path dir, List<String> command, Map<String, String> extraEnv, Duration limit) {
+        Path out = null, err = null;
+        Process p = null;
         try {
+            out = Files.createTempFile("joust-aiken", ".out");
             err = Files.createTempFile("joust-aiken", ".err");
             var pb = new ProcessBuilder(command).directory(dir.toFile())
                     .redirectInput(ProcessBuilder.Redirect.from(nullFile()))
+                    .redirectOutput(out.toFile())
                     .redirectError(err.toFile());
             Map<String, String> env = pb.environment();
             env.remove("NO_PROXY");
@@ -278,27 +316,48 @@ public final class AikenCompiler {
             for (String v : PROXY_VARIABLES) env.put(v, CLOSED_PROXY);
             env.put("NO_COLOR", "1");
             env.putAll(extraEnv);
-            Process p = pb.start();
-            byte[] out = p.getInputStream().readAllBytes();
-            if (!p.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
-                throw new AikenException(AikenException.BUILD, String.join(" ", command) + " did not finish in " + TIMEOUT_SECONDS + " s");
+            p = pb.start();
+            if (!p.waitFor(limit.toMillis(), TimeUnit.MILLISECONDS)) {
+                kill(p);
+                p = null;
+                throw new AikenException(AikenException.BUILD, String.join(" ", command) + " did not finish in "
+                        + limit.toSeconds() + " s");
             }
-            return new Run(List.copyOf(command), p.exitValue(), new String(out, StandardCharsets.UTF_8),
+            return new Run(List.copyOf(command), p.exitValue(), Files.readString(out, StandardCharsets.UTF_8),
                     Files.readString(err, StandardCharsets.UTF_8));
         } catch (IOException e) {
             throw new AikenException(AikenException.BUILD, "cannot run " + String.join(" ", command) + ": " + e.getMessage(), e);
         } catch (InterruptedException e) {
+            if (p != null) kill(p);
             Thread.currentThread().interrupt();
             throw new AikenException(AikenException.BUILD, "interrupted while running " + String.join(" ", command));
         } finally {
-            if (err != null) {
-                try {
-                    Files.deleteIfExists(err);
-                } catch (IOException ignored) {
-                    // a temp file
-                }
-            }
+            delete(out);
+            delete(err);
+        }
+    }
+
+    /** Kills {@code p} and its descendants, then waits for them (briefly) so that none is left running. */
+    private static void kill(Process p) {
+        List<ProcessHandle> family = new ArrayList<>(p.descendants().toList());
+        family.forEach(ProcessHandle::destroyForcibly);
+        p.destroyForcibly();
+        try {
+            p.waitFor(10, TimeUnit.SECONDS);
+            for (ProcessHandle h : family) h.onExit().get(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException ignored) {
+            // killed forcibly; nothing more to do
+        }
+    }
+
+    private static void delete(Path p) {
+        if (p == null) return;
+        try {
+            Files.deleteIfExists(p);
+        } catch (IOException ignored) {
+            // a temp file
         }
     }
 

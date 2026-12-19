@@ -2,6 +2,7 @@ package org.julclang.state.aiken;
 
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * The script hand-off file (ADR-0026 D6): an Aiken-built validator in JuLC's {@code .plutus.json} schema, exactly, so
@@ -24,10 +25,25 @@ public record ScriptHandOff(String validatorClass, String compiledCode, String s
     /** The parameter list JuLC writes for a contract with {@code @Params}. */
     public static final String PARAMS = "PARAMS:PlutusData";
 
+    /** Refuses a hash that is not {@code compiledCode}'s ({@code blake2b_224(0x03 ‖ compiledCode)}, lower-case hex). */
     public ScriptHandOff {
         if (validatorClass == null || validatorClass.isBlank()) throw new IllegalArgumentException("no validator class");
-        HexFormat.of().parseHex(compiledCode);
         flatSize(compiledCode);
+        checkHash(compiledCode, scriptHash);
+    }
+
+    /**
+     * Refuses unless {@code hash} is the Plutus V3 hash of {@code compiledCode}, written as 56 lower-case hex digits
+     * (R7: the hash handed off, recorded and used as policy id and address is the code's, never taken on trust).
+     */
+    static void checkHash(String compiledCode, String hash) {
+        if (hash == null || !hash.matches("[0-9a-f]{56}")) {
+            throw new IllegalArgumentException("a script hash must be 56 lower-case hex digits: " + hash);
+        }
+        String actual = Blake2b.plutusV3ScriptHash(HexFormat.of().parseHex(compiledCode));
+        if (!actual.equals(hash)) {
+            throw new IllegalArgumentException("the hash " + hash + " is not the code's (blake2b_224(0x03 ‖ compiledCode) = " + actual + ")");
+        }
     }
 
     /** The hand-off of {@code validator} (from the blueprint), for the holder class {@code validatorClass}. */
@@ -68,7 +84,7 @@ public record ScriptHandOff(String validatorClass, String compiledCode, String s
 
     /** The hand-off file: JuLC's {@code ValidatorOutput.toJson()} text for this script, byte for byte. */
     public String json() {
-        return """
+        return String.format(Locale.ROOT, """
                 {
                   "type": "PlutusScriptV3",
                   "purpose": "multi",
@@ -79,7 +95,7 @@ public record ScriptHandOff(String validatorClass, String compiledCode, String s
                   "params": "%s",
                   "sizeBytes": %d
                 }
-                """.formatted(simpleName(), validatorClass, cborHex(), parameterized ? "" : scriptHash,
+                """, simpleName(), validatorClass, cborHex(), parameterized ? "" : scriptHash,
                 parameterized ? PARAMS : "", sizeBytes());
     }
 

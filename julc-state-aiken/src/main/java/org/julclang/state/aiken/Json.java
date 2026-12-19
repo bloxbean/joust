@@ -11,9 +11,19 @@ import java.util.Map;
  * A minimal JSON reader and writer, so that this module needs no JSON library on the processor path. Objects are
  * {@code Map<String, Object>} (insertion-ordered), arrays {@code List<Object>}, numbers {@link BigInteger} (integral) or
  * {@link BigDecimal}, and strings, booleans and {@code null} as themselves.
+ * <p>
+ * The reader is strict (RFC 8259): numbers by the JSON grammar only (no leading zeros, no bare {@code .} or sign), string
+ * escapes with exactly four hex digits, no raw control characters in strings, no duplicate keys, nesting at most
+ * {@link #MAX_DEPTH} deep. Malformed input is an {@link IllegalArgumentException} naming the offset.
  */
 public final class Json {
     private Json() {}
+
+    /** The deepest nesting of arrays and objects the reader takes (a blueprint is a few levels deep). */
+    public static final int MAX_DEPTH = 256;
+
+    private static final java.util.regex.Pattern NUMBER =
+            java.util.regex.Pattern.compile("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?");
 
     /** Parses one JSON value; refuses trailing text. */
     public static Object parse(String text) {
@@ -104,7 +114,7 @@ public final class Json {
                 case '\b' -> sb.append("\\b");
                 case '\f' -> sb.append("\\f");
                 default -> {
-                    if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
+                    if (c < 0x20) sb.append(String.format(java.util.Locale.ROOT, "\\u%04x", (int) c));
                     else sb.append(c);
                 }
             }
@@ -115,6 +125,7 @@ public final class Json {
     private static final class Parser {
         final String s;
         int i;
+        int depth;
 
         Parser(String s) {
             this.s = s;
@@ -132,8 +143,12 @@ public final class Json {
             if (i >= s.length()) throw error("unexpected end");
             char c = s.charAt(i);
             return switch (c) {
-                case '{' -> obj();
-                case '[' -> arr();
+                case '{', '[' -> {
+                    if (++depth > MAX_DEPTH) throw error("nesting deeper than " + MAX_DEPTH);
+                    Object v = c == '{' ? obj() : arr();
+                    depth--;
+                    yield v;
+                }
                 case '"' -> str();
                 case 't' -> literal("true", Boolean.TRUE);
                 case 'f' -> literal("false", Boolean.FALSE);
@@ -203,6 +218,7 @@ public final class Json {
                 if (i >= s.length()) throw error("unterminated string");
                 char c = s.charAt(i++);
                 if (c == '"') return sb.toString();
+                if (c < 0x20) throw error("a raw control character in a string");
                 if (c != '\\') {
                     sb.append(c);
                     continue;
@@ -220,7 +236,13 @@ public final class Json {
                     case 't' -> sb.append('\t');
                     case 'u' -> {
                         if (i + 4 > s.length()) throw error("bad \\u escape");
-                        sb.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
+                        int code = 0;
+                        for (int k = 0; k < 4; k++) {
+                            int d = Character.digit(s.charAt(i + k), 16);
+                            if (d < 0 || s.charAt(i + k) > 'f') throw error("bad \\u escape");
+                            code = code * 16 + d;
+                        }
+                        sb.append((char) code);
                         i += 4;
                     }
                     default -> throw error("bad escape \\" + e);
@@ -230,22 +252,14 @@ public final class Json {
 
         Object num() {
             int start = i;
-            if (s.charAt(i) == '-') i++;
-            boolean integral = true;
-            while (i < s.length()) {
-                char c = s.charAt(i);
-                if (c >= '0' && c <= '9') i++;
-                else if (c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') {
-                    integral = false;
-                    i++;
-                } else break;
-            }
+            while (i < s.length() && "+-0123456789.eE".indexOf(s.charAt(i)) >= 0) i++;
             String t = s.substring(start, i);
-            try {
-                return integral ? new BigInteger(t) : new BigDecimal(t);
-            } catch (NumberFormatException e) {
+            var m = NUMBER.matcher(t);
+            if (!m.matches()) {
+                i = start;
                 throw error("bad number " + t);
             }
+            return m.group(2) == null && m.group(3) == null ? new BigInteger(t) : new BigDecimal(t);
         }
     }
 }

@@ -22,8 +22,14 @@ base="$here/julc-state-aiken/src/main/aiken-stdlib"
 if command -v sha256sum >/dev/null 2>&1; then sha() { sha256sum "$1" | cut -d' ' -f1; }
 else sha() { shasum -a 256 "$1" | cut -d' ' -f1; }; fi
 
-# tree_hash <dir>: the tree hash of every file under <dir>.
+# tree_hash <dir>: the tree hash of every file under <dir>. A symbolic link (or anything but files and directories) is
+# refused, as AikenResources.readDir and the resource bundling refuse it: what is hashed is what the compiler reads.
 tree_hash() {
+    odd="$(find "$1" ! -type f ! -type d)"
+    if [ -n "$odd" ]; then
+        echo "vendor-aiken-stdlib: not a regular file or directory (symbolic links are refused): $odd" >&2
+        exit 1
+    fi
     (cd "$1" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r p; do
         printf '%s\t%s\n' "$p" "$(sha "$p")"
     done) | {

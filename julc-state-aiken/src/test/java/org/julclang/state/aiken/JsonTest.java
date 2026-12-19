@@ -41,4 +41,23 @@ class JsonTest {
         assertThatThrownBy(() -> Json.parse("\"open")).hasMessageContaining("unterminated");
         assertThatThrownBy(() -> Json.object("[]")).hasMessageContaining("not a JSON object");
     }
+
+    /** R8: strict RFC 8259, a bounded depth and typed errors (never a StackOverflowError). */
+    @Test
+    void isStrictAndBounded() {
+        assertThatThrownBy(() -> Json.parse("[".repeat(200_000))).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("nesting deeper than " + Json.MAX_DEPTH);
+        assertThat(Json.parse("[".repeat(Json.MAX_DEPTH) + "]".repeat(Json.MAX_DEPTH))).isInstanceOf(List.class);
+        assertThatThrownBy(() -> Json.parse("[".repeat(Json.MAX_DEPTH + 1) + "]".repeat(Json.MAX_DEPTH + 1)))
+                .isInstanceOf(IllegalArgumentException.class);
+        for (String bad : new String[]{"\"\\u-1F0\"", "\"\\u+1F0\"", "\"\\u12\"", "\"\\u00G0\"", "\"a\nb\"", "\"a\u0001\"",
+                "01", "-01", "1.", ".5", "-", "+1", "1e", "1e+", "--1", "1.2.3", "0x10"}) {
+            assertThatThrownBy(() -> Json.parse(bad)).as(bad).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(Json.parse("-0")).isEqualTo(BigInteger.ZERO);
+        assertThat(Json.parse("0")).isEqualTo(BigInteger.ZERO);
+        assertThat(Json.parse("1e5")).isEqualTo(new java.math.BigDecimal("1e5"));
+        assertThat(Json.parse("-12.50E-3")).isEqualTo(new java.math.BigDecimal("-12.50E-3"));
+        assertThat(Json.parse("\"\\u00E9\\u00e9\"")).isEqualTo("éé");
+    }
 }

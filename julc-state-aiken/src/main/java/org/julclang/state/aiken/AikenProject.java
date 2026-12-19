@@ -147,6 +147,8 @@ public final class AikenProject {
             AikenResources.checkStdlib(AikenResources.readDir(dir));
         } catch (AikenException e) {
             throw new AikenException(AikenException.STDLIB, "the stdlib in " + dir + ": " + e.getMessage().substring(e.code().length() + 2));
+        } catch (IllegalArgumentException e) {
+            throw new AikenException(AikenException.STDLIB, "the stdlib in " + dir + ": " + e.getMessage());
         }
     }
 
@@ -154,7 +156,6 @@ public final class AikenProject {
     public static final class Builder {
         private final String name;
         private final SortedMap<String, byte[]> caller = new TreeMap<>();
-        private Map<String, byte[]> support;
         private Map<String, byte[]> stdlib;
 
         private Builder(String name) {
@@ -185,14 +186,8 @@ public final class AikenProject {
             return this;
         }
 
-        /** Replaces the support library this module ships (tests only: the build record still hashes what is used). */
-        public Builder supportLibrary(Map<String, byte[]> files) {
-            this.support = Map.copyOf(files);
-            return this;
-        }
-
         /** Replaces the vendored stdlib (tests only); it is checked against the pin like the shipped one (JSC1403). */
-        public Builder stdlib(Map<String, byte[]> files) {
+        Builder stdlib(Map<String, byte[]> files) {
             this.stdlib = Map.copyOf(files);
             return this;
         }
@@ -207,11 +202,7 @@ public final class AikenProject {
             Map<String, byte[]> std = stdlib != null ? stdlib : AikenResources.stdlib();
             AikenResources.checkStdlib(std);
             std.forEach((p, b) -> files.put(STDLIB_DIR + p, b));
-            Map<String, byte[]> sup = support != null ? support : AikenResources.supportLibrary();
-            sup.forEach((p, b) -> {
-                if (!p.startsWith("lib/joust/")) throw new IllegalArgumentException("a support library file outside lib/joust: " + p);
-                files.put(p, b);
-            });
+            files.putAll(AikenResources.supportLibrary());
             caller.forEach(files::put);
             return new AikenProject(name, files);
         }

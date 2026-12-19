@@ -30,6 +30,15 @@ def bundleAikenResources = tasks.register('bundleAikenResources') {
         root.deleteDir()
         def base = new File(root, 'META-INF/joust/aiken')
         def bundle = { File from, File to ->
+            // A symbolic link (or anything but files and directories) is refused, as AikenResources.readDir refuses it.
+            java.nio.file.Files.walk(from.toPath()).withCloseable { s ->
+                s.each { p ->
+                    if (java.nio.file.Files.isSymbolicLink(p) || !(java.nio.file.Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                            || java.nio.file.Files.isDirectory(p, java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
+                        throw new GradleException("julc-state-aiken: not a regular file or directory (symbolic links are refused): $p")
+                    }
+                }
+            }
             def paths = new TreeSet<String>()
             from.eachFileRecurse(groovy.io.FileType.FILES) { f ->
                 def rel = from.toPath().relativize(f.toPath()).toString().replace(File.separatorChar, '/' as char)
@@ -52,6 +61,17 @@ def bundleAikenResources = tasks.register('bundleAikenResources') {
         new File(stdlib, 'STDLIB.sha256').withInputStream { record.load(it) }
         def version = record.getProperty('version')
         bundle(new File(stdlib, version), new File(base, "stdlib/$version"))
+        // The bundled stdlib is the pinned one (r1 R6): its tree hash is STDLIB.sha256's, checked at every build.
+        def index = new File(base, "stdlib/$version/index.txt").readLines()
+        def lines = index.collect { rel ->
+            def digest = java.security.MessageDigest.getInstance('SHA-256').digest(new File(base, "stdlib/$version/$rel").bytes)
+            rel + '\t' + digest.encodeHex().toString() + '\n'
+        }.join('')
+        def treeHash = java.security.MessageDigest.getInstance('SHA-256').digest(lines.getBytes('UTF-8')).encodeHex().toString()
+        if (treeHash != record.getProperty('treeHash')) {
+            throw new GradleException("julc-state-aiken: the vendored stdlib's tree hash is $treeHash, not STDLIB.sha256's " +
+                    "${record.getProperty('treeHash')}: re-vendor with scripts/vendor-aiken-stdlib.sh")
+        }
         java.nio.file.Files.copy(new File(stdlib, 'STDLIB.sha256').toPath(), new File(base, 'stdlib/STDLIB.sha256').toPath())
         new File(base, 'pins.properties').text = values.collect { k, v -> "$k=$v" }.join('\n') + '\n'
     }
@@ -60,7 +80,8 @@ sourceSets.main.resources.srcDir(files(aikenResources).builtBy(bundleAikenResour
 
 // Tests that need the pinned compiler skip themselves when it cannot be found, and fail instead under
 // -Pjoust.aiken.required=true (or -Djoust.aiken.required=true): CI's Aiken job sets it (ADR-0026 D10, "no silent skip").
-// The compiler: -Pjoust.aiken=<path>, else JOUST_AIKEN, else aiken on PATH, else aikup's ~/.aiken/bin/aiken (tests only).
+// The compiler: -Pjoust.aiken=<path>, else JOUST_AIKEN, else aiken on PATH; only when none of these is set, aikup's
+// ~/.aiken/bin/aiken (tests only).
 tasks.named('test', Test) {
     def required = providers.gradleProperty('joust.aiken.required')
             .orElse(providers.systemProperty('joust.aiken.required')).orElse('false')

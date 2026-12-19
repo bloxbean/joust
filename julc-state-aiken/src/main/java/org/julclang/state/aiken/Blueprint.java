@@ -41,7 +41,13 @@ public final class Blueprint {
         this.definitions = definitions;
     }
 
-    /** Parses a {@code plutus.json}. */
+    /**
+     * Parses a {@code plutus.json}. Anything malformed is an {@link IllegalArgumentException} (the compiler wraps it as
+     * JSC1404): JSON that is not strict JSON, an entry of {@code validators} that is not an object or lacks a string
+     * {@code title}, {@code compiledCode} or {@code hash}, a {@code compiledCode} that is not one CBOR byte string, a
+     * {@code hash} that is not that code's Plutus V3 hash, {@code parameters} that are not an array of objects, or
+     * {@code definitions} that are not an object.
+     */
     @SuppressWarnings("unchecked")
     public static Blueprint parse(String plutusJson) {
         Map<String, Object> json = Json.object(plutusJson);
@@ -49,10 +55,23 @@ public final class Blueprint {
         Object vs = json.get("validators");
         if (!(vs instanceof List<?> list)) throw new IllegalArgumentException("plutus.json: no validators array");
         for (Object o : list) {
-            var v = (Map<String, Object>) o;
-            handlers.add(new Handler(string(v, "title"), string(v, "compiledCode"), string(v, "hash"), Collections.unmodifiableMap(v)));
+            if (!(o instanceof Map<?, ?> entry)) throw new IllegalArgumentException("plutus.json: a validator entry that is not an object");
+            var v = (Map<String, Object>) entry;
+            String title = string(v, "title"), code = string(v, "compiledCode"), hash = string(v, "hash");
+            try {
+                ScriptHandOff.flatSize(code);
+                ScriptHandOff.checkHash(code, hash);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("plutus.json: " + title + ": " + e.getMessage(), e);
+            }
+            if (v.containsKey("parameters") && !(v.get("parameters") instanceof List<?> ps
+                    && ps.stream().allMatch(p -> p instanceof Map<?, ?>))) {
+                throw new IllegalArgumentException("plutus.json: " + title + ": parameters is not an array of objects");
+            }
+            handlers.add(new Handler(title, code, hash, Collections.unmodifiableMap(v)));
         }
         Object defs = json.getOrDefault("definitions", Map.of());
+        if (!(defs instanceof Map<?, ?>)) throw new IllegalArgumentException("plutus.json: definitions is not an object");
         return new Blueprint(json, List.copyOf(handlers), Collections.unmodifiableMap((Map<String, Object>) defs));
     }
 
@@ -85,8 +104,7 @@ public final class Blueprint {
         var names = new ArrayList<String>();
         for (Handler h : handlers) {
             if (!validatorName(h.title()).equals(name)) continue;
-            Object p = h.entry().getOrDefault("parameters", List.of());
-            List<Object> ps = p instanceof List<?> l ? List.copyOf(l) : List.of();
+            List<Object> ps = List.copyOf((List<?>) h.entry().getOrDefault("parameters", List.of()));
             if (hash == null) {
                 hash = h.hash();
                 code = h.compiledCode();

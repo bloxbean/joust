@@ -34,8 +34,9 @@ final class TestAiken {
 
     /**
      * The pinned compiler: {@code -Pjoust.aiken} (system property {@code joust.aiken}), else {@code JOUST_AIKEN}, else
-     * {@code aiken} on PATH, else (tests only) aikup's {@code ~/.aiken/bin/aiken}. Absent or wrong: the test is skipped
-     * with a notice, or fails under {@code joust.aiken.required=true}.
+     * {@code aiken} on PATH; only when none of these is configured, (tests only) aikup's {@code ~/.aiken/bin/aiken}. A
+     * configured compiler that is absent or wrong is never replaced by the fallback. Absent or wrong: the test is
+     * skipped with a notice, or fails under {@code joust.aiken.required=true}.
      */
     static synchronized AikenCompiler compiler() {
         if (compiler == null && missing == null) {
@@ -44,7 +45,7 @@ final class TestAiken {
                 compiler = AikenCompiler.locate(explicit == null || explicit.isBlank() ? null : Path.of(explicit));
             } catch (AikenException e) {
                 Path aikup = Path.of(System.getProperty("user.home"), ".aiken", "bin", "aiken");
-                if (explicit == null && Files.isExecutable(aikup)) {
+                if (nothingConfigured(explicit, System.getenv()) && Files.isExecutable(aikup)) {
                     try {
                         compiler = AikenCompiler.at(aikup);
                     } catch (AikenException e2) {
@@ -60,6 +61,19 @@ final class TestAiken {
         System.out.println("[aiken] SKIPPED: " + missing.getMessage() + " (set -Pjoust.aiken.required=true to fail instead)");
         Assumptions.abort("Aiken " + AikenPins.COMPILER_VERSION + " is not available: " + missing.getMessage());
         throw new IllegalStateException("unreachable");
+    }
+
+    /** No compiler is configured: no {@code joust.aiken} property, no {@code JOUST_AIKEN}, no {@code aiken} on PATH. */
+    static boolean nothingConfigured(String explicit, Map<String, String> env) {
+        if (explicit != null) return false;
+        String fromEnv = env.get("JOUST_AIKEN");
+        if (fromEnv != null && !fromEnv.isBlank()) return false;
+        try {
+            AikenCompiler.find(null, env.get("PATH") == null ? Map.of() : Map.of("PATH", env.get("PATH")));
+            return false;
+        } catch (AikenException none) {
+            return true;
+        }
     }
 
     /** The fixture files under {@code fixtures/<name>/} (test resources), by project path. */

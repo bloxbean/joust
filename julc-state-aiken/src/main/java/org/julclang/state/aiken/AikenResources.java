@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -99,11 +100,20 @@ public final class AikenResources {
         return treeHash(readDir(dir));
     }
 
-    /** Every regular file under {@code dir}, by its path relative to {@code dir} with {@code /} separators. */
+    /**
+     * Every regular file under {@code dir}, by its path relative to {@code dir} with {@code /} separators. Refuses
+     * ({@link IllegalArgumentException}) a symbolic link anywhere in the tree, {@code dir} itself included, and anything
+     * that is neither a regular file nor a directory: what is hashed is exactly what the compiler reads, never a link's
+     * target outside the tree (the vendoring script and the resource bundling refuse links too).
+     */
     public static SortedMap<String, byte[]> readDir(Path dir) {
         var out = new TreeMap<String, byte[]>();
+        if (Files.isSymbolicLink(dir)) throw new IllegalArgumentException("a symbolic link: " + dir);
         try (Stream<Path> s = Files.walk(dir)) {
-            for (Path f : (Iterable<Path>) s.filter(Files::isRegularFile)::iterator) {
+            for (Path f : (Iterable<Path>) s::iterator) {
+                if (Files.isSymbolicLink(f)) throw new IllegalArgumentException("a symbolic link: " + f);
+                if (Files.isDirectory(f, LinkOption.NOFOLLOW_LINKS)) continue;
+                if (!Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS)) throw new IllegalArgumentException("not a regular file: " + f);
                 out.put(dir.relativize(f).toString().replace(f.getFileSystem().getSeparator(), "/"), Files.readAllBytes(f));
             }
         } catch (IOException e) {
