@@ -19,7 +19,14 @@ def aikenCheck = tasks.register('aikenCheck', Exec) {
     workingDir counter2
     commandLine aiken.get(), 'check'
     inputs.files(fileTree(counter2) { include 'aiken.toml', 'lib/**', 'validators/**' })
-    outputs.upToDateWhen { true }
+    // Off a terminal, aiken check reports in JSON on stdout (and prints compile errors only to a terminal: run it by
+    // hand to see one). The report goes to build/aiken/check.json.
+    def report = layout.buildDirectory.file('aiken/check.json')
+    outputs.file(report)
+    doFirst {
+        report.get().asFile.parentFile.mkdirs()
+        standardOutput = new FileOutputStream(report.get().asFile)
+    }
 }
 def aikenExport = tasks.register('aikenExport') {
     description = 'Exports each Counter2 transition as a standalone UPLC program (aiken export)'
@@ -34,7 +41,7 @@ def aikenExport = tasks.register('aikenExport') {
                 providers.exec {
                     workingDir counter2
                     commandLine aiken.get(), 'export', '--module', 'counter2/transitions', '--name', name, '--trace-level', 'silent'
-                }.with { r -> out << r.standardOutput.asBytes }
+                }.with { r -> out << r.standardOutput.asBytes.get() }
             }
         }
     }
