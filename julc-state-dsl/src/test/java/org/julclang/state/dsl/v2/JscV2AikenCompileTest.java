@@ -113,22 +113,60 @@ class JscV2AikenCompileTest {
         return Map.of();
     }
 
-    static List<JscV2.AikenLowered> contracts() throws Exception {
-        var out = new ArrayList<JscV2.AikenLowered>();
-        for (String n : JscV2AikenEmitterTest.M1) out.add(JscV2AikenEmitterTest.aiken(n));
-        try (Stream<Path> s = Files.list(STRESS)) {
-            for (Path f : s.filter(f -> f.toString().endsWith(".jsc.txt")).sorted().toList()) {
-                out.add(JscV2.lowerAiken(Files.readString(f), jscName(f)));
-            }
-        }
-        return out;
-    }
-
+    /**
+     * {@code aiken check -D} over every generated module, with a test per transition (E5): Aiken generates code (where
+     * v1.1.23's constant-folding panic lives) only for what a test or validator reaches, so each function is called once
+     * with values the optimizer cannot see. The tests' verdicts are not the point here (the differential tests check
+     * them): the report must come, so the modules type-check without a warning and every function compiles to UPLC.
+     */
     @Test
     void theGeneratedModulesCompileWithoutWarnings(@TempDir Path dir) throws Exception {
-        project(dir, contracts(), Map.of());
-        check(dir, "-D", "--skip-tests");
+        var lowered = new ArrayList<JscV2.AikenLowered>();
+        var tests = new LinkedHashMap<String, String>();
+        var sources = sources();
+        for (int i = 0; i < 10; i++) sources.put("G" + i + ".jsc", RandomJsc.program(7 + i, i));
+        int n = 0;
+        for (var src : sources.entrySet()) {
+            var a = JscV2.lowerAiken(src.getValue(), src.getKey());
+            lowered.add(a);
+            Ir.Program p = JscV2.check(src.getValue(), src.getKey(), null);
+            var emitted = AikenEmitter.emit(p);
+            var gen = new Gen(p, new Random(1));
+            var body = new StringBuilder("use ").append(a.modulePath()).append("/transitions as t\n\n").append(OPAQUE);
+            for (AikenEmitter.Function f : emitted.functions()) {
+                Ir.Method m = p.method(f.method());
+                var call = new ArrayList<String>();
+                for (AikenEmitter.Param prm : f.params()) {
+                    if (prm.type() == null) call.add(gen.ctx(gen.tx()));
+                    else if (prm.java().equals("s__")) call.add(gen.lit(gen.value(Ty.STATE, 1), Ty.STATE));
+                    else call.add(gen.lit(gen.value(prm.type(), 1), prm.type()));
+                }
+                body.append("test g").append(++n).append("() {\n  let r = t.").append(f.function()).append("(")
+                        .append(String.join(", ", call.stream().map(c -> "o(" + c + ")").toList())).append(")\n  r == r\n}\n\n");
+            }
+            // The test module's own imports (-D: none unused), read from its text, which is only literals and calls.
+            var used = new TreeSet<String>();
+            var candidates = new ArrayList<String>(List.of("State"));
+            candidates.addAll(p.records().keySet());
+            for (Ir.EnumType e : p.enums().values()) candidates.addAll(e.variants().keySet());
+            for (String c : candidates) if (java.util.regex.Pattern.compile("\\b" + c + " \\{|\\b" + c + "\\b(?! *:)").matcher(body).find()) used.add(c);
+            if (!used.isEmpty()) body.insert(0, "use " + a.modulePath() + "/types.{" + String.join(", ", used) + "}\n");
+            if (body.indexOf("Ctx {") >= 0) body.insert(0, "use joust/context.{Ctx}\n");
+            tests.put("lib/codegen/" + a.modulePath().replace('/', '_') + ".ak", body.toString());
+        }
+        project(dir, lowered, tests);
+        var report = check(dir, "-D");
+        @SuppressWarnings("unchecked")
+        var modules = (List<Map<String, Object>>) report.get("modules");
+        assertNotNull(modules, "aiken check -D wrote no report");
+        int ran = 0;
+        for (var m : modules) {
+            if (!((String) m.get("name")).startsWith("codegen/")) continue;
+            ran += ((List<?>) m.get("tests")).size();
+        }
+        assertEquals(n, ran, "a test per transition ran");
     }
+
 
     // ------------------------------------------------------------------ the differential test
 
@@ -152,19 +190,104 @@ class JscV2AikenCompileTest {
 
     @Test
     void everyTransitionAgreesWithTheInterpreter(@TempDir Path dir) throws Exception {
+        var report = differential(keep(dir, "examples"), sources(), CASES);
+        report.print("M1 examples and coverage contracts");
+        report.assertAgreement();
+        assertTrue(report.refused > 50 && report.calls - report.refused > 300, report.toString());
+    }
+
+    static final int PROGRAMS = Integer.getInteger("jsc.aikenPrograms", 60);
+    static final int PROGRAM_CASES = Integer.getInteger("jsc.aikenProgramCases", 14);
+
+    /**
+     * ADR-0026 I8 on random programs (review r1 on #229, C1, C4, C5): each call refuses on both sides with the same
+     * message (the first check that fails, in Java's evaluation order), or agrees on the value. {@link RandomJsc}'s
+     * contracts fail in many positions; {@code -Djsc.aikenPrograms=<n>} and {@code -Djsc.aikenProgramCases=<n>} scale it.
+     */
+    @Test
+    void refusalTracesAgreeOnRandomPrograms(@TempDir Path dir) throws Exception {
+        var sources = new LinkedHashMap<String, String>();
+        long seed = Long.getLong("jsc.aikenSeed", 20261220L);
+        for (int i = 0; i < PROGRAMS; i++) sources.put("G" + i + ".jsc", RandomJsc.program(seed + i, i));
+        var report = differential(keep(dir, "random"), sources, PROGRAM_CASES);
+        report.print(PROGRAMS + " random programs (seed " + seed + ")");
+        report.assertAgreement();
+        assertTrue(report.refused >= 1000 && report.byMessage.size() >= 20, report.toString());
+    }
+
+    private static Path keep(Path dir, String name) throws IOException {
+        String k = System.getProperty("jsc.aikenKeep");
+        return k == null ? dir : Files.createDirectories(Path.of(k, name));
+    }
+
+    /** What a differential run found: calls, refusals, refusals whose message was compared, and the disagreements. */
+    static final class Report {
+        int calls, refused, compared;
+        final Map<String, Integer> byKind = new TreeMap<>();
+        final Map<String, Integer> byMessage = new TreeMap<>();
+        final List<String> failures = new ArrayList<>();
+
+        void print(String what) {
+            System.out.println("[aiken differential] " + what + ": " + this);
+        }
+
+        void assertAgreement() {
+            assertTrue(failures.isEmpty(), failures.size() + " of " + calls + " calls disagree:\n"
+                    + String.join("\n", failures.subList(0, Math.min(Integer.getInteger("jsc.aikenShow", 20), failures.size()))));
+        }
+
+        @Override
+        public String toString() {
+            return calls + " calls, " + refused + " refused (" + compared + " refusal messages compared, " + byMessage.size()
+                    + " distinct), by kind " + byKind;
+        }
+    }
+
+    /**
+     * The Aiken traces (compact) a refusal must leave: the require's message, a support function's message (the
+     * interpreter's domain message), the check's key ({@code #pay:}, {@code #input:}: the interpreter names no position,
+     * so a prefix), or nothing for a builtin's own failure (a division by zero).
+     */
+    static String expectedTrace(Interpreter.Refused r) {
+        String k = r.refusal();
+        if (k.equals("domain:/") || k.equals("domain:%")) return "";
+        if (k.equals("domain:pay")) return "#pay:*";
+        if (k.startsWith("input:")) return "#input:*";
+        // The interpreter names the row (byteAt:); the message on chain is BytesAdapter.at's (Std's table), on both backends.
+        if (k.equals("domain:byteAt")) return r.getMessage().replaceFirst("^byteAt: ", "at: ");
+        // Likewise asKey/asHash: the interpreter's message is generic, the Java lowering's (and Aiken's) names the hash.
+        if (k.equals("domain:asKey")) return "asKey: not a 28-byte key hash";
+        if (k.equals("domain:asHash")) return "asHash: not a 28-byte script hash";
+        return r.getMessage();
+    }
+
+    static boolean traceMatches(String expected, List<String> traces) {
+        if (expected.isEmpty()) return traces == null || traces.isEmpty();
+        if (traces == null || traces.size() != 1) return false;
+        return expected.endsWith("*") ? traces.get(0).startsWith(expected.substring(0, expected.length() - 1)) : traces.get(0).equals(expected);
+    }
+
+    /**
+     * Every transition of {@code sources} on {@code cases} random calls each, against the reference interpreter
+     * ({@link Interpreter#transition}): an Aiken test per call, run with compact traces, that equals the interpreter's
+     * value, or (a {@code fail} test) refuses with the interpreter's message.
+     */
+    static Report differential(Path dir, Map<String, String> sources, int cases) throws Exception {
+        var report = new Report();
         var lowered = new ArrayList<JscV2.AikenLowered>();
         var tests = new LinkedHashMap<String, String>();
-        var cases = new LinkedHashMap<String, String>();   // "module.test" -> what it checks, for the failure message
-        int n = 0, refusals = 0;
-        for (var src : sources().entrySet()) {
+        var cases0 = new LinkedHashMap<String, String>();   // "module.test" -> what it checks, for the failure message
+        var traces = new LinkedHashMap<String, String>();   // "module.test" -> the trace a refusal must leave
+        int n = 0;
+        for (var src : sources.entrySet()) {
             var a = JscV2.lowerAiken(src.getValue(), src.getKey());
             lowered.add(a);
             Ir.Program p = JscV2.check(src.getValue(), src.getKey(), null);
             var interp = new Interpreter(p, Interpreter.JDK_HASHES);
             var emitted = AikenEmitter.emit(p);
-            var gen = new Gen(p, new Random(src.getKey().hashCode()));
+            var gen = new Gen(p, new Random(src.getKey().hashCode() ^ src.getValue().hashCode()));
             var body = new StringBuilder();
-            String mod = "difftest/" + a.modulePath().substring(a.modulePath().lastIndexOf('/') + 1);
+            String mod = "difftest/" + a.modulePath().replace('/', '_');
             var names = new TreeSet<String>(List.of("State"));
             names.addAll(p.records().keySet());
             for (Ir.EnumType e : p.enums().values()) {
@@ -177,13 +300,14 @@ class JscV2AikenCompileTest {
                     .append(OPAQUE);
             for (AikenEmitter.Function f : emitted.functions()) {
                 Ir.Method m = p.method(f.method());
-                for (int k = 0; k < CASES; k++) {
+                for (int k = 0; k < cases; k++) {
                     Interpreter.Rec state = m.kind().creates() ? null : (Interpreter.Rec) gen.value(Ty.STATE, 2);
                     var args = new ArrayList<Object>();
                     for (Ir.Local l : m.params()) args.add(gen.value(l.type, 2));
+                    directed(m, args, k);
                     Interpreter.Tx tx = m.kind() == Ir.Kind.VIEW ? null : gen.tx();
                     String expected;
-                    boolean refused = false;
+                    Interpreter.Refused refusal = null;
                     try {
                         Interpreter.Rec st = state;
                         var call0 = POOL.submit(() -> interp.transition(m.name(), st, args, tx));
@@ -207,7 +331,7 @@ class JscV2AikenCompileTest {
                         };
                     } catch (Interpreter.Refused r) {
                         expected = r.getMessage();
-                        refused = true;
+                        refusal = r;
                     } catch (Interpreter.Limit | Interpreter.Cancelled | UnsupportedOperationException | IllegalArgumentException skip) {
                         continue;   // no answer (a stack limit, blake2b without a provider): nothing to compare
                     }
@@ -222,37 +346,46 @@ class JscV2AikenCompileTest {
                     String invocation = "t." + f.function() + "(" + String.join(", ", call.stream().map(c -> "o(" + c + ")").toList()) + ")";
                     if (invocation.length() + expected.length() > 6000) continue;   // too large to compile quickly
                     String title = "c" + (++n);
-                    if (refused) {
-                        refusals++;
+                    if (refusal != null) {
+                        report.refused++;
+                        report.byKind.merge(refusal.refusal().replaceAll(":.*", ""), 1, Integer::sum);
+                        traces.put(mod + "." + title, expectedTrace(refusal));
                         body.append("test ").append(title).append("() fail {\n  let r = ").append(invocation).append("\n  r == r\n}\n\n");
                     } else {
                         body.append("test ").append(title).append("() {\n  ").append(invocation).append(" == ").append(expected).append("\n}\n\n");
                     }
-                    cases.put(mod + "." + title, src.getKey() + " " + m.name() + ": " + invocation + (refused ? " refused: " + expected : " == " + expected));
+                    cases0.put(mod + "." + title, src.getKey() + " " + m.name() + ": " + invocation + (refusal != null ? " refused: " + expected : " == " + expected));
                 }
             }
             tests.put("lib/" + mod + ".ak", body.toString());
         }
-        if (System.getProperty("jsc.aikenKeep") != null) dir = Files.createDirectories(Path.of(System.getProperty("jsc.aikenKeep")));
         project(dir, lowered, tests);
-        var json = check(dir);
+        var json = check(dir, "-t", "compact");
         @SuppressWarnings("unchecked")
         var modules = (List<Map<String, Object>>) json.get("modules");
-        var failures = new ArrayList<String>();
-        int ran = 0;
         for (var m : modules) {
             String name = (String) m.get("name");
             if (!name.startsWith("difftest/")) continue;
             @SuppressWarnings("unchecked")
             var ts = (List<Map<String, Object>>) m.get("tests");
             for (var t : ts) {
-                ran++;
-                if (!"pass".equals(t.get("status"))) failures.add(cases.get(name + "." + t.get("title")));
+                report.calls++;
+                String key = name + "." + t.get("title");
+                if (!"pass".equals(t.get("status"))) {
+                    report.failures.add(cases0.get(key));
+                    continue;
+                }
+                String want = traces.get(key);
+                if (want == null) continue;
+                @SuppressWarnings("unchecked")
+                var got = (List<String>) t.get("traces");
+                report.compared++;
+                report.byMessage.merge(want, 1, Integer::sum);
+                if (!traceMatches(want, got)) report.failures.add(cases0.get(key) + " -- but Aiken traced " + got);
             }
         }
-        assertEquals(n, ran, "every generated test ran");
-        assertTrue(failures.isEmpty(), failures.size() + " of " + n + " calls disagree:\n" + String.join("\n", failures.subList(0, Math.min(20, failures.size()))));
-        assertTrue(refusals > 50 && n - refusals > 300, "calls " + n + ", refused " + refusals);
+        assertEquals(n, report.calls, "every generated test ran");
+        return report;
     }
 
     /**
@@ -271,6 +404,25 @@ class JscV2AikenCompileTest {
             }
 
             """;
+
+    /**
+     * Directed vectors first (E5): call 0 with every Int parameter 0 and every Bool true, call 1 with them 0 and false,
+     * then each Int parameter 0 in turn (the others random), so a failing value in each lazy position is a tested
+     * property, not a sampled one.
+     */
+    static void directed(Ir.Method m, List<Object> args, int k) {
+        var ps = m.params();
+        if (k < 2) {
+            for (int i = 0; i < ps.size(); i++) {
+                if (ps.get(i).type.equals(Ty.INT)) args.set(i, BigInteger.ZERO);
+                else if (ps.get(i).type.equals(Ty.BOOL)) args.set(i, k == 0);
+            }
+            return;
+        }
+        var ints = new ArrayList<Integer>();
+        for (int i = 0; i < ps.size(); i++) if (ps.get(i).type.equals(Ty.INT)) ints.add(i);
+        if (k - 2 < ints.size()) args.set(ints.get(k - 2), BigInteger.ZERO);
+    }
 
     static String payouts(Gen g, List<Interpreter.Payment> ps) {
         var out = new ArrayList<String>();
@@ -291,7 +443,11 @@ class JscV2AikenCompileTest {
             this.caller = key();
         }
 
+        /** Edge values (E5): about a third of the draws, 0 the most often. */
+        static final long[] EDGES = {0, 0, 0, 0, 1, -1, 2, 3, -5, 28, 31, 32, 2147483647L, 2147483648L, -2147483648L};
+
         BigInteger integer() {
+            if (r.nextInt(3) == 0) return BigInteger.valueOf(EDGES[r.nextInt(EDGES.length)]);
             int k = r.nextInt(10);
             if (k < 6) return BigInteger.valueOf(INTS[r.nextInt(INTS.length)]);
             if (k < 9) return BigInteger.valueOf(r.nextInt(2001) - 300);

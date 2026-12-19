@@ -12,7 +12,9 @@ tasks.named('test') {
     systemProperty 'jsc.writeShapes', System.getProperty('jsc.writeShapes', 'false')
     // -Djsc.writeAikenGolden=true: JscV2AikenEmitterTest rewrites the Aiken backend's golden modules and binding files.
     systemProperty 'jsc.writeAikenGolden', System.getProperty('jsc.writeAikenGolden', 'false')
-    if (System.getProperty('jsc.aikenKeep')) systemProperty 'jsc.aikenKeep', System.getProperty('jsc.aikenKeep')
+    // -Djsc.aikenKeep=<dir> keeps the differential projects; -Djsc.aikenPrograms, -Djsc.aikenProgramCases, -Djsc.aikenCases,
+    // -Djsc.aikenSeed, -Djsc.aikenShow scale and seed JscV2AikenCompileTest's differential runs.
+    System.properties.each { k, v -> if (k.toString().startsWith('jsc.aiken')) systemProperty k.toString(), v.toString() }
     // ADR-0026: JscV2AikenCompileTest's compiler, as julc-state-aiken's tests find it: -Pjoust.aiken=<path>, else
     // JOUST_AIKEN, else aiken on PATH, else (tests only) aikup's ~/.aiken/bin/aiken. Skipped without one, failing instead
     // under -Pjoust.aiken.required=true (or -Djoust.aiken.required=true).

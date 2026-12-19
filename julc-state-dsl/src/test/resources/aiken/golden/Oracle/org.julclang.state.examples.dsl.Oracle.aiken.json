@@ -13,6 +13,9 @@
     "byte[]": "ByteArray"
   },
   "variants": [],
+  "fields": {
+    "State": [{"name": "publisher", "aiken": "publisher", "type": "ByteArray"}, {"name": "price", "aiken": "price", "type": "Int"}, {"name": "updatedAt", "aiken": "updated_at", "type": "Int"}]
+  },
   "methods": [
     {"method": "init", "kind": "init", "function": "init",
      "params": [{"java": "price", "javaType": "BigInteger", "aiken": "price", "type": "Int"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],

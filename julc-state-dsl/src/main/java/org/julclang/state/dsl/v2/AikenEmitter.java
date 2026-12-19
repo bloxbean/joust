@@ -20,11 +20,16 @@ import java.util.regex.Pattern;
  *       check has the same key ({@link MessageKeys}), so a refusal names the same key on both backends (I8).</li>
  *   <li>Payouts accumulate as the Java does: {@code payout.add} prepends, a zero amount is skipped and a negative one
  *       refused ({@code #pay:}), and the list is reversed at the end unless the method pays at most once.</li>
- *   <li><b>Strictness.</b> Aiken's optimizer inlines a binding (or an inlined function's parameter) that is used once
- *       into the place it is used, which may be a lazy branch or a point after a later {@code expect}: a failing value
- *       would then fail later, or not at all. The Java lowering (and the interpreter) evaluate every {@code const} and
- *       every argument where it is written. So a binding whose value can fail and that is read once is forced where it is
- *       bound ({@code expect x == x}), and a call's arguments that can fail are bound and forced first.</li>
+ *   <li><b>Evaluation order (A-normal form).</b> The Java lowering (and the interpreter) evaluate every {@code const},
+ *       argument and operand where it is written, left to right, and only {@code && || ?: ??}, arms and lambda bodies
+ *       lazily. Aiken's optimizer inlines a binding read once into the place it is read (a lazy branch, a point after a
+ *       later check), drops one never read (also after inlining a fn whose parameter is unused), and evaluates
+ *       {@code a > b} as {@code b < a}. So every sub-expression that can fail ({@link #mayFail}: a fn call, a division,
+ *       a std row with a domain, a control-flow value or loop with a check or payout inside) is bound by a {@code let}
+ *       and forced at its statement position, in source order, by {@code expect t == t} (probed on v1.1.23 for every
+ *       M1 type, with reads only in a lazy arm, only as an unused fn argument, several, or none, under silent and
+ *       compact traces); what is left of an expression cannot fail, so Aiken may order it as it likes. A lazy part's
+ *       checks are written inside the construct that makes it lazy. Review r1 on #229 (C1, C4, C5).</li>
  *   <li><b>Ranges</b> are never built: {@code range(a, b)} with {@code any/all/filter/map/fold} or {@code for} calls the
  *       support library's walkers ({@code jlist.range_any … range_fold}, the accumulator first).</li>
  *   <li><b>Constant slices.</b> Aiken v1.1.23 panics (a compiler crash, TryFromBigIntError) when its optimizer folds a
@@ -59,13 +64,6 @@ final class AikenEmitter {
     private final Map<String, String> redeemers;
     /** How often each local is read (identity), as written in the emitted Aiken. */
     private final IdentityHashMap<Ir.Local, Integer> uses = new IdentityHashMap<>();
-    /**
-     * For {@link #runtime}: the locals whose values come from the transaction (a method's parameters) or from a loop the
-     * optimizer does not unroll (for, lambda parameters), and each const's and match binding's defining expression. A
-     * fn's parameters are neither: a call with constants may be inlined.
-     */
-    private final Set<Ir.Local> opened = Collections.newSetFromMap(new IdentityHashMap<>());
-    private final IdentityHashMap<Ir.Local, Ir.Expr> defs = new IdentityHashMap<>();
     private final LinkedHashMap<String, String> helpers = new LinkedHashMap<>();
     private final Set<String> messages = new TreeSet<>();
     private int counter;
@@ -102,7 +100,7 @@ final class AikenEmitter {
         String transitions = header("transitions", "one function per init, action, destroy and view of the .jsc, in source order,"
                 + " each with the same arguments and result as the Java method the .jsc lowering writes, and the contract's fns. The"
                 + " validator re-runs them; authorisation and every transaction check live in the validator, as in the Java"
-                + " lowering.") + imports(body.toString(), module) + "\n" + body;
+                + " lowering.") + imports(module) + "\n" + body;
         return new Emitted(module, types, transitions.stripTrailing() + "\n", List.copyOf(functions), Collections.unmodifiableSet(messages),
                 outcome);
     }
@@ -198,33 +196,58 @@ final class AikenEmitter {
 
     // ------------------------------------------------------------------ imports
 
-    private static final Pattern STRING = Pattern.compile("@\"(?:[^\"\\\\]|\\\\.)*\"");
+    /** The module aliases the transitions call through, as they are written (C6: recorded, never read back from the text). */
+    private final Set<String> aliases = new TreeSet<>();
+    /** The contract's own types and constructors the transitions name. */
+    private final Set<String> owns = new TreeSet<>();
+    private boolean ctxUsed, payoutUsed;
 
-    /** The imports the body needs: each module alias it calls through, each type it names (Aiken warns on an unused one). */
-    private String imports(String body, String module) {
-        var code = new StringBuilder();
-        for (String line : body.split("\n")) {
-            int c = line.indexOf("//");
-            code.append(c >= 0 ? line.substring(0, c) : line).append("\n");
+    /** {@code alias.function}, its alias recorded for the imports. */
+    private String q(String qualified) {
+        aliases.add(qualified.substring(0, qualified.indexOf('.')));
+        return qualified;
+    }
+
+    /** One of the contract's types or constructors, recorded for the imports. */
+    private String own(String name) {
+        owns.add(name);
+        return name;
+    }
+
+    private String ctxType() {
+        ctxUsed = true;
+        return "Ctx";
+    }
+
+    private String payoutType() {
+        payoutUsed = true;
+        return "Payout";
+    }
+
+    /** {@link #type}, each of the contract's types in it recorded for the imports. */
+    private String ty(Ty t) {
+        switch (t) {
+            case Ty.ListT l -> ty(l.elem());
+            case Ty.OptT o -> ty(o.elem());
+            case Ty.Rec r -> own(r.name());
+            case Ty.EnumT e -> own(e.name());
+            default -> { }
         }
-        String text = STRING.matcher(code).replaceAll("@\"\"");
+        return type(t);
+    }
+
+    /** The imports the transitions need: each module alias they call through, each type they name (Aiken warns on an unused one). */
+    private String imports(String module) {
         var lines = new TreeSet<String>();
-        for (var e : AikenStd.MODULES.entrySet()) {
-            if (e.getKey().equals("payout")) continue;
-            if (Pattern.compile("\\b" + e.getKey() + "\\.").matcher(text).find()) lines.add("use " + e.getValue());
+        for (String alias : aliases) {
+            if (alias.equals("payout")) continue;
+            String path = AikenStd.MODULES.get(alias);
+            if (path == null) throw new IllegalStateException("no module for the alias " + alias);
+            lines.add("use " + path);
         }
-        if (Pattern.compile("\\bCtx\\b").matcher(text).find()) lines.add("use joust/context.{Ctx}");
-        boolean payoutAlias = Pattern.compile("\\bpayout\\.").matcher(text).find(), payoutType = Pattern.compile("\\bPayout\\b").matcher(text).find();
-        if (payoutAlias || payoutType) lines.add("use joust/payout" + (payoutType ? ".{Payout}" : ""));
-        var own = new TreeSet<String>();
-        var candidates = new ArrayList<String>(List.of("State", "Outcome"));
-        candidates.addAll(p.records().keySet());
-        for (Ir.EnumType e : p.enums().values()) {
-            candidates.add(e.name());
-            candidates.addAll(e.variants().keySet());
-        }
-        for (String n : candidates) if (Pattern.compile("\\b" + n + "\\b").matcher(text).find()) own.add(n);
-        if (!own.isEmpty()) lines.add("use " + module + "/types.{" + String.join(", ", own) + "}");
+        if (ctxUsed) lines.add("use joust/context.{Ctx}");
+        if (aliases.contains("payout") || payoutUsed) lines.add("use joust/payout" + (payoutUsed ? ".{Payout}" : ""));
+        if (!owns.isEmpty()) lines.add("use " + module + "/types.{" + String.join(", ", owns) + "}");
         return String.join("\n", lines) + "\n";
     }
 
@@ -233,7 +256,6 @@ final class AikenEmitter {
     /** Counts each local's reads in every body (a checked parameter is read once more, by its check). */
     private void countUses() {
         for (Ir.Method m : p.methods()) {
-            opened.addAll(m.params());
             new Counter().block(m.body());
             for (Ir.Local l : m.checked()) uses.merge(l, 1, Integer::sum);
         }
@@ -249,10 +271,7 @@ final class AikenEmitter {
 
         void stmt(Ir.Stmt s) {
             switch (s) {
-                case Ir.Let l -> {
-                    defs.put(l.local(), l.value());
-                    expr(l.value());
-                }
+                case Ir.Let l -> expr(l.value());
                 case Ir.Require r -> expr(r.cond());
                 case Ir.Pay y -> {
                     expr(y.to());
@@ -266,16 +285,12 @@ final class AikenEmitter {
                     block(i.otherwise());
                 }
                 case Ir.For f -> {
-                    opened.add(f.var());
                     expr(f.list());
                     block(f.body());
                 }
                 case Ir.MatchStmt m -> {
                     expr(m.scrutinee());
-                    m.arms().forEach(a -> {
-                        a.binds().forEach(b -> defs.put(b, m.scrutinee()));
-                        block(a.body());
-                    });
+                    m.arms().forEach(a -> block(a.body()));
                 }
                 case Ir.Send x -> throw new IllegalStateException("not ported");
                 case Ir.Mint x -> throw new IllegalStateException("not ported");
@@ -299,25 +314,57 @@ final class AikenEmitter {
                     block(i.otherwise());
                 }
                 case Ir.Hof h -> {
-                    opened.add(h.x());
                     expr(h.list());
                     block(h.body());
                 }
                 case Ir.Fold f -> {
-                    opened.add(f.x());
-                    opened.add(f.acc());
                     expr(f.list());
                     expr(f.init());
                     block(f.body());
                 }
                 case Ir.Match m -> {
                     expr(m.scrutinee());
-                    m.arms().forEach(a -> {
-                        a.binds().forEach(b -> defs.put(b, m.scrutinee()));
-                        block(a.body());
-                    });
+                    m.arms().forEach(a -> block(a.body()));
                 }
-                default -> children(e).forEach(this::expr);
+                // Exhaustive (E6): a new node does not compile here until it is classified.
+                case Ir.Lit x -> { }
+                case Ir.StateRef x -> { }
+                case Ir.StateField x -> { }
+                case Ir.CtxRef x -> { }
+                case Ir.NoneLit x -> { }
+                case Ir.SomeOf x -> children(e).forEach(this::expr);
+                case Ir.GetField x -> children(e).forEach(this::expr);
+                case Ir.New x -> children(e).forEach(this::expr);
+                case Ir.Variant x -> children(e).forEach(this::expr);
+                case Ir.CallFn x -> children(e).forEach(this::expr);
+                case Ir.CallStd x -> children(e).forEach(this::expr);
+                case Ir.Prelude x -> children(e).forEach(this::expr);
+                case Ir.TimePred x -> children(e).forEach(this::expr);
+                case Ir.ListLit x -> children(e).forEach(this::expr);
+                case Ir.Neg x -> children(e).forEach(this::expr);
+                case Ir.Not x -> children(e).forEach(this::expr);
+                case Ir.Arith x -> children(e).forEach(this::expr);
+                case Ir.Compare x -> children(e).forEach(this::expr);
+                case Ir.Equals x -> children(e).forEach(this::expr);
+                case Ir.Logic x -> children(e).forEach(this::expr);
+                case Ir.Cond x -> children(e).forEach(this::expr);
+                case Ir.Coalesce x -> children(e).forEach(this::expr);
+                case Ir.ListProp x -> children(e).forEach(this::expr);
+                case Ir.Concat x -> children(e).forEach(this::expr);
+                case Ir.Contains x -> children(e).forEach(this::expr);
+                case Ir.Range x -> children(e).forEach(this::expr);
+                case Ir.ListArg x -> children(e).forEach(this::expr);
+                case Ir.CallJava c -> throw new IllegalStateException("not ported");
+                case Ir.MapEmpty m -> throw new IllegalStateException("not ported");
+                case Ir.MapOp m -> throw new IllegalStateException("not ported");
+                case Ir.MapHof m -> throw new IllegalStateException("not ported");
+                case Ir.MapFold m -> throw new IllegalStateException("not ported");
+                case Ir.BigEmpty m -> throw new IllegalStateException("not ported");
+                case Ir.BigOp m -> throw new IllegalStateException("not ported");
+                case Ir.FundsRef f -> throw new IllegalStateException("not ported");
+                case Ir.LedgerOp o -> throw new IllegalStateException("not ported");
+                case Ir.ParamsRef r -> throw new IllegalStateException("not ported");
+                case Ir.DepositField d -> throw new IllegalStateException("not ported");
             }
         }
     }
@@ -378,14 +425,39 @@ final class AikenEmitter {
 
     /** Whether evaluating {@code e} can fail on well-typed values (a check, a division, a call). Conservative. */
     static boolean mayFail(Ir.Expr e) {
+        // Exhaustive (E6): a node added to the IR does not compile here until it is classified, so it can never count as
+        // "cannot fail" (and lose its strict evaluation) by default.
         return switch (e) {
+            case Ir.Lit l -> false;
+            case Ir.LocalRef r -> false;
+            case Ir.StateRef x -> false;
+            case Ir.StateField x -> false;
+            case Ir.CtxRef c -> false;
+            case Ir.NoneLit n -> false;
             case Ir.CallFn c -> true;
-            case Ir.ListArg l -> true;
+            case Ir.ListArg l -> AikenStd.LISTS.get(l.op()).mayFail() || anyFails(children(e));
             case Ir.CallStd c -> AikenStd.row(c.binding()).mayFail() || anyFails(c.args());
             case Ir.Prelude c -> AikenStd.PRELUDE.get(c.op()).mayFail() || anyFails(c.args());
+            case Ir.TimePred t -> AikenStd.PRELUDE.get(t.after() ? "after" : "before").mayFail() || mayFail(t.threshold());
             // A division fails on a zero divisor only: a non-zero literal one cannot.
             case Ir.Arith a -> (a.op().equals("/") || a.op().equals("%")) && !(a.right() instanceof Ir.Lit l && l.value() instanceof BigInteger v
                     && v.signum() != 0) || mayFail(a.left()) || mayFail(a.right());
+            case Ir.SomeOf x -> anyFails(children(e));
+            case Ir.GetField x -> anyFails(children(e));
+            case Ir.New x -> anyFails(children(e));
+            case Ir.Variant x -> anyFails(children(e));
+            case Ir.ListLit x -> anyFails(children(e));
+            case Ir.Neg x -> anyFails(children(e));
+            case Ir.Not x -> anyFails(children(e));
+            case Ir.Compare x -> anyFails(children(e));
+            case Ir.Equals x -> anyFails(children(e));
+            case Ir.Logic x -> anyFails(children(e));
+            case Ir.Cond x -> anyFails(children(e));
+            case Ir.Coalesce x -> anyFails(children(e));
+            case Ir.ListProp x -> anyFails(children(e));
+            case Ir.Concat x -> anyFails(children(e));
+            case Ir.Contains x -> anyFails(children(e));
+            case Ir.Range x -> anyFails(children(e));
             case Ir.BlockValue b -> mayFail(b.block());
             case Ir.IfValue i -> {
                 boolean f = mayFail(i.otherwise());
@@ -395,7 +467,17 @@ final class AikenEmitter {
             case Ir.Hof h -> mayFail(h.list()) || mayFail(h.body());
             case Ir.Fold f -> mayFail(f.list()) || mayFail(f.init()) || mayFail(f.body());
             case Ir.Match m -> mayFail(m.scrutinee()) || m.arms().stream().anyMatch(a -> mayFail(a.body()));
-            default -> anyFails(children(e));
+            case Ir.CallJava c -> throw new IllegalStateException("not ported");
+            case Ir.MapEmpty m -> throw new IllegalStateException("not ported");
+            case Ir.MapOp m -> throw new IllegalStateException("not ported");
+            case Ir.MapHof m -> throw new IllegalStateException("not ported");
+            case Ir.MapFold m -> throw new IllegalStateException("not ported");
+            case Ir.BigEmpty m -> throw new IllegalStateException("not ported");
+            case Ir.BigOp m -> throw new IllegalStateException("not ported");
+            case Ir.FundsRef f -> throw new IllegalStateException("not ported");
+            case Ir.LedgerOp o -> throw new IllegalStateException("not ported");
+            case Ir.ParamsRef r -> throw new IllegalStateException("not ported");
+            case Ir.DepositField d -> throw new IllegalStateException("not ported");
         };
     }
 
@@ -425,18 +507,6 @@ final class AikenEmitter {
         return b.result() != null && mayFail(b.result());
     }
 
-    /** Whether evaluating an expression cannot fail and costs nothing to repeat: a name, a field read, a literal (Java's total()). */
-    private static boolean total(Ir.Expr e) {
-        return switch (e) {
-            case Ir.Lit l -> true;
-            case Ir.LocalRef r -> true;
-            case Ir.StateField f -> true;
-            case Ir.CtxRef c -> true;
-            case Ir.GetField g -> total(g.target());
-            default -> false;
-        };
-    }
-
     private String local(Ir.Local l) {
         return names.local(l.name, uses.getOrDefault(l, 0) > 0);
     }
@@ -445,15 +515,57 @@ final class AikenEmitter {
         return "j__" + base + (++counter);
     }
 
-    /** {@code let name = value}, forced when the value can fail and the name is read once (see the class comment). */
-    private void let(StringBuilder out, String ind, String name, String value, boolean mayFail, int reads) {
-        if (name.startsWith("_")) {
-            // Never read (the checker refuses an unused const, so only defensively): Aiken drops an unused let, not an expect.
-            out.append(ind).append(mayFail ? "expect _ = " : "let " + name + " = ").append(value).append("\n");
-            return;
+    // ------------------------------------------------------------------ the evaluation model (A-normal form)
+
+    /**
+     * Where an expression's checks run: the statements written so far at one indentation. {@link #ex} writes every
+     * sub-expression that can fail here, in Java's evaluation order, as {@code let t = value} forced by {@code expect t ==
+     * t} (see the class comment), and returns what is left, which cannot fail. A lazy part (the right of {@code &&} or
+     * {@code ||}, an arm, a default, a lambda's body) gets its own {@code Seq}, inside the construct that makes it lazy.
+     */
+    private static final class Seq {
+        final StringBuilder out = new StringBuilder();
+        final String ind;
+
+        Seq(String ind) {
+            this.ind = ind;
         }
-        out.append(ind).append("let ").append(name).append(" = ").append(value).append("\n");
-        if (mayFail && reads == 1) out.append(ind).append("expect ").append(name).append(" == ").append(name).append("\n");
+
+        Seq child() {
+            return new Seq(ind + "  ");
+        }
+
+        void line(String s) {
+            out.append(ind).append(s).append("\n");
+        }
+
+        boolean empty() {
+            return out.isEmpty();
+        }
+    }
+
+    /** {@code { statements  result }} closed at {@code close}, or the result alone when the block wrote nothing. */
+    private static String block(Seq b, String result, String close) {
+        if (b.empty()) return result;
+        return "{\n" + b.out + b.ind + result + "\n" + close + "}";
+    }
+
+    /**
+     * {@code let name = value}, then {@code expect name == name}: the value is computed here, whatever reads it later (a
+     * lazy branch, an unused parameter of an inlined fn, nothing). Aiken v1.1.23's optimizer inlines a binding read once
+     * and drops one never read, so a failing value bound without the {@code expect} could fail later or not at all;
+     * reading it twice in a strict position keeps it where it is (probed for every M1 type, silent and compact traces).
+     */
+    private String force(Seq s, String value, String want) {
+        String t = want != null ? want : fresh("v");
+        s.line("let " + t + " = " + value);
+        s.line("expect " + t + " == " + t);
+        return t;
+    }
+
+    /** {@code value} itself, or forced (bound and evaluated here) when computing it can fail. */
+    private String strict(Seq s, String value, boolean fails, String want) {
+        return fails ? force(s, value, want) : value;
     }
 
     // ------------------------------------------------------------------ methods and fns
@@ -500,74 +612,73 @@ final class AikenEmitter {
         if (!m.kind().creates()) {
             String s = free.state ? "state" : "_state";
             params.add(new Param("s__", Ty.STATE, s));
-            sig.add(s + ": State");
+            sig.add(s + ": " + own("State"));
         }
         for (Ir.Local l : m.params()) {
             String n = local(l);
             params.add(new Param(l.name, l.type, n));
-            sig.add(n + ": " + type(l.type));
+            sig.add(n + ": " + ty(l.type));
         }
         if (m.usesCtx()) {
             String c = free.ctx ? "ctx" : "_ctx";
             params.add(new Param("ctx", null, c));
-            sig.add(c + ": Ctx");
+            sig.add(c + ": " + ctxType());
         }
-        var stmts = new StringBuilder();
-        String ind = "  ";
+        var s = new Seq("  ");
         for (Ir.Local l : m.checked()) {
             String k = MessageKeys.key("input", redeemer, MessageKeys.inputField(m, l));
             messages.add(k);
-            require(stmts, ind, check(l.type, local(l)), k);
+            require(s, check(l.type, local(l)), k);
         }
         boolean pays = m.kind() == Ir.Kind.ACTION && Effects.kinds(m).contains("pay") || m.kind() == Ir.Kind.DESTROY;
         Acc acc = pays ? new Acc(NONE) : null;
-        stmts(m.body().stmts(), stmts, ind, acc);
+        stmts(m.body().stmts(), s, acc);
         String ret, returns;
         Ty result = null;
         switch (m.kind()) {
             case INIT -> {
-                ret = "State";
+                ret = own("State");
                 returns = "state";
                 result = Ty.STATE;
-                stmts.append(ind).append(ex(m.body().result(), ind)).append("\n");
+                s.line(ex(m.body().result(), s));
             }
             case ACTION -> {
                 result = Ty.STATE;
                 if (Effects.actionRecord(p, m) == null) {
-                    ret = "State";
+                    ret = own("State");
                     returns = "state";
-                    stmts.append(ind).append(ex(m.body().result(), ind)).append("\n");
+                    s.line(ex(m.body().result(), s));
                 } else {
-                    ret = "Outcome";
+                    ret = own("Outcome");
                     returns = "outcome";
-                    stmts.append(ind).append("Outcome { state: ").append(ex(m.body().result(), ind)).append(", payouts: ")
-                            .append(finalPayouts(acc)).append(" }\n");
+                    String st = ex(m.body().result(), s);
+                    s.line("Outcome { state: " + st + ", payouts: " + finalPayouts(acc) + " }");
                 }
             }
             case DESTROY -> {
-                ret = "List<Payout>";
+                ret = "List<" + payoutType() + ">";
                 returns = "payouts";
-                stmts.append(ind).append(finalPayouts(acc)).append("\n");
+                s.line(finalPayouts(acc));
             }
             case VIEW -> {
-                ret = type(m.resultType());
+                ret = ty(m.resultType());
                 returns = "value";
                 result = m.resultType();
-                stmts.append(ind).append(ex(m.body().result(), ind)).append("\n");
+                s.line(ex(m.body().result(), s));
             }
             default -> throw new IllegalStateException("not ported: " + m.kind());
         }
         String fname = names.fn(m.name());
         out.append("/// ").append(mark(m.pos())).append(" ").append(describe(m)).append("\n");
         out.append("pub fn ").append(fname).append("(").append(String.join(", ", sig)).append(") -> ").append(ret).append(" {\n")
-                .append(stmts).append("}\n\n");
+                .append(s.out).append("}\n\n");
         return new Function(m.name(), m.kind(), fname, List.copyOf(params), m.usesCtx(), returns, result);
     }
 
     /** The payouts a method returns: in source order (reversed, as Java reverses them), unless it pays at most once. */
     private String finalPayouts(Acc acc) {
         if (acc.cur.equals(NONE) || once.contains("pay")) return acc.cur;
-        return "list.reverse(" + acc.cur + ")";
+        return q("list.reverse") + "(" + acc.cur + ")";
     }
 
     private static String describe(Ir.Method m) {
@@ -578,7 +689,7 @@ final class AikenEmitter {
             case ACTION -> "action";
             case DESTROY -> "destroy";
             case VIEW -> "view";
-            default -> m.kind().name().toLowerCase();
+            default -> m.kind().name().toLowerCase(Locale.ROOT);
         };
         String head = "`" + (m.kind() == Ir.Kind.INIT ? "init" : k + " " + m.name()) + "(" + String.join(", ", ps) + ")";
         if (m.kind() == Ir.Kind.VIEW) head += ": " + Ty.show(m.resultType());
@@ -592,13 +703,13 @@ final class AikenEmitter {
         ordinals = Map.of();
         once = Set.of();
         var sig = new ArrayList<String>();
-        for (Ir.Local l : f.params()) sig.add(local(l) + ": " + type(l.type));
-        var stmts = new StringBuilder();
-        stmts(f.body().stmts(), stmts, "  ", null);
-        stmts.append("  ").append(ex(f.body().result(), "  ")).append("\n");
+        for (Ir.Local l : f.params()) sig.add(local(l) + ": " + ty(l.type));
+        var s = new Seq("  ");
+        stmts(f.body().stmts(), s, null);
+        s.line(ex(f.body().result(), s));
         out.append("/// ").append(mark(f.pos())).append(" `fn ").append(f.name()).append("`\n");
-        out.append("pub fn ").append(names.fn(f.name())).append("(").append(String.join(", ", sig)).append(") -> ").append(type(f.ret()))
-                .append(" {\n").append(stmts).append("}\n\n");
+        out.append("pub fn ").append(names.fn(f.name())).append("(").append(String.join(", ", sig)).append(") -> ").append(ty(f.ret()))
+                .append(" {\n").append(s.out).append("}\n\n");
     }
 
     // ------------------------------------------------------------------ statements
@@ -612,24 +723,32 @@ final class AikenEmitter {
         }
     }
 
-    private void require(StringBuilder out, String ind, String cond, String message) {
-        out.append(ind).append("expect or {\n").append(ind).append("    ").append(cond).append(",\n").append(ind).append("    fail @")
-                .append(str(message)).append(",\n").append(ind).append("  }\n");
+    private void require(Seq s, String cond, String message) {
+        s.line("expect or {");
+        s.line("    " + cond + ",");
+        s.line("    fail @" + str(message) + ",");
+        s.line("  }");
     }
 
-    private void stmts(List<Ir.Stmt> ss, StringBuilder out, String ind, Acc acc) {
-        for (Ir.Stmt s : ss) {
-            out.append(ind).append("// ").append(mark(s.pos())).append("\n");
-            switch (s) {
-                case Ir.Let l -> let(out, ind, local(l.local()), ex(l.value(), ind), mayFail(l.value()), uses.getOrDefault(l.local(), 0));
+    private void stmts(List<Ir.Stmt> ss, Seq s, Acc acc) {
+        for (Ir.Stmt st : ss) {
+            s.line("// " + mark(st.pos()));
+            switch (st) {
+                case Ir.Let l -> {
+                    String n = local(l.local());
+                    boolean read = !n.startsWith("_");
+                    String v = ex(l.value(), s, read ? n : null);
+                    // Never read (the checker refuses an unused const, so only defensively): its checks already ran.
+                    if (read && !v.equals(n)) s.line("let " + n + " = " + v);
+                }
                 case Ir.Require r -> {
                     messages.add(r.message());
-                    require(out, ind, ex(r.cond(), ind + "    "), r.message());
+                    require(s, ex(r.cond(), s), r.message());
                 }
-                case Ir.Pay y -> pay(y, out, ind, acc);
-                case Ir.If i -> ifStmt(i, out, ind, acc);
-                case Ir.For f -> forStmt(f, out, ind, acc);
-                case Ir.MatchStmt m -> matchStmt(m, out, ind, acc);
+                case Ir.Pay y -> pay(y, s, acc);
+                case Ir.If i -> ifStmt(i, s, acc);
+                case Ir.For f -> forStmt(f, s, acc);
+                case Ir.MatchStmt m -> matchStmt(m, s, acc);
                 case Ir.Send x -> throw new IllegalStateException("not ported");
                 case Ir.Mint x -> throw new IllegalStateException("not ported");
                 case Ir.Accept x -> throw new IllegalStateException("not ported");
@@ -639,125 +758,148 @@ final class AikenEmitter {
         }
     }
 
-    /**
-     * {@code pay(to, amount)}: both arguments left to right (a recipient that cannot fail is read where it is used, as the
-     * Java lowering does); a negative amount refused ({@code #pay:}), zero skipped, else prepended.
-     */
-    private void pay(Ir.Pay y, StringBuilder out, String ind, Acc acc) {
-        String to = ex(y.to(), ind);
-        if (!total(y.to())) {
-            String t = fresh("to");
-            let(out, ind, t, to, mayFail(y.to()), 1);
-            to = t;
-        }
-        String a = fresh("amount"), np = fresh("payouts");
-        out.append(ind).append("let ").append(a).append(" = ").append(ex(y.amount(), ind)).append("\n");
-        String k = MessageKeys.key("pay", redeemer, ordinals.get("pay").get(y.pos()));
-        messages.add(k);
-        require(out, ind, a + " >= 0", k);
-        out.append(ind).append("let ").append(np).append(" = if ").append(a).append(" == 0 {\n").append(ind).append("    ").append(acc.cur)
-                .append("\n").append(ind).append("  } else {\n").append(ind).append("    payout.add(").append(acc.cur).append(", ").append(to)
-                .append(", ").append(a).append(")\n").append(ind).append("  }\n");
-        acc.cur = np;
+    private static boolean isName(String s) {
+        return s.matches("[A-Za-z_][A-Za-z0-9_]*");
     }
 
     /**
-     * An if statement: with payouts in an arm, a value (each arm's payouts) bound to the next payouts; without, its arms
-     * run for their checks and end in {@code True} (an {@code expect} of the chain), so only the taken arm runs (D6).
+     * {@code pay(to, amount)}: both arguments left to right, then a negative amount refused ({@code #pay:}), zero
+     * skipped, else prepended.
      */
-    private void ifStmt(Ir.If i, StringBuilder out, String ind, Acc acc) {
+    private void pay(Ir.Pay y, Seq s, Acc acc) {
+        String to = ex(y.to(), s);
+        String a = ex(y.amount(), s);
+        if (!isName(a)) {
+            String t = fresh("amount");
+            s.line("let " + t + " = " + a);
+            a = t;
+        }
+        String k = MessageKeys.key("pay", redeemer, ordinals.get("pay").get(y.pos()));
+        messages.add(k);
+        require(s, a + " >= 0", k);
+        String np = fresh("payouts");
+        s.line("let " + np + " = if " + a + " == 0 {");
+        s.line("    " + acc.cur);
+        s.line("  } else {");
+        s.line("    " + q("payout.add") + "(" + acc.cur + ", " + to + ", " + a + ")");
+        s.line("  }");
+        acc.cur = np;
+    }
+
+    /** What an arm of a statement leaves: its payouts ({@code fx}) or {@code True}. */
+    private interface Arm {
+        String emit(Ir.Block b, Seq s);
+    }
+
+    /**
+     * {@code if c1 { … } else if c2 { … } else { … }}: the first condition's checks run in {@code s}; a later one that can
+     * fail is lazy (Java evaluates it only when the earlier ones are false), so it is written inside the else arm.
+     */
+    private String chain(List<Ir.Branch> branches, int from, Ir.Block otherwise, Seq s, Arm arm) {
+        var code = new StringBuilder();
+        for (int k = from; k < branches.size(); k++) {
+            Ir.Branch b = branches.get(k);
+            if (k > from && mayFail(b.cond())) {
+                Seq o = s.child();
+                String rest = chain(branches, k, otherwise, o, arm);
+                return code.append(" else {\n").append(o.out).append(o.ind).append(rest).append("\n").append(s.ind).append("}").toString();
+            }
+            String c = ex(b.cond(), s);
+            Seq t = s.child();
+            String v = arm.emit(b.then(), t);
+            code.append(k == from ? "if " : " else if ").append(c).append(" {\n").append(t.out).append(t.ind).append(v).append("\n")
+                    .append(s.ind).append("}");
+        }
+        Seq o = s.child();
+        String v = arm.emit(otherwise, o);
+        return code.append(" else {\n").append(o.out).append(o.ind).append(v).append("\n").append(s.ind).append("}").toString();
+    }
+
+    /** A statement arm: its statements with the payouts threaded ({@code fx}), then those payouts or {@code True}. */
+    private Arm statementArm(boolean fx, Acc acc) {
+        return (b, t) -> {
+            Acc in = fx ? new Acc(acc.cur) : null;
+            if (b != null) stmts(b.stmts(), t, in);
+            return fx ? in.cur : "True";
+        };
+    }
+
+    /**
+     * An if statement: with payouts in an arm, a value (each arm's payouts) bound to the next payouts and forced there;
+     * without, its arms run for their checks and end in {@code True} (an {@code expect} of the chain), so only the taken
+     * arm runs (D6).
+     */
+    private void ifStmt(Ir.If i, Seq s, Acc acc) {
         var blocks = new ArrayList<Ir.Block>();
         for (Ir.Branch b : i.branches()) blocks.add(b.then());
         if (i.otherwise() != null) blocks.add(i.otherwise());
         boolean fx = acc != null && blocks.stream().anyMatch(b -> reachesPay(b.stmts()));
-        String inner = ind + "  ";
-        var code = new StringBuilder();
-        for (int k = 0; k < i.branches().size(); k++) {
-            Ir.Branch b = i.branches().get(k);
-            code.append(k == 0 ? "if " : " else if ").append(ex(b.cond(), ind)).append(" {\n");
-            armBlock(b.then(), code, inner, fx, acc);
-            code.append(ind).append("}");
-        }
-        code.append(" else {\n");
-        if (i.otherwise() != null) armBlock(i.otherwise(), code, inner, fx, acc);
-        else code.append(inner).append(fx ? acc.cur : "True").append("\n");
-        code.append(ind).append("}");
-        if (fx) {
-            String np = fresh("payouts");
-            out.append(ind).append("let ").append(np).append(" = ").append(code).append("\n");
-            acc.cur = np;
-        } else {
-            out.append(ind).append("expect ").append(code).append("\n");
-        }
+        String code = chain(i.branches(), 0, i.otherwise(), s, statementArm(fx, acc));
+        if (fx) acc.cur = force(s, code, fresh("payouts"));
+        else s.line("expect " + code);
     }
 
-    /** An arm of a statement: its statements, then the payouts it leaves ({@code fx}) or {@code True}. */
-    private void armBlock(Ir.Block b, StringBuilder out, String ind, boolean fx, Acc acc) {
-        Acc in = fx ? new Acc(acc.cur) : null;
-        stmts(b.stmts(), out, ind, in);
-        out.append(ind).append(fx ? in.cur : "True").append("\n");
-    }
-
-    private void forStmt(Ir.For f, StringBuilder out, String ind, Acc acc) {
+    private void forStmt(Ir.For f, Seq s, Acc acc) {
         boolean fx = acc != null && reachesPay(f.body().stmts());
         String var = local(f.var());
-        String inner = ind + "  ";
-        var body = new StringBuilder();
+        String walk;
         if (f.list() instanceof Ir.Range r) {
-            // A range is walked, never built (§3.6): the fold helper takes the accumulator first.
-            String ok = fx ? fresh("payouts") : fresh("ok");
+            // A range is walked, never built (§3.6): the fold walker takes the accumulator first.
+            String from = ex(r.from(), s), to = ex(r.to(), s);
+            String ok = fresh(fx ? "payouts" : "ok");
+            Seq b = s.child();
             Acc a = fx ? new Acc(ok) : null;
-            stmts(f.body().stmts(), body, inner, a);
-            String lam = "fn(" + ok + ", " + var + ") {\n" + body + inner + (fx ? a.cur : ok) + "\n" + ind + "}";
-            String whole = range("fold", r, List.of(fx ? acc.cur : "True", lam), ind);
-            if (fx) {
-                String np = fresh("payouts");
-                out.append(ind).append("let ").append(np).append(" = ").append(whole).append("\n");
-                acc.cur = np;
-            } else {
-                out.append(ind).append("expect ").append(whole).append("\n");
-            }
-            return;
-        }
-        String recv = ex(f.list(), ind);
-        if (fx) {
-            String in = fresh("payouts"), np = fresh("payouts");
-            Acc a = new Acc(in);
-            stmts(f.body().stmts(), body, inner, a);
-            out.append(ind).append("let ").append(np).append(" = list.foldl(").append(recv).append(", ").append(acc.cur).append(", fn(").append(var)
-                    .append(", ").append(in).append(") {\n").append(body).append(inner).append(a.cur).append("\n").append(ind).append("})\n");
-            acc.cur = np;
+            stmts(f.body().stmts(), b, a);
+            String lam = "fn(" + ok + ", " + var + ") {\n" + b.out + b.ind + (fx ? a.cur : ok) + "\n" + s.ind + "}";
+            walk = q("jlist.range_fold") + "(" + from + ", " + to + ", " + (fx ? acc.cur : "True") + ", " + lam + ")";
         } else {
-            String ok = fresh("ok");
-            stmts(f.body().stmts(), body, inner, null);
-            out.append(ind).append("expect list.foldl(").append(recv).append(", True, fn(").append(var).append(", ").append(ok).append(") {\n")
-                    .append(body).append(inner).append(ok).append("\n").append(ind).append("})\n");
+            String recv = ex(f.list(), s);
+            String in = fresh(fx ? "payouts" : "ok");
+            Seq b = s.child();
+            Acc a = fx ? new Acc(in) : null;
+            stmts(f.body().stmts(), b, a);
+            walk = q("list.foldl") + "(" + recv + ", " + (fx ? acc.cur : "True") + ", fn(" + var + ", " + in + ") {\n" + b.out + b.ind
+                    + (fx ? a.cur : in) + "\n" + s.ind + "})";
         }
+        if (fx) acc.cur = force(s, walk, fresh("payouts"));
+        else s.line("expect " + walk);
     }
 
-    private void matchStmt(Ir.MatchStmt m, StringBuilder out, String ind, Acc acc) {
+    private void matchStmt(Ir.MatchStmt m, Seq s, Acc acc) {
+        String scrutinee = ex(m.scrutinee(), s);
+        if (m.arms().size() == 1) {
+            // One arm always runs: its bindings destructure the scrutinee (Aiken warns on a one-clause when, C7), and its
+            // statements run here.
+            Ir.Arm a = m.arms().get(0);
+            destructure(s, a, m.scrutinee().type(), scrutinee);
+            stmts(a.body().stmts(), s, acc);
+            return;
+        }
         boolean fx = acc != null && m.arms().stream().anyMatch(a -> reachesPay(a.body().stmts()));
-        String inner = ind + "  ", arm = ind + "    ";
-        var code = new StringBuilder("when ").append(ex(m.scrutinee(), ind)).append(" is {\n");
+        Arm arm = statementArm(fx, acc);
+        var code = new StringBuilder("when ").append(scrutinee).append(" is {\n");
         for (Ir.Arm a : m.arms()) {
-            code.append(inner).append(pattern(a, m.scrutinee().type())).append(" -> {\n");
-            armBlock(a.body(), code, arm, fx, acc);
-            code.append(inner).append("}\n");
+            Seq b = new Seq(s.ind + "    ");
+            String v = arm.emit(a.body(), b);
+            code.append(s.ind).append("  ").append(pattern(a, m.scrutinee().type())).append(" -> {\n").append(b.out).append(b.ind).append(v)
+                    .append("\n").append(s.ind).append("  }\n");
         }
-        code.append(ind).append("}");
-        if (fx) {
-            String np = fresh("payouts");
-            out.append(ind).append("let ").append(np).append(" = ").append(code).append("\n");
-            acc.cur = np;
-        } else {
-            out.append(ind).append("expect ").append(code).append("\n");
-        }
+        code.append(s.ind).append("}");
+        if (fx) acc.cur = force(s, code.toString(), fresh("payouts"));
+        else s.line("expect " + code);
+    }
+
+    /** A one-arm match's bindings: {@code let <pattern> = scrutinee}, or nothing when the arm binds nothing. */
+    private void destructure(Seq s, Ir.Arm a, Ty scrutinee, String value) {
+        if (a.binds().isEmpty()) return;
+        s.line("let " + pattern(a, scrutinee) + " = " + value);
     }
 
     // ------------------------------------------------------------------ expressions
 
     /** Whether an expression needs parentheses as an operand. */
     private static boolean compound(Ir.Expr e) {
+        // Exhaustive (E6), as mayFail.
         return switch (e) {
             case Ir.Arith a -> !(a.op().equals("/") || a.op().equals("%"));
             case Ir.Compare c -> !c.left().type().equals(Ty.BYTES) && !Ty.isBytes(c.left().type());
@@ -771,51 +913,51 @@ final class AikenEmitter {
             case Ir.Match m -> true;
             case Ir.BlockValue b -> true;
             case Ir.Lit l -> l.value() instanceof BigInteger v && v.signum() < 0;
-            default -> false;
+            case Ir.LocalRef x -> false;
+            case Ir.StateRef x -> false;
+            case Ir.StateField x -> false;
+            case Ir.CtxRef x -> false;
+            case Ir.NoneLit x -> false;
+            case Ir.SomeOf x -> false;
+            case Ir.GetField x -> false;
+            case Ir.New x -> false;
+            case Ir.Variant x -> false;
+            case Ir.CallFn x -> false;
+            case Ir.CallStd x -> false;
+            case Ir.Prelude x -> false;
+            case Ir.TimePred x -> false;
+            // [...xs] alone is xs itself (E3), which may be any operand.
+            case Ir.ListLit x -> x.items().isEmpty() && x.rest() != null && compound(x.rest());
+            case Ir.ListProp x -> false;
+            case Ir.Concat x -> false;
+            case Ir.Contains x -> false;
+            case Ir.Range x -> false;
+            case Ir.ListArg x -> false;
+            case Ir.Hof x -> false;
+            case Ir.Fold x -> false;
+            case Ir.CallJava c -> throw new IllegalStateException("not ported");
+            case Ir.MapEmpty m -> throw new IllegalStateException("not ported");
+            case Ir.MapOp m -> throw new IllegalStateException("not ported");
+            case Ir.MapHof m -> throw new IllegalStateException("not ported");
+            case Ir.MapFold m -> throw new IllegalStateException("not ported");
+            case Ir.BigEmpty m -> throw new IllegalStateException("not ported");
+            case Ir.BigOp m -> throw new IllegalStateException("not ported");
+            case Ir.FundsRef f -> throw new IllegalStateException("not ported");
+            case Ir.LedgerOp o -> throw new IllegalStateException("not ported");
+            case Ir.ParamsRef r -> throw new IllegalStateException("not ported");
+            case Ir.DepositField d -> throw new IllegalStateException("not ported");
         };
     }
 
-    private String operand(Ir.Expr e, String ind) {
-        String s = ex(e, ind);
-        return compound(e) ? "(" + s + ")" : s;
-    }
-
-    /**
-     * Whether {@code e}'s value depends on the transaction (the state, the context, a method's arguments) or on a loop:
-     * if not, Aiken's optimizer may fold it to a constant. Conservative towards "no" (a const's value is followed, a
-     * fn's parameters count as constants).
-     */
-    private boolean runtime(Ir.Expr e) {
-        return runtime(e, Collections.newSetFromMap(new IdentityHashMap<>()));
-    }
-
-    private boolean runtime(Ir.Expr e, Set<Ir.Local> seen) {
-        return switch (e) {
-            case Ir.StateRef s -> true;
-            case Ir.StateField s -> true;
-            case Ir.CtxRef c -> true;
-            case Ir.LocalRef r -> opened.contains(r.local())
-                    || defs.containsKey(r.local()) && seen.add(r.local()) && runtime(defs.get(r.local()), seen);
-            case Ir.BlockValue b -> result(b.block(), seen);
-            // A choice is unknown only when every outcome is (the optimizer may resolve or distribute it otherwise).
-            case Ir.IfValue i -> i.branches().stream().allMatch(b -> result(b.then(), seen)) && result(i.otherwise(), seen);
-            case Ir.Match m -> m.arms().stream().allMatch(a -> result(a.body(), seen));
-            // The walkers are recursive: never evaluated at compile time.
-            case Ir.Hof h -> runtime(h.list(), seen);
-            case Ir.Fold f -> runtime(f.list(), seen) || runtime(f.init(), seen);
-            default -> {
-                for (Ir.Expr c : children(e)) if (runtime(c, seen)) yield true;
-                yield false;
-            }
-        };
-    }
-
-    private boolean result(Ir.Block b, Set<Ir.Local> seen) {
-        return b != null && b.result() != null && runtime(b.result(), seen);
+    private String operand(Ir.Expr e, Seq s) {
+        String r = ex(e, s);
+        return compound(e) && !isName(r) ? "(" + r + ")" : r;
     }
 
     /** The support functions over {@code sliceByteString}, by their integer arguments' positions. */
     private static final Map<String, Set<Integer>> SLICES = Map.of("bytes.slice", Set.of(1, 2), "bytes.take", Set.of(1), "bytes.drop", Set.of(1));
+
+    private static final BigInteger TWO_63 = BigInteger.TWO.pow(63);
 
     /** {@code j__opaque(n)}: n, out of reach of Aiken's constant folding (a recursive fn is never evaluated at compile time). */
     private static final String OPAQUE = """
@@ -831,123 +973,191 @@ final class AikenEmitter {
 
             """;
 
-    /** A call {@code f(args)}: arguments that can fail are bound and forced first, in order (see the class comment). */
-    private String call(String f, List<String> lead, List<Ir.Expr> args, String ind) {
-        return call(f, lead, args, ind, Set.of());
+    /** Each argument's checks in order, then what is left of each. */
+    private List<String> args(List<Ir.Expr> args, Seq s) {
+        var out = new ArrayList<String>();
+        for (Ir.Expr a : args) out.add(ex(a, s));
+        return out;
     }
 
-    /** As above, each argument at a position of {@code opaque} through {@code j__opaque}. */
-    private String call(String f, List<String> lead, List<Ir.Expr> args, String ind, Set<Integer> opaque) {
-        var parts = new ArrayList<>(lead);
-        if (!opaque.isEmpty()) helpers.putIfAbsent("j__opaque", OPAQUE);
-        boolean bind = args.stream().anyMatch(AikenEmitter::mayFail);
-        if (!bind) {
-            for (int i = 0; i < args.size(); i++) parts.add(wrap(ex(args.get(i), ind), opaque.contains(i)));
-            return f + "(" + String.join(", ", parts) + ")";
-        }
-        String inner = ind + "  ";
-        var out = new StringBuilder("{\n");
-        for (int i = 0; i < args.size(); i++) {
-            Ir.Expr a = args.get(i);
-            if (mayFail(a)) {
-                String t = fresh("arg");
-                let(out, inner, t, ex(a, inner), true, 1);
-                parts.add(wrap(t, opaque.contains(i)));
-            } else {
-                parts.add(wrap(ex(a, inner), opaque.contains(i)));
-            }
-        }
-        out.append(inner).append(f).append("(").append(String.join(", ", parts)).append(")\n").append(ind).append("}");
-        return out.toString();
-    }
-
-    private static String wrap(String arg, boolean opaque) {
-        return opaque ? "j__opaque(" + arg + ")" : arg;
-    }
-
-    private String twin(AikenStd.Twin t, List<Ir.Expr> args, String ind) {
+    private String twin(AikenStd.Twin t, List<Ir.Expr> args, Seq s, String want) {
         messages.addAll(t.messages());
-        // A slice of a byte string the optimizer may know: its integer arguments are hidden from folding (see OPAQUE).
-        Set<Integer> opaque = SLICES.containsKey(t.function()) && !runtime(args.get(0)) ? SLICES.get(t.function()) : Set.of();
-        return call(t.function(), t.ctx() ? List.of("ctx") : List.of(), args, ind, opaque);
+        var parts = new ArrayList<String>();
+        if (t.ctx()) parts.add("ctx");
+        Set<Integer> opaque = SLICES.getOrDefault(t.function(), Set.of());
+        for (int i = 0; i < args.size(); i++) {
+            String a = ex(args.get(i), s);
+            // A slice's integers, unless a literal that fits 64 bits, are hidden from folding (see OPAQUE, C3): whatever
+            // the analysis, the optimizer never sees a constant beyond 64 bits reach sliceByteString.
+            if (opaque.contains(i) && !(args.get(i) instanceof Ir.Lit l && l.value() instanceof BigInteger v && v.abs().compareTo(TWO_63) < 0)) {
+                helpers.putIfAbsent("j__opaque", OPAQUE);
+                a = "j__opaque(" + a + ")";
+            }
+            parts.add(a);
+        }
+        return strict(s, q(t.function()) + "(" + String.join(", ", parts) + ")", t.mayFail(), want);
     }
 
-    String ex(Ir.Expr e, String ind) {
+    String ex(Ir.Expr e, Seq s) {
+        return ex(e, s, null);
+    }
+
+    /**
+     * {@code e}'s checks written to {@code s} in Java's order (each failing sub-expression bound and forced), and what is
+     * left, which cannot fail. A node that can fail itself is bound too, as {@code want} when given.
+     */
+    private String ex(Ir.Expr e, Seq s, String want) {
         return switch (e) {
             case Ir.Lit l -> lit(l);
             case Ir.LocalRef r -> local(r.local());
-            case Ir.StateRef s -> "state";
-            case Ir.StateField s -> "state." + AikenNames.field(s.field());
+            case Ir.StateRef x -> "state";
+            case Ir.StateField x -> "state." + AikenNames.field(x.field());
             case Ir.CtxRef c -> "ctx." + switch (c.name()) {
                 case "validFrom" -> "valid_from";
                 case "validTo" -> "valid_to";
                 default -> c.name();
             };
             case Ir.NoneLit n -> "None";
-            case Ir.SomeOf s -> "Some(" + ex(s.value(), ind) + ")";
-            case Ir.GetField g -> operand(g.target(), ind) + "." + AikenNames.field(g.field());
-            case Ir.New n -> construct(n.record(), p.record(n.record()), n.values(), ind);
-            case Ir.Variant v -> construct(v.variant(), p.record(v.variant()), v.values(), ind);
-            case Ir.CallFn c -> call(names.fn(c.fn()), List.of(), c.args(), ind);
-            case Ir.CallStd c -> twin(AikenStd.row(c.binding()), c.args(), ind);
-            case Ir.Prelude c -> twin(AikenStd.PRELUDE.get(c.op()), c.args(), ind);
-            case Ir.TimePred t -> twin(AikenStd.PRELUDE.get(t.after() ? "after" : "before"), List.of(t.threshold()), ind);
+            case Ir.SomeOf x -> "Some(" + ex(x.value(), s) + ")";
+            case Ir.GetField g -> operand(g.target(), s) + "." + AikenNames.field(g.field());
+            case Ir.New n -> construct(n.record(), p.record(n.record()), n.values(), s);
+            case Ir.Variant v -> construct(v.variant(), p.record(v.variant()), v.values(), s);
+            case Ir.CallFn c -> force(s, names.fn(c.fn()) + "(" + String.join(", ", args(c.args(), s)) + ")", want);
+            case Ir.CallStd c -> twin(AikenStd.row(c.binding()), c.args(), s, want);
+            case Ir.Prelude c -> twin(AikenStd.PRELUDE.get(c.op()), c.args(), s, want);
+            case Ir.TimePred t -> twin(AikenStd.PRELUDE.get(t.after() ? "after" : "before"), List.of(t.threshold()), s, want);
+            // [...xs] with no other item is xs (E3): Aiken needs an element before a spread.
+            case Ir.ListLit l when l.items().isEmpty() && l.rest() != null -> ex(l.rest(), s);
             case Ir.ListLit l -> {
                 var items = new ArrayList<String>();
-                for (Ir.Expr x : l.items()) items.add(ex(x, ind));
-                if (l.rest() != null) items.add(".." + ex(l.rest(), ind));
+                for (Ir.Expr x : l.items()) items.add(ex(x, s));
+                if (l.rest() != null) items.add(".." + ex(l.rest(), s));
                 yield "[" + String.join(", ", items) + "]";
             }
-            case Ir.Neg n -> "-" + operand(n.operand(), ind);
-            case Ir.Not n -> "!" + operand(n.operand(), ind);
-            case Ir.Arith a -> switch (a.op()) {
-                case "/" -> call(AikenStd.QUOTIENT, List.of(), List.of(a.left(), a.right()), ind);
-                case "%" -> call(AikenStd.REMAINDER, List.of(), List.of(a.left(), a.right()), ind);
-                default -> operand(a.left(), ind) + " " + a.op() + " " + operand(a.right(), ind);
-            };
-            case Ir.Compare c -> compare(c, ind);
-            case Ir.Equals q -> operand(q.left(), ind) + (q.negate() ? " != " : " == ") + operand(q.right(), ind);
-            case Ir.Logic l -> operand(l.left(), ind) + " " + l.op() + " " + operand(l.right(), ind);
-            case Ir.Cond c -> ifElse(List.of(new Ir.Branch(c.cond(), new Ir.Block(List.of(), c.then(), c.pos()), c.pos())),
-                    new Ir.Block(List.of(), c.otherwise(), c.pos()), ind);
-            case Ir.Coalesce c -> {
-                String v = fresh("some");
-                String inner = ind + "  ";
-                yield "when " + ex(c.option(), ind) + " is {\n" + inner + "Some(" + v + ") -> " + v + "\n" + inner + "None -> "
-                        + ex(c.dflt(), inner) + "\n" + ind + "}";
+            case Ir.Neg n -> "-" + operand(n.operand(), s);
+            case Ir.Not n -> "!" + operand(n.operand(), s);
+            case Ir.Arith a -> {
+                String l = ex(a.left(), s), r = ex(a.right(), s);
+                yield switch (a.op()) {
+                    // A division fails on a zero divisor only: a non-zero literal one cannot.
+                    case "/", "%" -> strict(s, q(a.op().equals("/") ? AikenStd.QUOTIENT : AikenStd.REMAINDER) + "(" + l + ", " + r + ")",
+                            !(a.right() instanceof Ir.Lit lit && lit.value() instanceof BigInteger v && v.signum() != 0), want);
+                    default -> paren(a.left(), l) + " " + a.op() + " " + paren(a.right(), r);
+                };
             }
-            case Ir.BlockValue b -> valueBlock(b.block(), ind);
-            case Ir.IfValue i -> ifElse(i.branches(), i.otherwise(), ind);
-            case Ir.ListProp l -> switch (l.op()) {
-                case "length" -> "list.length(" + ex(l.list(), ind) + ")";
-                case "isEmpty" -> "list.is_empty(" + ex(l.list(), ind) + ")";
-                case "head" -> "list.head(" + ex(l.list(), ind) + ")";
-                case "reverse" -> "list.reverse(" + ex(l.list(), ind) + ")";
-                case "sum" -> {
-                    String x = fresh("x"), acc = fresh("acc");
-                    yield "list.foldl(" + ex(l.list(), ind) + ", 0, fn(" + x + ", " + acc + ") { " + acc + " + " + x + " })";
+            case Ir.Compare c -> {
+                // Both operands' checks in source order first (C5): what is left cannot fail, so the order Aiken evaluates
+                // them in (a > b is b < a) is not observable.
+                String l = ex(c.left(), s), r = ex(c.right(), s);
+                if (c.left().type().equals(Ty.INT)) yield paren(c.left(), l) + " " + c.op() + " " + paren(c.right(), r);
+                yield switch (c.op()) {
+                    case "<" -> q(AikenStd.BYTES_LESS) + "(" + l + ", " + r + ")";
+                    case "<=" -> q(AikenStd.BYTES_LESS_EQ) + "(" + l + ", " + r + ")";
+                    case ">" -> q(AikenStd.BYTES_LESS) + "(" + r + ", " + l + ")";
+                    default -> q(AikenStd.BYTES_LESS_EQ) + "(" + r + ", " + l + ")";
+                };
+            }
+            case Ir.Equals x -> {
+                String l = ex(x.left(), s), r = ex(x.right(), s);
+                yield paren(x.left(), l) + (x.negate() ? " != " : " == ") + paren(x.right(), r);
+            }
+            case Ir.Logic l -> {
+                String left = ex(l.left(), s);
+                Seq rs = s.child();
+                String right = ex(l.right(), rs);
+                if (rs.empty()) yield paren(l.left(), left) + " " + l.op() + " " + paren(l.right(), right);
+                // The right operand's checks are lazy: they run only when Java evaluates it.
+                String value = l.op().equals("&&")
+                        ? "if " + left + " {\n" + rs.out + rs.ind + right + "\n" + s.ind + "} else {\n" + s.ind + "  False\n" + s.ind + "}"
+                        : "if " + left + " {\n" + s.ind + "  True\n" + s.ind + "} else {\n" + rs.out + rs.ind + right + "\n" + s.ind + "}";
+                yield force(s, value, want);
+            }
+            case Ir.Cond c -> ifValue(List.of(new Ir.Branch(c.cond(), new Ir.Block(List.of(), c.then(), c.pos()), c.pos())),
+                    new Ir.Block(List.of(), c.otherwise(), c.pos()), s, want);
+            case Ir.IfValue i -> ifValue(i.branches(), i.otherwise(), s, want);
+            case Ir.Coalesce c -> {
+                String o = ex(c.option(), s);
+                String v = fresh("some");
+                Seq d = new Seq(s.ind + "    ");
+                String dv = ex(c.dflt(), d);
+                String value = "when " + o + " is {\n" + s.ind + "  Some(" + v + ") -> " + v + "\n" + s.ind + "  None -> "
+                        + block(d, dv, s.ind + "  ") + "\n" + s.ind + "}";
+                yield strict(s, value, mayFail(c.dflt()), want);
+            }
+            case Ir.BlockValue b -> {
+                Seq bs = s.child();
+                stmts(b.block().stmts(), bs, null);
+                String r = ex(b.block().result(), bs);
+                yield strict(s, block(bs, r, s.ind), mayFail(b.block()), want);
+            }
+            case Ir.ListProp l -> {
+                String xs = ex(l.list(), s);
+                yield switch (l.op()) {
+                    case "length" -> q("list.length") + "(" + xs + ")";
+                    case "isEmpty" -> q("list.is_empty") + "(" + xs + ")";
+                    case "head" -> q("list.head") + "(" + xs + ")";
+                    case "reverse" -> q("list.reverse") + "(" + xs + ")";
+                    case "sum" -> {
+                        String x = fresh("x"), acc = fresh("acc");
+                        yield q("list.foldl") + "(" + xs + ", 0, fn(" + x + ", " + acc + ") { " + acc + " + " + x + " })";
+                    }
+                    default -> throw new IllegalStateException("list property " + l.op());
+                };
+            }
+            case Ir.Concat c -> {
+                String l = ex(c.left(), s), r = ex(c.right(), s);
+                yield q("list.concat") + "(" + l + ", " + r + ")";
+            }
+            case Ir.Contains c -> {
+                String l = ex(c.list(), s), v = ex(c.value(), s);
+                yield q("list.has") + "(" + l + ", " + v + ")";
+            }
+            case Ir.Hof h -> {
+                String value;
+                if (h.list() instanceof Ir.Range r) {
+                    String from = ex(r.from(), s), to = ex(r.to(), s);
+                    value = range(h.kind(), List.of(from, to, lambda(List.of(h.x()), h.body(), s)));
+                } else {
+                    String xs = ex(h.list(), s);
+                    value = q("list." + h.kind()) + "(" + xs + ", " + lambda(List.of(h.x()), h.body(), s) + ")";
                 }
-                default -> throw new IllegalStateException("list property " + l.op());
-            };
-            case Ir.Concat c -> call("list.concat", List.of(), List.of(c.left(), c.right()), ind);
-            case Ir.Contains c -> call("list.has", List.of(), List.of(c.list(), c.value()), ind);
-            case Ir.Hof h -> h.list() instanceof Ir.Range r ? range(h.kind(), r, List.of(lambda(List.of(h.x()), h.body(), ind)), ind)
-                    : "list." + h.kind() + "(" + ex(h.list(), ind) + ", " + lambda(List.of(h.x()), h.body(), ind) + ")";
-            case Ir.Fold f -> f.list() instanceof Ir.Range r
-                    ? range("fold", r, List.of(ex(f.init(), ind), lambda(List.of(f.acc(), f.x()), f.body(), ind)), ind)
-                    : "list.foldl(" + ex(f.list(), ind) + ", " + ex(f.init(), ind) + ", " + lambda(List.of(f.x(), f.acc()), f.body(), ind) + ")";
+                yield strict(s, value, mayFail(h.body()), want);
+            }
+            case Ir.Fold f -> {
+                String value;
+                if (f.list() instanceof Ir.Range r) {
+                    String from = ex(r.from(), s), to = ex(r.to(), s), init = ex(f.init(), s);
+                    value = range("fold", List.of(from, to, init, lambda(List.of(f.acc(), f.x()), f.body(), s)));
+                } else {
+                    String xs = ex(f.list(), s), init = ex(f.init(), s);
+                    value = q("list.foldl") + "(" + xs + ", " + init + ", " + lambda(List.of(f.x(), f.acc()), f.body(), s) + ")";
+                }
+                yield strict(s, value, mayFail(f.body()), want);
+            }
             case Ir.Match m -> {
-                String inner = ind + "  ", arm = ind + "    ";
-                var code = new StringBuilder("when ").append(ex(m.scrutinee(), ind)).append(" is {\n");
-                for (Ir.Arm a : m.arms()) {
-                    code.append(inner).append(pattern(a, m.scrutinee().type())).append(" -> ");
-                    if (a.body().stmts().isEmpty()) code.append(ex(a.body().result(), inner)).append("\n");
-                    else code.append(valueBlock(a.body(), inner)).append("\n");
+                String scrutinee = ex(m.scrutinee(), s);
+                boolean fails = m.arms().stream().anyMatch(a -> mayFail(a.body()));
+                if (m.arms().size() == 1) {
+                    // One clause: a destructuring let (Aiken warns on a one-clause when, C7).
+                    Ir.Arm a = m.arms().get(0);
+                    Seq b = s.child();
+                    destructure(b, a, m.scrutinee().type(), scrutinee);
+                    stmts(a.body().stmts(), b, null);
+                    String r = ex(a.body().result(), b);
+                    yield strict(s, block(b, r, s.ind), fails, want);
                 }
-                yield code.append(ind).append("}").toString();
+                var code = new StringBuilder("when ").append(scrutinee).append(" is {\n");
+                for (Ir.Arm a : m.arms()) {
+                    Seq b = new Seq(s.ind + "    ");
+                    stmts(a.body().stmts(), b, null);
+                    String r = ex(a.body().result(), b);
+                    code.append(s.ind).append("  ").append(pattern(a, m.scrutinee().type())).append(" -> ").append(block(b, r, s.ind + "  "))
+                            .append("\n");
+                }
+                yield strict(s, code.append(s.ind).append("}").toString(), fails, want);
             }
             case Ir.Range r -> throw new IllegalStateException("range is only a receiver (the checker refuses it elsewhere)");
-            case Ir.ListArg l -> twin(AikenStd.LISTS.get(l.op()), List.of(l.list(), l.arg()), ind);
+            case Ir.ListArg l -> twin(AikenStd.LISTS.get(l.op()), List.of(l.list(), l.arg()), s, want);
             case Ir.CallJava c -> throw new IllegalStateException("not ported");
             case Ir.MapEmpty m -> throw new IllegalStateException("not ported");
             case Ir.MapOp m -> throw new IllegalStateException("not ported");
@@ -962,13 +1172,28 @@ final class AikenEmitter {
         };
     }
 
+    private static String paren(Ir.Expr e, String r) {
+        return compound(e) && !isName(r) ? "(" + r + ")" : r;
+    }
+
+    /** A value if-chain: each arm a value block; bound and forced when an arm (or a lazy condition) can fail. */
+    private String ifValue(List<Ir.Branch> branches, Ir.Block otherwise, Seq s, String want) {
+        String code = chain(branches, 0, otherwise, s, (b, t) -> {
+            stmts(b.stmts(), t, null);
+            return ex(b.result(), t);
+        });
+        boolean lazyFails = mayFail(otherwise);
+        for (int k = 0; k < branches.size(); k++) lazyFails |= (k > 0 && mayFail(branches.get(k).cond())) || mayFail(branches.get(k).then());
+        return strict(s, code, lazyFails, want);
+    }
+
     private static String lit(Ir.Lit l) {
         return switch (l.value()) {
             case BigInteger v -> v.toString();
             case Boolean b -> b ? "True" : "False";
             case byte[] b -> {
                 var out = new StringBuilder("#\"");
-                for (byte x : b) out.append(String.format("%02x", x & 0xff));
+                for (byte x : b) out.append(String.format(Locale.ROOT, "%02x", x & 0xff));
                 yield out.append("\"").toString();
             }
             default -> throw new IllegalStateException("literal " + l.value());
@@ -976,64 +1201,25 @@ final class AikenEmitter {
     }
 
     /** A record or variant value: its fields by name, in declaration order (a field-less one is its constructor). */
-    private String construct(String name, Ir.RecordType r, List<Ir.Expr> values, String ind) {
+    private String construct(String name, Ir.RecordType r, List<Ir.Expr> values, Seq s) {
+        own(name);
         if (values.isEmpty()) return name;
         var parts = new ArrayList<String>();
         var fields = r.fieldNames();
-        for (int i = 0; i < values.size(); i++) parts.add(AikenNames.field(fields.get(i)) + ": " + ex(values.get(i), ind));
+        for (int i = 0; i < values.size(); i++) parts.add(AikenNames.field(fields.get(i)) + ": " + ex(values.get(i), s));
         return name + " { " + String.join(", ", parts) + " }";
     }
 
-    private String compare(Ir.Compare c, String ind) {
-        if (c.left().type().equals(Ty.INT)) return operand(c.left(), ind) + " " + c.op() + " " + operand(c.right(), ind);
-        // Byte strings (unsigned, lexicographic), each argument in the Java lowering's order.
-        return switch (c.op()) {
-            case "<" -> call(AikenStd.BYTES_LESS, List.of(), List.of(c.left(), c.right()), ind);
-            case "<=" -> call(AikenStd.BYTES_LESS_EQ, List.of(), List.of(c.left(), c.right()), ind);
-            case ">" -> call(AikenStd.BYTES_LESS, List.of(), List.of(c.right(), c.left()), ind);
-            default -> call(AikenStd.BYTES_LESS_EQ, List.of(), List.of(c.right(), c.left()), ind);
-        };
-    }
-
-    /** {@code if c1 { … } else if c2 { … } else { … }}, each arm a value block. */
-    private String ifElse(List<Ir.Branch> branches, Ir.Block otherwise, String ind) {
-        String inner = ind + "  ";
-        var code = new StringBuilder();
-        for (int k = 0; k < branches.size(); k++) {
-            Ir.Branch b = branches.get(k);
-            code.append(k == 0 ? "if " : " else if ").append(ex(b.cond(), ind)).append(" {\n");
-            blockBody(b.then(), code, inner);
-            code.append(ind).append("}");
-        }
-        code.append(" else {\n");
-        blockBody(otherwise, code, inner);
-        return code.append(ind).append("}").toString();
-    }
-
-    private void blockBody(Ir.Block b, StringBuilder out, String ind) {
-        stmts(b.stmts(), out, ind, null);
-        out.append(ind).append(ex(b.result(), ind)).append("\n");
-    }
-
-    /** A block used as a value: {@code { stmts  result }}. */
-    private String valueBlock(Ir.Block b, String ind) {
-        var code = new StringBuilder("{\n");
-        blockBody(b, code, ind + "  ");
-        return code.append(ind).append("}").toString();
-    }
-
-    /** {@code fn(x) { body }}: a lambda's body, its statements then its value. */
-    private String lambda(List<Ir.Local> params, Ir.Block body, String ind) {
+    /** {@code fn(x) { body }}: a lambda's body, its checks then its value. */
+    private String lambda(List<Ir.Local> params, Ir.Block body, Seq s) {
         var ps = new ArrayList<String>();
         for (Ir.Local l : params) ps.add(local(l));
         String head = "fn(" + String.join(", ", ps) + ") ";
-        if (body.stmts().isEmpty()) {
-            String r = ex(body.result(), ind);
-            if (!r.contains("\n")) return head + "{ " + r + " }";
-        }
-        var code = new StringBuilder(head).append("{\n");
-        blockBody(body, code, ind + "  ");
-        return code.append(ind).append("}").toString();
+        Seq b = s.child();
+        stmts(body.stmts(), b, null);
+        String r = ex(body.result(), b);
+        if (b.empty() && !r.contains("\n")) return head + "{ " + r + " }";
+        return head + "{\n" + b.out + b.ind + r + "\n" + s.ind + "}";
     }
 
     /**
@@ -1041,11 +1227,9 @@ final class AikenEmitter {
      * fold with the accumulator first, filter, map), which visits a, a + 1, …, b - 1 in order without building the range
      * (§3.6).
      */
-    private String range(String kind, Ir.Range r, List<String> rest, String ind) {
+    private String range(String kind, List<String> args) {
         if (!Set.of("any", "all", "fold", "filter", "map").contains(kind)) throw new IllegalStateException("range ." + kind);
-        var args = new ArrayList<String>(List.of(ex(r.from(), ind), ex(r.to(), ind)));
-        args.addAll(rest);
-        return "jlist.range_" + kind + "(" + String.join(", ", args) + ")";
+        return q("jlist.range_" + kind) + "(" + String.join(", ", args) + ")";
     }
 
     /** A match arm's pattern: a variant with its bound fields, {@code Some(x)}/{@code None}, or {@code _} for several. */
@@ -1056,6 +1240,7 @@ final class AikenEmitter {
             if (c.equals("None")) return "None";
             return "Some(" + (a.binds().isEmpty() ? "_" : local(a.binds().get(0))) + ")";
         }
+        own(c);
         Ir.RecordType v = p.record(c);
         if (v.fields().isEmpty()) return c;
         var parts = new ArrayList<String>();
@@ -1072,7 +1257,7 @@ final class AikenEmitter {
     /** A name fragment for check helpers: Key and Hash (28 bytes) are {@code key}; containers joined by {@code __}. */
     private static String checkMangle(Ty t) {
         return switch (t) {
-            case Ty.Prim pr -> pr.equals(Ty.KEY) || pr.equals(Ty.HASH) ? "key" : pr.name().toLowerCase();
+            case Ty.Prim pr -> pr.equals(Ty.KEY) || pr.equals(Ty.HASH) ? "key" : pr.name().toLowerCase(Locale.ROOT);
             case Ty.ListT l -> "list__" + checkMangle(l.elem());
             case Ty.OptT o -> "opt__" + checkMangle(o.elem());
             case Ty.Rec r -> AikenNames.modulePath(null, r.name());
@@ -1096,8 +1281,8 @@ final class AikenEmitter {
         if (!helpers.containsKey(h)) {
             helpers.put(h, "");
             String body = switch (t) {
-                case Ty.Prim pr -> "builtin.length_of_bytearray(v) == 28";
-                case Ty.ListT l -> "list.all(v, fn(x) { " + check(l.elem(), "x") + " })";
+                case Ty.Prim pr -> q("builtin.length_of_bytearray") + "(v) == 28";
+                case Ty.ListT l -> q("list.all") + "(v, fn(x) { " + check(l.elem(), "x") + " })";
                 case Ty.OptT o -> "when v is {\n    Some(x) -> " + check(o.elem(), "x") + "\n    None -> True\n  }";
                 case Ty.Rec r -> {
                     var parts = new ArrayList<String>();
@@ -1107,8 +1292,9 @@ final class AikenEmitter {
                     yield parts.isEmpty() ? "True" : String.join(" && ", parts);
                 }
                 case Ty.EnumT e -> {
+                    var variants = p.enumType(e.name()).variants().values();
                     var cases = new StringBuilder("when v is {\n");
-                    for (Ir.RecordType vr : p.enumType(e.name()).variants().values()) {
+                    for (Ir.RecordType vr : variants) {
                         var binds = new ArrayList<String>();
                         var parts = new ArrayList<String>();
                         int i = 0;
@@ -1118,16 +1304,21 @@ final class AikenEmitter {
                             binds.add(AikenNames.field(f.getKey()) + ": " + x);
                             parts.add(check(f.getValue(), x));
                         }
-                        String pat = vr.fields().isEmpty() ? vr.name() : vr.name() + " { " + String.join(", ", binds)
-                                + (binds.size() < vr.fields().size() ? (binds.isEmpty() ? ".." : ", ..") : "") + " }";
+                        String pat = own(vr.name()) + (vr.fields().isEmpty() ? "" : " { " + String.join(", ", binds)
+                                + (binds.size() < vr.fields().size() ? (binds.isEmpty() ? ".." : ", ..") : "") + " }");
+                        // One variant: a destructuring let (Aiken warns on a one-clause when, C7); it has a checked field.
+                        if (variants.size() == 1) {
+                            cases = new StringBuilder("let " + pat + " = v\n  " + String.join(" && ", parts));
+                            break;
+                        }
                         cases.append("    ").append(pat).append(" -> ").append(parts.isEmpty() ? "True" : String.join(" && ", parts)).append("\n");
                     }
-                    yield cases.append("  }").toString();
+                    yield variants.size() == 1 ? cases.toString() : cases.append("  }").toString();
                 }
                 default -> throw new IllegalStateException("not ported: " + Ty.show(t));
             };
             helpers.put(h, "/// (generated) A " + Ty.show(t) + " input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).\nfn "
-                    + h + "(v: " + type(t) + ") -> Bool {\n  " + body + "\n}\n\n");
+                    + h + "(v: " + ty(t) + ") -> Bool {\n  " + body + "\n}\n\n");
         }
         return h + "(" + v + ")";
     }
@@ -1145,7 +1336,7 @@ final class AikenEmitter {
                 case '\r' -> out.append("\\r");
                 case '\t' -> out.append("\\t");
                 default -> {
-                    if (c < 0x20 || c == 0x7f) out.append(String.format("\\u{%x}", (int) c));
+                    if (c < 0x20 || c == 0x7f) out.append(String.format(Locale.ROOT, "\\u{%x}", (int) c));
                     else out.append(c);
                 }
             }

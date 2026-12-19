@@ -4,7 +4,7 @@
   "source": "Pledges.jsc",
   "module": "org/julclang/state/examples/dsl/pledges",
   "modules": {"types": "org/julclang/state/examples/dsl/pledges/types", "transitions": "org/julclang/state/examples/dsl/pledges/transitions"},
-  "files": {"types.ak": "6502cbe7778a385cd0ad5f684ee33746ceb2657461522cc9b80171eed35a5654", "transitions.ak": "70c2fee313f8a049ef365b01a4ee479b0df34d76c8ed466d91ff0bfe9ff51eae"},
+  "files": {"types.ak": "6502cbe7778a385cd0ad5f684ee33746ceb2657461522cc9b80171eed35a5654", "transitions.ak": "3517fb1476ed5a149f774f38452906380a693b94202b761e653250cde4891e32"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",
@@ -17,6 +17,10 @@
     "byte[]": "ByteArray"
   },
   "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "goal", "aiken": "goal", "type": "Int"}, {"name": "deadline", "aiken": "deadline", "type": "Int"}, {"name": "raised", "aiken": "raised", "type": "Int"}, {"name": "shares", "aiken": "shares", "type": "List<Share>"}, {"name": "tag", "aiken": "tag", "type": "ByteArray"}, {"name": "lastBacker", "aiken": "last_backer", "type": "Option<ByteArray>"}],
+    "Share": [{"name": "to", "aiken": "to", "type": "ByteArray"}, {"name": "bps", "aiken": "bps", "type": "Int"}]
+  },
   "methods": [
     {"method": "init", "kind": "init", "function": "init",
      "params": [{"java": "goal", "javaType": "BigInteger", "aiken": "goal", "type": "Int"}, {"java": "deadline", "javaType": "BigInteger", "aiken": "deadline", "type": "Int"}, {"java": "shares", "javaType": "JulcList<Pledges.Share>", "aiken": "shares", "type": "List<Share>"}, {"java": "label", "javaType": "byte[]", "aiken": "label", "type": "ByteArray"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],

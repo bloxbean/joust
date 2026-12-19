@@ -18,17 +18,25 @@ pub fn init(ctx: Ctx) -> State {
 
 /// Vectors.jsc:16:3 `action cut(b: Bytes, start: Int, n: Int)`
 pub fn cut(state: State, b: ByteArray, start: Int, n: Int) -> State {
-  State { owner: state.owner, cut: bytes.slice(b, start, n), octet: state.octet, size: bytes.length(b), q: state.q, r: state.r, flags: state.flags, seen: state.seen }
+  let j__v1 = bytes.slice(b, j__opaque(start), j__opaque(n))
+  expect j__v1 == j__v1
+  State { owner: state.owner, cut: j__v1, octet: state.octet, size: bytes.length(b), q: state.q, r: state.r, flags: state.flags, seen: state.seen }
 }
 
 /// Vectors.jsc:21:3 `action pick(b: Bytes, i: Int)`
 pub fn pick(state: State, b: ByteArray, i: Int) -> State {
-  State { owner: state.owner, cut: state.cut, octet: bytes.byte_at(b, i), size: state.size, q: state.q, r: state.r, flags: state.flags, seen: state.seen }
+  let j__v2 = bytes.byte_at(b, i)
+  expect j__v2 == j__v2
+  State { owner: state.owner, cut: state.cut, octet: j__v2, size: state.size, q: state.q, r: state.r, flags: state.flags, seen: state.seen }
 }
 
 /// Vectors.jsc:26:3 `action divide(a: Int, d: Int)`
 pub fn divide(state: State, a: Int, d: Int) -> State {
-  State { owner: state.owner, cut: state.cut, octet: state.octet, size: state.size, q: math.quot(a, d), r: math.rem(a, d), flags: state.flags, seen: state.seen }
+  let j__v3 = math.quot(a, d)
+  expect j__v3 == j__v3
+  let j__v4 = math.rem(a, d)
+  expect j__v4 == j__v4
+  State { owner: state.owner, cut: state.cut, octet: state.octet, size: state.size, q: j__v3, r: j__v4, flags: state.flags, seen: state.seen }
 }
 
 /// Vectors.jsc:31:3 `action flag(fs: List<Bool>, f: Bool)`
@@ -39,33 +47,42 @@ pub fn flag(state: State, fs: List<Bool>, f: Bool) -> State {
 /// Vectors.jsc:36:3 `action give(b: Bytes, amount: Int) open`
 pub fn give(state: State, b: ByteArray, amount: Int) -> Outcome {
   // Vectors.jsc:37:5
-  let j__to1 = bytes.as_key(b)
-  expect j__to1 == j__to1
-  let j__amount2 = amount
+  let j__v5 = bytes.as_key(b)
+  expect j__v5 == j__v5
   expect or {
-      j__amount2 >= 0,
+      amount >= 0,
       fail @"#pay:spend4.1",
     }
-  let j__payouts3 = if j__amount2 == 0 {
+  let j__payouts6 = if amount == 0 {
       []
     } else {
-      payout.add([], j__to1, j__amount2)
+      payout.add([], j__v5, amount)
     }
-  Outcome { state: state, payouts: j__payouts3 }
+  Outcome { state: state, payouts: j__payouts6 }
 }
 
 /// Vectors.jsc:41:3 `destroy close() open`
 pub fn close(state: State, ctx: Ctx) -> List<Payout> {
   // Vectors.jsc:42:5
-  let j__amount4 = ctx.balance
+  let j__amount7 = ctx.balance
   expect or {
-      j__amount4 >= 0,
+      j__amount7 >= 0,
       fail @"#pay:spend5.1",
     }
-  let j__payouts5 = if j__amount4 == 0 {
+  let j__payouts8 = if j__amount7 == 0 {
       []
     } else {
-      payout.add([], state.owner, j__amount4)
+      payout.add([], state.owner, j__amount7)
     }
-  j__payouts5
+  j__payouts8
+}
+
+/// (generated) `n` itself, hidden from Aiken's constant folding: Aiken v1.1.23 panics when it folds a sliceByteString
+/// whose arguments are all constants and an integer one exceeds 64 bits, even on a branch its domain check never takes.
+fn j__opaque(n: Int) -> Int {
+  if n == n {
+    n
+  } else {
+    j__opaque(n)
+  }
 }

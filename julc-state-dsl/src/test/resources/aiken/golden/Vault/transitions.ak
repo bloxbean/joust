@@ -42,33 +42,32 @@ pub fn withdraw(state: State, amount: Int, _ctx: Ctx) -> Outcome {
       fail @"insufficient funds",
     }
   // Vault.jsc:25:5
-  let j__amount1 = amount
   expect or {
-      j__amount1 >= 0,
+      amount >= 0,
       fail @"#pay:spend1.1",
     }
-  let j__payouts2 = if j__amount1 == 0 {
+  let j__payouts1 = if amount == 0 {
       []
     } else {
-      payout.add([], state.owner, j__amount1)
+      payout.add([], state.owner, amount)
     }
-  Outcome { state: State { owner: state.owner, unlock_at: state.unlock_at, total: state.total - amount }, payouts: j__payouts2 }
+  Outcome { state: State { owner: state.owner, unlock_at: state.unlock_at, total: state.total - amount }, payouts: j__payouts1 }
 }
 
 /// Vault.jsc:30:3 `destroy close() only owner after unlockAt`
 pub fn close(state: State, ctx: Ctx) -> List<Payout> {
   // Vault.jsc:31:5
-  let j__amount3 = ctx.balance
+  let j__amount2 = ctx.balance
   expect or {
-      j__amount3 >= 0,
+      j__amount2 >= 0,
       fail @"#pay:spend2.1",
     }
-  let j__payouts4 = if j__amount3 == 0 {
+  let j__payouts3 = if j__amount2 == 0 {
       []
     } else {
-      payout.add([], state.owner, j__amount3)
+      payout.add([], state.owner, j__amount2)
     }
-  j__payouts4
+  j__payouts3
 }
 
 /// Vault.jsc:34:3 `view total(): Int`

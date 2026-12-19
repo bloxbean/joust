@@ -15,18 +15,30 @@ pub fn init(ctx: Ctx) -> State {
 
 /// Guards.jsc:13:3 `action set(d: Int)`
 pub fn set(state: State, d: Int) -> State {
-  State { owner: state.owner, n: if d == 0 {
+  let j__v2 = if d == 0 {
     0
   } else {
-    math.quot(100, d)
-  } }
+    let j__v1 = math.quot(100, d)
+    expect j__v1 == j__v1
+    j__v1
+  }
+  expect j__v2 == j__v2
+  State { owner: state.owner, n: j__v2 }
 }
 
 /// Guards.jsc:17:3 `action check(d: Int)`
 pub fn check(state: State, d: Int) -> State {
   // Guards.jsc:18:5
+  let j__v4 = if d == 0 {
+    True
+  } else {
+    let j__v3 = math.quot(100, d)
+    expect j__v3 == j__v3
+    j__v3 > 1
+  }
+  expect j__v4 == j__v4
   expect or {
-      (d == 0) || (math.quot(100, d) > 1),
+      j__v4,
       fail @"d too large",
     }
   State { owner: state.owner, n: d }
