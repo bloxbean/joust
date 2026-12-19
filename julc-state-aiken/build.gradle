@@ -1,0 +1,95 @@
+description = 'JOUST Aiken backend: the Aiken support library, the vendored Aiken stdlib, and the pinned compiler runner, ' +
+        'project assembly, blueprint reader and script hand-off (ADR-0026 D4-D6)'
+
+// No runtime dependencies: the processor (and later the toolchain) puts this jar on its path, so it stays small and
+// self-contained (its own JSON reader and writer, no Jackson).
+dependencies {
+    // The JVM adapters the support library twins (BytesAdapter, MathAdapter, CryptoAdapter), JuLC's VM for the exported
+    // probes, the runtime's script reader (ValidatorOutput) and CCL's script hash for the hand-off.
+    testImplementation project(':julc-state-testkit')
+}
+
+// The resources the jar ships (ADR-0026 D4, D5), each tree with an index.txt so that they can be extracted from a jar
+// without scanning it:
+//   META-INF/joust/aiken/support/{index.txt, lib/joust/*.ak}        the JOUST Aiken support library (src/main/aiken)
+//   META-INF/joust/aiken/stdlib/<version>/{index.txt, aiken.toml, LICENSE, README.md, lib/**}  (src/main/aiken-stdlib)
+//   META-INF/joust/aiken/stdlib/STDLIB.sha256                       version, tag commit, tree hash
+//   META-INF/joust/aiken/pins.properties                            this build's effective JOUST version
+def aikenResources = layout.buildDirectory.dir('generated/aiken-resources')
+def bundleAikenResources = tasks.register('bundleAikenResources') {
+    description = 'Bundles the Aiken support library and the vendored stdlib as resources, with index files'
+    def support = file('src/main/aiken')
+    def stdlib = file('src/main/aiken-stdlib')
+    def values = [joustVersion: project.version.toString()]
+    inputs.dir(support)
+    inputs.dir(stdlib)
+    inputs.properties(values)
+    outputs.dir(aikenResources)
+    doLast {
+        def root = aikenResources.get().asFile
+        root.deleteDir()
+        def base = new File(root, 'META-INF/joust/aiken')
+        def bundle = { File from, File to ->
+            // A symbolic link (or anything but files and directories) is refused, as AikenResources.readDir refuses it.
+            java.nio.file.Files.walk(from.toPath()).withCloseable { s ->
+                s.each { p ->
+                    if (java.nio.file.Files.isSymbolicLink(p) || !(java.nio.file.Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                            || java.nio.file.Files.isDirectory(p, java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
+                        throw new GradleException("julc-state-aiken: not a regular file or directory (symbolic links are refused): $p")
+                    }
+                }
+            }
+            def paths = new TreeSet<String>()
+            from.eachFileRecurse(groovy.io.FileType.FILES) { f ->
+                def rel = from.toPath().relativize(f.toPath()).toString().replace(File.separatorChar, '/' as char)
+                if (rel == '.gitattributes' || rel.endsWith('/.DS_Store') || rel == '.DS_Store') return
+                paths << rel
+            }
+            paths.each { rel ->
+                def target = new File(to, rel)
+                target.parentFile.mkdirs()
+                java.nio.file.Files.copy(new File(from, rel).toPath(), target.toPath())
+            }
+            new File(to, 'index.txt').text = paths.join('\n') + '\n'
+        }
+        bundle(new File(support, 'lib') , new File(base, 'support/lib'))
+        // The support library's index lists paths from the support root (lib/joust/x.ak).
+        def libIndex = new File(base, 'support/lib/index.txt')
+        new File(base, 'support/index.txt').text = libIndex.readLines().collect { "lib/$it" }.join('\n') + '\n'
+        libIndex.delete()
+        def record = new Properties()
+        new File(stdlib, 'STDLIB.sha256').withInputStream { record.load(it) }
+        def version = record.getProperty('version')
+        bundle(new File(stdlib, version), new File(base, "stdlib/$version"))
+        // The bundled stdlib is the pinned one (r1 R6): its tree hash is STDLIB.sha256's, checked at every build.
+        def index = new File(base, "stdlib/$version/index.txt").readLines()
+        def lines = index.collect { rel ->
+            def digest = java.security.MessageDigest.getInstance('SHA-256').digest(new File(base, "stdlib/$version/$rel").bytes)
+            rel + '\t' + digest.encodeHex().toString() + '\n'
+        }.join('')
+        def treeHash = java.security.MessageDigest.getInstance('SHA-256').digest(lines.getBytes('UTF-8')).encodeHex().toString()
+        if (treeHash != record.getProperty('treeHash')) {
+            throw new GradleException("julc-state-aiken: the vendored stdlib's tree hash is $treeHash, not STDLIB.sha256's " +
+                    "${record.getProperty('treeHash')}: re-vendor with scripts/vendor-aiken-stdlib.sh")
+        }
+        java.nio.file.Files.copy(new File(stdlib, 'STDLIB.sha256').toPath(), new File(base, 'stdlib/STDLIB.sha256').toPath())
+        new File(base, 'pins.properties').text = values.collect { k, v -> "$k=$v" }.join('\n') + '\n'
+    }
+}
+sourceSets.main.resources.srcDir(files(aikenResources).builtBy(bundleAikenResources))
+
+// Tests that need the pinned compiler skip themselves when it cannot be found, and fail instead under
+// -Pjoust.aiken.required=true (or -Djoust.aiken.required=true): CI's Aiken job sets it (ADR-0026 D10, "no silent skip").
+// The compiler: -Pjoust.aiken=<path>, else JOUST_AIKEN, else aiken on PATH; only when none of these is set, aikup's
+// ~/.aiken/bin/aiken (tests only).
+tasks.named('test', Test) {
+    def required = providers.gradleProperty('joust.aiken.required')
+            .orElse(providers.systemProperty('joust.aiken.required')).orElse('false')
+    systemProperty 'joust.aiken.required', required.get()
+    def aiken = providers.gradleProperty('joust.aiken')
+    if (aiken.isPresent()) systemProperty 'joust.aiken', aiken.get()
+    // The support library's sources, so that the tests can hash and check them where they are edited.
+    systemProperty 'joust.aiken.supportSources', file('src/main/aiken').absolutePath
+    inputs.property('joust.aiken.required', required)
+    testLogging { showStandardStreams = true }
+}
