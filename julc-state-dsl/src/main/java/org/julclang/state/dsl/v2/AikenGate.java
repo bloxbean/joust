@@ -52,6 +52,20 @@ final class AikenGate {
                 + "); build with onchain = julc");
     }
 
+    /**
+     * The std rows no milestone ports (by {@code module.name}), and why: refused with JSC1400 whatever the milestone
+     * (ADR-0026 D9; the support library has no twin).
+     */
+    static final java.util.Map<String, String> NOT_PORTABLE = java.util.Map.of(
+            "std/math.expMod", "expMod is not supported by the Aiken backend: Aiken v1.1.23 has no ExpModInteger builtin, and a loop"
+                    + " cannot match its cost");
+
+    /** JSC1400 at {@code pos} for a std row no milestone ports ({@link #NOT_PORTABLE}). */
+    static JscException notPortable(Pos pos, String why) {
+        Pos at = pos == null ? new Pos(1, 1) : pos;
+        return new JscException(at.line(), at.col(), "JSC1400", why + "; build with onchain = julc");
+    }
+
     /** JSC1400 at {@code pos} for a name the generated Aiken cannot take ({@link AikenNames}): {@code why}, then the way out. */
     static JscException name(Pos pos, String what, String why) {
         Pos at = pos == null ? new Pos(1, 1) : pos;
@@ -237,7 +251,9 @@ final class AikenGate {
                 case Ir.New n -> exprs(n.values());
                 case Ir.CallFn c -> exprs(c.args());
                 case Ir.CallStd c -> {
-                    if (AikenStd.row(c.binding()) == null) {
+                    String why = NOT_PORTABLE.get(c.binding().module() + "." + c.binding().name());
+                    if (why != null) fail(notPortable(c.pos(), why));
+                    else if (AikenStd.row(c.binding()) == null) {
                         fail(refuse(c.pos(), c.binding().module() + "'s " + c.binding().name(), milestoneOf(c.binding().module())));
                     }
                     exprs(c.args());

@@ -22,8 +22,11 @@ class JscV2AikenEmitterTest {
 
     static final Path EXAMPLES = Path.of("../examples/dsl/src/main/jsc/org/julclang/state/examples/dsl");
     static final Path GOLDEN = Path.of("src/test/resources/aiken/golden");
-    /** The M1 contracts (ADR-0026 §8): the examples the Aiken backend builds at M1. */
-    static final List<String> M1 = List.of("Counter2", "Pledges", "Vectors", "Vault", "Escrow", "Oracle", "Guards", "Branches", "StdMath");
+    /**
+     * The M1 contracts (ADR-0026 §8): the examples the Aiken backend builds at M1. StdMath is not one: it calls
+     * std/math's expMod, which the backend refuses (JscV2AikenGateTest); the coverage contract StdMathRest keeps the rest.
+     */
+    static final List<String> M1 = List.of("Counter2", "Pledges", "Vectors", "Vault", "Escrow", "Oracle", "Guards", "Branches");
 
     static List<String> m1() {
         return M1;

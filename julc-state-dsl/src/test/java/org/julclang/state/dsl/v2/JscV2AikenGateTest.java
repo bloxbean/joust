@@ -48,6 +48,15 @@ class JscV2AikenGateTest {
         assertTrue(f.contains("is not supported by the Aiken backend yet (ADR-0026 " + milestone + "); build with onchain = julc"), f);
     }
 
+    @Test
+    void expModIsRefusedWhateverTheMilestone() {
+        // The support library has no exp_mod: Aiken v1.1.23 has no ExpModInteger builtin (coordinator decision, R11).
+        var e = refusal("StdMath.jsc");
+        assertEquals("JSC1400", e.code, e.format("StdMath.jsc"));
+        assertTrue(e.format("StdMath.jsc").startsWith("StdMath.jsc:25:27: error[JSC1400]: expMod is not supported by the Aiken backend:"
+                + " Aiken v1.1.23 has no ExpModInteger builtin, and a loop cannot match its cost; build with onchain = julc"), e.format("StdMath.jsc"));
+    }
+
     static JscException refused(String members) {
         return assertThrows(JscException.class, () -> JscV2.lowerAiken(JscV2CheckerTest.contract(members), "T.jsc"));
     }

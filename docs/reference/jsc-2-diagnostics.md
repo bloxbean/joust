@@ -576,7 +576,7 @@ JuLC instead (I7). JSC1400–JSC1419 are reserved for the backend.
 
 | Code | Severity | Message | Raised by |
 |---|---|---|---|
-| JSC1400 | error | … is not supported by the Aiken backend yet (ADR-0026 M…); build with onchain = julc / … not supported by the Aiken backend yet (… ; rename …); or build with onchain = julc | AikenGate |
+| JSC1400 | error | … is not supported by the Aiken backend yet (ADR-0026 M…); build with onchain = julc / … not supported by the Aiken backend yet (…; rename …); or build with onchain = julc / expMod is not supported by the Aiken backend: Aiken v1.1.23 has no ExpModInteger builtin, and a loop cannot match its cost; build with onchain = julc | AikenGate |
 | JSC1401 | error | the Aiken compiler is missing, not configured, or not the pinned version (v1.1.23): install it with aikup, or npm i -D @aiken-lang/aiken@1.1.23 | the processor, the toolchain (ADR-0026 D5) |
 | JSC1402 | error | … cannot be built by the Aiken backend: a java: library's Java body has no Aiken twin (ADR-0026 D8); build with onchain = julc | AikenGate |
 | JSC1403 | error | the vendored Aiken stdlib does not match its pinned tree hash | the processor, the toolchain (ADR-0026 D5) |

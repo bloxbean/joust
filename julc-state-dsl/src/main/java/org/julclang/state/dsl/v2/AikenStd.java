@@ -65,11 +65,11 @@ final class AikenStd {
         row("std/bytes", "byteAt", "bytes.byte_at", false, true);
         row("std/bytes", "toInt", "bytes.to_int", false, false);
         row("std/bytes", "toHex", "bytes.to_hex", false, false);
-        // ---- std/math (MathAdapter's; expMod a square-and-multiply with the JVM adapter's domain, F10)
+        // ---- std/math (MathAdapter's). No expMod: Aiken v1.1.23 has no ExpModInteger builtin (F10), and a loop cannot
+        //      match its cost, so the gate refuses it (AikenGate.NOT_PORTABLE).
         row("std/math", "div", "math.div", false, true);
         row("std/math", "mod", "math.mod", false, true);
         row("std/math", "pow", "math.pow", false, true);
-        row("std/math", "expMod", "math.exp_mod", false, true);
         row("std/math", "sign", "math.sign", false, false);
         // ---- std/crypto
         row("std/crypto", "sha2_256", "crypto.sha2_256", false, false);
