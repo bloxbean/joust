@@ -150,3 +150,65 @@ test ends_at_or_before_compares_a_finite_end() {
     !ends_at_or_before(range(closed(10), interval.everything.upper_bound), 20),
   }
 }
+
+const caller = #"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+
+fn signed(range: Interval) -> Transaction {
+  Transaction {
+    ..transaction.placeholder,
+    extra_signatories: [#"00", caller],
+    validity_range: range,
+  }
+}
+
+fn ctx(received: Int, balance: Int, from: Int, to: Int) -> Ctx {
+  Ctx { caller, received, balance, valid_from: from, valid_to: to }
+}
+
+test signed_by_reads_the_signatories() {
+  and {
+    signed_by(signed(interval.everything), caller),
+    !signed_by(signed(interval.everything), #"02"),
+  }
+}
+
+test verify_accepts_a_matching_ctx() {
+  let tx = signed(range(closed(10), open(20)))
+  and {
+    verify(ctx(0, 5, 10, 20), tx, 5, False, 10),
+    verify(ctx(0, 5, 10, 20), tx, 5, True, 10),
+    verify(ctx(3, 5, 10, 20), tx, 5, True, 10),
+  }
+}
+
+test verify_refuses_each_broken_part() {
+  let tx = signed(range(closed(10), open(20)))
+  and {
+    // The balance the validator computed.
+    !verify(ctx(0, 6, 10, 20), tx, 5, False, 10),
+    // received: zero unless payable, never negative.
+    !verify(ctx(1, 5, 10, 20), tx, 5, False, 10),
+    !verify(ctx(-1, 5, 10, 20), tx, 5, True, 10),
+    // A caller who has not signed.
+    !verify(Ctx { ..ctx(0, 5, 10, 20), caller: #"02" }, tx, 5, False, 10),
+    // The bounds must be the transaction's.
+    !verify(ctx(0, 5, 11, 20), tx, 5, False, 10),
+    !verify(ctx(0, 5, 10, 19), tx, 5, False, 10),
+    // An unbounded range, and a window wider than the maximum.
+    !verify(
+      ctx(0, 5, 10, 20),
+      signed(range(unbounded(), open(20))),
+      5,
+      False,
+      10,
+    ),
+    !verify(
+      ctx(0, 5, 10, 20),
+      signed(range(closed(10), interval.everything.upper_bound)),
+      5,
+      False,
+      10,
+    ),
+    !verify(ctx(0, 5, 10, 20), tx, 5, False, 9),
+  }
+}

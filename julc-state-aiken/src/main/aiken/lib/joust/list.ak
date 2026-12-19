@@ -95,6 +95,71 @@ pub fn range(a: Int, b: Int) -> List<Int> {
   }
 }
 
+/// `range(a, b).any(f)`, walking the bounds without building the list: the first `i` in `[a, b)`, ascending, for
+/// which `f` holds decides `True`; otherwise `False`. `f` is not called past the deciding element.
+///
+/// JuLC twin: the Java lowering's range loop with an early exit.
+pub fn range_any(a: Int, b: Int, f: fn(Int) -> Bool) -> Bool {
+  if a >= b {
+    False
+  } else if f(a) {
+    True
+  } else {
+    range_any(a + 1, b, f)
+  }
+}
+
+/// `range(a, b).all(f)`, walking the bounds: the first `i` for which `f` fails decides `False`; otherwise `True`.
+///
+/// JuLC twin: the Java lowering's range loop with an early exit.
+pub fn range_all(a: Int, b: Int, f: fn(Int) -> Bool) -> Bool {
+  if a >= b {
+    True
+  } else if f(a) {
+    range_all(a + 1, b, f)
+  } else {
+    False
+  }
+}
+
+/// `range(a, b).fold(init, (acc, i) => e)` (and a `for` over a range), walking the bounds: `init`, then `f(acc, i)`
+/// for each `i` in `[a, b)`, ascending.
+///
+/// JuLC twin: the Java lowering's range loop with an accumulator.
+pub fn range_fold(a: Int, b: Int, init: acc, f: fn(acc, Int) -> acc) -> acc {
+  if a >= b {
+    init
+  } else {
+    range_fold(a + 1, b, f(init, a), f)
+  }
+}
+
+/// `range(a, b).filter(f)`: the `i` in `[a, b)` for which `f` holds, ascending; `f` is called in ascending order.
+///
+/// JuLC twin: the Java lowering's range loop that builds a list.
+pub fn range_filter(a: Int, b: Int, f: fn(Int) -> Bool) -> List<Int> {
+  if a >= b {
+    []
+  } else {
+    if f(a) {
+      [a, ..range_filter(a + 1, b, f)]
+    } else {
+      range_filter(a + 1, b, f)
+    }
+  }
+}
+
+/// `range(a, b).map(f)`: `f(i)` for each `i` in `[a, b)`; `f` is called in ascending order.
+///
+/// JuLC twin: the Java lowering's range loop that builds a list.
+pub fn range_map(a: Int, b: Int, f: fn(Int) -> x) -> List<x> {
+  if a >= b {
+    []
+  } else {
+    [f(a), ..range_map(a + 1, b, f)]
+  }
+}
+
 // ---- tests (vectors from jsc-2-semantics.md §3.6, §3.10) -------------------------------------------------------------
 
 test last_vectors() {
@@ -140,6 +205,42 @@ test take_with_a_negative_count_fails() fail {
 
 test drop_with_a_negative_count_fails() fail {
   drop([1], -1) == []
+}
+
+test range_consumers_vectors() {
+  and {
+    range_fold(0, 4, 0, fn(s, i) { s + i * i }) == 14,
+    range_filter(0, 7, fn(i) { i % 2 == 0 }) == [0, 2, 4, 6],
+    range_map(1, 4, fn(i) { i * 10 }) == [10, 20, 30],
+    range_any(3, 1, fn(_i) { True }) == False,
+    range_all(3, 1, fn(_i) { False }) == True,
+    range_any(0, 5, fn(i) { i == 4 }),
+    !range_all(0, 5, fn(i) { i < 4 }),
+    range_fold(3, 1, 7, fn(s, i) { s + i }) == 7,
+    range_map(2, 2, fn(i) { i }) == [],
+  }
+}
+
+test range_any_stops_at_the_deciding_element() {
+  range_any(0, 1000000000000, fn(i) { i == 3 })
+}
+
+test range_all_stops_at_the_deciding_element() {
+  !range_all(0, 1000000000000, fn(i) { i < 3 })
+}
+
+test range_any_calls_nothing_past_the_decision() {
+  range_any(
+    0,
+    10,
+    fn(i) {
+      if i > 2 {
+        fail @"called past the decision"
+      } else {
+        i == 2
+      }
+    },
+  )
 }
 
 test range_vectors() {

@@ -30,7 +30,7 @@ class AikenBuildTest {
      * Counter2's script hash under {@code -t silent}, with this support library and stdlib (I4). It moves only when the
      * support library, the fixture, the stdlib or the compiler changes; update it deliberately.
      */
-    static final String COUNTER2_SILENT = "24710f17f6121cb74dfd48341a8662370457da7e680f34deb8cb240d";
+    static final String COUNTER2_SILENT = "327c1cb49705a41921277650cae3bde0fa651d25fca8921cafea7bbb";
 
     static AikenBuild.Result buildCounter2(Path dir, TraceLevel level) {
         var project = AikenProject.builder("joust/counter2").files(TestAiken.counter2()).build();

@@ -3,9 +3,9 @@
 
 use aiken/collection/list
 use aiken/primitive/bytearray
-use cardano/address.{VerificationKey}
+use cardano/address.{Address, Script, VerificationKey}
 use cardano/assets
-use cardano/transaction.{InlineDatum, Output}
+use cardano/transaction.{Datum, DatumHash, InlineDatum, NoDatum, Output}
 
 /// `org.julclang.state.api.Payout`. On the wire: `Constr 0 [B to, I lovelace]`.
 pub type Payout {
@@ -77,4 +77,82 @@ pub fn paid(outputs: List<Output>, tag: Data, payouts: List<Payout>) -> Bool {
 
 fn pays_key(output: Output, key: ByteArray) -> Bool {
   output.address.payment_credential == VerificationKey(key)
+}
+
+// ---- tests: one per check, accepted and refused (ValidatorGenerator's payoutsTagged) -------------------------------
+
+const alice = #"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+
+const bob = #"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+
+fn paying(key: ByteArray, lovelace: Int, datum: Datum) -> Output {
+  Output {
+    address: Address {
+      payment_credential: VerificationKey(key),
+      stake_credential: None,
+    },
+    value: assets.from_lovelace(lovelace),
+    datum,
+    reference_script: None,
+  }
+}
+
+test add_prepends_and_total_sums() {
+  let ps = none() |> add(alice, 3) |> add(bob, 4)
+  and {
+    ps == [Payout { to: bob, lovelace: 4 }, Payout { to: alice, lovelace: 3 }],
+    total(ps) == 7,
+    total(none()) == 0,
+  }
+}
+
+test paid_accepts_tagged_outputs_and_sums_duplicates() {
+  let ps = none() |> add(alice, 3) |> add(alice, 4) |> add(bob, 1)
+  and {
+    paid(
+      [paying(alice, 7, InlineDatum(9)), paying(bob, 1, InlineDatum(9))],
+      9,
+      ps,
+    ),
+    paid(
+      [
+        paying(alice, 3, InlineDatum(9)),
+        paying(alice, 4, InlineDatum(9)),
+        paying(bob, 2, InlineDatum(9)),
+      ],
+      9,
+      ps,
+    ),
+    paid([], 9, none()),
+  }
+}
+
+test paid_refuses_each_broken_part() {
+  let ps = none() |> add(alice, 3) |> add(alice, 4)
+  and {
+    // Duplicates are owed in total.
+    !paid([paying(alice, 6, InlineDatum(9))], 9, ps),
+    // Untagged, wrongly tagged and hash-tagged outputs do not count.
+    !paid([paying(alice, 7, NoDatum)], 9, ps),
+    !paid([paying(alice, 7, InlineDatum(8))], 9, ps),
+    !paid([paying(alice, 7, DatumHash(alice))], 9, ps),
+    // A script credential does not count.
+    !paid(
+      [
+        Output {
+          ..paying(alice, 7, InlineDatum(9)),
+          address: Address {
+            payment_credential: Script(alice),
+            stake_credential: None,
+          },
+        },
+      ],
+      9,
+      ps,
+    ),
+    // A payout of zero or less, and a recipient that is not 28 bytes.
+    !paid([paying(alice, 7, InlineDatum(9))], 9, none() |> add(alice, 0)),
+    !paid([paying(alice, 7, InlineDatum(9))], 9, none() |> add(alice, -1)),
+    !paid([paying(#"01", 7, InlineDatum(9))], 9, none() |> add(#"01", 1)),
+  }
 }

@@ -1,7 +1,14 @@
 package org.julclang.state.aiken;
 
+import org.julclang.core.Constant;
+import org.julclang.core.DefaultFun;
 import org.julclang.core.PlutusData;
 import org.julclang.core.Program;
+import org.julclang.core.Term;
+import org.julclang.vm.EvalResult;
+import org.julclang.vm.ExBudget;
+import org.julclang.vm.LedgerEvaluationTarget;
+import org.julclang.vm.PlutusLanguage;
 import org.julclang.state.aiken.AikenCompiler.TraceLevel;
 import org.julclang.state.api.BytesAdapter;
 import org.julclang.state.api.Clock;
@@ -54,7 +61,7 @@ class AdapterVectorsTest {
 
     @AfterAll
     static void report() {
-        System.out.println("[aiken] adapter vectors: " + cases + " cases agree with the JVM adapters (" + failures
+        System.out.println("[aiken] adapter vectors: " + cases + " cases agree with the JVM adapters, or for expMod with the on-chain builtin (" + failures
                 + " fail on both sides), " + handWritten + " hand-written vectors hold");
     }
 
@@ -242,8 +249,35 @@ class AdapterVectorsTest {
         vector("sign -9", i(-1), sign, i(-9));
     }
 
+    /**
+     * What the JuLC validator runs on-chain for {@code expMod}: {@code MathAdapter.expMod}'s two {@code require}s, then
+     * {@code MathLib.expMod}, which is the PV11 {@code ExpModInteger} builtin, evaluated here on JuLC's VM under the PV11
+     * target. Null when it fails.
+     */
+    static PlutusData expModOnChain(BigInteger base, BigInteger e, BigInteger m) {
+        if (e.signum() < 0 || m.signum() <= 0) return null;
+        Term t = Term.apply(Term.apply(Term.apply(Term.builtin(DefaultFun.ExpModInteger),
+                Term.const_(Constant.integer(base))), Term.const_(Constant.integer(e))), Term.const_(Constant.integer(m)));
+        EvalResult r = TestAiken.VM.evaluate(Program.plutusV3(t), LedgerEvaluationTarget.pv11(PlutusLanguage.PLUTUS_V3));
+        if (r instanceof EvalResult.Success s && s.resultTerm() instanceof Term.Const c) return TestAiken.asData(c.value());
+        if (r instanceof EvalResult.Success s) throw new IllegalStateException("not a constant: " + s.resultTerm());
+        return null;
+    }
+
+    static void sameOnChain(String what, Program aiken, BigInteger base, BigInteger e, BigInteger m) {
+        PlutusData expected = expModOnChain(base, e, m);
+        TestAiken.Outcome actual = TestAiken.apply(aiken, i(base), i(e), i(m));
+        assertThat(TestAiken.show(actual.value())).as(what).isEqualTo(TestAiken.show(expected));
+        cases++;
+        if (expected == null) failures++;
+    }
+
+    /**
+     * {@code exp_mod} against the on-chain semantics (the JuLC validator is the specification), and against the JVM
+     * adapter wherever the JVM agrees with the chain (every operand below 2^8191).
+     */
     @Test
-    void expModAgreesWithMathAdapter() {
+    void expModAgreesWithTheOnChainBuiltinAndMathAdapter() {
         Program expMod = fn("joust/math", "exp_mod");
         List<BigInteger> exps = List.of(big(-1), big(0), big(1), big(2), big(3), big(65537), BigInteger.ONE.shiftLeft(64).add(big(3)));
         List<BigInteger> mods = List.of(big(-5), big(0), big(1), big(2), big(7), big(497), big(1_000_000_007),
@@ -251,7 +285,10 @@ class AdapterVectorsTest {
         for (BigInteger base : INTS) {
             for (BigInteger e : exps) {
                 for (BigInteger m : mods) {
-                    same("expMod " + base + " " + e + " " + m, () -> MathAdapter.expMod(base, e, m), expMod, i(base), i(e), i(m));
+                    String what = "expMod " + base + " " + e + " " + m;
+                    assertThat(TestAiken.show(jvm(() -> MathAdapter.expMod(base, e, m)))).as(what + " (JVM = chain)")
+                            .isEqualTo(TestAiken.show(expModOnChain(base, e, m)));
+                    sameOnChain(what, expMod, base, e, m);
                 }
             }
         }
@@ -262,6 +299,45 @@ class AdapterVectorsTest {
         vector("123456789^65537 mod 1000000007", i(560583526), expMod, i(123456789), i(65537), i(1_000_000_007));
         vector("negative exponent", null, expMod, i(2), i(-1), i(5));
         vector("zero modulus", null, expMod, i(2), i(1), i(0));
+    }
+
+    static final BigInteger B8191 = BigInteger.ONE.shiftLeft(8191);
+
+    /**
+     * Both sides of each of the builtin's bounds ({@code ExpModIntegerSemantics}): the modulus at most 2^8191 - 1, the
+     * {@code m == 1} shortcut before the operand bounds, base and exponent in [-2^8191, 2^8191 - 1]. Here the JVM adapter
+     * ({@code BigInteger.modPow}, no bounds) answers where the chain fails; Aiken follows the chain.
+     */
+    @Test
+    void expModRefusesWhatTheOnChainBuiltinRefuses() {
+        Program expMod = fn("joust/math", "exp_mod");
+        BigInteger max = B8191.subtract(BigInteger.ONE), min = B8191.negate(), huge = BigInteger.ONE.shiftLeft(9000);
+        record V(String what, BigInteger base, BigInteger e, BigInteger m, boolean fails) {}
+        List<V> vs = List.of(
+                new V("modulus 2^8191 - 1", big(3), big(1), max, false),
+                new V("modulus 2^8191", big(3), big(1), B8191, true),
+                new V("modulus 2^9000", big(1), big(1), huge, true),
+                new V("modulus 1, base and exponent out of bounds", B8191, B8191, big(1), false),
+                new V("modulus 1, base 2^9000", huge, big(0), big(1), false),
+                new V("base 2^8191 - 1", max, big(1), big(3), false),
+                new V("base 2^8191", B8191, big(1), big(3), true),
+                new V("base -2^8191", min, big(1), big(3), false),
+                new V("base -2^8191 - 1", min.subtract(BigInteger.ONE), big(1), big(3), true),
+                new V("base 2^9000", huge, big(1), big(3), true),
+                new V("base -2^9000", huge.negate(), big(1), big(3), true),
+                new V("base 2^300 + 5", BigInteger.ONE.shiftLeft(300).add(big(5)), big(2), big(1000), false),
+                new V("exponent 2^8191 - 1", big(3), max, big(7), false),
+                new V("exponent 2^8191", big(2), B8191, big(3), true),
+                new V("exponent 2^9000", big(2), huge, big(3), true));
+        for (V v : vs) {
+            PlutusData chain = expModOnChain(v.base(), v.e(), v.m());
+            assertThat(chain == null).as(v.what() + " fails on-chain").isEqualTo(v.fails());
+            sameOnChain(v.what(), expMod, v.base(), v.e(), v.m());
+            handWritten++;
+        }
+        // The JVM adapter's mismatch, recorded (not changed here): it answers where the chain fails.
+        assertThat(jvm(() -> MathAdapter.expMod(B8191, BigInteger.ONE, big(3)))).isEqualTo(i(2));
+        assertThat(jvm(() -> MathAdapter.expMod(BigInteger.ONE, BigInteger.ONE, B8191))).isEqualTo(i(1));
     }
 
     // ---- std/crypto -------------------------------------------------------------------------------------------------
@@ -312,7 +388,7 @@ class AdapterVectorsTest {
             List.of(big(1), big(2), big(3), big(4)));
 
     @Test
-    void listsAgreeWithTheJavaLoweringsHelpers() {
+    void listsAgreeWithJavaModelsOfTheLoweringsHelpers() {
         Program last = fn("probe/lists", "last_int"), nth = fn("probe/lists", "nth_int"), indexOf = fn("probe/lists", "index_of_int"),
                 take = fn("probe/lists", "take_int"), drop = fn("probe/lists", "drop_int"), indexOfBytes = fn("probe/lists", "index_of_bytes"),
                 range = fn("joust/list", "range");
@@ -348,6 +424,50 @@ class AdapterVectorsTest {
         vector("take -1", null, take, ints(List.of(big(1))), i(-1));
         vector("range(0, 4)", ints(List.of(big(0), big(1), big(2), big(3))), range, i(0), i(4));
         vector("range(3, 1)", ints(List.of()), range, i(3), i(1));
+    }
+
+    /** The ledger's per-transaction budget (Conway mainnet: 14M memory units, 10G CPU steps). */
+    static final ExBudget LEDGER = new ExBudget(10_000_000_000L, 14_000_000L);
+
+    /**
+     * The range consumers walk the bounds without building the list: they agree with a JVM loop, and {@code range_any}
+     * and {@code range_all} stop at the deciding element, so a huge range fits the ledger budget (C2).
+     */
+    @Test
+    void rangeConsumersWalkTheBoundsAndStopEarly() {
+        Program any = fn("probe/lists", "range_any_equal"), all = fn("probe/lists", "range_all_below"),
+                fold = fn("probe/lists", "range_sum_of_squares"), filter = fn("probe/lists", "range_multiples"),
+                map = fn("probe/lists", "range_times");
+        for (BigInteger a : List.of(big(-2), big(0), big(3))) {
+            for (BigInteger c : List.of(big(-2), big(0), big(1), big(6))) {
+                List<BigInteger> r = new ArrayList<>();
+                for (BigInteger k = a; k.compareTo(c) < 0; k = k.add(BigInteger.ONE)) r.add(k);
+                for (BigInteger k : List.of(big(-1), big(0), big(2), big(5))) {
+                    same("range_any " + a + " " + c + " " + k, () -> r.contains(k), any, i(a), i(c), i(k));
+                    same("range_all " + a + " " + c + " " + k, () -> r.stream().allMatch(x -> x.compareTo(k) < 0), all, i(a), i(c), i(k));
+                }
+                same("range_fold " + a + " " + c, () -> r.stream().map(x -> x.multiply(x)).reduce(BigInteger.ZERO, BigInteger::add),
+                        fold, i(a), i(c));
+                same("range_filter " + a + " " + c, () -> r.stream().filter(x -> x.mod(big(2)).signum() == 0).toList(),
+                        filter, i(a), i(c), i(2));
+                same("range_map " + a + " " + c, () -> r.stream().map(x -> x.multiply(big(10))).toList(), map, i(a), i(c), i(10));
+            }
+        }
+        BigInteger hugeEnd = BigInteger.TEN.pow(15);
+        for (var call : List.of(
+                Map.entry("range_any(0, 10^15, i == 3)", new Object[]{any, i(0), i(hugeEnd), i(3), bool(true)}),
+                Map.entry("range_all(0, 10^15, i < 3)", new Object[]{all, i(0), i(hugeEnd), i(3), bool(false)}))) {
+            Object[] v = call.getValue();
+            Term t = ((Program) v[0]).term();
+            for (int k = 1; k <= 3; k++) t = Term.apply(t, Term.const_(Constant.data((PlutusData) v[k])));
+            EvalResult r = TestAiken.VM.evaluate(Program.plutusV3(t), LEDGER);
+            assertThat(r).as(call.getKey() + " within the ledger budget").isInstanceOf(EvalResult.Success.class);
+            var ok = (EvalResult.Success) r;
+            assertThat(TestAiken.show(TestAiken.asData(((Term.Const) ok.resultTerm()).value()))).as(call.getKey())
+                    .isEqualTo(TestAiken.show((PlutusData) v[4]));
+            assertThat(ok.consumed().memoryUnits()).as(call.getKey() + " memory").isLessThan(100_000);
+            handWritten++;
+        }
     }
 
     static Optional<BigInteger> nthJvm(List<BigInteger> xs, BigInteger n) {

@@ -1,7 +1,8 @@
 //// `.jsc`'s integer operators and `std/math` rows with JOUST's meaning (ADR-0026 D4; jsc-2-semantics.md §3.2,
 //// §3.10): `/` and `%` truncate (`quotientInteger`, `remainderInteger`), never Aiken's flooring `/`; `div` and `mod`
-//// floor; `pow` and `expMod` have julc-state-api's `MathAdapter` domains, failures and messages. Aiken v1.1.23 has no
-//// `ExpModInteger` builtin (F10), so `exp_mod` is a square-and-multiply.
+//// floor; `pow` has julc-state-api's `MathAdapter` domain, failure and message; `expMod` refuses what the JuLC validator
+//// refuses on-chain (the adapter, then the PV11 `ExpModInteger` builtin's bounds). Aiken v1.1.23 has no `ExpModInteger`
+//// builtin (F10), so `exp_mod` is a square-and-multiply.
 
 use aiken/builtin
 
@@ -55,6 +56,8 @@ pub fn pow(base: Int, e: Int) -> Int {
 fn do_pow(base: Int, e: Int, acc: Int) -> Int {
   if e == 0 {
     acc
+  } else if e == 1 {
+    acc * base
   } else if builtin.remainder_integer(e, 2) == 1 {
     do_pow(base * base, builtin.quotient_integer(e, 2), acc * base)
   } else {
@@ -62,23 +65,66 @@ fn do_pow(base: Int, e: Int, acc: Int) -> Int {
   }
 }
 
-/// `std/math` `expMod(base, e, m)`: `base^e mod m`, in `[0, m)`; `base` may be negative. Fails when `e < 0` (checked
-/// first), or when `m <= 0`.
+/// `std/math` `expMod(base, e, m)`: `base^e mod m`, in `[0, m)`; `base` may be negative.
 ///
-/// JuLC twin: `MathAdapter.expMod(base, exp, m)` (the ExpModInteger builtin under JuLC's PV11 target).
+/// The JuLC validator runs `MathAdapter.expMod` on-chain: its two `require`s, then the PV11 `ExpModInteger` builtin
+/// (JuLC's `ExpModIntegerSemantics`). This function refuses exactly what that refuses, in the same order:
+/// 1. `e < 0`, with the adapter's message; then `m <= 0`, with the adapter's message;
+/// 2. `m > 2^8191 - 1` (the builtin's "invalid modulus", which traces nothing);
+/// 3. `m == 1` answers 0 whatever `base` and `e` are (the builtin's shortcut, before its operand bounds);
+/// 4. `base` or `e` outside `[-2^8191, 2^8191 - 1]` (the builtin's "out of bounds", which traces nothing).
+///
+/// JuLC twin: `MathAdapter.expMod(base, exp, m)` on-chain (`MathLib.expMod` = the `ExpModInteger` builtin).
 pub fn exp_mod(base: Int, e: Int, m: Int) -> Int {
   if e < 0 {
     fail @"expMod: the exponent must not be negative"
   } else if m <= 0 {
     fail @"expMod: the modulus must be positive"
   } else {
-    do_exp_mod(builtin.mod_integer(base, m), e, m, builtin.mod_integer(1, m))
+    if !within_operand_bounds(m) {
+      fail
+    } else if m == 1 {
+      0
+    } else if !within_operand_bounds(base) || !within_operand_bounds(e) {
+      fail
+    } else {
+      do_exp_mod(builtin.mod_integer(base, m), e, m, 1)
+    }
   }
+}
+
+/// 2^256: below it (in magnitude) an operand is within the builtin's bounds without further work.
+const small_operand =
+  115792089237316195423570985008687907853269984665640564039457584007913129639936
+
+/// `x` is in `[-2^8191, 2^8191 - 1]`, the builtin's operand bounds (`ExpModIntegerSemantics.MAX_OPERAND_BITS`).
+/// Fails (as the builtin does) when `|x|` needs more than 1024 bytes; answers False for the top bit of 1024 bytes.
+fn within_operand_bounds(x: Int) -> Bool {
+  if x < small_operand && x >= 0 - small_operand {
+    True
+  } else {
+    let magnitude = if x >= 0 {
+      x
+    } else {
+      -1 - x
+    }
+    builtin.index_bytearray(
+      builtin.integer_to_bytearray(True, 1024, magnitude),
+      0,
+    ) < 128
+  }
+}
+
+/// 2^8191, for the tests.
+fn two_to_8191() -> Int {
+  do_pow(2, 8191, 1)
 }
 
 fn do_exp_mod(base: Int, e: Int, m: Int, acc: Int) -> Int {
   if e == 0 {
     acc
+  } else if e == 1 {
+    builtin.mod_integer(acc * base, m)
   } else if builtin.remainder_integer(e, 2) == 1 {
     do_exp_mod(
       builtin.mod_integer(base * base, m),
@@ -197,6 +243,8 @@ test pow_vectors() {
     pow(-3, 3) == -27,
     pow(-1, 1024) == 1,
     pow(7, 1) == 7,
+    pow(2, 1024) == 2 * pow(2, 1023),
+    pow(3, 2) == 9,
   }
 }
 
@@ -225,6 +273,49 @@ test exp_mod_with_a_negative_exponent_fails() fail {
 
 test exp_mod_with_a_zero_modulus_fails() fail {
   exp_mod(2, 1, 0) == 0
+}
+
+test exp_mod_takes_the_largest_operands() {
+  let max = two_to_8191() - 1
+  and {
+    exp_mod(max, 1, 7) == builtin.mod_integer(max, 7),
+    exp_mod(0 - two_to_8191(), 1, 7) == builtin.mod_integer(
+      0 - two_to_8191(),
+      7,
+    ),
+    exp_mod(3, 1, max) == 3,
+  }
+}
+
+test exp_mod_with_a_modulus_of_2_8191_fails() fail {
+  exp_mod(3, 1, two_to_8191()) == 3
+}
+
+test exp_mod_with_a_base_of_2_8191_fails() fail {
+  exp_mod(two_to_8191(), 1, 3) == 2
+}
+
+test exp_mod_with_a_base_below_minus_2_8191_fails() fail {
+  exp_mod(0 - two_to_8191() - 1, 1, 3) == 1
+}
+
+test exp_mod_with_an_exponent_of_2_8191_fails() fail {
+  exp_mod(2, two_to_8191(), 3) == 1
+}
+
+test exp_mod_with_a_base_past_1024_bytes_fails() fail {
+  exp_mod(pow(2, 1000) * pow(2, 1000) * pow(2, 7000), 1, 3) == 1
+}
+
+test exp_mod_takes_a_large_base_within_bounds() {
+  exp_mod(pow(2, 300) + 5, 1, 1000) == builtin.mod_integer(
+    pow(2, 300) + 5,
+    1000,
+  )
+}
+
+test exp_mod_modulus_one_is_zero_before_the_operand_bounds() {
+  exp_mod(two_to_8191(), two_to_8191(), 1) == 0
 }
 
 test sign_min_max_abs() {

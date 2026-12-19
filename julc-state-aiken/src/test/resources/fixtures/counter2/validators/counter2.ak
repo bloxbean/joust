@@ -8,7 +8,7 @@
 
 use cardano/address.{Script}
 use cardano/assets.{PolicyId}
-use cardano/transaction.{InlineDatum, OutputReference, Transaction}
+use cardano/transaction.{OutputReference, Transaction}
 use counter2/transitions
 use counter2/types.{
   BurnInstance, Calls, Close, CreateInstance, Increment, Lifecycle, Reset, State,
@@ -27,7 +27,7 @@ validator counter2 {
   }
 
   spend(
-    datum: Option<State>,
+    _datum: Option<Data>,
     redeemer: Calls,
     own_ref: OutputReference,
     self: Transaction,
@@ -37,7 +37,9 @@ validator counter2 {
     // Only a UTxO holding an instance token can be spent; anything else is junk (I10).
     let id = instance.id_of(own.output.value, policy)
     expect instance.is_instance_token(id)
-    expect Some(current) = datum
+    // The state is the own output's inline datum, as JuLC reads it (`OutputLib.getInlineDatum(ownOut)`): the datum
+    // argument is ignored, so a witnessed datum hash never stands in for the state, and no inline datum fails.
+    expect current: State = instance.inline_datum(own.output)
     let in_lovelace = assets.lovelace_of(own.output.value)
     when redeemer is {
       Increment { by } -> {
@@ -99,13 +101,14 @@ fn create(
   let id = instance.token_name(seed)
   let output = instance.unique_output_with(self.outputs, policy, id)
   let initial = transitions.init(ctx)
+  let initial_data: Data = initial
   and {
     instance.seed_consumed(self.inputs, seed),
     instance.mints_exactly_one(self.mint, policy, id),
     instance.is_state_address(output.address, policy),
     output.reference_script == None,
     context.verify(ctx, self, 0, False, max_validity_ms),
-    output.datum == InlineDatum(initial),
+    instance.inline_datum(output) == initial_data,
     instance.datum_fits(initial, max_datum_bytes),
     instance.exact_value(output.value, policy, id, min_ada + ctx.received),
   }

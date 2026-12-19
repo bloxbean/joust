@@ -10,10 +10,11 @@ use aiken/collection/list
 use aiken/collection/pairs
 use aiken/crypto.{blake2b_256}
 use aiken/primitive/bytearray
-use cardano/address.{Address, Script}
+use cardano/address.{Address, Inline, Script, VerificationKey}
 use cardano/assets.{PolicyId, Value}
 use cardano/transaction.{
-  InlineDatum, Input, Output, OutputReference, Transaction,
+  Datum, DatumHash, InlineDatum, Input, NoDatum, Output, OutputReference,
+  Transaction,
 }
 
 /// The thread-token name of the instance created by spending `seed` (`ValuesLib.uniqueTokenName`).
@@ -92,7 +93,8 @@ pub fn is_state_address(address: Address, policy: PolicyId) -> Bool {
   }
 }
 
-/// The value is exactly `{lovelace, policy.id: 1}`: no token dust, no skim (I3).
+/// The value is exactly `{lovelace, policy.id: 1}`: no token dust, no skim (I3). Compared as Plutus data with the
+/// lovelace entry written out even when `lovelace` is 0, as JuLC builds it (a token-only value is not exact for 0).
 ///
 /// JuLC twin: ValidatorGenerator's `exactValue(value, policy, id, lovelace)`.
 pub fn exact_value(
@@ -101,10 +103,20 @@ pub fn exact_value(
   id: ByteArray,
   lovelace: Int,
 ) -> Bool {
-  value == (
-    assets.from_lovelace(lovelace)
-      |> assets.add(policy, id, 1)
-  )
+  let expected: Pairs<ByteArray, Pairs<ByteArray, Int>> = [
+    Pair(#"", [Pair(#"", lovelace)]), Pair(policy, [Pair(id, 1)]),
+  ]
+  let actual: Data = value
+  let wanted: Data = expected
+  actual == wanted
+}
+
+/// The inline datum of `output`; fails when the output has no datum or a datum hash.
+///
+/// JuLC twin: `OutputLib.getInlineDatum(out)` (its `NoOutputDatum` and `OutputDatumHash` arms call `Builtins.error()`).
+pub fn inline_datum(output: Output) -> Data {
+  expect InlineDatum(datum) = output.datum
+  datum
 }
 
 /// The serialised state is at most `max_datum_bytes` (I13).
@@ -115,7 +127,8 @@ pub fn datum_fits(state: Data, max_datum_bytes: Int) -> Bool {
 }
 
 /// The unique continuing output of an action: same address as `own`, inline datum == `next`, no reference script,
-/// and exactly `lovelace` plus the thread token (I3, I4). The deposit is never spent by an action (I14).
+/// and exactly `lovelace` plus the thread token (I3, I4). The deposit is never spent by an action (I14). Fails (rather
+/// than answering False) when no output or several carry the token, or when the carrier has no inline datum, as JuLC.
 ///
 /// JuLC twin: ValidatorGenerator's `continues(tx, own, policy, id, next, lovelace)` (with `MIN_ADA`).
 pub fn continues(
@@ -129,12 +142,293 @@ pub fn continues(
   max_datum_bytes: Int,
 ) -> Bool {
   let output = unique_output_with(self.outputs, policy, id)
+  // Fails (as JuLC's getInlineDatum does) when the continuing output has no inline datum.
+  let actual = inline_datum(output)
   and {
     output.address == own.output.address,
-    output.datum == InlineDatum(next),
+    actual == next,
     output.reference_script == None,
     datum_fits(next, max_datum_bytes),
     lovelace >= min_ada,
     exact_value(output.value, policy, id, lovelace),
   }
+}
+
+// ---- tests: one per check, accepted and refused (the JuLC twins' behaviour) ------------------------------------------
+
+const policy = #"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+const thread =
+  #"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+const other_policy = #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+
+const key = #"cccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+const seed =
+  OutputReference {
+    transaction_id: #"0000000000000000000000000000000000000000000000000000000000000000",
+    output_index: 258,
+  }
+
+fn state_address() -> Address {
+  Address { payment_credential: Script(policy), stake_credential: None }
+}
+
+fn holding(lovelace: Int) -> Value {
+  assets.from_lovelace(lovelace) |> assets.add(policy, thread, 1)
+}
+
+fn carrier(datum: Datum, lovelace: Int) -> Output {
+  Output {
+    address: state_address(),
+    value: holding(lovelace),
+    datum,
+    reference_script: None,
+  }
+}
+
+fn own() -> Input {
+  Input { output_reference: seed, output: carrier(InlineDatum(1), 2000000) }
+}
+
+fn spending(outputs: List<Output>) -> Transaction {
+  Transaction { ..transaction.placeholder, inputs: [own()], outputs }
+}
+
+fn continues_with(outputs: List<Output>, next: Data, lovelace: Int) -> Bool {
+  continues(
+    spending(outputs),
+    own(),
+    policy,
+    thread,
+    next,
+    lovelace,
+    2000000,
+    64,
+  )
+}
+
+test token_name_hashes_the_seed_with_a_two_byte_index() {
+  token_name(seed) == blake2b_256(
+    bytearray.concat(seed.transaction_id, #"0102"),
+  )
+}
+
+test token_name_fails_past_a_two_byte_index() fail {
+  bytearray.length(token_name(OutputReference { ..seed, output_index: 65536 })) == 32
+}
+
+test is_instance_token_is_32_bytes() {
+  is_instance_token(thread) && !is_instance_token(policy)
+}
+
+test seed_consumed_looks_at_the_inputs() {
+  and {
+    seed_consumed([own()], seed),
+    !seed_consumed([own()], OutputReference { ..seed, output_index: 1 }),
+    !seed_consumed([], seed),
+  }
+}
+
+test mints_exactly_one_token() {
+  let other = assets.from_asset(other_policy, #"01", 5)
+  and {
+    mints_exactly_one(assets.from_asset(policy, thread, 1), policy, thread),
+    mints_exactly_one(
+      assets.merge(other, assets.from_asset(policy, thread, 1)),
+      policy,
+      thread,
+    ),
+    !mints_exactly_one(assets.from_asset(policy, thread, 2), policy, thread),
+    !mints_exactly_one(
+      assets.from_asset(policy, thread, 1) |> assets.add(policy, #"01", 1),
+      policy,
+      thread,
+    ),
+    !mints_exactly_one(
+      assets.from_asset(policy, thread, 1) |> assets.add(policy, #"01", -1),
+      policy,
+      thread,
+    ),
+    !mints_exactly_one(assets.zero, policy, thread),
+    !mints_exactly_one(assets.from_asset(policy, #"01", 1), policy, thread),
+  }
+}
+
+test only_burns_one_per_name() {
+  and {
+    only_burns(assets.from_asset(policy, thread, -1), policy),
+    only_burns(
+      assets.from_asset(policy, thread, -1) |> assets.add(policy, #"01", -1),
+      policy,
+    ),
+    only_burns(
+      assets.from_asset(policy, thread, -1)
+        |> assets.add(other_policy, #"01", 3),
+      policy,
+    ),
+    !only_burns(assets.from_asset(policy, thread, -2), policy),
+    !only_burns(
+      assets.from_asset(policy, thread, -1) |> assets.add(policy, #"01", 1),
+      policy,
+    ),
+    !only_burns(assets.from_asset(other_policy, thread, -1), policy),
+    !only_burns(assets.zero, policy),
+  }
+}
+
+test id_of_reads_the_single_thread_token() {
+  id_of(holding(5) |> assets.add(other_policy, #"01", 9), policy) == thread
+}
+
+test id_of_fails_on_two_names() fail {
+  id_of(holding(5) |> assets.add(policy, #"01", 1), policy) == thread
+}
+
+test id_of_fails_on_a_quantity_of_two() fail {
+  id_of(assets.from_lovelace(5) |> assets.add(policy, thread, 2), policy) == thread
+}
+
+test id_of_fails_without_a_token() fail {
+  id_of(assets.from_lovelace(5), policy) == thread
+}
+
+test unique_output_with_finds_the_carrier() {
+  let plain = Output { ..carrier(NoDatum, 5), value: assets.from_lovelace(5) }
+  unique_output_with([plain, carrier(NoDatum, 7), plain], policy, thread).value == holding(
+    7,
+  )
+}
+
+test unique_output_with_fails_without_a_carrier() fail {
+  unique_output_with([], policy, thread).value == holding(7)
+}
+
+test unique_output_with_fails_on_two_carriers() fail {
+  unique_output_with([carrier(NoDatum, 7), carrier(NoDatum, 7)], policy, thread).value == holding(
+    7,
+  )
+}
+
+test is_state_address_has_no_stake_credential_and_a_script() {
+  and {
+    is_state_address(state_address(), policy),
+    !is_state_address(
+      Address {
+        ..state_address(),
+        stake_credential: Some(Inline(VerificationKey(key))),
+      },
+      policy,
+    ),
+    !is_state_address(
+      Address { ..state_address(), payment_credential: VerificationKey(policy) },
+      policy,
+    ),
+    !is_state_address(state_address(), other_policy),
+  }
+}
+
+test exact_value_is_exact() {
+  and {
+    exact_value(holding(5), policy, thread, 5),
+    !exact_value(holding(6), policy, thread, 5),
+    !exact_value(
+      holding(5) |> assets.add(other_policy, #"01", 1),
+      policy,
+      thread,
+      5,
+    ),
+    !exact_value(holding(5) |> assets.add(policy, #"01", 1), policy, thread, 5),
+    !exact_value(
+      assets.from_lovelace(5) |> assets.add(policy, thread, 2),
+      policy,
+      thread,
+      5,
+    ),
+    !exact_value(assets.from_lovelace(5), policy, thread, 5),
+    // JuLC writes the lovelace entry even for 0: a token-only value is not exact.
+    !exact_value(assets.from_asset(policy, thread, 1), policy, thread, 0),
+  }
+}
+
+test datum_fits_measures_the_serialised_datum() {
+  and {
+    datum_fits(1, 1),
+    !datum_fits(#"0000", 2),
+    datum_fits(#"0000", 3),
+  }
+}
+
+test inline_datum_reads_an_inline_datum() {
+  let expected: Data = 42
+  inline_datum(carrier(InlineDatum(42), 5)) == expected
+}
+
+test inline_datum_fails_on_no_datum() fail {
+  inline_datum(carrier(NoDatum, 5)) == inline_datum(carrier(NoDatum, 5))
+}
+
+test inline_datum_fails_on_a_datum_hash() fail {
+  inline_datum(carrier(DatumHash(policy), 5)) == inline_datum(
+    carrier(NoDatum, 5),
+  )
+}
+
+test continues_accepts_the_exact_continuing_output() {
+  continues_with([carrier(InlineDatum(2), 2000000)], 2, 2000000)
+}
+
+test continues_refuses_each_broken_part() {
+  and {
+    !continues_with([carrier(InlineDatum(3), 2000000)], 2, 2000000),
+    !continues_with(
+      [
+        Output {
+          ..carrier(InlineDatum(2), 2000000),
+          reference_script: Some(policy),
+        },
+      ],
+      2,
+      2000000,
+    ),
+    !continues_with(
+      [
+        Output {
+          ..carrier(InlineDatum(2), 2000000),
+          address: Address {
+            ..state_address(),
+            stake_credential: Some(Inline(VerificationKey(key))),
+          },
+        },
+      ],
+      2,
+      2000000,
+    ),
+    // Less than the deposit, and a value that is not the one the call computed.
+    !continues_with([carrier(InlineDatum(2), 1999999)], 2, 1999999),
+    !continues_with([carrier(InlineDatum(2), 2000001)], 2, 2000000),
+    // A datum over max_datum_bytes (64).
+    !continues_with(
+      [carrier(InlineDatum(bytearray.from_int_big_endian(0, 70)), 2000000)],
+      bytearray.from_int_big_endian(0, 70),
+      2000000,
+    ),
+  }
+}
+
+test continues_fails_on_a_datum_hash() fail {
+  continues_with([carrier(DatumHash(policy), 2000000)], 2, 2000000)
+}
+
+test continues_fails_on_no_datum() fail {
+  continues_with([carrier(NoDatum, 2000000)], 2, 2000000)
+}
+
+test continues_fails_on_two_carriers() fail {
+  continues_with(
+    [carrier(InlineDatum(2), 2000000), carrier(InlineDatum(2), 2000000)],
+    2,
+    2000000,
+  )
 }

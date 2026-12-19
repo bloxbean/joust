@@ -53,9 +53,10 @@ class SupportLibraryCheckTest {
         var summary = (Map<String, Object>) report.get("summary");
         System.out.println("[aiken] support library: aiken check -D " + summary);
         assertThat(((BigInteger) summary.get("failed")).intValue()).isZero();
-        assertThat(((BigInteger) summary.get("total")).intValue()).isGreaterThanOrEqualTo(49);
+        assertThat(((BigInteger) summary.get("total")).intValue()).isGreaterThanOrEqualTo(92);
         var modules = ((List<Object>) report.get("modules")).stream().map(m -> ((Map<String, Object>) m).get("name")).toList();
-        assertThat(modules).contains("joust/bytes", "joust/context", "joust/crypto", "joust/debug", "joust/list", "joust/math", "joust/time");
+        assertThat(modules).contains("joust/bytes", "joust/context", "joust/crypto", "joust/debug", "joust/instance", "joust/list",
+                "joust/math", "joust/payout", "joust/time");
     }
 
     @Test
@@ -89,6 +90,7 @@ class SupportLibraryCheckTest {
         expected.put("joust/list.take_with_a_negative_count_fails", "take: a negative count");
         expected.put("joust/list.drop_with_a_negative_count_fails", "drop: a negative count");
         expected.put("joust/bytes.as_key_refuses_27_bytes", "asKey: not a 28-byte key hash");
+        expected.put("joust/bytes.as_hash_refuses_29_bytes", "asHash: not a 28-byte script hash");
         expected.forEach((test, message) -> {
             assertThat(traces).as(test).containsKey(test);
             assertThat(traces.get(test)).as(test).last().isEqualTo(message);
