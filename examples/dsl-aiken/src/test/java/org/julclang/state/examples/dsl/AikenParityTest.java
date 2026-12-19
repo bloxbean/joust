@@ -268,11 +268,10 @@ class AikenParityTest {
 
     // ------------------------------------------------------------------ I4
 
-    static final Path FIXTURE = Path.of(AikenLegs.prop("joust.aiken.fixture"));
 
     @Test
     @Order(6)
-    void i4_twoFreshOfflineBuildsGiveTheRecordedHashes_andTheFixture() throws Exception {
+    void i4_twoFreshOfflineBuildsGiveTheRecordedHashes() throws Exception {
         AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
         var level = TRACES ? AikenCompiler.TraceLevel.COMPACT : AikenCompiler.TraceLevel.SILENT;
         var hashes = new ArrayList<Map<String, String>>();
@@ -291,20 +290,7 @@ class AikenParityTest {
             var rec = BuildRecord.parse(read(AikenLegs.AIKEN_CLASSES.resolve(BuildRecord.resourcePath(PKG, c))));
             assertEquals(rec.scriptHash(), hashes.get(0).get(c), c + ": a fresh build of the kept project");
         }
-        if (TRACES) return;   // the fixture records the deployable (silent) hashes
-        var m = new LinkedHashMap<String, Object>();
-        m.put("compiler", AikenPins.COMPILER_VERSION);
-        m.put("stdlib", AikenPins.STDLIB_VERSION);
-        m.put("traceLevel", "silent");
-        m.put("scriptHashes", hashes.get(0));
-        String json = AikenLegs.JSON.writerWithDefaultPrettyPrinter().writeValueAsString(m) + "\n";
-        if (Boolean.getBoolean("joust.aiken.writeFixtures")) {
-            Files.createDirectories(FIXTURE.getParent());
-            Files.writeString(FIXTURE, json);
-        }
-        assertTrue(Files.exists(FIXTURE), FIXTURE + " is missing: run with -Djoust.aiken.writeFixtures=true and commit it");
-        assertEquals(read(FIXTURE), json, "the Aiken script hashes moved (D5, I4): if deliberately (an emitter, generator, support"
-                + " library or pin change), rewrite " + FIXTURE + " with -Djoust.aiken.writeFixtures=true and commit it");
+        // The pinned hashes (silent and compact) are AikenHashFixtureTest's.
     }
 
     /** The kept project's sources and vendored packages, without its build output. */
