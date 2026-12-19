@@ -3,6 +3,9 @@ description = 'JOUST annotation processor: @StateContract -> <Name>Validator (Ju
 dependencies {
     implementation project(':julc-state-api')
     implementation project(':julc-state-verifier')   // MapVerifier's script hash, embedded in validators with MerkleMaps
+    // The Aiken backend (ADR-0026 D6): the processor assembles and builds the Aiken project of the marked contracts in its
+    // last round. Process execution lives here and in julc-state-aiken, never in JoustGenerators (the toolchain's image).
+    implementation project(':julc-state-aiken')
 
     // Processor tests compile small contracts in-process (javax.tools) with this processor and JuLC's.
     testImplementation project(':julc-state-api')
@@ -15,5 +18,13 @@ dependencies {
 tasks.withType(Test).configureEach {
     // The tests run javac in-process and need the JDK compiler module.
     jvmArgs '--add-modules', 'jdk.compiler'
+    // ADR-0026 D10: the Aiken end-to-end tests skip without the pinned compiler, and fail instead under
+    // -Pjoust.aiken.required=true; -Pjoust.aiken=<path> names the binary (else JOUST_AIKEN, PATH, ~/.aiken/bin/aiken).
+    def required = providers.gradleProperty('joust.aiken.required')
+            .orElse(providers.systemProperty('joust.aiken.required')).orElse('false')
+    systemProperty 'joust.aiken.required', required.get()
+    inputs.property('joust.aiken.required', required)
+    def aiken = providers.gradleProperty('joust.aiken')
+    if (aiken.isPresent()) systemProperty 'joust.aiken', aiken.get()
 }
 

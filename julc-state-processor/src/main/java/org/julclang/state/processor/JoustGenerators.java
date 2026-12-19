@@ -53,4 +53,18 @@ public final class JoustGenerators {
                 DescriptionWriter.generate(ir, type, env),
                 options.transitions() ? TransitionsGenerator.generate(ir, type, env) : null);
     }
+
+    /**
+     * The generated sources of a contract built with the Aiken backend (ADR-0026 D3, D6): the validator class is the
+     * holder ({@link ValidatorGenerator#holder}), the description carries {@code x-joust.onchain}, the rest is unchanged.
+     * Pure text generation: the Aiken validator itself and its build are the processor's (never here: the toolchain's
+     * Web Image includes this class).
+     */
+    static Generated generateAiken(ContractIR ir, TypeElement type, ProcessingEnvironment env, Options options) {
+        return new Generated(ir.packageName(), ir.name(), ir.validatorName(),
+                ValidatorGenerator.holder(ir),
+                ir.clientName(), options.javaClient() ? ClientGenerator.generate(ir) : null,
+                DescriptionWriter.generate(ir, type, env, "aiken"),
+                options.transitions() ? TransitionsGenerator.generate(ir, type, env) : null);
+    }
 }

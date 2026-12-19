@@ -1,0 +1,206 @@
+package org.julclang.state.processor;
+
+import org.julclang.state.aiken.AikenCompiler;
+import org.julclang.state.aiken.AikenException;
+import org.julclang.state.aiken.AikenPins;
+import org.julclang.state.processor.gen.AikenBindingReader;
+import org.julclang.state.processor.ir.ContractIR;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
+
+import javax.annotation.processing.AbstractProcessor;
+import javax.annotation.processing.RoundEnvironment;
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.TypeElement;
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaFileObject;
+import javax.tools.SimpleJavaFileObject;
+import javax.tools.ToolProvider;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * Test support for the Aiken backend (ADR-0026): in-process javac with the JOUST processor and options, the State IR of
+ * a source, the pinned compiler (or a skip, or a failure under {@code joust.aiken.required=true}), and the Counter2
+ * fixture (a hand-written {@code @StateContract} as generateJsc writes it, its binding file and its Aiken modules).
+ */
+final class AikenTestSupport {
+    private AikenTestSupport() {}
+
+    record Result(boolean success, List<String> errors, List<String> warnings, Path out) {
+        boolean hasError(String fragment) {
+            return errors.stream().anyMatch(e -> e.contains(fragment));
+        }
+    }
+
+    static JavaFileObject source(String path, String text) {
+        return new SimpleJavaFileObject(URI.create("string:///" + path), JavaFileObject.Kind.SOURCE) {
+            @Override
+            public CharSequence getCharContent(boolean ignore) {
+                return text;
+            }
+        };
+    }
+
+    /** Compiles {@code sources} with the JOUST processor (or none: {@code processors} empty) and {@code options}. */
+    static Result compile(List<JavaFileObject> sources, List<String> options, List<? extends javax.annotation.processing.Processor> processors) {
+        var compiler = ToolProvider.getSystemJavaCompiler();
+        var diags = new DiagnosticCollector<JavaFileObject>();
+        Path out;
+        try {
+            out = Files.createTempDirectory("joust-aiken-proc-");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        var args = new ArrayList<>(List.of("-d", out.toString(), "-s", out.toString(), "-classpath", System.getProperty("java.class.path")));
+        if (processors.isEmpty()) args.add("-proc:none");
+        args.addAll(options);
+        var task = compiler.getTask(null, null, diags, args, null, sources);
+        if (!processors.isEmpty()) task.setProcessors(processors);
+        boolean ok = task.call();
+        var errors = diags.getDiagnostics().stream().filter(d -> d.getKind() == Diagnostic.Kind.ERROR)
+                .map(d -> d.getMessage(null)).collect(Collectors.toList());
+        var warnings = diags.getDiagnostics().stream().filter(d -> d.getKind() == Diagnostic.Kind.WARNING
+                || d.getKind() == Diagnostic.Kind.MANDATORY_WARNING).map(d -> d.getMessage(null)).collect(Collectors.toList());
+        return new Result(ok, errors, warnings, out);
+    }
+
+    static Result compile(List<JavaFileObject> sources, List<String> options) {
+        return compile(sources, options, List.of(new JoustProcessor()));
+    }
+
+    /** Reads the State IR of every {@code @StateContract} in {@code sources} (no generation). */
+    static Map<String, ContractIR> irs(List<JavaFileObject> sources) {
+        var found = new LinkedHashMap<String, ContractIR>();
+        var capture = new AbstractProcessor() {
+            @Override
+            public Set<String> getSupportedAnnotationTypes() {
+                return Set.of(ContractReader.STATE_CONTRACT);
+            }
+
+            @Override
+            public SourceVersion getSupportedSourceVersion() {
+                return SourceVersion.latestSupported();
+            }
+
+            @Override
+            public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+                var reader = new ContractReader(processingEnv);
+                for (TypeElement a : annotations) {
+                    for (var e : roundEnv.getElementsAnnotatedWith(a)) {
+                        if (e instanceof TypeElement t) reader.read(t).ifPresent(ir -> found.put(ir.name(), ir));
+                    }
+                }
+                return false;
+            }
+        };
+        Result r = compile(sources, List.of("-proc:only"), List.of(capture));
+        Assertions.assertTrue(r.success(), r.errors().toString());
+        return found;
+    }
+
+    static ContractIR ir(String path, String text) {
+        var all = irs(List.of(source(path, text)));
+        Assertions.assertEquals(1, all.size(), all.keySet().toString());
+        return all.values().iterator().next();
+    }
+
+    // ------------------------------------------------------------------ the pinned compiler
+
+    static final boolean REQUIRED = Boolean.getBoolean("joust.aiken.required");
+    private static Path compilerPath;
+    private static String missing;
+
+    /** The pinned compiler's path, or a skip (a failure under {@code joust.aiken.required=true}). */
+    static synchronized Path aiken() {
+        if (compilerPath == null && missing == null) {
+            String explicit = System.getProperty("joust.aiken");
+            try {
+                compilerPath = AikenCompiler.locate(explicit == null || explicit.isBlank() ? null : Path.of(explicit)).binary();
+            } catch (AikenException e) {
+                Path aikup = Path.of(System.getProperty("user.home"), ".aiken", "bin", "aiken");
+                if (explicit == null && Files.isExecutable(aikup)) {
+                    try {
+                        compilerPath = AikenCompiler.at(aikup).binary();
+                    } catch (AikenException e2) {
+                        missing = e2.getMessage();
+                    }
+                } else {
+                    missing = e.getMessage();
+                }
+            }
+        }
+        if (compilerPath != null) return compilerPath;
+        if (REQUIRED) Assertions.fail("the pinned Aiken compiler is required (joust.aiken.required=true): " + missing);
+        System.out.println("[aiken] SKIPPED: " + missing + " (set -Pjoust.aiken.required=true to fail instead)");
+        Assumptions.abort("Aiken " + AikenPins.COMPILER_VERSION + " is not available: " + missing);
+        throw new IllegalStateException("unreachable");
+    }
+
+    // ------------------------------------------------------------------ the Counter2 fixture
+
+    static String resource(String name) {
+        try (InputStream in = AikenTestSupport.class.getClassLoader().getResourceAsStream(name)) {
+            if (in == null) throw new IllegalStateException("no test resource " + name);
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** Counter2's emitted files written into {@code emitted}; returns its Java source, marked with the binding's hash. */
+    static String counter2(Path emitted) {
+        return counter2(emitted, binding -> binding);
+    }
+
+    /** As above, with the binding file text changed by {@code edit} before it is hashed. */
+    static String counter2(Path emitted, java.util.function.UnaryOperator<String> edit) {
+        String types = resource("aiken/counter2/types.ak");
+        String transitions = resource("aiken/counter2/transitions.ak");
+        write(emitted.resolve("lib/t/aiken/counter2/types.ak"), types);
+        write(emitted.resolve("lib/t/aiken/counter2/transitions.ak"), transitions);
+        String binding = edit.apply(resource("aiken/counter2/binding.json.txt")
+                .replace("@TYPES@", sha(types)).replace("@TRANSITIONS@", sha(transitions)));
+        write(emitted.resolve(AikenBindingReader.path("t.aiken.Counter2")), binding);
+        return counter2Java(sha(binding));
+    }
+
+    /** Counter2's Java, marked with {@code sha} (null: unmarked). */
+    static String counter2Java(String sha) {
+        String java = resource("aiken/counter2/Counter2.java.txt");
+        return sha == null ? java.replace(" * @MARKER@\n", "") : java.replace("@MARKER@", AikenBackend.AIKEN_MARKER + " " + sha);
+    }
+
+    static String sha(String text) {
+        return AikenBindingReader.sha256(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    static void write(Path file, String text) {
+        try {
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, text);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    static Path tempDir(String prefix) {
+        try {
+            return Files.createTempDirectory(prefix);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}

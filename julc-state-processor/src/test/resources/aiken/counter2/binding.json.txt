@@ -1,0 +1,33 @@
+{
+  "schema": "joust.aiken.binding/1",
+  "contract": "t.aiken.Counter2",
+  "source": "Counter2.jsc",
+  "module": "t/aiken/counter2",
+  "modules": {"types": "t/aiken/counter2/types", "transitions": "t/aiken/counter2/transitions"},
+  "files": {"types.ak": "@TYPES@", "transitions.ak": "@TRANSITIONS@"},
+  "types": {
+    "BigInteger": "Int",
+    "Counter2.State": "State",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "byte[]": "ByteArray"
+  },
+  "variants": [],
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Counter2.State", "type": "State"}},
+    {"method": "increment", "kind": "action", "function": "increment",
+     "params": [{"java": "s__", "javaType": "Counter2.State", "aiken": "state", "type": "State"}, {"java": "by", "javaType": "BigInteger", "aiken": "by", "type": "Int"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Counter2.State", "type": "State"}},
+    {"method": "reset", "kind": "action", "function": "reset",
+     "params": [{"java": "s__", "javaType": "Counter2.State", "aiken": "state", "type": "State"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Counter2.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Counter2.State", "aiken": "state", "type": "State"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
+    {"method": "current", "kind": "view", "function": "current",
+     "params": [{"java": "s__", "javaType": "Counter2.State", "aiken": "state", "type": "State"}],
+     "hasCtx": false, "returns": {"kind": "value", "javaType": "BigInteger", "type": "Int"}}
+  ]
+}

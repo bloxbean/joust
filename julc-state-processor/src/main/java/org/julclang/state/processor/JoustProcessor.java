@@ -19,17 +19,23 @@ import java.util.Set;
  * <p>
  * Runs in round 1. JuLC's annotation processor then compiles the generated {@code @MultiValidator} in round 2,
  * together with the contract class it calls (an on-chain library through @StateContract; JuLC ADR-071).
+ * <p>
+ * A contract generated for the Aiken backend (its Javadoc carries {@link AikenBackend#AIKEN_MARKER}) gets a holder
+ * instead of the {@code @MultiValidator}, so JuLC compiles no validator for it; its Aiken validator is built in the last
+ * round ({@link AikenBackend}, ADR-0026 D6).
  */
 public class JoustProcessor extends AbstractProcessor {
 
     private ContractReader reader;
     private SubsetLint lint;
+    private AikenBackend aiken;
 
     @Override
     public synchronized void init(ProcessingEnvironment processingEnv) {
         super.init(processingEnv);
         this.reader = new ContractReader(processingEnv);
         this.lint = new SubsetLint(processingEnv);
+        this.aiken = new AikenBackend(processingEnv);
     }
 
     /** JuLC's on-chain library annotation: a {@code .jsc} library's generated class is linted (ADR-0018 D1, D9; M4). */
@@ -59,7 +65,9 @@ public class JoustProcessor extends AbstractProcessor {
 
     @Override
     public Set<String> getSupportedOptions() {
-        return Set.of("joust.traces", "joust.jsMode", "joust.transitions");
+        var options = new java.util.HashSet<>(Set.of("joust.traces", "joust.jsMode", "joust.transitions"));
+        options.addAll(AikenBackend.OPTIONS);
+        return Set.copyOf(options);
     }
 
     @Override
@@ -71,6 +79,8 @@ public class JoustProcessor extends AbstractProcessor {
     public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
         if (roundEnv.processingOver()) {
             lint.finalRound();
+            // ADR-0026 D6: the Aiken validators of every marked contract, built once every round has written its holders.
+            aiken.finish(roundEnv.errorRaised());
             return false;
         }
         for (TypeElement annotation : annotations) {
@@ -91,13 +101,21 @@ public class JoustProcessor extends AbstractProcessor {
 
     private void generate(ContractIR ir, TypeElement origin) {
         var options = JoustGenerators.Options.of(processingEnv);
+        // ADR-0026 D3a: a contract whose generated source carries the Aiken marker gets the holder and an Aiken validator.
+        boolean marked = aiken.marked(origin);
         JoustGenerators.Generated g;
         try {
-            g = JoustGenerators.generate(ir, origin, processingEnv, options);
+            g = marked ? JoustGenerators.generateAiken(ir, origin, processingEnv, options)
+                    : JoustGenerators.generate(ir, origin, processingEnv, options);
         } catch (RuntimeException e) {
             processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR,
                     "JOUST could not generate " + ir.name() + ": " + e, origin);
             return;
+        }
+        if (marked) {
+            aiken.prepare(ir, origin, g.descriptionJson());
+        } else {
+            aiken.checkUnmarked(ir, origin);
         }
         write(g.validatorFqcn(), g.validatorSource(), origin);
         if (g.clientSource() != null) write(g.packageName() + "." + g.clientName(), g.clientSource(), origin);
