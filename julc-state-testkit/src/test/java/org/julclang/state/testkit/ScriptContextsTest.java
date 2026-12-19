@@ -1,0 +1,97 @@
+package org.julclang.state.testkit;
+
+import org.julclang.core.PlutusData;
+import org.julclang.ledger.Address;
+import org.julclang.ledger.Credential;
+import org.julclang.ledger.OutputDatum;
+import org.julclang.ledger.PolicyId;
+import org.julclang.ledger.ScriptHash;
+import org.julclang.ledger.TokenName;
+import org.julclang.ledger.TxId;
+import org.julclang.ledger.TxInInfo;
+import org.julclang.ledger.TxOut;
+import org.julclang.ledger.TxOutRef;
+import org.julclang.ledger.Value;
+import org.julclang.testkit.ScriptContextTestBuilder;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigInteger;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** ADR-0026 D10 (#234 review C4, C5): only typed script-hash positions are retargeted; values come out in ledger order. */
+class ScriptContextsTest {
+    static final byte[] A = StateHarness.fill(28, 0xD0), B = StateHarness.fill(28, 0x99), OTHER = StateHarness.fill(28, 0x55);
+
+    static TxOut out(byte[] script, Value v, PlutusData datum) {
+        return new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(script)), Optional.empty()), v,
+                new OutputDatum.OutputDatumInline(datum), Optional.empty());
+    }
+
+    static Value value(byte[]... policies) {
+        Value v = Value.lovelace(BigInteger.valueOf(2_000_000));
+        for (byte[] p : policies) v = v.merge(Value.singleton(new PolicyId(p), new TokenName(new byte[]{1}), BigInteger.ONE));
+        return v;
+    }
+
+    /** Every byte string in {@code d}, in order. */
+    static void bytes(PlutusData d, List<byte[]> out) {
+        switch (d) {
+            case PlutusData.BytesData b -> out.add(b.value());
+            case PlutusData.IntData i -> { }
+            case PlutusData.ListData l -> l.items().forEach(x -> bytes(x, out));
+            case PlutusData.ConstrData c -> c.fields().forEach(x -> bytes(x, out));
+            case PlutusData.MapData m -> m.entries().forEach(p -> { bytes(p.key(), out); bytes(p.value(), out); });
+        }
+    }
+
+    static long count(PlutusData d, byte[] x) {
+        var all = new java.util.ArrayList<byte[]>();
+        bytes(d, all);
+        return all.stream().filter(b -> Arrays.equals(b, x)).count();
+    }
+
+    @Test
+    void retarget_rewritesPoliciesCredentialsAndPurposes_butNeverRedeemersOrDatums() {
+        // The redeemer and the datum hold A's bytes as user data (the collision of review C5).
+        PlutusData userData = PlutusData.constr(0, PlutusData.bytes(A), PlutusData.integer(0));
+        var in = new TxInInfo(new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO), out(A, value(A), userData));
+        PlutusData ctx = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(userData).input(in)
+                .output(out(A, value(A), userData)).mint(Value.singleton(new PolicyId(A), new TokenName(new byte[]{1}), BigInteger.ONE))
+                .withdrawal(new Credential.ScriptCredential(new ScriptHash(A)), BigInteger.ZERO)
+                .buildPlutusData();
+        PlutusData moved = ScriptContexts.retarget(ctx, A, B);
+        // A remains exactly in the user data: the redeemer, the input's datum and the output's datum (3 places).
+        assertEquals(3, count(moved, A), "user data is never rewritten");
+        // B is everywhere the ledger puts the script hash: two addresses, two values, the mint, the withdrawal, the
+        // redeemer map's purpose and the script info.
+        assertEquals(count(ctx, A) - 3, count(moved, B));
+        assertEquals(ctx, ScriptContexts.retarget(moved, B, A), "retargeting back gives the context");
+    }
+
+    @Test
+    void ledgerOrdered_sortsPoliciesAndTokenNames() {
+        // An output whose value lists its policies out of order (the token-dust attack's shape, review C4).
+        var v = new PlutusData.MapData(List.of(
+                new PlutusData.Pair(PlutusData.bytes(new byte[0]), new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[0]), PlutusData.integer(2)))) ),
+                new PlutusData.Pair(PlutusData.bytes(A), new PlutusData.MapData(List.of(
+                        new PlutusData.Pair(PlutusData.bytes(new byte[]{2}), PlutusData.integer(1)),
+                        new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(1))))),
+                new PlutusData.Pair(PlutusData.bytes(B), new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(1)))))));
+        var sorted = (PlutusData.MapData) ScriptContexts.orderedValue(v);
+        assertArrayEquals(new byte[0], ((PlutusData.BytesData) sorted.entries().get(0).key()).value());
+        assertArrayEquals(B, ((PlutusData.BytesData) sorted.entries().get(1).key()).value());
+        assertArrayEquals(A, ((PlutusData.BytesData) sorted.entries().get(2).key()).value());
+        var tokens = ((PlutusData.MapData) sorted.entries().get(2).value()).entries();
+        assertArrayEquals(new byte[]{1}, ((PlutusData.BytesData) tokens.get(0).key()).value());
+        // Through a whole context, every output's value and the mint come out ordered.
+        PlutusData ctx = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(PlutusData.integer(0))
+                .output(out(OTHER, value(A, B), PlutusData.integer(0))).buildPlutusData();
+        PlutusData ordered = ScriptContexts.ledgerOrdered(ctx);
+        assertEquals(ordered, ScriptContexts.ledgerOrdered(ordered), "idempotent");
+        assertEquals(count(ctx, A), count(ordered, A));
+    }
+}
