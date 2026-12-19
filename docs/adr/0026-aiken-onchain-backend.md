@@ -1,6 +1,6 @@
 # ADR-0026: An optional Aiken on-chain backend for `.jsc` contracts
 
-**Status:** Proposed (r1).
+**Status:** Proposed (r2: responds to review round 1, F1–F10).
 **Date:** 2026-12-20
 **Requested by:** the maintainer (2026-12-20): "an adapter for Aiken, so instead of the JuLC validator, the Aiken
 validator will be generated", as an **optional** adapter, for `.jsc` contracts (option (b) of the discussion: `.jsc`
@@ -17,9 +17,10 @@ plugin and the CLI).
 **Facts** are pinned to `main` at `faf25a12` unless a row says otherwise.
 **Risk:** **high**. The generated Aiken validator is the security boundary of every contract built with it: a
 translation that drops or weakens one of the validator's checks loses funds, and the JVM side would not notice (it runs
-the Java lowering). The design therefore makes the existing JuLC validator the **specification** of the Aiken one (D3),
-refuses what is not ported (D9), and puts the Aiken validator under every existing differential and attack test as a
-new leg (D10).
+the Java lowering). The design therefore makes the existing JuLC validator the **specification** of the Aiken one,
+recorded check by check and consumed as a set (D3a), refuses what is not ported through allow-lists (D9), and puts the
+Aiken validator under every existing differential and attack test as a new leg with verdict equality and a
+no-surviving-mutant rule (D10).
 
 ## 1. Context
 
@@ -33,7 +34,7 @@ An Aiken backend replaces one product of that pipeline, the **validator script**
 this is possible without touching the off-chain side: a hand-written Aiken twin of the `Counter2.jsc` validator,
 written the way a generator would emit it, runs under the unchanged test kit with only `ContractSpec.scriptCborHex`
 swapped, refuses all 60 attacks of the attack suite, agrees with the Java lowering on 1,765 differential cases, and is
-smaller and cheaper than the JuLC script (F12–F15). The cost is elsewhere: the JuLC validator template has many feature
+smaller and cheaper than the JuLC script (F13–F15). The cost is elsewhere: the JuLC validator template has many feature
 paths that each need an Aiken twin with a parity argument, and a few of JuLC's and Aiken's standard types differ in
 semantics though not in encoding (F16).
 
@@ -44,32 +45,38 @@ semantics though not in encoding (F16).
 | F1 | The `.jsc` checker's output is `Ir`: "every name is resolved …, every expression carries its type, its time taint … and its source position, and no node holds Java text. The emitter and the interpreter share nothing but this IR and `Ty`." `JavaEmitter` lowers it to a Java `@StateContract`; `Interpreter` evaluates it. The IR is also written as versioned JSON (`<Name>.ir.json`) beside the generated Java on both build paths, which the JavaScript interpreter reads | `julc-state-dsl/.../v2/Ir.java:11-18`; `JavaEmitter.java:14`; `Interpreter.java`; `julc-state-dsl/.../JscMain.java:898`; ADR-0018 D15 |
 | F2 | The IR leaks Java in two places: a `java:` library call is an `Ir.CallJava(library, fn, args, …)` node whose body is Java (JuLC) source, and each standard-library row (`Std.Binding`) carries its Java target (`targetClass`, `target`, `javaSignature`) next to its `.jsc` name (`module`, `name`), parameter and result types, domain text and policy | `Ir.java:501`, `:551`; `Std.java:38-39`, `:62-110` |
 | F3 | The processor's State IR, `ContractIR`/`TransitionIR`, holds the contract's shape (limits, kinds, `signedBy`, `validAfter`/`validBefore`, payable, funds, params, quorum, owned and keyed types, purposes, …). Its types are Java source text (`ParamIR(name, type, kind)`, `type` = "source text of its type, as the generated code writes it"). `ContractReader` derives and validates the limits: `maxDatumBytes` in [16, 8192], `maxValidityMs` ≥ 60,000, `minAda` from the datum bound and the asset slots | `julc-state-processor/.../ir/ContractIR.java`, `TransitionIR.java`, `ParamIR.java`; `ContractReader.java:220`, `:308-330` |
-| F4 | `ValidatorGenerator` (2,893 lines) writes the JuLC validator; its helpers are the executable form of the validator invariants (ADR-0001 I1–I14 and the later ADRs' checks). The shared withdraw-zero verifiers are referred to by hash only (`MAP_VERIFIER = MapVerifierInfo.hashLiteral()`) | `gen/ValidatorGenerator.java:121`; `gen/MapVerifierInfo.java:33-37` |
-| F5 | The runtime takes a contract's script from `ContractSpec.scriptCborHex` when set (applying params with `Program.applyParams`), else from the validator class through `ValidatorScripts`, which reads `META-INF/plutus/<SimpleName>.plutus.json` **only from the validator class's own location** | `julc-state-runtime/.../StateContractHandle.java:177-183`; `ValidatorScripts.java:27-34`, `:73`, `:82` |
+| F4 | `ValidatorGenerator` (2,893 lines) writes the JuLC validator; its helpers and its inline per-arm conjuncts are the executable form of the validator invariants (ADR-0001 I1–I14 and the later ADRs' checks). Some checks are inline in the spend switch, not helpers: `isNode(id, ownOut, tag) && …`, `isObjectToken(id) && Builtins.constrTag(…) == tag && …`, `isInstanceToken(id) && …`, `isIntentToken(id) && …`, each arm reading the state from `OutputLib.getInlineDatum(ownOut)`. It also declares the validator-owned wire types (`Lifecycle`/`CreateInstance`/`BurnInstance`, `Calls` and its variants, `Holding_<T>`, `Intent`, `Link`, `Remove_<T>`), which the generated client constructs (`new V.CreateInstance(…)`, `new V.BurnInstance()`). The shared withdraw-zero verifiers are referred to by hash only (`MAP_VERIFIER = MapVerifierInfo.hashLiteral()`) | `gen/ValidatorGenerator.java:121`, `:133-235`, `:345-372`; `gen/ClientGenerator.java:125`, `:246`, `:314-319`; `gen/MapVerifierInfo.java:33-37` |
+| F5 | The runtime takes a contract's script from `ContractSpec.scriptCborHex` when set (applying params with `Program.applyParams`), else from the validator class through `ValidatorScripts`, which reads `META-INF/plutus/<SimpleName>.plutus.json` **only from the validator class's own location** and refuses to load a parameterized validator without its parameters | `julc-state-runtime/.../StateContractHandle.java:177-183`; `ValidatorScripts.java:27-34`, `:73`, `:82` |
 | F6 | `StateHarness.of(spec[, params])` evaluates whatever script `StateContractHandle.scriptFor(spec, params)` returns; the output and map verifiers are loaded separately through `ValidatorScripts` | `julc-state-testkit/.../StateHarness.java:77-101`, `:110-117` |
-| F7 | `.jsc` correctness is checked by differential legs: the Java and JavaScript interpreters, the JVM method, the transition program and the validator (`FourWay`, "J3's four legs", plus the JS leg; `FiveWayFuzzTest`). `FourWay.useScript(cborHex)` already swaps the validator leg's script for another build of the contract (used for mutants) | `julc-state-toolchain/src/test/.../FourWay.java:69-80`, `:221-236`; `FiveWayFuzzTest.java:35`; ADR-0018 D15 |
-| F8 | The toolchain (`Toolchain.build`) compiles validators in-process with JuLC and returns each contract's `scriptCborHex`, `scriptHash` and size; the ADR-0020 program manifest binds the transition programs to the **unapplied script** and the description | `julc-state-toolchain/.../Toolchain.java:69-84`, `:698-702`; `Manifests.java:53-58` |
+| F7 | `.jsc` correctness is checked by differential legs: the Java and JavaScript interpreters, the JVM method, the transition program and the validator (`FourWay`, "J3's four legs", plus the JS leg; `FiveWayFuzzTest`). `FourWay` takes the contract's spec from the Gradle build of `examples/dsl`; `FourWay.useScript(cborHex)` already swaps the validator leg's script for another build of the contract (used for mutants) | `julc-state-toolchain/src/test/.../FourWay.java:69-80`, `:193`, `:221-236`; `FiveWayFuzzTest.java:35`; ADR-0018 D15 |
+| F8 | The toolchain (`Toolchain.build`) compiles validators in-process with JuLC and returns each contract's `scriptCborHex`, `scriptHash` and size, with `descriptionJson` and `manifestJson` produced in one pass; the ADR-0020 program manifest binds the transition programs to the **unapplied script** and the description | `julc-state-toolchain/.../Toolchain.java:69-84`, `:698-702`; `Manifests.java:53-58` |
 | F9 | ADR-0018 D1: "`julc-state-dsl` parses and checks a `.jsc` 2 file and emits Java the JOUST processor compiles like hand-written code. No new on-chain construct, no direct UPLC or PIR output, no change to the processor's checks." | `docs/adr/0018-…md:84-91` |
-| F10 | Aiken **v1.1.23** is the compiler the spike used. `aiken export --module M --name F` exports one function as a standalone UPLC program. `aiken-lang/stdlib` **v3.0.0** declares compiler v1.1.19; v4.0.0 (what `aiken new` proposes) declares v1.1.24 | local `aiken --version` → `aiken v1.1.23+8949565`; `aiken export --help`; the spike §6.1 |
-| F11 | `aiken build` needs no network when the project's `build/packages` already holds the locked dependency: with every proxy variable pointed at a closed port, a copy of the spike's project built (stdlib "Fetched 1 package … from cache") | this ADR's author, 2026-12-20, `HTTPS_PROXY=http://127.0.0.1:9 … aiken build -t silent` in a copy of `spikes/aiken/counter2` → 0 errors |
-| F12 | The npm package `@aiken-lang/aiken` (Apache-2.0, published by the Aiken project; versions up to 1.1.24, 1.1.23 included) installs the native binary by a `postinstall` that downloads the platform's release archive; its `bin` is `aiken`. There is no Wasm build of the compiler on npm (`@aiken-lang/aiken-wasm`, `aiken-wasm`: 404) | `npm view @aiken-lang/aiken versions bin license`; `npm pack @aiken-lang/aiken@1.1.23` → `install.js`, `binary-install.js`, `package.json` `scripts.postinstall` |
-| F13 | Spike: the Aiken Counter2 validator under the unchanged test kit. `Dsl2Test`'s Counter2 scenario passes (happy paths, a 2^200 increment, 9 wrong calls refused); `Attacks.assertAllRejected` refuses 60 of 60 (init 21, increment 11, reset 12, close 16); removing the `exact_value` check makes the attack suite fail. Malformed redeemers are refused by both scripts | spike `Counter2AikenTest`; `./gradlew --no-watch-fs :spikes:aiken:test` (rerun by this ADR's author at `7c11a078`: 4 test classes, all pass) |
-| F14 | Spike: encodings are identical. State `Constr 0 [I, B]`; redeemer constructors in declaration order; `Ctx`, `Payout` are `Constr 0` records; `TxOutRef` = Aiken's `OutputReference`; `Option` `Some` = 0, `None` = 1. CCL's script hash equals Aiken's `plutus.json` `hash` once Aiken's `compiledCode` (flat in one CBOR byte string) is wrapped in a second byte string, the form CCL and JuLC's `.plutus.json` use. `Program.applyParams` gives the same hash as `aiken blueprint apply` on a probe validator | spike §3, §6.2, §6.3 |
-| F15 | Spike: each transition exported with `aiken export` and run on JuLC's VM agrees with the Java method on 1,765 cases (576 refused on both sides); Aiken transition programs with the engine's four-argument interface agree with the JuLC ones on 40 calls. Script 3,301 vs 4,319 bytes on chain (−24 %); CPU −14 % to −19 %, memory −19 % to −27 % on every happy path (Aiken built `-t silent`). Each trace level gives a different script hash | spike §5 |
-| F16 | Spike: semantic gaps. `JulcMap` is an association list (insert prepends, duplicates stay; canonical order kept by `SortedMaps`), Aiken's `Dict` is sorted and unique; `.jsc`'s byte bindings have JOUST-defined domains (`BytesAdapter`), while Aiken's `bytearray.slice` takes an inclusive end index. `aiken check`/`build` print compile errors only to a terminal (piped: exit 1, no message) | spike §6.9, §7.2 |
+| F10 | Aiken **v1.1.23** is the compiler the spike used. `aiken export --module M --name F` exports one function as a standalone UPLC program. `aiken-lang/stdlib` **v3.0.0** declares compiler v1.1.19; v4.0.0 (what `aiken new` proposes) declares v1.1.24. The v1.1.23 binary has no `ExpModInteger` builtin; it has quotient/remainder and the bitwise builtins | local `aiken --version` → `aiken v1.1.23+8949565`; `aiken export --help`; the spike §6.1; the strings of the binary (M1 plan, 2026-12-20) |
+| F11 | `aiken build` needs no network when the project's `build/packages` already holds the locked dependency: with every proxy variable pointed at a closed port, a copy of the spike's project built (stdlib "Fetched 1 package … from cache"). The same hash came out with another project name, version, directory and an empty `HOME` | this ADR's author and the round-1 reviewer, 2026-12-20, `HTTPS_PROXY=http://127.0.0.1:9 … aiken build -t silent` in copies of `spikes/aiken/counter2` → 0 errors, hash `f9ef187e…0fd5` |
+| F12 | The npm package `@aiken-lang/aiken` (Apache-2.0, published by the Aiken project; versions up to 1.1.24, 1.1.23 included) installs the native binary by a `postinstall` that downloads the platform's release archive (not covered by npm's lock file); its `bin` is `aiken`. There is no Wasm build of the compiler on npm (`@aiken-lang/aiken-wasm`, `aiken-wasm`: 404) | `npm view @aiken-lang/aiken versions bin license`; `npm pack @aiken-lang/aiken@1.1.23` → `install.js`, `binary-install.js`, `package.json` `scripts.postinstall` |
+| F13 | Spike: the Aiken Counter2 validator under the unchanged test kit. `Dsl2Test`'s Counter2 scenario passes (happy paths, a 2^200 increment, 9 wrong calls refused); `Attacks.assertAllRejected` refuses 60 of 60 (init 21, increment 11, reset 12, close 16); removing the `exact_value` check makes the attack suite fail. Malformed redeemers (three shapes) are refused by both scripts | spike `Counter2AikenTest`; `./gradlew --no-watch-fs :spikes:aiken:test` (rerun at `7c11a078` by this ADR's author and the round-1 reviewer: 4 test classes, 7 tests, all pass) |
+| F14 | Spike: encodings are identical. State `Constr 0 [I, B]`; redeemer constructors in declaration order; `Ctx`, `Payout` are `Constr 0` records; `TxOutRef` = Aiken's `OutputReference`; `Option` `Some` = 0, `None` = 1; the blueprint and the JOUST description agree on constructor indices, field order and data types (titles differ). CCL's script hash equals Aiken's `plutus.json` `hash` once Aiken's `compiledCode` (flat in one CBOR byte string) is wrapped in a second byte string, the form CCL and JuLC's `.plutus.json` use. `Program.applyParams` gives the same hash as `aiken blueprint apply` on a probe validator | spike §3, §6.2, §6.3 |
+| F15 | Spike: each transition exported with `aiken export` and run on JuLC's VM agrees with the Java method on 1,765 cases (576 refused on both sides); Aiken transition programs with the engine's four-argument interface agree with the JuLC ones on 40 calls. Script 3,301 vs 4,319 bytes on chain (−24 %); CPU −14 % to −19 %, memory −19 % to −27 % on every happy path (Aiken built `-t silent`). Each trace level gives a different script hash (silent `f9ef18…`, compact `9562a4…`) | spike §5; compact hash reproduced by the round-1 reviewer |
+| F16 | Spike and review: semantic and tooling gaps. `JulcMap` is an association list (insert prepends, duplicates stay; canonical order kept by `SortedMaps`), Aiken's `Dict` is sorted and unique; `.jsc`'s byte bindings have JOUST-defined domains (`BytesAdapter`), while Aiken's `bytearray.slice` takes an inclusive end index; Aiken's `/` floors where `.jsc`'s truncates. `aiken check`/`build` print compile errors and warnings only to a terminal (piped: exit 1, no message; `aiken check` writes nothing to stdout on a compile error). An unused `let` holding a check compiles with exit 0 and fails with `aiken build -D` (deny warnings) | spike §6.9, §7.2; the round-1 reviewer's probes at v1.1.23 |
+| F17 | The processor writes each contract's description in round 1 (`describe`, `Filer.createResource(CLASS_OUTPUT, …)`), recognises `.jsc` output only for libraries, by a Javadoc marker kept equal to the dsl's by a test, and reads only the options `joust.traces`, `joust.jsMode`, `joust.transitions` | `julc-state-processor/.../JoustProcessor.java:43-63`, `:100-119` |
+| F18 | Description consumers scan `META-INF/joust/` non-recursively and take every `*.json` there as a description: the dev host (`META-INF/joust/[^/]+\.json`, title = resource name), `joust-gen` (`META-INF/joust/*.json`), the playground | `julc-state-host/.../Launch.java:61`, `Contracts.java:82`; `js/state-client/bin/joust-gen.js:3`; `js/joust/src/playground/gradle.js:505-536` |
 
 ## 2. Threat model and trust assumptions
 
 - **What is at stake.** Under the Aiken backend the Aiken script *is* the contract on chain. The JVM method, the
   transition program and the client all run the Java lowering (D2), so an Aiken validator that accepts more than the
   JuLC one would not be noticed by any off-chain check. The adversary is anyone who builds a transaction against the
-  script (as in ADR-0001 §2): every check the JuLC validator makes must hold in the Aiken one.
+  script (as in ADR-0001 §2), including with ill-typed redeemers and datums: every check the JuLC validator makes must
+  hold in the Aiken one, and the Aiken validator must never accept what the JuLC one refuses (I2).
 - **Trusted:** the Aiken compiler at the pinned version, the pinned Aiken stdlib, the JOUST Aiken support library
   (hand-written, reviewed, shipped with JOUST, D4), the developer's machine and toolchain (as for JuLC today), and, as
   JOUST already assumes, the chain provider and the wallet.
 - **Supply chain.** The compiler is a native binary the developer installs (directly, or through the
-  `@aiken-lang/aiken` npm package, which downloads it at install, F12). JOUST does not download compilers; it checks
-  the version it runs (D5). The stdlib is vendored by JOUST with a SHA-256 pin and never fetched at build time (D5, F11).
+  `@aiken-lang/aiken` npm package, whose `postinstall` download npm's lock file does not cover, F12). JOUST does not
+  download compilers. It checks the version the binary reports and **records** the SHA-256 of the binary it ran in the
+  build record (D5); it does not pin per-platform digests in r2, so a binary that lies about its version is caught only
+  by a reader of the record or by the reproducibility check against the recorded fixture hashes (I4). The stdlib is
+  vendored by JOUST with a tree hash and never fetched at build time (D5, F11).
 - **Not a goal:** defending against a malicious Aiken compiler, or a developer who edits the generated Aiken (the
   generated project is an output, rebuilt from the `.jsc` on every build; a hand-edit is overwritten).
 
@@ -80,11 +87,14 @@ semantics though not in encoding (F16).
 A build chooses its on-chain backend: **`julc`** (the default, today's behaviour) or **`aiken`**.
 
 - Gradle: `joust { onchain = 'aiken' }` (the plugin, ADR-0017 D1). npm: `"onchain": "aiken"` in `joust.config.json`.
-  The JOUST build's own test modules may also pass the processor option directly.
+  The JOUST build's own modules pass the same settings to `generateJsc` and the processor directly (D6).
 - Under `aiken`, every `.jsc` contract of the build gets an Aiken validator. **Java `@StateContract`s are not
   affected**: they keep JuLC, in any build. A build may mix them (a Java contract and a `.jsc` one), since contracts
   refer to each other only through hashes and data (ADR-0011).
-- The choice is build-wide in r1. A per-contract choice is Q1.
+- **What selects the Aiken path for a contract is the generated source itself** (D3a): `generateJsc` under `aiken`
+  marks the Java it writes, and the processor builds an Aiken validator for exactly the marked contracts. A marked
+  contract is never built with JuLC.
+- The choice is build-wide in r2. A per-contract choice is Q1.
 - No silent fallback (I7): a contract the Aiken backend cannot build fails the build with a JSC14xx diagnostic (D9);
   it is never built with JuLC instead.
 
@@ -95,11 +105,12 @@ Under `aiken` the `.jsc` file is lowered twice, from the same checked `Ir`:
 1. **To Java, as today** (ADR-0018 D1). The processor still reads the generated `@StateContract` and generates the
    client, the description, the transition programs and the dev-host and service adapters. Off-chain, a contract built
    with the Aiken backend is the same contract as one built with JuLC: same Java API, same TypeScript client, same
-   description, same transition programs run by the engine (ADR-0020), same redeemers and datums on the wire.
+   description (but for the backend field of D6), same transition programs run by the engine (ADR-0020), same
+   redeemers and datums on the wire.
 2. **To Aiken**, for the validator only (D3).
 
 The only off-chain differences are the script bytes, everything that follows from its hash (policy id, addresses, the
-ADR-0020 manifest's script binding), and a backend record in the build outputs (D6).
+ADR-0020 manifest's script binding), the description's `x-joust.onchain` field, and the build record (D6).
 
 ADR-0018 D1 is amended accordingly: for builds that choose `aiken`, the processor's JuLC validator is not the
 deployed script; the Java lowering is otherwise unchanged and still the source of every off-chain artefact. JOUST
@@ -114,88 +125,153 @@ two lowerings, which D10 checks on every differential vector. Aiken transition p
 Two generators, each the sibling of an existing one, so that each reads exactly what its twin reads:
 
 - **`AikenEmitter`** (in `julc-state-dsl`, beside `JavaEmitter`, over `Ir`): the contract's own types (state, records,
-  enums, the params record, events), its functions, and one Aiken function per init, action, destroy, owned and keyed
-  method, invariant and purpose handler, with the same arguments and result as the Java method the `JavaEmitter`
-  writes. It writes them as `lib/<contract path>/types.ak` and `lib/<contract path>/transitions.ak`, plus a **binding
-  file** `<Name>.aiken.json`: for each Java type and method of the lowered contract, the Aiken type and function that
-  stand for it. Standard-library calls go through the support library's adapters (D4), keyed by the binding's `.jsc`
-  identity `(module, name)`, never by its Java target (F2).
+  enums, the params record, events), its functions, its checked-input functions, and one Aiken function per init,
+  action, destroy, owned and keyed method, invariant and purpose handler, with the same arguments and result as the
+  Java method the `JavaEmitter` writes, and the same `require` and `#…` message keys (one shared table in the dsl
+  produces the keys for both emitters, so the JuLC output does not change). It writes
+  `lib/<contract path>/types.ak`, `lib/<contract path>/transitions.ak` and the **binding file** (D3a).
+  Standard-library calls go through the support library's adapters (D4), keyed by the binding's `.jsc` identity
+  `(module, name)`, never by its Java target (F2). Its walk is an exhaustive `switch` over the sealed `Ir` node types
+  with no `default` (D9).
 - **`AikenValidatorGenerator`** (in `julc-state-processor`, beside `ValidatorGenerator`, over `ContractIR`): the
-  validator itself (`validators/<contract>.ak`, one multi-handler `validator` with `mint`, `spend` and the purposes the
-  contract has, and `else(_) { fail }`), so that policy id = script hash = address credential as under JuLC. It takes
-  the contract's *shape* from `ContractIR` (limits, kinds, modifiers, storage, purposes; F3, the same values JuLC's
-  validator uses, derived and validated once by `ContractReader`) and the *Aiken names of types and functions* from the
-  binding file, since `ContractIR`'s types are Java text.
+  validator (`validators/<contract>.ak`, one multi-handler `validator` with `mint`, `spend` and the purposes the
+  contract has, and `else(_) { fail }`), so that policy id = script hash = address credential as under JuLC, **and the
+  validator-owned wire types** of F4 (`Lifecycle`, `Calls` and its variants, `Holding_<T>`, `Intent`, `Link`,
+  `Remove_<T>`), in `ValidatorGenerator`'s constructor order and field order (`seed`, params, then `ctx`; `into` at
+  field 0 of a move; the object id at field 0 of an `@Admits` action). It takes the contract's *shape* from
+  `ContractIR` (limits, kinds, modifiers, storage, purposes; F3, the values JuLC's validator uses, derived and
+  validated once by `ContractReader`), and every *Aiken type and function name* from the binding file, so the
+  processor never parses Java type text.
+- **The state is read from the own input's inline datum**, explicitly, as JuLC's validator does (F4): the generated
+  `spend` handler ignores its datum argument (which Plutus V3 also fills from a witnessed datum hash) and fails when
+  the own input has no inline datum. The same holds for every token kind (instances, objects, intents, keyed nodes).
+- **The validator class under `aiken`** is a *holder*: `ValidatorGenerator`'s redeemer and holding declarations and
+  its constants, with no JuLC validator annotation and no entrypoints, so the client compiles unchanged (it constructs
+  the nested records, F4) and JuLC compiles no validator for the contract. `ValidatorGenerator` gains a method that
+  writes this holder from the same declarations; its JuLC output stays byte-identical (the existing hash and fixture
+  tests guard it).
 
-`ValidatorGenerator` is the **specification**: each check it writes for a contract has one Aiken counterpart, a
-support-library function with the same name and the same documentation (the spike's `lib/joust/*` does this for the
-checks Counter2 uses), and the generated Aiken validator is the same conjunction of checks per arm. A table in the code
-(`AikenValidatorGenerator`'s check map) names, for each JuLC helper, its Aiken twin or "not ported"; a contract whose
-`ContractIR` needs a helper that is not ported is refused (D9). The JuLC generator is not rewritten or generalised:
-reuse is of its State IR, its check list and its tests, not of its templates.
+`ValidatorGenerator` is the **specification**, and the Aiken validator must be the same conjunction of checks per arm
+(D3a). The JuLC generator is not rewritten or generalised: reuse is of its State IR, its declarations, its recorded
+check list and its tests, not of its templates. Alternatives in §5.
 
-Alternatives in §5.
+### D3a. The binding file and the recorded check list (new in r2)
+
+- **Selector and binding.** Under `aiken`, `generateJsc` writes, per contract, `<fqcn>.aiken.json` into a dedicated
+  output directory (not a source directory), and marks the generated Java's Javadoc with the backend and the SHA-256
+  of that binding file (a marker like the library marker of F17, kept equal to the dsl's by a test). The processor
+  (option `joust.aiken.emitted=<dir>`, a declared input of the compile task) builds an Aiken validator for exactly the
+  marked contracts, refuses a marked contract whose binding file is missing or whose hash differs (so a stale binding
+  from an earlier `generateJsc` cannot pair with newer Java), and refuses a binding file for an unmarked contract.
+- **Binding schema** (versioned): the contract's Aiken module path; per Java type that appears in the contract's
+  records, state, params, events and method signatures, its Aiken type expression (including built-in generics, so
+  `JulcList<Counter2.Foo>` has an entry); per method, the Aiken function and its full signature by parameter position,
+  with the Java parameter names it stands for. The processor checks the binding against `TransitionIR` (names, order,
+  `hasCtx`, return kind) and fails with an internal error on a mismatch.
+- **Recorded check list.** `ValidatorGenerator` records, per contract and per arm (mint create, mint burn, each spend
+  variant, each purpose), the ordered identifiers of the checks it emits: helpers and inline conjuncts alike (for
+  example `kind:instance`, `kind:object`, `tag:<T>`, `seedSpent`, `mintsExactlyOne`, `continues`, `signed:<field>`,
+  `after:<field>`, `allocated`, `paid`). Recording does not change its output text. `AikenValidatorGenerator` consumes
+  exactly that set: for each identifier it emits the Aiken twin (a support-library function or an inline conjunct of
+  the same name), and it refuses (JSC1400) any identifier it has no twin for. I3 is then a set equality between the
+  recorded list and the list the Aiken generator reports having emitted, tested over every example and every fuzzed
+  contract.
+- **Allow-lists.** `AikenValidatorGenerator` names every component of `ContractIR`, `TransitionIR` and their nested
+  records as *supported* or *refused*; a test reflects over the record components and fails on any component it does
+  not name, so a property added for JuLC later cannot pass through unnoticed.
 
 ### D4. The JOUST Aiken support library
 
-The Aiken counterparts of the validator's helpers and of the `.jsc` standard library's adapters are **hand-written
+The Aiken counterparts of the validator's checks and of the `.jsc` standard library's adapters are **hand-written
 Aiken**, reviewed like `julc-state-api`, shipped by JOUST and versioned with it, in a new module
 **`julc-state-aiken`** (resources: the support library `lib/joust/*.ak`, the vendored stdlib; Java: the project
-assembler, the compiler runner and the script hand-off of D5 and D6).
+assembler, the compiler runner, the blueprint reader and the script hand-off of D5 and D6). It depends on neither the
+dsl nor the processor.
 
 - Each generated Aiken project gets a **copy** of the support library (`lib/joust/…`), so the project is hermetic and
   can be read, audited and rebuilt with `aiken build` alone. Q3 asks whether to publish it as an Aiken package as well.
 - **Semantics follow JOUST, not Aiken's defaults.** Where Aiken's standard functions differ from JuLC's (F16), the
   support library implements JOUST's meaning: a `.jsc` `Map` is the canonical association list JuLC uses (not Aiken's
-  `Dict`); the byte adapters have `BytesAdapter`'s domains and failures; integer division and modulo follow the
-  written semantics (`docs/reference/jsc-2-semantics.md`). Each adapter is tested against the semantics' vectors and
-  the interpreters (D10).
+  `Dict`); the byte adapters have `BytesAdapter`'s domains, failures and messages; `/` and `%` are
+  `quotient_integer`/`remainder_integer` (truncation), never Aiken's flooring `/`; `expMod`, which has no builtin in
+  v1.1.23 (F10), is a square-and-multiply with the same domain and failures as the JVM adapter. Each adapter is tested
+  against the written semantics' vectors and the interpreters (D10).
+- Under `-Pjoust.traces` each support-library check traces the **same check name** JuLC's traced validator does
+  (`debug.check(ok, name)`, the twin of JuLC's `check`), so a refusal names the failing check on both backends.
 - The support library holds no contract-specific code; the generated files hold no hand-written check logic beyond
-  calls into it (the spike's validator is thin glue over `lib/joust`).
+  calls into it.
 
-### D5. Pinned, hermetic, reproducible Aiken builds
+### D5. Pinned, hermetic, strict, reproducible Aiken builds
 
-- **Compiler:** exactly the version JOUST pins (r1: **v1.1.23**, F10). The build runs `aiken --version` and refuses any
-  other version (JSC1401) with the install instruction. The binary is found as `-Pjoust.aiken=<path>` / the
-  `JOUST_AIKEN` environment variable / `aiken` on `PATH` (Gradle), or `node_modules/.bin/aiken` / `PATH` (npm, D11).
-- **Stdlib:** `aiken-lang/stdlib` pinned (r1: **v3.0.0**, F10), **vendored** in `julc-state-aiken` with its SHA-256,
-  copied into the project's `build/packages` with the lock entry before `aiken build`, so no build fetches anything
-  (F11). The copy is checked against its hash first.
+- **Compiler:** exactly the version JOUST pins (r2: **v1.1.23**, F10). The build runs `aiken --version` and refuses any
+  other version (JSC1401) with the install instruction (`aikup`, or `npm i -D @aiken-lang/aiken@1.1.23`). The binary is
+  found as `-Pjoust.aiken=<path>` / the `JOUST_AIKEN` environment variable / `aiken` on `PATH` (Gradle), or
+  `node_modules/.bin/aiken` / `PATH` (npm, D11). JOUST writes the generated `aiken.toml`'s `compiler` field itself and
+  checks it equals the pin. The SHA-256 of the binary that ran is recorded (D6); digests are not pinned (§2).
+- **Stdlib:** `aiken-lang/stdlib` pinned (r2: **v3.0.0**, F10), **vendored** in `julc-state-aiken` from the tag's git
+  tree (the tag's commit pinned), with a **tree hash** (SHA-256 over the sorted `(path, sha256(file))` pairs; a GitHub
+  tarball is not byte-stable). It is checked against the hash (JSC1403) and copied with its lock entry into the
+  project's `build/packages` before `aiken build`, which then fetches nothing (F11); the runner also points every proxy
+  variable at a closed port, so an attempted fetch fails instead of succeeding silently.
+- **Strict:** generated projects build with `--deny` (`-D`): a warning (an unused `let`, an unused argument) fails the
+  build (F16). This holds for the support library too.
 - **Trace level:** a deployable build is `-t silent`. `-Pjoust.traces` (the existing debug switch) builds `-t compact`
   instead; the `fail` messages are the same `require` keys the Java lowering uses, so a trace maps to its `.jsc` site
-  through the existing message map. Since each trace level gives a different hash (F15), the level is part of the
-  build record (D6).
-- **Errors:** the runner captures the compiler's diagnostics (`aiken check`'s JSON report, and the compiler's text under
-  a pseudo-terminal where needed, F16) and reports them with the generated file and line. A compile error in generated
-  Aiken is a JOUST bug and says so.
+  through the existing message map, and check names trace as in D4. Since each trace level gives a different hash
+  (F15), the level is part of the build record (D6).
+- **Errors (JSC1404):** a compile error in generated Aiken is a JOUST bug and says so. Since the compiler prints
+  diagnostics only to a terminal (F16), the runner re-runs the failing command under a pseudo-terminal where the
+  platform offers one (`script` on macOS and Linux) and reports its text; elsewhere JSC1404 names the kept project
+  directory and the command to re-run in a terminal. The project is kept for inspection either way.
 - **Reproducibility:** the same `.jsc`, JOUST version, compiler, stdlib and trace level give the same script hash on
-  every machine (I4); the examples' hashes are recorded in fixtures, as for JuLC.
+  every machine (I4); the examples' hashes are recorded in fixtures (`fixtures/aiken/*.json`), as for JuLC.
 
-### D6. The script hand-off: the rest of JOUST sees one script per contract
+### D6. The script hand-off and the order of products
 
-Aiken writes `plutus.json`; JOUST takes the validator's `compiledCode`, wraps it once more (F14), and hands it over as
-the contract's script exactly where JuLC's would be:
+**Order of products, on both paths:** the generated Java and the Aiken sources (D3), then the Aiken script, then the
+script hand-off file and the build record, then (toolchain) the ADR-0020 manifest over that script. The description
+does not depend on the script: its `x-joust.onchain` field holds only `{"backend": "aiken"}`, written from the
+contract's marker, so the processor keeps writing it in round 1 (F17). The script hash lives in the build record and
+the hand-off file, never in the description (for a parameterized contract the unapplied hash is neither the policy id
+nor an address).
 
-- **Gradle:** the processor, under `aiken`, generates the validator class as a plain holder (no JuLC validator
-  annotation, so JuLC does not compile it), and the Aiken build writes `META-INF/plutus/<Name>Validator.plutus.json`
-  into the same class-output location, so `ValidatorScripts`' location rule (F5) finds exactly one script, the Aiken
-  one. The Aiken build runs as part of `compileJava` (after the processor has written the validator source), so its
-  output is that task's output.
-- **Toolchain:** `Toolchain.build` returns the generated Aiken project for each such contract; the caller (Gradle's
-  toolchain path, the npm CLI) builds it with the pinned compiler and passes the scripts back, and the toolchain then
-  fills in `scriptCborHex`, `scriptHash` and size and writes the ADR-0020 manifest over that script (F8).
-- **Build record:** beside the script, `META-INF/joust/<pkg>.<Name>.aiken.json` records `{backend: "aiken", compiler,
-  stdlib (version, sha256), supportLibrary (JOUST version, sha256), traceLevel, scriptHash}`. The description gains an
-  `x-joust.onchain` field with the same backend and hash, so the JS client and the dev host can show which backend
-  built a contract; nothing else in the description changes (I6).
+- **Gradle (the processor builds the script).** The processor builds the Aiken project in its last round
+  (`processingOver`), after every round has written its holders and Aiken sources: it assembles the project
+  (`julc-state-aiken`), runs the pinned compiler, and writes the hand-off file and the build record through the
+  `Filer` into `CLASS_OUTPUT`, beside the holder class, so `ValidatorScripts`' location rule (F5) finds exactly one
+  script, the Aiken one, in directories and jars alike. This works for any build tool that runs the processor (Gradle,
+  Maven, plain javac), and keeps the compile task's outputs its own. The compile task declares the Aiken inputs: the
+  binding directory, the compiler's path and reported version (a value source that runs `aiken --version`), `onchain`
+  and the trace level; the support library and stdlib digests are inputs through the `julc-state-aiken` jar on the
+  processor path. A changed compiler, `JOUST_AIKEN` or `-Pjoust.traces` therefore re-runs the compile and cannot leave
+  a stale script behind an up-to-date task. An IDE's own compile that runs the processor without the Aiken options
+  fails on the first marked contract with JSC1401 (no compiler configured); one that does not run the processor
+  produces a holder with no script, which `ValidatorScripts` refuses at load. Process execution lives in the
+  processor only, never in `JoustGenerators` (shared with the toolchain's Web Image).
+- **Toolchain (two phases).** `Toolchain.build(files, options)` with `onchain = aiken` returns, for each `.jsc`
+  contract, everything but the script: the generated Java and client, the description, the transition programs, and
+  the Aiken project as a file map, with `scriptCborHex`, `scriptHash`, size and manifest empty. Its caller builds each
+  project with the pinned compiler (D5) and calls `Toolchain.attachScripts(result, compiledCodeByValidator)`, which
+  wraps each script (F14), fills in `scriptCborHex`, `scriptHash` and size, applies the size limits (D7) and writes
+  the ADR-0020 manifest over the attached script. A test checks that the toolchain's and Gradle's outputs agree under
+  `aiken`, as `ToolchainParityTest` does for JuLC.
+- **The hand-off file** is JuLC's `.plutus.json` schema exactly (`META-INF/plutus/<Name>Validator.plutus.json`, read by
+  `ValidatorScripts`): type `PlutusScriptV3`, the double-wrapped `cborHex` (F14), the hash, the size, the validator's
+  class name, and the single `PARAMS` parameter when the contract has `@Params`, so `ValidatorScripts.load` keeps
+  refusing a parameterized validator without its parameters (F5).
+- **The build record** is `META-INF/joust/onchain/<pkg>.<Name>.json`, outside the description namespace (F18:
+  consumers scan `META-INF/joust/` non-recursively): `{backend: "aiken", compiler: {version, sha256}, stdlib: {version,
+  treeHash}, supportLibrary: {joustVersion, treeHash}, traceLevel, scriptHash}`.
 
 The runtime, the test kit, the dev host, the prepare service and the JS client need no change for the script itself
-(F5, F6).
+(F5, F6); a test checks that description consumers ignore the build record.
 
-### D7. Size limits per backend
+### D7. Size and budget per backend
 
 The script-size checks (ADR-0008, the toolchain's over-limit refusal) apply to the script actually deployed, so under
-`aiken` they measure the Aiken script. A contract may fit under one backend and not the other.
+`aiken` they measure the Aiken script. A contract may fit under one backend and not the other. Aiken checks the full
+shape of a typed redeemer on entry (D10, I2), a cost paid on every spend that grows with the redeemer; each milestone
+reports the size and budget of its ported contracts on both backends.
 
 ### D8. What stays JuLC under the Aiken backend
 
@@ -205,34 +281,59 @@ The script-size checks (ADR-0008, the toolchain's over-limit refusal) apply to t
 - **`java:` libraries** (`Ir.CallJava`, F2) cannot be lowered to Aiken: a contract that imports one is refused under
   `aiken` (JSC1402). Q6.
 - **Governors and other plain JuLC validators** of the build (ADR-0015 M3) stay JuLC.
+- **Composition across backends** (a JuLC contract and an Aiken contract through `Compose`, deposits and `reads`) is
+  supported and tested (D10): contracts meet only through hashes and data.
 
-### D9. Features grow by milestone; what is not ported is refused
+### D9. Features grow by milestone; what is not ported is refused, through allow-lists
 
 Each milestone (§8) ports a set of `.jsc` features. A contract under `aiken` that uses a feature not yet ported is
 refused at build time with **JSC1400** ("… is not supported by the Aiken backend yet; build with `onchain = julc`"),
-naming the feature and the site. The checker decides features from the `Ir`; the processor's check map (D3) is a
-second gate on the `ContractIR` side, so a feature missed by one is caught by the other. Diagnostic codes JSC1400–1419
-are reserved for the backend (§7).
+naming the feature and the site. There are two gates, both allow-lists:
+
+- **dsl:** `AikenEmitter`'s walk (and the gate in front of it, which runs before any file is written) is an exhaustive
+  `switch` over the sealed `Ir` statement, expression and type nodes with no `default`, plus an explicit list of
+  supported method kinds, modifiers, program-level features and `(module, name)` standard-library rows; a new IR node
+  or row does not compile, or is refused, until it is classified.
+- **processor:** the recorded check list (D3a) is consumed as a set, and every `ContractIR`/`TransitionIR` component
+  is classified (D3a). An identifier or component with no Aiken twin is JSC1400.
+
+Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
 
 ### D10. Verification: the Aiken validator is a leg of every existing test
 
-- **A new differential leg.** Every `FourWay`/`FiveWayFuzzTest` contract that builds under `aiken` also runs its
-  validator leg against the Aiken script (`FourWay.useScript`, F7): the Aiken validator must accept exactly what the
-  JuLC validator and the interpreters accept, on every vector, including the fuzzed ones.
-- **Attacks on both scripts.** Every example that builds under both backends runs its harness scenarios and
-  `Attacks.assertAllRejected` against both. A mutation check per milestone: removing a check from the Aiken support
-  library must make some attack or vector fail (F13 did this for `exact_value`).
+- **Where the Aiken script comes from.** A twin module, `examples:dsl-aiken`, builds the `.jsc` contracts of the
+  milestone with `onchain = aiken` (the same files, synced from `examples/dsl`, never on a shared class path with it:
+  same simple names and script resources). Its scenario and port tests run there. `FourWay` takes the Aiken script of
+  a contract from that module's output by file path and runs its validator leg against both scripts
+  (`FourWay.useScript`, F7). From M2, `FiveWayFuzzTest`'s generated contracts get their Aiken scripts through the
+  toolchain's two phases (D6), one `aiken build` per generated contract (about 0.2 s for Counter2).
+- **Verdict equality.** Every transaction the harness evaluates in these tests (scenarios, attacks, `FourWay` and
+  fuzz vectors) is evaluated by both scripts, and the verdicts must be equal (I2). Attack and vector counts are
+  reported per contract and must be equal on both scripts.
+- **Ill-typed data.** The fuzz vectors gain ill-typed redeemers and datums (an unused field of the wrong type, a
+  trailing field, an unknown constructor); there the rule is "Aiken accepts ⇒ JuLC accepts" (I2).
+- **No surviving mutant.** Every support-library check function and every generated per-arm conjunct has a mutant (the
+  check replaced by `True`, or the conjunct dropped) that some attack or vector kills; a milestone cannot exit with a
+  surviving mutant. This extends the JuLC side's per-guard mutants (`FourWay.mutants`) to the Aiken leg.
+- **Check-list set equality** (I3) over every example and fuzzed contract (D3a).
+- **Static wire check** (I1). For every type of every Aiken-built contract, Aiken's `plutus.json` blueprint and the
+  JOUST description agree on constructor indices, field order and data types (titles ignored); no vector is needed.
 - **Adapters against the semantics.** Each support-library adapter runs the written semantics' vectors (hand-written,
-  independent of the code under test) through `aiken export` and compares with the interpreters.
-- **Aiken's own tests.** The generated project carries `aiken check` tests for its transitions (the spike's nine), run
-  by the build; they help an Aiken reader and are not the parity evidence.
-- **On a real ledger.** Each milestone runs at least one DevKit end-to-end test per new feature family with the Aiken
-  script (the existing devnet tests, script swapped).
+  independent of the code under test) through `aiken export` and compares with the interpreters and the JVM adapters.
+- **Aiken's own tests.** The generated project carries `aiken check` tests for its transitions; they help an Aiken
+  reader and are not the parity evidence.
+- **On a real ledger.** Each milestone runs a DevKit end-to-end test per feature family it ports, with the Aiken script.
+- **Cross-backend composition.** One example per composition family (deposits and `reads` in M2, `Compose` and moves in
+  M3) with one contract on each backend.
+- **No silent skip.** Without a compiler, Aiken tests are skipped with a notice and `examples:dsl-aiken` is left out,
+  so the default build stays green. Under `-Pjoust.aiken.required=true` a missing or wrong compiler fails the build;
+  CI's Aiken job and the release workflow set it, install the pinned compiler (`npm i -g @aiken-lang/aiken@1.1.23`),
+  record its SHA-256, and assert that a non-zero number of Aiken legs ran (a test that counts them per milestone).
 
 ### D11. npm projects
 
-`joust build` with `"onchain": "aiken"` runs the toolchain engine as today, then the pinned `aiken` (from the
-project's `@aiken-lang/aiken` dev dependency at the pinned version, or `PATH`; F12), then hands the scripts back (D6).
+`joust build` with `"onchain": "aiken"` runs the toolchain engine (phase one), the pinned `aiken` (from the project's
+`@aiken-lang/aiken` dev dependency at the pinned version, or `PATH`; F12), then `attachScripts` (D6).
 `create-joust --onchain aiken` adds the dependency and the config line. In a page or worker (the browser engine, the
 playground) there is no Aiken compiler (F12): an `aiken` build there is refused with a message (Q5); the runtime
 engine itself is unaffected, since it never compiles validators.
@@ -241,14 +342,14 @@ engine itself is unaffected, since it never compiles validators.
 
 | # | Invariant | Decisions | Checked by |
 |---|---|---|---|
-| I1 | **Wire identity.** For every type of a contract, the Aiken validator decodes and produces exactly the Plutus data the Java lowering, the runtime and the JS codec use (ADR-0018 D5, the ABI manifest) | D2, D3 | every leg runs the generated client's data; the ABI manifest is backend-independent |
-| I2 | **Acceptance parity.** On every differential and fuzz vector, the Aiken validator accepts iff the JuLC validator accepts and the interpreters' outcome is acceptance | D3, D10 | the Aiken leg in `FourWay`/`FiveWayFuzzTest` |
-| I3 | **Check-list parity.** Every check the JuLC validator makes for a contract has its Aiken counterpart in the Aiken validator; a check with no counterpart makes the build fail (no silent drop) | D3, D9 | the check map; a test per ported helper; the per-milestone mutation check |
-| I4 | **Pinned and reproducible.** The build makes no network access; it runs only the pinned compiler with the vendored stdlib (hash-checked) and the trace level recorded; equal inputs give equal script hashes on any machine | D5 | a clean-directory build twice compared; an offline build test; recorded fixture hashes |
-| I5 | **One script per contract.** Under `aiken`, the runtime class path and the toolchain output hold exactly one script per `.jsc` contract, the Aiken one; JuLC's validator for it is neither compiled nor shipped | D6 | `checkPlutusResources`; a test that loads the script through `ValidatorScripts` and compares with `plutus.json` |
-| I6 | **Off-chain unchanged.** For the same `.jsc`, the clients, the description (except `x-joust.onchain`), the ABI and the transition programs are identical under both backends | D2, D6 | a build comparison test over the examples |
-| I7 | **Fail closed.** A missing or wrong compiler, a stdlib hash mismatch, an unported feature, a `java:` import, or a compile error stops the build; nothing falls back to JuLC | D1, D5, D8, D9 | negative build tests per case |
-| I8 | **Same refusal keys.** With traces, an Aiken refusal's message is the same `require` key the JVM reports, and maps to the same `.jsc` site | D5 | a test per milestone over the examples' refusals |
+| I1 | **Wire identity.** For every type of a contract, the Aiken validator decodes and produces exactly the Plutus data the Java lowering, the runtime and the JS codec use (ADR-0018 D5, the ABI manifest) | D2, D3 | the static blueprint-vs-description check over every type; every leg runs the generated client's data |
+| I2 | **Acceptance parity.** On well-typed data (every scenario, attack, differential and fuzz vector), the Aiken validator's verdict equals the JuLC validator's and the interpreters'. On arbitrary data, the Aiken validator accepts only what the JuLC validator accepts | D3, D10 | verdict equality in `examples:dsl-aiken`, the Aiken leg of `FourWay`/`FiveWayFuzzTest`; ill-typed fuzz vectors |
+| I3 | **Check-list parity.** The checks the Aiken validator emits per arm equal, as a set, the checks `ValidatorGenerator` records for that arm; an identifier with no Aiken twin fails the build (no silent drop) | D3a, D9 | set equality over every example and fuzzed contract; the component-classification test; no surviving mutant |
+| I4 | **Pinned and reproducible.** The build makes no network access; it runs only the pinned compiler with the vendored stdlib (tree-hash-checked), with `--deny` and the trace level recorded; equal inputs give equal script hashes on any machine | D5 | a clean-directory build twice compared; an offline build test; recorded fixture hashes |
+| I5 | **One script per contract.** Under `aiken`, the runtime class path and the toolchain output hold exactly one script per `.jsc` contract, the Aiken one, in JuLC's hand-off schema; JuLC's validator for it is neither compiled nor shipped | D3, D6 | `checkPlutusResources`; a test that loads the script through `ValidatorScripts` and compares with `plutus.json`, for a contract with and without `@Params` (loaded with and without params) |
+| I6 | **Off-chain unchanged.** For the same `.jsc`, the clients, the description (except `x-joust.onchain`), the ABI and the transition programs are identical under both backends; description consumers ignore the build record | D2, D6 | a build comparison test over the examples; a consumer test |
+| I7 | **Fail closed.** A missing or wrong compiler, a stdlib hash mismatch, a compiler warning, an unported feature, a `java:` import, a missing or stale binding file, or a compile error stops the build; nothing falls back to JuLC | D1, D3a, D5, D8, D9 | negative build tests per case |
+| I8 | **Same refusal keys and check names.** With traces, an Aiken refusal's message is the same `require` key the JVM reports (mapping to the same `.jsc` site), and a failing validator check traces the same name as JuLC's | D4, D5 | a test per milestone over the examples' refusals |
 | I9 | **Size checked on the deployed script.** The size limits apply to the Aiken script under `aiken` | D7 | the toolchain's over-limit test under `aiken` |
 
 ## 5. Alternatives considered
@@ -262,12 +363,18 @@ engine itself is unaffected, since it never compiles validators.
   now; it would be a different product (JOUST for Aiken developers' own code).
 - **Generate the whole Aiken validator in `julc-state-dsl`** from `Ir`, without the processor. Simpler wiring (the
   project could be built before `compileJava`), but the validator's shape (limits, `minAda`, storage, purposes) is
-  derived and validated by `ContractReader` (F3); doing it again in the DSL is a second source of truth that would
-  drift from JuLC's validator. Rejected in favour of D3.
+  derived and validated by `ContractReader` (F3), and the wire types and check list are `ValidatorGenerator`'s (F4);
+  doing them again in the DSL is a second source of truth that would drift from JuLC's validator. Rejected in favour of
+  D3.
 - **Generalise `ValidatorGenerator` into a backend-neutral template.** Its 2,893 lines interleave JuLC idioms
   (typed-local accessors, `Builtins`, library calls) with the checks; abstracting them would touch every JuLC
-  validator for no JuLC benefit, and the JuLC output must stay byte-stable. Rejected: D3 reuses its State IR, check
-  list and tests, not its templates.
+  validator for no JuLC benefit, and the JuLC output must stay byte-stable. Rejected: D3 reuses its State IR,
+  declarations, recorded check list and tests, not its templates.
+- **A separate Gradle task, or an action on `compileJava`, builds the script** (r1's wording). A separate task cannot
+  write beside the class (overlapping outputs; `ValidatorScripts` refuses a script elsewhere, F5), and an action on
+  `compileJava` works only under Gradle. Rejected for the processor's last round (D6).
+- **The script hash in the description.** Forces the description after the Aiken build on both paths and misleads for
+  parameterized contracts. Rejected (D6).
 - **Translate the generated UPLC, or Plutus data, rather than source.** No readable artefact for an Aiken audience,
   which is the point. Rejected.
 - **Fetch the stdlib at build time** (Aiken's default). Not hermetic, and `aiken.lock` pins a tag without a content
@@ -277,76 +384,95 @@ engine itself is unaffected, since it never compiles validators.
 
 - `.jsc` developers can ship an Aiken validator that Aiken developers and auditors can read, rebuild and test with
   Aiken's own tools, while keeping JOUST's typed clients, descriptions and runtime.
-- JOUST maintains a second validator generator and a support library, in lockstep with every validator feature.
-  Each new JuLC validator feature needs an Aiken counterpart, or a JSC1400 refusal under `aiken`, in the same PR.
-- CI needs the pinned Aiken compiler; the build stays green without it (the Aiken tests are skipped with a notice when
-  no compiler is found, as the spike does), and a CI job with it runs the Aiken legs.
+- JOUST maintains a second validator generator and a support library, in lockstep with every validator feature. A new
+  JuLC validator check or `ContractIR` component fails the Aiken gates (D3a) until it is ported or refused, so the
+  lockstep is enforced by tests, not only by process.
+- CI needs the pinned Aiken compiler in one job; the default build stays green without it, and the Aiken job cannot
+  pass without running the Aiken legs (D10).
 - "The engine runs the chain's code" (ADR-0015) becomes "the engine runs the Java lowering's code, differentially
   checked against the chain's" for Aiken-backed contracts, until Q2.
-- Scripts are smaller and cheaper on the examples measured so far (F15); this is not a guarantee.
+- Scripts are smaller and cheaper on the examples measured so far (F15); this is not a guarantee, and Aiken's entry
+  checks add a per-spend cost that grows with the redeemer (D7).
 
 ## 7. Compatibility
 
-- **Default unchanged.** JuLC builds produce byte-identical outputs to today (no new field in their descriptions or
-  manifests; the `x-joust.onchain` field is written only under `aiken`).
+- **Default unchanged.** JuLC builds produce byte-identical outputs to today: no new field in their descriptions or
+  manifests, the same validator source (the holder method and the recorded check list do not change it).
 - **The ABI** (ADR-0018 D12) is backend-independent; switching a contract's backend does not change its ABI, but it
   does change its script hash, policy id and addresses: it is a new deployment, as any script change is.
-- **Diagnostics:** JSC1400–JSC1419 are reserved for the on-chain backend; r1 uses JSC1400 (feature not ported),
-  JSC1401 (compiler missing or wrong version), JSC1402 (`java:` import under `aiken`), JSC1403 (stdlib hash mismatch),
-  JSC1404 (Aiken compile error in generated code: a JOUST bug). `docs/reference/jsc-2-diagnostics.md` gains the rows.
-- **Versions:** compiler v1.1.23 and stdlib v3.0.0 in r1; moving either is a deliberate JOUST change that moves every
+- **Diagnostics:** JSC1400–JSC1419 are reserved for the on-chain backend; r2 uses JSC1400 (feature not ported),
+  JSC1401 (compiler missing, not configured, or wrong version), JSC1402 (`java:` import under `aiken`), JSC1403 (stdlib
+  hash mismatch), JSC1404 (Aiken compile error or warning in generated code: a JOUST bug), JSC1405 (binding file
+  missing, stale or unexpected). `docs/reference/jsc-2-diagnostics.md` gains the rows.
+- **Versions:** compiler v1.1.23 and stdlib v3.0.0 in r2; moving either is a deliberate JOUST change that moves every
   Aiken-backed script hash, recorded in the release notes and the fixtures.
 
 ## 8. Milestones
 
-Each milestone is one or more stacked PRs; each ends with I1–I9 holding for the features it ports, a DevKit run, and
-the reviews the project requires.
+Each milestone is one or more stacked PRs. **Common exit gates** (every milestone, for every contract it lists):
+the contract builds under `aiken`; verdict equality and equal attack and vector counts on both scripts (D10); no
+surviving mutant; check-list set equality (I3); the static wire check (I1); no skipped Aiken leg under
+`-Pjoust.aiken.required=true`; a DevKit run per feature family ported; the size and budget table on both backends;
+I4–I9 for the contracts listed; the reviews the project requires.
 
-- **M1. Foundations and the core language.** *Entry:* this ADR accepted (design). *Scope:* `julc-state-aiken` (support
-  library for instances, `Ctx`, payouts, bytes, math; vendored stdlib; compiler runner; project assembly; script
-  hand-off, D4–D6); `AikenEmitter` for the core language (Int, Bool, Bytes, Key, Hash, records, enums, `Option`,
-  `List`, `match`, functions and recursion, `require`, the `std/bytes`, `std/math` and `std/crypto` bindings);
-  `AikenValidatorGenerator` for init, actions, destroys (payouts), `only`/`after`/`before`, `received`/`balance`,
-  views off-chain; the Gradle option; JSC1400–1404; the Aiken leg in `FourWay` for the M1 contracts. *Exit:* the
-  `examples/dsl` contracts within M1's features (at least the counters, vault, escrow, crowdfund where they fit) build
-  under `aiken` and pass their scenarios, attacks and differential vectors on the Aiken script; one DevKit end-to-end.
-- **M2. Values, effects and composition.** *Entry:* M1. *Scope:* `Value`, sends, mints, deposits, `receives`, params
-  (`Config`), events, quorum, `authorized`, invariants, `reads`, inline `Map` (the canonical association list); the
-  output verifier by hash (D8). *Exit:* the M2 ports of `examples/dsl` (dex, treasury, oracle, … where they fit) on both
-  backends; DevKit runs for sends and deposits.
+The contract lists below are this ADR's; a milestone's first PR may move a contract to a later milestone only with the
+feature that forces it named in the PR, and every `examples/dsl` contract is assigned by M4.
+
+- **M1. Foundations and the core language.** *Entry:* this ADR accepted (design). *Scope:* `julc-state-aiken`
+  (support library for instances, `Ctx`, payouts, time, bytes, math including `expMod`, crypto, lists; vendored
+  stdlib; runner; project assembly; hand-off and build record, D4–D6); `AikenEmitter` for the core language (Int,
+  Bool, Bytes, Key, Hash, records, enums, `Option`, `List`, `match`, functions and recursion, `require`, checked inputs,
+  the `std/bytes`, `std/math`, `std/crypto`, `std/list` and time bindings); the binding file and the recorded check
+  list (D3a); `AikenValidatorGenerator` and the holder for init, actions, destroys (payouts), `only`/`after`/`before`,
+  `received`/`balance`, views off-chain; the Gradle plugin option and the processor's last-round build;
+  JSC1400–1405; `examples:dsl-aiken`; the Aiken leg in `FourWay`. *Contracts:* Counter2, Pledges, Vectors, Vault,
+  Escrow, Oracle, Guards, Branches, StdMath.
+- **M2. Values, effects, composition and the toolchain.** *Entry:* M1. *Scope:* `Value`, sends, mints, deposits,
+  `receives`, params (`Config`), events, quorum, `authorized`, invariants, `reads`, inline `Map` (the canonical
+  association list), `std/bits`, imported contracts (`import contract`, needed by deposits and `reads`); the output
+  verifier by hash (D8); the toolchain's two phases (D6) and the Aiken leg in `FiveWayFuzzTest` with ill-typed vectors;
+  cross-backend deposits and `reads`. *Contracts:* Crowdfund, StdBytes, Coins, Wards, Dex, Pot, Council, Ratio, Stash,
+  StashReader, Tips, Tipper, Stall, Kiosk, Shop.
 - **M3. Objects, intents and purposes.** *Entry:* M2. *Scope:* owned objects (moves, admits), keyed objects, batched
-  intents, purpose handlers (withdraw, certify, vote, propose), `stakeSelf`, migrate. *Exit:* the M3 ports (bank,
-  locker, guild, market, registry, staking, … where they fit) on both backends; DevKit runs.
+  intents, purpose handlers (withdraw, certify, vote, propose), `stakeSelf`, migrate; cross-backend `Compose` and
+  moves. *Contracts:* Bank, Market, Twin, Jar, Pool, Registry, Ferry, Vouch, Keys, Members, CounterV1, Treasury,
+  Guardrail, OwnedIntents, TallyV1, TallyV2, CounterV2, Mix, Mixed, RelayV1, RelayV2, TwinReader, Desk, Inbox,
+  StakedCounterV1, StakedCounterV2, StakedDesk, StakedQueue, StakedVault, Steward.
 - **M4. Maps, libraries, npm and docs.** *Entry:* M3. *Scope:* `BigMap` (the map verifier by hash), `.jsc` libraries
-  (`library` files as Aiken modules), the npm path (D11) and `create-joust --onchain aiken`, the CLI, a reference page
-  (`docs/reference/aiken-backend.md`: what is generated, how to audit it, the pins), the playground's refusal (Q5).
-  *Exit:* every `examples/dsl` contract builds under `aiken` (or is refused for a recorded reason: a `java:` import, a
-  size limit), and an npm project created with `--onchain aiken` builds, tests offline and runs on DevKit.
+  (`library` files as Aiken modules), the npm path (D11) and `create-joust --onchain aiken`, the
+  CLI, a reference page (`docs/reference/aiken-backend.md`: what is generated, how to audit it, the pins), the
+  playground's refusal (Q5). *Contracts:* every remaining `examples/dsl` contract. *Exit, in addition:* refusals only
+  for JSC1402 (Guarded, which imports a `java:` library) and for a measured size limit, each listed with its numbers;
+  an npm project created with `--onchain aiken` builds, tests offline and runs on DevKit.
 
 ## 9. Verification
 
 D10 lists the tests. The evidence is independent where it can be: the written semantics' vectors are hand-written; the
 interpreters share nothing with either lowering but the IR; the JuLC validator is an independent implementation of the
-same checks; the ledger (DevKit) evaluates the Aiken script with its own evaluator and cost model. No value is derived
-from the Aiken code under test. Passing tests are not a security argument on their own: each ported helper's Aiken
-twin is reviewed against its JuLC original, check by check, in the PR that ports it.
+same checks, and the recorded check list makes "the same checks" a tested set rather than a claim; the ledger (DevKit)
+evaluates the Aiken script with its own evaluator and cost model. No value is derived from the Aiken code under test.
+Passing tests are not a security argument on their own: each ported check's Aiken twin is reviewed against its JuLC
+original, check by check, in the PR that ports it.
 
 ## 10. Open questions
 
-- **Q1. Per-contract backend choice.** (a) build-wide only (r1); (b) a per-contract list in the build configuration;
-  (c) a contract option in `.jsc`. Lean (a) now, (b) later if asked: the language stays backend-neutral either way.
-- **Q2. Aiken transition programs.** (a) JuLC programs from the Java lowering (r1, D2); (b) Aiken programs with the
+- **Q1. Per-contract backend choice.** (a) build-wide only (r2); (b) a per-contract list in the build configuration;
+  (c) a contract option in `.jsc`. Lean (a) now, (b) later if asked: the language stays backend-neutral either way, and
+  the per-contract marker of D3a already makes (b) a build-configuration change.
+- **Q2. Aiken transition programs.** (a) JuLC programs from the Java lowering (r2, D2); (b) Aiken programs with the
   engine's interface (feasible, F15), which restores "the engine runs the chain's code" at the cost of an
   `aiken export` per transition and a second program manifest variant. Lean (a), revisit after M4.
-- **Q3. The support library as an Aiken package.** (a) copied into each generated project only (r1, hermetic); (b)
+- **Q3. The support library as an Aiken package.** (a) copied into each generated project only (r2, hermetic); (b)
   also published (for example `bloxbean/joust-aiken`) for Aiken developers to depend on. Lean (a); (b) needs a release
   process and brings back the pinning problem.
 - **Q4. Compiler and stdlib versions.** v1.1.23 with stdlib v3.0.0 (what the spike verified), or v1.1.24 with stdlib
   v4.0.0 (newest, F10). Lean v1.1.23/v3.0.0 for M1, then a deliberate bump.
 - **Q5. Aiken builds in the browser.** No Wasm compiler is published (F12). Lean: refused in pages and the playground
-  in r1; revisit if the Aiken project publishes one.
-- **Q6. `java:` libraries under `aiken`.** (a) refused (r1, D8); (b) an Aiken twin per library, certified like the
+  in r2; revisit if the Aiken project publishes one.
+- **Q6. `java:` libraries under `aiken`.** (a) refused (r2, D8); (b) an Aiken twin per library, certified like the
   Java one. Lean (a).
+- **Q7. Compiler digests.** (a) record only (r2, §2); (b) pin known per-platform digests of the pinned release. Lean
+  (a): the reproducibility check against recorded hashes already catches a different compiler's output.
 
 ## 11. Related findings (out of scope)
 
@@ -357,3 +483,18 @@ twin is reviewed against its JuLC original, check by check, in the PR that ports
 ## Revision history
 
 - **r1** (2026-12-20): initial proposal, after the spike (`spike/aiken-counter` at `7c11a078`).
+- **r2** (2026-12-20; responds to the review of `c5bacf04`): F1 → D6 rewritten: order of products, the processor builds
+  the script in its last round and writes through the `Filer`, declared compile inputs, IDE behaviour, the toolchain's
+  two phases (`attachScripts`) with a parity test; the description's field holds the backend only. F2 → new D3a
+  (marker + binding file with the binding's hash, schema, checks against `TransitionIR`), D3 gives the validator-owned
+  wire types to `AikenValidatorGenerator` and defines the holder; I1 gains the static blueprint check. F3 → D3a's
+  recorded check list consumed as a set and the component classification; D9's two allow-lists; D10's verdict
+  equality and no-surviving-mutant rule; I3 restated. F4 → D3 reads the inline datum explicitly; I2 restated
+  (verdict equality on well-typed data, "Aiken accepts ⇒ JuLC accepts" on arbitrary data); ill-typed fuzz vectors;
+  D7 notes the entry-check cost. F5 → D5: `--deny`, JSC1404 via a pseudo-terminal or a named directory and command, the
+  compiler's SHA-256 recorded (§2, Q7). F6 → the build record moved to `META-INF/joust/onchain/`; the hand-off file is
+  JuLC's schema with `PARAMS`; I5's test covers params. F7 → D10 names the source: `examples:dsl-aiken` for `FourWay`,
+  the toolchain's two phases (now M2) for `FiveWayFuzzTest`. F8 → D10's `-Pjoust.aiken.required` with a counted-legs
+  assertion in CI and the release workflow. F9 → §8's common exit gates and named contract lists. F10 → check-name
+  traces (D4, I8), cross-backend composition (D8, D10), the `compiler` field written and checked (D5). Also new: F17,
+  F18; F10 (the fact) notes the missing `ExpModInteger`; JSC1405.
