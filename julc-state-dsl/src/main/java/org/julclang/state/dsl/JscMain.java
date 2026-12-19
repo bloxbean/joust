@@ -60,34 +60,36 @@ public final class JscMain {
         if (aiken && aikenOut == null) return "--onchain aiken needs --aiken-out <dir>";
         if (!aiken && aikenOut != null) return "--aiken-out is only for --onchain aiken";
         if (!aiken) return null;
-        // Compared as the file system resolves them (symbolic links, case-insensitive volumes): the Aiken output is
-        // cleaned before the sources are read, so it may not be, contain or sit inside the source directory (C2).
-        Path a = real(aikenOut), o = real(out), s = real(src);
-        if (a.startsWith(o) || o.startsWith(a)) return "--aiken-out and the output directory must not contain each other";
-        if (a.startsWith(s) || s.startsWith(a)) return "--aiken-out and the source directory must not contain each other";
+        // The paths as the file system resolves them ({@link #real}), the ones the run then reads and cleans (C2, C11):
+        // the Aiken output is cleaned before the sources are read, so it may not be, contain or sit inside them.
+        if (aikenOut == null || out == null || src == null) return "--aiken-out, the output and the source directory must resolve";
+        if (aikenOut.startsWith(out) || out.startsWith(aikenOut)) return "--aiken-out and the output directory must not contain each other";
+        if (aikenOut.startsWith(src) || src.startsWith(aikenOut)) return "--aiken-out and the source directory must not contain each other";
         return null;
     }
 
     /**
-     * {@code p} absolute, normalised and with its existing part resolved by the file system ({@code toRealPath}: links
-     * followed, the volume's own spelling), the rest appended: paths compare as the directories they name.
+     * {@code p} as the file system resolves it: its longest existing prefix through {@code toRealPath} (links followed,
+     * {@code ..} after a link meaning the link target's parent, the volume's own spelling), then the rest, which does not
+     * exist yet (so holds no link) and is normalised. Never normalised before the file system has seen it (C11: {@code
+     * link/../src} is the target's sibling, not {@code ./src}). Null when it cannot be resolved: the caller refuses.
      */
     static Path real(Path p) {
-        Path abs = p.toAbsolutePath().normalize();
-        Path existing = abs;
-        var rest = new ArrayList<String>();
-        while (existing != null && !Files.exists(existing)) {
-            rest.add(0, existing.getFileName().toString());
-            existing = existing.getParent();
+        Path abs = p.toAbsolutePath();
+        Path root = abs.getRoot();
+        int n = abs.getNameCount();
+        for (int k = n; k >= 0; k--) {
+            Path prefix = k == 0 ? root : root.resolve(abs.subpath(0, k));
+            if (!Files.exists(prefix)) continue;
+            try {
+                Path r = prefix.toRealPath();
+                for (int i = k; i < n; i++) r = r.resolve(abs.getName(i).toString());
+                return r.normalize();
+            } catch (IOException e) {
+                return null;
+            }
         }
-        if (existing == null) return abs;
-        try {
-            Path r = existing.toRealPath();
-            for (String part : rest) r = r.resolve(part);
-            return r;
-        } catch (IOException e) {
-            return abs;
-        }
+        return null;
     }
 
     /** A located warning: line and column in the .jsc file, and its stable code (D12). */
@@ -827,7 +829,7 @@ public final class JscMain {
         for (int i = 0; i < args.length; i++) {
             if (args[i].equals("--java-libraries") && i + 1 < args.length) javaDir = Path.of(args[++i]);
             else if (args[i].equals("--onchain") && i + 1 < args.length) onchain = args[++i];
-            else if (args[i].equals("--aiken-out") && i + 1 < args.length) aikenOut = Path.of(args[++i]).toAbsolutePath().normalize();
+            else if (args[i].equals("--aiken-out") && i + 1 < args.length) aikenOut = Path.of(args[++i]);   // resolved below (C11)
             else if (args[i].equals("--lock") && i + 1 < args.length) lock = Path.of(args[++i]);   // J12: joust.lock
             else if (args[i].equals("--accept-lock")) acceptLock = true;
             else rest.add(args[i]);
@@ -855,7 +857,13 @@ public final class JscMain {
         Path src = Path.of(args[0]);
         // Codex C15 (r3): one normalised, absolute root for resolution, containment and collisions (./out is out).
         Path out = Path.of(args[1]).toAbsolutePath().normalize();
-        String onchainUsage = onchainUsage(onchain, aikenOut, out, src);
+        if ("aiken".equals(onchain) && aikenOut != null) {
+            // ADR-0026 (C2, C11): under aiken, one resolved path each for the sources, the Java and the Aiken output: the
+            // containment check, the discovery of the sources and the cleaning all use these.
+            src = real(src);
+            aikenOut = real(aikenOut);
+        }
+        String onchainUsage = onchainUsage(onchain, aikenOut, "aiken".equals(onchain) && aikenOut != null ? real(out) : out, src);
         if (onchainUsage != null) {
             System.err.println("usage: JscMain <srcDir> <outDir> [--onchain julc | --onchain aiken --aiken-out <dir>]: " + onchainUsage);
             return 2;

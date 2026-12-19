@@ -4,6 +4,7 @@
 //// the same arguments and result as the Java method the .jsc lowering writes, and the contract's fns. The validator
 //// re-runs them; authorisation and every transaction check live in the validator, as in the Java lowering.
 
+use aiken/builtin
 use joust/context.{Ctx}
 use joust/math
 use org/julclang/state/examples/dsl/guards/types.{State}
@@ -19,10 +20,10 @@ pub fn set(state: State, d: Int) -> State {
     0
   } else {
     let j__v1 = math.quot(100, d)
-    expect j__v1 == j__v1
+    expect j__seq(j__v1)
     j__v1
   }
-  expect j__v2 == j__v2
+  expect j__seq(j__v2)
   State { owner: state.owner, n: j__v2 }
 }
 
@@ -33,13 +34,19 @@ pub fn check(state: State, d: Int) -> State {
     True
   } else {
     let j__v3 = math.quot(100, d)
-    expect j__v3 == j__v3
+    expect j__seq(j__v3)
     j__v3 > 1
   }
-  expect j__v4 == j__v4
+  expect j__seq(j__v4)
   expect or {
       j__v4,
       fail @"d too large",
     }
   State { owner: state.owner, n: d }
+}
+
+/// (generated) True, after `x` is evaluated: binding a value and expecting this keeps it computed where it is
+/// written, at a constant cost (the value is wrapped as Data, not walked), whatever reads it later.
+fn j__seq(x: Data) -> Bool {
+  builtin.choose_data(x, True, True, True, True, True)
 }

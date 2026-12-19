@@ -92,7 +92,7 @@ pub fn settle(state: State, to: ByteArray, x: Int) -> Outcome {
       }
     j__payouts10
   }
-  expect j__payouts11 == j__payouts11
+  expect j__seq(j__payouts11)
   Outcome { state: State { owner: state.owner, n: state.n + 1 }, payouts: list.reverse(j__payouts11) }
 }
 
@@ -134,14 +134,14 @@ pub fn grade(state: State, x: Int) -> State {
 /// Branches.jsc:46:3 `action walk(x: Int)`
 pub fn walk(state: State, x: Int) -> State {
   let j__v12 = steps(x)
-  expect j__v12 == j__v12
+  expect j__seq(j__v12)
   State { owner: state.owner, n: j__v12 }
 }
 
 /// Branches.jsc:50:3 `action power(e: Int)`
 pub fn power(state: State, e: Int) -> State {
   let j__v13 = math.pow(2, e)
-  expect j__v13 == j__v13
+  expect j__seq(j__v13)
   State { owner: state.owner, n: j__v13 }
 }
 
@@ -175,38 +175,44 @@ pub fn steps(x: Int) -> Int {
                     8
                   } else {
                     let j__v14 = steps(x - 1)
-                    expect j__v14 == j__v14
+                    expect j__seq(j__v14)
                     j__v14
                   }
-                  expect j__v15 == j__v15
+                  expect j__seq(j__v15)
                   j__v15
                 }
-                expect j__v16 == j__v16
+                expect j__seq(j__v16)
                 j__v16
               }
-              expect j__v17 == j__v17
+              expect j__seq(j__v17)
               j__v17
             }
-            expect j__v18 == j__v18
+            expect j__seq(j__v18)
             j__v18
           }
-          expect j__v19 == j__v19
+          expect j__seq(j__v19)
           j__v19
         }
-        expect j__v20 == j__v20
+        expect j__seq(j__v20)
         j__v20
       }
-      expect j__v21 == j__v21
+      expect j__seq(j__v21)
       j__v21
     }
-    expect j__v22 == j__v22
+    expect j__seq(j__v22)
     j__v22
   }
-  expect j__v23 == j__v23
+  expect j__seq(j__v23)
   j__v23
 }
 
 /// (generated) A Key input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
 fn check__key(v: ByteArray) -> Bool {
   builtin.length_of_bytearray(v) == 28
+}
+
+/// (generated) True, after `x` is evaluated: binding a value and expecting this keeps it computed where it is
+/// written, at a constant cost (the value is wrapped as Data, not walked), whatever reads it later.
+fn j__seq(x: Data) -> Bool {
+  builtin.choose_data(x, True, True, True, True, True)
 }

@@ -26,17 +26,20 @@ import java.util.regex.Pattern;
  *       later check), drops one never read (also after inlining a fn whose parameter is unused), and evaluates
  *       {@code a > b} as {@code b < a}. So every sub-expression that can fail ({@link #mayFail}: a fn call, a division,
  *       a std row with a domain, a control-flow value or loop with a check or payout inside) is bound by a {@code let}
- *       and forced at its statement position, in source order, by {@code expect t == t} (probed on v1.1.23 for every
- *       M1 type, with reads only in a lazy arm, only as an unused fn argument, several, or none, under silent and
- *       compact traces); what is left of an expression cannot fail, so Aiken may order it as it likes. A lazy part's
- *       checks are written inside the construct that makes it lazy. Review r1 on #229 (C1, C4, C5).</li>
+ *       and forced at its statement position, in source order, by {@code expect j__seq(t)}: a builtin
+ *       {@code chooseData} over the value, which UPLC evaluates as an argument and Aiken cannot fold, at a constant cost
+ *       ({@code t == t} walked the whole value, so a recursion over a list became quadratic; review r2, E9). Probed on
+ *       v1.1.23 for Int, Bool, ByteArray, a record, Option, List&lt;Int&gt; and a list of records, with reads only in a
+ *       lazy arm, only as an unused fn argument, several, or none, under silent and compact traces. What is left of an
+ *       expression cannot fail, so Aiken may order it as it likes. A lazy part's checks are written inside the
+ *       construct that makes it lazy. Review r1 on #229 (C1, C4, C5).</li>
  *   <li><b>Ranges</b> are never built: {@code range(a, b)} with {@code any/all/filter/map/fold} or {@code for} calls the
  *       support library's walkers ({@code jlist.range_any … range_fold}, the accumulator first).</li>
  *   <li><b>Constant slices.</b> Aiken v1.1.23 panics (a compiler crash, TryFromBigIntError) when its optimizer folds a
  *       {@code sliceByteString} whose arguments are all constants and an integer one exceeds 64 bits, even on the branch
- *       the support library's domain check never takes. When the bytes of a slice, take or drop may be known at compile
- *       time ({@link #runtime}), its integer arguments go through {@code j__opaque} (the identity, recursive, so never
- *       folded): the program compiles and refuses at run time with the Java lowering's message.</li>
+ *       the support library's domain check never takes. Every integer argument of a slice, take or drop goes through
+ *       {@code j__opaque} (the identity, recursive, so never folded) unless it is a literal below 2^63 in magnitude: the
+ *       program compiles and refuses at run time with the Java lowering's message.</li>
  * </ul>
  */
 final class AikenEmitter {
@@ -532,7 +535,8 @@ final class AikenEmitter {
         }
 
         Seq child() {
-            return new Seq(ind + "  ");
+            // Indentation stops growing past 24 levels: deep nesting (a long else-if chain) stays linear in size (C14).
+            return new Seq(ind.length() >= 48 ? ind : ind + "  ");
         }
 
         void line(String s) {
@@ -551,17 +555,29 @@ final class AikenEmitter {
     }
 
     /**
-     * {@code let name = value}, then {@code expect name == name}: the value is computed here, whatever reads it later (a
+     * {@code let name = value}, then {@code expect j__seq(name)}: the value is computed here, whatever reads it later (a
      * lazy branch, an unused parameter of an inlined fn, nothing). Aiken v1.1.23's optimizer inlines a binding read once
-     * and drops one never read, so a failing value bound without the {@code expect} could fail later or not at all;
-     * reading it twice in a strict position keeps it where it is (probed for every M1 type, silent and compact traces).
+     * and drops one never read, so a failing value bound without the {@code expect} could fail later or not at all; an
+     * argument of a builtin in a strict position keeps it where it is (probed for every M1 type, silent and compact
+     * traces). The cost is constant: the value is only wrapped as Data and its tag inspected (E9).
      */
     private String force(Seq s, String value, String want) {
         String t = want != null ? want : fresh("v");
         s.line("let " + t + " = " + value);
-        s.line("expect " + t + " == " + t);
+        if (!helpers.containsKey("j__seq")) helpers.put("j__seq", SEQ.formatted(q("builtin.choose_data")));
+        s.line("expect j__seq(" + t + ")");
         return t;
     }
+
+    /** {@code j__seq(x)}: True, once {@code x} is evaluated (E9). */
+    private static final String SEQ = """
+            /// (generated) True, after `x` is evaluated: binding a value and expecting this keeps it computed where it is
+            /// written, at a constant cost (the value is wrapped as Data, not walked), whatever reads it later.
+            fn j__seq(x: Data) -> Bool {
+              %s(x, True, True, True, True, True)
+            }
+
+            """;
 
     /** {@code value} itself, or forced (bound and evaluated here) when computing it can fail. */
     private String strict(Seq s, String value, boolean fails, String want) {
@@ -795,24 +811,38 @@ final class AikenEmitter {
      * {@code if c1 { … } else if c2 { … } else { … }}: the first condition's checks run in {@code s}; a later one that can
      * fail is lazy (Java evaluates it only when the earlier ones are false), so it is written inside the else arm.
      */
-    private String chain(List<Ir.Branch> branches, int from, Ir.Block otherwise, Seq s, Arm arm) {
+    private String chain(List<Ir.Branch> branches, int from, Ir.Block otherwise, Seq s0, Arm arm) {
+        // Iterative (C14): a flat chain of thousands of else-ifs, each condition able to fail, nests as deep in Aiken,
+        // but not on the Java stack. Each lazy condition opens a level: its frame keeps the code before it, the Seq it
+        // sits in and the else arm's Seq that receives the condition's checks; the levels are closed in reverse.
+        record Frame(StringBuilder code, Seq s, Seq o) {}
+        var frames = new ArrayList<Frame>();
+        Seq s = s0;
         var code = new StringBuilder();
+        int first = from;
         for (int k = from; k < branches.size(); k++) {
             Ir.Branch b = branches.get(k);
-            if (k > from && mayFail(b.cond())) {
+            if (k > first && mayFail(b.cond())) {
                 Seq o = s.child();
-                String rest = chain(branches, k, otherwise, o, arm);
-                return code.append(" else {\n").append(o.out).append(o.ind).append(rest).append("\n").append(s.ind).append("}").toString();
+                frames.add(new Frame(code, s, o));
+                s = o;
+                code = new StringBuilder();
+                first = k;
             }
             String c = ex(b.cond(), s);
             Seq t = s.child();
             String v = arm.emit(b.then(), t);
-            code.append(k == from ? "if " : " else if ").append(c).append(" {\n").append(t.out).append(t.ind).append(v).append("\n")
+            code.append(k == first ? "if " : " else if ").append(c).append(" {\n").append(t.out).append(t.ind).append(v).append("\n")
                     .append(s.ind).append("}");
         }
         Seq o = s.child();
         String v = arm.emit(otherwise, o);
-        return code.append(" else {\n").append(o.out).append(o.ind).append(v).append("\n").append(s.ind).append("}").toString();
+        code.append(" else {\n").append(o.out).append(o.ind).append(v).append("\n").append(s.ind).append("}");
+        var out = new StringBuilder();
+        for (Frame f : frames) out.append(f.code()).append(" else {\n").append(f.o().out).append(f.o().ind);
+        out.append(code);
+        for (int i = frames.size() - 1; i >= 0; i--) out.append("\n").append(frames.get(i).s().ind).append("}");
+        return out.toString();
     }
 
     /** A statement arm: its statements with the payouts threaded ({@code fx}), then those payouts or {@code True}. */
@@ -889,10 +919,12 @@ final class AikenEmitter {
         else s.line("expect " + code);
     }
 
-    /** A one-arm match's bindings: {@code let <pattern> = scrutinee}, or nothing when the arm binds nothing. */
+    /** A one-arm match's bindings: {@code let <pattern> = scrutinee}, or {@code expect _ = scrutinee} when it binds nothing. */
     private void destructure(Seq s, Ir.Arm a, Ty scrutinee, String value) {
-        if (a.binds().isEmpty()) return;
-        s.line("let " + pattern(a, scrutinee) + " = " + value);
+        // An arm that binds nothing still consumes the scrutinee (C12): its locals and constructors stay used, as the
+        // use counts and imports have them.
+        if (a.binds().isEmpty()) s.line("expect _ = " + value);
+        else s.line("let " + pattern(a, scrutinee) + " = " + value);
     }
 
     // ------------------------------------------------------------------ expressions

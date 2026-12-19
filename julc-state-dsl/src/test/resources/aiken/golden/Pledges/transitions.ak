@@ -32,7 +32,7 @@ pub fn init(goal: Int, deadline: Int, shares: List<Share>, label: ByteArray, ctx
     }
   // Pledges.jsc:29:5
   let j__v1 = total(shares)
-  expect j__v1 == j__v1
+  expect j__seq(j__v1)
   expect or {
       j__v1 == 10000,
       fail @"shares must total 100%",
@@ -43,7 +43,7 @@ pub fn init(goal: Int, deadline: Int, shares: List<Share>, label: ByteArray, ctx
       fail @"label too long",
     }
   let j__v2 = bytes.slice(crypto.blake2b_224(label), 0, 8)
-  expect j__v2 == j__v2
+  expect j__seq(j__v2)
   State { owner: ctx.caller, goal: goal, deadline: deadline, raised: 0, shares: shares, tag: j__v2, last_backer: None }
 }
 
@@ -78,7 +78,7 @@ pub fn is_shareholder(state: State, who: ByteArray) -> Bool {
 /// Pledges.jsc:45:3 `view digitsRaised(): Int`
 pub fn digits_raised(state: State) -> Int {
   let j__v4 = digits(state.raised)
-  expect j__v4 == j__v4
+  expect j__seq(j__v4)
   j__v4
 }
 
@@ -141,7 +141,7 @@ pub fn distribute(state: State, ctx: Ctx) -> List<Payout> {
         }
       j__payouts7
     })
-    expect j__payouts8 == j__payouts8
+    expect j__seq(j__payouts8)
     // Pledges.jsc:66:7
     let j__amount9 = ctx.balance - list.foldl(state.shares, 0, fn(s, acc) { acc + math.quot(ctx.balance * s.bps, 10000) })
     expect or {
@@ -168,7 +168,7 @@ pub fn distribute(state: State, ctx: Ctx) -> List<Payout> {
       }
     j__payouts12
   }
-  expect j__payouts13 == j__payouts13
+  expect j__seq(j__payouts13)
   list.reverse(j__payouts13)
 }
 
@@ -183,10 +183,10 @@ pub fn digits(n: Int) -> Int {
     1
   } else {
     let j__v14 = digits(math.quot(n, 10))
-    expect j__v14 == j__v14
+    expect j__seq(j__v14)
     1 + j__v14
   }
-  expect j__v15 == j__v15
+  expect j__seq(j__v15)
   j__v15
 }
 
@@ -203,6 +203,12 @@ fn check__share(v: Share) -> Bool {
 /// (generated) A Key input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
 fn check__key(v: ByteArray) -> Bool {
   builtin.length_of_bytearray(v) == 28
+}
+
+/// (generated) True, after `x` is evaluated: binding a value and expecting this keeps it computed where it is
+/// written, at a constant cost (the value is wrapped as Data, not walked), whatever reads it later.
+fn j__seq(x: Data) -> Bool {
+  builtin.choose_data(x, True, True, True, True, True)
 }
 
 /// (generated) A Option<Key> input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).

@@ -4,7 +4,7 @@
   "source": "Branches.jsc",
   "module": "org/julclang/state/examples/dsl/branches",
   "modules": {"types": "org/julclang/state/examples/dsl/branches/types", "transitions": "org/julclang/state/examples/dsl/branches/transitions"},
-  "files": {"types.ak": "a56c8dc62a5c65bf68c8c6d9d3b1cf0698fcf1d82ceaa7ea7630f9829c73dbf2", "transitions.ak": "8a43b533f8737d1688d1c1617e80fdb843d9c4555fc253e056b423caaa8e6119"},
+  "files": {"types.ak": "a56c8dc62a5c65bf68c8c6d9d3b1cf0698fcf1d82ceaa7ea7630f9829c73dbf2", "transitions.ak": "4a6cae2b6afba3570b35ceae3ab84d7769a5330e47500ae821e6cdc5b0eaaca3"},
   "types": {
     "BigInteger": "Int",
     "Branches.Outcome": "Outcome",

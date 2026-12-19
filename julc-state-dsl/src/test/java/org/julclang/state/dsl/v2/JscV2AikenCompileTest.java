@@ -90,34 +90,50 @@ class JscV2AikenCompileTest {
     }
 
     /**
-     * {@code aiken check <flags>} in {@code dir}: its JSON report (empty under {@code --skip-tests}); also the report of a
-     * run whose tests fail (the caller reads each test's status). A compile error or warning fails with the compiler's
-     * diagnostics ({@link AikenCompiler#check}, which reruns it under a terminal).
+     * {@code aiken check <flags>} in {@code dir}, which must succeed (exit 0): its JSON report, empty under {@code
+     * --skip-tests}. With {@code testsMayFail} (never with {@code -D}), a run whose only failure is failing tests (exit 1
+     * with a report naming at least one) returns its report too, and the caller reads each test's status. Anything else
+     * fails with the compiler's diagnostics (C13: v1.1.23 writes a report also when {@code -D} turns warnings into the
+     * failure, so the report alone proves nothing).
      */
-    static Map<String, Object> check(Path dir, String... flags) {
+    static Map<String, Object> check(Path dir, boolean testsMayFail, String... flags) {
         var args = new ArrayList<>(List.of("check"));
         args.addAll(List.of(flags));
+        boolean denies = args.contains("-D");
+        assertFalse(testsMayFail && denies, "-D runs must pass outright");
         var r = aiken.run(dir, args);
         if (r.exitCode() == 0 && r.stdout().isBlank()) return Map.of();   // --skip-tests prints no report
+        Map<String, Object> report = null;
         if (r.stdout().strip().startsWith("{")) {
             @SuppressWarnings("unchecked")
-            var report = (Map<String, Object>) AbiCheck.Json.parse(r.stdout());
-            if (report.get("modules") != null) return report;
+            var parsed = (Map<String, Object>) AbiCheck.Json.parse(r.stdout());
+            if (parsed.get("modules") != null) report = parsed;
         }
+        if (report != null && (r.exitCode() == 0 || testsMayFail && r.exitCode() == 1 && failing(report) > 0)) return report;
         try {
             aiken.check(dir);
         } catch (AikenException e) {
             fail("aiken " + String.join(" ", args) + " failed (exit " + r.exitCode() + "):\n" + e.getMessage());
         }
-        fail("aiken " + String.join(" ", args) + " failed (exit " + r.exitCode() + ") in " + dir + ": " + r.stderr());
+        fail("aiken " + String.join(" ", args) + " failed (exit " + r.exitCode() + ") in " + dir + ": " + r.stderr() + "\n" + r.stdout());
         return Map.of();
     }
 
+    /** The failing tests of a report. */
+    @SuppressWarnings("unchecked")
+    static int failing(Map<String, Object> report) {
+        int n = 0;
+        for (var m : (List<Map<String, Object>>) report.get("modules"))
+            for (var t : (List<Map<String, Object>>) m.get("tests")) if (!"pass".equals(t.get("status"))) n++;
+        return n;
+    }
+
     /**
-     * {@code aiken check -D} over every generated module, with a test per transition (E5): Aiken generates code (where
-     * v1.1.23's constant-folding panic lives) only for what a test or validator reaches, so each function is called once
-     * with values the optimizer cannot see. The tests' verdicts are not the point here (the differential tests check
-     * them): the report must come, so the modules type-check without a warning and every function compiles to UPLC.
+     * Every generated module, twice. {@code aiken check -D --skip-tests} must pass (exit 0): the modules type-check
+     * without a warning (C13). Then a test per transition (E5): Aiken generates code (where v1.1.23's constant-folding
+     * panic lives) only for what a test or validator reaches, so each function is called once with values the optimizer
+     * cannot see. The tests' verdicts are not the point here (the differential tests check them): the report must come,
+     * so every function compiles to UPLC.
      */
     @Test
     void theGeneratedModulesCompileWithoutWarnings(@TempDir Path dir) throws Exception {
@@ -155,16 +171,77 @@ class JscV2AikenCompileTest {
             tests.put("lib/codegen/" + a.modulePath().replace('/', '_') + ".ak", body.toString());
         }
         project(dir, lowered, tests);
-        var report = check(dir, "-D");
+        assertEquals(Map.of(), check(dir, false, "-D", "--skip-tests"));
+        var report = check(dir, true);
         @SuppressWarnings("unchecked")
         var modules = (List<Map<String, Object>>) report.get("modules");
-        assertNotNull(modules, "aiken check -D wrote no report");
+        assertNotNull(modules, "aiken check wrote no report");
         int ran = 0;
         for (var m : modules) {
             if (!((String) m.get("name")).startsWith("codegen/")) continue;
             ran += ((List<?>) m.get("tests")).size();
         }
         assertEquals(n, ran, "a test per transition ran");
+    }
+
+    /**
+     * E9 (review r2 on #229): forcing a value costs a constant amount, whatever its size. {@code expect t == t} walked the
+     * value, so a recursion over a list was quadratic ({@code build(400)} went from 0.55 G to 23.6 G CPU, over the 10 G
+     * per-transaction limit). The same module without its forces (they are what keep the evaluation order, and the
+     * differential tests fail without them) is the baseline: a 400-deep list recursion and a paying {@code if} inside an
+     * 80-step loop each stay within 2.5x of it (built: 1.03 G against 0.55 G, two forces a step; quadratic would be 40x).
+     */
+    @Test
+    void forcingCostsAConstantAmount(@TempDir Path dir) throws Exception {
+        String src = """
+                jsc 1
+                package t.cost
+                fn build(k: Int): List<Int> = k <= 0 ? [] : [k, ...build(k - 1)]
+                contract Cost {
+                  state { owner: Key, n: Int }
+                  init() { return { owner: caller, n: 0 } }
+                  view built(k: Int): Int = build(k).length
+                  action spread(to: Key) only owner {
+                    for (const i of range(0, 80)) {
+                      if i % 2 == 0 { pay(to, 1) }
+                    }
+                    return { ...state, n: state.n + 1 }
+                  }
+                }
+                """;
+        var forced = JscV2.lowerAiken(src, "Cost.jsc");
+        String ak = forced.transitionsAk();
+        String bare = ak.replaceAll("(?m)^ *expect j__seq\\(j__\\w+\\)\n", "");
+        assertTrue(ak.split("expect j__seq\\(", -1).length - 1 >= 4 && !bare.contains("expect j__seq("), ak);
+        String key = "#\"" + "ab".repeat(28) + "\"";
+        String tests = "use " + forced.modulePath() + "/transitions as t\nuse " + forced.modulePath() + "/types.{State}\n\n" + OPAQUE
+                + "test built() {\n  t.built(o(State { owner: " + key + ", n: 0 }), o(400)) == 400\n}\n\n"
+                + "test spread() {\n  let r = t.spread(o(State { owner: " + key + ", n: 0 }), o(" + key + "))\n  r == r\n}\n";
+        var cost = new LinkedHashMap<String, long[]>();
+        for (var variant : List.of(forced, new JscV2.AikenLowered(forced.lowered(), forced.contract(), forced.modulePath(),
+                forced.typesAk(), bare, forced.bindingJson(), forced.bindingSha256(), forced.messages()))) {
+            Path d = Files.createDirectories(dir.resolve(variant == forced ? "forced" : "bare"));
+            project(d, List.of(variant), Map.of("lib/costtest.ak", tests));
+            var report = check(d, false);
+            @SuppressWarnings("unchecked")
+            var modules = (List<Map<String, Object>>) report.get("modules");
+            for (var m : modules) {
+                if (!"costtest".equals(m.get("name"))) continue;
+                @SuppressWarnings("unchecked")
+                var ts = (List<Map<String, Object>>) m.get("tests");
+                for (var t : ts) {
+                    @SuppressWarnings("unchecked")
+                    var units = (Map<String, Object>) t.get("execution_units");
+                    cost.computeIfAbsent((String) t.get("title"), k -> new long[2])[variant == forced ? 0 : 1] = ((Number) units.get("cpu")).longValue();
+                }
+            }
+        }
+        for (var e : cost.entrySet()) {
+            long f = e.getValue()[0], b = e.getValue()[1];
+            System.out.printf("[aiken] cost %s: forced %,d cpu, unforced %,d cpu (%.2fx)%n", e.getKey(), f, b, (double) f / b);
+            assertTrue(b > 0 && f <= b * 2.5, e.getKey() + ": forced " + f + " vs unforced " + b);
+        }
+        assertEquals(Set.of("built", "spread"), cost.keySet());
     }
 
 
@@ -188,6 +265,13 @@ class JscV2AikenCompileTest {
         return t;
     });
 
+    /**
+     * ADR-0026 I8 over the M1 examples and the coverage contracts: the same refusal message, or the same value. The
+     * oracle is the interpreter, which evaluates operands in source order, as this backend does. The Java lowering
+     * departs from source order in two places, issue #231: a byte {@code >}/{@code >=} evaluates its right operand
+     * first, and a list with a spread evaluates the spread before its items, the items right to left. Where two such
+     * operands both fail, Java names the other check until #231 is fixed (E10, review r2 on #229).
+     */
     @Test
     void everyTransitionAgreesWithTheInterpreter(@TempDir Path dir) throws Exception {
         var report = differential(keep(dir, "examples"), sources(), CASES);
@@ -203,6 +287,8 @@ class JscV2AikenCompileTest {
      * ADR-0026 I8 on random programs (review r1 on #229, C1, C4, C5): each call refuses on both sides with the same
      * message (the first check that fails, in Java's evaluation order), or agrees on the value. {@link RandomJsc}'s
      * contracts fail in many positions; {@code -Djsc.aikenPrograms=<n>} and {@code -Djsc.aikenProgramCases=<n>} scale it.
+     * The oracle is the interpreter (source order); see {@link #everyTransitionAgreesWithTheInterpreter} and issue #231
+     * for the two places the Java lowering's order differs.
      */
     @Test
     void refusalTracesAgreeOnRandomPrograms(@TempDir Path dir) throws Exception {
@@ -360,7 +446,7 @@ class JscV2AikenCompileTest {
             tests.put("lib/" + mod + ".ak", body.toString());
         }
         project(dir, lowered, tests);
-        var json = check(dir, "-t", "compact");
+        var json = check(dir, true, "-t", "compact");
         @SuppressWarnings("unchecked")
         var modules = (List<Map<String, Object>>) json.get("modules");
         for (var m : modules) {

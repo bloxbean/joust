@@ -11,6 +11,7 @@ import { div, mod } from "std/math"
 
 type Duo = { a: Int, b: Int }
 enum Single { Ticket { who: Key, cost: Int } }
+enum Two { Alpha, Beta { k: Int } }
 
 fn checked(z: Int): Int {
   require(z > 0, "invalid")
@@ -162,6 +163,19 @@ contract Strictness {
     return { n: 1 }
   }
   action wildOnly(x: Single) { return { n: match x { _ => 3 } } }
+  // C12: a scrutinee no arm binds is still consumed (a parameter, a local, a constructor, a statement).
+  action wildParam(z: Int) { return { n: match Some(z) { _ => 42 } } }
+  action wildLocal(z: Int) { const o = Some(z) return { n: match o { _ => 42 } } }
+  action wildCtor(z: Int) { return { n: match Alpha { _ => z } } }
+  action wildStmt(z: Int) {
+    match Some(z) {
+      _ => {
+        require(true, "never")
+      }
+    }
+    return { n: 1 }
+  }
+  action wildFail(z: Int) { return { n: match Some(10 / z) { _ => 42 } } }
 
   // C6: messages that look like comments or module calls.
   action url(z: Int) {
