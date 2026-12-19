@@ -201,7 +201,8 @@ class ProbeAikenTest {
         Ctx c = h.ctx(OTHER, BigInteger.ZERO, live.lovelace());   // a destroy's
         var take = Probe.take(s, ADA);
         h.assertRejected(h.act(live, new ProbeValidator.Take(ADA), take.state(), take.payouts(), OTHER, null), "take, signed by a stranger");
-        // The requires: the JVM refuses a stranger's bump, give and note, and so does each validator (the state unchanged).
+        // The requires: the JVM refuses a stranger's bump, give and note, and so does each validator, also with the state
+        // the body would return without the require (what a validator missing it would accept).
         Ctx a = h.ctx(OTHER, BigInteger.ZERO, FUNDS), paid = h.ctx(OTHER, ADA, FUNDS);
         for (Object call : java.util.List.<Object>of(new ProbeValidator.Bump(a), new ProbeValidator.Give(paid), new ProbeValidator.Note(a))) {
             Ctx cx = call instanceof ProbeValidator.Give g ? g.ctx() : a;
@@ -212,7 +213,13 @@ class ProbeAikenTest {
                 else Probe.note(s, cx);
             });
             assertEquals(key, refused.getMessage());
-            AikenLegs.expecting(key, () -> h.assertRejected(h.act(live, call, s, OTHER, cx), key));
+            Probe.State unchecked = call instanceof ProbeValidator.Note
+                    ? new Probe.State(OWNER, s.n(), cx.balance(), s.blob(), s.deadline())
+                    : new Probe.State(OWNER, s.n().add(BigInteger.ONE), s.seen(), s.blob(), s.deadline());
+            AikenLegs.expecting(key, () -> {
+                h.assertRejected(h.act(live, call, s, OTHER, cx), key);
+                h.assertRejected(h.act(live, call, unchecked, OTHER, cx), key + ", with the body's result");
+            });
         }
         h.assertRejected(h.destroy(live, new ProbeValidator.Split(ADA, BigInteger.ZERO, c), new ProbeValidator.BurnInstance(),
                 Probe.split(s, ADA, BigInteger.ZERO, c), OTHER, c),

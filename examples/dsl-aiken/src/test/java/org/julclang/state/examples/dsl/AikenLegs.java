@@ -32,8 +32,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * script on the same transaction. Both contexts are in ledger order (values sorted), and the JuLC one is retargeted at
  * the typed positions of the script's own hash only ({@link ScriptContexts}: policy ids, script credentials, purposes),
  * never in a redeemer or datum. Equal verdicts per script evaluation (each spend and the mint). With traces on both sides,
- * every refusal must be traced on both, with the same failing check or {@code require} key, and the JVM's key where the
- * test states it ({@link #expecting}).
+ * a refusal traced on one side must be traced on the other, with the same failing check or {@code require} key, and the
+ * JVM's key where the test states it ({@link #expecting}); a refusal no check names (a failing {@code expect} or builtin)
+ * is untraced on both.
  * <p>
  * Mutation runs ({@link AikenMutationTest}) set {@link #override} to a mutant Aiken script and {@link #collect}, so that a
  * mismatch is recorded rather than thrown (some scenario tests catch nothing, others assert).
@@ -134,8 +135,11 @@ public final class AikenLegs {
             } else if (TRACES && !run.aiken()) {
                 // Traced builds (I8): every refusal names its check or require key on both sides, the same one, and the
                 // key the JVM refused with when the test states it.
-                if (run.aikenTrace() == null || run.julcTrace() == null) {
+                // Both untraced is a refusal no check names on either side (a failing expect or builtin, as in JuLC).
+                if ((run.aikenTrace() == null) != (run.julcTrace() == null)) {
                     problem = contract + " " + key + ": a one-sided refusal trace (Aiken: " + describe(a) + "; JuLC: " + describe(j) + ")";
+                } else if (run.aikenTrace() == null) {
+                    if (expected != null) problem = contract + " " + key + ": both refuse untraced, but the JVM refused with \"" + expected + "\"";
                 } else if (!traceClass(run.aikenTrace()).equals(traceClass(run.julcTrace()))) {
                     problem = contract + " " + key + ": both refuse, with different checks: Aiken traces \"" + run.aikenTrace()
                             + "\", JuLC \"" + run.julcTrace() + "\"";

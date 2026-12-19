@@ -372,9 +372,12 @@ class AikenParityTest {
             assertTrue(t[1] > 0 && t[2] > 0, c + ": accepted and refused transactions on both legs");
         }
         if (TRACES) {
-            // #234 review C4: every refusal was compared (a one-sided trace is a mismatch, above), and some against the JVM.
+            // #234 review C4: a one-sided trace is a mismatch (above); the rest were compared, or untraced on both.
             long refused = runs.stream().filter(r -> !r.aiken()).count();
-            assertEquals(refused, runs.stream().filter(AikenLegs.Run::tracesCompared).count(), "every refusal traced on both legs");
+            long compared = runs.stream().filter(AikenLegs.Run::tracesCompared).count();
+            System.out.println("[aiken parity] I8: " + refused + " refusals, " + compared + " compared by trace class, " + (refused - compared)
+                    + " untraced on both legs (a failing expect or builtin)");
+            assertTrue(compared > 0, "traced builds compare trace classes");
             assertTrue(AikenLegs.EXPECTED_CHECKED.get() > 0, "refusals checked against the JVM's require key");
         }
         Measurements.write(runs);

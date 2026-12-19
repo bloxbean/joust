@@ -5,10 +5,21 @@ Vectors, Vault, Escrow, Oracle, Guards and Branches. It then runs the existing s
 `.jsc` files and their ABI manifests are synced from `examples/dsl` at build time (`syncJsc`), never copied into this
 module. The two modules never share a class path, because their validators would share script resource names.
 
+StdMath is an M1 contract too, but it moves to a later milestone (ADR-0026 §8): it calls `std/math`'s `expMod`, which
+the Aiken backend refuses because Aiken v1.1.23 has no builtin for it (julc-state-aiken's README). I5's half "with
+`@Params`" is covered by the processor's tests (#230): every M1 contract here is unparameterised.
+
+`src/probe/jsc` holds a test-only contract, `Probe`, never deployed. Each of its calls decides one check that no M1
+example decides alone (a call that is not payable but received lovelace, a balance other than the instance's, a
+window wider than the maximum, a state over the datum limit, an action that spends the deposit, two payouts to one key,
+funds left unallocated, the `before` modifier, bounds of another shape). It is built with the Aiken backend in `main`
+and with JuLC in the `probe` source set, which is its JuLC leg.
+
 ```bash
 ./gradlew :examples:dsl-aiken:test -Pjoust.aiken.required=true   # fail, rather than skip, without the pinned compiler
 ./gradlew :examples:dsl-aiken:test -PaikenMutants=false           # leave the mutation run out
-./gradlew :examples:dsl-aiken:test -Pjoust.traces                 # both validators traced: compare refusal traces (I8)
+./gradlew :examples:dsl-aiken:test -Pjoust.traces -Pjoust.aiken.required=true   # both validators traced: refusal traces (I8)
+./gradlew :julc-state-toolchain:aikenLegTest -Pjoust.aiken.required=true        # the four-way vectors on the Aiken validators
 ./gradlew :examples:dsl-aiken:test -PdevnetOnly                   # the DevKit tests (Yaci DevKit up)
 ```
 
@@ -24,28 +35,47 @@ it is the same wiring as the plugin's `joust { onchain = 'aiken' }`.
 | `Dsl2AikenTest`, `GuardsAikenTest`, `VaultAikenTest`, `EscrowAikenTest`, `*DescriptionAikenTest` | The scenario tests of `examples/dsl`, `examples/vault` and `examples/escrow`, copied at build time (`copyScenarios`). `StateHarness.of` becomes `AikenLegs.of`. |
 | `M1VectorsAikenTest` | The toolchain's four-way vectors (Vectors, Branches) and Oracle's and Guards' calls, as transactions, each under the attack suite. |
 | `M1RefusalsAikenTest` | Transactions that a validator missing one check would accept: a token of the wrong kind, an oversized initial datum, a burn redeemer that mints, every require. |
+| `ProbeAikenTest` | The `Probe` calls above: each refused transaction is one the method itself accepts, so only the validator's check refuses it. |
 | `AikenParityTest` | I6 (descriptions, clients, generated Java and message maps equal, except the backend field and the marker), I1 (wire shapes), I5 (one script, the blueprint's), I4 (two fresh offline builds give `fixtures/aiken/m1.json`), and the verdict summary. |
-| `AikenMutationTest` | I7: each validator conjunct, support-library check and transition require is switched off in turn. Every mutant must be killed or justified as equivalent. |
+| `AikenMutationTest` | I7: each validator conjunct, each check inside the support library (every conjunct and `&&` operand, and a few weakening rewrites) and each transition require is switched off in turn. A mutant is killed only by a verdict that differs from the JuLC validator's on its contract; a run that fails otherwise, or evaluates nothing, fails the test. Every mutant must be killed or justified as equivalent. |
 | `AikenDevnetTest`, `VaultDevnetAikenTest`, `EscrowDevnetAikenTest` | The Aiken scripts on Yaci DevKit, through the generated clients. The policy ids are the Aiken scripts' hashes. |
 
 `AikenLegs` makes every evaluation run on both validators. The testkit's harness evaluates the Aiken script, and an
-observer (`StateHarness.observer`) evaluates `examples/dsl`'s JuLC script on the same script context. The only change
-is that the script's own hash is replaced (value maps are sorted again). The two verdicts must be equal. When both
-sides are traced, the refusal's trace class must match too.
+observer (`StateHarness.observer`) evaluates `examples/dsl`'s JuLC script on the same transaction. Both contexts are in
+ledger order (`ScriptContexts.ledgerOrdered`: a test that built a value out of order is evaluated again in order), and
+the JuLC one is retargeted only where the ledger puts the script's own hash (`ScriptContexts.retarget`: policy ids,
+script credentials, purposes), never in a redeemer or a datum. The two verdicts must be equal. When both sides are
+traced, every refusal must be traced on both, with the same check or `require` key, and with the key the JVM refused
+with where the test states it.
 
-## Results (2026-12-20, emitter #229 r2, processor #230 r1)
+Outside this module, `:julc-state-toolchain:aikenLegTest` runs the M1 contracts' four- and five-way tests with the Aiken
+validator evaluated on every context the JuLC validator evaluates, and the plugin's `AikenConsumerTest` builds
+Counter2.jsc through `joust { onchain = 'aiken' }` and checks its hash against `fixtures/aiken/m1.json`. CI runs all of
+it in the `aiken` job (`.github/ci/check-aiken-parity.py` checks that it ran and prints the leg count), and the DevKit
+tests in a DevKit shard.
 
-- **Verdict equality: 4,113 evaluations, 0 mismatches.** Branches 702, Counter2 96, Escrow 108, Guards 408, Oracle 119,
-  Pledges 172, Vault 122, Vectors 2,386. Every contract has accepted and refused transactions. With `-Pjoust.traces`
-  2,156 refusals were compared by trace class, with 0 mismatches.
-- **Mutants: 223 (164 validator conjuncts, 15 support-library checks, 44 transition requires).** 195 were killed and 28
-  survived, all justified as equivalent in `AikenMutationTest.EQUIVALENT`. None failed to compile. The equivalent ones:
-  - Destroy arms, `allocated:in+received` (7 mutants). Every M1 destroy pays exactly `ctx.balance`, and `context.verify`
-    binds the balance to the input's lovelace and `received` to 0.
+## Results (2026-12-20, emitter #229 r5, processor #230 r1, review r1 of #234)
+
+- **Verdict equality: 4,644 evaluations, 0 mismatches.** Branches 704, Counter2 96, Escrow 108, Guards 408, Oracle 120,
+  Pledges 172, Probe 210, Vault 122, Vectors 2,704. Every contract has accepted and refused transactions. 261
+  transactions a test built out of ledger order were evaluated again in ledger order, with the same verdict.
+- **Four-way leg (`aikenLegTest`): 967 contexts, 0 mismatches.** Branches 48, Counter2 22, Escrow 264, Oracle 75,
+  Pledges 86, Vault 180, Vectors 292.
+- **Mutants: 290 (198 validator conjuncts, 42 support-library checks, 50 transition requires).** 255 were killed and 35
+  survived, all justified as equivalent in `AikenMutationTest.EQUIVALENT`. No run broke, none failed to compile. The
+  equivalent ones:
+  - The generated `#pay` requires (19 mutants). `payout.paid` refuses every payout that is not positive.
+  - Destroy arms of the M1 contracts, `allocated:in+received` (7 mutants). Each of them pays exactly `ctx.balance`, and
+    `context.verify` binds the balance to the input's lovelace and `received` to 0 on a destroy. The check is killed on
+    `Probe.split`, which can leave funds unallocated.
   - `mint:CreateInstance datumFits` for the four inits without arguments (4 mutants). Their initial datum is under 50
-    bytes. The inits with unbounded arguments are killed.
-  - `context.ends_at_or_before` (1 mutant). No M1 validator uses it.
-  - The generated `#pay` requires (16 mutants). `payout.paid` refuses every payout that is not positive.
+    bytes. The inits with unbounded arguments (and `Probe.init`) are killed.
+  - `payout.paid`'s `p.lovelace > 0` and `bytearray.length(p.to) == 28` (2 mutants). The transitions never return a
+    payout that is not positive (`pay` skips 0, `#pay` refuses a negative amount). A key is checked to be 28 bytes
+    where it enters (`Key` in the redeemer and the datum), and no output on a ledger pays a key hash of another length.
+  - Three weakening rewrites of ledger invariants: `instance.id_of` with `quantity >= 1`, `instance.only_burns` with
+    `q < 0` and `instance.unique_output_with` with `[output, ..]`. They would differ only on a transaction the ledger
+    does not admit: a second instance token, or a mint the policy did not approve.
 - **DevKit.** Counter2 (deploy, two increments, reset, close) and Oracle (deploy, post, close) ran through
   `AikenDevnetTest`. Vault and Escrow ran through their examples' own DevKit flows. The node evaluated the Aiken scripts.
 
@@ -55,17 +85,18 @@ sides are traced, the refusal's trace class must match too.
 |---|---:|---:|---:|
 | Counter2 | 4,319 | 2,794 | -35.3 % |
 | Pledges | 6,562 | 4,417 | -32.7 % |
-| Vectors | 6,188 | 4,307 | -30.4 % |
+| Vectors | 6,188 | 4,306 | -30.4 % |
 | Vault | 4,936 | 3,310 | -32.9 % |
 | Escrow | 4,612 | 2,941 | -36.2 % |
 | Oracle | 4,398 | 2,814 | -36.0 % |
-| Guards | 3,323 | 2,363 | -28.9 % |
-| Branches | 4,993 | 3,822 | -23.5 % |
-| **total** | 39,331 | 26,768 | -31.9 % |
+| Guards | 3,323 | 2,348 | -29.3 % |
+| Branches | 4,993 | 3,681 | -26.3 % |
+| **total** | 39,331 | 26,611 | -32.3 % |
 
 ### Budgets
 
-Each row is the first accepted evaluation of each call, measured on the same script context on both validators.
+Each row is the first accepted evaluation of each call, measured on the same script context on both validators. The
+test-only Probe is left out here (it is in the measurements report).
 
 | Contract | Call | JuLC CPU | Aiken CPU | CPU | JuLC mem | Aiken mem | Mem |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -73,7 +104,7 @@ Each row is the first accepted evaluation of each call, measured on the same scr
 | Branches | Grade | 72,392,897 | 57,807,080 | -20.1 % | 207,078 | 152,270 | -26.5 % |
 | Branches | Power | 96,724,032 | 63,072,106 | -34.8 % | 298,503 | 170,065 | -43.0 % |
 | Branches | Settle | 145,079,978 | 131,366,591 | -9.5 % | 445,471 | 363,488 | -18.4 % |
-| Branches | Walk | 126,365,596 | 344,927,010 | +173.0 % | 430,229 | 1,332,164 | +209.6 % |
+| Branches | Walk | 126,365,596 | 152,224,143 | +20.5 % | 430,229 | 488,279 | +13.5 % |
 | Counter2 | BurnInstance | 17,409,960 | 12,172,473 | -30.1 % | 61,488 | 40,090 | -34.8 % |
 | Counter2 | Close | 89,890,835 | 80,776,606 | -10.1 % | 289,365 | 241,110 | -16.7 % |
 | Counter2 | CreateInstance | 82,788,680 | 67,283,695 | -18.7 % | 248,095 | 163,404 | -34.1 % |
@@ -112,10 +143,10 @@ Each row is the first accepted evaluation of each call, measured on the same scr
 
 Two calls cost more on Aiken.
 
-- **Branches `walk`** (+173 % CPU, +210 % memory). `steps` is a recursive nine-branch `if` chain. The emitter's
-  evaluation-order forcing (#229 r1) binds and forces every level of the chain (`expect j__seq(...)`), and does so again
-  at each recursive call.
-- **Pledges `distribute`** (+10.5 % CPU, -1.6 % memory). It loops over the shares. The cause has not been
-  investigated yet.
+- **Branches `walk`** (+20.5 % CPU, +13.5 % memory; +173 % CPU before #229 r4). `steps` is a recursive nine-branch `if` chain.
+  The emitter's evaluation-order forcing (#229 r1) binds and forces each level of the chain. Since #229 r4 a forced
+  binding that is its block's value is emitted as the value (budget parity), which removed most of the cost; what is
+  left is the forcing of the other levels.
+- **Pledges `distribute`** (+10.5 % CPU, -1.6 % memory). It loops over the shares. The cause has not been investigated yet.
 
 The test writes the tables again on every run to `build/aiken-parity/measurements.md`.
