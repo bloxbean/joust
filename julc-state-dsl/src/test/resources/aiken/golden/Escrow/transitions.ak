@@ -58,7 +58,7 @@ pub fn release(state: State, ctx: Ctx) -> List<Payout> {
 pub fn refund(state: State, ctx: Ctx) -> List<Payout> {
   // Escrow.jsc:25:5
   expect or {
-      ((ctx.caller == state.seller) || (ctx.caller == state.arbiter)) || time.after(ctx, state.deadline),
+      (ctx.caller == state.seller) || (ctx.caller == state.arbiter) || time.after(ctx, state.deadline),
       fail @"only the seller or the arbiter can refund before the deadline",
     }
   // Escrow.jsc:26:5

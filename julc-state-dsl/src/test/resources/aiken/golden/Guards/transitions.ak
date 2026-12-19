@@ -19,9 +19,7 @@ pub fn set(state: State, d: Int) -> State {
   let j__v2 = if d == 0 {
     0
   } else {
-    let j__v1 = math.quot(100, d)
-    expect j__seq(j__v1)
-    j__v1
+    math.quot(100, d)
   }
   expect j__seq(j__v2)
   State { owner: state.owner, n: j__v2 }

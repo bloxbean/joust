@@ -77,9 +77,7 @@ pub fn is_shareholder(state: State, who: ByteArray) -> Bool {
 
 /// Pledges.jsc:45:3 `view digitsRaised(): Int`
 pub fn digits_raised(state: State) -> Int {
-  let j__v4 = digits(state.raised)
-  expect j__seq(j__v4)
-  j__v4
+  digits(state.raised)
 }
 
 /// Pledges.jsc:48:3 `action reassign(from: Share, to: Key) only owner`
@@ -179,15 +177,19 @@ pub fn total(shares: List<Share>) -> Int {
 
 /// Pledges.jsc:13:1 `fn digits`
 pub fn digits(n: Int) -> Int {
-  let j__v15 = if n < 10 {
+  if n < 10 {
     1
   } else {
     let j__v14 = digits(math.quot(n, 10))
     expect j__seq(j__v14)
     1 + j__v14
   }
-  expect j__seq(j__v15)
-  j__v15
+}
+
+/// (generated) True, after `x` is evaluated: binding a value and expecting this keeps it computed where it is
+/// written, at a constant cost (the value is wrapped as Data, not walked), whatever reads it later.
+fn j__seq(x: Data) -> Bool {
+  builtin.choose_data(x, True, True, True, True, True)
 }
 
 /// (generated) A List<Share> input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
@@ -203,12 +205,6 @@ fn check__share(v: Share) -> Bool {
 /// (generated) A Key input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
 fn check__key(v: ByteArray) -> Bool {
   builtin.length_of_bytearray(v) == 28
-}
-
-/// (generated) True, after `x` is evaluated: binding a value and expecting this keeps it computed where it is
-/// written, at a constant cost (the value is wrapped as Data, not walked), whatever reads it later.
-fn j__seq(x: Data) -> Bool {
-  builtin.choose_data(x, True, True, True, True, True)
 }
 
 /// (generated) A Option<Key> input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).

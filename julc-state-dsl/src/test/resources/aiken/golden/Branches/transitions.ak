@@ -147,72 +147,52 @@ pub fn power(state: State, e: Int) -> State {
 
 /// Branches.jsc:11:1 `fn steps`
 pub fn steps(x: Int) -> Int {
-  let j__v23 = if x == 0 {
+  if x == 0 {
     0
   } else {
-    let j__v22 = if x == 1 {
+    if x == 1 {
       1
     } else {
-      let j__v21 = if x == 2 {
+      if x == 2 {
         2
       } else {
-        let j__v20 = if x == 3 {
+        if x == 3 {
           3
         } else {
-          let j__v19 = if x == 4 {
+          if x == 4 {
             4
           } else {
-            let j__v18 = if x == 5 {
+            if x == 5 {
               5
             } else {
-              let j__v17 = if x == 6 {
+              if x == 6 {
                 6
               } else {
-                let j__v16 = if x == 7 {
+                if x == 7 {
                   7
                 } else {
-                  let j__v15 = if x == 8 {
+                  if x == 8 {
                     8
                   } else {
-                    let j__v14 = steps(x - 1)
-                    expect j__seq(j__v14)
-                    j__v14
+                    steps(x - 1)
                   }
-                  expect j__seq(j__v15)
-                  j__v15
                 }
-                expect j__seq(j__v16)
-                j__v16
               }
-              expect j__seq(j__v17)
-              j__v17
             }
-            expect j__seq(j__v18)
-            j__v18
           }
-          expect j__seq(j__v19)
-          j__v19
         }
-        expect j__seq(j__v20)
-        j__v20
       }
-      expect j__seq(j__v21)
-      j__v21
     }
-    expect j__seq(j__v22)
-    j__v22
   }
-  expect j__seq(j__v23)
-  j__v23
-}
-
-/// (generated) A Key input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__key(v: ByteArray) -> Bool {
-  builtin.length_of_bytearray(v) == 28
 }
 
 /// (generated) True, after `x` is evaluated: binding a value and expecting this keeps it computed where it is
 /// written, at a constant cost (the value is wrapped as Data, not walked), whatever reads it later.
 fn j__seq(x: Data) -> Bool {
   builtin.choose_data(x, True, True, True, True, True)
+}
+
+/// (generated) A Key input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__key(v: ByteArray) -> Bool {
+  builtin.length_of_bytearray(v) == 28
 }
