@@ -1,0 +1,101 @@
+// ADR-0026 D1, D5, D6: the Aiken on-chain backend for a module of this build that lowers .jsc (the plugin's
+// joust { onchain = 'aiken' } for the JOUST build's own modules, which do not apply the plugin).
+//
+// A module applies this script after declaring its generateJsc task; it then
+//   - finds the pinned compiler as AikenCompiler.locate does: -Pjoust.aiken=<path>, else JOUST_AIKEN, else aiken on PATH;
+//     only when none of these is configured, aikup's ~/.aiken/bin/aiken;
+//   - passes --onchain aiken --aiken-out build/generated/aiken to generateJsc;
+//   - passes -Ajoust.onchain=aiken, -Ajoust.aiken.emitted, -Ajoust.aiken.compiler and -Ajoust.aiken.work (and
+//     -Ajoust.traces=true under -Pjoust.traces) to the processor, with the compiler's path and reported version, the
+//     binding directory and the trace level as declared inputs of compileJava;
+//   - without a compiler (or with another version), disables the module's tasks with a notice, so that the default build
+//     stays green; under -Pjoust.aiken.required=true (or -Djoust.aiken.required=true), fails instead (D10, no silent
+//     skip).
+// ext.joustAiken holds what was found: [available, path, version, reason, required, traces].
+
+def pinned = '1.1.23'
+def required = (providers.gradleProperty('joust.aiken.required').orElse(providers.systemProperty('joust.aiken.required'))
+        .orElse('false').get()).toBoolean()
+def traces = project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false'
+
+// The same order as AikenCompiler.locate (+ the aikup fallback only when nothing is configured, as the module's tests do).
+def locate = {
+    String explicit = providers.gradleProperty('joust.aiken').orNull
+    if (explicit != null && !explicit.isBlank()) return [file(explicit.strip()), '-Pjoust.aiken']
+    String env = providers.environmentVariable('JOUST_AIKEN').orNull
+    if (env != null && !env.isBlank()) return [new File(env.strip()), 'JOUST_AIKEN']
+    String path = providers.environmentVariable('PATH').orElse('').get()
+    for (String d : path.split(File.pathSeparator)) {
+        if (d.isEmpty()) continue
+        for (String n : ['aiken', 'aiken.exe']) {
+            File f = new File(d, n)
+            if (f.isFile() && f.canExecute()) return [f, 'PATH']
+        }
+    }
+    File aikup = new File(System.getProperty('user.home'), '.aiken/bin/aiken')
+    if (aikup.isFile() && aikup.canExecute()) return [aikup, 'aikup (~/.aiken/bin/aiken)']
+    return [null, null]
+}
+
+def found = locate()
+File aikenBinary = found[0]
+String version = null
+String reason = null
+if (aikenBinary == null) {
+    reason = 'no Aiken compiler: set -Pjoust.aiken=<path> or JOUST_AIKEN, or put aiken on PATH (aikup install v' + pinned +
+            ', or npm i -D @aiken-lang/aiken@' + pinned + ')'
+} else if (!aikenBinary.isFile() || !aikenBinary.canExecute()) {
+    reason = "the Aiken compiler from ${found[1]} (${aikenBinary}) is not an executable file"
+} else {
+    try {
+        String out = providers.exec { commandLine aikenBinary.absolutePath, '--version'; ignoreExitValue = true }
+                .standardOutput.asText.get()
+        def m = out =~ /aiken v?(\d+\.\d+\.\d+)/
+        version = m.find() ? m.group(1) : null
+        if (version != pinned) reason = "the Aiken compiler at ${aikenBinary} reports ${version ?: out.strip()}, not the pinned v${pinned}"
+    } catch (Exception e) {
+        reason = "the Aiken compiler at ${aikenBinary} could not report its version: ${e.message}"
+    }
+}
+boolean available = reason == null
+ext.joustAiken = [available: available, path: aikenBinary?.absolutePath, version: version, reason: reason,
+                  required: required, traces: traces]
+
+def aikenOut = layout.buildDirectory.dir('generated/aiken')
+def aikenWork = layout.buildDirectory.dir('aiken')
+
+// Under -Pjoust.aiken.required=true a missing or wrong compiler fails the module's build, at execution (so that other
+// projects' tasks in the same invocation are not affected by configuration).
+def checkAiken = tasks.register('checkAikenCompiler') {
+    description = 'Checks that the pinned Aiken compiler is available (ADR-0026 D5); fails only under -Pjoust.aiken.required=true'
+    def why = reason
+    onlyIf { why != null }
+    doLast {
+        throw new GradleException("${project.path}: the Aiken compiler is required (-Pjoust.aiken.required=true): ${why}")
+    }
+}
+
+if (!available && !required) {
+    logger.warn("[aiken] ${project.path} SKIPPED: ${reason} (set -Pjoust.aiken.required=true to fail instead)")
+    // Every task of the module but the check itself: nothing is generated, compiled or tested without the compiler.
+    tasks.configureEach { t -> if (t.name != 'checkAikenCompiler') t.enabled = false }
+}
+
+tasks.named('generateJsc', JavaExec) {
+    dependsOn checkAiken
+    outputs.dir(aikenOut).withPropertyName('aiken')
+    args '--onchain', 'aiken', '--aiken-out', aikenOut.get().asFile.path
+}
+
+tasks.named('compileJava', JavaCompile) {
+    dependsOn checkAiken
+    def compilerPath = aikenBinary?.absolutePath ?: ''
+    inputs.dir(aikenOut).withPropertyName('aikenEmitted').withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property('aikenCompilerPath', compilerPath)
+    inputs.property('aikenCompilerVersion', version ?: '')
+    inputs.property('aikenOnchain', 'aiken')
+    inputs.property('aikenTraces', traces)
+    options.compilerArgs += ['-Ajoust.onchain=aiken', "-Ajoust.aiken.emitted=${aikenOut.get().asFile.path}".toString(),
+                             "-Ajoust.aiken.compiler=${compilerPath}".toString(), "-Ajoust.aiken.work=${aikenWork.get().asFile.path}".toString()]
+    if (traces) options.compilerArgs += ['-Ajoust.traces=true']
+}
