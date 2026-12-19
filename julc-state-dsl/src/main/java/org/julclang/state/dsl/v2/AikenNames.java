@@ -149,7 +149,7 @@ final class AikenNames {
     /** {@code u_} and the lower-case hex of the name's UTF-8 bytes. */
     static String hex(String name) {
         var out = new StringBuilder("u_");
-        for (byte b : name.getBytes(StandardCharsets.UTF_8)) out.append(String.format("%02x", b & 0xff));
+        for (byte b : name.getBytes(StandardCharsets.UTF_8)) out.append(String.format(java.util.Locale.ROOT, "%02x", b & 0xff));
         return out.toString();
     }
 
@@ -164,14 +164,23 @@ final class AikenNames {
     static String modulePath(String pkg, String contract) {
         var segs = new ArrayList<String>();
         if (pkg != null && !pkg.isEmpty()) for (String s : pkg.split("\\.")) segs.add(segment(s, segs.isEmpty()));
+        // A PascalCase name that needs escaping (When: when is a keyword) takes the hex of its own spelling, not of the
+        // lower-cased one, which a contract named when would also give (C9): the paths stay injective.
         String c = PASCAL.matcher(contract).matches() ? Character.toLowerCase(contract.charAt(0)) + contract.substring(1) : null;
-        segs.add(c == null ? hex(contract) : segment(c, segs.isEmpty()));
+        String v = c == null ? null : plain(c, segs.isEmpty());
+        segs.add(v == null ? hex(contract) : v);
         return String.join("/", segs);
     }
 
     private static String segment(String s, boolean first) {
+        String v = plain(s, first);
+        return v == null ? hex(s) : v;
+    }
+
+    /** {@code s} in snake_case when that is a plain segment (not a keyword, not a root first), else null. */
+    private static String plain(String s, boolean first) {
         String v = snake(s);
-        if (v == null || KEYWORDS.contains(v) || first && MODULE_ROOTS.contains(v)) return hex(s);
+        if (v == null || KEYWORDS.contains(v) || first && MODULE_ROOTS.contains(v)) return null;
         return v;
     }
 

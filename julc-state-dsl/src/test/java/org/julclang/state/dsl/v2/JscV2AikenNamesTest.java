@@ -4,7 +4,10 @@ import org.julclang.state.dsl.JscException;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Random;
+import java.util.Set;
+import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -76,6 +79,30 @@ class JscV2AikenNamesTest {
         // Not camelCase: hex.
         assertEquals("org/" + AikenNames.hex("my_pkg") + "/x", AikenNames.modulePath("org.my_pkg", "X"));
         assertEquals("org/" + AikenNames.hex("ABC"), AikenNames.modulePath("org", "ABC").replace("a_b_c", AikenNames.hex("ABC")));
+    }
+
+    @Test
+    void modulePathsAreInjectiveOverMixedCaseKeywordPairs() {
+        // C9: When and when (both accepted) once both became u_7768656e. Every keyword, root, alias and fixed name in both
+        // spellings, with and without a package, plus plain and hex-looking names: no two contracts share a path.
+        var names = new TreeSet<String>(List.of("U", "UA", "UAbc", "Ua", "A", "AB", "ABC", "Abc", "ABc", "X1", "X1a", "Counter2"));
+        for (Set<String> words : List.of(AikenNames.KEYWORDS, AikenNames.MODULE_ROOTS, AikenNames.MODULE_ALIASES, AikenNames.FIXED_VALUES)) {
+            for (String w : words) {
+                names.add(w);
+                names.add(Character.toUpperCase(w.charAt(0)) + w.substring(1));
+                names.add(w.toUpperCase(java.util.Locale.ROOT));
+            }
+        }
+        for (String pkg : java.util.Arrays.asList(null, "t", "org.julclang")) {
+            var seen = new java.util.HashMap<String, String>();
+            for (String n : names) {
+                String path = AikenNames.modulePath(pkg, n);
+                String prior = seen.put(path, n);
+                assertNull(prior, prior + " and " + n + " both -> " + path);
+            }
+        }
+        assertEquals("t/" + AikenNames.hex("When"), AikenNames.modulePath("t", "When"));
+        assertEquals("t/" + AikenNames.hex("when"), AikenNames.modulePath("t", "when"));
     }
 
     @Test

@@ -92,6 +92,7 @@ pub fn settle(state: State, to: ByteArray, x: Int) -> Outcome {
       }
     j__payouts10
   }
+  expect j__payouts11 == j__payouts11
   Outcome { state: State { owner: state.owner, n: state.n + 1 }, payouts: list.reverse(j__payouts11) }
 }
 
@@ -132,53 +133,77 @@ pub fn grade(state: State, x: Int) -> State {
 
 /// Branches.jsc:46:3 `action walk(x: Int)`
 pub fn walk(state: State, x: Int) -> State {
-  State { owner: state.owner, n: steps(x) }
+  let j__v12 = steps(x)
+  expect j__v12 == j__v12
+  State { owner: state.owner, n: j__v12 }
 }
 
 /// Branches.jsc:50:3 `action power(e: Int)`
 pub fn power(state: State, e: Int) -> State {
-  State { owner: state.owner, n: math.pow(2, e) }
+  let j__v13 = math.pow(2, e)
+  expect j__v13 == j__v13
+  State { owner: state.owner, n: j__v13 }
 }
 
 /// Branches.jsc:11:1 `fn steps`
 pub fn steps(x: Int) -> Int {
-  if x == 0 {
+  let j__v23 = if x == 0 {
     0
   } else {
-    if x == 1 {
+    let j__v22 = if x == 1 {
       1
     } else {
-      if x == 2 {
+      let j__v21 = if x == 2 {
         2
       } else {
-        if x == 3 {
+        let j__v20 = if x == 3 {
           3
         } else {
-          if x == 4 {
+          let j__v19 = if x == 4 {
             4
           } else {
-            if x == 5 {
+            let j__v18 = if x == 5 {
               5
             } else {
-              if x == 6 {
+              let j__v17 = if x == 6 {
                 6
               } else {
-                if x == 7 {
+                let j__v16 = if x == 7 {
                   7
                 } else {
-                  if x == 8 {
+                  let j__v15 = if x == 8 {
                     8
                   } else {
-                    steps(x - 1)
+                    let j__v14 = steps(x - 1)
+                    expect j__v14 == j__v14
+                    j__v14
                   }
+                  expect j__v15 == j__v15
+                  j__v15
                 }
+                expect j__v16 == j__v16
+                j__v16
               }
+              expect j__v17 == j__v17
+              j__v17
             }
+            expect j__v18 == j__v18
+            j__v18
           }
+          expect j__v19 == j__v19
+          j__v19
         }
+        expect j__v20 == j__v20
+        j__v20
       }
+      expect j__v21 == j__v21
+      j__v21
     }
+    expect j__v22 == j__v22
+    j__v22
   }
+  expect j__v23 == j__v23
+  j__v23
 }
 
 /// (generated) A Key input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).

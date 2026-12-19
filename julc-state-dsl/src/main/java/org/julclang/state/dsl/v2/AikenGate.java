@@ -116,6 +116,10 @@ final class AikenGate {
             for (String o : p.owned()) throw refuse(p.records().get(o) != null ? p.records().get(o).pos() : top,
                     (p.keyed().containsKey(o) ? "a keyed owned type (" : "an owned type (") + o + ")", 3);
             if (!p.keyed().isEmpty()) throw refuse(top, "a keyed owned type", 3);
+            // Events (C10): declared events are the Event enum to the checker; an emit is refused below, a declaration here.
+            for (Ir.EnumType e : p.enums().values()) {
+                if (e.events()) throw refuse(e.pos(), "events (event " + e.variantNames().get(0) + ")", 2);
+            }
             // Names (reserved type names, a fn and a method of one name): JSC1400 too.
             new AikenNames(p);
             if (p.state() != null) record(p.state());

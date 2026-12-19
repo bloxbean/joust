@@ -193,17 +193,81 @@ class JscV2AikenEmitterTest {
     @Test
     void aSliceOfKnownBytesHidesItsIntegersFromConstantFolding() throws Exception {
         // Aiken v1.1.23 panics when it folds a sliceByteString of constants with an integer beyond 64 bits (even on the
-        // branch the domain check never takes): the integers of a slice whose bytes the optimizer may know go through
-        // j__opaque; a slice of transaction data is left alone. JscV2AikenCompileTest compiles and runs these.
+        // branch the domain check never takes): every integer of a slice, take or drop goes through j__opaque unless it
+        // is a literal that fits 64 bits (C3: no analysis of which bytes the optimizer may know, so a fn that ignores its
+        // runtime argument is covered too). JscV2AikenCompileTest compiles and runs these.
         var src = Files.readString(Path.of("src/test/resources/aiken/stress/Constants.jsc.txt"));
         var t = JscV2.lowerAiken(src, "Constants.jsc").transitionsAk();
-        assertTrue(t.contains("bytes.slice(#\"010203\", j__opaque(1267650600228229401496703205376), j__opaque(1))"), t);
+        assertTrue(t.contains("bytes.slice(#\"010203\", j__opaque(1267650600228229401496703205376), 1)"), t);
+        assertTrue(t.contains("bytes.slice(#\"010203\", 1, j__opaque(1267650600228229401496703205376 * 3))"), t);
         assertTrue(t.contains("bytes.drop(#\"616263\", j__opaque(0 - 1267650600228229401496703205376))"), t);
-        assertTrue(t.contains("bytes.take(b, j__opaque(n))"), t);    // a fn: its arguments may be constants
-        assertTrue(t.contains("pub fn from_args(_state: State, b: ByteArray, n: Int) -> ByteArray {\n  bytes.take(b, n)\n}"), t);
+        assertTrue(t.contains("bytes.take(b, j__opaque(n))"), t);
+        assertTrue(t.matches("(?s).*bytes\\.take\\(j__v\\d+, j__opaque\\(1267650600228229401496703205376\\)\\).*"), t);
         assertEquals(1, t.split("fn j__opaque\\(", -1).length - 1, "one helper");
-        // Without a constant slice there is no helper.
+        // Without a slice there is no helper.
         assertFalse(aiken("Counter2").transitionsAk().contains("j__opaque"));
+    }
+
+    @Test
+    void theOutputDoesNotDependOnTheJvmLocale() throws Exception {
+        // C8: under tr-TR, "INIT".toLowerCase() is "ınıt": the binding (and the sha256 in the Java) once changed with it.
+        var before = java.util.Locale.getDefault();
+        String kitchen = Files.readString(Path.of("src/test/resources/aiken/stress/Kitchen.jsc.txt"));
+        JscV2.AikenLowered root, turkish;
+        try {
+            java.util.Locale.setDefault(java.util.Locale.ROOT);
+            root = JscV2.lowerAiken(kitchen, "Kitchen.jsc");
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"));
+            turkish = JscV2.lowerAiken(kitchen, "Kitchen.jsc");
+        } finally {
+            java.util.Locale.setDefault(before);
+        }
+        assertEquals(root.bindingJson(), turkish.bindingJson());
+        assertEquals(root.bindingSha256(), turkish.bindingSha256());
+        assertEquals(root.lowered().java(), turkish.lowered().java());
+        assertEquals(root.typesAk(), turkish.typesAk());
+        assertEquals(root.transitionsAk(), turkish.transitionsAk());
+        assertTrue(root.bindingJson().contains("\"kind\": \"init\""), root.bindingJson());
+    }
+
+    @Test
+    void theBindingNamesEveryFieldInAiken() {
+        // E8: the validator generator reads state.<field> by the binding's names, never by repeating AikenNames.
+        var a = JscV2.lowerAiken("""
+                jsc 1
+                package t
+                type Entry = { list: Int, fooBar: Bytes }
+                enum Phase { Idle, Done { when: Int } }
+                contract F {
+                  state { owner: Key, list: List<Entry>, phase: Phase }
+                  init() { return { owner: caller, list: [], phase: Idle } }
+                }
+                """, "F.jsc");
+        String b = a.bindingJson();
+        assertTrue(b.contains("""
+                  "fields": {
+                    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "list", "aiken": "%s", "type": "List<Entry>"}, {"name": "phase", "aiken": "phase", "type": "Phase"}],
+                    "Entry": [{"name": "list", "aiken": "%1$s", "type": "Int"}, {"name": "fooBar", "aiken": "foo_bar", "type": "ByteArray"}],
+                    "Idle": [],
+                    "Done": [{"name": "when", "aiken": "%s", "type": "Int"}]
+                  },
+                """.formatted(AikenNames.hex("list"), AikenNames.hex("when"))), b);
+        assertTrue(a.typesAk().contains(AikenNames.hex("list") + ": List<Entry>"), a.typesAk());
+    }
+
+    @Test
+    void aSpreadAloneIsTheListItself() {
+        // E3: Aiken does not parse [..xs] (it needs an element before a spread).
+        var a = JscV2.lowerAiken("""
+                jsc 1
+                package t
+                contract S {
+                  state { owner: Key, xs: List<Int> }
+                  init() { return { owner: caller, xs: [] } }
+                  action copy(ys: List<Int>) { return { ...state, xs: [...ys] } }
+                }
+                """, "S.jsc");
+        assertTrue(a.transitionsAk().contains("State { owner: state.owner, xs: ys }"), a.transitionsAk());
     }
 
     @Test

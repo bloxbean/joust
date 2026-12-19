@@ -54,13 +54,40 @@ public final class JscMain {
      * ADR-0026 D1: why {@code --onchain}/{@code --aiken-out} are not a valid pair (null when they are): {@code aiken}
      * needs an Aiken output directory apart from the Java one (each is cleaned), {@code julc} (the default) takes none.
      */
-    static String onchainUsage(String onchain, Path aikenOut, Path out) {
+    static String onchainUsage(String onchain, Path aikenOut, Path out, Path src) {
         if (onchain != null && !onchain.equals("julc") && !onchain.equals("aiken")) return "--onchain is julc or aiken, not " + onchain;
         boolean aiken = "aiken".equals(onchain);
         if (aiken && aikenOut == null) return "--onchain aiken needs --aiken-out <dir>";
         if (!aiken && aikenOut != null) return "--aiken-out is only for --onchain aiken";
-        if (aiken && (aikenOut.startsWith(out) || out.startsWith(aikenOut))) return "--aiken-out and the output directory must not contain each other";
+        if (!aiken) return null;
+        // Compared as the file system resolves them (symbolic links, case-insensitive volumes): the Aiken output is
+        // cleaned before the sources are read, so it may not be, contain or sit inside the source directory (C2).
+        Path a = real(aikenOut), o = real(out), s = real(src);
+        if (a.startsWith(o) || o.startsWith(a)) return "--aiken-out and the output directory must not contain each other";
+        if (a.startsWith(s) || s.startsWith(a)) return "--aiken-out and the source directory must not contain each other";
         return null;
+    }
+
+    /**
+     * {@code p} absolute, normalised and with its existing part resolved by the file system ({@code toRealPath}: links
+     * followed, the volume's own spelling), the rest appended: paths compare as the directories they name.
+     */
+    static Path real(Path p) {
+        Path abs = p.toAbsolutePath().normalize();
+        Path existing = abs;
+        var rest = new ArrayList<String>();
+        while (existing != null && !Files.exists(existing)) {
+            rest.add(0, existing.getFileName().toString());
+            existing = existing.getParent();
+        }
+        if (existing == null) return abs;
+        try {
+            Path r = existing.toRealPath();
+            for (String part : rest) r = r.resolve(part);
+            return r;
+        } catch (IOException e) {
+            return abs;
+        }
     }
 
     /** A located warning: line and column in the .jsc file, and its stable code (D12). */
@@ -828,7 +855,7 @@ public final class JscMain {
         Path src = Path.of(args[0]);
         // Codex C15 (r3): one normalised, absolute root for resolution, containment and collisions (./out is out).
         Path out = Path.of(args[1]).toAbsolutePath().normalize();
-        String onchainUsage = onchainUsage(onchain, aikenOut, out);
+        String onchainUsage = onchainUsage(onchain, aikenOut, out, src);
         if (onchainUsage != null) {
             System.err.println("usage: JscMain <srcDir> <outDir> [--onchain julc | --onchain aiken --aiken-out <dir>]: " + onchainUsage);
             return 2;

@@ -31,8 +31,10 @@ pub fn init(goal: Int, deadline: Int, shares: List<Share>, label: ByteArray, ctx
       fail @"every share must be positive",
     }
   // Pledges.jsc:29:5
+  let j__v1 = total(shares)
+  expect j__v1 == j__v1
   expect or {
-      total(shares) == 10000,
+      j__v1 == 10000,
       fail @"shares must total 100%",
     }
   // Pledges.jsc:30:5
@@ -40,7 +42,9 @@ pub fn init(goal: Int, deadline: Int, shares: List<Share>, label: ByteArray, ctx
       bytes.length(label) <= 64,
       fail @"label too long",
     }
-  State { owner: ctx.caller, goal: goal, deadline: deadline, raised: 0, shares: shares, tag: bytes.slice(crypto.blake2b_224(label), 0, 8), last_backer: None }
+  let j__v2 = bytes.slice(crypto.blake2b_224(label), 0, 8)
+  expect j__v2 == j__v2
+  State { owner: ctx.caller, goal: goal, deadline: deadline, raised: 0, shares: shares, tag: j__v2, last_backer: None }
 }
 
 /// Pledges.jsc:34:3 `action pledge() payable`
@@ -61,7 +65,7 @@ pub fn pledge(state: State, ctx: Ctx) -> State {
 /// Pledges.jsc:41:3 `view shareOf(who: Key): Int`
 pub fn share_of(state: State, who: ByteArray) -> Int {
   (when list.find(state.shares, fn(s) { s.to == who }) is {
-    Some(j__some1) -> j__some1
+    Some(j__some3) -> j__some3
     None -> Share { to: who, bps: 0 }
   }).bps
 }
@@ -73,7 +77,9 @@ pub fn is_shareholder(state: State, who: ByteArray) -> Bool {
 
 /// Pledges.jsc:45:3 `view digitsRaised(): Int`
 pub fn digits_raised(state: State) -> Int {
-  digits(state.raised)
+  let j__v4 = digits(state.raised)
+  expect j__v4 == j__v4
+  j__v4
 }
 
 /// Pledges.jsc:48:3 `action reassign(from: Share, to: Key) only owner`
@@ -119,49 +125,51 @@ pub fn distribute(state: State, ctx: Ctx) -> List<Payout> {
       fail @"too early",
     }
   // Pledges.jsc:62:5
-  let j__payouts10 = if state.raised >= state.goal {
+  let j__payouts13 = if state.raised >= state.goal {
     // Pledges.jsc:63:7
-    let j__payouts3 = list.foldl(state.shares, [], fn(s, j__payouts2) {
+    let j__payouts8 = list.foldl(state.shares, [], fn(s, j__payouts5) {
       // Pledges.jsc:64:9
-      let j__amount4 = math.quot(ctx.balance * s.bps, 10000)
+      let j__amount6 = math.quot(ctx.balance * s.bps, 10000)
       expect or {
-          j__amount4 >= 0,
+          j__amount6 >= 0,
           fail @"#pay:spend3.1",
         }
-      let j__payouts5 = if j__amount4 == 0 {
-          j__payouts2
+      let j__payouts7 = if j__amount6 == 0 {
+          j__payouts5
         } else {
-          payout.add(j__payouts2, s.to, j__amount4)
+          payout.add(j__payouts5, s.to, j__amount6)
         }
-      j__payouts5
+      j__payouts7
     })
+    expect j__payouts8 == j__payouts8
     // Pledges.jsc:66:7
-    let j__amount6 = ctx.balance - list.foldl(state.shares, 0, fn(s, acc) { acc + math.quot(ctx.balance * s.bps, 10000) })
+    let j__amount9 = ctx.balance - list.foldl(state.shares, 0, fn(s, acc) { acc + math.quot(ctx.balance * s.bps, 10000) })
     expect or {
-        j__amount6 >= 0,
+        j__amount9 >= 0,
         fail @"#pay:spend3.2",
       }
-    let j__payouts7 = if j__amount6 == 0 {
-        j__payouts3
+    let j__payouts10 = if j__amount9 == 0 {
+        j__payouts8
       } else {
-        payout.add(j__payouts3, state.owner, j__amount6)
+        payout.add(j__payouts8, state.owner, j__amount9)
       }
-    j__payouts7
+    j__payouts10
   } else {
     // Pledges.jsc:68:7
-    let j__amount8 = ctx.balance
+    let j__amount11 = ctx.balance
     expect or {
-        j__amount8 >= 0,
+        j__amount11 >= 0,
         fail @"#pay:spend3.3",
       }
-    let j__payouts9 = if j__amount8 == 0 {
+    let j__payouts12 = if j__amount11 == 0 {
         []
       } else {
-        payout.add([], state.owner, j__amount8)
+        payout.add([], state.owner, j__amount11)
       }
-    j__payouts9
+    j__payouts12
   }
-  list.reverse(j__payouts10)
+  expect j__payouts13 == j__payouts13
+  list.reverse(j__payouts13)
 }
 
 /// Pledges.jsc:10:1 `fn total`
@@ -171,11 +179,15 @@ pub fn total(shares: List<Share>) -> Int {
 
 /// Pledges.jsc:13:1 `fn digits`
 pub fn digits(n: Int) -> Int {
-  if n < 10 {
+  let j__v15 = if n < 10 {
     1
   } else {
-    1 + digits(math.quot(n, 10))
+    let j__v14 = digits(math.quot(n, 10))
+    expect j__v14 == j__v14
+    1 + j__v14
   }
+  expect j__v15 == j__v15
+  j__v15
 }
 
 /// (generated) A List<Share> input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).

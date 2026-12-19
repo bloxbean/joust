@@ -8,6 +8,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -112,5 +113,24 @@ class JscMainAikenTest {
         assertEquals("2", run(src.toString(), out, "--onchain", "aiken", "--aiken-out", dir.resolve("java/aiken").toString())[0],
                 "nested in the Java output");
         assertEquals("2", run(src.toString(), out, "--onchain", "aiken", "--aiken-out", dir.toString())[0], "containing the Java output");
+    }
+
+    @Test
+    void theSourcesSurviveAnAikenOutputOverThem(@TempDir Path dir) throws Exception {
+        // C2: --aiken-out equal to, containing, inside or aliasing the source directory is refused before any cleaning.
+        Path src = copy(Files.createDirectory(dir.resolve("input1")), "Counter2");
+        Path jsc = src.resolve("Counter2.jsc");
+        Path link = Files.createSymbolicLink(dir.resolve("alias"), src);
+        String out = dir.resolve("javagen").toString();
+        for (String a : List.of(src.toString(), dir.resolve("input1/").toString() + "/.", dir.resolve("input1/sub").toString(),
+                dir.toString() + "/x/..", link.toString(), link.resolve("deeper").toString())) {
+            String[] r = run(src.toString(), out, "--onchain", "aiken", "--aiken-out", a);
+            assertEquals("2", r[0], a);
+            assertTrue(Files.exists(jsc), "the source survives --aiken-out " + a);
+        }
+        // An output elsewhere still works.
+        String[] ok = run(src.toString(), out, "--onchain", "aiken", "--aiken-out", dir.resolve("aiken").toString());
+        assertEquals("0", ok[0], ok[1]);
+        assertTrue(Files.exists(jsc));
     }
 }

@@ -22,6 +22,10 @@ import java.util.*;
  *       {@code JulcList<Counter2.Share>}, {@code Optional<byte[]>}, {@code BigInteger}, {@code byte[]}, {@code boolean},
  *       {@code Ctx}, {@code JulcList<Payout>}), its Aiken type expression;</li>
  *   <li>{@code variants}: each enum variant's Java record and its Aiken type, constructor and tag;</li>
+ *   <li>{@code fields}: by Aiken type or constructor name ({@code State}, each record, each enum variant), the fields in
+ *       declaration order (each one's index in its constructor): {@code name} (the {@code .jsc} field, the Java record
+ *       component), {@code aiken} (the Aiken field name, which may be escaped: {@code list} is {@code u_6c697374}) and
+ *       {@code type} (its Aiken type);</li>
  *   <li>{@code methods}: per init, action, destroy and view, in source order: the method, its kind, the Aiken function in
  *       {@code transitions}, its parameters by position ({@code java}: the Java parameter's name, {@code s__} for the
  *       state and {@code ctx} for the transaction facts; {@code javaType}; {@code aiken}: the Aiken parameter's name;
@@ -85,7 +89,7 @@ final class AikenBinding {
             }
             types.put(rj, ra);
             if (f.returns().equals("outcome")) types.put("JulcList<Payout>", "List<Payout>");
-            methods.add("    {\"method\": " + q(f.method()) + ", \"kind\": " + q(f.kind().name().toLowerCase()) + ", \"function\": "
+            methods.add("    {\"method\": " + q(f.method()) + ", \"kind\": " + q(f.kind().name().toLowerCase(java.util.Locale.ROOT)) + ", \"function\": "
                     + q(f.function()) + ",\n     \"params\": [" + String.join(", ", params) + "],\n     \"hasCtx\": " + f.hasCtx()
                     + ", \"returns\": {\"kind\": " + q(f.returns()) + ", \"javaType\": " + q(rj) + ", \"type\": " + q(ra) + "}}");
         }
@@ -101,6 +105,20 @@ final class AikenBinding {
             }
         }
         out.append("  \"variants\": [").append(vs.isEmpty() ? "" : "\n" + String.join(",\n", vs) + "\n  ").append("],\n");
+        // E8: each record's (and variant's) fields, so the validator generator reads state.<field> without repeating
+        // AikenNames: the .jsc name, the Aiken field name and type, in declaration order (the constructor's field index).
+        var fs = new ArrayList<String>();
+        var shapes = new LinkedHashMap<String, Ir.RecordType>();
+        shapes.put("State", p.state());
+        for (Ir.RecordType r : p.records().values()) shapes.put(r.name(), r);
+        for (Ir.EnumType en : p.enums().values()) for (Ir.RecordType v : en.variants().values()) shapes.put(v.name(), v);
+        shapes.forEach((name, r) -> {
+            var list = new ArrayList<String>();
+            r.fields().forEach((f, t) -> list.add("{\"name\": " + q(f) + ", \"aiken\": " + q(AikenNames.field(f)) + ", \"type\": "
+                    + q(AikenEmitter.type(t)) + "}"));
+            fs.add("    " + q(name) + ": [" + String.join(", ", list) + "]");
+        });
+        out.append("  \"fields\": {\n").append(String.join(",\n", fs)).append("\n  },\n");
         out.append("  \"methods\": [\n").append(String.join(",\n", methods)).append("\n  ]\n}\n");
         return out.toString();
     }
@@ -157,7 +175,7 @@ final class AikenBinding {
                 case '\\' -> out.append("\\\\");
                 case '\n' -> out.append("\\n");
                 default -> {
-                    if (ch < 0x20) out.append(String.format("\\u%04x", (int) ch));
+                    if (ch < 0x20) out.append(String.format(java.util.Locale.ROOT, "\\u%04x", (int) ch));
                     else out.append(ch);
                 }
             }
@@ -170,7 +188,7 @@ final class AikenBinding {
         try {
             byte[] h = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
             var out = new StringBuilder();
-            for (byte b : h) out.append(String.format("%02x", b & 0xff));
+            for (byte b : h) out.append(String.format(java.util.Locale.ROOT, "%02x", b & 0xff));
             return out.toString();
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);

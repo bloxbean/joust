@@ -8,6 +8,7 @@ import { slice, take, drop, length } from "std/bytes"
 // integers from folding (j__opaque), so these compile and refuse at run time as the Java lowering does.
 
 fn tk(b: Bytes, n: Int): Bytes = take(b, n)
+fn fixed(x: Int): Bytes = #01
 
 contract Constants {
   state { owner: Key, count: Int }
@@ -22,4 +23,6 @@ contract Constants {
   view hugeDrop(): Int = length(drop(utf8("abc"), 0 - 1267650600228229401496703205376))
   view smallTake(): Bytes = tk(#0102, 1)
   view fromArgs(b: Bytes, n: Int): Bytes = take(b, n)
+  // C3: a fn that ignores its runtime argument gives the optimizer known bytes.
+  view fixedTake(z: Int): Int = length(take(fixed(z), 1267650600228229401496703205376))
 }

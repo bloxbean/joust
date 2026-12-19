@@ -4,7 +4,7 @@
   "source": "Vectors.jsc",
   "module": "org/julclang/state/examples/dsl/vectors",
   "modules": {"types": "org/julclang/state/examples/dsl/vectors/types", "transitions": "org/julclang/state/examples/dsl/vectors/transitions"},
-  "files": {"types.ak": "d256546b8f02e5321ddadbbcbac07a0f62826a66241b1ac2b1e6e2ede42d89d0", "transitions.ak": "fb33771460aec47a451bf527d1e6cadb99a2b03c0d6b7a7b9f7b2a6077937113"},
+  "files": {"types.ak": "d256546b8f02e5321ddadbbcbac07a0f62826a66241b1ac2b1e6e2ede42d89d0", "transitions.ak": "a82ecef625cc1a21690e08f692ff53cc7a1008d9bbb3c66c477df4fc2f27602d"},
   "types": {
     "BigInteger": "Int",
     "Boolean": "Bool",
@@ -18,6 +18,9 @@
     "byte[]": "ByteArray"
   },
   "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "cut", "aiken": "cut", "type": "ByteArray"}, {"name": "octet", "aiken": "octet", "type": "Int"}, {"name": "size", "aiken": "size", "type": "Int"}, {"name": "q", "aiken": "q", "type": "Int"}, {"name": "r", "aiken": "r", "type": "Int"}, {"name": "flags", "aiken": "flags", "type": "List<Bool>"}, {"name": "seen", "aiken": "seen", "type": "Option<Bool>"}]
+  },
   "methods": [
     {"method": "init", "kind": "init", "function": "init",
      "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],

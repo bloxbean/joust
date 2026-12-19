@@ -69,6 +69,41 @@ class JscV2AikenGateTest {
     }
 
     @Test
+    void anEventDeclarationIsRefusedWithoutAnEmit() {
+        // C10: declared events are the checker's Event enum; with no emit statement they once passed the gate.
+        String src = """
+                jsc 1
+                package t
+                contract Probe {
+                  state { n: Int, ev: Event }
+                  event Ping { i: Int }
+                  init() { return { n: 0, ev: Ping { i: 0 } } }
+                  action add(z: Int) { return { n: z, ev: Ping { i: z } } }
+                }
+                """;
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "Probe.jsc"));
+        assertEquals("JSC1400", e.code, e.format("Probe.jsc"));
+        assertTrue(e.format("Probe.jsc").startsWith("Probe.jsc:5:9: error[JSC1400]: events (event Ping) is not supported by the Aiken backend yet (ADR-0026 M2)"),
+                e.format("Probe.jsc"));
+    }
+
+    @Test
+    void aDeclaredEnumNamedEventIsNotAnEvent() {
+        // Without events, a contract may declare its own enum Event: an ordinary enum, built by the Aiken backend.
+        var a = JscV2.lowerAiken("""
+                jsc 1
+                package t
+                enum Event { Ping { i: Int }, Pong }
+                contract Probe {
+                  state { n: Int, ev: Event }
+                  init() { return { n: 0, ev: Pong } }
+                  action add(z: Int) { return { n: z, ev: Ping { i: z } } }
+                }
+                """, "Probe.jsc");
+        assertTrue(a.typesAk().contains("pub type Event {"), a.typesAk());
+    }
+
+    @Test
     void aQuorumIsRefusedAtItsMethod() {
         String src = """
                 jsc 1
