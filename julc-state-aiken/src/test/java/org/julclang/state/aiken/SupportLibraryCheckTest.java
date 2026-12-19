@@ -53,7 +53,7 @@ class SupportLibraryCheckTest {
         var summary = (Map<String, Object>) report.get("summary");
         System.out.println("[aiken] support library: aiken check -D " + summary);
         assertThat(((BigInteger) summary.get("failed")).intValue()).isZero();
-        assertThat(((BigInteger) summary.get("total")).intValue()).isGreaterThanOrEqualTo(84);
+        assertThat(((BigInteger) summary.get("total")).intValue()).isGreaterThanOrEqualTo(85);
         var modules = ((List<Object>) report.get("modules")).stream().map(m -> ((Map<String, Object>) m).get("name")).toList();
         assertThat(modules).contains("joust/bytes", "joust/context", "joust/crypto", "joust/debug", "joust/instance", "joust/list",
                 "joust/math", "joust/payout", "joust/time");
@@ -106,6 +106,9 @@ class SupportLibraryCheckTest {
         expected.put("joust/list.nth_with_a_negative_index_fails", "nth: a negative index");
         expected.put("joust/list.take_with_a_negative_count_fails", "take: a negative count");
         expected.put("joust/list.drop_with_a_negative_count_fails", "drop: a negative count");
+        // r3 C21: f is called in ascending order: f fails at 2 ("first") before it could at 5 ("second").
+        expected.put("joust/list.range_map_calls_f_in_ascending_order", "first");
+        expected.put("joust/list.range_filter_calls_f_in_ascending_order", "first");
         expected.put("joust/bytes.as_key_refuses_27_bytes", "asKey: not a 28-byte key hash");
         expected.put("joust/bytes.as_hash_refuses_29_bytes", "asHash: not a 28-byte script hash");
         expected.forEach((test, message) -> {

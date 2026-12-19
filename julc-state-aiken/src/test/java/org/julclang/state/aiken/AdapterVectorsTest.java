@@ -446,6 +446,30 @@ class AdapterVectorsTest {
         }
     }
 
+    /**
+     * r3 C22: {@code range_map} and {@code range_filter} build the list by direct recursion, the shape with the lower
+     * memory peak (accumulate-then-reverse measured 17.4M and 16.1M memory units for 3,000 elements, past the ledger's
+     * 14M). 3,000 elements fit the ledger budget; the numbers are recorded.
+     */
+    @Test
+    void rangeMapAndFilterOf3000ElementsFitTheLedgerBudget() {
+        for (var probe : List.of(Map.entry("range_times", 3000), Map.entry("range_multiples", 1500))) {
+            Program p = fn("probe/lists", probe.getKey());
+            Term t = p.term();
+            for (PlutusData a : List.of(i(0), i(3000), i(probe.getKey().equals("range_times") ? 10 : 2))) {
+                t = Term.apply(t, Term.const_(Constant.data(a)));
+            }
+            EvalResult r = TestAiken.VM.evaluate(Program.plutusV3(t), LEDGER);
+            assertThat(r).as(probe.getKey() + "(0, 3000) within the ledger budget: " + r).isInstanceOf(EvalResult.Success.class);
+            var ok = (EvalResult.Success) r;
+            var list = (PlutusData.ListData) TestAiken.asData(((Term.Const) ok.resultTerm()).value());
+            assertThat(list.items()).hasSize(probe.getValue());
+            System.out.println("[aiken] " + probe.getKey() + "(0, 3000): " + ok.consumed().cpuSteps() + " CPU, "
+                    + ok.consumed().memoryUnits() + " memory");
+            handWritten++;
+        }
+    }
+
     static Optional<BigInteger> nthJvm(List<BigInteger> xs, BigInteger n) {
         org.julclang.state.api.Require.that(n.signum() >= 0, "nth: a negative index");
         return n.compareTo(big(xs.size())) < 0 ? Optional.of(xs.get(n.intValue())) : Optional.empty();

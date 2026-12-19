@@ -29,8 +29,8 @@ dependencies; the processor puts it on its path.
   JVM `MathAdapter.expMod` answers for operands the PV11 builtin refuses: issue #228.)
 - **Ranges:** `list.range(a, b)` builds the list; `range_any`, `range_all`, `range_fold`, `range_filter` and
   `range_map` walk the bounds instead (`range_any`/`range_all` stop at the deciding element), so a consumer of a
-  large range costs only what it visits. All are tail recursive (`range_filter`/`range_map` accumulate, then reverse
-  once); `f` is called in ascending order.
+  large range costs only what it visits. `range_filter`/`range_map` build the list by direct recursion, the shape with
+  the lower memory peak (measured against accumulate-then-reverse); `f` is called in ascending order.
 - **Refusal tests** in the library are written `test … fail { (…) || True }`, so that only an evaluation failure passes
   them (Aiken's `fail` tests also pass on False); `SupportLibraryCheckTest` checks the form.
 - **The state** is the own output's inline datum (`instance.inline_datum`, failing as `OutputLib.getInlineDatum` does),
