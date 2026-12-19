@@ -36,20 +36,25 @@ def aikenExport = tasks.register('aikenExport') {
     doLast {
         def dir = exports.get().asFile
         dir.mkdirs()
-        transitions.each { name ->
-            new File(dir, "${name}.json").withOutputStream { out ->
+        def export = { String module, String name, File to ->
+            to.withOutputStream { out ->
                 providers.exec {
                     workingDir counter2
-                    commandLine aiken.get(), 'export', '--module', 'counter2/transitions', '--name', name, '--trace-level', 'silent'
+                    commandLine aiken.get(), 'export', '--module', module, '--name', name, '--trace-level', 'silent'
                 }.with { r -> out << r.standardOutput.asBytes.get() }
             }
         }
+        transitions.each { name -> export('counter2/transitions', name, new File(dir, "${name}.json")) }
+        // The engine's transition programs (ADR-0015 D3's ABI): every transition but the view.
+        new File(dir, 'programs').mkdirs()
+        (transitions - ['current']).each { name -> export('counter2/programs', name, new File(dir, "programs/${name}.json")) }
     }
 }
 
 dependencies {
     testImplementation project(':examples:dsl')
     testImplementation project(':julc-state-testkit')
+    testImplementation project(':julc-state-toolchain')   // the JuLC transition programs the Aiken ones are compared with
     testImplementation libs.julc.vm.api
 }
 
@@ -59,5 +64,7 @@ tasks.named('test') {
     inputs.dir(exports)
     systemProperty 'aiken.counter2.plutus', new File(counter2, 'plutus.json').path
     systemProperty 'aiken.counter2.exports', exports.get().asFile.path
+    systemProperty 'spike.debug', System.getProperty('spike.debug', 'false')
+    systemProperty 'aiken.counter2.jsc', rootProject.file('examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Counter2.jsc').path
     testLogging { showStandardStreams = true }
 }
