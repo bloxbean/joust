@@ -43,6 +43,21 @@ public final class AikenLegs {
     static final Path AIKEN_CLASSES = Path.of(prop("joust.aiken.classes"));
     static final ObjectMapper JSON = new ObjectMapper();
 
+    /**
+     * The project the processor built and kept (ADR-0026 D5): {@code <work>/project-<random>}, one per build. The build
+     * empties the work directory before each compile, so there is exactly one.
+     */
+    static java.nio.file.Path keptProject() {
+        java.nio.file.Path work = java.nio.file.Path.of(prop("joust.aiken.work"));
+        try (var s = java.nio.file.Files.list(work)) {
+            var dirs = s.filter(p -> java.nio.file.Files.isDirectory(p) && p.getFileName().toString().startsWith("project-")).toList();
+            if (dirs.size() != 1) throw new IllegalStateException("expected one kept project in " + work + ", found " + dirs);
+            return dirs.get(0);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
     static String prop(String name) {
         String v = System.getProperty(name);
         if (v == null) throw new IllegalStateException("system property " + name + " is not set (examples/dsl-aiken/build.gradle sets it)");

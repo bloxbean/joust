@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * ADR-0026 D10/I7, "no surviving mutant", for the M1 contracts' Aiken validators. Each mutant is the kept generated
- * project ({@code build/aiken/project}, the one the processor built) with one check switched off, rebuilt with the pinned
+ * project ({@code build/aiken/project-<random>}, the one the processor built) with one check switched off, rebuilt with the pinned
  * compiler in a temporary copy:
  * <ul>
  *   <li><b>conjunct</b>: one conjunct of a validator arm's {@code and { … }} (or a one-check arm, the burn) replaced by
@@ -49,7 +49,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @Order(Integer.MAX_VALUE)
 class AikenMutationTest {
 
-    static final Path PROJECT = Path.of(AikenLegs.prop("joust.aiken.work")).resolve("project");
+    static final Path PROJECT = AikenLegs.keptProject();
     static final String PKG = "org.julclang.state.examples.dsl";
 
     /**

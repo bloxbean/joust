@@ -96,6 +96,12 @@ tasks.named('compileJava', JavaCompile) {
     inputs.property('aikenCompilerVersion', version ?: '')
     inputs.property('aikenOnchain', 'aiken')
     inputs.property('aikenTraces', traces)
+    // The kept project (the hand-off's source, read by the tests): an output, so that removing it rebuilds. The
+    // processor makes a fresh <work>/project-<random> per build and never deletes one; the work directory is this
+    // build's, so it is emptied first and holds exactly the last build's project.
+    outputs.dir(aikenWork).withPropertyName('aikenWork')
+    def workDir = aikenWork.get().asFile
+    doFirst { workDir.deleteDir(); workDir.mkdirs() }
     options.compilerArgs += ['-Ajoust.onchain=aiken', "-Ajoust.aiken.emitted=${aikenOut.get().asFile.path}".toString(),
                              "-Ajoust.aiken.compiler=${compilerPath}".toString(), "-Ajoust.aiken.work=${aikenWork.get().asFile.path}".toString()]
     if (traces) options.compilerArgs += ['-Ajoust.traces=true']

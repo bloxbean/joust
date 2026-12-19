@@ -221,7 +221,7 @@ class AikenParityTest {
     // ------------------------------------------------------------------ I5
 
     static Blueprint keptBlueprint() {
-        return Blueprint.parse(read(WORK.resolve("project/plutus.json")));
+        return Blueprint.parse(read(AikenLegs.keptProject().resolve("plutus.json")));
     }
 
     @Test
@@ -278,7 +278,7 @@ class AikenParityTest {
         var hashes = new ArrayList<Map<String, String>>();
         for (int i = 0; i < 2; i++) {
             Path dir = Files.createTempDirectory("joust-aiken-i4-").resolve("project");
-            copyProject(WORK.resolve("project"), dir);
+            copyProject(AikenLegs.keptProject(), dir);
             var built = new TreeMap<String, String>();
             for (String c : CONTRACTS) {
                 var r = AikenBuild.compile(cc, dir, module(c) + "." + module(c), PKG + "." + c + "Validator", level);

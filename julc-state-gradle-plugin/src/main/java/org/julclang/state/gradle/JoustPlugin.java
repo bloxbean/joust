@@ -164,6 +164,11 @@ public class JoustPlugin implements Plugin<Project> {
             t.getInputs().property("joustAikenVersion", version);
             t.getInputs().files(on.map(a -> a ? List.of(emitted.get()) : List.of())).withPropertyName("joustAikenEmitted")
                     .withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE);
+            // The compiler's work directory (the kept project): an output, so that removing it rebuilds. The processor makes a
+            // fresh <work>/project-<random> per build and never deletes one; build/aiken is the build's, so it is emptied
+            // first and holds exactly the last build's project.
+            t.getOutputs().dirs(on.map(a -> a ? List.of(work.get()) : List.of())).withPropertyName("joustAikenWork");
+            t.doFirst(new EmptyDirectory(on, work.map(Directory::getAsFile)));
             t.getOptions().getCompilerArgumentProviders().add(() -> {
                 if (!on.get()) return List.of();
                 var args = new java.util.ArrayList<>(List.of("-Ajoust.onchain=" + ONCHAIN_AIKEN,
@@ -430,6 +435,33 @@ public class JoustPlugin implements Plugin<Project> {
             };
             task.getLogging().addStandardOutputListener(append);
             task.getLogging().addStandardErrorListener(append);
+        }
+    }
+
+    /** Empties a directory before a task, when {@code on}. */
+    static final class EmptyDirectory implements Action<Task> {
+        private final Provider<Boolean> on;
+        private final Provider<File> dir;
+
+        EmptyDirectory(Provider<Boolean> on, Provider<File> dir) {
+            this.on = on;
+            this.dir = dir;
+        }
+
+        @Override
+        public void execute(Task task) {
+            if (!on.get()) return;
+            File d = dir.get();
+            try {
+                if (d.exists()) {
+                    try (var walk = Files.walk(d.toPath())) {
+                        for (var p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(p);
+                    }
+                }
+                Files.createDirectories(d.toPath());
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
         }
     }
 
