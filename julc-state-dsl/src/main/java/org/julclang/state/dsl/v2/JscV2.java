@@ -210,8 +210,72 @@ public final class JscV2 {
     }
 
     private static Lowered lowered(Ir.Program p, String source, String fileName) {
+        return lowered(p, source, fileName, null);
+    }
+
+    /**
+     * ADR-0026 D3a: the words before the SHA-256 of a contract's binding file in its generated Java's Javadoc, written only
+     * when the contract is built with the Aiken backend (a JuLC build's Java is unchanged). The processor builds an Aiken
+     * validator for exactly the contracts so marked ({@code JoustProcessor} mirrors this text; a test keeps them equal).
+     */
+    public static final String AIKEN_MARKER = "Built with the Aiken on-chain backend (ADR-0026 D3a), binding sha256:";
+
+    /**
+     * A contract lowered for the Aiken backend (ADR-0026 D2, D3): its Java lowering (marked with the binding's hash), the
+     * Aiken module path, {@code types.ak}, {@code transitions.ak}, the binding file and its SHA-256, and every message
+     * the Aiken code can trace (the generated keys, the requires' and the adapters' messages).
+     */
+    public record AikenLowered(Lowered lowered, String contract, String modulePath, String typesAk, String transitionsAk,
+                               String bindingJson, String bindingSha256, Set<String> messages) {
+        /** {@code lib/<module>/types.ak}, relative to the Aiken output directory. */
+        public String typesPath() {
+            return "lib/" + modulePath + "/types.ak";
+        }
+
+        /** {@code lib/<module>/transitions.ak}. */
+        public String transitionsPath() {
+            return "lib/" + modulePath + "/transitions.ak";
+        }
+
+        /** {@code bindings/<fqcn>.aiken.json}. */
+        public String bindingPath() {
+            return "bindings/" + contract + ".aiken.json";
+        }
+    }
+
+    /**
+     * Checks and lowers a contract for the Aiken backend (ADR-0026 D2): the gate first ({@link AikenGate}: JSC1400 for a
+     * feature not ported yet, JSC1402 for a {@code java:} import), so a refused contract produces nothing; then the Aiken
+     * modules and the binding file from the same checked IR as the Java lowering, whose Java carries the binding's hash
+     * ({@link #AIKEN_MARKER}). The JuLC lowering ({@link #lower}) is unchanged.
+     */
+    public static AikenLowered lowerAiken(String source, String fileName) {
+        return lowerAiken(source, fileName, null, JscModules.NONE, JavaLibraries.NONE);
+    }
+
+    /** As above, for the module {@code id} of a build (its imports resolved in {@code modules}). */
+    public static AikenLowered lowerAiken(String source, String fileName, String id, JscModules modules, JavaLibraries javaLibraries) {
+        Ir.Program p = check(source, fileName, id, modules, javaLibraries, null);
+        AikenGate.check(p);
+        AikenEmitter.Emitted e = AikenEmitter.emit(p);
+        String binding = AikenBinding.json(p, e);
+        String sha = AikenBinding.sha256(binding);
+        Lowered l = lowered(p, source, fileName, AIKEN_MARKER + " " + sha);
+        return new AikenLowered(l, p.pkg() + "." + p.name(), e.modulePath(), e.typesAk(), e.transitionsAk(), binding, sha, e.messages());
+    }
+
+    /** The JuLC lowering's Java with {@code marker} as the last line of its Javadoc (null: unchanged). */
+    static String marked(String java, String marker) {
+        if (marker == null) return java;
+        int end = java.indexOf("\n */\n");
+        if (end < 0) throw new IllegalStateException("the generated Java has no Javadoc");
+        return java.substring(0, end) + "\n * " + marker + java.substring(end);
+    }
+
+    private static Lowered lowered(Ir.Program p, String source, String fileName, String marker) {
         var warnings = p.warnings().stream().map(w -> new Warning(w.line(), w.col(), w.code(), w.message())).toList();
-        JavaEmitter.Emitted e = JavaEmitter.emit(p);
+        JavaEmitter.Emitted raw = JavaEmitter.emit(p);
+        JavaEmitter.Emitted e = marker == null ? raw : new JavaEmitter.Emitted(marked(raw.java(), marker), raw.checks());
         String javaPath = p.pkg().replace('.', '/') + "/" + p.name() + ".java";
         var sites = new java.util.ArrayList<Site>();
         for (JavaEmitter.Check c : e.checks()) sites.add(new Site(c.message(), c.kind(), c.pos().line(), c.pos().col(), c.in(), c.what(), c.file()));
