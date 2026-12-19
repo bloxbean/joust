@@ -190,10 +190,15 @@ public final class AikenCompiler {
 
     /** Runs {@code aiken <args>} in {@code dir}, offline; returns what it printed, whatever its exit code. */
     public Run run(Path dir, List<String> args) {
+        return run(dir, args, Map.of());
+    }
+
+    /** {@link #run(Path, List)} with extra environment variables (tests: an empty {@code HOME}, so no package cache). */
+    Run run(Path dir, List<String> args, Map<String, String> extraEnv) {
         var command = new ArrayList<String>();
         command.add(binary.toString());
         command.addAll(args);
-        return exec(dir, command);
+        return exec(dir, command, extraEnv);
     }
 
     private Run runOrFail(Path dir, List<String> args) {
@@ -233,7 +238,7 @@ public final class AikenCompiler {
             return null;
         }
         try {
-            Run r = exec(dir, wrapped);
+            Run r = exec(dir, wrapped, Map.of());
             return clean(r.stdout() + r.stderr());
         } catch (RuntimeException e) {
             return null;
@@ -250,12 +255,17 @@ public final class AikenCompiler {
         var sb = new StringBuilder();
         for (int k = 0; k < noAnsi.length(); k++) {
             char c = noAnsi.charAt(k);
-            if (c == '\n' || c == '\t' || c >= 0x20) sb.append(c);
+            if (c == '\b') {
+                // A terminal's echo of an end of input is "^D" and two backspaces: apply backspaces.
+                if (!sb.isEmpty() && sb.charAt(sb.length() - 1) != '\n') sb.setLength(sb.length() - 1);
+            } else if (c == '\n' || c == '\t' || c >= 0x20) {
+                sb.append(c);
+            }
         }
         return sb.toString();
     }
 
-    private static Run exec(Path dir, List<String> command) {
+    private static Run exec(Path dir, List<String> command, Map<String, String> extraEnv) {
         Path err = null;
         try {
             err = Files.createTempFile("joust-aiken", ".err");
@@ -267,6 +277,7 @@ public final class AikenCompiler {
             env.remove("no_proxy");
             for (String v : PROXY_VARIABLES) env.put(v, CLOSED_PROXY);
             env.put("NO_COLOR", "1");
+            env.putAll(extraEnv);
             Process p = pb.start();
             byte[] out = p.getInputStream().readAllBytes();
             if (!p.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
