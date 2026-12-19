@@ -9,6 +9,7 @@ use aiken/collection/list
 use joust/bytes
 use joust/context.{Ctx}
 use joust/crypto
+use joust/math
 use joust/payout.{Payout}
 use joust/time
 use org/julclang/state/examples/dsl/pledges/types.{Share, State}
@@ -122,7 +123,7 @@ pub fn distribute(state: State, ctx: Ctx) -> List<Payout> {
     // Pledges.jsc:63:7
     let j__payouts3 = list.foldl(state.shares, [], fn(s, j__payouts2) {
       // Pledges.jsc:64:9
-      let j__amount4 = builtin.quotient_integer(ctx.balance * s.bps, 10000)
+      let j__amount4 = math.quot(ctx.balance * s.bps, 10000)
       expect or {
           j__amount4 >= 0,
           fail @"#pay:spend3.1",
@@ -135,7 +136,7 @@ pub fn distribute(state: State, ctx: Ctx) -> List<Payout> {
       j__payouts5
     })
     // Pledges.jsc:66:7
-    let j__amount6 = ctx.balance - list.foldl(state.shares, 0, fn(s, acc) { acc + builtin.quotient_integer(ctx.balance * s.bps, 10000) })
+    let j__amount6 = ctx.balance - list.foldl(state.shares, 0, fn(s, acc) { acc + math.quot(ctx.balance * s.bps, 10000) })
     expect or {
         j__amount6 >= 0,
         fail @"#pay:spend3.2",
@@ -173,7 +174,7 @@ pub fn digits(n: Int) -> Int {
   if n < 10 {
     1
   } else {
-    1 + digits(builtin.quotient_integer(n, 10))
+    1 + digits(math.quot(n, 10))
   }
 }
 

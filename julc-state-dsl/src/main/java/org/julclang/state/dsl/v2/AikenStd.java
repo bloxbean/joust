@@ -100,14 +100,13 @@ final class AikenStd {
         // ---- list operations with a JOUST domain (D7: a negative count fails on both sides) or no stdlib twin
         LISTS.put("take", new Twin("jlist.take", false, true, List.of("take: a negative count")));
         LISTS.put("drop", new Twin("jlist.drop", false, true, List.of("drop: a negative count")));
-        LISTS.put("sum", new Twin("jlist.sum", false, false, List.of()));
     }
 
-    /** The integer operators' twins: truncating division and remainder (D6), the builtins. */
-    static final String QUOTIENT = "builtin.quotient_integer", REMAINDER = "builtin.remainder_integer";
+    /** The integer operators' twins: truncating division and remainder (D6; the support library's, over the builtins). */
+    static final String QUOTIENT = "math.quot", REMAINDER = "math.rem";
 
-    /** Unsigned lexicographic comparison of byte strings: the builtins. */
-    static final String BYTES_LESS = "builtin.less_than_bytearray", BYTES_LESS_EQ = "builtin.less_than_equals_bytearray";
+    /** Unsigned lexicographic comparison of byte strings (§3.3; the support library's, over the builtins). */
+    static final String BYTES_LESS = "bytes.less_than", BYTES_LESS_EQ = "bytes.less_or_equal";
 
     private static void row(String module, String name, String function, boolean ctx, boolean mayFail, String... extra) {
         var messages = new java.util.ArrayList<>(Std.MESSAGES.getOrDefault(name, List.of()));
@@ -137,6 +136,7 @@ final class AikenStd {
         for (Twin t : PRELUDE.values()) out.add(t.function());
         for (Twin t : LISTS.values()) out.add(t.function());
         out.add("payout.add");
+        out.addAll(List.of(QUOTIENT, REMAINDER, BYTES_LESS, BYTES_LESS_EQ));
         out.removeIf(f -> f.startsWith("builtin.") || f.startsWith("list."));
         return List.copyOf(out);
     }

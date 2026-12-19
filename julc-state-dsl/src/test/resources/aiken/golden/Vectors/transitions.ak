@@ -4,10 +4,10 @@
 //// the same arguments and result as the Java method the .jsc lowering writes, and the contract's fns. The validator
 //// re-runs them; authorisation and every transaction check live in the validator, as in the Java lowering.
 
-use aiken/builtin
 use aiken/collection/list
 use joust/bytes
 use joust/context.{Ctx}
+use joust/math
 use joust/payout.{Payout}
 use org/julclang/state/examples/dsl/vectors/types.{Outcome, State}
 
@@ -28,7 +28,7 @@ pub fn pick(state: State, b: ByteArray, i: Int) -> State {
 
 /// Vectors.jsc:26:3 `action divide(a: Int, d: Int)`
 pub fn divide(state: State, a: Int, d: Int) -> State {
-  State { owner: state.owner, cut: state.cut, octet: state.octet, size: state.size, q: builtin.quotient_integer(a, d), r: builtin.remainder_integer(a, d), flags: state.flags, seen: state.seen }
+  State { owner: state.owner, cut: state.cut, octet: state.octet, size: state.size, q: math.quot(a, d), r: math.rem(a, d), flags: state.flags, seen: state.seen }
 }
 
 /// Vectors.jsc:31:3 `action flag(fs: List<Bool>, f: Bool)`

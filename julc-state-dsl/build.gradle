@@ -12,6 +12,7 @@ tasks.named('test') {
     systemProperty 'jsc.writeShapes', System.getProperty('jsc.writeShapes', 'false')
     // -Djsc.writeAikenGolden=true: JscV2AikenEmitterTest rewrites the Aiken backend's golden modules and binding files.
     systemProperty 'jsc.writeAikenGolden', System.getProperty('jsc.writeAikenGolden', 'false')
+    if (System.getProperty('jsc.aikenKeep')) systemProperty 'jsc.aikenKeep', System.getProperty('jsc.aikenKeep')
     // ADR-0026: the Aiken compiler JscV2AikenCompileTest runs (skipped when absent); -Djoust.aiken=<path> overrides.
     systemProperty 'joust.aiken', System.getProperty('joust.aiken', "${System.getProperty('user.home')}/.aiken/bin/aiken")
     // -Djsc.writeModels=true: JscLangTest rewrites the language core's golden document models (ADR-0021 D12).

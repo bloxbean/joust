@@ -4,7 +4,6 @@
 //// the same arguments and result as the Java method the .jsc lowering writes, and the contract's fns. The validator
 //// re-runs them; authorisation and every transaction check live in the validator, as in the Java lowering.
 
-use aiken/builtin
 use aiken/collection/list
 use joust/context.{Ctx}
 use joust/list as jlist
@@ -58,14 +57,45 @@ pub fn slices(state: State, ys: List<Int>, k: Int) -> State {
 
 /// StdMath.jsc:36:3 `action ranged(a: Int, b: Int)`
 pub fn ranged(state: State, a: Int, b: Int) -> State {
-  State { owner: state.owner, n: list.foldl(list.range(a, b - 1), 0, fn(i, acc) { acc + i }), r: state.r, o: if list.any(list.range(a, b - 1), fn(i) { i == 7 }) {
+  State { owner: state.owner, n: j__range_fold(a, b, 0, fn(acc, i) { acc + i }), r: state.r, o: if j__range_any(a, b, fn(i) { i == 7 }) {
     Some(7)
   } else {
     None
-  }, xs: list.map(list.filter(list.range(a, b - 1), fn(i) { builtin.remainder_integer(i, 3) == 0 }), fn(i) { i * 2 }), since: state.since, up_to: state.up_to }
+  }, xs: list.map(j__range_filter(a, b, fn(i) { math.rem(i, 3) == 0 }), fn(i) { i * 2 }), since: state.since, up_to: state.up_to }
 }
 
 /// StdMath.jsc:42:3 `action stamp(t: Int)`
 pub fn stamp(state: State, t: Int, ctx: Ctx) -> State {
   State { owner: state.owner, n: state.n, r: state.r, o: state.o, xs: state.xs, since: time.elapsed_since(ctx, t) + (time.window_start(ctx) * 0), up_to: time.elapsed_since_at_most(ctx, t) + (time.window_end(ctx) * 0) }
+}
+
+/// (generated) `range(a, b).fold(…)`: the integers a, a + 1, …, b - 1 in order, never built as a list (§3.6).
+fn j__range_fold(a: Int, b: Int, acc: x, f: fn(x, Int) -> x) -> x {
+  if a >= b {
+    acc
+  } else {
+    j__range_fold(a + 1, b, f(acc, a), f)
+  }
+}
+
+/// (generated) `range(a, b).any(…)`: the integers a, a + 1, …, b - 1 in order, never built as a list (§3.6).
+fn j__range_any(a: Int, b: Int, f: fn(Int) -> Bool) -> Bool {
+  if a >= b {
+    False
+  } else if f(a) {
+    True
+  } else {
+    j__range_any(a + 1, b, f)
+  }
+}
+
+/// (generated) `range(a, b).filter(…)`: the integers a, a + 1, …, b - 1 in order, never built as a list (§3.6).
+fn j__range_filter(a: Int, b: Int, f: fn(Int) -> Bool) -> List<Int> {
+  if a >= b {
+    []
+  } else if f(a) {
+    [a, ..j__range_filter(a + 1, b, f)]
+  } else {
+    j__range_filter(a + 1, b, f)
+  }
 }

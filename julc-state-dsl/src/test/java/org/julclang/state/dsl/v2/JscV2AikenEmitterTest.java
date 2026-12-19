@@ -182,6 +182,6 @@ class JscV2AikenEmitterTest {
                   }
                 }
                 """, "Lazy.jsc");
-        assertTrue(a.transitionsAk().contains("let q = builtin.quotient_integer(100, d)\n  expect q == q\n"), a.transitionsAk());
+        assertTrue(a.transitionsAk().contains("let q = math.quot(100, d)\n  expect q == q\n"), a.transitionsAk());
     }
 }

@@ -672,10 +672,26 @@ final class AikenEmitter {
 
     private void forStmt(Ir.For f, StringBuilder out, String ind, Acc acc) {
         boolean fx = acc != null && reachesPay(f.body().stmts());
-        String recv = receiver(f.list(), ind);
         String var = local(f.var());
         String inner = ind + "  ";
         var body = new StringBuilder();
+        if (f.list() instanceof Ir.Range r) {
+            // A range is walked, never built (§3.6): the fold helper takes the accumulator first.
+            String ok = fx ? fresh("payouts") : fresh("ok");
+            Acc a = fx ? new Acc(ok) : null;
+            stmts(f.body().stmts(), body, inner, a);
+            String lam = "fn(" + ok + ", " + var + ") {\n" + body + inner + (fx ? a.cur : ok) + "\n" + ind + "}";
+            String whole = range("fold", r, List.of(fx ? acc.cur : "True", lam), ind);
+            if (fx) {
+                String np = fresh("payouts");
+                out.append(ind).append("let ").append(np).append(" = ").append(whole).append("\n");
+                acc.cur = np;
+            } else {
+                out.append(ind).append("expect ").append(whole).append("\n");
+            }
+            return;
+        }
+        String recv = ex(f.list(), ind);
         if (fx) {
             String in = fresh("payouts"), np = fresh("payouts");
             Acc a = new Acc(in);
@@ -815,13 +831,19 @@ final class AikenEmitter {
                 case "isEmpty" -> "list.is_empty(" + ex(l.list(), ind) + ")";
                 case "head" -> "list.head(" + ex(l.list(), ind) + ")";
                 case "reverse" -> "list.reverse(" + ex(l.list(), ind) + ")";
-                default -> twin(AikenStd.LISTS.get(l.op()), List.of(l.list()), ind);
+                case "sum" -> {
+                    String x = fresh("x"), acc = fresh("acc");
+                    yield "list.foldl(" + ex(l.list(), ind) + ", 0, fn(" + x + ", " + acc + ") { " + acc + " + " + x + " })";
+                }
+                default -> throw new IllegalStateException("list property " + l.op());
             };
             case Ir.Concat c -> call("list.concat", List.of(), List.of(c.left(), c.right()), ind);
             case Ir.Contains c -> call("list.has", List.of(), List.of(c.list(), c.value()), ind);
-            case Ir.Hof h -> "list." + h.kind() + "(" + receiver(h.list(), ind) + ", " + lambda(List.of(h.x()), h.body(), ind) + ")";
-            case Ir.Fold f -> "list.foldl(" + receiver(f.list(), ind) + ", " + ex(f.init(), ind) + ", " + lambda(List.of(f.x(), f.acc()), f.body(), ind)
-                    + ")";
+            case Ir.Hof h -> h.list() instanceof Ir.Range r ? range(h.kind(), r, List.of(lambda(List.of(h.x()), h.body(), ind)), ind)
+                    : "list." + h.kind() + "(" + ex(h.list(), ind) + ", " + lambda(List.of(h.x()), h.body(), ind) + ")";
+            case Ir.Fold f -> f.list() instanceof Ir.Range r
+                    ? range("fold", r, List.of(ex(f.init(), ind), lambda(List.of(f.acc(), f.x()), f.body(), ind)), ind)
+                    : "list.foldl(" + ex(f.list(), ind) + ", " + ex(f.init(), ind) + ", " + lambda(List.of(f.x(), f.acc()), f.body(), ind) + ")";
             case Ir.Match m -> {
                 String inner = ind + "  ", arm = ind + "    ";
                 var code = new StringBuilder("when ").append(ex(m.scrutinee(), ind)).append(" is {\n");
@@ -922,10 +944,75 @@ final class AikenEmitter {
         return code.append(ind).append("}").toString();
     }
 
-    /** A list method's receiver: a list, or a range (a to b, exclusive: {@code list.range} is inclusive). */
-    private String receiver(Ir.Expr e, String ind) {
-        if (e instanceof Ir.Range r) return "list.range(" + ex(r.from(), ind) + ", " + operand(r.to(), ind) + " - 1)";
-        return ex(e, ind);
+    /** The range walkers (§3.6, ADR-0026 C2): {@code range(a, b)} visited in ascending order without building a list. */
+    private static final Map<String, String> RANGE_HELPERS = Map.of(
+            "any", """
+                    fn j__range_any(a: Int, b: Int, f: fn(Int) -> Bool) -> Bool {
+                      if a >= b {
+                        False
+                      } else if f(a) {
+                        True
+                      } else {
+                        j__range_any(a + 1, b, f)
+                      }
+                    }
+                    """,
+            "all", """
+                    fn j__range_all(a: Int, b: Int, f: fn(Int) -> Bool) -> Bool {
+                      if a >= b {
+                        True
+                      } else if f(a) {
+                        j__range_all(a + 1, b, f)
+                      } else {
+                        False
+                      }
+                    }
+                    """,
+            "fold", """
+                    fn j__range_fold(a: Int, b: Int, acc: x, f: fn(x, Int) -> x) -> x {
+                      if a >= b {
+                        acc
+                      } else {
+                        j__range_fold(a + 1, b, f(acc, a), f)
+                      }
+                    }
+                    """,
+            "filter", """
+                    fn j__range_filter(a: Int, b: Int, f: fn(Int) -> Bool) -> List<Int> {
+                      if a >= b {
+                        []
+                      } else if f(a) {
+                        [a, ..j__range_filter(a + 1, b, f)]
+                      } else {
+                        j__range_filter(a + 1, b, f)
+                      }
+                    }
+                    """,
+            "map", """
+                    fn j__range_map(a: Int, b: Int, f: fn(Int) -> x) -> List<x> {
+                      if a >= b {
+                        []
+                      } else {
+                        let y = f(a)
+                        [y, ..j__range_map(a + 1, b, f)]
+                      }
+                    }
+                    """);
+
+    /**
+     * {@code range(a, b).<kind>(…)}: the walker {@code j__range_<kind>(a, b, rest…)}, written once into the module when
+     * used (a, then b, then the rest, as the interpreter evaluates them). The support library's {@code joust/list}
+     * gains the same walkers ({@code range_any}, …); these stay local until its names settle.
+     */
+    private String range(String kind, Ir.Range r, List<String> rest, String ind) {
+        String h = "j__range_" + kind;
+        String text = RANGE_HELPERS.get(kind);
+        if (text == null) throw new IllegalStateException("range ." + kind);
+        helpers.putIfAbsent(h, "/// (generated) `range(a, b)." + kind + "(…)`: the integers a, a + 1, …, b - 1 in order, never built as"
+                + " a list (§3.6).\n" + text + "\n");
+        var args = new ArrayList<String>(List.of(ex(r.from(), ind), ex(r.to(), ind)));
+        args.addAll(rest);
+        return h + "(" + String.join(", ", args) + ")";
     }
 
     /** A match arm's pattern: a variant with its bound fields, {@code Some(x)}/{@code None}, or {@code _} for several. */

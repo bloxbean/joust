@@ -4,8 +4,8 @@
 //// the same arguments and result as the Java method the .jsc lowering writes, and the contract's fns. The validator
 //// re-runs them; authorisation and every transaction check live in the validator, as in the Java lowering.
 
-use aiken/builtin
 use joust/context.{Ctx}
+use joust/math
 use org/julclang/state/examples/dsl/guards/types.{State}
 
 /// Guards.jsc:9:3 `init()`
@@ -18,7 +18,7 @@ pub fn set(state: State, d: Int) -> State {
   State { owner: state.owner, n: if d == 0 {
     0
   } else {
-    builtin.quotient_integer(100, d)
+    math.quot(100, d)
   } }
 }
 
@@ -26,7 +26,7 @@ pub fn set(state: State, d: Int) -> State {
 pub fn check(state: State, d: Int) -> State {
   // Guards.jsc:18:5
   expect or {
-      (d == 0) || (builtin.quotient_integer(100, d) > 1),
+      (d == 0) || (math.quot(100, d) > 1),
       fail @"d too large",
     }
   State { owner: state.owner, n: d }
