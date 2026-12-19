@@ -10,6 +10,17 @@ tasks.named('test') {
     if (project.hasProperty('joust.writeIrFixtures')) systemProperty 'joust.writeIrFixtures', 'true'
     systemProperty 'jsc.writeStdDoc', System.getProperty('jsc.writeStdDoc', 'false')
     systemProperty 'jsc.writeShapes', System.getProperty('jsc.writeShapes', 'false')
+    // -Djsc.writeAikenGolden=true: JscV2AikenEmitterTest rewrites the Aiken backend's golden modules and binding files.
+    systemProperty 'jsc.writeAikenGolden', System.getProperty('jsc.writeAikenGolden', 'false')
+    if (System.getProperty('jsc.aikenKeep')) systemProperty 'jsc.aikenKeep', System.getProperty('jsc.aikenKeep')
+    // ADR-0026: JscV2AikenCompileTest's compiler, as julc-state-aiken's tests find it: -Pjoust.aiken=<path>, else
+    // JOUST_AIKEN, else aiken on PATH, else (tests only) aikup's ~/.aiken/bin/aiken. Skipped without one, failing instead
+    // under -Pjoust.aiken.required=true (or -Djoust.aiken.required=true).
+    def aikenRequired = providers.gradleProperty('joust.aiken.required').orElse(providers.systemProperty('joust.aiken.required')).orElse('false')
+    systemProperty 'joust.aiken.required', aikenRequired.get()
+    inputs.property('joust.aiken.required', aikenRequired)
+    def aikenPath = providers.gradleProperty('joust.aiken').orElse(providers.systemProperty('joust.aiken'))
+    if (aikenPath.isPresent()) systemProperty 'joust.aiken', aikenPath.get()
     // -Djsc.writeModels=true: JscLangTest rewrites the language core's golden document models (ADR-0021 D12).
     systemProperty 'jsc.writeModels', System.getProperty('jsc.writeModels', 'false')
     systemProperty 'jsc.profileScaling', System.getProperty('jsc.profileScaling', 'false')
@@ -28,6 +39,9 @@ tasks.named('test') {
 // Coverage-guided fuzzing (gradle/jazzer-fuzz.gradle): the Java and JavaScript IR readers against each other.
 dependencies {
     testImplementation libs.jazzer.junit
+    // ADR-0026 M1: the Aiken support library, the vendored stdlib and the compiler runner the generated modules are
+    // compiled with (JscV2AikenCompileTest). Tests only: the dsl itself depends on nothing of it.
+    testImplementation project(':julc-state-aiken')
 }
 apply from: rootProject.file('gradle/jazzer-fuzz.gradle')
 fuzzTargets 'org.julclang.state.dsl.v2.IrReaderFuzzTest.readersAgree'
