@@ -98,7 +98,8 @@ class AikenRunnerTest {
         for (var c : List.of(AikenCompiler.locate(relative, Map.of()),
                 AikenCompiler.locate(null, Map.of("JOUST_AIKEN", relative.toString())),
                 AikenCompiler.locate(null, Map.of("PATH", "/nonexistent" + File.pathSeparator + cwd.relativize(f.getParent()))))) {
-            assertThat(c.binary()).isAbsolute().isEqualTo(f.toAbsolutePath().normalize());
+            assertThat(c.binary()).isAbsolute();
+            assertThat(Files.isSameFile(c.binary(), f)).isTrue();
             var r = c.run(project, List.of("help"));
             assertThat(r.exitCode()).isZero();
             assertThat(r.stdout()).contains("ran in");
@@ -200,5 +201,60 @@ class AikenRunnerTest {
         assertThat(TestAiken.nothingConfigured(null, Map.of("JOUST_AIKEN", "/nonexistent/aiken"))).isFalse();
         fake(tmp.resolve("bin"), "aiken v1.1.24+0", 0, "");
         assertThat(TestAiken.nothingConfigured(null, Map.of("PATH", tmp.resolve("bin").toString()))).isFalse();
+    }
+
+    /** r2 C14: when listing the descendants is refused, the direct process is still killed and waited for. */
+    @Test
+    void aRefusedDescendantListingStillKillsTheProcess(@TempDir Path tmp) throws Exception {
+        Path marker = tmp.resolve("marker");
+        Process p = new ProcessBuilder("/bin/sh", "-c", "sleep 2; touch '" + marker + "'").start();
+        AikenCompiler.kill(p, q -> {
+            throw new RuntimeException("Operation not permitted (sysctl failed)");
+        });
+        assertThat(p.isAlive()).isFalse();
+        Thread.sleep(3000);
+        assertThat(marker).as("the killed process never finished").doesNotExist();
+    }
+
+    /** r2 C15: a caller cannot change the shipped support library through the arrays it is handed. */
+    @Test
+    void theShippedResourcesCannotBeChangedThroughTheirArrays(@TempDir Path tmp) throws Exception {
+        String hash = AikenResources.supportTreeHash();
+        var project = AikenProject.builder("joust/counter2").files(TestAiken.counter2()).build();
+        byte[] instance = project.sources().get("lib/joust/instance.ak");
+        java.util.Arrays.fill(instance, (byte) ' ');
+        project.files().get("lib/joust/instance.ak")[0] = 'x';
+        AikenResources.supportLibrary().get("lib/joust/instance.ak")[0] = 'x';
+        AikenResources.stdlib().values().iterator().next()[0] = 'x';
+        assertThat(AikenResources.supportTreeHash()).isEqualTo(hash);
+        assertThat(AikenResources.treeHash(AikenResources.supportLibrary())).isEqualTo(hash);
+        var fresh = AikenProject.builder("joust/counter2").files(TestAiken.counter2()).build();
+        var support = new java.util.TreeMap<String, byte[]>();
+        fresh.files().forEach((p, b) -> {
+            if (p.startsWith("lib/joust/")) support.put(p, b);
+        });
+        assertThat(AikenResources.treeHash(support)).isEqualTo(hash);
+        // A fresh project still passes the build's support check (a fake compiler: nothing is compiled).
+        Path ran = tmp.resolve("ran");
+        var compiler = AikenCompiler.at(fake(tmp.resolve("bin"), PIN, 0, "touch '" + ran + "'; exit 1"));
+        Path dir = fresh.writeTo(tmp.resolve("p"));
+        assertThatThrownBy(() -> AikenBuild.compile(compiler, dir, "counter2.counter2", Counter2Validator.class.getName(), TraceLevel.SILENT))
+                .hasMessageStartingWith("JSC1404").hasMessageNotContaining("support library");
+        assertThat(ran).as("the support check passed and the compiler ran").exists();
+    }
+
+    /** r2 C16: the path is not normalised lexically, so ".." after a symbolic link resolves as the OS resolves it. */
+    @Test
+    void dotDotAfterASymbolicLinkIsResolvedByTheOs(@TempDir Path tmp) throws Exception {
+        Path real = fake(tmp.resolve("paths/v1"), PIN, 0, "");
+        Files.createDirectories(tmp.resolve("paths/v1/bin"));
+        Files.createSymbolicLink(tmp.resolve("paths/current"), tmp.resolve("paths/v1/bin"));
+        Path viaLink = tmp.resolve("paths/current/../aiken");   // the OS: paths/v1/bin/.. = paths/v1, so paths/v1/aiken
+        assertThat(Files.isSameFile(viaLink, real)).isTrue();
+        for (var c : List.of(AikenCompiler.at(viaLink), AikenCompiler.locate(viaLink, Map.of()),
+                AikenCompiler.locate(null, Map.of("JOUST_AIKEN", viaLink.toString())))) {
+            assertThat(Files.isSameFile(c.binary(), real)).isTrue();
+            assertThat(c.version()).isEqualTo("v1.1.23+8949565");
+        }
     }
 }

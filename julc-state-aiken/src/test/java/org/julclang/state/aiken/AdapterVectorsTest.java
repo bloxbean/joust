@@ -61,7 +61,7 @@ class AdapterVectorsTest {
 
     @AfterAll
     static void report() {
-        System.out.println("[aiken] adapter vectors: " + cases + " cases agree with the JVM adapters, or for expMod with the on-chain builtin (" + failures
+        System.out.println("[aiken] adapter vectors: " + cases + " cases agree with the JVM adapters (" + failures
                 + " fail on both sides), " + handWritten + " hand-written vectors hold");
     }
 
@@ -264,80 +264,56 @@ class AdapterVectorsTest {
         return null;
     }
 
-    static void sameOnChain(String what, Program aiken, BigInteger base, BigInteger e, BigInteger m) {
-        PlutusData expected = expModOnChain(base, e, m);
-        TestAiken.Outcome actual = TestAiken.apply(aiken, i(base), i(e), i(m));
-        assertThat(TestAiken.show(actual.value())).as(what).isEqualTo(TestAiken.show(expected));
-        cases++;
-        if (expected == null) failures++;
-    }
-
-    /**
-     * {@code exp_mod} against the on-chain semantics (the JuLC validator is the specification), and against the JVM
-     * adapter wherever the JVM agrees with the chain (every operand below 2^8191).
-     */
-    @Test
-    void expModAgreesWithTheOnChainBuiltinAndMathAdapter() {
-        Program expMod = fn("joust/math", "exp_mod");
-        List<BigInteger> exps = List.of(big(-1), big(0), big(1), big(2), big(3), big(65537), BigInteger.ONE.shiftLeft(64).add(big(3)));
-        List<BigInteger> mods = List.of(big(-5), big(0), big(1), big(2), big(7), big(497), big(1_000_000_007),
-                BigInteger.ONE.shiftLeft(127).subtract(BigInteger.ONE));
-        for (BigInteger base : INTS) {
-            for (BigInteger e : exps) {
-                for (BigInteger m : mods) {
-                    String what = "expMod " + base + " " + e + " " + m;
-                    assertThat(TestAiken.show(jvm(() -> MathAdapter.expMod(base, e, m)))).as(what + " (JVM = chain)")
-                            .isEqualTo(TestAiken.show(expModOnChain(base, e, m)));
-                    sameOnChain(what, expMod, base, e, m);
-                }
-            }
-        }
-        // §3.10 by hand (Python's pow(a, e, m) for the large one).
-        vector("4^13 mod 497", i(445), expMod, i(4), i(13), i(497));
-        vector("(-2)^3 mod 5", i(2), expMod, i(-2), i(3), i(5));
-        vector("5^0 mod 1", i(0), expMod, i(5), i(0), i(1));
-        vector("123456789^65537 mod 1000000007", i(560583526), expMod, i(123456789), i(65537), i(1_000_000_007));
-        vector("negative exponent", null, expMod, i(2), i(-1), i(5));
-        vector("zero modulus", null, expMod, i(2), i(1), i(0));
-    }
-
     static final BigInteger B8191 = BigInteger.ONE.shiftLeft(8191);
 
     /**
-     * Both sides of each of the builtin's bounds ({@code ExpModIntegerSemantics}): the modulus at most 2^8191 - 1, the
-     * {@code m == 1} shortcut before the operand bounds, base and exponent in [-2^8191, 2^8191 - 1]. Here the JVM adapter
-     * ({@code BigInteger.modPow}, no bounds) answers where the chain fails; Aiken follows the chain.
+     * The support library has no {@code exp_mod} (r2 C13: without the builtin a loop's cost differs from the builtin's,
+     * so verdicts could differ within the budget; {@code std/math.expMod} is refused under the Aiken backend, JSC1400).
+     * What stays pinned here is the JVM adapter's known divergence from the chain, issue #228: {@code MathAdapter.expMod}
+     * ({@code BigInteger.modPow}) answers where the PV11 builtin refuses. When #228 is fixed these assertions fail, on
+     * purpose: then the JVM refuses as the chain does.
      */
     @Test
-    void expModRefusesWhatTheOnChainBuiltinRefuses() {
-        Program expMod = fn("joust/math", "exp_mod");
-        BigInteger max = B8191.subtract(BigInteger.ONE), min = B8191.negate(), huge = BigInteger.ONE.shiftLeft(9000);
-        record V(String what, BigInteger base, BigInteger e, BigInteger m, boolean fails) {}
-        List<V> vs = List.of(
-                new V("modulus 2^8191 - 1", big(3), big(1), max, false),
-                new V("modulus 2^8191", big(3), big(1), B8191, true),
-                new V("modulus 2^9000", big(1), big(1), huge, true),
-                new V("modulus 1, base and exponent out of bounds", B8191, B8191, big(1), false),
-                new V("modulus 1, base 2^9000", huge, big(0), big(1), false),
-                new V("base 2^8191 - 1", max, big(1), big(3), false),
-                new V("base 2^8191", B8191, big(1), big(3), true),
-                new V("base -2^8191", min, big(1), big(3), false),
-                new V("base -2^8191 - 1", min.subtract(BigInteger.ONE), big(1), big(3), true),
-                new V("base 2^9000", huge, big(1), big(3), true),
-                new V("base -2^9000", huge.negate(), big(1), big(3), true),
-                new V("base 2^300 + 5", BigInteger.ONE.shiftLeft(300).add(big(5)), big(2), big(1000), false),
-                new V("exponent 2^8191 - 1", big(3), max, big(7), false),
-                new V("exponent 2^8191", big(2), B8191, big(3), true),
-                new V("exponent 2^9000", big(2), huge, big(3), true));
-        for (V v : vs) {
-            PlutusData chain = expModOnChain(v.base(), v.e(), v.m());
-            assertThat(chain == null).as(v.what() + " fails on-chain").isEqualTo(v.fails());
-            sameOnChain(v.what(), expMod, v.base(), v.e(), v.m());
+    void theJvmExpModDivergesFromTheChainIssue228() {
+        assertThat(expModOnChain(B8191, BigInteger.ONE, big(3))).as("on-chain: base out of bounds").isNull();
+        assertThat(expModOnChain(BigInteger.ONE, BigInteger.ONE, B8191)).as("on-chain: invalid modulus").isNull();
+        assertThat(jvm(() -> MathAdapter.expMod(B8191, BigInteger.ONE, big(3)))).as("JVM, #228").isEqualTo(i(2));
+        assertThat(jvm(() -> MathAdapter.expMod(BigInteger.ONE, BigInteger.ONE, B8191))).as("JVM, #228").isEqualTo(i(1));
+    }
+
+    /**
+     * {@code pow} at its largest exponent (1024): JuLC's {@code MathLib.pow} multiplies 1024 times, the accumulator
+     * growing each time; Aiken's {@code pow} squares and multiplies. A lower bound of JuLC's cost is those 1024
+     * {@code multiplyInteger} calls alone (the loop's own steps cost more). For every base, Aiken's {@code pow} costs no
+     * more than that bound in CPU and memory, so whatever JuLC's {@code pow} computes within the ledger budget, Aiken's
+     * does too. Bases up to 256 bits fit the budget; a 1024-bit base exceeds it on both backends.
+     */
+    @Test
+    void powAtItsLargestExponentCostsNoMoreThanJulcsAndFitsTheLedgerBudget() {
+        Program pow = fn("joust/math", "pow");
+        for (BigInteger base : List.of(big(2), big(-3), BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE),
+                BigInteger.ONE.shiftLeft(256).subtract(BigInteger.ONE), BigInteger.ONE.shiftLeft(1024).negate())) {
+            String what = "pow(" + (base.bitLength() > 16 ? "a " + base.bitLength() + "-bit base" : base) + ", 1024)";
+            Term linear = Term.const_(Constant.integer(BigInteger.ONE));
+            for (int k = 0; k < 1024; k++) {
+                linear = Term.apply(Term.apply(Term.builtin(DefaultFun.MultiplyInteger), linear), Term.const_(Constant.integer(base)));
+            }
+            ExBudget julcBound = TestAiken.VM.evaluate(Program.plutusV3(linear)) instanceof EvalResult.Success s ? s.consumed() : null;
+            assertThat(julcBound).as(what + ": the multiplications alone").isNotNull();
+            Term t = Term.apply(Term.apply(pow.term(), Term.const_(Constant.data(i(base)))), Term.const_(Constant.data(i(1024))));
+            EvalResult r = TestAiken.VM.evaluate(Program.plutusV3(t));
+            assertThat(r).as(what).isInstanceOf(EvalResult.Success.class);
+            var ok = (EvalResult.Success) r;
+            assertThat(TestAiken.asData(((Term.Const) ok.resultTerm()).value())).as(what).isEqualTo(i(base.pow(1024)));
+            ExBudget aiken = ok.consumed();
+            System.out.println("[aiken] " + what + ": Aiken " + aiken.cpuSteps() + " CPU, " + aiken.memoryUnits()
+                    + " memory; JuLC's multiplications alone " + julcBound.cpuSteps() + " CPU, " + julcBound.memoryUnits() + " memory");
+            assertThat(aiken.cpuSteps()).as(what + " CPU").isLessThanOrEqualTo(julcBound.cpuSteps());
+            assertThat(aiken.memoryUnits()).as(what + " memory").isLessThanOrEqualTo(julcBound.memoryUnits());
+            boolean fits = aiken.cpuSteps() <= LEDGER.cpuSteps() && aiken.memoryUnits() <= LEDGER.memoryUnits();
+            assertThat(fits).as(what + " within the ledger budget").isEqualTo(base.bitLength() <= 256);
             handWritten++;
         }
-        // The JVM adapter's mismatch, recorded (not changed here): it answers where the chain fails.
-        assertThat(jvm(() -> MathAdapter.expMod(B8191, BigInteger.ONE, big(3)))).isEqualTo(i(2));
-        assertThat(jvm(() -> MathAdapter.expMod(BigInteger.ONE, BigInteger.ONE, B8191))).isEqualTo(i(1));
     }
 
     // ---- std/crypto -------------------------------------------------------------------------------------------------

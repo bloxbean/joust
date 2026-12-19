@@ -163,15 +163,15 @@ test slice_clamps_to_the_length() {
 }
 
 test slice_with_a_negative_start_fails() fail {
-  slice(#"01", -1, 1) == #""
+  slice(#"01", -1, 1) == #"" || True
 }
 
 test slice_with_a_start_of_2_31_fails() fail {
-  slice(#"01", 2147483648, 1) == #""
+  slice(#"01", 2147483648, 1) == #"" || True
 }
 
 test slice_with_a_negative_length_fails() fail {
-  slice(#"01", 0, -1) == #""
+  slice(#"01", 0, -1) == #"" || True
 }
 
 test take_and_drop_split() {
@@ -188,11 +188,11 @@ test take_and_drop_split() {
 }
 
 test take_with_a_negative_count_fails() fail {
-  take(#"01", -1) == #""
+  take(#"01", -1) == #"" || True
 }
 
 test drop_past_2_31_fails() fail {
-  drop(#"01", 2147483648) == #""
+  drop(#"01", 2147483648) == #"" || True
 }
 
 test byte_at_reads_unsigned_bytes() {
@@ -200,11 +200,11 @@ test byte_at_reads_unsigned_bytes() {
 }
 
 test byte_at_past_the_end_fails() fail {
-  byte_at(#"00ff", 2) == 0
+  byte_at(#"00ff", 2) == 0 || True
 }
 
 test byte_at_a_negative_index_fails() fail {
-  byte_at(#"00ff", -1) == 0
+  byte_at(#"00ff", -1) == 0 || True
 }
 
 test to_int_is_unsigned_big_endian() {
@@ -230,11 +230,11 @@ test as_key_takes_28_bytes() {
 }
 
 test as_key_refuses_27_bytes() fail {
-  as_key(#"000000000000000000000000000000000000000000000000000000") == #""
+  as_key(#"000000000000000000000000000000000000000000000000000000") == #"" || True
 }
 
 test as_hash_refuses_29_bytes() fail {
-  as_hash(#"0000000000000000000000000000000000000000000000000000000000") == #""
+  as_hash(#"0000000000000000000000000000000000000000000000000000000000") == #"" || True
 }
 
 test concat_and_length() {

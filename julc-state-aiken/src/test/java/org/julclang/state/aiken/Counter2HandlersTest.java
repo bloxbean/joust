@@ -155,19 +155,24 @@ class Counter2HandlersTest {
             return b;
         }
 
+        /** The spend handler accepts (true when nothing is spent). */
+        boolean spendAccepted() {
+            if (spending == null) return true;
+            var b = spendDatum == null ? ScriptContextTestBuilder.spending(spending)
+                    : ScriptContextTestBuilder.spending(spending, spendDatum);
+            return ValidatorTest.evaluate(program, fill(b.redeemer(spendRedeemer)).buildPlutusData()) instanceof EvalResult.Success;
+        }
+
+        /** The mint handler accepts (true when nothing is minted). */
+        boolean mintAccepted() {
+            if (mintRedeemer == null) return true;
+            var b = ScriptContextTestBuilder.minting(new PolicyId(policy)).redeemer(mintRedeemer);
+            return ValidatorTest.evaluate(program, fill(b).buildPlutusData()) instanceof EvalResult.Success;
+        }
+
         /** Every script purpose of this transaction accepts. */
         boolean accepted() {
-            if (spending != null) {
-                var b = spendDatum == null ? ScriptContextTestBuilder.spending(spending)
-                        : ScriptContextTestBuilder.spending(spending, spendDatum);
-                if (!(ValidatorTest.evaluate(program, fill(b.redeemer(spendRedeemer)).buildPlutusData())
-                        instanceof EvalResult.Success)) return false;
-            }
-            if (mintRedeemer != null) {
-                var b = ScriptContextTestBuilder.minting(new PolicyId(policy)).redeemer(mintRedeemer);
-                return ValidatorTest.evaluate(program, fill(b).buildPlutusData()) instanceof EvalResult.Success;
-            }
-            return true;
+            return spendAccepted() && mintAccepted();
         }
     }
 
@@ -312,6 +317,16 @@ class Counter2HandlersTest {
                 t.spendRedeemer = PlutusData.constr(2, ctx(OWNER, BigInteger.ZERO, MIN_ADA.subtract(BigInteger.ONE)))));
         rejected("a ctx that says it received lovelace", close().with(t ->
                 t.spendRedeemer = PlutusData.constr(2, ctx(OWNER, BigInteger.ONE, MIN_ADA))));
-        rejected("the burn mints instead", close().with(t -> t.mint = token(1)));
+        // r2 C20: the burn handler itself refuses. The instance's token is burnt (so the spend accepts), and another name
+        // is minted under the policy: only BurnInstance's only_burns can refuse it.
+        Tx alsoMints = close().with(t -> t.mint = token(-1)
+                .merge(Value.singleton(new PolicyId(policy), new TokenName(new byte[]{1}), BigInteger.ONE)));
+        assertThat(alsoMints.spendAccepted()).as("the spend accepts (the instance's token is burnt)").isTrue();
+        assertThat(alsoMints.mintAccepted()).as("BurnInstance refuses a mint under the policy").isFalse();
+        Tx burnsTwo = close().with(t -> t.mint = token(-1)
+                .merge(Value.singleton(new PolicyId(policy), new TokenName(new byte[]{1}), BigInteger.valueOf(-2))));
+        assertThat(burnsTwo.spendAccepted()).as("the spend accepts").isTrue();
+        assertThat(burnsTwo.mintAccepted()).as("BurnInstance refuses burning 2 of a name").isFalse();
+        assertThat(close().mintAccepted()).as("BurnInstance accepts the instance's burn").isTrue();
     }
 }

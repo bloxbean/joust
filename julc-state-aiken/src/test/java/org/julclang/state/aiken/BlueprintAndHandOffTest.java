@@ -120,24 +120,32 @@ class BlueprintAndHandOffTest {
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("compiledCode");
     }
 
-    /** C11: the hand-off's text does not depend on the default locale (digits, as JuLC writes them). */
+    /**
+     * C11, r2 C17: the hand-off's text does not depend on the default locale. It is what JuLC's writer
+     * ({@code ValidatorOutput.toJson}) writes under the root locale, with ASCII digits. JuLC's writer is itself
+     * locale-dependent: under ar-EG it writes {@code "sizeBytes": ٢٧٣٢}, which is not JSON. JOUST deliberately writes the
+     * root-locale text (reported upstream by the maintainers).
+     */
     @Test
     void theHandOffIsTheSameTextInAnyLocale() {
         byte[] flat = new byte[1234];
         String code = HexFormat.of().formatHex(ScriptHandOff.cborBytes(flat));
         var ho = new ScriptHandOff("org.example.XValidator", code, h(code), false);
-        String root = ho.json();
         java.util.Locale saved = java.util.Locale.getDefault();
         try {
-            for (String tag : new String[]{"ar-EG", "hi-IN-u-nu-deva", "th-TH-u-nu-thai", "fa-IR"}) {
+            java.util.Locale.setDefault(java.util.Locale.ROOT);
+            String reference = new ValidatorOutput("PlutusScriptV3", "multi", "XValidator", ho.cborHex(), h(code), "", 1234,
+                    "org.example.XValidator").toJson();
+            assertThat(ho.json()).as("root").isEqualTo(reference);
+            for (String tag : new String[]{"ar-EG", "hi-IN-u-nu-deva", "th-TH-u-nu-thai", "fa-IR", "de-DE"}) {
                 java.util.Locale.setDefault(java.util.Locale.forLanguageTag(tag));
-                assertThat(ho.json()).as(tag).isEqualTo(root).contains("\"sizeBytes\": 1234");
+                // Compared inside the locale: the text is the root-locale reference, byte for byte.
+                assertThat(ho.json()).as(tag).isEqualTo(reference).contains("\"sizeBytes\": 1234");
+                assertThat(Json.object(ho.json()).get("sizeBytes")).as(tag).isEqualTo(java.math.BigInteger.valueOf(1234));
                 assertThat(Json.quote("\u0001")).as(tag).isEqualTo("\"\\u0001\"");
             }
         } finally {
             java.util.Locale.setDefault(saved);
         }
-        assertThat(root).isEqualTo(new ValidatorOutput("PlutusScriptV3", "multi", "XValidator", ho.cborHex(), h(code), "", 1234,
-                "org.example.XValidator").toJson());
     }
 }

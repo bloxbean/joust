@@ -87,7 +87,7 @@ public final class AikenCompiler {
     }
 
     /**
-     * The compiler at {@code binary} (made absolute: the compiler runs in the project directory), after checking that
+     * The compiler at {@code binary} (made absolute, not normalised: the compiler runs in the project directory), after checking that
      * it is the pinned version (JSC1401): {@code aiken --version} must exit 0 within {@link #VERSION_TIMEOUT} and print
      * exactly {@code aiken v1.1.23} or {@code aiken v1.1.23+<commit>}.
      */
@@ -97,7 +97,9 @@ public final class AikenCompiler {
 
     /** {@link #at(Path)} with another limit on {@code --version} (tests). */
     static AikenCompiler at(Path binary, Duration versionTimeout) {
-        binary = binary.toAbsolutePath().normalize();
+        // Absolute (the compiler runs in the project directory) but not normalised: removing ".." lexically before the OS
+        // resolves a preceding symbolic link could name another file.
+        binary = binary.toAbsolutePath();
         if (!Files.isRegularFile(binary) || !Files.isExecutable(binary)) {
             throw new AikenException(AikenException.COMPILER, "the Aiken compiler " + binary + " is not an executable file. " + installHint());
         }
@@ -142,16 +144,16 @@ public final class AikenCompiler {
 
     /** Where the compiler is, as an absolute path (a relative one would resolve against the project directory). */
     static Path find(Path explicit, Map<String, String> env) {
-        if (explicit != null) return explicit.toAbsolutePath().normalize();
+        if (explicit != null) return explicit.toAbsolutePath();
         String fromEnv = env.get("JOUST_AIKEN");
-        if (fromEnv != null && !fromEnv.isBlank()) return Path.of(fromEnv).toAbsolutePath().normalize();
+        if (fromEnv != null && !fromEnv.isBlank()) return Path.of(fromEnv).toAbsolutePath();
         String path = env.get("PATH");
         if (path != null) {
             boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
             for (String dir : path.split(Pattern.quote(File.pathSeparator))) {
                 if (dir.isBlank()) continue;
                 Path candidate = Path.of(dir, windows ? "aiken.exe" : "aiken");
-                if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate.toAbsolutePath().normalize();
+                if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate.toAbsolutePath();
             }
         }
         throw new AikenException(AikenException.COMPILER, "no Aiken compiler found: give its path with -Pjoust.aiken=<path> or the"
@@ -337,17 +339,37 @@ public final class AikenCompiler {
         }
     }
 
-    /** Kills {@code p} and its descendants, then waits for them (briefly) so that none is left running. */
-    private static void kill(Process p) {
-        List<ProcessHandle> family = new ArrayList<>(p.descendants().toList());
-        family.forEach(ProcessHandle::destroyForcibly);
+    /**
+     * Kills {@code p} and, best effort, its descendants, then waits for them (briefly). Listing the descendants may be
+     * refused (a sandbox that forbids the process table): then only {@code p} itself is killed, and the caller still
+     * reports its timeout. {@code p} is always destroyed and waited for.
+     */
+    static void kill(Process p) {
+        kill(p, q -> q.descendants().toList());
+    }
+
+    /** {@link #kill(Process)} with the descendants listed by {@code descendants} (tests: a listing that is refused). */
+    static void kill(Process p, java.util.function.Function<Process, List<ProcessHandle>> descendants) {
+        List<ProcessHandle> family = List.of();
+        try {
+            family = descendants.apply(p);
+        } catch (RuntimeException listingRefused) {
+            // best effort: the direct process is still killed below
+        }
+        for (ProcessHandle h : family) {
+            try {
+                h.destroyForcibly();
+            } catch (RuntimeException ignored) {
+                // best effort
+            }
+        }
         p.destroyForcibly();
         try {
             p.waitFor(10, TimeUnit.SECONDS);
             for (ProcessHandle h : family) h.onExit().get(10, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException ignored) {
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException | RuntimeException ignored) {
             // killed forcibly; nothing more to do
         }
     }

@@ -53,10 +53,29 @@ class SupportLibraryCheckTest {
         var summary = (Map<String, Object>) report.get("summary");
         System.out.println("[aiken] support library: aiken check -D " + summary);
         assertThat(((BigInteger) summary.get("failed")).intValue()).isZero();
-        assertThat(((BigInteger) summary.get("total")).intValue()).isGreaterThanOrEqualTo(92);
+        assertThat(((BigInteger) summary.get("total")).intValue()).isGreaterThanOrEqualTo(84);
         var modules = ((List<Object>) report.get("modules")).stream().map(m -> ((Map<String, Object>) m).get("name")).toList();
         assertThat(modules).contains("joust/bytes", "joust/context", "joust/crypto", "joust/debug", "joust/instance", "joust/list",
                 "joust/math", "joust/payout", "joust/time");
+    }
+
+    /**
+     * r2 C18: Aiken's {@code test … fail} also passes when the body returns False, so a refusal test could pass for the
+     * wrong reason. Every {@code fail} test of the support library is written {@code (…) || True}: its body is True
+     * unless evaluation fails, so only a real failure passes it.
+     */
+    @Test
+    void everyFailTestPassesOnlyOnAnEvaluationFailure() {
+        var failTest = java.util.regex.Pattern.compile("(?ms)^test ([a-z0-9_]+)\\(\\) fail \\{\\n(.*?)\\n\\}\\n");
+        int n = 0;
+        for (var e : AikenResources.supportLibrary().entrySet()) {
+            var m = failTest.matcher(new String(e.getValue(), java.nio.charset.StandardCharsets.UTF_8));
+            while (m.find()) {
+                assertThat(m.group(2).strip()).as(e.getKey() + ": " + m.group(1)).endsWith("|| True");
+                n++;
+            }
+        }
+        assertThat(n).isGreaterThanOrEqualTo(30);
     }
 
     @Test
@@ -81,8 +100,6 @@ class SupportLibraryCheckTest {
         expected.put("joust/math.mod_by_zero_fails", jvm(() -> MathAdapter.mod(BigInteger.ONE, BigInteger.ZERO)));
         expected.put("joust/math.pow_past_1024_fails", jvm(() -> MathAdapter.pow(BigInteger.ONE, BigInteger.valueOf(1025))));
         expected.put("joust/math.pow_with_a_negative_exponent_fails", jvm(() -> MathAdapter.pow(BigInteger.TWO, BigInteger.valueOf(-1))));
-        expected.put("joust/math.exp_mod_with_a_negative_exponent_fails", jvm(() -> MathAdapter.expMod(BigInteger.TWO, BigInteger.valueOf(-1), BigInteger.valueOf(5))));
-        expected.put("joust/math.exp_mod_with_a_zero_modulus_fails", jvm(() -> MathAdapter.expMod(BigInteger.TWO, BigInteger.ONE, BigInteger.ZERO)));
         expected.put("joust/crypto.a_31_byte_key_fails", jvm(() -> CryptoAdapter.verifyEd25519(new byte[31], new byte[0], new byte[64])));
         expected.put("joust/crypto.a_63_byte_signature_fails", jvm(() -> CryptoAdapter.verifyEd25519(new byte[32], new byte[0], new byte[63])));
         // Generated rows (the Java lowering's own Require messages: JavaEmitter's nth/take/drop/asKey helpers).

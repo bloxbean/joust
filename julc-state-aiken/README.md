@@ -21,14 +21,18 @@ dependencies; the processor puts it on its path.
 
 ### Semantics notes
 
-- **`math.exp_mod`** refuses what the JuLC validator refuses on-chain, which is the specification: `MathAdapter.expMod`'s
-  two `require`s, then the PV11 `ExpModInteger` builtin's bounds (modulus at most 2^8191 - 1, the `m == 1` shortcut to
-  0, base and exponent in [-2^8191, 2^8191 - 1]). `AdapterVectorsTest` checks it against the builtin on JuLC's VM on
-  both sides of each bound. The JVM `MathAdapter` (`BigInteger.modPow`) has no such bounds: it answers where the chain
-  fails, for operands of 2^8191 or more.
+- **No `expMod`.** Aiken v1.1.23 has no `ExpModInteger` builtin (F10). A square-and-multiply loop costs one step per
+  exponent bit where the builtin's cost is flat, so a call the JuLC validator accepts within the ledger budget could
+  exhaust it under Aiken (r2 C13: `expMod(3, 2^3000, 7)`). `std/math.expMod` is therefore refused under the Aiken
+  backend (JSC1400) until Aiken exposes the builtin. `pow` stays: its exponent is at most 1024, and
+  `AdapterVectorsTest.powAtItsLargestExponentFitsTheLedgerBudget` checks large bases within the ledger budget. (The
+  JVM `MathAdapter.expMod` answers for operands the PV11 builtin refuses: issue #228.)
 - **Ranges:** `list.range(a, b)` builds the list; `range_any`, `range_all`, `range_fold`, `range_filter` and
   `range_map` walk the bounds instead (`range_any`/`range_all` stop at the deciding element), so a consumer of a
-  large range costs only what it visits.
+  large range costs only what it visits. All are tail recursive (`range_filter`/`range_map` accumulate, then reverse
+  once); `f` is called in ascending order.
+- **Refusal tests** in the library are written `test … fail { (…) || True }`, so that only an evaluation failure passes
+  them (Aiken's `fail` tests also pass on False); `SupportLibraryCheckTest` checks the form.
 - **The state** is the own output's inline datum (`instance.inline_datum`, failing as `OutputLib.getInlineDatum` does),
   never the spend handler's datum argument; `instance.exact_value` compares as Plutus data with the lovelace entry
   written out, as JuLC builds it.

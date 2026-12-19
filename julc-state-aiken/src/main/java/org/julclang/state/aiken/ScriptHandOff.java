@@ -82,7 +82,10 @@ public record ScriptHandOff(String validatorClass, String compiledCode, String s
         return qualified.equals(simple) ? List.of(qualified) : List.of(qualified, simple);
     }
 
-    /** The hand-off file: JuLC's {@code ValidatorOutput.toJson()} text for this script, byte for byte. */
+    /**
+     * The hand-off file: JuLC's {@code ValidatorOutput.toJson()} text for this script, byte for byte as JuLC writes it
+     * under the root locale (ASCII digits, whatever the default locale; JuLC's own writer follows the default locale).
+     */
     public String json() {
         return String.format(Locale.ROOT, """
                 {

@@ -35,25 +35,48 @@ public final class AikenResources {
     /** The vendored stdlib's resource directory. */
     public static final String STDLIB = ROOT + "stdlib/" + AikenPins.STDLIB_VERSION + "/";
 
-    private static volatile SortedMap<String, byte[]> support;
-    private static volatile SortedMap<String, byte[]> stdlib;
+    /** The shipped resources as read once: private, never handed out (callers get copies), with their tree hashes. */
+    private record Snapshot(SortedMap<String, byte[]> files, String treeHash) {}
 
-    /** The support library: {@code lib/joust/<module>.ak} to its bytes. */
-    public static SortedMap<String, byte[]> supportLibrary() {
+    private static volatile Snapshot support;
+    private static volatile Snapshot stdlib;
+
+    private static Snapshot support() {
         var s = support;
-        if (s == null) support = s = read(SUPPORT);
+        if (s == null) {
+            var files = read(SUPPORT);
+            support = s = new Snapshot(files, treeHash(files));
+        }
         return s;
     }
 
-    /** The vendored stdlib, checked against its pinned tree hash (JSC1403): path from the package root to bytes. */
+    /**
+     * The support library: {@code lib/joust/<module>.ak} to its bytes. A fresh copy on every call: changing it changes
+     * neither the shipped library nor {@link #supportTreeHash()}.
+     */
+    public static SortedMap<String, byte[]> supportLibrary() {
+        return copy(support().files());
+    }
+
+    /**
+     * The vendored stdlib, checked against its pinned tree hash (JSC1403): path from the package root to bytes. A fresh
+     * copy on every call.
+     */
     public static SortedMap<String, byte[]> stdlib() {
         var s = stdlib;
         if (s == null) {
-            s = read(STDLIB);
-            checkStdlib(s);
-            stdlib = s;
+            var files = read(STDLIB);
+            checkStdlib(files);
+            stdlib = s = new Snapshot(files, AikenPins.STDLIB_TREE_HASH);
         }
-        return s;
+        return copy(s.files());
+    }
+
+    /** A deep copy of {@code files} (each byte array copied). */
+    static SortedMap<String, byte[]> copy(Map<String, byte[]> files) {
+        var out = new TreeMap<String, byte[]>();
+        files.forEach((p, b) -> out.put(p, b.clone()));
+        return out;
     }
 
     /** Writes the support library under {@code dir} ({@code dir/lib/joust/*.ak}). */
@@ -66,9 +89,9 @@ public final class AikenResources {
         write(dir, stdlib());
     }
 
-    /** The support library's tree hash, recorded in the build record. */
+    /** The shipped support library's tree hash (computed once from the resources as read), recorded in the build record. */
     public static String supportTreeHash() {
-        return treeHash(supportLibrary());
+        return support().treeHash();
     }
 
     /** Refuses (JSC1403) a stdlib whose tree hash is not the pinned one. */

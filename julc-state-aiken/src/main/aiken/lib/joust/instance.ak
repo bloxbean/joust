@@ -142,8 +142,9 @@ pub fn continues(
   max_datum_bytes: Int,
 ) -> Bool {
   let output = unique_output_with(self.outputs, policy, id)
-  // Fails (as JuLC's getInlineDatum does) when the continuing output has no inline datum.
-  let actual = inline_datum(output)
+  // Fails (as JuLC's getInlineDatum does) when the continuing output has no inline datum, whatever else is wrong with it:
+  // an `expect` is evaluated where it stands, before any check below.
+  expect InlineDatum(actual) = output.datum
   and {
     output.address == own.output.address,
     actual == next,
@@ -216,7 +217,7 @@ test token_name_hashes_the_seed_with_a_two_byte_index() {
 }
 
 test token_name_fails_past_a_two_byte_index() fail {
-  bytearray.length(token_name(OutputReference { ..seed, output_index: 65536 })) == 32
+  bytearray.length(token_name(OutputReference { ..seed, output_index: 65536 })) == 32 || True
 }
 
 test is_instance_token_is_32_bytes() {
@@ -283,15 +284,15 @@ test id_of_reads_the_single_thread_token() {
 }
 
 test id_of_fails_on_two_names() fail {
-  id_of(holding(5) |> assets.add(policy, #"01", 1), policy) == thread
+  id_of(holding(5) |> assets.add(policy, #"01", 1), policy) == thread || True
 }
 
 test id_of_fails_on_a_quantity_of_two() fail {
-  id_of(assets.from_lovelace(5) |> assets.add(policy, thread, 2), policy) == thread
+  id_of(assets.from_lovelace(5) |> assets.add(policy, thread, 2), policy) == thread || True
 }
 
 test id_of_fails_without_a_token() fail {
-  id_of(assets.from_lovelace(5), policy) == thread
+  id_of(assets.from_lovelace(5), policy) == thread || True
 }
 
 test unique_output_with_finds_the_carrier() {
@@ -302,13 +303,13 @@ test unique_output_with_finds_the_carrier() {
 }
 
 test unique_output_with_fails_without_a_carrier() fail {
-  unique_output_with([], policy, thread).value == holding(7)
+  unique_output_with([], policy, thread).value == holding(7) || True
 }
 
 test unique_output_with_fails_on_two_carriers() fail {
   unique_output_with([carrier(NoDatum, 7), carrier(NoDatum, 7)], policy, thread).value == holding(
     7,
-  )
+  ) || True
 }
 
 test is_state_address_has_no_stake_credential_and_a_script() {
@@ -366,13 +367,13 @@ test inline_datum_reads_an_inline_datum() {
 }
 
 test inline_datum_fails_on_no_datum() fail {
-  inline_datum(carrier(NoDatum, 5)) == inline_datum(carrier(NoDatum, 5))
+  inline_datum(carrier(NoDatum, 5)) == inline_datum(carrier(InlineDatum(1), 5)) || True
 }
 
 test inline_datum_fails_on_a_datum_hash() fail {
   inline_datum(carrier(DatumHash(policy), 5)) == inline_datum(
-    carrier(NoDatum, 5),
-  )
+    carrier(InlineDatum(1), 5),
+  ) || True
 }
 
 test continues_accepts_the_exact_continuing_output() {
@@ -418,11 +419,43 @@ test continues_refuses_each_broken_part() {
 }
 
 test continues_fails_on_a_datum_hash() fail {
-  continues_with([carrier(DatumHash(policy), 2000000)], 2, 2000000)
+  continues_with([carrier(DatumHash(policy), 2000000)], 2, 2000000) || True
+}
+
+test continues_fails_on_a_datum_hash_at_another_address() fail {
+  continues_with(
+    [
+      Output {
+        ..carrier(DatumHash(policy), 2000000),
+        address: Address {
+          ..state_address(),
+          stake_credential: Some(Inline(VerificationKey(key))),
+        },
+      },
+    ],
+    2,
+    2000000,
+  ) || True
+}
+
+test continues_fails_on_no_datum_at_another_address() fail {
+  continues_with(
+    [
+      Output {
+        ..carrier(NoDatum, 2000000),
+        address: Address {
+          ..state_address(),
+          stake_credential: Some(Inline(VerificationKey(key))),
+        },
+      },
+    ],
+    2,
+    2000000,
+  ) || True
 }
 
 test continues_fails_on_no_datum() fail {
-  continues_with([carrier(NoDatum, 2000000)], 2, 2000000)
+  continues_with([carrier(NoDatum, 2000000)], 2, 2000000) || True
 }
 
 test continues_fails_on_two_carriers() fail {
@@ -430,5 +463,5 @@ test continues_fails_on_two_carriers() fail {
     [carrier(InlineDatum(2), 2000000), carrier(InlineDatum(2), 2000000)],
     2,
     2000000,
-  )
+  ) || True
 }

@@ -54,14 +54,14 @@ public final class AikenProject {
 
     /** Every file of the project, by path, with its bytes. */
     public SortedMap<String, byte[]> files() {
-        return files;
+        return AikenResources.copy(files);
     }
 
     /** The project's own sources: every file but {@code build/packages/**} (the stdlib). */
     public SortedMap<String, byte[]> sources() {
         var out = new TreeMap<String, byte[]>();
         files.forEach((p, b) -> {
-            if (!p.startsWith("build/")) out.put(p, b);
+            if (!p.startsWith("build/")) out.put(p, b.clone());
         });
         return out;
     }
@@ -188,7 +188,7 @@ public final class AikenProject {
 
         /** Replaces the vendored stdlib (tests only); it is checked against the pin like the shipped one (JSC1403). */
         Builder stdlib(Map<String, byte[]> files) {
-            this.stdlib = Map.copyOf(files);
+            this.stdlib = AikenResources.copy(files);
             return this;
         }
 

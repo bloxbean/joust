@@ -134,33 +134,51 @@ pub fn range_fold(a: Int, b: Int, init: acc, f: fn(acc, Int) -> acc) -> acc {
   }
 }
 
-/// `range(a, b).filter(f)`: the `i` in `[a, b)` for which `f` holds, ascending; `f` is called in ascending order.
+/// `range(a, b).filter(f)`: the `i` in `[a, b)` for which `f` holds, ascending; `f` is called in ascending order. Tail
+/// recursive: the kept elements are accumulated, then reversed once.
 ///
 /// JuLC twin: the Java lowering's range loop that builds a list.
 pub fn range_filter(a: Int, b: Int, f: fn(Int) -> Bool) -> List<Int> {
+  reverse(do_range_filter(a, b, f, []), [])
+}
+
+fn do_range_filter(
+  a: Int,
+  b: Int,
+  f: fn(Int) -> Bool,
+  acc: List<Int>,
+) -> List<Int> {
   if a >= b {
-    []
+    acc
+  } else if f(a) {
+    do_range_filter(a + 1, b, f, [a, ..acc])
   } else {
-    if f(a) {
-      [a, ..range_filter(a + 1, b, f)]
-    } else {
-      range_filter(a + 1, b, f)
-    }
+    do_range_filter(a + 1, b, f, acc)
   }
 }
 
-/// `range(a, b).map(f)`: `f(i)` for each `i` in `[a, b)`; `f` is called in ascending order.
+/// `range(a, b).map(f)`: `f(i)` for each `i` in `[a, b)`; `f` is called in ascending order. Tail recursive: the
+/// results are accumulated, then reversed once.
 ///
 /// JuLC twin: the Java lowering's range loop that builds a list.
 pub fn range_map(a: Int, b: Int, f: fn(Int) -> x) -> List<x> {
+  reverse(do_range_map(a, b, f, []), [])
+}
+
+fn do_range_map(a: Int, b: Int, f: fn(Int) -> x, acc: List<x>) -> List<x> {
   if a >= b {
-    []
+    acc
   } else {
-    [f(a), ..range_map(a + 1, b, f)]
+    do_range_map(a + 1, b, f, [f(a), ..acc])
   }
 }
 
-// ---- tests (vectors from jsc-2-semantics.md §3.6, §3.10) -------------------------------------------------------------
+fn reverse(xs: List<x>, acc: List<x>) -> List<x> {
+  when xs is {
+    [] -> acc
+    [x, ..rest] -> reverse(rest, [x, ..acc])
+  }
+}
 
 test last_vectors() {
   last([1, 2, 3]) == Some(3) && last([]) == None && last([7]) == Some(7)
@@ -176,7 +194,7 @@ test nth_vectors() {
 }
 
 test nth_with_a_negative_index_fails() fail {
-  nth([1], -1) == None
+  nth([1], -1) == None || True
 }
 
 test index_of_vectors() {
@@ -200,11 +218,11 @@ test take_and_drop_vectors() {
 }
 
 test take_with_a_negative_count_fails() fail {
-  take([1], -1) == []
+  take([1], -1) == [] || True
 }
 
 test drop_with_a_negative_count_fails() fail {
-  drop([1], -1) == []
+  drop([1], -1) == [] || True
 }
 
 test range_consumers_vectors() {
@@ -227,6 +245,23 @@ test range_any_stops_at_the_deciding_element() {
 
 test range_all_stops_at_the_deciding_element() {
   !range_all(0, 1000000000000, fn(i) { i < 3 })
+}
+
+test range_map_calls_f_in_ascending_order() fail {
+  // f fails at 2 (with the first message) before it could fail at 5: the trace is "first".
+  range_map(
+    0,
+    10,
+    fn(i) {
+      if i == 2 {
+        fail @"first"
+      } else if i == 5 {
+        fail @"second"
+      } else {
+        i
+      }
+    },
+  ) == [] || True
 }
 
 test range_any_calls_nothing_past_the_decision() {
