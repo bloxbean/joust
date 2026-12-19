@@ -67,6 +67,14 @@ class AikenResourcesTest {
     }
 
     @Test
+    void extractedTreesHashAsShipped(@org.junit.jupiter.api.io.TempDir Path tmp) {
+        AikenResources.extractStdlib(tmp.resolve("std"));
+        assertThat(AikenResources.treeHash(tmp.resolve("std"))).isEqualTo(AikenPins.STDLIB_TREE_HASH);
+        AikenResources.extractSupportLibrary(tmp.resolve("sup"));
+        assertThat(AikenResources.treeHash(tmp.resolve("sup"))).isEqualTo(AikenResources.supportTreeHash());
+    }
+
+    @Test
     void thePinsAreTheAdrs() {
         assertThat(AikenPins.COMPILER_VERSION).isEqualTo("v1.1.23");
         assertThat(AikenPins.STDLIB_VERSION).isEqualTo("v3.0.0");

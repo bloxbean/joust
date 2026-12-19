@@ -55,6 +55,16 @@ public final class AikenResources {
         return s;
     }
 
+    /** Writes the support library under {@code dir} ({@code dir/lib/joust/*.ak}). */
+    public static void extractSupportLibrary(Path dir) {
+        write(dir, supportLibrary());
+    }
+
+    /** Writes the checked stdlib under {@code dir} ({@code dir/aiken.toml}, {@code dir/lib/…}). */
+    public static void extractStdlib(Path dir) {
+        write(dir, stdlib());
+    }
+
     /** The support library's tree hash, recorded in the build record. */
     public static String supportTreeHash() {
         return treeHash(supportLibrary());
