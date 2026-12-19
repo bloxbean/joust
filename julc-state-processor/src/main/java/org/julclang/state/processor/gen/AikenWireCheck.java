@@ -6,7 +6,6 @@ import org.julclang.state.aiken.Json;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -51,6 +50,7 @@ public final class AikenWireCheck {
     static final String BINDING = "JSC1405";
 
     private static final String REF = "#/definitions/";
+    private static final java.util.regex.Pattern TOKEN = java.util.regex.Pattern.compile("(?:[^/~]|~[01])+");
     private static final Set<String> ANNOTATIONS = Set.of("title", "description");
     private static final Set<String> REFERENCE = Set.of("$ref", "title", "description");
     private static final Set<String> SCALAR = Set.of("dataType", "title", "description");
@@ -78,7 +78,7 @@ public final class AikenWireCheck {
     private final Map<String, Object> bpDefs;
     private final String javaPackage;
     private final Map<String, List<OwnedCtor>> owned = new LinkedHashMap<>();
-    private final Map<Object, Set<Object>> visited = new IdentityHashMap<>();
+    private final Map<Object, Map<Object, Set<String>>> visited = new IdentityHashMap<>();
 
     private AikenWireCheck(AikenBindingReader.Binding binding, String validatorModule, Map<String, Object> descDefs,
                            Map<String, Object> bpDefs) {
@@ -120,7 +120,7 @@ public final class AikenWireCheck {
                 throw mismatch(handler, "is " + (d == null ? "not in the description" : "not in the Aiken blueprint"));
             }
             w.walk(handler + " redeemer", schema(d, "redeemer"), schema(a, "redeemer"));
-            if (handler.equals("spend")) w.walk("state", schema(d, "datum"), w.unwrapOption(schema(a, "datum")));
+            if (handler.equals("spend")) w.walk("state", schema(d, "datum"), w.unwrapOption(schema(d, "datum"), schema(a, "datum")));
         }
     }
 
@@ -139,8 +139,10 @@ public final class AikenWireCheck {
         String aKey = refKey(an);
         Map<String, Object> ds = resolve(path, dn, descDefs, "description");
         Map<String, Object> as = resolve(path, an, bpDefs, "Aiken blueprint");
-        // Review C21: every (description, blueprint) pair of resolved nodes once, inline nodes included.
-        if (!visited.computeIfAbsent(ds, k -> Collections.newSetFromMap(new IdentityHashMap<>())).add(as)) return;
+        // Review C21: every (description, blueprint) pair of resolved nodes once, inline nodes included; review C23:
+        // once per pair of reference names too, so a later alias of a visited node still has its names checked.
+        if (!visited.computeIfAbsent(ds, k -> new IdentityHashMap<>()).computeIfAbsent(as, k -> new HashSet<>())
+                .add(dKey + "\u0000" + aKey)) return;
         String dk = form(path, ds, "description");
         String ak = form(path, as, "Aiken blueprint");
         if (!dk.equals(ak)) throw mismatch(path, "is " + dk + " in the description but " + ak + " in the Aiken blueprint");
@@ -313,8 +315,15 @@ public final class AikenWireCheck {
         return (Map<String, Object>) m;
     }
 
+    /**
+     * The definition key a reference names (review C22): {@code #/definitions/} and exactly one RFC 6901 reference token
+     * (no raw {@code /}, every {@code ~} escaped as {@code ~0} or {@code ~1}), decoded {@code ~1} then {@code ~0}.
+     */
     private static String refKey(Object schema) {
-        if (schema instanceof Map<?, ?> m && m.get("$ref") instanceof String ref && ref.startsWith(REF)) {
+        if (schema instanceof Map<?, ?> m && m.get("$ref") instanceof String ref) {
+            if (!ref.startsWith(REF) || !TOKEN.matcher(ref.substring(REF.length())).matches()) {
+                throw mismatch("?", "has the malformed reference " + ref + " (expected #/definitions/ and one escaped key)");
+            }
             return ref.substring(REF.length()).replace("~1", "/").replace("~0", "~");
         }
         return null;
@@ -325,12 +334,23 @@ public final class AikenWireCheck {
         if (!(o instanceof Map<?, ?>)) throw mismatch(path, "is not a schema object in the " + side);
         Map<String, Object> m = asMap(o);
         if (m.containsKey("$ref")) {
-            if (!(m.get("$ref") instanceof String ref) || !ref.startsWith(REF)) {
-                throw mismatch(path, "has the reference " + m.get("$ref") + " in the " + side + ", not a local definition");
+            if (!(m.get("$ref") instanceof String ref) || !ref.startsWith(REF) || !TOKEN.matcher(ref.substring(REF.length())).matches()) {
+                throw mismatch(path, "has the malformed reference " + m.get("$ref") + " in the " + side
+                        + " (expected #/definitions/ and one escaped key)");
             }
             allow(path, m, REFERENCE, side);
         }
         return m;
+    }
+
+    /** The blueprint key of the state's Aiken type, from the description's datum (a contract type) and the binding. */
+    private String stateKey(Object descDatum) {
+        String dKey = refKey(node("state", descDatum, "description"));
+        if (dKey == null || !dKey.startsWith(javaPackage)) throw mismatch("state", "is not a contract type in the description");
+        String java = dKey.substring(javaPackage.length());
+        String aikenType = binding.aikenType(java);
+        if (aikenType == null) throw binding("state", "maps no Aiken type to " + java);
+        return binding.typesModule() + "/" + aikenType;
     }
 
     private static Map<String, Object> resolve(String path, Map<String, Object> s, Map<String, Object> defs, String side) {
@@ -451,12 +471,17 @@ public final class AikenWireCheck {
      * The spend datum (review F11, C20): the bare state, or {@code Option<State>} exactly: {@code Some} at index 0 with one
      * field and {@code None} at index 1 with none. Any other Option-like datum is refused.
      */
-    private Object unwrapOption(Object schema) {
+    private Object unwrapOption(Object descDatum, Object schema) {
         Map<String, Object> n = node("state", schema, "Aiken blueprint");
         String key = refKey(n);
         Map<String, Object> s = resolve("state", n, bpDefs, "Aiken blueprint");
         boolean option = (key != null && key.startsWith("Option<")) || "Option".equals(s.get("title"));
         if (!option) return schema;
+        if (key != null) {
+            // Review C24: a referenced wrapper is exactly Option<the state's definition key>.
+            String want = "Option<" + stateKey(descDatum) + ">";
+            if (!key.equals(want)) throw mismatch("state", "is the Aiken type " + key + " where " + want + " (or the bare state) was expected");
+        }
         if (!form("state", s, "Aiken blueprint").equals("sum")) throw mismatch("state", "is an Option that is not a sum in the Aiken blueprint");
         var cs = ctors("state", s, "Aiken blueprint");
         if (!isOption(cs)) {

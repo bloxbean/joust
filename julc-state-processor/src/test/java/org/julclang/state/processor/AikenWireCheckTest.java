@@ -117,6 +117,19 @@ class AikenWireCheckTest {
         throw new AssertionError("no field " + title + " in " + key);
     }
 
+    /** Replaces the field {@code title} of the constructor {@code ctorTitle} of the sum {@code key}. */
+    @SuppressWarnings("unchecked")
+    private static void field(Map<String, Object> json, String key, String ctorTitle, String title, Object schema) {
+        var fs = (List<Object>) ctor(json, key, ctorTitle).get("fields");
+        for (int i = 0; i < fs.size(); i++) {
+            if (title.equals(((Map<String, Object>) fs.get(i)).get("title"))) {
+                fs.set(i, schema);
+                return;
+            }
+        }
+        throw new AssertionError("no field " + title + " in " + key + "." + ctorTitle);
+    }
+
     private static Map<String, Object> json(String text) {
         return Json.object(text);
     }
@@ -365,11 +378,67 @@ class AikenWireCheckTest {
     }
 
     @Test
+    void anOptionDatumUnderAnIncompleteOrWrongKey_isRefused() {
+        // Review C24: the same valid Some(State)/None body, under keys that do not name Option<State>.
+        for (String key : List.of("Option<", "Option<Int>", "other/Wrapper")) {
+            refused(with(p -> {
+                spendDatum(p.bp(), json("{\"$ref\": \"" + ref(key) + "\"}"));
+                defs(p.bp()).put(key, json("{\"title\": \"Option\", \"anyOf\": [" + SOME_0 + ", " + NONE_1 + "]}"));
+            }), "is the Aiken type " + key + " where Option<" + BP_STATE + "> (or the bare state) was expected");
+        }
+    }
+
+    @Test
     void aBareStateDatumUnderAnotherKey_isRefused() {
         refused(with(p -> {
             spendDatum(p.bp(), json("{\"$ref\": \"" + ref("t/aiken/ranged/types/Other") + "\"}"));
             defs(p.bp()).put("t/aiken/ranged/types/Other", def(p.bp(), BP_STATE));
         }), "is the Aiken type t/aiken/ranged/types/Other where t/aiken/ranged/types/State was expected");
+    }
+
+    // ------------------------------------------------------------------ C22: references are one escaped key
+
+    @Test
+    void aReferenceWithRawSlashes_isRefused_evenWithANestedTarget() {
+        String raw = "#/definitions/" + BP_STATE;
+        refused(with(p -> spendDatum(p.bp(), json("{\"$ref\": \"" + raw + "\"}"))), "malformed reference " + raw);
+        refused(with(p -> {
+            spendDatum(p.bp(), json("{\"$ref\": \"" + raw + "\"}"));
+            defs(p.bp()).put("t", json("{\"aiken\": {\"ranged\": {\"types\": {\"State\": {\"dataType\": \"integer\"}}}}}"));
+        }), "malformed reference " + raw);
+    }
+
+    @Test
+    void aReferenceWithAnInvalidTildeEscape_isRefused() {
+        refused(with(p -> field(p.bp(), BP_STATE, "n", json("{\"title\": \"n\", \"$ref\": \"#/definitions/In~2t\"}"))), nTyped("Data"),
+                "malformed reference #/definitions/In~2t");
+    }
+
+    @Test
+    void aReferenceToAMissingDefinition_isRefused() {
+        refused(with(p -> field(p.bp(), BP_STATE, "n", json("{\"title\": \"n\", \"$ref\": \"#/definitions/Nope\"}"))), nTyped("Nope"),
+                "names the missing definition Nope");
+    }
+
+    // ------------------------------------------------------------------ C23: names are checked on every visit
+
+    @Test
+    void aLaterAliasOfAVisitedType_isStillRefused() {
+        // Pick is first reached through Bounds.lo (CallSet), then through an alias other/Pick at CallChoose.p.
+        refused(with(p -> {
+            field(p.desc(), D_BOUNDS, "lo", json("{\"title\": \"lo\", \"$ref\": \"" + ref(D_PICK) + "\"}"));
+            field(p.bp(), BP_BOUNDS, "lo", json("{\"title\": \"lo\", \"$ref\": \"" + ref(BP_PICK) + "\"}"));
+            defs(p.bp()).put("other/Pick", json("{\"$ref\": \"" + ref(BP_PICK) + "\"}"));
+            field(p.bp(), output.name() + "/Calls", "CallChoose", "p", json("{\"title\": \"p\", \"$ref\": \"" + ref("other/Pick") + "\"}"));
+        }), loTyped("Pick"), "is the Aiken type other/Pick where t/aiken/ranged/types/Pick was expected");
+    }
+
+    @Test
+    void aTypeReachedTwiceUnderItsOwnName_passes() {
+        passes(with(p -> {
+            field(p.desc(), D_BOUNDS, "lo", json("{\"title\": \"lo\", \"$ref\": \"" + ref(D_PICK) + "\"}"));
+            field(p.bp(), BP_BOUNDS, "lo", json("{\"title\": \"lo\", \"$ref\": \"" + ref(BP_PICK) + "\"}"));
+        }), loTyped("Pick"));
     }
 
     // ------------------------------------------------------------------ C21: recursion terminates
