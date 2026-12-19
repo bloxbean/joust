@@ -38,7 +38,7 @@ import java.util.regex.Pattern;
  * {@code fields} names, for {@code State}, each record and each enum variant, the {@code .jsc} (Java component) name, the
  * Aiken field and its type in declaration order. It is checked to be a bijection, against the Java record components by
  * position ({@link #verifyFields}) and, after the build, against the blueprint's field titles by position
- * ({@code AikenWireCheck.checkFields}), so a remapped or swapped field is refused.
+ * ({@code AikenWireCheck}, walking both type graphs), so a remapped or swapped field is refused.
  */
 public final class AikenBindingReader {
     private AikenBindingReader() {}

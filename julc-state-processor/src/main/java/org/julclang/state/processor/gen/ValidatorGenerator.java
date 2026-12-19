@@ -3139,35 +3139,25 @@ public final class ValidatorGenerator {
 
     /**
      * A lovelace operand of a recorded check, as a token ({@code 0}, {@code in}, {@code in-minAda}, {@code minAda+received},
-     * {@code in+received-payouts}, …): the Java expression the JuLC validator uses, abbreviated; one this method does not
-     * know is kept verbatim (so no backend has a twin for it).
+     * {@code in+received-payouts}, …): exactly the Java expressions the JuLC validator uses, each mapped to the token of its
+     * value. Any other expression is {@code ?<java>}, outside the token namespace, so no backend has a twin for it and no
+     * two different expressions share a token by accident (review C15).
      */
     public static String operand(String java) {
-        String s = java.replaceAll("\\b(cr|r)\\.ctx\\(\\)\\.received\\(\\)", "received");
-        s = s.replace(".add(BigInteger.ZERO)", "");
-        if (s.equals("BigInteger.ZERO")) return "0";
-        var out = new StringBuilder();
-        String rest = s;
-        String head = rest.startsWith("inLovelace") ? "in" : rest.startsWith("MIN_ADA") ? "minAda" : null;
-        if (head == null) return java;
-        out.append(head);
-        rest = rest.substring(head.equals("in") ? "inLovelace".length() : "MIN_ADA".length());
-        while (!rest.isEmpty()) {
-            if (rest.startsWith(".add(received)")) {
-                out.append("+received");
-                rest = rest.substring(".add(received)".length());
-            } else if (rest.startsWith(".subtract(MIN_ADA)")) {
-                out.append("-minAda");
-                rest = rest.substring(".subtract(MIN_ADA)".length());
-            } else if (rest.startsWith(".subtract(Payouts.total(payouts))")) {
-                out.append("-payouts");
-                rest = rest.substring(".subtract(Payouts.total(payouts))".length());
-            } else {
-                return java;
-            }
-        }
-        return out.toString();
+        String token = OPERANDS.get(java);
+        return token != null ? token : "?" + java;
     }
+
+    private static final Map<String, String> OPERANDS = Map.of(
+            "BigInteger.ZERO", "0",
+            "inLovelace", "in",
+            "inLovelace.subtract(MIN_ADA)", "in-minAda",
+            "MIN_ADA.add(BigInteger.ZERO)", "minAda",
+            "MIN_ADA.add(cr.ctx().received())", "minAda+received",
+            "inLovelace.add(BigInteger.ZERO)", "in",
+            "inLovelace.add(r.ctx().received())", "in+received",
+            "inLovelace.add(BigInteger.ZERO).subtract(Payouts.total(payouts))", "in-payouts",
+            "inLovelace.add(r.ctx().received()).subtract(Payouts.total(payouts))", "in+received-payouts");
 
     private static String received(String redeemerVar, TransitionIR t) {
         return t.hasCtx() ? redeemerVar + ".ctx().received()" : "BigInteger.ZERO";

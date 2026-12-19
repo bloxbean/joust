@@ -30,7 +30,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AikenBackendEndToEndTest {
 
-    record Built(AikenTestSupport.Result result, Path work, Path emitted, String java) {}
+    record Built(AikenTestSupport.Result result, Path work, Path emitted, String java) {
+        /** The build's project: the one {@code project-<random>} directory under the work directory. */
+        Path project() throws java.io.IOException {
+            try (var s = Files.list(work)) {
+                var ps = s.filter(p -> p.getFileName().toString().startsWith("project-")).toList();
+                assertEquals(1, ps.size(), ps.toString());
+                return ps.get(0);
+            }
+        }
+    }
 
     static Built build(boolean traces) {
         return build("counter2", traces);
@@ -65,7 +74,7 @@ class AikenBackendEndToEndTest {
         for (var e : recorded.entrySet()) {
             assertEquals(new TreeSet<>(e.getValue()), new TreeSet<>(gen.emitted().get(e.getKey())), e.getKey());
         }
-        assertEquals(gen.source(), Files.readString(b.work().resolve("project/" + gen.path())));
+        assertEquals(gen.source(), Files.readString(b.project().resolve(gen.path())));
     }
 
     @Test
@@ -73,7 +82,7 @@ class AikenBackendEndToEndTest {
         Built b = build("timed", false);
         assertTrue(b.result().success(), b.result().errors().toString());
         assertTrue(Files.exists(b.result().out().resolve("META-INF/plutus/TimedValidator.plutus.json")));
-        String ak = Files.readString(b.work().resolve("project/validators/timed.ak"));
+        String ak = Files.readString(b.project().resolve("validators/timed.ak"));
         assertTrue(ak.contains("context.starts_at_or_after(self.validity_range, current.start)"), ak);
         assertTrue(ak.contains("context.ends_at_or_before(self.validity_range, current.end)"), ak);
         assertTrue(ak.contains("context.verify(ctx, self, in_lovelace - min_ada, True, max_validity_ms)"), ak);
@@ -105,7 +114,7 @@ class AikenBackendEndToEndTest {
         assertEquals("silent", record.traceLevel());
 
         // The script loads through ValidatorScripts, and its hash is the blueprint's.
-        var blueprint = Blueprint.parse(Files.readString(b.work().resolve("project/plutus.json")));
+        var blueprint = Blueprint.parse(Files.readString(b.project().resolve("plutus.json")));
         var v = blueprint.validator("counter2.counter2");
         assertEquals(v.hash(), record.scriptHash());
         try (var loader = new URLClassLoader(new java.net.URL[]{out.toUri().toURL()}, getClass().getClassLoader())) {
@@ -127,7 +136,7 @@ class AikenBackendEndToEndTest {
     void counter2_withTraces_namesEachCheckAsJulcDoes() throws Exception {
         Built b = build(true);
         assertTrue(b.result().success(), b.result().errors().toString());
-        String ak = Files.readString(b.work().resolve("project/validators/counter2.ak"));
+        String ak = Files.readString(b.project().resolve("validators/counter2.ak"));
         assertTrue(ak.contains("debug.check(instance.seed_consumed(self.inputs, seed), @\"create: seedSpent\")"), ak);
         assertTrue(ak.contains("@\"Reset: signed_owner\""), ak);
         assertTrue(ak.contains("@\"Close: paid\""), ak);
@@ -177,22 +186,114 @@ class AikenBackendEndToEndTest {
     }
 
     @Test
-    void aWorkDirectoryJoustDidNotMake_isNeverDeleted() throws Exception {
-        // Review C3.
+    void eachBuild_getsAFreshProjectDirectory_andDeletesNothing() throws Exception {
+        // Reviews C3, C13: nothing under -Ajoust.aiken.work that this run did not create is deleted or overwritten.
         Path work = AikenTestSupport.tempDir("joust-aiken-work-");
         Path mine = work.resolve("project/notes.txt");
         Files.createDirectories(mine.getParent());
         Files.writeString(mine, "mine");
-        Built b = build("counter2", false, s -> s, s -> s, s -> s, work);
-        assertFalse(b.result().success());
-        assertTrue(b.result().hasError("was not made by JOUST"), b.result().errors().toString());
+        Path other = work.resolve(".joust-aiken-project");
+        Files.writeString(other, "also mine");
+        Built first = build("counter2", false, s -> s, s -> s, s -> s, work);
+        assertTrue(first.result().success(), first.result().errors().toString());
+        Built second = build("counter2", false, s -> s, s -> s, s -> s, work);
+        assertTrue(second.result().success(), second.result().errors().toString());
         assertEquals("mine", Files.readString(mine));
-        // A project JOUST made is replaced on the next build.
-        Files.delete(mine);
-        Files.delete(mine.getParent());
-        assertTrue(build("counter2", false, s -> s, s -> s, s -> s, work).result().success());
-        assertTrue(Files.exists(work.resolve(AikenBackend.OWNER)));
-        Built again = build("counter2", false, s -> s, s -> s, s -> s, work);
-        assertTrue(again.result().success(), again.result().errors().toString());
+        assertEquals("also mine", Files.readString(other));
+        try (var dirs = Files.list(work)) {
+            var projects = dirs.map(p -> p.getFileName().toString()).filter(n -> n.startsWith("project-")).toList();
+            assertEquals(2, projects.size(), projects.toString());
+        }
+    }
+
+    @Test
+    void aWorkDirectoryThatIsASymbolicLink_isRefused() throws Exception {
+        Path target = AikenTestSupport.tempDir("joust-aiken-target-");
+        Path link = AikenTestSupport.tempDir("joust-aiken-links-").resolve("work");
+        Files.createSymbolicLink(link, target);
+        Built b = build("counter2", false, s -> s, s -> s, s -> s, link);
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("symbolic"), b.result().errors().toString());
+        try (var in = Files.list(target)) {
+            assertEquals(0, in.count());
+        }
+    }
+
+    @Test
+    void aRecordAndAnEnumOnTheWire_buildWithAiken() throws Exception {
+        Built b = build("ranged", false);
+        assertTrue(b.result().success(), b.result().errors().toString());
+        assertCheckParity(b, "Ranged");
+    }
+
+    // ---- review C11/C12: generated outputs that disagree (hashes and marker consistent) are refused
+
+    @Test
+    void aNestedRecordWithoutAFieldsEntry_isJsc1405() {
+        Built b = build("ranged", false, s -> s.replace("    \"Bounds\": [{\"name\": \"lo\", \"aiken\": \"lo\", \"type\": \"Int\"},"
+                + " {\"name\": \"hi\", \"aiken\": \"hi\", \"type\": \"Int\"}],\n", ""),
+                s -> s.replace("  lo: Int,\n  hi: Int,\n", "  hi: Int,\n  lo: Int,\n"), s -> s, null);
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("error[JSC1405]") && b.result().hasError("no fields entry for Bounds"), b.result().errors().toString());
+    }
+
+    @Test
+    void aNestedRecordWhoseFieldsAreSwapped_isRefused() {
+        Built b = build("ranged", false, s -> s, s -> s.replace("  lo: Int,\n  hi: Int,\n", "  hi: Int,\n  lo: Int,\n"), s -> s, null);
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("Bounds has the fields [hi, lo] in the blueprint"), b.result().errors().toString());
+    }
+
+    @Test
+    void aParameterTypedWithAnotherRecord_isRefused() {
+        // The binding still maps Ranged.Bounds to Bounds, but the parameter is declared (and built) as Limits(hi, lo).
+        Built b = build("ranged", false, s -> s.replace("\"aiken\": \"b\", \"type\": \"Bounds\"", "\"aiken\": \"b\", \"type\": \"Limits\""),
+                s -> s + "\n/// Another range.\npub type Limits {\n  hi: Int,\n  lo: Int,\n}\n",
+                s -> s.replace("use t/aiken/ranged/types.{Bounds, First, Pick, Second, State}", "use t/aiken/ranged/types.{First, Limits, Pick, Second, State}")
+                        .replace("pub fn set(state: State, b: Bounds) -> State {", "pub fn set(state: State, b: Limits) -> State {"), null);
+        assertFalse(b.result().success(), b.result().errors().toString());
+        assertTrue(b.result().hasError("is the Aiken type t/aiken/ranged/types/Limits where t/aiken/ranged/types/Bounds was expected"),
+                b.result().errors().toString());
+    }
+
+    @Test
+    void aStateFieldDeclaredWithAnotherType_isRefused() {
+        Built b = build("ranged", false, s -> s.replace("{\"name\": \"n\", \"aiken\": \"n\", \"type\": \"Int\"}",
+                "{\"name\": \"n\", \"aiken\": \"n\", \"type\": \"ByteArray\"}"), s -> s, s -> s, null);
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("is declared ByteArray in the binding but is Int in the blueprint"), b.result().errors().toString());
+    }
+
+    @Test
+    void swappedNullaryVariants_areRefused() {
+        Built b = build("ranged", false, s -> s, s -> s.replace("  First\n  Second\n", "  Second\n  First\n"), s -> s, null);
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("has the Aiken constructor Second at index 0 where the binding puts First"), b.result().errors().toString());
+    }
+
+    @Test
+    void aBindingWhoseTagsDisagreeWithJava_isJsc1405() {
+        Built b = build("ranged", false, s -> s.replace("\"constructor\": \"First\", \"tag\": 0", "\"constructor\": \"First\", \"tag\": 1")
+                .replace("\"constructor\": \"Second\", \"tag\": 1", "\"constructor\": \"Second\", \"tag\": 0"), s -> s, s -> s, null);
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("error[JSC1405]") && b.result().hasError("gives the tag 0 to Ranged.Second"), b.result().errors().toString());
+    }
+
+    @Test
+    void aWireCheckFailure_keepsTheTemporaryProjectItNames() throws Exception {
+        // Review C16: without a work option, the project named in the diagnostic still exists after the compile.
+        Path aiken = AikenTestSupport.aiken();
+        Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
+        String src = AikenTestSupport.fixture("ranged", emitted, s -> s, s -> s.replace("  First\n  Second\n", "  Second\n  First\n"), s -> s);
+        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Ranged.java", src)),
+                List.of("-Ajoust.aiken.emitted=" + emitted, "-Ajoust.aiken.compiler=" + aiken));
+        assertFalse(r.success());
+        String error = r.errors().stream().filter(e -> e.contains("project kept in ")).findFirst().orElseThrow();
+        String kept = error.substring(error.indexOf("project kept in ") + "project kept in ".length(), error.lastIndexOf(')'));
+        assertTrue(Files.isDirectory(Path.of(kept)), kept);
+        assertTrue(Files.exists(Path.of(kept, "plutus.json")), kept);
+        try (var t = Files.walk(Path.of(kept).getParent())) {
+            for (Path x : t.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(x);
+        }
     }
 }

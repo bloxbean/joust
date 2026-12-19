@@ -118,7 +118,11 @@ class AikenBackendTest {
         assertEquals("minAda+received", ValidatorGenerator.operand("MIN_ADA.add(cr.ctx().received())"));
         assertEquals("in+received-payouts", ValidatorGenerator.operand("inLovelace.add(r.ctx().received()).subtract(Payouts.total(payouts))"));
         assertEquals("in-payouts", ValidatorGenerator.operand("inLovelace.add(BigInteger.ZERO).subtract(Payouts.total(payouts))"));
-        assertEquals("inLovelace.multiply(TWO)", ValidatorGenerator.operand("inLovelace.multiply(TWO)"));
+        // Review C15: anything else is outside the token namespace, and nothing collides with a token by normalisation.
+        assertEquals("?inLovelace.multiply(TWO)", ValidatorGenerator.operand("inLovelace.multiply(TWO)"));
+        assertEquals("?in", ValidatorGenerator.operand("in"));
+        assertEquals("?inLovelace.add(received)", ValidatorGenerator.operand("inLovelace.add(received)"));
+        assertEquals("?inLovelace.add(x.ctx().received())", ValidatorGenerator.operand("inLovelace.add(x.ctx().received())"));
     }
 
     @Test
@@ -187,7 +191,7 @@ class AikenBackendTest {
     @Test
     void droppingAnyRecordedCheck_orArm_isRefused() throws Exception {
         // Review V1/C8 (I3's "no surviving mutant"): the core checks of every arm come from the State IR, not the recorder.
-        for (String name : List.of("counter2", "timed", "single", "closing", "bump")) {
+        for (String name : List.of("counter2", "timed", "single", "closing", "bump", "ranged")) {
             Fixture f = fixture(name);
             var full = ValidatorGenerator.recorded(f.ir());
             AikenValidatorGenerator.generate(f.ir(), f.binding(), full, false);
@@ -226,6 +230,29 @@ class AikenBackendTest {
         recorded.put("spend:Fund", fund);
         var e = assertThrows(IllegalStateException.class, () -> AikenValidatorGenerator.generate(f.ir(), f.binding(), recorded, false));
         assertTrue(e.getMessage().contains("ctxValid:in-minAda:payable"), e.getMessage());
+    }
+
+    @Test
+    void aConflictingExtraCheck_isRefused() throws Exception {
+        // Review C14: with the required identifiers intact, an extra of a known role with other operands is refused.
+        Fixture f = fixture("timed");
+        for (String extra : List.of("ctxValid:in:payable", "ctxValid:in-minAda:fixed", "continues:in+received+received", "continues:in",
+                "signed:start", "run:skim")) {
+            var recorded = new LinkedHashMap<>(ValidatorGenerator.recorded(f.ir()));
+            var fund = new ArrayList<>(recorded.get("spend:Fund"));
+            fund.add(new ValidatorGenerator.Check(extra, null));
+            recorded.put("spend:Fund", fund);
+            var e = assertThrows(IllegalStateException.class, () -> AikenValidatorGenerator.generate(f.ir(), f.binding(), recorded, false), extra);
+            assertTrue(e.getMessage().contains(extra) && e.getMessage().contains("does not call for"), e.getMessage());
+        }
+    }
+
+    @Test
+    void theBumpFixture_hasAJulcTwin() {
+        // Review V10: the fixture's action is not named like its contract, so its JuLC validator compiles too.
+        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Bump.java",
+                AikenTestSupport.marked(AikenTestSupport.resource("aiken/bump/Bump.java.txt"), null))), List.of());
+        assertTrue(r.success(), r.errors().toString());
     }
 
     @Test

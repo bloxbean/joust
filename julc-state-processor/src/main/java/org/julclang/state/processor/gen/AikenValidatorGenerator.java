@@ -61,8 +61,11 @@ public final class AikenValidatorGenerator {
      * @param path      its project path ({@code validators/counter2.ak})
      * @param source    the Aiken source
      * @param emitted   per arm, the identifiers of the checks it emitted (the recorded ones, as a set, I3)
+     * @param lifecycle the constructors of {@code Lifecycle} it declared, by index (for the wire check, I1)
+     * @param calls     the constructors of {@code Calls} it declared, by index
      */
-    public record Output(String name, String path, String source, Map<String, List<String>> emitted) {
+    public record Output(String name, String path, String source, Map<String, List<String>> emitted,
+                         List<AikenWireCheck.OwnedCtor> lifecycle, List<AikenWireCheck.OwnedCtor> calls) {
         /** The blueprint name of the validator ({@code counter2.counter2}). */
         public String blueprintName() {
             return name + "." + name;
@@ -344,6 +347,19 @@ public final class AikenValidatorGenerator {
         throw new IllegalStateException("JOUST internal error: no arm " + arm);
     }
 
+    /** The roles the M1 twins cover: an identifier of one of them is checked against the core exactly. */
+    private static final List<String> ROLES = List.of("seedSpent", "mintsExactlyOne", "uniqueOutput", "stateAddress", "noRefScript",
+            "true", "datum", "datumFits", "onlyBurns", "ownInput", "instanceId", "kind:instance", "inlineDatum", "burned", "paid",
+            "payouts:result", "payouts:none");
+    private static final List<String> ROLE_PREFIXES = List.of("ctxValid:", "exactValue:", "continues:", "allocated:", "run:", "signed:",
+            "after:", "before:");
+
+    private static boolean knownRole(String id) {
+        if (ROLES.contains(id)) return true;
+        for (String p : ROLE_PREFIXES) if (id.startsWith(p)) return true;
+        return false;
+    }
+
     private static String pay(TransitionIR t) {
         return t.payable() ? "payable" : "fixed";
     }
@@ -368,11 +384,20 @@ public final class AikenValidatorGenerator {
             }
             var ids = new LinkedHashSet<String>();
             for (var ch : cs) ids.add(ch.id());
+            var core = core(c, arm);
             var missing = new ArrayList<String>();
-            for (String k : core(c, arm)) if (!ids.contains(k)) missing.add(k);
+            for (String k : core) if (!ids.contains(k)) missing.add(k);
             if (!missing.isEmpty()) {
                 throw new IllegalStateException("JOUST internal error (ADR-0026 I3): the JuLC validator's check list for " + arm + " lacks "
                         + missing + " (recorded: " + ids + ")");
+            }
+            // Exactly the core: a check of a known role beyond it (another operand, a second ctxValid) conflicts with the IR
+            // (review C14). An identifier of no known role is left to the emission, which refuses it (JSC1400).
+            for (String id : ids) {
+                if (!core.contains(id) && knownRole(id)) {
+                    throw new IllegalStateException("JOUST internal error (ADR-0026 I3): the JuLC validator's check list for " + arm
+                            + " has " + id + ", which the State IR does not call for (it calls for " + core + ")");
+                }
             }
         }
     }
@@ -487,7 +512,23 @@ public final class AikenValidatorGenerator {
         }
         var em = new LinkedHashMap<String, List<String>>();
         emitted.forEach((k, v) -> em.put(k, List.copyOf(v)));
-        return new Output(name, "validators/" + name + ".ak", out.toString(), Collections.unmodifiableMap(em));
+        var lifecycle = List.of(new AikenWireCheck.OwnedCtor("CreateInstance", "CreateInstance", owned(init, true)),
+                new AikenWireCheck.OwnedCtor("BurnInstance", "BurnInstance", List.of()));
+        var calls = new ArrayList<AikenWireCheck.OwnedCtor>();
+        for (TransitionIR t : spend) calls.add(new AikenWireCheck.OwnedCtor(t.variant(), ctor(t), owned(t, false)));
+        return new Output(name, "validators/" + name + ".ak", out.toString(), Collections.unmodifiableMap(em), lifecycle, List.copyOf(calls));
+    }
+
+    /** A redeemer constructor's fields as declared: {@code seed} (create), the arguments, then {@code ctx}. */
+    private List<AikenWireCheck.OwnedField> owned(TransitionIR t, boolean create) {
+        var fs = new ArrayList<AikenWireCheck.OwnedField>();
+        if (create) fs.add(new AikenWireCheck.OwnedField("seed", "seed", "OutputReference"));
+        for (ParamIR p : t.params()) {
+            var bp = param(t, p.name());
+            fs.add(new AikenWireCheck.OwnedField(p.name(), label(bp), bp.type()));
+        }
+        if (t.hasCtx()) fs.add(new AikenWireCheck.OwnedField("ctx", "ctx", "Ctx"));
+        return List.copyOf(fs);
     }
 
     /** Constants and hoisted locals the arms used (so only those are declared). */

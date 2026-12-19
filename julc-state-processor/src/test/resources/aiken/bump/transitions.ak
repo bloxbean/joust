@@ -6,6 +6,6 @@ pub fn init(owner: ByteArray) -> State {
   State { owner, n: 0 }
 }
 
-pub fn bump(state: State) -> State {
+pub fn step(state: State) -> State {
   State { ..state, n: state.n + 1 }
 }
