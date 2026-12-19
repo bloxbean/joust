@@ -64,8 +64,12 @@ include 'examples:fees'
 include 'examples:locker'
 include 'examples:wallet'
 include 'examples:dapp'
-// The Aiken backend spike (docs/research/aiken-backend-spike.md): needs aiken v1.1.23 (-Paiken=/path/to/aiken).
-include 'spikes:aiken'
+// The Aiken backend spike (docs/research/aiken-backend-spike.md): needs aiken v1.1.23, at ~/.aiken/bin/aiken or
+// -Paiken=/path/to/aiken. Without it the module is left out, so the rest of the build never needs aiken.
+def aikenBinary = providers.gradleProperty('aiken').orElse("${System.getProperty('user.home')}/.aiken/bin/aiken").get()
+if (new File(aikenBinary).canExecute()) {
+    include 'spikes:aiken'
+}
 
 // Local development against a JuLC checkout (opt-in, untested so far):
 //   ./gradlew build -PuseLocalJulc            (expects ../julc)
