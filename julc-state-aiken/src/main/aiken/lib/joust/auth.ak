@@ -110,8 +110,11 @@ pub fn authorized(
   }
 }
 
-/// A governor's redeemer lists `Approval(policy, target, action)`. Decoded strictly (Aiken checks the whole shape),
-/// where JuLC reads the fields it needs: Aiken refuses more, never less (ADR-0026 I2).
+/// A governor's redeemer lists `Approval(policy, target, action)`, read exactly as JuLC reads it: JuLC's cast checks
+/// nothing, so no constructor tag or field count is checked here either (a typed `expect` would refuse redeemers JuLC
+/// accepts, and the keeper may be any script, so such a transaction is reachable). Field 0 is read as a list; every
+/// element is read (no early exit, as JuLC's loop): its policy, then its target only if the policy matches, then its
+/// action only if both match (JuLC's `&&` inside one element).
 ///
 /// JuLC twin: ValidatorGenerator's `approves(rd, policy, target, action)`.
 pub fn approves(
@@ -120,10 +123,21 @@ pub fn approves(
   target: ByteArray,
   action: Int,
 ) -> Bool {
-  expect Approvals { approvals }: Approvals = redeemer
-  list.any(
+  let approvals = builtin.un_list_data(
+    builtin.head_list(builtin.snd_pair(builtin.un_constr_data(redeemer))),
+  )
+  list.foldl(
     approvals,
-    fn(a) { a.policy == policy && a.target == target && a.action == action },
+    False,
+    fn(a, found) {
+      let fields = builtin.snd_pair(builtin.un_constr_data(a))
+      let hit = builtin.un_b_data(builtin.head_list(fields)) == policy && builtin.un_b_data(
+        builtin.head_list(builtin.tail_list(fields)),
+      ) == target && builtin.un_i_data(
+        builtin.head_list(builtin.tail_list(builtin.tail_list(fields))),
+      ) == action
+      hit || found
+    },
   )
 }
 
@@ -309,6 +323,46 @@ test authorized_refuses_each_broken_part() {
 
 test approves_fails_on_a_redeemer_that_is_not_approvals() fail {
   approves(42, own_policy, thread, 2) || True
+}
+
+test approves_reads_only_what_julc_reads() {
+  // JuLC accepts: another constructor, extra fields, and an approval whose policy differs (its target never read).
+  let m: Data = Approval { policy: own_policy, target: thread, action: 2 }
+  let odd: Data = builtin.constr_data(
+    0,
+    [builtin.b_data(k1), builtin.i_data(1)],
+  )
+  and {
+    approves(
+      builtin.constr_data(1, [builtin.list_data([odd, m]), builtin.i_data(0)]),
+      own_policy,
+      thread,
+      2,
+    ),
+    approves(
+      builtin.constr_data(0, [builtin.list_data([m, odd])]),
+      own_policy,
+      thread,
+      2,
+    ),
+    !approves(
+      builtin.constr_data(0, [builtin.list_data([odd])]),
+      own_policy,
+      thread,
+      2,
+    ),
+  }
+}
+
+test approves_reads_every_element() fail {
+  // a malformed element after the match fails, as JuLC's loop reads it
+  let m: Data = Approval { policy: own_policy, target: thread, action: 2 }
+  approves(
+    builtin.constr_data(0, [builtin.list_data([m, builtin.i_data(0)])]),
+    own_policy,
+    thread,
+    2,
+  ) || True
 }
 
 test authorized_fails_on_a_malformed_redeemer_even_of_a_forbidden_script() fail {
