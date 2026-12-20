@@ -178,7 +178,7 @@ final class AikenStd {
             "jvalue.depositable", "jfunds.add_send", "jfunds.add_deposit", "jfunds.no_datum", "jfunds.inline", "jaddr.not_own_script",
             "jaddr.credential_ok", "jaddr.address_ok", "jaddr.credential_from_data", "jaddr.address_from_data", "jaddr.same_credential",
             "jaddr.same_address", "jaddr.credential_cases", "jmap.get", "jmap.has",
-            "jmap.delete", "jmap.set", "jmap.size", "jmap.is_empty", "jmap.keys", "jmap.values", "jmap.keys_ok", "jmap.before");
+            "jmap.delete", "jmap.set", "jmap.size", "jmap.is_empty", "jmap.keys", "jmap.values", "jmap.keys_ok", "jmap.keys_ok_data", "jmap.before");
 
     /** The message of {@code Map.set} on a key over 64 bytes (JavaEmitter's mapSet; the support library's {@code jmap.set}). */
     static final String MAP_SET = "Map.set: a key has at most 64 bytes";

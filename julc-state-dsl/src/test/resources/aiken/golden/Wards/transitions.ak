@@ -275,17 +275,20 @@ fn j__seq(x: Data) -> Bool {
   builtin.choose_data(x, True, True, True, True, True)
 }
 
-/// (generated) A List<Share> input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__list__share(v: List<Share>) -> Bool {
-  list.all(v, fn(x) { check__share(x) })
+/// (generated) A List<Share> input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__list__share(v: Data) -> Bool {
+  list.all(builtin.un_list_data(v), fn(x) { check__share(x) })
 }
 
-/// (generated) A Share input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__share(v: Share) -> Bool {
-  jaddr.address_ok(v.to)
+/// (generated) A Share input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__share(v: Data) -> Bool {
+  jaddr.address_ok(builtin.head_list(builtin.snd_pair(builtin.un_constr_data(v))))
 }
 
-/// (generated) A Hash input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__key(v: ByteArray) -> Bool {
-  builtin.length_of_bytearray(v) == 28
+/// (generated) A Hash input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__key(v: Data) -> Bool {
+  builtin.length_of_bytearray(builtin.un_b_data(v)) == 28
 }

@@ -263,7 +263,8 @@ fn j__seq(x: Data) -> Bool {
   builtin.choose_data(x, True, True, True, True, True)
 }
 
-/// (generated) A Hash input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__key(v: ByteArray) -> Bool {
-  builtin.length_of_bytearray(v) == 28
+/// (generated) A Hash input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__key(v: Data) -> Bool {
+  builtin.length_of_bytearray(builtin.un_b_data(v)) == 28
 }

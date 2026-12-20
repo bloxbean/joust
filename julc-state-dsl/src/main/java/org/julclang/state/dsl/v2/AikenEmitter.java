@@ -2240,7 +2240,26 @@ final class AikenEmitter {
         return List.copyOf(p.record(name).fields().values());
     }
 
-    /** The well-formedness check of a value of type {@code t} (the Java lowering's check helpers'). */
+    /**
+     * The well-formedness check of a value of type {@code t} (the Java lowering's check helpers'), read on the data as the
+     * JuLC twin reads it (review r7 on #238, C19): every helper takes the value as {@code Data}, so a params value or a read
+     * state (data nothing decoded: Aiken validates no validator parameter) is never matched as a typed value, whose
+     * {@code when} takes a clause for a tag JuLC refuses and binds only the fields it names.
+     * <ul>
+     *   <li>An enum: the constructor tag dispatched (another tag fails); the taken variant's fields all present (a missing
+     *   one fails, a trailing one is never read) and each decoded as JuLC's switch binds it whether the arm reads it or not
+     *   (an Int, the bytes, a Bool's constructor, a list, a map; a record, an enum, an optional or a ledger type is
+     *   kept as data); then the checked fields' own checks.</li>
+     *   <li>A record: the checked fields only, each read by position (JuLC's accessors; the record's tag never read).</li>
+     *   <li>An optional: tag 0 is present (its first field checked), any other tag absent (JuLC's {@code isPresent}).</li>
+     *   <li>A list: every element, in order, up to the first that fails its check.</li>
+     *   <li>A map: its keys, decoded one by one, then its values (JuLC's {@code mapKeys__K} and {@code check__List_V}).</li>
+     *   <li>A Key or Hash: decoded as bytes, 28 of them.</li>
+     * </ul>
+     * A decode is written as a condition ({@code choose_data} on the field, the kind the decode needs), so the optimiser
+     * neither drops it nor moves it (review r1 on #236, I7). Callers hand typed values too (an argument the redeemer's
+     * decode typed): Aiken upcasts them to data, and the check reads them alike.
+     */
     private String check(Ty t, String v) {
         // M2 (D5): an address's or credential's hashes are 28 bytes (the support library's, AddressAdapter's rule).
         if (t.equals(Ty.ADDRESS)) return q("jaddr.address_ok") + "(" + v + ")";
@@ -2249,58 +2268,85 @@ final class AikenEmitter {
         if (!helpers.containsKey(h)) {
             helpers.put(h, "");
             String body = switch (t) {
-                case Ty.Prim pr -> q("builtin.length_of_bytearray") + "(v) == 28";
+                case Ty.Prim pr -> q("builtin.length_of_bytearray") + "(" + q("builtin.un_b_data") + "(v)) == 28";
                 // M2c (review r1, C4; r2, C6): a stored Value is well formed in its wire form: fromData's rules; fromData
                 // fails on any other, and the disjunction is then always true.
-                case Ty.Ledger l -> "!" + q("jvalue.is_empty") + "(" + q("jvalue.from_data") + "(" + q("jvalue.data") + "(v))) || "
-                        + q("jvalue.is_empty") + "(v)";
+                case Ty.Ledger l -> "!" + q("jvalue.is_empty") + "(" + q("jvalue.from_data") + "(v)) || " + q("builtin.null_list") + "("
+                        + q("builtin.un_map_data") + "(v))";
                 // Canonical (D5, J14): every key at most 64 bytes (28 for a Key or Hash), strictly ascending in
                 // SortedMaps.before order; then every value's own check.
                 case Ty.MapT m -> {
                     String keyOk = Ty.isBytes(m.key()) && !m.key().equals(Ty.BYTES) ? "== 28" : "<= 64";
-                    String keys = q("jmap.keys_ok") + "(v, fn(k) { " + q("builtin.length_of_bytearray") + "(k) " + keyOk + " })";
+                    String keys = q("jmap.keys_ok_data") + "(v, fn(k) { " + q("builtin.length_of_bytearray") + "(k) " + keyOk + " })";
                     yield Ty.needsCheck(m.val(), this::components)
-                            ? keys + " && " + q("list.all") + "(" + q("jmap.values") + "(v), fn(x) { " + check(m.val(), "x") + " })" : keys;
+                            ? keys + " && " + q("list.all") + "(" + q("builtin.un_map_data") + "(v), fn(p) { " + check(m.val(), q("builtin.snd_pair") + "(p)")
+                            + " })" : keys;
                 }
-                case Ty.ListT l -> q("list.all") + "(v, fn(x) { " + check(l.elem(), "x") + " })";
-                case Ty.OptT o -> "when v is {\n    Some(x) -> " + check(o.elem(), "x") + "\n    None -> True\n  }";
+                case Ty.ListT l -> q("list.all") + "(" + q("builtin.un_list_data") + "(v), fn(x) { " + check(l.elem(), "x") + " })";
+                case Ty.OptT o -> "let Pair(tag, fs) = " + q("builtin.un_constr_data") + "(v)\n  if tag == 0 {\n    "
+                        + check(o.elem(), q("builtin.head_list") + "(fs)") + "\n  } else {\n    True\n  }";
                 case Ty.Rec r -> {
                     var parts = new ArrayList<String>();
-                    p.record(r.name()).fields().forEach((n, ft) -> {
-                        if (Ty.needsCheck(ft, this::components)) parts.add(check(ft, "v." + AikenNames.field(n)));
-                    });
+                    int i = 0;
+                    for (var f : p.record(r.name()).fields().entrySet()) {
+                        if (Ty.needsCheck(f.getValue(), this::components)) parts.add(check(f.getValue(), field("v", i)));
+                        i++;
+                    }
                     yield parts.isEmpty() ? "True" : String.join(" && ", parts);
                 }
                 case Ty.EnumT e -> {
-                    var variants = p.enumType(e.name()).variants().values();
-                    var cases = new StringBuilder("when v is {\n");
-                    for (Ir.RecordType vr : variants) {
-                        var binds = new ArrayList<String>();
+                    var variants = new ArrayList<>(p.enumType(e.name()).variants().values());
+                    boolean anyFields = variants.stream().anyMatch(vr -> !vr.fields().isEmpty());
+                    var sb = new StringBuilder("let Pair(tag, " + (anyFields ? "fs" : "_") + ") = " + q("builtin.un_constr_data") + "(v)\n  ");
+                    for (int tag = 0; tag < variants.size(); tag++) {
+                        Ir.RecordType vr = variants.get(tag);
+                        sb.append(tag == 0 ? "if" : " else if").append(" tag == ").append(tag).append(" {\n");
+                        var names = new ArrayList<String>();
+                        var kinds = new ArrayList<String>();
                         var parts = new ArrayList<String>();
                         int i = 0;
                         for (var f : vr.fields().entrySet()) {
-                            if (!Ty.needsCheck(f.getValue(), this::components)) continue;
-                            String x = "x" + (++i);
-                            binds.add(AikenNames.field(f.getKey()) + ": " + x);
-                            parts.add(check(f.getValue(), x));
+                            String x = "f" + (++i);
+                            names.add(x);
+                            kinds.add(q("builtin.choose_data") + "(" + x + ", " + bound(f.getValue()) + ")");
+                            if (Ty.needsCheck(f.getValue(), this::components)) parts.add(check(f.getValue(), x));
                         }
-                        String pat = own(AikenNames.typeName(vr.name())) + (vr.fields().isEmpty() ? "" : " { " + String.join(", ", binds)
-                                + (binds.size() < vr.fields().size() ? (binds.isEmpty() ? ".." : ", ..") : "") + " }");
-                        // One variant: a destructuring let (Aiken warns on a one-clause when, C7); it has a checked field.
-                        if (variants.size() == 1) {
-                            cases = new StringBuilder("let " + pat + " = v\n  " + String.join(" && ", parts));
-                            break;
+                        if (!names.isEmpty()) {
+                            sb.append("    expect [").append(String.join(", ", names)).append(", ..] = fs\n");
+                            sb.append("    expect ").append(kinds.size() == 1 ? kinds.get(0) : "and {\n        " + String.join(",\n        ", kinds)
+                                    + ",\n      }").append("\n");
                         }
-                        cases.append("    ").append(pat).append(" -> ").append(parts.isEmpty() ? "True" : String.join(" && ", parts)).append("\n");
+                        sb.append("    ").append(parts.isEmpty() ? "True" : String.join(" && ", parts)).append("\n  }");
                     }
-                    yield variants.size() == 1 ? cases.toString() : cases.append("  }").toString();
+                    yield sb.append(" else {\n    fail\n  }").toString();
                 }
                 default -> throw new IllegalStateException("not ported: " + Ty.show(t));
             };
-            helpers.put(h, "/// (generated) A " + Ty.show(t) + " input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).\nfn "
-                    + h + "(v: " + ty(t) + ") -> Bool {\n  " + body + "\n}\n\n");
+            helpers.put(h, "/// (generated) A " + Ty.show(t) + " input is well formed, read on the data as the JuLC twin reads it: every Key\n"
+                    + "/// and Hash in it has 28 bytes (ADR-0018 D5).\nfn " + h + "(v: Data) -> Bool {\n  " + body + "\n}\n\n");
         }
         return h + "(" + v + ")";
+    }
+
+    /** Field {@code i} of the constructor data {@code v}, by position: its tag and the fields after it unread. */
+    private String field(String v, int i) {
+        String fs = q("builtin.snd_pair") + "(" + q("builtin.un_constr_data") + "(" + v + "))";
+        for (int k = 0; k < i; k++) fs = q("builtin.tail_list") + "(" + fs + ")";
+        return q("builtin.head_list") + "(" + fs + ")";
+    }
+
+    /**
+     * The kinds of data JuLC's switch accepts in a variant field of type {@code t} when it binds it ({@code choose_data}'s
+     * constructor, map, list, integer and bytes cases): an Int is decoded as an integer, the bytes as bytes, a Bool as a
+     * constructor (its tag unread), a list and a map as theirs; any other field is kept as data, so it need only exist.
+     */
+    private static String bound(Ty t) {
+        if (t.equals(Ty.INT)) return "False, False, False, True, False";
+        if (Ty.isBytes(t)) return "False, False, False, False, True";
+        if (t.equals(Ty.BOOL)) return "True, False, False, False, False";
+        if (t instanceof Ty.ListT) return "False, False, True, False, False";
+        if (t instanceof Ty.MapT || t instanceof Ty.LedgerMapT) return "False, True, False, False, False";
+        return "True, True, True, True, True";
     }
 
     /**

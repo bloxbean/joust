@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.TreeSet;
 import java.util.stream.Stream;
 
@@ -72,38 +73,150 @@ class AikenDslCorpusTest {
     }
 
     /**
-     * Review R2 on #243: the transitions take the plain state with no entry decode of their own (AikenStateEvidencePlainTest
-     * measures that), so the composed validator must bind every state it hands to a transition by a typed {@code expect}
-     * first: the state argument of each {@code transitions.<fn>(..)} call is a name bound before it in the same handler by
-     * {@code expect <name>: State = ..}, or the result of an earlier transition (typed by Aiken). A generator change that
-     * passes the inline datum, a cast or an untyped local fails here.
+     * Review R2 on #243, tightened by review r7 on #238 (C22): the transitions take the plain state with no entry decode
+     * of their own (AikenStateEvidencePlainTest measures that), so the composed validator must bind every state it hands
+     * to a transition by a typed decode first. The state argument of each {@code transitions.<fn>(..)} call (a method or an
+     * invariant taking the state) is a name whose most recent binding visible from the call (same handler, same arm or an
+     * enclosing block) is one of:
+     * <ul>
+     *   <li>the own state's typed extraction, exactly {@code expect <x>: State = instance.inline_datum(own.output)};</li>
+     *   <li>a transition's result, {@code let <x>[: T] = transitions.<fn>(..)};</li>
+     *   <li>the state of a transition's result record, {@code let <x>: State = <r>.state}, where {@code r} is itself bound
+     *   to a transition's result.</li>
+     * </ul>
+     * A contract with spend methods (an action or destroy taking the state) must have a spend handler.
      */
     static void statesAreBoundTypedFirst(String contract, AikenBindingReader.Binding b, String ak) {
         var withState = new java.util.LinkedHashMap<String, Integer>();
+        boolean spends = false;
         for (var m : b.methods()) {
-            for (int i = 0; i < m.params().size(); i++) if (m.params().get(i).role().equals("state")) withState.put(m.function(), i);
+            for (int i = 0; i < m.params().size(); i++) {
+                if (m.params().get(i).role().equals("state")) {
+                    withState.put(m.function(), i);
+                    if (!m.kind().equals("view")) spends = true;
+                }
+            }
         }
         for (var inv : b.invariants()) withState.put(inv.function(), 0);
+        if (spends) assertTrue(java.util.regex.Pattern.compile("\\bspend\\(").matcher(ak).find(), contract + ": spend methods need a spend handler");
+        int calls = statesBound(contract, withState, ak);
+        if (spends) assertTrue(calls > 0, contract + ": a transition taking the state is called");
+        statesHandedOnAreTyped(contract, ak);
+    }
+
+    /**
+     * Fable V16 on #238: the states the arm checks against the outputs are typed too. Every binding of {@code current},
+     * {@code next} and {@code initial} is one of the generator's typed forms (the own state's typed extraction; a
+     * transition's result, or the state of one), and every state handed to {@code instance.continues} or
+     * {@code j__settle} is the arm's {@code next}, whose most recent visible binding is typed.
+     */
+    static void statesHandedOnAreTyped(String contract, String ak) {
+        String code = withoutComments(ak);
+        int[] block = blocks(code);
+        int[] parent = parents(code);
+        var bindings = java.util.regex.Pattern.compile("(?m)^\\s*((?:let|expect) (current|next|initial)\\b.*)$").matcher(code);
+        while (bindings.find()) {
+            String line = bindings.group(1).strip(), name = bindings.group(2);
+            assertTrue(acceptedStateBinding(code, block, parent, line, name, bindings.start(1)),
+                    contract + ": `" + line + "` binds a state by its typed decode or a transition");
+        }
+        var handed = java.util.regex.Pattern.compile("\\b(instance\\.continues|j__settle)\\(").matcher(code);
+        while (handed.find()) {
+            List<String> args = arguments(code, handed.end());
+            if (args.get(0).equals("self: Transaction")) continue;   // j__settle's definition
+            String arg = args.get(handed.group(1).equals("j__settle") ? 5 : 4);
+            if (handed.group(1).equals("j__settle") && arg.equals("0")) continue;   // a destroy: no next state
+            String where = contract + " " + handed.group(1) + "(" + String.join(", ", args) + ")";
+            assertEquals("next", arg, where + ": the state handed on is the arm's next");
+            String binding = visibleBinding(code, block, parent, arg, handed.start());
+            assertTrue(binding != null && acceptedStateBinding(code, block, parent, binding, arg, handed.start()),
+                    where + ": next is bound by a transition, not `" + binding + "`");
+        }
+    }
+
+    /** The check of {@link #statesAreBoundTypedFirst} on {@code ak}, given each function's state position; returns the calls seen. */
+    static int statesBound(String contract, Map<String, Integer> withState, String ak) {
+        String code = withoutComments(ak);
+        int[] block = blocks(code);
+        int[] parent = parents(code);
         int calls = 0;
         for (var e : withState.entrySet()) {
-            var m = java.util.regex.Pattern.compile("transitions\\." + e.getKey() + "\\(").matcher(ak);
+            var m = java.util.regex.Pattern.compile("\\btransitions\\." + e.getKey() + "\\(").matcher(code);
             while (m.find()) {
-                List<String> args = arguments(ak, m.end());
+                List<String> args = arguments(code, m.end());
                 String arg = args.get(e.getValue());
                 String where = contract + " " + e.getKey() + "(" + String.join(", ", args) + ")";
                 assertTrue(arg.matches("[a-z_][a-z0-9_]*"), where + ": the state argument is a name");
-                int handler = Math.max(ak.lastIndexOf("\n  spend(", m.start()), ak.lastIndexOf("\n  mint(", m.start()));
-                String before = ak.substring(Math.max(handler, 0), m.start());
-                boolean typed = before.contains("expect " + arg + ": State = ");
-                boolean result = java.util.regex.Pattern.compile("\\blet " + arg + " = transitions\\.").matcher(before).find()
-                        || java.util.regex.Pattern.compile("\\blet " + arg + ": State = ").matcher(before).find();
-                assertTrue(typed || result, where + ": the state is bound by a typed expect before the call\n" + before);
+                String binding = visibleBinding(code, block, parent, arg, m.start());
+                assertTrue(binding != null, where + ": " + arg + " is bound before the call");
+                assertTrue(acceptedStateBinding(code, block, parent, binding, arg, m.start()),
+                        where + ": the state is bound by its typed decode or a transition, not `" + binding + "`");
                 calls++;
             }
         }
-        if (b.methods().stream().anyMatch(m -> m.params().stream().anyMatch(p -> p.role().equals("state")))) {
-            assertTrue(calls > 0, contract + ": a transition taking the state is called");
+        return calls;
+    }
+
+    static boolean acceptedStateBinding(String code, int[] block, int[] parent, String binding, String arg, int at) {
+        if (binding.equals("expect " + arg + ": State = instance.inline_datum(own.output)")) return true;
+        if (binding.matches("let " + arg + "(: [A-Za-z_][\\w.]*)? = transitions\\.\\w+\\(.*")) return true;
+        var record = java.util.regex.Pattern.compile("let " + arg + ": State = ([a-z_][a-z0-9_]*)\\.state").matcher(binding);
+        if (record.matches()) {
+            String r = visibleBinding(code, block, parent, record.group(1), at);
+            return r != null && r.matches("let " + record.group(1) + "(: [A-Za-z_][\\w.]*)? = transitions\\.\\w+\\(.*");
         }
+        return false;
+    }
+
+    /** The most recent binding of {@code name} ({@code let} or {@code expect}, one line) before {@code at} visible from it. */
+    static String visibleBinding(String code, int[] block, int[] parent, String name, int at) {
+        var visible = new java.util.HashSet<Integer>();
+        for (int k = block[at]; k >= 0; k = parent[k]) visible.add(k);
+        var m = java.util.regex.Pattern.compile("(?m)^\\s*((?:let|expect) " + name + "(?::[^=]+)? = .*)$").matcher(code);
+        String last = null;
+        while (m.find() && m.start(1) < at) {
+            if (visible.contains(block[m.start(1)])) last = m.group(1).strip();
+        }
+        return last;
+    }
+
+    /** {@code ak} with each comment replaced by spaces (positions kept). */
+    static String withoutComments(String ak) {
+        var sb = new StringBuilder(ak);
+        var m = java.util.regex.Pattern.compile("//[^\\n]*").matcher(ak);
+        while (m.find()) for (int k = m.start(); k < m.end(); k++) sb.setCharAt(k, ' ');
+        return sb.toString();
+    }
+
+    /** For each position, the innermost {@code { }} block holding it (-1: top level); blocks numbered by their opening brace. */
+    static int[] blocks(String code) {
+        int[] out = new int[code.length() + 1];
+        var stack = new java.util.ArrayDeque<Integer>();
+        int n = 0;
+        for (int k = 0; k < code.length(); k++) {
+            char ch = code.charAt(k);
+            if (ch == '{') stack.push(n++);
+            out[k] = stack.isEmpty() ? -1 : stack.peek();
+            if (ch == '}' && !stack.isEmpty()) stack.pop();
+        }
+        out[code.length()] = -1;
+        return out;
+    }
+
+    /** Each block's enclosing block (-1: top level). */
+    static int[] parents(String code) {
+        var parent = new ArrayList<Integer>();
+        var stack = new java.util.ArrayDeque<Integer>();
+        for (int k = 0; k < code.length(); k++) {
+            char ch = code.charAt(k);
+            if (ch == '{') {
+                parent.add(stack.isEmpty() ? -1 : stack.peek());
+                stack.push(parent.size() - 1);
+            } else if (ch == '}' && !stack.isEmpty()) {
+                stack.pop();
+            }
+        }
+        return parent.stream().mapToInt(Integer::intValue).toArray();
     }
 
     /** The top-level arguments of a call whose opening parenthesis ends at {@code from}. */
@@ -120,13 +233,124 @@ class AikenDslCorpusTest {
         throw new IllegalStateException("unclosed call at " + from);
     }
 
+    // ---- C22: the structural checks refuse a validator that hands a state to a transition without its typed decode
+
+    static final String ARMS = """
+            validator v {
+              spend(
+                datum: Option<State>,
+                redeemer: Calls,
+                own_ref: OutputReference,
+                self: Transaction,
+              ) {
+                let datum_argument: Data = datum
+                expect instance.datum_option_ok(datum_argument)
+                expect Some(own) = list.foldl(self.inputs, None, fn(i, r) { if i.output_reference == own_ref { Some(i) } else { r } })
+                let policy = instance.credential_hash(own.output.address)
+                %STATE%
+                when redeemer is {
+                  Bump -> {
+                    %ARM%
+                    let next = transitions.bump(current)
+                    expect j__seq(next)
+                    True
+                  }
+                  Close -> {
+                    let after = transitions.close(%CLOSE%)
+                    True
+                  }
+                }
+              }
+            }
+            """;
+
+    static final Map<String, Integer> ARM_FNS = Map.of("bump", 0, "close", 0);
+
+    static String arms(String state, String arm, String close) {
+        return ARMS.replace("%STATE%", state).replace("%ARM%", arm).replace("%CLOSE%", close);
+    }
+
+    @Test
+    void theStructuralCheck_acceptsTheTypedDecodeAndTransitionResults() {
+        assertEquals(2, statesBound("ok", ARM_FNS, arms("expect current: State = instance.inline_datum(own.output)", "", "current")));
+        // A transition's result handed on.
+        assertEquals(3, statesBound("ok", ARM_FNS, arms("expect current: State = instance.inline_datum(own.output)",
+                "let mid = transitions.bump(current)", "current")));
+    }
+
+    @Test
+    void theStructuralCheck_refusesAConstructedState() {
+        // Codex's C22 mutation: the own state built, not decoded.
+        AssertionError e = org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
+                () -> statesBound("mutated", ARM_FNS, arms("let current: State = State { n: 0 }", "", "current")));
+        assertTrue(e.getMessage().contains("typed decode"), e.getMessage());
+        // A typed `let` of something else, or an untyped local.
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
+                () -> statesBound("mutated", ARM_FNS, arms("let current: State = own.output.datum", "", "current")));
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
+                () -> statesBound("mutated", ARM_FNS, arms("let current = instance.inline_datum(own.output)", "", "current")));
+        // A later rebinding shadows the decode: the most recent binding counts.
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
+                () -> statesBound("mutated", ARM_FNS, arms("expect current: State = instance.inline_datum(own.output)",
+                        "let current: State = State { n: 0 }", "current")));
+    }
+
+    static final String HANDED = """
+            validator v {
+              spend(datum: Option<State>, redeemer: Calls, own_ref: OutputReference, self: Transaction) {
+                expect current: State = instance.inline_datum(own.output)
+                %EXTRA%
+                when redeemer is {
+                  Bump -> {
+                    let next: State = transitions.bump(current)
+                    instance.continues(self, own, policy, id, next, in_lovelace, min_ada, max_datum_bytes)
+                  }
+                  Take -> {
+                    let result: Outcome = transitions.take(current)
+                    %NEXT%
+                    j__settle(self, own, policy, id, in_value, next, False, 0, [])
+                  }
+                }
+              }
+            }
+            """;
+
+    static String handed(String extra, String next) {
+        return HANDED.replace("%EXTRA%", extra).replace("%NEXT%", next);
+    }
+
+    @Test
+    void theStructuralCheck_refusesAStateHandedOnUntyped() {
+        statesHandedOnAreTyped("ok", handed("", "let next: State = result.state"));
+        // Fable's V16 mutations: the Take arm's next taken raw (the Bump arm's typed next does not reach it) ...
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
+                () -> statesHandedOnAreTyped("mutated", handed("", "let next = j__raw(result)")));
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
+                () -> statesHandedOnAreTyped("mutated", handed("", "")));
+        // ... and a second binding of current after the typed one.
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
+                () -> statesHandedOnAreTyped("mutated", handed("let current = datum", "let next: State = result.state")));
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
+                () -> statesBound("mutated", Map.of("take", 0, "bump", 0), handed("let current = datum", "let next: State = result.state")));
+    }
+
+    @Test
+    void theStructuralCheck_respectsArmScope() {
+        // The decode in the Bump arm does not reach the Close arm.
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
+                () -> statesBound("scoped", ARM_FNS, arms("", "expect current: State = instance.inline_datum(own.output)", "current")));
+        // Nor does a transition's result bound in another arm.
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
+                () -> statesBound("scoped", ARM_FNS, arms("expect current: State = instance.inline_datum(own.output)", "", "next")));
+    }
+
     /**
      * Codex D4 / review V13 (m1c 30092353, 331a1c71): the spend handler checks its datum argument's Option shape first, as
      * JuLC's boundary does, and takes the policy by credentialHash (either kind's hash, the address read by position);
      * the continuing output's reference script is read first (tag only).
      */
     static void spendPreambleIsJulcsBoundary(String contract, String ak) {
-        if (!ak.contains("  spend(\n")) return;
+        if (!java.util.regex.Pattern.compile("\\bspend\\(").matcher(ak).find()) return;   // statesAreBoundTypedFirst requires it
         assertTrue(ak.contains("  spend(\n    datum: Option<State>,\n") || ak.contains("spend(\n  datum: Option<State>,\n"), contract + ": datum argument");
         int sig = ak.indexOf("self: Transaction,\n", ak.indexOf("spend(\n"));
         String body = ak.substring(sig);
