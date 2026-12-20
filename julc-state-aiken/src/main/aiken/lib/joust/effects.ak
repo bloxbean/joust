@@ -431,7 +431,8 @@ pub fn mint_matches(
 }
 
 /// MINT ByAction: input `by` is a state UTxO (its single lifecycle token) spent with a redeemer whose constructor is in
-/// `tags` (a method that may mint), which checks the mint (I28).
+/// `tags` (a method that may mint), which checks the mint (I28). `staked`: the state address is staked to this script
+/// (`stakeSelf`).
 ///
 /// JuLC twin: ValidatorGenerator's `byAction(b, tx, policy)`.
 pub fn by_action(
@@ -439,14 +440,16 @@ pub fn by_action(
   policy: PolicyId,
   by: OutputReference,
   tags: List<Int>,
+  staked: Bool,
 ) -> Bool {
   list.foldl(
     self.inputs,
     False,
     fn(i, found) {
-      if !found && i.output_reference == by && instance.is_state_address(
+      if !found && i.output_reference == by && instance.is_state_address_of(
         i.output.address,
         policy,
+        staked,
       ) {
         let tok = lifecycle_token_of(i.output.value, policy)
         expect seq(tok)

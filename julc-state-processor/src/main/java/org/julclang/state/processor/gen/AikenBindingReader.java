@@ -53,6 +53,8 @@ public final class AikenBindingReader {
 
     /** The binding schema this reader takes. */
     public static final String SCHEMA = "joust.aiken.binding/2";
+    /** ADR-0026 M3: /2 plus purposes, owned objects, batched intents and keyed objects (the M3 interface note). */
+    public static final String SCHEMA3 = "joust.aiken.binding/3";
 
     /** The Java parameter name a binding gives the state ({@code s__}) and the transaction facts ({@code ctx}). */
     public static final String STATE_PARAM = "s__";
@@ -61,7 +63,9 @@ public final class AikenBindingReader {
     public static final String FUNDS_PARAM = "funds";
 
     /** The roles of a transition's parameters, and the components a result record may have. */
-    public static final Set<String> ROLES = Set.of("state", "params", "reads", "arg", "ctx", "funds");
+    public static final Set<String> ROLES = Set.of("state", "params", "reads", "arg", "ctx", "funds",
+            // M3 (/3): the purpose handlers' arguments (ADR-0010).
+            "amount", "cert", "voter", "action", "vote", "proposal");
     public static final Set<String> RESULT_COMPONENTS = Set.of("state", "payouts", "sends", "mint", "accepted", "deposits", "events");
 
     /** The module files whose hashes a binding records. */
@@ -159,9 +163,13 @@ public final class AikenBindingReader {
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("not JSON: " + e.getMessage(), e);
         }
-        if (!SCHEMA.equals(m.get("schema"))) {
-            throw new IllegalArgumentException("schema " + m.get("schema") + ", not " + SCHEMA + " (rebuild with the same JOUST version)");
+        // /2 (M1, M2) and /3 (M3) are both read; a /3 feature in a /2 binding is refused where the IR is compared (purposes
+        // are /3 only).
+        if (!SCHEMA.equals(m.get("schema")) && !SCHEMA3.equals(m.get("schema"))) {
+            throw new IllegalArgumentException("schema " + m.get("schema") + ", not " + SCHEMA + " or " + SCHEMA3
+                    + " (rebuild with the same JOUST version)");
         }
+        boolean v3 = SCHEMA3.equals(m.get("schema"));
         var modules = obj(m, "modules");
         var files = new LinkedHashMap<String, String>();
         obj(m, "files").forEach((k, v) -> files.put(k, string(v, "files." + k)));
@@ -196,7 +204,7 @@ public final class AikenBindingReader {
             Object hasCtx = mm.get("hasCtx");
             if (!(hasCtx instanceof Boolean hc)) throw new IllegalArgumentException("hasCtx of " + mm.get("method") + " is not a boolean");
             String kind = str(r, "kind");
-            if (!Set.of("state", "payouts", "value", "record").contains(kind)) {
+            if (!Set.of("state", "payouts", "value", "record").contains(kind) && !(v3 && Set.of("sends", "bool").contains(kind))) {
                 throw new IllegalArgumentException("the result kind " + kind + " of " + mm.get("method"));
             }
             String record = kind.equals("record") ? str(r, "record") : null;
@@ -390,6 +398,7 @@ public final class AikenBindingReader {
         check(b, c, c.init(), "init", false, seen);
         for (TransitionIR t : c.actions()) check(b, c, t, "action", true, seen);
         for (TransitionIR t : c.destroys()) check(b, c, t, "destroy", true, seen);
+        for (ContractIR.PurposeIR pr : c.purposes()) checkPurpose(b, c, pr, seen);
         for (ViewIR v : c.views()) {
             Method m = b.method(v.method());
             if (m == null || !m.kind().equals("view")) fail(b, "has no view " + v.method());
@@ -424,6 +433,60 @@ public final class AikenBindingReader {
         for (Method m : b.methods()) {
             if (!seen.contains(m.method())) fail(b, "has a method " + m.method() + " the contract does not have");
         }
+    }
+
+    /**
+     * A purpose handler (ADR-0010, ADR-0026 M3): its kind, function, roles and result. {@code withdraw}: params, amount,
+     * the arguments, then ctx when it has one, returning sends; {@code certify}: params, cert; {@code vote}: params, voter,
+     * action, vote; {@code propose}: params, proposal; each of the last three returning a Bool.
+     */
+    private static void checkPurpose(Binding b, ContractIR c, ContractIR.PurposeIR pr, Set<String> seen) {
+        String kind = pr.kind().toLowerCase(java.util.Locale.ROOT);
+        Method m = b.method(pr.method());
+        if (m == null || !m.kind().equals(kind)) fail(b, "has no " + kind + " handler " + pr.method());
+        var roles = new ArrayList<String>(List.of("params"));
+        switch (kind) {
+            case "withdraw" -> {
+                roles.add("amount");
+                for (int i = 0; i < pr.args().size(); i++) roles.add("arg");
+                if (pr.hasCtx()) roles.add("ctx");
+            }
+            case "certify" -> roles.add("cert");
+            case "vote" -> roles.addAll(List.of("voter", "action", "vote"));
+            case "propose" -> roles.add("proposal");
+            default -> fail(b, "has the purpose " + pr.kind() + ", which the Aiken backend does not know");
+        }
+        if (!roles(m).equals(roles)) fail(b, "gives the " + kind + " handler " + pr.method() + " the roles " + roles(m) + ", not " + roles);
+        if (m.hasCtx() != pr.hasCtx()) fail(b, "gives " + pr.method() + " hasCtx " + m.hasCtx() + ", not " + pr.hasCtx());
+        String returns = kind.equals("withdraw") ? "sends" : "bool";
+        String type = kind.equals("withdraw") ? "List<Send>" : "Bool";
+        if (!m.returns().kind().equals(returns) || !m.returns().type().equals(type)) {
+            fail(b, "gives " + pr.method() + " the result " + m.returns().kind() + " " + m.returns().type() + ", not " + returns + " " + type);
+        }
+        int a = 0;
+        for (Param p : m.params()) {
+            switch (p.role()) {
+                case "params" -> {
+                    if (!p.java().equals(PARAMS_PARAM)) fail(b, "names the params of " + pr.method() + " " + p.java() + ", not " + PARAMS_PARAM);
+                    paramsType(b, c, p, kind + " " + pr.method());
+                }
+                case "arg" -> {
+                    ParamIR want = pr.args().get(a++);
+                    if (!p.java().equals(want.name())) fail(b, "names an argument of " + pr.method() + " " + p.java() + ", not " + want.name());
+                    argType(b, p, want.type(), kind + " " + pr.method());
+                }
+                case "ctx" -> fixedType(b, p, "Ctx", "Ctx", kind + " " + pr.method());
+                case "amount" -> fixedType(b, p, "BigInteger", "Int", kind + " " + pr.method());
+                case "cert" -> fixedType(b, p, "TxCert", "Certificate", kind + " " + pr.method());
+                case "voter" -> fixedType(b, p, "Voter", "Voter", kind + " " + pr.method());
+                case "action" -> fixedType(b, p, "GovernanceActionId", "GovernanceActionId", kind + " " + pr.method());
+                case "vote" -> fixedType(b, p, "Vote", "Vote", kind + " " + pr.method());
+                case "proposal" -> fixedType(b, p, "ProposalProcedure", "ProposalProcedure", kind + " " + pr.method());
+                default -> fail(b, "gives " + pr.method() + " a parameter of role " + p.role());
+            }
+        }
+        function(b, m);
+        if (!seen.add(pr.method())) fail(b, "names " + pr.method() + " twice");
     }
 
     /** A Java record component: its name and its type, as ContractReader renders type text ({@code JulcList<byte[]>}). */

@@ -186,8 +186,8 @@ public final class AikenValidatorGenerator {
         ci.put("ownedDestroys", refused("owned objects (@OwnedDestroy)", EMPTY));
         ci.put("paramsType", ok("the validator parameter `params` (the binding's params type)"));
         ci.put("invariants", nested());
-        ci.put("purposes", refused("purpose handlers (withdraw, certify, vote, propose)", EMPTY));
-        ci.put("stakeSelf", refused("stakeSelf", FALSE));
+        ci.put("purposes", nested());
+        ci.put("stakeSelf", ok("the state address staked to the script (instance.is_staked_state_address)"));
         ci.put("migrate", refused("migration (@Migrate)", NULL));
         ci.put("javaLibraries", new Refused("java: libraries", EMPTY, JAVA_LIBRARY, false));
         m.put(ContractIR.class, ci);
@@ -260,9 +260,13 @@ public final class AikenValidatorGenerator {
                 "nodeTag", "retiredTag")) ki.put(k, under("ContractIR.owned"));
         m.put(ContractIR.KeyedIR.class, ki);
         var pu = new LinkedHashMap<String, Rule>();
-        for (String k : List.of("kind", "method", "args", "hasCtx", "quorumKeys", "quorumThreshold", "authorizedBy")) {
-            pu.put(k, under("ContractIR.purposes"));
-        }
+        pu.put("kind", refused("this purpose", v -> List.of("WITHDRAW", "CERTIFY", "VOTE", "PROPOSE").contains(v)));
+        pu.put("method", ok("the binding's handler function"));
+        pu.put("args", nested());
+        pu.put("hasCtx", ok("a withdrawal's ctx field and ctxOk"));
+        pu.put("quorumKeys", ok("the purpose's quorum, paramsQuorum at create"));
+        pu.put("quorumThreshold", ok("the threshold of the quorum checks"));
+        pu.put("authorizedBy", ok("authorized_<i>, bound to the script info"));
         m.put(ContractIR.PurposeIR.class, pu);
         var iv = new LinkedHashMap<String, Rule>();
         iv.put("method", ok("invariant:<method>, the binding's invariant function"));
@@ -332,6 +336,7 @@ public final class AikenValidatorGenerator {
         var out = new ArrayList<String>(List.of(CREATE, BURN));
         if (c.hasMints()) out.add(BY_ACTION);
         for (TransitionIR t : c.spendTransitions()) out.add("spend:" + t.variant());
+        for (var pr : c.purposes()) out.add("purpose:" + pr.kind());
         return out;
     }
 
@@ -343,6 +348,7 @@ public final class AikenValidatorGenerator {
     static List<String> core(ContractIR c, String arm) {
         if (arm.equals(BURN)) return List.of("onlyBurns");
         if (arm.equals(BY_ACTION)) return List.of("byAction");
+        if (arm.startsWith("purpose:")) return purposeCore(c, arm.substring(8));
         if (c.assetAware()) return assetCore(c, arm);
         if (arm.equals(CREATE)) {
             TransitionIR i = c.init();
@@ -423,6 +429,29 @@ public final class AikenValidatorGenerator {
         throw new IllegalStateException("JOUST internal error: no arm " + arm);
     }
 
+    /**
+     * The checks of a purpose handler (ADR-0010; ValidatorGenerator's purposeEntrypoints): the purpose's marker and amount
+     * (a withdrawal), its ctx, quorum and governors, then what the handler answers.
+     */
+    static List<String> purposeCore(ContractIR c, String kind) {
+        var pr = c.purpose(kind).orElseThrow(() -> new IllegalStateException("JOUST internal error: no purpose " + kind));
+        var out = new ArrayList<String>(List.of("purpose:" + kind.toLowerCase(java.util.Locale.ROOT)));
+        if (kind.equals("PROPOSE")) return out;
+        if (kind.equals("WITHDRAW")) {
+            out.addAll(List.of("check:marked", "check:amountOk"));
+            if (pr.hasCtx()) out.add("check:ctxOk");
+        }
+        if (pr.quorumKeys() != null) out.add("check:quorum");
+        for (int i = 0; i < pr.authorizedBy().size(); i++) out.add("check:authorized_" + i);
+        switch (kind) {
+            case "WITHDRAW" -> out.addAll(List.of("check:allocated", "check:sent"));
+            case "CERTIFY" -> out.add("check:allowed");
+            case "VOTE" -> out.addAll(List.of("check:any", "check:all"));
+            default -> throw new IllegalStateException("JOUST internal error: the purpose " + kind);
+        }
+        return out;
+    }
+
     /** Some transition returns {@code accepted} (ValidatorGenerator's anyAccepts). */
     static boolean anyAccepts(ContractIR c) {
         return c.allTransitions().stream().anyMatch(TransitionIR::resultAccepted);
@@ -479,10 +508,11 @@ public final class AikenValidatorGenerator {
     private static final List<String> ROLES = List.of("seedSpent", "mintsExactlyOne", "uniqueOutput", "stateAddress", "noRefScript",
             "true", "datum", "datumFits", "onlyBurns", "ownInput", "instanceId", "kind:instance", "inlineDatum", "burned", "paid",
             "payouts:result", "payouts:none", "events", "assets", "lifecycleToken", "accepted", "byAction", "funds:offered",
-            "funds:depositsIn");
+            "funds:depositsIn", "purpose:withdraw", "purpose:certify", "purpose:vote", "purpose:propose", "check:marked",
+            "check:amountOk", "check:ctxOk", "check:quorum", "check:allocated", "check:sent", "check:allowed", "check:any", "check:all");
     private static final List<String> ROLE_PREFIXES = List.of("ctxValid:", "exactValue:", "continues:", "allocated:", "run:", "signed:",
             "after:", "before:", "reads:", "quorum:", "authorized:", "invariant:", "quorumShape:", "paramsQuorum:", "valueExact:",
-            "settle:", "sends:", "mint:", "accepted:", "deposits:", "receives:");
+            "settle:", "sends:", "mint:", "accepted:", "deposits:", "receives:", "check:authorized_");
 
     private static boolean knownRole(String id) {
         if (ROLES.contains(id)) return true;
@@ -594,6 +624,18 @@ public final class AikenValidatorGenerator {
             types.append("\n");
         }
         types.append("}\n\n");
+        var withdraw = c.purpose("WITHDRAW").orElse(null);
+        if (withdraw != null) {
+            var fs = new ArrayList<String>(List.of("marker: Int", "amount: Int"));
+            for (ParamIR a : withdraw.args()) {
+                var bp = purposeParam(withdraw, a.name());
+                fs.add(label(bp) + ": " + type(bp.type()));
+            }
+            if (withdraw.hasCtx()) fs.add("ctx: " + type("Ctx"));
+            types.append("/// The withdraw redeemer (").append(c.validatorName()).append(".Rewards); its leading marker (74) means it never\n")
+                    .append("/// reads as Approvals (ADR-0010 r2).\n");
+            types.append("pub type Rewards {\n  Rewards { ").append(String.join(", ", fs)).append(" }\n}\n\n");
+        }
 
         // ---- arms
         int header = body.length();
@@ -604,7 +646,16 @@ public final class AikenValidatorGenerator {
         if (c.hasMints()) body.append("      ByAction { by } -> {\n").append(indent(byActionArm(), 8)).append("      }\n");
         body.append("    }\n  }\n\n");
         body.append(indent(spendHandler(spend), 2));
-        body.append("\n  else(_) {\n    fail\n  }\n}\n");
+        body.append(purposeHandlers());
+        if (certifyElse != null) {
+            // A certify arm with governors needs the certificate's index (its script info): the fallback handler reads it from
+            // the context, and fails on any other purpose, as JuLC's dispatch does.
+            body.append("\n").append(indent(certifyElse, 2));
+        } else if (c.purposes().size() < 4) {
+            // Every other purpose fails, as JuLC's dispatch does; Aiken refuses a fallback after all six handlers.
+            body.append("\n  else(_) {\n    fail\n  }\n");
+        }
+        body.append("}\n");
         // With @Params (ADR-0009 D1): the validator's one parameter, applied at deployment as JuLC's PARAMS is; unused, it is
         // still applied (the script hash depends on it), named `_params` (aiken build -D denies an unused variable).
         String validatorParams = "";
@@ -699,6 +750,183 @@ public final class AikenValidatorGenerator {
         if (ValidatorGenerator.takesAssets(t)) fs.add(new AikenWireCheck.OwnedField("assetsIn", "assets_in", null));
         if (t.resultEvents()) fs.add(new AikenWireCheck.OwnedField("events", "events", eventsType()));
         return List.copyOf(fs);
+    }
+
+    // ---- other purposes (ADR-0010): ValidatorGenerator's purposeEntrypoints
+    //
+    // Each handler binds what the JuLC entrypoint computes first (the policy from the purpose: a certificate or voter
+    // the validator does not judge fails there), then its checks in recorded order, as the spend arms do (I8). The
+    // script info a governor's approval is bound to (I33) is rebuilt from the handler's arguments: Withdrawing(account)
+    // and Voting(voter) are the ledger's own data, so their serialisation is the same bytes.
+
+    /** The binding's parameter {@code javaName} of the purpose handler {@code pr}. */
+    private AikenBindingReader.Param purposeParam(ContractIR.PurposeIR pr, String javaName) {
+        AikenBindingReader.Method m = b.method(pr.method());
+        if (m != null) for (var p : m.params()) if (p.java().equals(javaName)) return p;
+        throw new IllegalStateException("JOUST internal error: the binding of " + b.contract() + " has no parameter " + javaName
+                + " of " + pr.method());
+    }
+
+    /** The fallback handler of a certify arm with governors, or null. */
+    private String certifyElse;
+
+    private String purposeHandlers() {
+        var sb = new StringBuilder();
+        for (var pr : c.purposes()) {
+            if (pr.kind().equals("CERTIFY") && !pr.authorizedBy().isEmpty()) {
+                certifyElse = certifyHandler(pr);
+                continue;
+            }
+            sb.append("\n").append(indent(switch (pr.kind()) {
+                case "WITHDRAW" -> withdrawHandler(pr);
+                case "CERTIFY" -> certifyHandler(pr);
+                case "VOTE" -> voteHandler(pr);
+                case "PROPOSE" -> proposeHandler(pr);
+                default -> throw new AikenException(UNSUPPORTED, "the purpose " + pr.kind() + " is not supported by the Aiken backend"
+                        + " yet; build with onchain = julc");
+            }, 2));
+        }
+        return sb.toString();
+    }
+
+    /** The call of a purpose handler's function, its arguments by role. */
+    private String purposeCall(ContractIR.PurposeIR pr, Map<String, String> byRole) {
+        AikenBindingReader.Method m = b.method(pr.method());
+        var args = new ArrayList<String>();
+        for (var p : m.params()) {
+            String v = p.role().equals("arg") ? "r." + label(p) : byRole.get(p.role());
+            if (v == null) throw noTwin("purpose:" + pr.kind(), "the role " + p.role());
+            if (p.role().equals("params")) k("params");
+            args.add(v);
+        }
+        return "transitions." + m.function() + "(" + String.join(", ", args) + ")";
+    }
+
+    /**
+     * The checks a purpose's recorded list shares (quorum, governors), or false for another id. {@code info}: the script
+     * info's data, for the governors' target.
+     */
+    private boolean purposeAuth(Arm a, ContractIR.PurposeIR pr, ValidatorGenerator.Check ch, String info, int tag) {
+        String arm = "purpose:" + pr.kind();
+        String id = ch.id();
+        if (id.equals("check:quorum") && pr.quorumKeys() != null) {
+            a.conj(ch, "auth.quorum_of(self, " + path(arm, id, pr.quorumKeys()) + ", " + path(arm, id, pr.quorumThreshold()) + ")", false);
+            return true;
+        }
+        if (id.startsWith("check:authorized_")) {
+            int i = Integer.parseInt(id.substring("check:authorized_".length()));
+            if (i >= pr.authorizedBy().size()) throw noTwin(arm, id);
+            if (i == 0) {
+                a.stmts.add("let info: Data = " + info);
+                a.stmts.add("let target = crypto.blake2b_224(builtin.serialise_data(info))");
+            }
+            // A governor's malformed redeemer fails (strict).
+            a.conj(ch, "auth.authorized(self, " + path(arm, id, pr.authorizedBy().get(i)) + ", policy, target, " + (1000 + tag) + ", "
+                    + k("joust_verifiers") + ")", true);
+            return true;
+        }
+        return false;
+    }
+
+    private String withdrawHandler(ContractIR.PurposeIR pr) {
+        String arm = "purpose:WITHDRAW";
+        Arm a = new Arm(arm);
+        // Rewards fields are read by name; the redeemer is decoded whole, as Aiken decodes a handler's redeemer (Aiken refuses
+        // more, never less: I2).
+        a.stmts.add("let policy = purposes.script_hash(account)");
+        var byRole = new LinkedHashMap<String, String>(Map.of("params", "params", "amount", "r.amount", "ctx", "r.ctx"));
+        for (var ch : recordedFor(arm)) {
+            String id = ch.id();
+            switch (id) {
+                case "purpose:withdraw" -> a.covered(id);
+                case "check:marked" -> a.conj(ch, "r.marker == 74", false);
+                case "check:amountOk" -> {
+                    // The ledger requires the whole balance; the redeemer states it exactly (I37).
+                    a.stmts.add("expect Some(balance) = pairs.get_first(self.withdrawals, account)");
+                    a.conj(ch, "r.amount == balance", false);
+                }
+                case "check:ctxOk" -> {
+                    if (!pr.hasCtx()) throw noTwin(arm, id);
+                    a.conj(ch, "context.verify(r.ctx, self, r.amount, False, " + k("max_validity_ms") + ")", false);
+                }
+                case "check:allocated" -> {
+                    a.bind("sends", type("List<Send>"), purposeCall(pr, byRole));
+                    // Each send folded once (forced through their total): the total and the delivery checks read the same values.
+                    a.stmts.add("let sent_each = effects.sends_folded(sends, policy)");
+                    a.stmts.add("let sent_v = effects.total(sent_each)");
+                    a.stmts.add(force("sent_v"));
+                    // Fully allocated, lovelace only (I37).
+                    a.conj(ch, "value.data(sent_v) == value.data(value.lovelace(r.amount))", false);
+                }
+                case "check:sent" -> a.conj(ch, "effects.sends_claimed(self, purposes.reward_ref(policy), sends, sent_each, "
+                        + k("output_verifier") + ")", true);
+                default -> {
+                    if (!purposeAuth(a, pr, ch, "Withdrawing(account)", 2)) throw noTwin(arm, id);
+                }
+            }
+        }
+        return "withdraw(r: Rewards, account: Credential, self: Transaction) {\n" + indent(a.body(), 2) + "}\n";
+    }
+
+    private String certifyHandler(ContractIR.PurposeIR pr) {
+        String arm = "purpose:CERTIFY";
+        Arm a = new Arm(arm);
+        // Only registration, delegation and DRep registration/update; any other certificate fails here, before the handler
+        // runs (ADR-0010 r2), so the owner is forced first.
+        a.stmts.add("let policy = purposes.cert_owner(certificate)");
+        a.stmts.add(force("policy"));
+        for (var ch : recordedFor(arm)) {
+            String id = ch.id();
+            switch (id) {
+                case "purpose:certify" -> a.covered(id);
+                case "check:allowed" -> a.conj(ch, purposeCall(pr, Map.of("params", "params", "cert", "certificate")), true);
+                default -> {
+                    if (!purposeAuth(a, pr, ch, "Publishing { at, certificate }", 3)) {
+                        throw noTwin(arm, id);
+                    }
+                }
+            }
+        }
+        if (pr.authorizedBy().isEmpty()) {
+            return "publish(_redeemer: Data, certificate: Certificate, self: Transaction) {\n" + indent(a.body(), 2) + "}\n";
+        }
+        return "else(ctx: ScriptContext) {\n  expect Publishing { at, certificate } = ctx.info\n  let self = ctx.transaction\n"
+                + indent(a.body(), 2) + "}\n";
+    }
+
+    private String voteHandler(ContractIR.PurposeIR pr) {
+        String arm = "purpose:VOTE";
+        Arm a = new Arm(arm);
+        a.stmts.add("let policy = purposes.voter_owner(voter)");
+        a.stmts.add(force("policy"));
+        for (var ch : recordedFor(arm)) {
+            String id = ch.id();
+            switch (id) {
+                case "purpose:vote" -> a.covered(id);
+                case "check:any" -> {
+                    // Exactly this voter's votes; every one must be allowed (fails if there are none).
+                    a.stmts.add("expect Some(mine) = pairs.get_first(self.votes, voter)");
+                    a.conj(ch, "mine != []", false);
+                }
+                case "check:all" -> a.conj(ch, "list.all(mine, fn(p) { " + purposeCall(pr,
+                        Map.of("params", "params", "voter", "voter", "action", "p.1st", "vote", "p.2nd")) + " })", true);
+                default -> {
+                    if (!purposeAuth(a, pr, ch, "Voting(voter)", 4)) throw noTwin(arm, id);
+                }
+            }
+        }
+        return "vote(_redeemer: Data, voter: Voter, self: Transaction) {\n" + indent(a.body(), 2) + "}\n";
+    }
+
+    private String proposeHandler(ContractIR.PurposeIR pr) {
+        String arm = "purpose:PROPOSE";
+        Arm a = new Arm(arm);
+        for (var ch : recordedFor(arm)) {
+            if (!ch.id().equals("purpose:propose")) throw noTwin(arm, ch.id());
+            // Untraced: the JuLC entrypoint returns the handler's answer as it is.
+            a.conj(ch, purposeCall(pr, Map.of("params", "params", "proposal", "proposal")), false);
+        }
+        return "propose(_redeemer: Data, proposal: ProposalProcedure, _self: Transaction) {\n" + indent(a.body(), 2) + "}\n";
     }
 
     /** Constants and hoisted locals the arms used (so only those are declared). */
@@ -1000,7 +1228,8 @@ public final class AikenValidatorGenerator {
                     a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
                     a.covered(id);
                 }
-                case "stateAddress" -> twin = "instance.is_state_address(output.address, policy)";
+                case "stateAddress" -> twin = (c.stakeSelf() ? "instance.is_staked_state_address" : "instance.is_state_address")
+                        + "(output.address, policy)";
                 case "noRefScript" -> twin = "output.reference_script == None";
                 case "true" -> {
                     if (init.hasCtx()) throw noTwin(CREATE, id);
@@ -1072,7 +1301,8 @@ public final class AikenValidatorGenerator {
         var tags = new ArrayList<String>();
         for (TransitionIR t : c.spendTransitions()) if (t.resultMint()) tags.add(String.valueOf(spendTag(t)));
         for (var ch : recordedFor(BY_ACTION)) {
-            if (ch.id().equals("byAction")) a.conj(ch, "effects.by_action(self, policy, by, [" + String.join(", ", tags) + "])", false);
+            if (ch.id().equals("byAction")) a.conj(ch, "effects.by_action(self, policy, by, [" + String.join(", ", tags) + "], "
+                    + bool(c.stakeSelf()) + ")", false);
             else throw noTwin(BY_ACTION, ch.id());
         }
         return a.body();
@@ -1581,8 +1811,14 @@ public final class AikenValidatorGenerator {
         }
         var std = new LinkedHashMap<String, List<String>>();
         std.put("aiken/builtin", List.of());
-        std.put("cardano/address", List.of("Script"));
+        std.put("aiken/collection/list", List.of());
+        std.put("aiken/collection/pairs", List.of());
+        std.put("aiken/crypto", List.of());
+        std.put("cardano/address", List.of("Credential", "Script"));
         std.put("cardano/assets", List.of("PolicyId"));
+        std.put("cardano/certificate", List.of("Certificate"));
+        std.put("cardano/governance", List.of("ProposalProcedure", "Voter"));
+        std.put("cardano/script_context", List.of("Publishing", "ScriptContext", "Voting", "Withdrawing"));
         std.put("cardano/transaction", List.of("InlineDatum", "Input", "OutputReference", "Transaction"));
         std.put("joust/auth", List.of());
         std.put("joust/context", List.of("Ctx"));
@@ -1591,6 +1827,7 @@ public final class AikenValidatorGenerator {
         std.put("joust/funds", List.of("Deposit", "DepositClaim", "Funds", "Send"));
         std.put("joust/instance", List.of());
         std.put("joust/payout", List.of("Payout"));
+        std.put("joust/purposes", List.of());
         std.put("joust/reads", List.of());
         std.put("joust/value", List.of("Value"));
         std.put(b.transitionsModule(), List.of());

@@ -93,6 +93,29 @@ pub fn is_state_address(address: Address, policy: PolicyId) -> Bool {
   }
 }
 
+/// This script's payment credential, staked to this script (`stakeSelf`, ADR-0010 I36): one address for all instances.
+///
+/// JuLC twin: ValidatorGenerator's `isStateAddress(address, policy)` with `stakeSelf`.
+pub fn is_staked_state_address(address: Address, policy: PolicyId) -> Bool {
+  address == Address {
+    payment_credential: Script(policy),
+    stake_credential: Some(Inline(Script(policy))),
+  }
+}
+
+/// The state address: staked to this script when `staked` (`stakeSelf`), else without a stake credential.
+pub fn is_state_address_of(
+  address: Address,
+  policy: PolicyId,
+  staked: Bool,
+) -> Bool {
+  if staked {
+    is_staked_state_address(address, policy)
+  } else {
+    is_state_address(address, policy)
+  }
+}
+
 /// The value is exactly `{lovelace, policy.id: 1}`: no token dust, no skim (I3). Compared as Plutus data with the
 /// lovelace entry written out even when `lovelace` is 0, as JuLC builds it (a token-only value is not exact for 0).
 ///
