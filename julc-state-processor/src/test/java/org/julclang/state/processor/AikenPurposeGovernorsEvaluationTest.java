@@ -356,7 +356,12 @@ class AikenPurposeGovernorsEvaluationTest {
         assertTrue(accepted.contains("tag 0 [cred, None]") && accepted.contains("RegStaking, credential script"), accepted.toString());
     }
 
-    /** The voter (script info and votes key) in raw shapes: every tag, the credential in every shape. Same verdicts. */
+    /**
+     * The voter (script info and votes key) in raw shapes: every tag, the credential in every shape. Same verdicts and
+     * traces, except the shapes {@link #VOTER_REFUSE_MORE} names: Aiken binds the purpose's voter with let, unchecked, so the
+     * validator decodes it as a Voter before the transition receives it (#243 r2, refuse-more 12; the ledger builds the voter
+     * with transVoter). There JuLC's verdict and trace are pinned and Aiken refuses without a trace.
+     */
     @Test
     void vote_votersOfEveryShape_sameVerdictsAndTraces() {
         PlutusData base = voting(AUDITOR, null);
@@ -376,10 +381,28 @@ class AikenPurposeGovernorsEvaluationTest {
             PlutusData votes = PlutusData.map(new PlutusData.Pair(e.getValue(), PlutusData.map(new PlutusData.Pair(
                     PlutusData.constr(0, b(AikenEvaluationOrderTest.fill(32, 0x71)), i(0)), PlutusData.constr(1)))));
             PlutusData ctx = AikenPurposesEvaluationTest.withTxInfoField(withScriptInfo(base, PlutusData.constr(4, e.getValue())), 12, votes);
-            lines.add(agree(e.getKey(), KEY, ctx, accepted));
+            if (VOTER_REFUSE_MORE.containsKey(e.getKey())) {
+                EvalResult j = ValidatorTest.evaluate(julc, KEY, ctx), a = ValidatorTest.evaluate(aiken, KEY, ctx);
+                String t = VOTER_REFUSE_MORE.get(e.getKey());
+                assertEquals(t == null, j.isSuccess(), e.getKey() + ": JuLC " + j);
+                assertEquals(t == null ? List.of() : List.of(t), j.traces(), e.getKey() + ": JuLC's traces");
+                assertTrue(!a.isSuccess() && a.traces().isEmpty(), e.getKey() + ": Aiken " + a);
+                lines.add(e.getKey() + ": JuLC " + j.isSuccess() + j.traces() + " / Aiken refuses (unreachable)");
+            } else {
+                lines.add(agree(e.getKey(), KEY, ctx, accepted));
+            }
         }
         System.out.println("VOTERS\n" + String.join("\n", lines));
         assertTrue(accepted.contains("tag 1 [cred]") && accepted.contains("DRep, credential script"), accepted.toString());
+    }
+
+    /** The voter shapes the decode refuses where JuLC's switches read on: each with JuLC's trace (null: JuLC accepts). */
+    static final java.util.Map<String, String> VOTER_REFUSE_MORE = new java.util.LinkedHashMap<>();
+    static {
+        // JuLC's voterOwner reads the credential's hash by switch and accepts; Voter's typed expect refuses the field more.
+        VOTER_REFUSE_MORE.put("DRep, credential script, extra field", null);
+        VOTER_REFUSE_MORE.put("committee, credential script, extra field", null);
+        VOTER_REFUSE_MORE.put("DRep, extra field", null);
     }
 
     // ------------------------------------------------------------------ D10: the instance and the withdraw, each check alone

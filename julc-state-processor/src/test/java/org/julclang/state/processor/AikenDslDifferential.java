@@ -54,6 +54,11 @@ final class AikenDslDifferential {
      * names whose validators are loaded.
      */
     static Built build(Map<String, String> sources, List<String> validators) throws Exception {
+        return build(sources, validators, List.of());
+    }
+
+    /** As {@link #build(Map, List)}, with more processor options for both builds ({@code -Ajulc.blueprint=false} for vote and propose handlers). */
+    static Built build(Map<String, String> sources, List<String> validators, List<String> options) throws Exception {
         Path aiken = AikenTestSupport.aiken();
         Path dir = AikenTestSupport.tempDir("joust-aiken-dsl-diff-");
         Path src = dir.resolve("src");
@@ -67,10 +72,14 @@ final class AikenDslDifferential {
         assertEquals(0, JscMain.run(new String[]{src.toString(), javaA.toString(), "--accept-abi", "--onchain", "aiken", "--aiken-out",
                 emitted.toString()}), "jsc --onchain aiken");
         assertEquals(0, JscMain.run(new String[]{src.toString(), javaJ.toString()}), "jsc --onchain julc");
-        var a = AikenTestSupport.compile(javaSources(javaA), List.of("-Ajoust.onchain=aiken", "-Ajoust.aiken.emitted=" + emitted,
+        var aOptions = new ArrayList<>(List.of("-Ajoust.onchain=aiken", "-Ajoust.aiken.emitted=" + emitted,
                 "-Ajoust.aiken.compiler=" + aiken, "-Ajoust.aiken.work=" + work, "-Ajoust.traces=true"));
+        aOptions.addAll(options);
+        var a = AikenTestSupport.compile(javaSources(javaA), aOptions);
         assertTrue(a.success(), String.join("\n", a.errors()));
-        var j = AikenTestSupport.compile(javaSources(javaJ), List.of("-Ajoust.traces=true"),
+        var jOptions = new ArrayList<>(List.of("-Ajoust.traces=true"));
+        jOptions.addAll(options);
+        var j = AikenTestSupport.compile(javaSources(javaJ), jOptions,
                 List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
         assertTrue(j.success(), String.join("\n", j.errors()));
         var julc = new LinkedHashMap<String, Program>();

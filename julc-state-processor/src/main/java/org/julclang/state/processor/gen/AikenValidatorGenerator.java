@@ -1314,6 +1314,9 @@ public final class AikenValidatorGenerator {
         Arm a = new Arm(arm);
         a.stmts.add("let policy = purposes.voter_owner(voter)");
         a.stmts.add(force("policy"));
+        // Aiken binds a purpose's argument with let, unchecked: the voter the transition receives is decoded (refuse-more 12).
+        a.stmts.add("let raw__voter: Data = voter");
+        a.stmts.add("expect voter__: Voter = raw__voter");
         for (var ch : recordedFor(arm)) {
             String id = ch.id();
             switch (id) {
@@ -1323,8 +1326,15 @@ public final class AikenValidatorGenerator {
                     a.stmts.add("expect Some(mine) = pairs.get_first(self.votes, voter)");
                     a.conj(ch, "mine != []", false);
                 }
-                case "check:all" -> a.conj(ch, "list.all(mine, fn(p) { " + purposeCall(pr,
-                        Map.of("params", "params", "voter", "voter", "action", "p.1st", "vote", "p.2nd")) + " })", true);
+                // JuLC: for (var id : mine.keys()) all = all && T(params, voter, id, mine.get(id)). The vote is the first
+                // entry of the id (JulcMap.get, EqualsData on the key), so duplicate ids see the first vote (review C11 on
+                // #243). The id and that vote are decoded before the transition: a vote JuLC's switch would fail on (an
+                // unknown tag) must not reach an accepting wildcard (C10); the ledger writes no other (refuse-more 12).
+                case "check:all" -> a.conj(ch, "list.all(mine, fn(p) {\n  let raw__action: Data = p.1st\n"
+                        + "  expect action__: GovernanceActionId = raw__action\n"
+                        + "  expect Some(first__) = pairs.get_first(mine, p.1st)\n  let raw__vote: Data = first__\n"
+                        + "  expect vote__: Vote = raw__vote\n  " + purposeCall(pr,
+                        Map.of("params", "params", "voter", "voter__", "action", "action__", "vote", "vote__")) + "\n})", true);
                 default -> {
                     if (!purposeAuth(a, pr, ch, "Voting(voter)", 4)) throw noTwin(arm, id);
                 }
@@ -1339,9 +1349,14 @@ public final class AikenValidatorGenerator {
         for (var ch : recordedFor(arm)) {
             if (!ch.id().equals("purpose:propose")) throw noTwin(arm, ch.id());
             // Untraced: the JuLC entrypoint returns the handler's answer as it is.
-            a.conj(ch, purposeCall(pr, Map.of("params", "params", "proposal", "proposal")), false);
+            a.conj(ch, purposeCall(pr, Map.of("params", "params", "proposal", "proposal__")), false);
         }
-        return "propose(_redeemer: Data, proposal: ProposalProcedure, _self: Transaction) {\n" + indent(a.body(), 2) + "}\n";
+        // Aiken binds a purpose's argument with let, unchecked (review C9 on #243): the proposal is decoded as JOUST's
+        // ProposalProcedure (ParameterChange's parameters kept as Data, as JuLC holds them) before the transition reads it,
+        // so a whole-value comparison never sees a shape JuLC's switches read otherwise (refuse-more 12).
+        a.stmts.add(0, "let proposal__: ProposalProcedure = j__ledger.proposal(proposal)");
+        a.stmts.add(1, force("proposal__"));
+        return "propose(_redeemer: Data, proposal: Data, _self: Transaction) {\n" + indent(a.body(), 2) + "}\n";
     }
 
     /** Constants and hoisted locals the arms used (so only those are declared). */
@@ -3254,7 +3269,7 @@ public final class AikenValidatorGenerator {
         std.put("cardano/address", List.of("Address", "Credential", "Script"));
         std.put("cardano/assets", List.of("PolicyId"));
         std.put("cardano/certificate", List.of("Certificate"));
-        std.put("cardano/governance", List.of("Voter"));
+        std.put("cardano/governance", List.of("GovernanceActionId", "Vote", "Voter"));
         std.put("cardano/script_context", List.of("Publishing", "ScriptContext", "Voting", "Withdrawing"));
         std.put("cardano/transaction", List.of("InlineDatum", "Input", "Output", "OutputReference", "Transaction"));
         std.put("joust/auth", List.of());
