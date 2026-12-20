@@ -126,6 +126,10 @@ public final class Attacks {
             final int idx = tx.payoutOutputs.get(k);
             out.add(new Attack("payout #" + k + " untagged", "I7", t -> mapOutput(t, idx, o ->
                     new TxOut(o.address(), o.value(), new OutputDatum.NoOutputDatum(), o.referenceScript()))));
+            // The tag only as a hash: a payout is tagged by an inline datum, never a datum hash (whatever it hashes).
+            out.add(new Attack("payout #" + k + " tagged by a datum hash", "I7", t -> mapOutput(t, idx, o ->
+                    new TxOut(o.address(), o.value(), new OutputDatum.OutputDatumHash(new DatumHash(StateHarness.fill(32, 0xDB))),
+                            o.referenceScript()))));
             out.add(new Attack("payout #" + k + " tagged with another input", "I7", t -> mapOutput(t, idx, o ->
                     new TxOut(o.address(), o.value(), new OutputDatum.OutputDatumInline(
                             new TxOutRef(new TxId(StateHarness.fill(32, 0x99)), BigInteger.ZERO).toPlutusData()),

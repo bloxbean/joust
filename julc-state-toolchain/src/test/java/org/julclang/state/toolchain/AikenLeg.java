@@ -300,14 +300,63 @@ final class AikenLeg {
             throw new IllegalStateException("ADR-0026 Aiken leg: no Aiken script for " + f.name + " at " + scriptFile(f.name)
                     + " (examples:dsl-aiken was not built)");
         }
+        String cborHex;
+        try {
+            cborHex = new ObjectMapper().readTree(Files.readString(scriptFile(f.name))).get("cborHex").asText();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        observe(f, cborHex, f.name, null);
+    }
+
+    /** Per generated program's leg, all programs together: contexts, Aiken accepted, Aiken refused, (unused). */
+    static final String GENERATED = "generated";
+
+    /**
+     * Per generated program (its key, {@link GeneratedContracts#aikenProgram}): the contexts evaluated on both validators,
+     * those the Aiken validator accepted, and those it refused (review C9 on #242: coverage per program, not global
+     * counters). {@link FiveWayFuzzTest} reads each program's count before and after its calls.
+     */
+    static final Map<String, int[]> BY_PROGRAM = new ConcurrentHashMap<>();
+
+    /** {@code program}'s counts ({@link #BY_PROGRAM}): contexts on both validators, Aiken accepted, Aiken refused. */
+    static int[] paired(String program) {
+        int[] t = BY_PROGRAM.get(program);
+        if (t == null) return new int[3];
+        synchronized (t) {
+            return t.clone();
+        }
+    }
+
+    /**
+     * ADR-0026 M2c: a generated program's Aiken leg in the five-way test ({@link FiveWayFuzzTest}): its Aiken script, built
+     * by the toolchain's two phases ({@link AikenToolchain}), evaluated on every context the JuLC validator is, verdicts
+     * equal; and on each context the JuLC validator accepts, the ill-typed vectors ({@link #illTyped}). {@code program}
+     * names the program in {@link #BY_PROGRAM}.
+     */
+    static void attachGenerated(FourWay f, String cborHex, String program) {
+        observe(f, cborHex, GENERATED, program);
+    }
+
+    /**
+     * The ill-typed vectors' tally (I2: Aiken accepts ⇒ JuLC accepts): both refuse; JuLC accepts and Aiken refuses (Aiken
+     * decides the shape, JuLC reads only what it uses: allowed); both accept; Aiken accepts and JuLC refuses (a violation,
+     * also in {@link #MISMATCHES}).
+     */
+    static final Map<String, Integer> ILL_TYPED = new ConcurrentHashMap<>();
+
+    /** The same vectors by place (redeemer, spent datum, output datum, params), nesting depth and outcome. */
+    static final Map<String, Integer> ILL_TYPED_BY_PLACE = new ConcurrentHashMap<>();
+
+    private static void observe(FourWay f, String cborHex, String contract, String program) {
+        boolean illTyped = program != null;
         Object params = f.rawParams != null ? f.rawParams : f.params == null ? null : f.java(f.params);
-        Script built = script(f.spec, params);
+        Script built = script(f.spec, params, cborHex);
         byte[] julcPolicy = f.harness.policy();
         if (Arrays.equals(julcPolicy, built.policy())) {
             throw new IllegalStateException(f.name + ": the Aiken and the JuLC script have the same hash: the leg is not the Aiken build");
         }
-        String contract = f.name;
-        if (f.rawParams == null) SIZES.computeIfAbsent(contract, k -> new long[]{deployed(f.spec.scriptCborHex(), params, f.spec), deployed(built)});
+        if (program == null && f.rawParams == null) SIZES.computeIfAbsent(contract, k -> new long[]{deployed(f.spec.scriptCborHex(), params, f.spec), deployed(built)});
         f.harness.observer((key, context, result) -> {
             Set<String> attached = ATTACHED.get();
             if (attached != null) attached.add(contract);
@@ -369,6 +418,13 @@ final class AikenLeg {
                 t[a.isSuccess() ? 1 : 2]++;
                 if (!ordered) t[3]++;
             }
+            if (program != null) {
+                int[] p = BY_PROGRAM.computeIfAbsent(program, k -> new int[3]);
+                synchronized (p) {
+                    p[0]++;
+                    p[a.isSuccess() ? 1 : 2]++;
+                }
+            }
             String problem = null;
             if (!ordered && j.isSuccess() != result.isSuccess()) {
                 problem = contract + " " + key + ": the vector's transaction is not in ledger order, and in ledger order the JuLC validator "
@@ -394,19 +450,255 @@ final class AikenLeg {
                 MISMATCHES.add(problem);
                 throw new AssertionError("ADR-0026 verdict equality (four-way Aiken leg): " + problem);
             }
+            if (illTyped && j.isSuccess()) illTyped(f, contract + " " + key, julcContext, f.harness.program(), aiken, julcPolicy, cborHex);
         });
     }
 
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    private static Script script(ContractSpec spec, Object params) {
-        String key = spec.name() + (params == null ? "" : "|" + StateHarness.data(params));
-        return SCRIPTS.computeIfAbsent(key, k -> {
-            try {
-                return build(spec, params, new ObjectMapper().readTree(Files.readString(scriptFile(spec.name()))).get("cborHex").asText());
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
+    // ------------------------------------------------------------------ ill-typed vectors (ADR-0026 I2, M2c)
+
+    /** How deep the ill-typed variants go into a value (review C10/R7 on #242: nested positions, three levels). */
+    static final int DEPTH = 3;
+
+    /**
+     * The ill-typed vectors of an accepted context ({@link #variants}, to {@link #DEPTH} levels): its redeemer; the datum
+     * it spends, in the spending input only (the script info's datum and the resolved input's inline datum, never another
+     * output that happens to hold an equal datum; review C5 on #242); each output's inline datum; and, for a contract with
+     * params, the params both scripts are applied to (review C10/R7). The rule is I2's: whenever the Aiken validator
+     * accepts a vector, the JuLC validator accepts it too (a .jsc contract's Aiken script decides the whole shape it
+     * decodes; JuLC's reads what it uses). Reads' reference inputs are not varied: the generator makes no read (#105).
+     */
+    private static void illTyped(FourWay f, String key, PlutusData context, Program julc, Script aiken, byte[] julcPolicy, String aikenHex) {
+        var c = (PlutusData.ConstrData) context;
+        var fs = c.fields();
+        var vectors = new java.util.LinkedHashMap<String, PlutusData>();
+        // The redeemer (field 1).
+        for (var w : variants(fs.get(1), DEPTH).entrySet()) vectors.put("redeemer" + w.getKey(), with(context, 1, w.getValue()));
+        // The spent datum: the script info Spending (Constr 1 [ref, Some(datum)]) and the spending input's own datum.
+        if (fs.get(2) instanceof PlutusData.ConstrData si && si.tag() == 1 && si.fields().get(1) instanceof PlutusData.ConstrData some
+                && some.tag() == 0 && !some.fields().isEmpty()) {
+            PlutusData ref = si.fields().get(0), datum = some.fields().get(0);
+            var ws = variants(datum, DEPTH);
+            for (var w : ws.entrySet()) vectors.put("spent datum" + w.getKey(), spent(context, ref, datum, w.getValue()));
+            fieldCoverage(datum, ws.keySet());
+        }
+        // Each output's inline datum (TxOut Constr 0 [address, value, Constr 2 [d], script]) in the tx info's outputs (field 2).
+        var info = (PlutusData.ConstrData) fs.get(0);
+        var outs = ((PlutusData.ListData) info.fields().get(2)).items();
+        for (int i = 0; i < outs.size(); i++) {
+            if (!(outs.get(i) instanceof PlutusData.ConstrData o && o.fields().get(2) instanceof PlutusData.ConstrData od && od.tag() == 2)) continue;
+            for (var w : variants(od.fields().get(0), DEPTH).entrySet()) {
+                var newOuts = new ArrayList<>(outs);
+                newOuts.set(i, with(o, 2, new PlutusData.ConstrData(2, List.of(w.getValue()))));
+                vectors.put("output " + i + " datum" + w.getKey(), with(context, 0, with(info, 2, new PlutusData.ListData(newOuts))));
             }
+        }
+        for (var v : vectors.entrySet()) {
+            EvalResult a = ValidatorTest.evaluate(aiken.program(), ScriptContexts.retarget(v.getValue(), julcPolicy, aiken.policy()));
+            judge(key, v.getKey(), a, () -> ValidatorTest.evaluate(julc, v.getValue()));
+        }
+        // The params: both scripts applied to the same ill-typed params, the context retargeted to each applied hash.
+        if (f.params != null) {
+            for (ParamsVector pv : paramsVectors(f, aikenHex, julcPolicy)) {
+                EvalResult a = ValidatorTest.evaluate(pv.aiken().program(), ScriptContexts.retarget(context, julcPolicy, pv.aiken().policy()));
+                judge(key, "params" + pv.label(), a,
+                        () -> ValidatorTest.evaluate(pv.julc().program(), ScriptContexts.retarget(context, julcPolicy, pv.julc().policy())));
+            }
+        }
+    }
+
+    /** Tallies one vector's verdicts; an Aiken acceptance with a JuLC refusal is an I2 violation (thrown). */
+    private static void judge(String key, String label, EvalResult a, java.util.function.Supplier<EvalResult> julc) {
+        EvalResult j = julc.get();
+        String outcome = a.isSuccess() ? (j.isSuccess() ? "both accept" : "Aiken accepts, JuLC refuses (I2 violated)")
+                : (j.isSuccess() ? "JuLC accepts, Aiken refuses" : "both refuse");
+        ILL_TYPED.merge(outcome, 1, Integer::sum);
+        ILL_TYPED_BY_PLACE.merge(place(label) + ": " + outcome, 1, Integer::sum);
+        if (a.isSuccess() && !j.isSuccess()) {
+            String problem = key + ": the " + label + " vector: the Aiken validator ACCEPTS what the JuLC validator refuses (I2; JuLC traces "
+                    + j.traces() + ")";
+            MISMATCHES.add(problem);
+            throw new AssertionError("ADR-0026 I2 (ill-typed vectors): " + problem);
+        }
+    }
+
+    /** A vector label's place and depth: {@code redeemer}, {@code spent datum}, {@code output datum} or {@code params}. */
+    static String place(String label) {
+        String where = label.startsWith("output ") ? "output datum" : label.startsWith("spent datum") ? "spent datum"
+                : label.startsWith("params") ? "params" : "redeemer";
+        int depth = 0;
+        int at = label.indexOf(':');
+        if (at >= 0) for (char ch : label.substring(at).toCharArray()) if (ch == '.' || ch == '[' || ch == '{') depth++;
+        return where + " depth " + depth;
+    }
+
+    /**
+     * {@code context} with the datum the spending input holds ({@code from}) replaced by {@code to} in exactly two places:
+     * the script info's {@code Some(datum)} and the inline datum of the transaction input whose reference is {@code ref}
+     * (the input being spent; review C5 on #242). Every other datum, an equal continuing output's included, is unchanged.
+     * The spending input must be among the inputs with that inline datum: anything else is a harness bug, never a vector.
+     */
+    static PlutusData spent(PlutusData context, PlutusData ref, PlutusData from, PlutusData to) {
+        var c = (PlutusData.ConstrData) context;
+        var info = (PlutusData.ConstrData) c.fields().get(0);
+        var inputs = ((PlutusData.ListData) info.fields().get(0)).items();
+        var newInputs = new ArrayList<>(inputs);
+        int found = 0;
+        for (int i = 0; i < inputs.size(); i++) {
+            if (!(inputs.get(i) instanceof PlutusData.ConstrData in) || !in.fields().get(0).equals(ref)) continue;
+            var out = (PlutusData.ConstrData) in.fields().get(1);
+            if (!(out.fields().get(2) instanceof PlutusData.ConstrData od && od.tag() == 2 && od.fields().get(0).equals(from))) {
+                throw new IllegalStateException("ADR-0026 ill-typed vectors: the spending input " + ref + " does not hold the spent datum inline");
+            }
+            newInputs.set(i, with(in, 1, with(out, 2, new PlutusData.ConstrData(2, List.of(to)))));
+            found++;
+        }
+        if (found != 1) throw new IllegalStateException("ADR-0026 ill-typed vectors: " + found + " inputs spend " + ref);
+        var si = (PlutusData.ConstrData) c.fields().get(2);
+        PlutusData withInputs = with(context, 0, with(info, 0, new PlutusData.ListData(newInputs)));
+        return with(withInputs, 2, with(si, 1, new PlutusData.ConstrData(0, List.of(to))));
+    }
+
+    /**
+     * A value's ill-typed variants, by label ({@code ": <path> <variant>"}): the value of another kind; a constructor with
+     * a trailing field, of an unknown constructor, or short of its last field; a non-empty list with an item of another
+     * kind than its first (an empty list's element type is unknown here, and {@code [0]} may be of it: no vector; review
+     * C16 on #242); and, {@code depth} levels down, the same in every field of a constructor (the generated state's later
+     * fields too, C16), a list's first two items and a map's first two values (and each of those keys of another kind).
+     */
+    static Map<String, PlutusData> variants(PlutusData x, int depth) {
+        var out = new java.util.LinkedHashMap<String, PlutusData>();
+        variants(x, depth, ":", out::put);
+        return out;
+    }
+
+    private static void variants(PlutusData x, int depth, String path, java.util.function.BiConsumer<String, PlutusData> out) {
+        out.accept(path + " of another kind", otherKind(x));
+        if (x instanceof PlutusData.ConstrData c) {
+            var trailing = new ArrayList<>(c.fields());
+            trailing.add(PlutusData.integer(java.math.BigInteger.ZERO));
+            out.accept(path + " with a trailing field", new PlutusData.ConstrData(c.tag(), trailing));
+            out.accept(path + " of an unknown constructor", new PlutusData.ConstrData(c.tag() + 17, c.fields()));
+            if (!c.fields().isEmpty()) out.accept(path + " short of its last field", new PlutusData.ConstrData(c.tag(), c.fields().subList(0, c.fields().size() - 1)));
+            if (depth > 0) {
+                for (int i = 0; i < c.fields().size(); i++) {
+                    int at = i;
+                    variants(c.fields().get(i), depth - 1, path + "." + i, (k, v) -> out.accept(k, with(c, at, v)));
+                }
+            }
+        } else if (x instanceof PlutusData.ListData l) {
+            if (!l.items().isEmpty()) {
+                var more = new ArrayList<>(l.items());
+                more.add(otherKind(l.items().get(0)));
+                out.accept(path + " with an item of another kind", new PlutusData.ListData(more));
+            }
+            if (depth > 0) {
+                for (int i = 0; i < Math.min(2, l.items().size()); i++) {
+                    int at = i;
+                    variants(l.items().get(i), depth - 1, path + "[" + i + "]", (k, v) -> {
+                        var items = new ArrayList<>(l.items());
+                        items.set(at, v);
+                        out.accept(k, new PlutusData.ListData(items));
+                    });
+                }
+            }
+        } else if (x instanceof PlutusData.MapData m && depth > 0) {
+            for (int i = 0; i < Math.min(2, m.entries().size()); i++) {
+                int at = i;
+                var en = m.entries().get(i);
+                variants(en.value(), depth - 1, path + "{" + i + "}", (k, v) -> {
+                    var es = new ArrayList<>(m.entries());
+                    es.set(at, new PlutusData.Pair(en.key(), v));
+                    out.accept(k, new PlutusData.MapData(es));
+                });
+                var es = new ArrayList<>(m.entries());
+                es.set(at, new PlutusData.Pair(otherKind(en.key()), en.value()));
+                out.accept(path + "{" + i + "} key of another kind", new PlutusData.MapData(es));
+            }
+        }
+    }
+
+    /**
+     * Per datum arity (the spent state's number of fields), the top-level fields the ill-typed vectors varied (review C16
+     * on #242): {@link FiveWayFuzzTest} requires every field of every arity seen to be varied.
+     */
+    static final Map<Integer, java.util.Set<Integer>> FIELDS_VARIED = new ConcurrentHashMap<>();
+
+    private static void fieldCoverage(PlutusData datum, java.util.Set<String> labels) {
+        if (!(datum instanceof PlutusData.ConstrData c)) return;
+        var varied = FIELDS_VARIED.computeIfAbsent(c.fields().size(), k -> ConcurrentHashMap.newKeySet());
+        var m = java.util.regex.Pattern.compile("^:\\.(\\d+)[ .\\[{]");
+        for (String l : labels) {
+            var x = m.matcher(l);
+            if (x.find()) varied.add(Integer.parseInt(x.group(1)));
+        }
+    }
+
+    /** The fields of {@link #FIELDS_VARIED} that no vector varied, by arity; empty when every field was. */
+    static Map<Integer, java.util.Set<Integer>> fieldsNotVaried() {
+        var out = new java.util.TreeMap<Integer, java.util.Set<Integer>>();
+        FIELDS_VARIED.forEach((arity, varied) -> {
+            var missing = new java.util.TreeSet<Integer>();
+            for (int i = 0; i < arity; i++) if (!varied.contains(i)) missing.add(i);
+            if (!missing.isEmpty()) out.put(arity, missing);
         });
+        return out;
+    }
+
+    /** A params vector: its label, and the JuLC and the Aiken script applied to the same ill-typed params. */
+    private record ParamsVector(String label, Script julc, Script aiken) {}
+
+    private static final Map<String, List<ParamsVector>> PARAMS_VECTORS = new ConcurrentHashMap<>();
+
+    /**
+     * The params vectors of {@code f}'s program (two levels of {@link #variants} of its params' data), each script applied
+     * to them once and kept. The JuLC script applied to the good params must be the harness's (its hash), so that the
+     * vectors vary the params and nothing else.
+     */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static List<ParamsVector> paramsVectors(FourWay f, String aikenHex, byte[] julcPolicy) {
+        PlutusData good = StateHarness.data(f.java(f.params));
+        String julcHex = org.julclang.state.runtime.ValidatorScripts.output(f.spec.validatorClass()).cborHex();
+        return PARAMS_VECTORS.computeIfAbsent(julcHex + "|" + aikenHex + "|" + good, k -> {
+            Script julcGood = applied(f.spec, julcHex, good);
+            if (!Arrays.equals(julcGood.policy(), julcPolicy)) {
+                throw new IllegalStateException(f.name + ": the JuLC script applied to its params is not the harness's script");
+            }
+            var out = new ArrayList<ParamsVector>();
+            for (var w : variants(good, 2).entrySet()) {
+                out.add(new ParamsVector(w.getKey(), applied(f.spec, julcHex, w.getValue()), applied(f.spec, aikenHex, w.getValue())));
+            }
+            return List.copyOf(out);
+        });
+    }
+
+    /** {@code cborHex} (an unapplied script) applied to the params {@code data}, decoded, with its hash. */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static Script applied(ContractSpec spec, String cborHex, PlutusData data) {
+        try {
+            var s = new ContractSpec<>(spec.name(), spec.validatorClass(), spec.stateClass(), spec.minAda(), spec.maxDatumBytes(),
+                    spec.maxValidityMs(), spec.stakeSelf(), cborHex, spec.mapFields(), spec.keyed());
+            var applied = StateContractHandle.scriptFor(s, data);
+            return new Script(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(applied.getCborHex()))), applied.getScriptHash(), applied.getCborHex());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static PlutusData otherKind(PlutusData x) {
+        return x instanceof PlutusData.IntData ? PlutusData.bytes(new byte[0]) : PlutusData.integer(java.math.BigInteger.ZERO);
+    }
+
+    static PlutusData with(PlutusData c, int i, PlutusData x) {
+        var cc = (PlutusData.ConstrData) c;
+        var fs = new ArrayList<>(cc.fields());
+        fs.set(i, x);
+        return new PlutusData.ConstrData(cc.tag(), fs);
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static Script script(ContractSpec spec, Object params, String cborHex) {
+        String key = spec.name() + "|" + cborHex + (params == null ? "" : "|" + StateHarness.data(params));
+        return SCRIPTS.computeIfAbsent(key, k -> build(spec, params, cborHex));
     }
 
     /** The script of {@code cborHex} (a {@code .plutus.json}'s), its params applied. */

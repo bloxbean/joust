@@ -1,0 +1,570 @@
+package org.julclang.state.processor;
+
+import org.julclang.state.aiken.AikenException;
+import org.julclang.state.aiken.AikenProject;
+import org.julclang.state.aiken.Blueprint;
+import org.julclang.state.aiken.BuildRecord;
+import org.julclang.state.aiken.ScriptHandOff;
+import org.julclang.state.processor.gen.AikenBindingReader;
+import org.julclang.state.processor.gen.AikenValidatorGenerator;
+import org.julclang.state.processor.gen.AikenWireCheck;
+import org.julclang.state.processor.gen.ValidatorGenerator;
+import org.julclang.state.processor.ir.ContractIR;
+
+import javax.annotation.processing.ProcessingEnvironment;
+import javax.lang.model.element.Element;
+import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.TypeElement;
+import javax.lang.model.util.Elements;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
+
+/**
+ * The Aiken backend's per-contract steps, shared by both hosts (ADR-0026 D6): the annotation processor's last-round build
+ * ({@link AikenBackend}) and the toolchain's two phases ({@code AikenToolchain}). The same code turns a marked contract
+ * and its binding into the Aiken validator ({@link #prepare}), assembles the project ({@link #project}), and turns the
+ * compiled blueprint into the script hand-off and the build record ({@link #attach}), so the two hosts' artefacts can
+ * differ only through their inputs.
+ * <p>
+ * Never reachable from the toolchain's Web Image (Q5: no Aiken in the browser): {@link JoustGenerators} does not name this
+ * class, and the image aborts if any of it becomes reachable.
+ */
+public final class AikenContracts {
+
+    private AikenContracts() {
+    }
+
+    /** The marker ({@link OnchainMarker#AIKEN_MARKER}, backend-neutral so that the engine's JuLC build reads it too). */
+    public static final String AIKEN_MARKER = OnchainMarker.AIKEN_MARKER;
+
+    /** Whether the Javadoc {@code doc} carries the Aiken marker ({@link OnchainMarker#marked}). */
+    public static boolean marked(String doc) {
+        return OnchainMarker.marked(doc);
+    }
+
+    /** Whether julc-state-dsl generated the contract from a {@code .jsc} file ({@link OnchainMarker#dslGenerated}). */
+    public static boolean dslGenerated(String doc) {
+        return OnchainMarker.dslGenerated(doc);
+    }
+
+    /**
+     * The rule both hosts apply, under {@code onchain = aiken}, to a contract whose Aiken lowering is not part of the
+     * build (ADR-0026 I7: nothing falls back to JuLC; reviews C5/V8 on #238, C1/R3 on #242): a contract whose Javadoc
+     * carries the Aiken marker, or that julc-state-dsl generated from a {@code .jsc} file, is refused (JSC1405). Only
+     * hand-written Java builds with JuLC. The processor finds a marked contract's binding in its emitted directory and
+     * prepares it instead; the toolchain has no such directory, so there a marked {@code .java} file is refused too.
+     *
+     * @param doc  the contract's Javadoc ({@code Elements.getDocComment}), or its source's text when the model keeps no
+     *             comments
+     * @param fqcn the contract, for the message
+     */
+    public static void refuseUnlowered(String doc, String fqcn) {
+        if (marked(doc)) {
+            throw new AikenException(AikenBackend.BINDING, fqcn + " carries the Aiken marker, but its binding and modules are not part of"
+                    + " this build: give its .jsc file (the build lowers it for Aiken), never the generated Java");
+        }
+        if (dslGenerated(doc)) {
+            throw new AikenException(AikenBackend.BINDING, fqcn + " was generated from a .jsc file without the Aiken marker, but this build"
+                    + " chose onchain = aiken: its Java is stale output of generateJsc with onchain = julc; give its .jsc file, or"
+                    + " regenerate it with onchain = aiken");
+        }
+    }
+
+    /**
+     * A marked contract ready for the Aiken build: its generated sources (the holder, the client, the description), the
+     * binding and the dsl's modules, and the Aiken validator generated from the State IR.
+     *
+     * @param holder   the binary name of the holder class (the hand-off file belongs to it)
+     * @param libFiles the dsl-emitted modules ({@code lib/<module>/types.ak}, {@code transitions.ak}), checked against the
+     *                 binding's hashes
+     */
+    public record Prepared(String packageName, String name, String holder, JoustGenerators.Generated generated,
+                           AikenBindingReader.Binding binding, Map<String, byte[]> libFiles, AikenValidatorGenerator.Output validator) {
+        public String fqcn() {
+            return packageName.isEmpty() ? name : packageName + "." + name;
+        }
+    }
+
+    /** The hand-off file and the build record of one contract, and the resource path each is written to. */
+    public record Attached(ScriptHandOff handOff, BuildRecord record, String recordPath) {
+        /** The resources to write ({@code META-INF/plutus/…plutus.json} and the build record), path to text. */
+        public Map<String, String> resources() {
+            var out = new TreeMap<String, String>();
+            for (String p : handOff.resourcePaths()) out.put(p, handOff.json());
+            out.put(recordPath, record.json());
+            return out;
+        }
+    }
+
+    /**
+     * A binding proven to belong to one attributed contract (review C13 on #242): its bytes are the ones whose SHA-256 the
+     * contract's own Aiken marker carries, and it names that contract. Only {@link #verifyBinding} makes one, so the
+     * shared steps ({@link #generate}, {@link #prepare}) cannot be given a binding (and its matching modules) of another
+     * version of the contract's Java.
+     */
+    public static final class VerifiedBinding {
+        private final AikenBindingReader.Binding binding;
+        private final String fqcn;
+        private final String sha256;
+
+        private VerifiedBinding(AikenBindingReader.Binding binding, String fqcn, String sha256) {
+            this.binding = binding;
+            this.fqcn = fqcn;
+            this.sha256 = sha256;
+        }
+
+        public AikenBindingReader.Binding binding() {
+            return binding;
+        }
+
+        /** The contract it was verified against. */
+        public String fqcn() {
+            return fqcn;
+        }
+
+        /** The SHA-256 of its bytes, which the contract's marker carries. */
+        public String sha256() {
+            return sha256;
+        }
+    }
+
+    /**
+     * Verifies {@code bytes} (a binding file, read from {@code where}) against {@code type}'s own Javadoc, as javac (or the
+     * host's {@link OnchainMarker.DocSource}) gives it: the contract carries the Aiken marker, the marker's SHA-256 is that
+     * of {@code bytes}, and the binding names the contract (the processor's check, now in the shared steps; review C13 on
+     * #242). JSC1405 otherwise.
+     */
+    public static VerifiedBinding verifyBinding(ProcessingEnvironment env, TypeElement type, byte[] bytes, String where) {
+        String fqcn = type.getQualifiedName().toString();
+        String doc = OnchainMarker.docComment(env, type);
+        if (!OnchainMarker.marked(doc)) {
+            throw new AikenException(AikenBackend.BINDING, fqcn + " carries no Aiken marker: a binding (" + where + ") is for a contract"
+                    + " lowered for the Aiken backend only");
+        }
+        String sha = OnchainMarker.markerSha256(doc);
+        if (!sha.matches("[0-9a-f]{64}")) {
+            throw new AikenException(AikenBackend.BINDING, "the Aiken marker of " + fqcn + " carries no binding SHA-256 (\"" + sha + "\")");
+        }
+        if (bytes == null) {
+            throw new AikenException(AikenBackend.BINDING, "no binding file for " + fqcn + " (" + where + "); run generateJsc with onchain = aiken");
+        }
+        AikenBindingReader.Binding b = binding(bytes, sha, fqcn, where);
+        if (!fqcn.equals(b.contract())) {
+            throw new AikenException(AikenBackend.BINDING, "the binding file " + where + " is for " + b.contract() + ", not " + fqcn);
+        }
+        return new VerifiedBinding(b, fqcn, sha);
+    }
+
+    /** Refuses (JSC1405) a verified binding that is not {@code type}'s as its Javadoc is now. */
+    private static void checkVerified(VerifiedBinding vb, ProcessingEnvironment env, TypeElement type) {
+        String fqcn = type.getQualifiedName().toString();
+        if (vb == null) throw new AikenException(AikenBackend.BINDING, "no binding for " + fqcn + "; run generateJsc with onchain = aiken");
+        if (!vb.fqcn().equals(fqcn) || !vb.sha256().equals(OnchainMarker.markerSha256(OnchainMarker.docComment(env, type)))) {
+            throw new AikenException(AikenBackend.BINDING, "the binding of " + vb.fqcn() + " (sha256 " + vb.sha256() + ") is not the one " + fqcn
+                    + "'s Aiken marker names; regenerate");
+        }
+    }
+
+    /**
+     * Reads {@code type} (a contract whose generated Java carries the Aiken marker) and prepares it: the holder, client and
+     * description ({@link JoustGenerators#generateAiken}), then {@link #prepare}. Empty when the reader reported errors.
+     * Refusals are {@link AikenException}s (JSC1400, JSC1402, JSC1405); an {@link IllegalStateException} is an internal
+     * error. {@code binding} must be {@code type}'s ({@link #verifyBinding}), as its Javadoc is now.
+     */
+    public static Optional<Prepared> generate(ProcessingEnvironment env, TypeElement type, JoustGenerators.Options options,
+                                              VerifiedBinding binding, Map<String, byte[]> libFiles) {
+        checkVerified(binding, env, type);
+        var ir = new ContractReader(env).read(type);
+        if (ir.isEmpty()) return Optional.empty();
+        var g = JoustGenerators.generateAiken(ir.get(), type, env, options);
+        return Optional.of(prepare(ir.get(), type, env, g, binding, libFiles, options.traces()));
+    }
+
+    /**
+     * Classifies {@code ir} (JSC1400 for a feature or check with no Aiken twin), checks the binding against the State IR,
+     * the contract's record components (the imported contracts' types too), the reads' imported classes, the dsl's
+     * modules against the binding's hashes ({@link #checkModules}: both present, nothing else, each the one the binding
+     * was written with), the types module's declarations and the types the contract reaches; then generates the Aiken
+     * validator with the check list {@link ValidatorGenerator} records. Every check runs here, whatever the host: none can
+     * be skipped by what a host passes (review C4/R4 on #242); a host that could not read the modules reports why and
+     * never calls this.
+     */
+    static Prepared prepare(ContractIR ir, TypeElement type, ProcessingEnvironment env, JoustGenerators.Generated g,
+                            VerifiedBinding verified, Map<String, byte[]> libFiles, boolean traces) {
+        checkVerified(verified, env, type);
+        Elements elements = env.getElementUtils();
+        AikenBindingReader.Binding binding = verified.binding();
+        // An unsupported feature is the user's diagnostic (JSC1400), before the binding is compared with the State IR.
+        AikenValidatorGenerator.classify(ir);
+        AikenBindingReader.verify(binding, ir);
+        Map<String, byte[]> modules = checkModules(binding, libFiles);
+        var foreign = new HashMap<String, TypeElement>();
+        for (var f : binding.foreign()) {
+            // The binding names an imported contract by its simple name: two of one name (in different packages) would be
+            // told apart by nothing (review F3 on #238 r2), so they are refused.
+            if (foreign.containsKey(f.contract())) {
+                throw new AikenException(AikenValidatorGenerator.UNSUPPORTED, "two imported contracts named " + f.contract()
+                        + " are not supported by the Aiken backend yet; rename one, or build with onchain = julc");
+            }
+            TypeElement fe = elements.getTypeElement(f.fqcn());
+            // An unresolved imported contract is an error, never skipped (review C4 on #238): its state's fields are checked
+            // against its record below.
+            if (fe == null || !fe.getSimpleName().contentEquals(f.contract())) {
+                throw new IllegalStateException("JOUST internal error (ADR-0026 D3a): the binding of " + binding.contract()
+                        + " imports " + f.contract() + " as " + f.fqcn() + ", which this build does not have");
+            }
+            foreign.put(f.contract(), fe);
+        }
+        readsAreTheBindings(binding, ir, type);
+        AikenBindingReader.verifyFields(binding, ir, java -> {
+            String head = java.contains(".") ? java.substring(0, java.indexOf('.')) : java;
+            return components(foreign.getOrDefault(head, type), java);
+        });
+        // The binding's fields against the types module's declarations (review V2 on #238), always (review C4/R4 on #242).
+        String typesAk = new String(modules.get(binding.typesPath()), java.nio.charset.StandardCharsets.UTF_8);
+        AikenBindingReader.verifyDeclarations(binding, typesAk);
+        AikenBindingReader.verifyStructure(binding, ir, reached(binding, ir, type, foreign.values()), typesAk);
+        AikenBindingReader.verifyModule(binding, typesAk);
+        var out = AikenValidatorGenerator.generate(ir, binding, ValidatorGenerator.recorded(ir), traces);
+        String holder = ir.packageName().isEmpty() ? ir.validatorName() : ir.packageName() + "." + ir.validatorName();
+        return new Prepared(ir.packageName(), ir.name(), holder, g, binding, modules, out);
+    }
+
+    /**
+     * The dsl's modules of {@code binding}, refused (JSC1405) unless {@code libFiles} holds exactly its types and
+     * transitions modules ({@link AikenBindingReader#MODULE_FILES}, at the binding's paths), each with the SHA-256 the
+     * binding records ({@link #checkModule}). A null map, a missing module, another file (which the project would
+     * otherwise take, beside or over the support library) or a stale module is refused: fail closed (review C4/R4 on
+     * #242). Returns an immutable copy, the bytes that were checked.
+     */
+    public static Map<String, byte[]> checkModules(AikenBindingReader.Binding binding, Map<String, byte[]> libFiles) {
+        if (libFiles == null) {
+            throw new AikenException(AikenBackend.BINDING, "no Aiken modules for " + binding.contract() + "; run generateJsc with onchain = aiken");
+        }
+        var want = new java.util.TreeSet<>(List.of(binding.typesPath(), binding.transitionsPath()));
+        if (want.size() != AikenBindingReader.MODULE_FILES.size()) {
+            throw new IllegalStateException("JOUST internal error (ADR-0026 D3a): the binding of " + binding.contract() + " names one path"
+                    + " for both of its modules");
+        }
+        if (!new java.util.TreeSet<>(libFiles.keySet()).equals(want)) {
+            var missing = new java.util.TreeSet<>(want);
+            missing.removeAll(libFiles.keySet());
+            var extra = new java.util.TreeSet<>(libFiles.keySet());
+            extra.removeAll(want);
+            throw new AikenException(AikenBackend.BINDING, "the Aiken modules of " + binding.contract() + " are not the binding's"
+                    + (missing.isEmpty() ? "" : ": no " + String.join(", ", missing))
+                    + (extra.isEmpty() ? "" : ": other files " + String.join(", ", extra))
+                    + "; run generateJsc with onchain = aiken");
+        }
+        var out = new TreeMap<String, byte[]>();
+        for (String p : want) {
+            byte[] bytes = libFiles.get(p);
+            if (bytes == null) {
+                throw new AikenException(AikenBackend.BINDING, "no Aiken module " + p + " for " + binding.contract() + "; run generateJsc"
+                        + " with onchain = aiken");
+            }
+            bytes = bytes.clone();
+            checkModule(binding, p, bytes, p);
+            out.put(p, bytes);
+        }
+        return java.util.Collections.unmodifiableMap(out);
+    }
+
+    /**
+     * Each read's state is the class the binding imports (review F3 on #238 r2): the read parameter's own type, as javac
+     * resolved it, is a member of the foreign entry's fully qualified class, never merely of a class of the same name.
+     */
+    private static void readsAreTheBindings(AikenBindingReader.Binding binding, ContractIR ir, TypeElement type) {
+        for (var t : ir.allTransitions()) {
+            if (t.reads().isEmpty()) continue;
+            javax.lang.model.element.ExecutableElement method = null;
+            for (Element e : type.getEnclosedElements()) {
+                if (e instanceof javax.lang.model.element.ExecutableElement x && x.getSimpleName().contentEquals(t.method())) method = x;
+            }
+            var bm = binding.method(t.method());
+            for (var rd : t.reads()) {
+                TypeElement actual = null;
+                if (method != null) {
+                    for (var p : method.getParameters()) {
+                        if (p.getSimpleName().contentEquals(rd.name()) && p.asType() instanceof javax.lang.model.type.DeclaredType d
+                                && d.asElement().getEnclosingElement() instanceof TypeElement enclosing) {
+                            actual = enclosing;
+                        }
+                    }
+                }
+                String contract = null;
+                if (bm != null) for (var p : bm.params()) if ("reads".equals(p.role()) && p.java().equals(rd.name())) contract = p.contract();
+                String fqcn = null;
+                for (var f : binding.foreign()) if (f.contract().equals(contract)) fqcn = f.fqcn();
+                if (actual == null || fqcn == null || !actual.getQualifiedName().contentEquals(fqcn)) {
+                    throw new IllegalStateException("JOUST internal error (ADR-0026 D3a): the binding of " + binding.contract() + " gives the read "
+                            + rd.name() + " of " + t.method() + " the contract " + fqcn + ", but its parameter's type is a member of "
+                            + (actual == null ? "no class" : actual.getQualifiedName()));
+                }
+            }
+        }
+    }
+
+    /**
+     * The records and sealed interfaces the contract reaches (review F1 on #238 r2, N3 on r3), as javac resolved them: from
+     * its state and params records, each imported contract's state, and every parameter and result type of the methods the
+     * binding names (transitions, views, invariants), through record components, type arguments and permitted records.
+     * Every type of the contract ({@code type}) and of the contracts it imports ({@code foreign}) is walked, whatever its
+     * package; a library type is one of {@link AikenBindingReader#LIBRARY_TYPES} (or a container, or a scalar) by its fully
+     * qualified name, and its type arguments are walked. Any other class is refused. Each type's Aiken type is derived from
+     * javac's type by the dsl's naming rules (review N1, N2), independently of the binding.
+     */
+    private static AikenBindingReader.Reached reached(AikenBindingReader.Binding binding, ContractIR ir, TypeElement type,
+                                                      java.util.Collection<TypeElement> foreign) {
+        var names = new java.util.HashSet<String>();
+        for (var m : binding.methods()) names.add(m.method());
+        for (var i : binding.invariants()) names.add(i.name());
+        // The contract's state record is State in Aiken, whatever its Java name (the dsl's is State).
+        TypeElement state = null;
+        for (Element e : type.getEnclosedElements()) {
+            if (e instanceof TypeElement te && render(te.asType()).equals(ir.stateType())) state = te;
+        }
+        if (state == null) throw AikenBindingReader.bug(binding, "has the state " + ir.stateType() + ", which is no member of " + type.getQualifiedName());
+        var w = new Walk(binding, type, state, foreign);
+        w.walk(state.asType());
+        for (Element e : type.getEnclosedElements()) {
+            if (e instanceof TypeElement te && ir.paramsType() != null && render(te.asType()).equals(ir.paramsType())) w.walk(te.asType());
+        }
+        for (TypeElement f : foreign) {
+            for (Element e : f.getEnclosedElements()) {
+                if (e instanceof TypeElement te && te.getSimpleName().contentEquals("State")) w.walk(te.asType());
+            }
+        }
+        for (Element e : type.getEnclosedElements()) {
+            if (!(e instanceof javax.lang.model.element.ExecutableElement m) || !names.contains(m.getSimpleName().toString())) continue;
+            for (var p : m.getParameters()) w.walk(p.asType());
+            w.walk(m.getReturnType());
+        }
+        return new AikenBindingReader.Reached(List.copyOf(w.out.values()), Map.copyOf(w.texts));
+    }
+
+    /** The walk of {@link #reached}: each record and sealed interface by fully qualified name, each type text's Aiken type. */
+    private static final class Walk {
+        private final AikenBindingReader.Binding binding;
+        private final TypeElement owner;
+        private final TypeElement state;
+        private final java.util.Collection<TypeElement> foreign;
+        final Map<String, AikenBindingReader.JavaType> out = new java.util.LinkedHashMap<>();
+        final Map<String, String> texts = new java.util.LinkedHashMap<>();
+        private final java.util.Set<String> visiting = new java.util.HashSet<>();
+
+        Walk(AikenBindingReader.Binding binding, TypeElement owner, TypeElement state, java.util.Collection<TypeElement> foreign) {
+            this.binding = binding;
+            this.owner = owner;
+            this.state = state;
+            this.foreign = foreign;
+        }
+
+        /** {@code t}'s Aiken type, derived from javac's type; its records and sealed interfaces recorded. */
+        String walk(javax.lang.model.type.TypeMirror t) {
+            String aiken = derive(t);
+            String text = render(t);
+            String before = texts.putIfAbsent(text, aiken);
+            if (before != null && !before.equals(aiken)) {
+                throw AikenBindingReader.bug(binding, "names two types by the one text " + text + " (" + before + ", " + aiken + ")");
+            }
+            return aiken;
+        }
+
+        private String derive(javax.lang.model.type.TypeMirror t) {
+            switch (t.getKind()) {
+                case BOOLEAN:
+                    return "Bool";
+                case ARRAY:
+                    if (((javax.lang.model.type.ArrayType) t).getComponentType().getKind() == javax.lang.model.type.TypeKind.BYTE) return "ByteArray";
+                    break;
+                case DECLARED:
+                    return declared((javax.lang.model.type.DeclaredType) t);
+                default:
+                    break;
+            }
+            throw AikenBindingReader.bug(binding, "reaches the type " + t + ", which the Aiken backend has no type for");
+        }
+
+        private String declared(javax.lang.model.type.DeclaredType d) {
+            TypeElement te = (TypeElement) d.asElement();
+            String fqcn = te.getQualifiedName().toString();
+            var args = d.getTypeArguments();
+            switch (fqcn) {
+                case "java.lang.Boolean":
+                    return "Bool";
+                case "java.math.BigInteger":
+                    return "Int";
+                case "org.julclang.core.types.JulcList":
+                    if (args.size() == 1) return "List<" + walk(args.get(0)) + ">";
+                    break;
+                case "java.util.Optional":
+                    if (args.size() == 1) return "Option<" + walk(args.get(0)) + ">";
+                    break;
+                case "org.julclang.core.types.JulcMap":
+                    if (args.size() == 2 && "ByteArray".equals(walk(args.get(0)))) return "Pairs<ByteArray, " + walk(args.get(1)) + ">";
+                    break;
+                default:
+                    var lib = AikenBindingReader.LIBRARY_TYPES.get(fqcn);
+                    if (lib != null && args.isEmpty()) return lib.aiken();
+                    if (args.isEmpty()) {
+                        String name = contractType(te);
+                        if (name != null) {
+                            record(te, fqcn, name);
+                            return name;
+                        }
+                    }
+            }
+            throw AikenBindingReader.bug(binding, "reaches the type " + d + " (" + fqcn + "), which is neither a library type the Aiken backend knows"
+                    + " nor a record or sealed interface of " + owner.getQualifiedName() + " or of a contract it imports");
+        }
+
+        /**
+         * The Aiken name of a record or sealed interface declared in the contract (its own name) or in a contract it imports
+         * ({@code C_T}), by the dsl's rules; null for any other class.
+         */
+        private String contractType(TypeElement te) {
+            boolean shape = te.getKind() == ElementKind.RECORD
+                    || te.getKind() == ElementKind.INTERFACE && te.getModifiers().contains(javax.lang.model.element.Modifier.SEALED);
+            if (!shape || !(te.getEnclosingElement() instanceof TypeElement outer)) return null;
+            String simple = te.getSimpleName().toString();
+            if (te.getQualifiedName().contentEquals(state.getQualifiedName())) return "State";
+            if (outer.getQualifiedName().contentEquals(owner.getQualifiedName())) return AikenBindingReader.ownTypeName(simple);
+            for (TypeElement f : foreign) {
+                if (outer.getQualifiedName().contentEquals(f.getQualifiedName())) return AikenBindingReader.foreignTypeName(f.getSimpleName().toString(), simple);
+            }
+            return null;
+        }
+
+        private void record(TypeElement te, String fqcn, String aiken) {
+            if (out.containsKey(fqcn) || !visiting.add(fqcn)) return;
+            if (te.getKind() == ElementKind.RECORD) {
+                var comps = new java.util.ArrayList<AikenBindingReader.JavaComponent>();
+                for (var rc : Records.components(te)) {
+                    comps.add(new AikenBindingReader.JavaComponent(rc.getSimpleName().toString(), render(rc.asType()), walk(rc.asType())));
+                }
+                out.put(fqcn, new AikenBindingReader.JavaType(render(te.asType()), fqcn, aiken, List.copyOf(comps), null));
+            } else {
+                var permits = new java.util.ArrayList<String>();
+                for (var p : te.getPermittedSubclasses()) {
+                    walk(p);
+                    permits.add(render(p));
+                }
+                out.put(fqcn, new AikenBindingReader.JavaType(render(te.asType()), fqcn, aiken, null, List.copyOf(permits)));
+            }
+        }
+    }
+
+    /**
+     * The record components, in order, of the Java type {@code java} ({@code Pledges.Share}: a member of the contract
+     * {@code type}, by simple names), or null when it is not a record of the contract. A foreign type ({@code Feed.State}
+     * of an imported contract, binding {@code foreign}) is looked up in that contract's type.
+     */
+    private static List<AikenBindingReader.JavaComponent> components(TypeElement type, String java) {
+        String[] parts = java.split("\\.");
+        if (parts.length < 2 || !parts[0].equals(type.getSimpleName().toString())) return null;
+        Element cur = type;
+        for (int i = 1; i < parts.length; i++) {
+            Element next = null;
+            for (Element e : cur.getEnclosedElements()) {
+                if (e instanceof TypeElement te && te.getSimpleName().contentEquals(parts[i])) next = te;
+            }
+            if (next == null) return null;
+            cur = next;
+        }
+        if (cur.getKind() != ElementKind.RECORD) return null;
+        return Records.components((TypeElement) cur).stream()
+                .map(rc -> new AikenBindingReader.JavaComponent(rc.getSimpleName().toString(), render(rc.asType()))).toList();
+    }
+
+    /** A type as ContractReader renders it (simple names, nested types dotted, type arguments): the binding's types keys. */
+    static String render(javax.lang.model.type.TypeMirror t) {
+        return switch (t.getKind()) {
+            case BOOLEAN -> "boolean";
+            case LONG -> "long";
+            case INT -> "int";
+            case BYTE -> "byte";
+            case ARRAY -> render(((javax.lang.model.type.ArrayType) t).getComponentType()) + "[]";
+            case DECLARED -> {
+                var d = (javax.lang.model.type.DeclaredType) t;
+                var chain = new java.util.ArrayList<String>();
+                Element cur = d.asElement();
+                while (cur instanceof TypeElement te) {
+                    chain.add(0, te.getSimpleName().toString());
+                    cur = te.getEnclosingElement();
+                }
+                String text = String.join(".", chain);
+                if (!d.getTypeArguments().isEmpty()) {
+                    var args = new java.util.ArrayList<String>();
+                    for (var a : d.getTypeArguments()) args.add(render(a));
+                    text += "<" + String.join(", ", args) + ">";
+                }
+                yield text;
+            }
+            default -> t.toString();
+        };
+    }
+
+    /** Parses a binding file's bytes, refusing (JSC1405) one that is not the binding {@code sha256} names. */
+    private static AikenBindingReader.Binding binding(byte[] bytes, String sha256, String fqcn, String where) {
+        String actual = AikenBindingReader.sha256(bytes);
+        if (!actual.equals(sha256)) {
+            throw new AikenException(AikenBackend.BINDING, "the binding file " + where + " (sha256 " + actual + ") is not the one the generated"
+                    + " Java of " + fqcn + " was written with (" + sha256 + "): stale output of an earlier generateJsc; regenerate");
+        }
+        try {
+            return AikenBindingReader.parse(bytes);
+        } catch (IllegalArgumentException e) {
+            throw new AikenException(AikenBackend.BINDING, "the binding file " + where + ": " + e.getMessage());
+        }
+    }
+
+    /**
+     * Checks {@code bytes}, the dsl-emitted module at {@code path} ({@code lib/<module>/types.ak}), against the hash the
+     * binding {@code b} records for it (JSC1405 when it differs).
+     */
+    public static void checkModule(AikenBindingReader.Binding b, String path, byte[] bytes, String where) {
+        String want = b.files().get(path.substring(path.lastIndexOf('/') + 1));
+        // Both hashes are required (the reader refuses a binding without them; review C4): never skip the comparison.
+        if (want == null || !want.equals(AikenBindingReader.sha256(bytes))) {
+            throw new AikenException(AikenBackend.BINDING, "the Aiken module " + where + " is not the one the binding of " + b.contract()
+                    + " was written with: stale output; regenerate");
+        }
+    }
+
+    /**
+     * One Aiken project for {@code contracts}: their dsl modules and validators, with the support library and stdlib.
+     * Each contract's modules are checked again against its binding ({@link #checkModules}): a {@link Prepared} built by
+     * hand, not by {@link #prepare}, cannot bring a stale module, or a file of its own, into the project.
+     */
+    public static AikenProject project(List<Prepared> contracts) {
+        var builder = AikenProject.builder("joust/contracts");
+        for (Prepared p : contracts) {
+            builder.files(checkModules(p.binding(), p.libFiles()));
+            builder.file(p.validator().path(), p.validator().source());
+        }
+        return builder.build();
+    }
+
+    /**
+     * The hand-off file and the build record of {@code p} from the compiled project's {@code blueprint}, after the static
+     * wire check (I1, JSC1404); {@code build} is the build's record (compiler, stdlib, support library, trace level),
+     * whose script hash is replaced by the contract's.
+     */
+    public static Attached attach(Prepared p, Blueprint blueprint, BuildRecord build) {
+        String name = p.validator().blueprintName();
+        Blueprint.Validator v;
+        try {
+            v = blueprint.validator(name);
+        } catch (IllegalArgumentException e) {
+            throw new AikenException(AikenException.BUILD, "the blueprint has no validator " + name + " for " + p.fqcn() + ": " + e.getMessage(), e);
+        }
+        AikenWireCheck.check(blueprint, name, p.generated().descriptionJson(), p.binding(), p.validator().lifecycle(), p.validator().calls());
+        var record = new BuildRecord(build.compilerVersion(), build.compilerSha256(), build.stdlibVersion(), build.stdlibTreeHash(),
+                build.joustVersion(), build.supportTreeHash(), build.traceLevel(), v.hash());
+        return new Attached(ScriptHandOff.of(p.holder(), v), record, BuildRecord.resourcePath(p.packageName(), p.name()));
+    }
+}

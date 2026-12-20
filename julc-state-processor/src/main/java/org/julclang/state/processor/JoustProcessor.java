@@ -113,7 +113,7 @@ public class JoustProcessor extends AbstractProcessor {
             return;
         }
         if (marked) {
-            aiken.prepare(ir, origin, g.descriptionJson());
+            aiken.prepare(ir, origin, g);
         } else {
             aiken.checkUnmarked(ir, origin);
         }
