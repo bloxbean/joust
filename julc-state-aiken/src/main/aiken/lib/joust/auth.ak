@@ -4,6 +4,7 @@
 ////
 //// Part of the JOUST Aiken support library (ADR-0026 D4): shared by every generated contract, never contract-specific.
 
+use aiken/builtin
 use aiken/collection/list
 use aiken/collection/pairs
 use aiken/primitive/bytearray
@@ -80,6 +81,11 @@ pub fn authorized(
   action: Int,
   verifiers: List<ByteArray>,
 ) -> Bool {
+  // The constructor is decided on the data, as JuLC's switch decides it: a tag other than 0 and 1 fails (a `when` alone
+  // would take it for the last constructor). A credential from the params or a state is not checked before (#236 M1).
+  let d: Data = credential
+  let tag = builtin.fst_pair(builtin.un_constr_data(d))
+  expect tag == 0 || tag == 1
   when credential is {
     VerificationKey(key) -> list.has(self.extra_signatories, key)
     Script(hash) -> {

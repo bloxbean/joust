@@ -265,6 +265,20 @@ class AikenPlainPathEvaluationTest {
         assertFalse(j.traces().contains("Audit: authorized_0"), j.traces().toString());
     }
 
+    @Test
+    void audit_withAMalformedParamsCredential_getsTheSameVerdict() {
+        // Raw data (ADR-0026 M2, #236 M1): the validator decides the params credential's constructor as JuLC does. An
+        // unknown tag, a missing hash, or an extra field, in the params credential the arm authorises with.
+        for (PlutusData cred : List.of(PlutusData.constr(2, b(GOVERNOR)), PlutusData.constr(1), PlutusData.constr(0),
+                PlutusData.constr(1, b(GOVERNOR), b(GOVERNOR)), PlutusData.integer(1))) {
+            PlutusData p = params(1, cred);
+            EvalResult j = ValidatorTest.evaluate(julc, p, audit(p, approvals(3)));
+            EvalResult a = ValidatorTest.evaluate(aiken, p, audit(p, approvals(3)));
+            assertEquals(j.isSuccess(), a.isSuccess(), cred + ": JuLC " + j + " / Aiken " + a);
+            assertEquals(j.traces(), a.traces(), cred + ": " + a);
+        }
+    }
+
     // ------------------------------------------------------------------ the settling destroy
 
     @Test
