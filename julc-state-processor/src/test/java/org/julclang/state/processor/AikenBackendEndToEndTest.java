@@ -212,7 +212,7 @@ class AikenBackendEndToEndTest {
         assertTrue(Files.exists(simple) && Files.exists(qualified));
         assertEquals(Files.readString(simple), Files.readString(qualified));
         var record = BuildRecord.parse(Files.readString(out.resolve(BuildRecord.resourcePath("t.aiken", "Counter2"))));
-        assertEquals("silent", record.traceLevel());
+        assertEquals("compact", record.traceLevel());
 
         // The script loads through ValidatorScripts, and its hash is the blueprint's.
         var blueprint = Blueprint.parse(Files.readString(b.project().resolve("plutus.json")));

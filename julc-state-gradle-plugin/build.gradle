@@ -164,7 +164,7 @@ def hostSpecRepo = tasks.register('hostSpecTestRepository', Sync) {
         }
     }
     into layout.buildDirectory.dir('host-spec-test-repository')
-    for (String suffix : ['api', 'processor', 'runtime', 'verifier', 'serve', 'host', 'server']) {
+    for (String suffix : ['api', 'processor', 'runtime', 'verifier', 'serve', 'host', 'server', 'aiken']) {
         def module = project(":julc-state-${suffix}")
         def artifact = "${module.name}-${module.version}"
         dependsOn "${module.path}:generatePomFileForMavenJavaPublication",

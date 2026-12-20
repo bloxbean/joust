@@ -1003,8 +1003,16 @@ public final class AikenValidatorGenerator {
                     a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
                     a.covered(id);
                 }
-                case "stateAddress" -> twin = "instance.is_state_address(output.address, policy)";
-                case "noRefScript" -> twin = "instance.has_no_reference_script(output)";
+                // JuLC's create computes one local, `shapeOk = isStateAddress(out.address(), policy) &&
+                // out.referenceScript().isEmpty()`, recorded under both ids: the reference script is read only when the
+                // address is the state address (#230 review round 4, Codex D8). One forced conjunct, both ids.
+                case "stateAddress" -> twin = createShapeHasRefScript()
+                        ? "instance.is_state_address(output.address, policy) && instance.has_no_reference_script(output)"
+                        : "instance.is_state_address(output.address, policy)";
+                case "noRefScript" -> {
+                    if (createShapeHasAddress()) a.covered(id);
+                    else twin = "instance.has_no_reference_script(output)";
+                }
                 case "true" -> {
                     if (init.hasCtx()) throw noTwin(CREATE, id);
                     a.covered(id);
@@ -1054,6 +1062,20 @@ public final class AikenValidatorGenerator {
             if (twin != null) a.conj(ch, twin, strict);
         }
         return "CreateInstance { " + String.join(", ", pattern) + " } -> {\n" + indent(a.body(), 2) + "}\n";
+    }
+
+    /** The create arm records both halves of JuLC's {@code shapeOk} (stateAddress, then noRefScript). */
+    private boolean createShapeHasRefScript() {
+        return recordedFor(CREATE).stream().anyMatch(ch -> ch.id().equals("noRefScript"));
+    }
+
+    private boolean createShapeHasAddress() {
+        var ids = recordedFor(CREATE).stream().map(ValidatorGenerator.Check::id).toList();
+        int a = ids.indexOf("stateAddress"), r = ids.indexOf("noRefScript");
+        if (a >= 0 && r >= 0 && a > r) {
+            throw new IllegalStateException("JOUST internal error (ADR-0026 I3): the create arm records noRefScript before stateAddress");
+        }
+        return a >= 0;
     }
 
     private String burnArm() {

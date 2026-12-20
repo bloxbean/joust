@@ -4,6 +4,7 @@
 ////
 //// Part of the JOUST Aiken support library (ADR-0026 D4): shared by every generated contract, never contract-specific.
 
+use aiken/builtin
 use aiken/collection/list
 use aiken/interval.{Finite, Interval, IntervalBound, NegativeInfinity}
 use cardano/transaction.{Transaction}
@@ -34,38 +35,79 @@ pub fn verify(
   payable: Bool,
   max_validity_ms: Int,
 ) -> Bool {
+  // JuLC computes each conjunct as a local, strictly and in this order, then joins them (#230 review round 4, Codex
+  // D10). Three of them can fail rather than answer False on malformed data: the signatory loop and the two bound
+  // reads. The bound reads are bound and forced here, so that each fails whatever an earlier conjunct answered, and the
+  // signatory loop is the `and`'s first conjunct, which is always evaluated; the others only compare the redeemer's
+  // integers (checked at the boundary), so the lazy `and` may order them as it likes. A refusal that fails is untraced
+  // whichever read fails first.
+  let signed = signed_by(self, ctx.caller)
+  let from_ok = starts_at(self.validity_range, ctx.valid_from)
+  expect forced(from_ok)
+  let to_ok = ends_at(self.validity_range, ctx.valid_to)
+  expect forced(to_ok)
   and {
-    signed_by(self, ctx.caller),
+    signed,
     if payable {
       ctx.received >= 0
     } else {
       ctx.received == 0
     },
     ctx.balance == balance,
-    starts_at(self.validity_range, ctx.valid_from),
-    ends_at(self.validity_range, ctx.valid_to),
+    from_ok,
+    to_ok,
     ctx.valid_to - ctx.valid_from <= max_validity_ms,
   }
+}
+
+/// True, once `x` is evaluated: `let v = e` then `expect forced(v)` computes `e` where it is written, whatever reads `v`
+/// later (Aiken's optimizer inlines a binding read once into the place it is read). A builtin's argument is evaluated
+/// where it is, and Aiken cannot fold `choose_data`; the value is only wrapped as Data and its tag inspected (the
+/// emitter's `j__seq`, review r2 on #229, E9).
+fn forced(x: Data) -> Bool {
+  builtin.choose_data(x, True, True, True, True, True)
+}
+
+/// The constructor of a bound's type, `(tag, fields)`: NegativeInfinity is 0, Finite 1 (its time the one field),
+/// PositiveInfinity 2. Fails on data that is not a constructor, as JuLC's switch does.
+fn bound_type(bound: IntervalBound) -> Pair<Int, List<Data>> {
+  let b: Data = bound.bound_type
+  builtin.un_constr_data(b)
+}
+
+/// Whether a bound type's constructor is Finite. JuLC's `switch` over `IntervalBoundType` fails on any constructor other
+/// than the three the ledger defines, where Aiken's `when` with a default arm answered it (#230 review round 4, Codex
+/// D10: a lower bound type `Constr 9 []` traced `ctxOk` on Aiken, nothing on JuLC). The fields are not read here.
+fn is_finite(c: Pair<Int, List<Data>>) -> Bool {
+  let tag = builtin.fst_pair(c)
+  if tag == 1 {
+    True
+  } else if tag == 0 || tag == 2 {
+    False
+  } else {
+    fail
+  }
+}
+
+/// A Finite bound type's time: its first field, an integer (read only after `is_finite`, as JuLC's `case Finite f`).
+fn finite_time(c: Pair<Int, List<Data>>) -> Int {
+  builtin.un_i_data(builtin.head_list(builtin.snd_pair(c)))
 }
 
 /// A finite, inclusive lower bound equal to `t` (Conway: lower bounds are closed).
 ///
 /// JuLC twin: ValidatorGenerator's `startsAt(range, t)`.
 pub fn starts_at(range: Interval, t: Int) -> Bool {
-  when range.lower_bound.bound_type is {
-    Finite(from) -> from == t && range.lower_bound.is_inclusive
-    _ -> False
-  }
+  let c = bound_type(range.lower_bound)
+  is_finite(c) && finite_time(c) == t && range.lower_bound.is_inclusive
 }
 
 /// A finite, exclusive upper bound equal to `t` (Conway: `invalidHereafter` is open).
 ///
 /// JuLC twin: ValidatorGenerator's `endsAt(range, t)`.
 pub fn ends_at(range: Interval, t: Int) -> Bool {
-  when range.upper_bound.bound_type is {
-    Finite(to) -> to == t && !range.upper_bound.is_inclusive
-    _ -> False
-  }
+  let c = bound_type(range.upper_bound)
+  is_finite(c) && finite_time(c) == t && !range.upper_bound.is_inclusive
 }
 
 /// The validity interval has a finite lower bound at or after `t` (`@ValidAfter`, `after <field>` in `.jsc`). An
@@ -73,10 +115,8 @@ pub fn ends_at(range: Interval, t: Int) -> Bool {
 ///
 /// JuLC twin: ValidatorGenerator's `startsAtOrAfter(range, t)`.
 pub fn starts_at_or_after(range: Interval, t: Int) -> Bool {
-  when range.lower_bound.bound_type is {
-    Finite(from) -> from >= t
-    _ -> False
-  }
+  let c = bound_type(range.lower_bound)
+  is_finite(c) && finite_time(c) >= t
 }
 
 /// The validity interval has a finite upper bound at or before `t` (`@ValidBefore`, `before <field>` in `.jsc`). An
@@ -84,10 +124,8 @@ pub fn starts_at_or_after(range: Interval, t: Int) -> Bool {
 ///
 /// JuLC twin: ValidatorGenerator's `endsAtOrBefore(range, t)`.
 pub fn ends_at_or_before(range: Interval, t: Int) -> Bool {
-  when range.upper_bound.bound_type is {
-    Finite(to) -> to <= t
-    _ -> False
-  }
+  let c = bound_type(range.upper_bound)
+  is_finite(c) && finite_time(c) <= t
 }
 
 /// The transaction is signed by `key` (`@SignedBy`, `only <field>` in `.jsc`).
@@ -151,6 +189,29 @@ test ends_at_or_before_compares_a_finite_end() {
     !ends_at_or_before(range(closed(10), open(21)), 20),
     !ends_at_or_before(range(closed(10), interval.everything.upper_bound), 20),
   }
+}
+
+test is_finite_reads_the_three_ledger_tags() {
+  and {
+    !is_finite(builtin.un_constr_data(builtin.constr_data(0, []))),
+    is_finite(
+      builtin.un_constr_data(builtin.constr_data(1, [builtin.i_data(5)])),
+    ),
+    !is_finite(builtin.un_constr_data(builtin.constr_data(2, []))),
+    // Only the tag is read: fields a constructor does not have, or without the one it has.
+    !is_finite(
+      builtin.un_constr_data(builtin.constr_data(0, [builtin.i_data(7)])),
+    ),
+    is_finite(builtin.un_constr_data(builtin.constr_data(1, []))),
+  }
+}
+
+test is_finite_fails_on_another_tag() fail {
+  is_finite(builtin.un_constr_data(builtin.constr_data(3, []))) || True
+}
+
+test is_finite_fails_on_tag_nine() fail {
+  is_finite(builtin.un_constr_data(builtin.constr_data(9, []))) || True
 }
 
 const caller = #"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
