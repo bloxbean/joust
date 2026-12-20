@@ -41,6 +41,8 @@ class AikenReaderAllowListTest {
     static final String JSC = "not transaction data: a transition reads its state, arguments, params and Ctx (the .jsc semantics' values), never"
             + " the transaction; ";
 
+    static final String FIXTURE = "not transaction data: a private test fixture, called only by its module's tests: ";
+
     static final Map<String, String> ALLOW = new LinkedHashMap<>();
 
     static void allow(String key, String why) {
@@ -114,6 +116,19 @@ class AikenReaderAllowListTest {
                 + " Constr 1: the same emptiness test of the same field list, no element decoded on either");
         allow("lib/joust/value.ak|wire_policies|[]:if ( first || builtin.less_than_bytearray(prev, p) ) && ts != [] {", "ValueAdapter's wire"
                 + " check: a policy's token list is non-empty and is folded by check_tokens in the same branch (consumed)");
+        // Private test fixtures (#234 final pass D54: the scan reads every declaration but the tests): not pub, defined
+        // among the module's tests, called only by them; each builds a transaction or a value and reads none.
+        allow("lib/joust/context.ak|signed|cardano/transaction.placeholder", FIXTURE + "a Transaction for the signature and interval tests");
+        allow("lib/joust/instance.ak|holding|cardano/assets.from_lovelace", FIXTURE + "the state output's value for the lifecycle tests");
+        allow("lib/joust/instance.ak|holding|cardano/assets.add", FIXTURE + "the state output's value for the lifecycle tests");
+        allow("lib/joust/instance.ak|spending|cardano/transaction.placeholder", FIXTURE + "a Transaction spending the state for the lifecycle tests");
+        allow("lib/joust/payout.ak|paying|cardano/assets.from_lovelace", FIXTURE + "a payout output for the paid tests");
+        allow("lib/joust/auth.ak|signed_by|cardano/transaction.placeholder", FIXTURE + "a Transaction for the quorum tests");
+        allow("lib/joust/auth.ak|withdrawing|cardano/transaction.placeholder", FIXTURE + "a Transaction for the authorization tests");
+        allow("lib/joust/reads.ak|at|aiken/collection/list.foldl", FIXTURE + "a reference input's value, folded from the test's literal tokens");
+        allow("lib/joust/reads.ak|at|cardano/assets.from_lovelace", FIXTURE + "a reference input's value for the foreign-state tests");
+        allow("lib/joust/reads.ak|at|cardano/assets.add", FIXTURE + "a reference input's value for the foreign-state tests");
+        allow("lib/joust/reads.ak|reading|cardano/transaction.placeholder", FIXTURE + "a Transaction for the foreign-state tests");
         // generated validators
         allow("validators|*|aiken/collection/list.foldl", VG + "493 ContextsLib.findOwnInput (julc-stdlib ContextsLib.java:145): every input read, the last match kept, as the fold");
         allow("validators|*|[]:let paid = payouts == [] || payout.paid(self.outputs, own.output_reference, payouts)", VG + "1888 payouts.isEmpty()"
@@ -159,94 +174,239 @@ class AikenReaderAllowListTest {
         assertEquals(List.of(), problems, "ADR-0026 D10 rule 9 (static reader allow-list)");
     }
 
-    static final Pattern USE = Pattern.compile("^use\\s+([a-z0-9_]+(?:/[a-z0-9_]+)*)(?:\\.\\{([^{}]*)\\})?(?:\\s+as\\s+([a-z_][a-z0-9_]*))?\\s*$");
-    static final Pattern ITEM = Pattern.compile("^([A-Za-z_][A-Za-z0-9_]*)(?:\\s+as\\s+([A-Za-z_][A-Za-z0-9_]*))?$");
-    static final Pattern QUALIFIED = Pattern.compile("(?<![\\w.])([a-z_][a-z0-9_]*)\\.([a-z_][a-z0-9_]*)\\b");
+    /** A token of an Aiken source: an identifier, a number, a string, or an operator or punctuation. */
+    record Tok(String text, int line, char kind) {   // kind: 'i' identifier, 'n' number, 's' string, 'p' punctuation
+        boolean is(String t) {
+            return kind != 's' && text.equals(t);
+        }
+    }
+
+    static final Pattern ITEM_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+    static final Pattern MODULE_PART = Pattern.compile("[a-z][a-z0-9_]*");
+    static final List<String> OPS = List.of("==", "!=", "|>", "->", "..", "<=", ">=", "&&", "||", "<-");
 
     /**
-     * The reader sites of one Aiken file (#234 final pass D45): imports resolved to canonical {@code module.function}
-     * identities (a module alias, an unqualified import and its {@code as} alias, an import over several lines), and every
-     * reference to a reading function, called or not (a function passed as a value is read through it as well). A form the
-     * scanner does not understand (an import it cannot parse, an indented {@code use}, an unclosed import list) is a
+     * Aiken source as tokens (#234 final pass D54): line comments dropped, strings ({@code "…"}, {@code @"…"},
+     * {@code #"…"}) kept whole, whitespace of any kind between tokens. An unterminated string is a problem.
+     */
+    static List<Tok> tokens(String rel, String text, List<String> problems) {
+        var out = new java.util.ArrayList<Tok>();
+        int line = 1, i = 0, n = text.length();
+        while (i < n) {
+            char c = text.charAt(i);
+            if (c == '\n') { line++; i++; continue; }
+            if (Character.isWhitespace(c)) { i++; continue; }
+            if (c == '/' && i + 1 < n && text.charAt(i + 1) == '/') {
+                while (i < n && text.charAt(i) != '\n') i++;
+                continue;
+            }
+            if (c == '"' || (c == '@' || c == '#') && i + 1 < n && text.charAt(i + 1) == '"') {
+                int s = i, l = line;
+                i += c == '"' ? 1 : 2;
+                while (i < n && text.charAt(i) != '"') {
+                    if (text.charAt(i) == '\\') i++;
+                    else if (text.charAt(i) == '\n') line++;
+                    i++;
+                }
+                if (i >= n) {
+                    problems.add("rule 9: an unterminated string the scanner does not read: " + rel + ":" + l);
+                    return out;
+                }
+                i++;
+                out.add(new Tok(text.substring(s, i), l, 's'));
+                continue;
+            }
+            if (Character.isLetter(c) || c == '_') {
+                int s = i;
+                while (i < n && (Character.isLetterOrDigit(text.charAt(i)) || text.charAt(i) == '_')) i++;
+                out.add(new Tok(text.substring(s, i), line, 'i'));
+                continue;
+            }
+            if (Character.isDigit(c)) {
+                int s = i;
+                while (i < n && (Character.isLetterOrDigit(text.charAt(i)) || text.charAt(i) == '_')) i++;
+                out.add(new Tok(text.substring(s, i), line, 'n'));
+                continue;
+            }
+            String two = i + 1 < n ? text.substring(i, i + 2) : "";
+            if (OPS.contains(two)) {
+                out.add(new Tok(two, line, 'p'));
+                i += 2;
+                continue;
+            }
+            out.add(new Tok(String.valueOf(c), line, 'p'));
+            i++;
+        }
+        return out;
+    }
+
+    /**
+     * The reader sites of one Aiken file (#234 final pass D45, D54). The file is read as tokens; its top-level
+     * declarations are scanned wherever they stand (a {@code test} or {@code bench} declaration is skipped as a whole,
+     * structurally; a comment marks nothing). Imports are resolved to canonical {@code module.function} identities (a
+     * module alias, an unqualified import and its {@code as} alias, an import over several lines, any whitespace), and
+     * every reference to a reading function counts, called or not (a function passed as a value is read through it as
+     * well), as does every comparison with {@code []} in either operand order. A form the scanner does not understand (an
+     * import it cannot parse, a {@code use} inside a declaration, unbalanced brackets, an unterminated string) is a
      * problem: the scan fails closed.
      */
     static void scan(String file, String rel, String text, Map<String, TreeSet<String>> found, List<String> problems) {
+        List<Tok> t = tokens(rel, text, problems);
         String[] lines = text.split("\n", -1);
         var modules = new LinkedHashMap<String, String>();   // module alias -> module
         var values = new LinkedHashMap<String, String>();    // unqualified local name -> module.function
-        var useLines = new java.util.HashSet<Integer>();
-        for (int i = 0; i < lines.length; i++) {
-            String l = lines[i].replaceAll("//.*", "");
-            if (!l.strip().startsWith("use ")) continue;
-            if (!l.startsWith("use ")) {
-                problems.add("rule 9: an indented use the scanner does not read: " + rel + ":" + (i + 1));
-                continue;
-            }
-            int start = i;
-            var stmt = new StringBuilder(l.strip());
-            if (l.contains("{") && !l.contains("}")) {
-                while (++i < lines.length && !lines[i].contains("}")) stmt.append(' ').append(lines[i].replaceAll("//.*", "").strip());
-                if (i >= lines.length) {
-                    problems.add("rule 9: an import list without its closing brace: " + rel + ":" + (start + 1));
-                    break;
+        var skip = new java.util.BitSet(t.size());           // imports and test declarations
+        // Pass 1: the top-level structure (bracket depth), imports and test declarations.
+        int depth = 0;
+        for (int i = 0; i < t.size(); i++) {
+            Tok k = t.get(i);
+            if (k.kind() == 'p' && "{([".contains(k.text())) depth++;
+            else if (k.kind() == 'p' && "})]".contains(k.text())) {
+                if (--depth < 0) {
+                    problems.add("rule 9: an unbalanced " + k.text() + " the scanner does not read: " + rel + ":" + k.line());
+                    return;
                 }
-                stmt.append(' ').append(lines[i].replaceAll("//.*", "").strip());
-            }
-            for (int k = start; k <= i; k++) useLines.add(k);
-            Matcher m = USE.matcher(stmt.toString().replaceAll("\\s+", " ").replace("{ ", "{").replace(" }", "}"));
-            if (!m.matches()) {
-                problems.add("rule 9: an import form the scanner does not read: " + rel + ":" + (start + 1) + " (" + stmt + ")");
-                continue;
-            }
-            String mod = m.group(1);
-            modules.put(m.group(3) != null ? m.group(3) : mod.substring(mod.lastIndexOf('/') + 1), mod);
-            if (m.group(2) != null) {
-                for (String item : m.group(2).split(",")) {
-                    item = item.strip();
-                    if (item.isEmpty()) continue;
-                    Matcher it = ITEM.matcher(item);
-                    if (!it.matches()) {
-                        problems.add("rule 9: an imported name the scanner does not read: " + rel + ":" + (start + 1) + " (" + item + ")");
-                        continue;
-                    }
-                    if (Character.isLowerCase(it.group(1).charAt(0)) || it.group(1).charAt(0) == '_') {
-                        values.put(it.group(2) != null ? it.group(2) : it.group(1), mod + "." + it.group(1));
-                    }
+            } else if (k.is("use") && k.kind() == 'i') {
+                if (depth != 0) {
+                    problems.add("rule 9: a use inside a declaration the scanner does not read: " + rel + ":" + k.line());
+                    continue;
                 }
+                int j = use(rel, t, i, modules, values, problems);
+                if (j < 0) return;
+                skip.set(i, j);
+                i = j - 1;
+            } else if (depth == 0 && k.kind() == 'i' && (k.is("test") || k.is("bench")) && (i == 0 || !t.get(i - 1).is("."))) {
+                // The declaration's body: the first { outside its parentheses, to its matching }.
+                int j = i + 1, paren = 0;
+                while (j < t.size() && !(paren == 0 && t.get(j).is("{"))) {
+                    if (t.get(j).is("(") || t.get(j).is("[")) paren++;
+                    if (t.get(j).is(")") || t.get(j).is("]")) paren--;
+                    j++;
+                }
+                int d = 0;
+                for (; j < t.size(); j++) {
+                    if (t.get(j).is("{")) d++;
+                    if (t.get(j).is("}") && --d == 0) break;
+                }
+                if (j >= t.size()) {
+                    problems.add("rule 9: a test declaration without its body's closing brace: " + rel + ":" + k.line());
+                    return;
+                }
+                skip.set(i, j + 1);
+                i = j;
             }
         }
-        boolean test = false;
+        if (depth != 0) {
+            problems.add("rule 9: unbalanced brackets the scanner does not read: " + rel);
+            return;
+        }
+        // Pass 2: the references in every declaration kept.
         String fn = "?";
-        for (int i = 0; i < lines.length; i++) {
-            String l = lines[i];
-            if (l.startsWith("// ---- tests")) break;
-            if (useLines.contains(i)) continue;
-            if (l.startsWith("test ")) test = true;
-            if (test) {
-                if (l.equals("}")) test = false;
-                continue;
-            }
-            Matcher f = Pattern.compile("^(?:pub )?fn (\\w+)").matcher(l);
-            if (f.find()) fn = f.group(1);
-            String code = l.replaceAll("//.*", "");
-            String where = rel + ":" + (i + 1);
+        depth = 0;
+        for (int i = 0; i < t.size(); i++) {
+            if (skip.get(i)) continue;
+            Tok k = t.get(i);
+            if (k.kind() == 'p' && "{([".contains(k.text())) depth++;
+            if (k.kind() == 'p' && "})]".contains(k.text())) depth--;
+            if (depth == 0 && k.is("fn") && i + 1 < t.size() && t.get(i + 1).kind() == 'i') fn = t.get(i + 1).text();
+            String where = rel + ":" + k.line();
             String owner = file.startsWith("lib/joust/") ? fn : "*";
-            Matcher c = QUALIFIED.matcher(code);
-            while (c.find()) {
-                String mod = modules.get(c.group(1));
-                if (mod != null && reads(mod)) found.computeIfAbsent(file + "|" + owner + "|" + mod + "." + c.group(2), k -> new TreeSet<>()).add(where);
-            }
-            for (var e : values.entrySet()) {
-                String canonical = e.getValue();
-                if (!reads(canonical.substring(0, canonical.lastIndexOf('.')))) continue;
-                if (Pattern.compile("(?<![\\w.])" + Pattern.quote(e.getKey()) + "\\b(?!\\s*:)").matcher(code).find()) {
-                    found.computeIfAbsent(file + "|" + owner + "|" + canonical, k -> new TreeSet<>()).add(where);
+            boolean afterDot = i > 0 && t.get(i - 1).is(".");
+            if (k.kind() == 'i' && !afterDot && i + 2 < t.size() && t.get(i + 1).is(".") && t.get(i + 2).kind() == 'i') {
+                String mod = modules.get(k.text());
+                String member = t.get(i + 2).text();
+                if (mod != null && reads(mod) && Character.isLowerCase(member.charAt(0)) || mod != null && reads(mod) && member.charAt(0) == '_') {
+                    found.computeIfAbsent(file + "|" + owner + "|" + mod + "." + member, x -> new TreeSet<>()).add(where);
                 }
             }
-            if (Pattern.compile("(==|!=)\\s*\\[\\]").matcher(code).find()) {
-                found.computeIfAbsent(file + "|" + owner + "|[]:" + code.strip(), k -> new TreeSet<>()).add(where);
+            if (k.kind() == 'i' && !afterDot && values.containsKey(k.text()) && !(i + 1 < t.size() && t.get(i + 1).is(":"))) {
+                String canonical = values.get(k.text());
+                if (reads(canonical.substring(0, canonical.lastIndexOf('.')))) {
+                    found.computeIfAbsent(file + "|" + owner + "|" + canonical, x -> new TreeSet<>()).add(where);
+                }
+            }
+            boolean cmp = k.is("==") || k.is("!=");
+            boolean emptyAfter = cmp && i + 2 < t.size() && t.get(i + 1).is("[") && t.get(i + 2).is("]");
+            boolean emptyBefore = cmp && i >= 2 && t.get(i - 2).is("[") && t.get(i - 1).is("]");
+            if (emptyAfter || emptyBefore) {
+                String code = k.line() - 1 < lines.length ? lines[k.line() - 1] : "";
+                int comment = commentStart(code);
+                found.computeIfAbsent(file + "|" + owner + "|[]:" + (comment < 0 ? code : code.substring(0, comment)).strip(),
+                        x -> new TreeSet<>()).add(where);
             }
         }
+    }
+
+    /** The column a line comment starts at in {@code line}, outside strings, or -1. */
+    static int commentStart(String line) {
+        boolean str = false;
+        for (int i = 0; i + 1 < line.length(); i++) {
+            char c = line.charAt(i);
+            if (str && c == '\\') i++;
+            else if (c == '"') str = !str;
+            else if (!str && c == '/' && line.charAt(i + 1) == '/') return i;
+        }
+        return -1;
+    }
+
+    /**
+     * One {@code use} at token {@code i}: {@code use a/b/c}, then {@code .{items}} and {@code as alias}, each optional;
+     * an item is {@code name} or {@code name as alias}, a trailing comma allowed. Returns the index after the statement,
+     * or -1 (a problem recorded) when the form is not one of these.
+     */
+    static int use(String rel, List<Tok> t, int i, Map<String, String> modules, Map<String, String> values, List<String> problems) {
+        int line = t.get(i).line(), j = i + 1;
+        var mod = new StringBuilder();
+        while (true) {
+            if (j >= t.size() || !MODULE_PART.matcher(t.get(j).text()).matches() || t.get(j).kind() != 'i') return fail(rel, line, "a module path", problems);
+            mod.append(t.get(j++).text());
+            if (j < t.size() && t.get(j).is("/")) {
+                mod.append('/');
+                j++;
+            } else break;
+        }
+        String module = mod.toString();
+        var items = new java.util.ArrayList<String[]>();
+        if (j < t.size() && t.get(j).is(".")) {
+            if (j + 1 >= t.size() || !t.get(j + 1).is("{")) return fail(rel, line, "an import list", problems);
+            j += 2;
+            while (true) {
+                if (j >= t.size()) return fail(rel, line, "an import list without its closing brace", problems);
+                if (t.get(j).is("}")) { j++; break; }
+                Tok name = t.get(j);
+                if (name.kind() != 'i' || !ITEM_NAME.matcher(name.text()).matches()) return fail(rel, line, "an imported name", problems);
+                String alias = null;
+                j++;
+                if (j < t.size() && t.get(j).is("as")) {
+                    if (j + 1 >= t.size() || t.get(j + 1).kind() != 'i') return fail(rel, line, "an imported name's alias", problems);
+                    alias = t.get(j + 1).text();
+                    j += 2;
+                }
+                items.add(new String[]{name.text(), alias});
+                if (j < t.size() && t.get(j).is(",")) j++;
+                else if (!(j < t.size() && t.get(j).is("}"))) return fail(rel, line, "a separator in an import list", problems);
+            }
+        }
+        String alias = module.substring(module.lastIndexOf('/') + 1);
+        if (j < t.size() && t.get(j).is("as")) {
+            if (j + 1 >= t.size() || t.get(j + 1).kind() != 'i' || !MODULE_PART.matcher(t.get(j + 1).text()).matches()) {
+                return fail(rel, line, "a module alias", problems);
+            }
+            alias = t.get(j + 1).text();
+            j += 2;
+        }
+        // The statement ends here: the next token starts another declaration, on a later line.
+        if (j < t.size() && t.get(j).line() == t.get(j - 1).line()) return fail(rel, line, "the end of the import", problems);
+        modules.put(alias, module);
+        for (String[] it : items) {
+            if (Character.isLowerCase(it[0].charAt(0)) || it[0].charAt(0) == '_') values.put(it[1] != null ? it[1] : it[0], module + "." + it[0]);
+        }
+        return j;
+    }
+
+    static int fail(String rel, int line, String what, List<String> problems) {
+        problems.add("rule 9: an import form the scanner does not read (" + what + "): " + rel + ":" + line);
+        return -1;
     }
 
     // ---- the scanner's own cases (#234 final pass D45): aliases, multiline imports, indirect references, fail closed
@@ -307,8 +467,86 @@ class AikenReaderAllowListTest {
 
     @Test
     void importFormsTheScannerDoesNotRead_failClosed() {
-        for (String text : List.of("use aiken/collection/list.{any as}\n", "  use aiken/collection/list\n",
+        for (String text : List.of("use aiken/collection/list.{any as}\n", "use aiken/collection/list.{any all}\n",
                 "use aiken/collection/list.{\n  any,\n", "use aiken/collection/list.{any}.{all}\n", "use Aiken/List\n")) {
+            var problems = new java.util.ArrayList<String>();
+            scanned(text, problems);
+            assertFalse(problems.isEmpty(), "not refused: " + text);
+        }
+    }
+
+    @Test
+    void aFunctionAfterTheTests_isScanned_andEachTestIsSkippedWhole() {
+        // #234 final pass D54: no comment ends the scan; test declarations are skipped structurally, wherever they stand.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                use aiken/collection/list
+
+                // ---- tests
+
+                test reads_in_a_test() {
+                  list.any([1], fn(x) { x > 0 })
+                }
+
+                test fails_with_braces() fail {
+                  let f = fn(x) { list.all(x, fn(y) { y > 0 }) }
+                  f([])
+                }
+
+                pub fn good(xs: List<Int>) -> Bool {
+                  list.any(xs, fn(x) { x > 0 })
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|good|aiken/collection/list.any"), found.keySet());
+    }
+
+    @Test
+    void anEmptyListComparison_isASite_inEitherOperandOrder() {
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                pub fn left(xs: List<Int>) -> Bool {
+                  [] == xs
+                }
+
+                pub fn right(xs: List<Int>) -> Bool {
+                  xs != [] // a comment
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|left|[]:[] == xs", "lib/joust/instance.ak|right|[]:xs != []"), found.keySet());
+    }
+
+    @Test
+    void importsAndReferences_areReadWhateverTheirWhitespace() {
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("use\taiken/collection/list\nuse aiken/collection/pairs . { get_first }\n\n"
+                + "pub fn check(xs: List<Int>, ps: Pairs<Int, Int>) -> Bool {\n  list .any(xs, fn(x) { x > 0 }) && list.\n    all(xs, fn(x) { x > 0 })"
+                + " && get_first(ps, 1) == Some(1)\n}\n", problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|check|aiken/collection/list.any", "lib/joust/instance.ak|check|aiken/collection/list.all",
+                "lib/joust/instance.ak|check|aiken/collection/pairs.get_first"), found.keySet());
+    }
+
+    @Test
+    void aStringOrACommentHoldsNoSite() {
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                use aiken/collection/list
+
+                pub fn check() -> ByteArray {
+                  // list.any(xs, f)
+                  @"list.any [] == x // not code"
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of(), found.keySet());
+    }
+
+    @Test
+    void unbalancedSourceAndAnUnterminatedString_failClosed() {
+        for (String text : List.of("pub fn f() {\n  [1, 2\n}\n", "pub fn f() {\n  @\"open\n}\n", "pub fn f() {\n  use aiken/collection/list\n}\n",
+                "test t() {\n  True\n")) {
             var problems = new java.util.ArrayList<String>();
             scanned(text, problems);
             assertFalse(problems.isEmpty(), "not refused: " + text);

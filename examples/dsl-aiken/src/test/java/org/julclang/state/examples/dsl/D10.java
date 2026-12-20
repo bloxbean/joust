@@ -161,18 +161,20 @@ final class D10 {
         for (var e : kinds.entrySet()) {
             int[] n = e.getValue();
             Exemption x = exempt.get(e.getKey());
-            // A kind whose kills are all trace or boundary kills counts as killed only when each of those mutants is a
-            // confirmed member of a group killed by a verdict (rule 3, r6).
-            var weak = all.stream().filter(id -> kind(id).equals(e.getKey()) && (trace.contains(id) || boundary.contains(id))).toList();
+            // A kind whose kills are all trace or boundary kills counts as killed only when each of its mutants is a
+            // confirmed member of a group killed by a verdict (rule 3, r6): every mutant of the kind, the surviving ones
+            // (listed equivalents) included, not only the ones a trace or a unit test killed (#234 final pass D53).
+            boolean weak = n[1] == 0 && n[2] + n[3] > 0;
+            var inventory = all.stream().filter(id -> kind(id).equals(e.getKey())).toList();
             // A kind is also killed by rule 4's pair (a transition mutant breaking the contract-code mask, refused with the
             // check and accepted without it, both halves confirmed): the pair is the kind's rule-1 kill. Membership of an
             // ordinary group is not: it confirms that mutant alone (#234 final pass D42).
-            boolean paired = all.stream().anyMatch(id -> kind(id).equals(e.getKey()) && pairKilled.contains(id));
-            boolean killed = n[1] > 0 || paired || (!weak.isEmpty() && confirmedMembers.containsAll(weak));
+            boolean paired = inventory.stream().anyMatch(pairKilled::contains);
+            boolean killed = n[1] > 0 || paired || (weak && confirmedMembers.containsAll(inventory));
             if (!killed && x == null) {
                 if (n[2] + n[3] == 0) problems.add("F21: the kind " + e.getKey() + " has no kill (" + n[0] + " mutants)");
-                else problems.add("rule 3: the kind " + e.getKey() + " is killed only by trace or boundary kills, and these are not confirmed"
-                        + " members of a group killed by a verdict: " + weak.stream().filter(id -> !confirmedMembers.contains(id)).toList());
+                else problems.add("rule 3: the kind " + e.getKey() + " is killed only by trace or boundary kills, and these of its mutants are"
+                        + " not confirmed members of a group killed by a verdict: " + inventory.stream().filter(id -> !confirmedMembers.contains(id)).toList());
             }
             if (x != null && killed) problems.add("F22: the exemption of " + e.getKey() + " is stale: the kind is killed");
             if (x != null && x.why() == Exempt.REDECODE) {
