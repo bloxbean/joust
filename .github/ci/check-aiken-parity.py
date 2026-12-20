@@ -10,7 +10,18 @@ their .jsc sites: the default build traces the transition `require` keys, the tr
 With --leg: `:julc-state-toolchain:aikenLegTest` ran its test with no failure or skip, and the four-way tests ran with
 the Aiken leg on (none aborted or skipped), reaching it with a non-zero number of contexts.
 
+With mutants, ADR-0026 D10 as tightened by #226 F21/F22: the D10 line is there (kills by a verdict, by a trace class and by a
+support-library unit test reported apart; every group mutant killed by a verdict) and no D10 problem was printed (a kind with no kill, a citation
+of a check not killed by a verdict, a stale entry or exemption, a group not killed).
+
+ADR-0026 D10 rule 8 (r6, the raw-context differential): the run's "raw:" line is there, with edited contexts on every
+list a helper reads (RAW_LISTS), none accepted by the Aiken validator alone and no RAW PROBLEM; with --leg, the same for
+the four-way leg's line. Rule 9 (the static reader allow-list): its line is there with no problem.
+
+With --milestone-exit (F22): no pending list (`d10-pending*.txt`, anywhere but build and node_modules) has an entry.
+
     check-aiken-parity.py [--traced] [--no-mutants] [--root DIR]
+    check-aiken-parity.py --milestone-exit [--root DIR]
     check-aiken-parity.py --leg [--root DIR]
 
 Its tests: scripts/test/aiken_parity_test.py.
@@ -29,7 +40,19 @@ MUTATION = re.compile(r'^\s*\[aiken mutants\] (\d+) mutants, (\d+) killed, (\d+)
 MUTATION_START = re.compile(r'\[aiken mutants\] \d+ mutants, ')
 # The contracts the four-way Aiken leg must reach, each with accepted and refused contexts and no mismatch (C21).
 LEG_CONTRACTS = {'Branches', 'Counter2', 'Escrow', 'Oracle', 'Pledges', 'Vault', 'Vectors'}
+# ADR-0026 D10 rule 8 (r6): the raw-context differential's summary, per list, and its problems.
+RAW_LISTS = ('inputs', 'reference inputs', 'outputs', 'signatories', 'mint', 'withdrawals', 'certificates', 'redeemers', 'votes',
+             'proposal procedures', 'datums')
+RAW = re.compile(r'\[aiken (parity|leg)\] raw: (\d+) edited contexts over (\d+) arms of (\d+) contracts; (\d+) accepted by the Aiken'
+                 r' validator alone; (\d+) refused by it alone in a D12 refuse-more class; (\d+) problems')
+RAW_LIST = re.compile(r'\[aiken (parity|leg)\]\s+raw list ([a-z ]+): (\d+) edits, (\d+) equal, (\d+) accepted by Aiken alone,'
+                      r' (\d+) refused by Aiken alone')
+RAW_PROBLEM = re.compile(r'\[aiken (parity|leg)\]\s+RAW PROBLEM: (.*)')
+RULE9 = re.compile(r'\[aiken parity\] rule 9: (\d+) reader sites, (\d+) allow-list entries, (\d+) problems')
 LEG_ROW = re.compile(r'\[aiken leg\]\s+(\w+): (\d+) contexts, each on both validators \((\d+) accepted, (\d+) refused;[^)]*\), mismatches (\d+)')
+D10 = re.compile(r'\[aiken mutants\] D10: (\d+) killed by a verdict, (\d+) by a trace class alone \(I8\), (\d+) by a support-library'
+                 r' unit test alone \(F21 boundary\); (\d+) group mutants, (\d+) killed by a verdict')
+D10_PROBLEM = re.compile(r'D10 PROBLEM: (.*)')
 
 
 def suites(directory):
@@ -49,6 +72,28 @@ def suites(directory):
 
 def simple(fqcn):
     return fqcn.rsplit('.', 1)[-1]
+
+
+def check_raw(out, who):
+    """D10 rule 8's problems in one run's output (`who`: parity or leg), and a summary fragment."""
+    m = next((x for x in RAW.finditer(out) if x.group(1) == who), None)
+    if not m:
+        return [f"rule 8: the raw-context differential's line is missing ([aiken {who}] raw:)"], "rule 8: no line"
+    edits, arms, contracts, aiken_only, refuse_more, problems_n = (int(m.group(i)) for i in range(2, 8))
+    problems = []
+    if edits == 0:
+        problems.append("rule 8: no edited context")
+    if aiken_only:
+        problems.append(f"rule 8: {aiken_only} edited contexts accepted by the Aiken validator alone")
+    lists = {x.group(2): int(x.group(3)) for x in RAW_LIST.finditer(out) if x.group(1) == who}
+    unreached = [l for l in RAW_LISTS if lists.get(l, 0) == 0]
+    if unreached:
+        problems.append(f"rule 8: no edited context for {unreached}")
+    listed = [x.group(2).strip() for x in RAW_PROBLEM.finditer(out) if x.group(1) == who]
+    if problems_n or listed:
+        problems.append(f"rule 8: {max(problems_n, len(listed))} problems" + (f" ({'; '.join(listed[:5])})" if listed else ""))
+    return problems, (f"rule 8: {edits} edited contexts over {arms} arms of {contracts} contracts, {aiken_only} accepted by Aiken alone,"
+                      f" {refuse_more} refused by it alone in a refuse-more class")
 
 
 def check_parity(root, traced=False, mutants=True):
@@ -91,6 +136,16 @@ def check_parity(root, traced=False, mutants=True):
 
     summary = (f"examples:dsl-aiken: {tests} tests, {failed} failed, {len(skipped)} skipped; Aiken legs: {legs} evaluations on"
                f" both validators, {mismatches} mismatches; {compared} trace classes compared")
+    raw_problems, raw_summary = check_raw(out, 'parity')
+    problems += raw_problems
+    summary += "; " + raw_summary
+    r9 = RULE9.search(out)
+    if not r9:
+        problems.append("rule 9: the reader allow-list's line is missing")
+    else:
+        summary += f"; rule 9: {r9.group(1)} reader sites"
+        if int(r9.group(1)) == 0 or int(r9.group(3)):
+            problems.append(f"rule 9: {r9.group(1)} reader sites, {r9.group(3)} problems")
     if mutants:
         m = MUTATION.search(out)
         if not m:
@@ -109,6 +164,17 @@ def check_parity(root, traced=False, mutants=True):
                 problems.append(f"mutants: {stillborn} did not compile")
             if broken:
                 problems.append(f"mutants: {broken} broken runs")
+        d10 = D10.search(out)
+        if not d10:
+            problems.append("the D10 line is missing (kills by verdict and by trace, group mutants)")
+        else:
+            verdicts, traces, boundary, groups, groups_killed = (int(d10.group(i)) for i in range(1, 6))
+            summary += (f"; D10: {verdicts} verdict kills, {traces} trace kills, {boundary} unit-test kills, {groups_killed} of {groups}"
+                        " group mutants killed by a verdict")
+            if groups_killed != groups:
+                problems.append(f"D10: {groups - groups_killed} group mutants not killed by a verdict")
+        for p in D10_PROBLEM.finditer(out):
+            problems.append("D10: " + p.group(1).strip())
     return problems, summary
 
 
@@ -142,12 +208,31 @@ def check_leg(root):
             problems.append(f"{c}: no row on the Aiken leg")
         elif r[1] == 0 or r[2] == 0 or r[3] != 0:
             problems.append(f"{c}: {r[1]} accepted, {r[2]} refused, {r[3]} mismatches on the Aiken leg")
-    return problems, f"aikenLegTest: {tests} tests, {failed} failed, {len(skipped)} skipped; {contexts} contexts on the Aiken leg"
+    raw_problems, raw_summary = check_raw(out, 'leg')
+    problems += raw_problems
+    return problems, (f"aikenLegTest: {tests} tests, {failed} failed, {len(skipped)} skipped; {contexts} contexts on the Aiken leg; "
+                      + raw_summary)
+
+
+def check_milestone_exit(root):
+    """#226 F22: at a milestone's exit every pending list is empty."""
+    problems, lists = [], 0
+    for f in sorted(glob.glob(os.path.join(root, '**/d10-pending*.txt'), recursive=True)):
+        rel = os.path.relpath(f, root)
+        if '/build/' in '/' + rel or 'node_modules' in rel:
+            continue
+        lists += 1
+        entries = [line for line in open(f, encoding='utf-8').read().splitlines() if line.strip() and not line.lstrip().startswith('#')]
+        if entries:
+            problems.append(f"{rel}: {len(entries)} pending entries (a milestone exits with none)")
+    return problems, f"milestone exit: {lists} pending lists, {len(problems)} not empty"
 
 
 def main(argv):
     root = argv[argv.index('--root') + 1] if '--root' in argv else '.'
-    if '--leg' in argv:
+    if '--milestone-exit' in argv:
+        problems, summary = check_milestone_exit(root)
+    elif '--leg' in argv:
         problems, summary = check_leg(root)
     else:
         problems, summary = check_parity(root, traced='--traced' in argv, mutants='--no-mutants' not in argv)

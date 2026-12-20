@@ -1,0 +1,265 @@
+package org.julclang.state.examples.dsl;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * ADR-0026 D10, as tightened by #226 F21 and F22: how the mutation run's survivors are explained.
+ *
+ * <ul>
+ *   <li><b>Kinds (F21.1).</b> Every check kind is killed at least once in the run: a recorded check id without its
+ *   name ({@code invariant:X} is {@code invariant}), a generated require by its {@code #kind}, a user require as
+ *   {@code require}, and each support-library conjunct on its own. A kind with no kill fails the run, unless it is
+ *   {@link #EXEMPT}: a ledger rule, an identical builtin failure, or a defence-in-depth conjunct dead by construction,
+ *   each naming the boundary vector that decides it (checked to exist).</li>
+ *   <li><b>Equivalents (F22).</b> {@link #EQUIVALENT} names exact mutant ids, each with its scope (the milestone whose
+ *   contracts it was confirmed on), its reason, and what the reason relies on. An entry in scope that matches no surviving
+ *   mutant fails the run (stale).</li>
+ *   <li><b>Citations (F21.2).</b> A reason may rely on another check only if that check's own mutant is killed by a
+ *   verdict, alone, in the same run; never on a listed equivalent. A citation is an exact mutant id, or a
+ *   {@code ledger:}, {@code builtin:} or {@code bound:} note (a ledger rule, a builtin's own refusal, a bounded input), or
+ *   {@code group:<name>}, a group killed by a verdict. A check killed only by its trace or by a support-library unit test
+ *   (a boundary kill) may be cited when a group holding it is killed by a verdict.</li>
+ *   <li><b>Groups.</b> Checks that mask one another (each one's mutant is killed only by its trace, I8) are also
+ *   removed together, as one {@link #GROUPS group mutant}, which must be killed by a verdict: a trace kill proves a check
+ *   runs first, not that the protection is still there once the whole group is gone. A dead-by-construction exemption's
+ *   group is the dead conjunct with the check that makes it dead.</li>
+ * </ul>
+ *
+ * Trace kills (a refusal both validators make, naming different checks; traced builds) are reported apart from verdict
+ * kills, and count as kills of their kind.
+ */
+final class D10 {
+    private D10() {}
+
+    /**
+     * LEDGER (a ledger rule; never for a check D12 requires on any data), BUILTIN (a builtin fails on the same inputs),
+     * DEAD (dead on every contract by construction of the generator or the support library; its group confirmed as in rule
+     * 3), REDECODE (r5/r6: a later generated decode refuses the same input with the same key; a vector on which the mutant
+     * and the validator both refuse with that key, recorded by the run, is required for each of the kind's mutants).
+     */
+    enum Exempt { LEDGER, BUILTIN, DEAD, REDECODE }
+
+    /** An exact mutant id that survives without changing a verdict on any ledger transaction. */
+    record Equivalent(String id, String scope, String reason, List<String> cites) {}
+
+    /** A kind exempt from F21.1, the boundary vector deciding it ({@code ak:<file>#<test>} or {@code java:<class>#<method>}). */
+    record Exemption(String kind, String scope, Exempt why, String reason, String boundary) {}
+
+    /**
+     * Mutants removed together (exact ids), on one contract (r6), killed by a verdict, each member confirmed: a vector on
+     * which the build without the other members refuses and the group accepts.
+     */
+    record Group(String name, String scope, String contract, List<String> members, String why) {}
+
+    static final List<Equivalent> EQUIVALENT = D10Lists.EQUIVALENT;
+    static final List<Exemption> EXEMPT = D10Lists.EXEMPT;
+    static final List<Group> GROUPS = D10Lists.GROUPS;
+
+    private static final Pattern NAMED = Pattern.compile("(invariant|quorumShape):.*");
+    private static final Pattern REQUIRE = Pattern.compile("\\w+ require \"(#\\w+):.*");
+    private static final Pattern USER_REQUIRE = Pattern.compile("\\w+ require \".*");
+    private static final Pattern CONJUNCT = Pattern.compile("\\w+ (mint|spend|withdraw|publish|vote|propose)(:\\w+)? (.+)");
+
+    /** The kind of a mutant id (F21.1). */
+    static String kind(String id) {
+        Matcher r = REQUIRE.matcher(id);
+        if (r.matches()) return r.group(1);
+        if (USER_REQUIRE.matcher(id).matches()) return "require";
+        Matcher c = CONJUNCT.matcher(id);
+        if (c.matches()) {
+            String check = c.group(3);
+            Matcher n = NAMED.matcher(check);
+            return n.matches() ? n.group(1) : check;
+        }
+        return id;   // a support-library conjunct: its own kind
+    }
+
+    static boolean inScope(String scope, boolean m2) {
+        return scope.equals("M1") || m2 && scope.equals("M2");
+    }
+
+    /** Whether {@code id}'s kind is exempt as REDECODE in scope (its same-key refusals are collected). */
+    static boolean redecode(String id, boolean m2) {
+        for (var x : EXEMPT) if (x.why() == Exempt.REDECODE && inScope(x.scope(), m2) && x.kind().equals(kind(id))) return true;
+        return false;
+    }
+
+    static Equivalent equivalent(String id, boolean m2) {
+        for (var e : EQUIVALENT) if (e.id().equals(id) && inScope(e.scope(), m2)) return e;
+        return null;
+    }
+
+    /**
+     * The D10 problems of a run: {@code all} every mutant id run (groups excluded), {@code verdict} and {@code trace} the
+     * ids killed by each, {@code groups} each group's verdict (true: killed by a verdict), {@code root} the repository.
+     */
+    static List<String> problems(List<String> all, Set<String> verdict, Set<String> trace, Set<String> boundary,
+                                 Map<String, Boolean> groups, Map<String, Set<String>> confirmed, Map<String, Set<String>> sameKeys,
+                                 boolean m2, Path root, List<String> report) {
+        var problems = new ArrayList<String>();
+        var kinds = new TreeMap<String, int[]>();   // kind -> {mutants, verdict kills, trace kills, boundary kills}
+        for (String id : all) {
+            int[] k = kinds.computeIfAbsent(kind(id), x -> new int[4]);
+            k[0]++;
+            if (verdict.contains(id)) k[1]++;
+            else if (trace.contains(id)) k[2]++;
+            else if (boundary.contains(id)) k[3]++;
+        }
+        var exempt = new LinkedHashMap<String, Exemption>();
+        for (var x : EXEMPT) if (inScope(x.scope(), m2)) exempt.put(x.kind(), x);
+        kinds.forEach((k, n) -> report.add(k + ": " + n[0] + " mutants, " + n[1] + " killed by a verdict, " + n[2] + " by a trace, " + n[3] + " by a unit test"
+                + (exempt.containsKey(k) ? " (exempt: " + exempt.get(k).why() + ")" : "")));
+        // Rule 3 (r6): a member is confirmed when its group is killed by a verdict and the member's pair was recorded.
+        var confirmedMembers = new java.util.HashSet<String>();
+        for (var g : GROUPS) {
+            if (inScope(g.scope(), m2) && Boolean.TRUE.equals(groups.get(g.name()))) confirmedMembers.addAll(confirmed.getOrDefault(g.name(), Set.of()));
+        }
+        for (var e : kinds.entrySet()) {
+            int[] n = e.getValue();
+            Exemption x = exempt.get(e.getKey());
+            // A kind whose kills are all trace or boundary kills counts as killed only when each of those mutants is a
+            // confirmed member of a group killed by a verdict (rule 3, r6).
+            var weak = all.stream().filter(id -> kind(id).equals(e.getKey()) && (trace.contains(id) || boundary.contains(id))).toList();
+            // A kind is also killed by a pair (r6): one of its mutants a confirmed member of a group killed by a verdict (the
+            // check masked by the contract's own code: refused with it, accepted without it), whatever its other mutants'
+            // trace or boundary kills (a pair shows the kind on a verdict; its other instances are then equivalent ones).
+            boolean paired = all.stream().anyMatch(id -> kind(id).equals(e.getKey()) && confirmedMembers.contains(id));
+            boolean killed = n[1] > 0 || paired || (!weak.isEmpty() && confirmedMembers.containsAll(weak));
+            if (!killed && x == null) {
+                if (n[2] + n[3] == 0) problems.add("F21: the kind " + e.getKey() + " has no kill (" + n[0] + " mutants)");
+                else problems.add("rule 3: the kind " + e.getKey() + " is killed only by trace or boundary kills, and these are not confirmed"
+                        + " members of a group killed by a verdict: " + weak.stream().filter(id -> !confirmedMembers.contains(id)).toList());
+            }
+            if (x != null && killed) problems.add("F22: the exemption of " + e.getKey() + " is stale: the kind is killed");
+            if (x != null && x.why() == Exempt.REDECODE) {
+                for (String id : all) {
+                    if (!kind(id).equals(e.getKey())) continue;
+                    boolean same = sameKeys.getOrDefault(id, Set.of()).stream().anyMatch(c -> c.startsWith(e.getKey() + ":"));
+                    if (!same) problems.add("REDECODE " + e.getKey() + ": no vector on which " + id + " and the validator both refuse with "
+                            + e.getKey() + " (a traced run records it)");
+                }
+            }
+            if (x != null && x.why() == Exempt.DEAD) {
+                // A DEAD entry's group: one holding a mutant of the kind, killed by a verdict, every member confirmed.
+                var gs = GROUPS.stream().filter(g -> inScope(g.scope(), m2) && g.members().stream().anyMatch(mm -> kind(mm).equals(e.getKey()))).toList();
+                if (gs.isEmpty() && !x.reason().contains("no group can exist")) problems.add("DEAD " + e.getKey() + ": no group (rule 3)");
+                for (var g : gs) {
+                    if (!Boolean.TRUE.equals(groups.get(g.name())) || !confirmed.getOrDefault(g.name(), Set.of()).containsAll(g.members())) {
+                        problems.add("DEAD " + e.getKey() + ": its group " + g.name() + " is not killed by a verdict with every member confirmed");
+                    }
+                }
+            }
+        }
+        for (var x : exempt.values()) {
+            if (!kinds.containsKey(x.kind())) {
+                problems.add("F22: stale exemption (no mutant of the kind): " + x.kind());
+                continue;
+            }
+            String b = boundary(x.boundary(), root);
+            if (b != null) problems.add("F21: " + x.kind() + "'s boundary vector " + x.boundary() + ": " + b);
+        }
+        var survivors = new java.util.HashSet<String>();
+        for (String id : all) if (!verdict.contains(id) && !trace.contains(id) && !boundary.contains(id)) survivors.add(id);
+        // A check killed only by its trace or a unit test may be relied on when a group holding it is killed by a verdict
+        // (the protection is shown on a ledger transaction once its masks are gone too).
+        var grouped = confirmedMembers;   // r6: a confirmed member of a group killed by a verdict
+        for (String id : survivors) {
+            Equivalent e = equivalent(id, m2);
+            if (e == null) continue;   // unexplained: the caller lists those
+            for (String cite : e.cites()) {
+                if (cite.startsWith("ledger:") || cite.startsWith("builtin:") || cite.startsWith("bound:")) continue;
+                if (cite.startsWith("group:")) {
+                    String gn = cite.substring(6);
+                    var g = GROUPS.stream().filter(x -> x.name().equals(gn)).findFirst().orElse(null);
+                    if (!Boolean.TRUE.equals(groups.get(gn))) problems.add("F21: " + id + " relies on " + cite + ", not killed by a verdict");
+                    else if (g == null || !confirmed.getOrDefault(gn, Set.of()).containsAll(g.members())) {
+                        problems.add("F21: " + id + " relies on " + cite + ", whose members are not all confirmed (rule 3)");
+                    }
+                    continue;
+                }
+                if (equivalent(cite, m2) != null) problems.add("F21: " + id + " relies on a listed equivalent, " + cite);
+                else if (!verdict.contains(cite) && !((trace.contains(cite) || boundary.contains(cite)) && grouped.contains(cite))) {
+                    problems.add("F21: " + id + " relies on " + cite + ", whose mutant is not killed by a verdict in this run"
+                            + (trace.contains(cite) || boundary.contains(cite) ? " (only by a trace or a unit test, in no group killed by a verdict)"
+                            : all.contains(cite) ? " (it survives)" : " (no such mutant)"));
+                }
+            }
+        }
+        for (var e : EQUIVALENT) {
+            if (inScope(e.scope(), m2) && !survivors.contains(e.id())) {
+                problems.add("F22: stale equivalent (matches no surviving mutant): " + e.id());
+            }
+        }
+        for (var g : GROUPS) {
+            if (!inScope(g.scope(), m2)) continue;
+            for (String mm : g.members()) {
+                // A contract's own check names its contract first; a support conjunct runs on the group's contract.
+                Matcher own = Pattern.compile("^(\\w+) (require|mint|spend|withdraw|publish|vote|propose)").matcher(mm);
+                if (own.find() && !own.group(1).equals(g.contract())) {
+                    problems.add("group " + g.name() + ": member " + mm + " is not of its contract " + g.contract() + " (a group spans one contract)");
+                }
+            }
+            Boolean killed = groups.get(g.name());
+            if (killed == null) problems.add("group " + g.name() + ": not run (a member is not generated)");
+            else if (!killed) problems.add("group " + g.name() + ": not killed by a verdict (" + g.members() + ")");
+            else {
+                var missing = g.members().stream().filter(mm -> !confirmed.getOrDefault(g.name(), Set.of()).contains(mm)).toList();
+                if (!missing.isEmpty()) {
+                    problems.add("rule 3: group " + g.name() + ": members not confirmed (no vector on which the build without the other members"
+                            + " refuses and the group accepts): " + missing);
+                }
+            }
+        }
+        return problems;
+    }
+
+    /** Null if the boundary vector exists, else why not. */
+    static String boundary(String ref, Path root) {
+        int hash = ref.indexOf('#');
+        if (hash < 0) return "no #";
+        String where = ref.substring(0, hash), name = ref.substring(hash + 1);
+        try {
+            if (where.startsWith("ak:")) {
+                Path f = root.resolve(where.substring(3));
+                if (!Files.exists(f)) return "no file " + f;
+                return Pattern.compile("(?m)^test " + Pattern.quote(name) + "\\(").matcher(Files.readString(f)).find() ? null
+                        : "no test " + name + " in " + f;
+            }
+            if (where.startsWith("java:")) {
+                // A test class of this module (by reflection), or of another module of the repository (by its source).
+                String fqcn = where.substring(5);
+                try {
+                    Class<?> c = Class.forName(fqcn);
+                    for (var m : c.getDeclaredMethods()) if (m.getName().equals(name)) return null;
+                    return "no method " + name + " in " + c.getName();
+                } catch (ClassNotFoundException e) {
+                    String rel = "src/test/java/" + fqcn.replace('.', '/') + ".java";
+                    try (var s = Files.walk(root, 3)) {
+                        for (Path module : s.filter(Files::isDirectory).toList()) {
+                            Path f = module.resolve(rel);
+                            if (Files.exists(f)) {
+                                return Pattern.compile("void " + Pattern.quote(name) + "\\(").matcher(Files.readString(f)).find() ? null
+                                        : "no method " + name + " in " + f;
+                            }
+                        }
+                    }
+                    return "no class " + fqcn;
+                }
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return "neither ak: nor java:";
+    }
+}

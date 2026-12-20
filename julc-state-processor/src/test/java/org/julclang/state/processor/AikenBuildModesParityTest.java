@@ -173,6 +173,49 @@ class AikenBuildModesParityTest {
         }
     }
 
+    // ------------------------------------------------------------------ D12: an ill-typed own state, crossed with a refusal
+
+    /** A Post of {@code newPrice} signed by {@code signer}, the spent state's price {@code B ""} (the publisher intact). */
+    static PlutusData postOnABytesPrice(long newPrice, byte[] signer) {
+        PlutusData datum = PlutusData.constr(0, PlutusData.bytes(AikenEvaluationOrderTest.PUBLISHER), PlutusData.bytes(new byte[0]));
+        return org.julclang.testkit.ScriptContextTestBuilder.spending(AikenEvaluationOrderTest.OWN, datum)
+                .redeemer(PlutusData.constr(0, PlutusData.integer(newPrice)))
+                .input(new org.julclang.ledger.TxInInfo(AikenEvaluationOrderTest.OWN, AikenEvaluationOrderTest.stateOut(datum, AikenEvaluationOrderTest.LOVELACE)))
+                .output(AikenEvaluationOrderTest.stateOut(AikenEvaluationOrderTest.state(java.math.BigInteger.valueOf(Math.max(newPrice, 1))),
+                        AikenEvaluationOrderTest.LOVELACE))
+                .signer(new org.julclang.ledger.PubKeyHash(signer))
+                .buildPlutusData();
+    }
+
+    @Test
+    void anIllTypedOwnState_crossedWithARefusal_isRefusedByBoth_tracedOnlyByJulc() {
+        // #230 review round 5 (Codex D12), an I8 exception in ADR-0026 r7: the Aiken validator decodes the whole own state
+        // before the transition (D12 class 2), and JuLC reaches the transition's refusal without reading the bad field.
+        // Both refuse; JuLC traces the refusal, the Aiken validator fails at the decode, untraced. Pinned so that a change
+        // on either side shows.
+        for (Mode m : modes()) {
+            EvalResult j = ValidatorTest.evaluate(m.julc(), postOnABytesPrice(0, AikenEvaluationOrderTest.PUBLISHER));
+            EvalResult a = ValidatorTest.evaluate(m.aiken(), postOnABytesPrice(0, AikenEvaluationOrderTest.PUBLISHER));
+            assertFalse(j.isSuccess(), m.name() + ", JuLC: " + j);
+            assertFalse(a.isSuccess(), m.name() + ", Aiken: " + a);
+            assertEquals(List.of("price must be positive"), traces(j), m.name());
+            assertEquals(List.of(), traces(a), m.name());
+        }
+        // A missing signer (a good new price): JuLC names the check when traced; the Aiken validator fails at the decode.
+        EvalResult j = ValidatorTest.evaluate(traced.julc(), postOnABytesPrice(5, AikenEvaluationOrderTest.STRANGER));
+        EvalResult a = ValidatorTest.evaluate(traced.aiken(), postOnABytesPrice(5, AikenEvaluationOrderTest.STRANGER));
+        assertFalse(j.isSuccess(), "JuLC: " + j);
+        assertFalse(a.isSuccess(), "Aiken: " + a);
+        assertEquals(List.of("Post: signed_publisher"), traces(j));
+        assertEquals(List.of(), traces(a));
+        // The same state well typed: both refuse a price of 0 with the same key (the exception is the decode's alone).
+        for (Mode m : modes()) {
+            assertEquals(List.of("price must be positive"),
+                    traces(same(m, AikenEvaluationOrderTest.spend(PlutusData.constr(0, PlutusData.integer(0)), AikenEvaluationOrderTest.PUBLISHER), false)),
+                    m.name());
+        }
+    }
+
     // ------------------------------------------------------------------ D9: two malformed boundary arguments
 
     @Test

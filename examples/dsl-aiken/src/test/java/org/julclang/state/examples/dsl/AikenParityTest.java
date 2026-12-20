@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * <ul>
  *   <li><b>I6</b> off-chain unchanged: the descriptions are examples/dsl's but for {@code x-joust.onchain}; the generated
  *       clients are the same files; the generated Java differs only by the Aiken mark (the {@code @OnchainBinding}
- *       annotation, its import and the Javadoc's line for readers); the message maps are the same;
+ *       annotation, fully qualified, and the Javadoc's line for readers); the message maps are the same;
  *       the holder declares exactly the JuLC validator's wire types.</li>
  *   <li><b>I1</b> wire identity: every wire record (state, records, redeemers, lifecycle) has the same components, with
  *       the same types, as the JuLC build's (loaded apart, by path), so the generated client encodes the same data for
@@ -78,7 +78,8 @@ class AikenParityTest {
     static final boolean TRACES = Boolean.getBoolean("joust.aiken.traces");
     /**
      * ADR-0026 D3a (r9): the Aiken mark is julc-state-dsl's {@code @OnchainBinding(backend = "aiken", sha256 = ...)} on the
-     * contract class; with its import and the Javadoc's line for readers, the only lines that name it.
+     * contract class, fully qualified with no import (#230 r5 D19); with the Javadoc's line for readers, the only lines
+     * that name it.
      */
     static final String MARKER = "OnchainBinding";
 
@@ -128,10 +129,10 @@ class AikenParityTest {
             String java = PKG_PATH + "/" + c + ".java";
             String julc = read(julcJsc(c).resolve(java)), aiken = read(AIKEN_JSC.resolve(java));
             assertFalse(julc.contains(MARKER), c);
-            assertTrue(aiken.contains("\n@OnchainBinding(backend = \"aiken\", sha256 = \""), c + ": generated without the Aiken mark");
-            assertEquals(3, aiken.lines().filter(l -> l.contains(MARKER)).count(), c + ": the annotation, its import, the note");
+            assertTrue(aiken.contains("\n@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \""), c + ": generated without the Aiken mark");
+            assertEquals(2, aiken.lines().filter(l -> l.contains(MARKER)).count(), c + ": the annotation and the note (no import)");
             assertEquals(julc, withoutMarker(aiken), c + ".java differs beyond the Aiken mark");
-            // The message maps: the same messages at the same .jsc sites; the Java lines move down by the mark's three lines.
+            // The message maps: the same messages at the same .jsc sites; the Java lines move down by the mark's two lines.
             String map = PKG_PATH + "/" + c + ".jscmap.json";
             JsonNode jm = json(read(julcJsc(c).resolve(map))), am = json(read(AIKEN_JSC.resolve(map)));
             assertEquals(jm.get("messages"), am.get("messages"), c + ".jscmap.json messages");
@@ -373,6 +374,31 @@ class AikenParityTest {
                 .formatted(total, AikenLegs.MISMATCHES.size(), AikenLegs.REORDERED.get())
                 + " %d refusals checked against the JVM's require key".formatted(AikenLegs.EXPECTED_CHECKED.get()));
         System.out.println(report);
+        if (AikenLegs.RAW) {
+            // ADR-0026 D10 rule 8 on the scenarios' arms (the four-way leg reports its own: aikenLegTest).
+            var perList = new TreeMap<String, int[]>();
+            var perContract = new TreeMap<String, int[]>();
+            AikenLegs.RAW_TALLY.forEach((k, t) -> {
+                String[] cl = k.split("\t");
+                for (var m : List.of(perList.computeIfAbsent(cl[1], x -> new int[4]), perContract.computeIfAbsent(cl[0], x -> new int[4]))) {
+                    for (int i = 0; i < 4; i++) m[i] += t[i];
+                }
+            });
+            int edits = perList.values().stream().mapToInt(t -> t[0]).sum();
+            System.out.println("[aiken parity] raw: " + edits + " edited contexts over " + AikenLegs.RAW_DONE.size() + " arms of " + perContract.size()
+                    + " contracts; " + perList.values().stream().mapToInt(t -> t[2]).sum() + " accepted by the Aiken validator alone; "
+                    + AikenLegs.RAW_REFUSE_MORE.size() + " refused by it alone in a D12 refuse-more class; " + AikenLegs.RAW_PROBLEMS.size() + " problems");
+            perList.forEach((l, t) -> System.out.println("[aiken parity]   raw list " + l + ": " + t[0] + " edits, " + t[1] + " equal, " + t[2]
+                    + " accepted by Aiken alone, " + t[3] + " refused by Aiken alone"));
+            perContract.forEach((c, t) -> System.out.println("[aiken parity]   raw contract " + c + ": " + t[0] + " edits, " + t[1] + " equal"));
+            AikenLegs.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken parity]   raw refuse-more: " + x));
+            AikenLegs.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   RAW PROBLEM: " + x));
+            for (String l : List.of("inputs", "reference inputs", "outputs", "signatories", "mint", "withdrawals", "certificates", "redeemers",
+                    "votes", "proposal procedures", "datums")) {
+                assertTrue(perList.containsKey(l) && perList.get(l)[0] > 0, "rule 8: no edited context for " + l);
+            }
+            assertEquals(List.of(), AikenLegs.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential)");
+        }
         assertEquals(List.of(), AikenLegs.MISMATCHES, "verdict mismatches between the Aiken and the JuLC validator");
         // D10's counted legs: no contract of the milestone passes without its Aiken leg having run.
         for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
