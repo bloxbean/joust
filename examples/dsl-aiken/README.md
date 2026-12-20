@@ -65,7 +65,7 @@ Counter2.jsc through `joust { onchain = 'aiken' }` and checks its hash against `
 it in the `aiken` job (`.github/ci/check-aiken-parity.py` checks that it ran and prints the leg count), and the DevKit
 tests in a DevKit shard.
 
-## Results (2026-12-21, m2c round r4 on #242: m2b 714513b2 with #230 rounds 4-6 and M1 rounds 5-6, the @OnchainBinding mark; m1e f3dad9c6 with D10 rules 8 and 9)
+## Results (2026-12-21, m2c round r4 on #242: m2b 6efb6e06 with #230 rounds 4-6 and M1 rounds 5-7, the @OnchainBinding mark and the script pin; m1e f431aee6 with D10 rules 8 and 9)
 
 - **Verdict equality: 4,971 evaluations, 0 mismatches.** Branches 728, Counter2 110, Escrow 124, Guards 417, Oracle 131,
   Pledges 193, Probe 387, Vault 137, Vectors 2,744. Every contract has accepted and refused transactions. Transactions a
@@ -80,8 +80,10 @@ tests in a DevKit shard.
     refusals compared by trace class, all equal, and every traced name other than a key is a check of the called arm
     (read from the traced validator); the other 1,277 are untraced on both legs. The mutants give the same result on the
     traced validators.
-- **D10 rule 8 (raw contexts):** 8,216 edited contexts over 53 arms of 9 contracts, none accepted by the Aiken validator
-  alone and none refused by it alone in a refuse-more class (5,475 more over 36 arms on the leg below). **Rule 9:** the 14
+- **D10 rule 8 (raw contexts):** 8,392 edited contexts over 53 arms of 9 contracts. None was accepted by the Aiken
+  validator alone. 35 were refused by it alone, all in refuse-more classes (D12), where refusing more is allowed. The leg
+  below adds 5,589 contexts over 36 arms, with none accepted by Aiken alone and 23 refused by it alone in refuse-more
+  classes. **Rule 9:** the 14
   transaction readers of the support modules the M1 contracts reach, and of their generated modules, are each on
   `AikenReaderAllowListTest.ALLOW` with a reason.
 - **Four-way leg (`aikenLegTest`): 978 contexts, 0 mismatches.** Branches 48, Counter2 22, Escrow 270, Oracle 77,
