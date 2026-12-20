@@ -659,6 +659,22 @@ public final class AikenBindingReader {
     }
 
     /**
+     * The types module as a whole (review R1 on #238 r4): only {@code use} lines of the library types' modules (each with
+     * names that module offers, {@link #LIBRARY_TYPES}) and record or enum declarations, none of them an alias or a name
+     * the generated Aiken takes from the prelude, the stdlib or the support library ({@link AikenDeclarations#RESERVED}).
+     * A shadowed {@code List} would otherwise redirect a derived {@code List<Feed_Inner>}.
+     */
+    public static void verifyModule(Binding b, String typesAk) {
+        var uses = new LinkedHashMap<String, Set<String>>();
+        for (LibraryType l : LIBRARY_TYPES.values()) uses.computeIfAbsent(l.module(), k -> new java.util.TreeSet<>()).add(l.aiken());
+        try {
+            AikenDeclarations.verifyModule(typesAk, uses);
+        } catch (IllegalArgumentException e) {
+            fail(b, "has a types module the dsl does not write: " + e.getMessage());
+        }
+    }
+
+    /**
      * The binding maps the Java type text {@code java} to {@code derived}, the Aiken type javac's type gives ({@code required}:
      * it must map it; otherwise only when it does).
      */

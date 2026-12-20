@@ -185,6 +185,23 @@ class AikenBindingStructureTest {
                 "Src.State.inners is JulcList<Src.Inner> -> List<Src_Inner>");
     }
 
+    @Test
+    void aShadowingDeclarationOrImportInTheReadersTypesModule_isRefused() throws Exception {
+        // R1 (#238 r4, Codex's probe): each declaration put before the reader's State, the binding, the field types and the
+        // transitions unchanged (rehashed). `pub type List<a> = List<Src_Other>` built and passed the wire check, and the
+        // reader then read Inner's k at Other's position.
+        String own = "use " + DIR + "/src/types.{Other as ByteArray}";
+        for (var c : List.of(
+                List.of("pub type ByteArray = Int", "the type alias ByteArray"),
+                List.of("pub type ByteArray = Src_Other", "the type alias ByteArray"),
+                List.of("pub type List<a> = List<Src_Other>", "the type alias List"),
+                List.of("pub type List<a> = List<Src_Inner>", "the type alias List"),
+                List.of("pub type ByteArray { Wrong }", "declares the type ByteArray, which shadows"),
+                List.of(own, "it imports " + DIR + "/src/types, which is not a library module"))) {
+            refused("Rdr", replacing("pub type State {", c.get(0) + "\n\npub type State {"), s -> s, c.get(1));
+        }
+    }
+
     static void copy(Path from, Path to) throws Exception {
         try (Stream<Path> s = Files.walk(from)) {
             for (Path p : s.toList()) {

@@ -224,6 +224,7 @@ final class AikenBackend {
                 String typesAk = new String(libs.get(binding.typesPath()), java.nio.charset.StandardCharsets.UTF_8);
                 AikenBindingReader.verifyDeclarations(binding, typesAk);
                 AikenBindingReader.verifyStructure(binding, ir, reached(binding, ir, type, foreign.values()), typesAk);
+                AikenBindingReader.verifyModule(binding, typesAk);
             }
             out = AikenValidatorGenerator.generate(ir, binding, ValidatorGenerator.recorded(ir), traces);
         } catch (AikenException e) {

@@ -15,7 +15,10 @@ import java.util.Map;
  *
  * <p>The source is tokenized first (review F4 on #238 r2): comments and string literals ({@code "…"}, {@code @"…"},
  * {@code #"…"}) are dropped, so text inside them never reads as a declaration; only declarations at the top level count;
- * a type or constructor declared twice is refused. Type aliases ({@code type A = B}) declare no constructor.
+ * a type or constructor declared twice is refused. A type alias ({@code type A = B}) is refused (review R1 on #238 r4: a
+ * local alias may shadow the prelude's {@code List}); the dsl writes only records and enums. {@link #verifyModule} checks
+ * the rest of a generated types module: nothing but {@code use} lines of the library types and type declarations at its
+ * top level, and no declaration of a name the generated Aiken takes from the prelude, the stdlib or the support library.
  */
 public final class AikenDeclarations {
 
@@ -88,8 +91,8 @@ public final class AikenDeclarations {
             j = skipSpace(s, j);
             if (j < s.length() && s.charAt(j) == '<') j = skipSpace(s, close(s, j, '<', '>') + 1);
             if (j < s.length() && s.charAt(j) == '=') {
-                i = j + 1;   // an alias: no constructor
-                continue;
+                throw new IllegalArgumentException("the type alias " + name + " (the dsl writes only records and enums; an alias may shadow"
+                        + " a prelude type)");
             }
             if (j >= s.length() || s.charAt(j) != '{') throw new IllegalArgumentException("the type " + name + " has no body");
             int end = close(s, j, '{', '}');
@@ -102,6 +105,82 @@ public final class AikenDeclarations {
         }
         if (depth != 0) throw new IllegalArgumentException("an unclosed bracket");
         return out;
+    }
+
+    /**
+     * The names a generated types module may never declare (review R1 on #238 r4): the prelude's types and constructors,
+     * the stdlib's and the support library's types the generated Aiken names, and the validator's own wire types. The dsl
+     * refuses each of them as a {@code .jsc} type name (AikenNames.RESERVED_TYPES, less the result records it writes).
+     */
+    public static final java.util.Set<String> RESERVED = java.util.Set.of(
+            "Int", "Bool", "ByteArray", "String", "Data", "List", "Option", "Some", "None", "Void", "Never", "Ordering", "Less",
+            "Equal", "Greater", "True", "False", "Pair", "Pairs", "Fuzzer", "PRNG", "Seeded", "Replayed",
+            "OutputReference", "Transaction", "Input", "Output", "Value", "PolicyId", "AssetName", "Address", "Credential",
+            "Script", "VerificationKey", "Datum", "InlineDatum", "NoDatum", "DatumHash", "Interval", "IntervalBound",
+            "IntervalBoundType", "Finite", "PositiveInfinity", "NegativeInfinity", "ScriptPurpose", "Redeemer", "Hash",
+            "Lovelace", "ValidityRange", "StakeCredential", "Referenced", "Inline", "Pointer", "Dict",
+            "Ctx", "Payout", "Funds", "Send", "Deposit", "DepositClaim", "ForeignInstance",
+            "Lifecycle", "Calls", "Holding", "Intent", "Link", "CreateInstance", "BurnInstance");
+
+    /**
+     * Checks a generated types module as a whole (review R1 on #238 r4): at its top level only {@code use} lines and type
+     * declarations ({@code pub type}); each {@code use} names a module of {@code uses} and, in braces, only names that module
+     * offers ({@code use m.{A, B}}, no {@code as}); no type or constructor is declared under a {@link #RESERVED} name (no
+     * alias, by {@link #types}). Throws IllegalArgumentException.
+     */
+    public static void verifyModule(String source, Map<String, java.util.Set<String>> uses) {
+        for (TypeDecl t : types(source).values()) {
+            if (RESERVED.contains(t.name())) throw new IllegalArgumentException("it declares the type " + t.name() + ", which shadows the one the generated Aiken uses");
+            for (Ctor c : t.ctors()) {
+                if (RESERVED.contains(c.name())) throw new IllegalArgumentException("it declares the constructor " + c.name() + ", which shadows the one the generated Aiken uses");
+            }
+        }
+        String s = clean(source);
+        int depth = 0;
+        int i = 0;
+        boolean afterType = false;
+        while (i < s.length()) {
+            char ch = s.charAt(i);
+            if (ch == '{' || ch == '(' || ch == '[' || ch == '<') depth++;
+            if (ch == '}' || ch == ')' || ch == ']' || ch == '>') depth--;
+            if (!Character.isLetter(ch) && ch != '_') {
+                if (depth == 0 && !Character.isWhitespace(ch) && "{}()[]<>".indexOf(ch) < 0) {
+                    throw new IllegalArgumentException("an unexpected " + ch + " at its top level");
+                }
+                i++;
+                continue;
+            }
+            int start = i;
+            while (i < s.length() && (Character.isLetterOrDigit(s.charAt(i)) || s.charAt(i) == '_')) i++;
+            if (depth != 0) continue;
+            String word = s.substring(start, i);
+            if (afterType) {   // the type's name; its generics and body are skipped by depth
+                afterType = false;
+                continue;
+            }
+            switch (word) {
+                case "pub" -> { }
+                case "type" -> afterType = true;
+                case "use" -> i = use(s, i, uses);
+                default -> throw new IllegalArgumentException("an unexpected " + word + " at its top level (only use lines and type declarations)");
+            }
+        }
+    }
+
+    /** Reads {@code use path.{A, B}} from {@code i} (after {@code use}); returns where it ends. */
+    private static int use(String s, int i, Map<String, java.util.Set<String>> uses) {
+        int j = skipSpace(s, i);
+        int start = j;
+        while (j < s.length() && (Character.isLetterOrDigit(s.charAt(j)) || s.charAt(j) == '_' || s.charAt(j) == '/')) j++;
+        String module = s.substring(start, j);
+        var offered = uses.get(module);
+        if (offered == null) throw new IllegalArgumentException("it imports " + (module.isEmpty() ? "nothing" : module) + ", which is not a library module of its types");
+        if (j + 1 >= s.length() || s.charAt(j) != '.' || s.charAt(j + 1) != '{') throw new IllegalArgumentException("it imports " + module + " without a list of names");
+        int end = close(s, j + 1, '{', '}');
+        for (String n : split(s.substring(j + 2, end))) {
+            if (!offered.contains(n)) throw new IllegalArgumentException("it imports " + n + " from " + module + ", which offers only " + new java.util.TreeSet<>(offered));
+        }
+        return end + 1;
     }
 
     private static List<Ctor> constructors(String body) {
