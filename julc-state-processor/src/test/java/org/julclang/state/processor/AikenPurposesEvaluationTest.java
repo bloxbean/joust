@@ -70,16 +70,24 @@ class AikenPurposesEvaluationTest {
 
     static AikenBackendEndToEndTest.Built built;
 
-    /** D10: every generated conjunct of Staked's validator is killed by a vector here, but the listed DEAD one and the open ones (d10-pending.txt). */
+    /** D10: every generated conjunct of Staked's validator is killed by a vector here, but the listed DEAD ones. */
     @AfterAll
     static void noSurvivingMutant() throws Exception {
-        var listed = new java.util.HashSet<>(AikenMutants.pending("staked"));
-        listed.addAll(java.util.Set.of(
+        var listed = new java.util.HashSet<>(java.util.Set.of(
+                // DEAD (F24): a state over maxDatumBytes needs ctx.received >= 2^127, where the create's exact value
+                // (insertCoin) fails first, untraced in both (boundary: create_andBurn_eachCheckAlone); group below.
+                "mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)",
                 // DEAD-tautology (a contract constant; JuLC computes the same): collect returns Sends.none() for 0 (the
                 // empty value on both sides) and Sends.of(payee, lovelace(amount)) otherwise, whose total is
                 // lovelace(amount) (boundary: withdraw_toThePayee_isAccepted's zero withdrawal).
-                "purpose:WITHDRAW: value.data(sent_v) == value.data(value.lovelace(r.amount))"));
+                "purpose:WITHDRAW: value.data(sent_v) == value.data(allocated_v__)"));
         AikenMutants.assertNoSurvivor(built, "Staked", true, AikenMutants.vectors(aiken), p -> true, listed);
+        // datumFits' group (DEAD, F24): with the create's value computed without ctx.received (so it never fails), a state
+        // over maxDatumBytes whose output holds min ADA is accepted; the validator refuses it (insertCoin).
+        AikenMutants.assertGroupKilled(built, "Staked", true, AikenMutants.vectors(aiken),
+                java.util.Set.of("mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)"),
+                src -> src.replace("value.insert_coin_unchecked(policy, id, 1, value.lovelace(min_ada + ctx.received))",
+                        "value.insert_coin_unchecked(policy, id, 1, value.lovelace(min_ada))"));
     }
 
     @BeforeAll
@@ -425,6 +433,16 @@ class AikenPurposesEvaluationTest {
         return sb.buildPlutusData();
     }
 
+    static PlutusData hugeCtx(BigInteger received) {
+        return PlutusData.constr(0, b(K1), PlutusData.integer(received), i(0), PlutusData.integer(T0), PlutusData.integer(T0.add(WINDOW)));
+    }
+
+    /** The created state for {@code received}: its datum State(received), holding min ADA plus {@code extra}. */
+    static TxOut hugeOut(BigInteger received, long lovelace) {
+        return new TxOut(stakedAddress(), Value.lovelace(received.add(BigInteger.valueOf(lovelace - minAda)).add(BigInteger.valueOf(minAda)))
+                .merge(thread(1)), new OutputDatum.OutputDatumInline(PlutusData.constr(0, PlutusData.integer(received))), Optional.empty());
+    }
+
     @Test
     void create_andBurn_eachCheckAlone() {
         PlutusData c = ctxOf(K1, 5_000_000, 0, false);
@@ -442,7 +460,22 @@ class AikenPurposesEvaluationTest {
         // params whose quorum is unreachable (3 of 2 keys): paramsQuorum
         PlutusData bad = PlutusData.constr(0, PlutusData.list(b(K1), b(K2)), i(3), b(POOL), b(PAYEE), i(CAP));
         sameWith(bad, createWith(true, thread(1), out, K1, c), false, "create: paramsQuorum_0");
-        // datumFits: pending (a datum over maxDatumBytes needs received >= 2^127, where the value builtin fails first; F24)
+        // datumFits (DEAD, F24): a datum over maxDatumBytes needs received >= 2^127, where the create's exact value fails first,
+        // untraced in both (boundary vectors); its group with the value made not to fail is killed (noSurvivingMutant).
+        {
+            BigInteger q = BigInteger.ONE.shiftLeft(8 * 600);
+            TxOut small = new TxOut(stakedAddress(), Value.lovelace(BigInteger.valueOf(minAda)).merge(thread(1)),
+                    new OutputDatum.OutputDatumInline(PlutusData.constr(0, PlutusData.integer(q))), Optional.empty());
+            EvalResult r = sameWith(PARAMS, createWith(true, thread(1), small, K1, hugeCtx(q)), false, null);
+            assertEquals(List.of(), r.traces());
+        }
+        for (int bits : new int[] {126, 127, 8 * 600}) {
+            BigInteger q = BigInteger.ONE.shiftLeft(bits);
+            for (boolean seeded : new boolean[] {true, false}) {
+                EvalResult r = sameWith(PARAMS, createWith(seeded, thread(1), hugeOut(q, minAda), K1, hugeCtx(q)), bits == 126 && seeded, null);
+                if (bits > 126) assertEquals(List.of(), r.traces(), "untraced at 2^" + bits);
+            }
+        }
         PlutusData burn = ScriptContextTestBuilder.minting(new PolicyId(SCRIPT)).redeemer(PlutusData.constr(1)).mint(thread(-1)).buildPlutusData();
         sameWith(PARAMS, burn, true, null);
         sameWith(PARAMS, ScriptContextTestBuilder.minting(new PolicyId(SCRIPT)).redeemer(PlutusData.constr(1)).mint(thread(1)).buildPlutusData(), false, null);
@@ -475,5 +508,38 @@ class AikenPurposesEvaluationTest {
         sameWith(PARAMS, spendState(close, 5_000_000, in, false, thread(-1), pay), false, "Close: quorum");
         sameWith(PARAMS, spendState(close, 5_000_000, in, true, null, pay), false, null);
         sameWith(PARAMS, spendState(close, 5_000_000, in, true, thread(-1)), false, null);
+    }
+
+    // ------------------------------------------------------------------ F24: withdraw's allocated value, where JuLC computes it
+
+    /** Staked whose collect sends nothing for any amount <= 0 (so the sends do not fail first on an amount out of range). */
+    static String noneBelowOne(String text) {
+        return text.replace("amount.signum() == 0 ? Sends.none()", "amount.signum() <= 0 ? Sends.none()").replace("  if amount == 0 {\n", "  if amount <= 0 {\n");
+    }
+
+    /**
+     * F24: JuLC computes allocated (sendsTotal(sends) against lovelaceValue(r.amount())) as a statement before its
+     * conjunction, and lovelaceValue fails at |amount| >= 2^127: there it fails untraced, though marked/amountOk are
+     * false too. The Aiken withdraw computes it at the same place. A variant whose sends are empty for such amounts.
+     */
+    @Test
+    void withdraw_anAmountInsertCoinRefuses_failsUntraced_asJuLC() throws Exception {
+        var variant = AikenDenyWarningsTest.build("staked", true, AikenPurposesEvaluationTest::noneBelowOne);
+        assertTrue(variant.result().success(), variant.result().errors().toString());
+        assertTrue(Files.readString(variant.project().resolve("validators/staked.ak")).contains("let allocated_v__: Value = value.lovelace(r.amount)"));
+        var a = AikenEvaluationOrderTest.load(variant.result().out(), "t.aiken.StakedValidator");
+        var j = AikenDenyWarningsTest.julcOf("staked", AikenPurposesEvaluationTest::noneBelowOne);
+        BigInteger big = BigInteger.ONE.shiftLeft(127);
+        for (BigInteger amount : List.of(BigInteger.valueOf(-1), big.negate(), big.negate().subtract(BigInteger.ONE), big.shiftLeft(9).negate())) {
+            for (long marker : new long[] {74, 75}) {
+                PlutusData ctx = withdrawal(PlutusData.constr(0, i(marker), PlutusData.integer(amount)), REWARDS, true, null, null);
+                EvalResult jr = ValidatorTest.evaluate(j, PARAMS, ctx), ar = ValidatorTest.evaluate(a, PARAMS, ctx);
+                assertFalse(jr.isSuccess(), "JuLC: " + jr);
+                assertFalse(ar.isSuccess(), "Aiken: " + ar);
+                assertEquals(jr.traces(), ar.traces(), amount + "/" + marker + ": " + ar);
+                if (amount.compareTo(big.negate()) < 0) assertEquals(List.of(), jr.traces(), "JuLC fails at lovelaceValue, untraced");
+                else assertFalse(jr.traces().isEmpty(), amount + ": " + jr.traces());
+            }
+        }
     }
 }

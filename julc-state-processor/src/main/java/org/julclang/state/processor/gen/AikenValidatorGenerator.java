@@ -1263,8 +1263,10 @@ public final class AikenValidatorGenerator {
                     a.stmts.add("let sent_each = effects.sends_folded(sends, policy)");
                     a.stmts.add("let sent_v = effects.total(sent_each)");
                     a.stmts.add(force("sent_v"));
-                    // Fully allocated, lovelace only (I37).
-                    a.conj(ch, "value.data(sent_v) == value.data(value.lovelace(r.amount))", false);
+                    // Fully allocated, lovelace only (I37). F24: JuLC's `allocated` is a statement, and its lovelaceValue(amount)
+                    // fails at |amount| >= 2^127 before the conjunction: bound here, after the sends' total, as JuLC computes it.
+                    a.bind("allocated_v__", "Value", "value.lovelace(r.amount)");
+                    a.conj(ch, "value.data(sent_v) == value.data(allocated_v__)", false);
                 }
                 case "check:sent" -> a.conj(ch, "effects.sends_claimed(self, purposes.reward_ref(policy), sends, sent_each, "
                         + k("output_verifier") + ")", true);
@@ -1893,8 +1895,9 @@ public final class AikenValidatorGenerator {
         String l = k("min_ada") + (t.hasCtx() ? " + ctx.received" : "");
         // Canonical operands (lovelace, a method value): the unchecked builtins, as the instance's asset-aware create.
         String in = t.resultAccepted() ? "value.union_value_unchecked(value.lovelace(" + l + "), accepted_v)" : "value.lovelace(" + l + ")";
-        a.conj(take.apply("check:valueOk"), "effects.holds_exactly(output.value, value.insert_coin_unchecked(policy, id, 1, " + in + "))",
-                false);
+        // F24: JuLC's `expected` is a statement before its conjunction (insertCoin fails at |quantity| >= 2^127): bound here.
+        a.bind("expected__", "Value", "value.insert_coin_unchecked(policy, id, 1, " + in + ")");
+        a.conj(take.apply("check:valueOk"), "effects.holds_exactly(output.value, expected__)", false);
         for (String id : recorded.keySet()) if (!handled.contains(id)) throw noTwin(arm, id);
         return initCtor(t) + " { " + String.join(", ", pattern) + " } -> {\n" + indent(a.body(), 2) + "}\n";
     }

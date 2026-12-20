@@ -29,6 +29,7 @@ import java.nio.file.Files;
 import java.util.List;
 import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.julclang.ledger.ScriptPurpose;
 
@@ -274,6 +275,28 @@ class AikenDeskEvaluationTest {
                     .mint(token(POLICY, folderIdOf(), 1)).output(folderOut(x, folder(ALICE, 1), minAda, 5)).signer(new PubKeyHash(ALICE))
                     .buildPlutusData();
             refused(ctx, null);
+        }
+    }
+
+    /**
+     * F24: an object's creation computes its exact value (insertCoin of MIN_ADA + ctx.received) as JuLC does, before the
+     * conjunction: where insertCoin refuses the quantity (|q| >= 2^127) both fail untraced, whatever else is wrong.
+     */
+    @Test
+    void start_aQuantityInsertCoinRefuses_failsUntraced_asJuLC() {
+        BigInteger big = BigInteger.ONE.shiftLeft(127);
+        for (BigInteger q : List.of(big.subtract(BigInteger.valueOf(minAda + 1)), big.subtract(BigInteger.valueOf(minAda)), big.shiftLeft(40),
+                big.negate().subtract(BigInteger.valueOf(minAda + 1)))) {
+            BigInteger quantity = q.add(BigInteger.valueOf(minAda));
+            boolean fails = quantity.compareTo(big) >= 0 || quantity.compareTo(big.negate()) < 0;
+            PlutusData huge = PlutusData.constr(0, b(ALICE), PlutusData.integer(q), i(0), PlutusData.integer(AikenEvaluationOrderTest.T0),
+                    PlutusData.integer(AikenEvaluationOrderTest.T0.add(AikenEvaluationOrderTest.WINDOW)));
+            for (boolean seeded : new boolean[] {true, false}) {
+                EvalResult j = same(build(start(5, 0).with(s -> new Start(5, 5, 0, huge, s.instance(), s.policy(), seeded, 1, true, s.out(), ALICE))),
+                        false);
+                if (fails) assertEquals(List.of(), j.traces(), "JuLC fails at insertCoin, untraced (" + q + ")");
+                else assertFalse(j.traces().isEmpty(), q + ": " + j.traces());
+            }
         }
     }
 

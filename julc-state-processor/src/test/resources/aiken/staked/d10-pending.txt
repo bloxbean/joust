@@ -1,4 +1,0 @@
-# ADR-0026 D10: mutants of this fixture that no vector of its evaluation test kills yet. NOT equivalent: open work
-# (vectors to add before M3 exits). The test fails when one is killed and still listed here, so the list only shrinks.
-# datumFits: a datum over maxDatumBytes needs ctx.received >= 2^127, where the create value's builtin fails (F24).
-mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)

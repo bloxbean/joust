@@ -66,7 +66,7 @@ class AikenPurposeGovernorsEvaluationTest {
                 "mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)",
                 // collect returns Sends.of(payee, lovelace(amount)), whose total is lovelace(amount) for every amount
                 // (boundary: withdraw_markerAmountAndSends_eachAlone's amounts 0 and -1, refused alike elsewhere).
-                "purpose:WITHDRAW: value.data(sent_v) == value.data(value.lovelace(r.amount))",
+                "purpose:WITHDRAW: value.data(sent_v) == value.data(allocated_v__)",
                 // vote returns true for every vote, so `all` holds whenever the votes are read (boundary: the accepted votes).
                 "purpose:VOTE: ok__2"));
     }
