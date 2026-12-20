@@ -42,7 +42,7 @@ pub fn divide(state: State, a: Int, d: Int) -> State {
 
 /// Vectors.jsc:31:3 `action flag(fs: List<Bool>, f: Bool)`
 pub fn flag(state: State, fs: List<Bool>, f: Bool) -> State {
-  State { owner: state.owner, cut: state.cut, octet: state.octet, size: state.size, q: state.q, r: state.r, flags: fs, seen: Some((list.has(fs, f) && (fs == state.flags)) && (Some(f) != state.seen)) }
+  State { owner: state.owner, cut: state.cut, octet: state.octet, size: state.size, q: state.q, r: state.r, flags: fs, seen: Some(list.has(fs, f) && (fs == state.flags) && (Some(f) != state.seen)) }
 }
 
 /// Vectors.jsc:36:3 `action give(b: Bytes, amount: Int) open`
@@ -78,6 +78,12 @@ pub fn close(state: State, ctx: Ctx) -> List<Payout> {
   j__payouts8
 }
 
+/// (generated) True, after `x` is evaluated: binding a value and expecting this keeps it computed where it is
+/// written, at a constant cost (the value is wrapped as Data, not walked), whatever reads it later.
+fn j__seq(x: Data) -> Bool {
+  builtin.choose_data(x, True, True, True, True, True)
+}
+
 /// (generated) `n` itself, hidden from Aiken's constant folding: Aiken v1.1.23 panics when it folds a sliceByteString
 /// whose arguments are all constants and an integer one exceeds 64 bits, even on a branch its domain check never takes.
 fn j__opaque(n: Int) -> Int {
@@ -86,10 +92,4 @@ fn j__opaque(n: Int) -> Int {
   } else {
     j__opaque(n)
   }
-}
-
-/// (generated) True, after `x` is evaluated: binding a value and expecting this keeps it computed where it is
-/// written, at a constant cost (the value is wrapped as Data, not walked), whatever reads it later.
-fn j__seq(x: Data) -> Bool {
-  builtin.choose_data(x, True, True, True, True, True)
 }

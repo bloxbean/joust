@@ -5,9 +5,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -134,10 +136,64 @@ class JscMainAikenTest {
         assertTrue(Files.exists(src.resolve("Counter2.jsc")) && Files.exists(aiken.resolve("lib/org/julclang/state/examples/dsl/counter2/types.ak")));
         Files.delete(binding);
         Path manifest = aiken.resolve(JscMain.AikenOut.AIKEN_MANIFEST);
-        Files.writeString(manifest, "../src/Counter2.jsc\n", java.nio.file.StandardOpenOption.APPEND);
+        var lines = new ArrayList<>(Files.readAllLines(manifest));
+        lines.add(lines.size() - 1, "../src/Counter2.jsc");
+        Files.write(manifest, lines);
         r = run(src.toString(), out, "--onchain", "aiken", "--aiken-out", aiken.toString());
         assertEquals("2", r[0], r[1]);
         assertTrue(Files.exists(src.resolve("Counter2.jsc")));
+    }
+
+    @Test
+    void aMalformedManifestIsRefusedAndNothingDeleted(@TempDir Path dir) throws Exception {
+        // C24 (review r4): an empty, truncated, headerless or NUL-holding manifest is a controlled refusal (exit 2), and
+        // every generated file stays (the cleanup state is not lost by rewriting the manifest).
+        Path src = copy(Files.createDirectory(dir.resolve("src")), "Counter2");
+        String out = dir.resolve("java").toString();
+        Path aiken = dir.resolve("aiken");
+        assertEquals("0", run(src.toString(), out, "--onchain", "aiken", "--aiken-out", aiken.toString())[0]);
+        Path manifest = aiken.resolve(JscMain.AikenOut.AIKEN_MANIFEST);
+        List<String> good = Files.readAllLines(manifest);
+        assertEquals(JscMain.AikenOut.HEADER, good.get(0));
+        assertEquals(JscMain.AikenOut.END, good.get(good.size() - 1));
+        assertEquals(5, good.size(), "header, three files, end");
+        for (String bad : List.of("", String.join("\n", good.subList(0, 2)) + "\n", String.join("\n", good.subList(1, good.size())) + "\n",
+                good.get(0) + "\nlib/a\0b\n" + JscMain.AikenOut.END + "\n")) {
+            Files.writeString(manifest, bad);
+            String[] r = run(src.toString(), out, "--onchain", "aiken", "--aiken-out", aiken.toString());
+            assertEquals("2", r[0], r[1]);
+            assertTrue(r[1].contains("is malformed; nothing was deleted") || r[1].contains("not a plain relative path"), r[1]);
+            assertEquals(4, files(aiken), "three files and the manifest");
+            assertEquals(bad, Files.readString(manifest));
+        }
+    }
+
+    @Test
+    void aGeneratedFileIsWrittenFreshAndListedOnceWritten(@TempDir Path dir) throws Exception {
+        // C22, the basic case: a link standing where a new output goes is replaced, not followed.
+        Path src = copy(Files.createDirectory(dir.resolve("src")), "Counter2");
+        String out = dir.resolve("java").toString();
+        Path aiken = dir.resolve("aiken");
+        assertEquals("0", run(src.toString(), out, "--onchain", "aiken", "--aiken-out", aiken.toString())[0]);
+        copy(src, "Escrow");
+        Path escrow = aiken.resolve("lib/org/julclang/state/examples/dsl/escrow/types.ak");
+        Files.createDirectories(escrow.getParent());
+        Files.createSymbolicLink(escrow, src.resolve("Counter2.jsc"));
+        String before = Files.readString(src.resolve("Counter2.jsc"));
+        assertEquals("0", run(src.toString(), out, "--onchain", "aiken", "--aiken-out", aiken.toString())[0]);
+        assertEquals(before, Files.readString(src.resolve("Counter2.jsc")));
+        assertTrue(Files.isRegularFile(escrow, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        // C23: a write that fails lists nothing (here Escrow's module directory is a file, so its modules cannot be made).
+        Path manifest = aiken.resolve(JscMain.AikenOut.AIKEN_MANIFEST);
+        Files.writeString(manifest, JscMain.AikenOut.HEADER + "\n" + JscMain.AikenOut.END + "\n");
+        for (Path p : List.of(escrow, escrow.resolveSibling("transitions.ak"))) Files.delete(p);
+        Files.delete(escrow.getParent());
+        Files.writeString(escrow.getParent(), "a file where a directory goes");
+        assertThrows(IOException.class, () -> JscMain.run(new String[] {src.toString(), out, "--onchain", "aiken", "--aiken-out", aiken.toString()}));
+        List<String> listed = Files.readAllLines(manifest);
+        assertEquals(JscMain.AikenOut.END, listed.get(listed.size() - 1));
+        assertTrue(listed.stream().noneMatch(l -> l.contains("escrow")), listed.toString());
+        assertTrue(Files.isRegularFile(escrow.getParent()));
     }
 
     @Test
@@ -198,17 +254,38 @@ class JscMainAikenTest {
         String[] loop = run(real.toString(), out, "--onchain", "aiken", "--aiken-out", dir + "/loop/ak");
         assertEquals("2", loop[0], loop[1]);
         assertTrue(Files.exists(sentinel));
-        // C16: under aiken the Java output may not be (an alias of) the sources either: actual/lnk -> ../elsewhere/inner,
-        // so actual/lnk/../src is lexically actual/src, the directory the Java output's cleaning would empty.
+        // C16: under aiken the Java output is the directory the file system names: actual/lnk -> ../elsewhere/inner, so
+        // actual/lnk/../src is elsewhere/src (not actual/src, its lexical spelling, which holds the sources).
         Files.createDirectories(dir.resolve("elsewhere/inner"));
         Files.createSymbolicLink(actual.resolve("lnk"), Path.of("../elsewhere/inner"));
         String[] c16 = run(real.toString(), actual + "/lnk/../src", "--onchain", "aiken", "--aiken-out", dir.resolve("aiken3").toString());
-        assertEquals("2", c16[0], c16[1]);
-        assertTrue(Files.exists(real.resolve("Counter2.jsc")));
+        assertEquals("0", c16[0], c16[1]);
+        assertTrue(Files.exists(real.resolve("Counter2.jsc")) && Files.exists(real.resolve("Counter2.abi.json")));
+        assertTrue(Files.exists(dir.resolve("elsewhere/src/org/julclang/state/examples/dsl/Counter2.java")));
         // C18: a Java output and an Aiken output that are one directory by case are refused on a case-insensitive volume.
         String[] c18 = run(real.toString(), dir.resolve("gen").toString(), "--onchain", "aiken", "--aiken-out", dir.resolve("GEN").toString());
         boolean oneDir = Files.exists(dir.resolve("gen")) && Files.isSameFile(dir.resolve("gen"), dir.resolve("GEN"));
         assertEquals(oneDir ? "2" : "0", c18[0], c18[1]);
+        // C16 (r4): the Java output's cleanup target is compared as the file system resolves it: linked -> actual/inner,
+        // so linked/../src is the sources, whatever dir/src (its lexical spelling) holds.
+        Path keep = Files.writeString(Files.createDirectories(dir.resolve("src")).resolve("keep"), "k");
+        Path linked = Files.createSymbolicLink(dir.resolve("linked"), actual.resolve("inner"));
+        String[] c16b = run(real.toString(), linked + "/../src", "--onchain", "aiken", "--aiken-out", dir.resolve("aiken4").toString());
+        assertEquals("2", c16b[0], c16b[1]);
+        assertTrue(Files.exists(keep) && Files.exists(real.resolve("Counter2.jsc")));
+        // C17 (r4): a source directory that does not resolve (a loop, or missing) is refused before anything is cleaned.
+        Files.createSymbolicLink(dir.resolve("srcloop"), dir.resolve("srcloop"));
+        for (String bad : List.of(dir + "/srcloop", dir + "/nowhere")) {
+            String[] r = run(bad, out, "--onchain", "aiken", "--aiken-out", dir.resolve("aiken2").toString());
+            assertEquals("2", r[0], r[1]);
+            assertTrue(Files.exists(sentinel), bad);
+        }
+        // C20 (r4): a source directory given through a link is read through it.
+        Path viaAlias = Files.createSymbolicLink(dir.resolve("realsrc"), real);
+        String[] c20 = run(viaAlias.toString(), dir.resolve("java5").toString(), "--onchain", "aiken", "--aiken-out", dir.resolve("aiken5").toString());
+        assertEquals("0", c20[0], c20[1]);
+        assertTrue(Files.exists(dir.resolve("aiken5/bindings/org.julclang.state.examples.dsl.Counter2.aiken.json")), c20[1]);
+        assertTrue(Files.exists(dir.resolve("java5/org/julclang/state/examples/dsl/Counter2.java")));
         // The sources found through the link are the ones read: a build through it works.
         String[] viaOk = run(viaLink, out, "--onchain", "aiken", "--aiken-out", dir.resolve("aiken2").toString());
         assertEquals("0", viaOk[0], viaOk[1]);

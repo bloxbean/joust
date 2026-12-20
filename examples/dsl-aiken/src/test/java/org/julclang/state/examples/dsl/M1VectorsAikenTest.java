@@ -66,7 +66,12 @@ class M1VectorsAikenTest {
         Step<S> step;
         try {
             step = jvm.get();
-        } catch (RuntimeException refused) {   // a require, or an arithmetic refusal (a zero divisor)
+        } catch (RequireException refused) {   // a require: both validators refuse, naming its key (traced builds, I8)
+            AikenLegs.expecting(refused.getMessage(), () -> h.assertRejected(h.act(live, redeemer, live.state(), JulcList.empty(), signer, ctx),
+                    "the JVM refuses: " + refused.getMessage()));
+            counts.c()[1]++;
+            return;
+        } catch (ArithmeticException refused) {   // a zero divisor: a builtin failure on chain, with no key
             h.assertRejected(h.act(live, redeemer, live.state(), JulcList.empty(), signer, ctx), "the JVM refuses: " + refused.getMessage());
             counts.c()[1]++;
             return;
@@ -80,13 +85,18 @@ class M1VectorsAikenTest {
         }
     }
 
-    /** A call a modifier forbids the signer (the validator's check, not the method's): built as the runtime would, refused. */
+    /**
+     * A call a modifier forbids the signer (the validator's check, not the method's): built as the runtime would, refused.
+     * When the JVM refuses the call too, the transaction keeps the state unchanged (still refused: no case is skipped).
+     */
     static <S> void strangerAct(StateHarness<S> h, StateHarness.Live<S> live, Object redeemer, Supplier<Step<S>> jvm, byte[] signer,
                                 Ctx ctx, Counts counts) {
         Step<S> step;
         try {
             step = jvm.get();
-        } catch (RuntimeException refused) {
+        } catch (RequireException refused) {
+            h.assertRejected(h.act(live, redeemer, live.state(), JulcList.empty(), signer, ctx), "a stranger's refused call: " + refused.getMessage());
+            counts.c()[1]++;
             return;
         }
         h.assertRejected(h.act(live, redeemer, step.next(), step.payouts(), signer, ctx), "signed by someone the modifier refuses");
@@ -175,7 +185,8 @@ class M1VectorsAikenTest {
         for (int i = 0; i < b70.length; i++) b70[i] = (byte) (i * 37 + 200);
         BigInteger two31 = BigInteger.ONE.shiftLeft(31), two64p1 = BigInteger.ONE.shiftLeft(64).add(BigInteger.ONE);
         var live = vectors.live(vs(), BigInteger.ZERO);
-        for (byte[] bs : List.of(new byte[0], new byte[]{1, 2, 3}, b70)) {
+        // #234 review C8: the four-way vector pick([0xff], 0) = 255 (an unsigned octet) too.
+        for (byte[] bs : List.of(new byte[0], new byte[]{1, 2, 3}, new byte[]{(byte) 0xff}, b70)) {
             long len = bs.length;
             var edges = new ArrayList<>(List.of(n(-1), n(0), n(len - 1), n(len), two31.subtract(BigInteger.ONE), two31, two64p1));
             for (BigInteger i : edges) {
@@ -189,6 +200,23 @@ class M1VectorsAikenTest {
         }
         System.out.println("[aiken parity] Vectors (bytes): " + counts);
         assertTrue(counts.c()[0] > 0 && counts.c()[1] > 0);
+    }
+
+    /**
+     * #234 review C5: a call whose argument holds the script's own hash. The JuLC leg's context is retargeted only at the
+     * typed script-hash positions, so the argument stays the Aiken policy's bytes on both legs and both accept the method's
+     * next state (a blind byte rewrite changed the argument, and the legs disagreed).
+     */
+    @Test
+    void vectors_anArgumentEqualToTheOwnPolicy_isNotRewritten() {
+        var counts = new Counts();
+        var live = vectors.live(vs(), BigInteger.ZERO);
+        byte[] policy = vectors.policy();
+        for (BigInteger i : List.of(n(0), n(27))) {
+            action(vectors, live, new VectorsValidator.Pick(policy, i), () -> new Step<>(Vectors.pick(vs(), policy, i), JulcList.empty()),
+                    M1VectorsAikenTest::off, null, null, counts);
+        }
+        assertEquals(2, counts.c()[0], counts.toString());
     }
 
     @Test

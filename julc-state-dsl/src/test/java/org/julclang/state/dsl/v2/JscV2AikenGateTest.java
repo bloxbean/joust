@@ -5,6 +5,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -68,43 +73,154 @@ class JscV2AikenGateTest {
         assertTrue(e.getMessage().contains("(ADR-0026 M2)"), e.getMessage());
     }
 
-    /**
-     * A contract whose action has an {@code if} and then {@code n} {@code else if}s whose conditions can fail (a division
-     * by the argument): each nests one level deeper in Aiken (C14, C19).
-     */
-    static String chain(int n) {
-        var src = new StringBuilder("""
-                jsc 1
-                package t.deep
-                contract Deep {
-                  state { owner: Key, n: Int }
-                  init() { return { owner: caller, n: 0 } }
-                  action go(z: Int) {
-                    if z == 0 { require(true, "zero") }
-                """);
-        for (int i = 0; i < n; i++) src.append("    else if 1 / z == ").append(i + 2).append(" { require(true, \"ok\") }\n");
-        src.append("    else { require(true, \"none\") }\n    return { ...state, n: z }\n  }\n}\n");
-        return src.toString();
+    // ------------------------------------------------------------------ size and depth (C19, C25, C26, C27)
+
+    /** A contract {@code name} in package {@code t.lim} whose action {@code go(z)} has {@code body} (open when it pays). */
+    static String contract(String name, List<String> body, boolean open) {
+        var src = new StringBuilder("jsc 1\npackage t.lim\ncontract ").append(name).append(" {\n")
+                .append("  state { owner: Key, n: Int }\n  init() { return { owner: caller, n: 0 } }\n")
+                .append("  action go(z: Int)").append(open ? " open" : "").append(" {\n");
+        for (String l : body) src.append("    ").append(l).append("\n");
+        return src.append("    return { ...state, n: z }\n  }\n}\n").toString();
     }
 
-    /** The longest such chain inside {@link AikenEmitter#MAX_DEPTH} (the function body and the {@code expect if} add three). */
-    static final int DEEPEST = AikenEmitter.MAX_DEPTH - 3;
+    /** {@code if z == 0} and {@code n} else-ifs; every {@code every}-th condition (from the first) divides by z (0: none). */
+    static String chain(String name, int n, int every) {
+        var b = new ArrayList<String>(List.of("if z == 0 { require(true, \"zero\") }"));
+        for (int i = 0; i < n; i++)
+            b.add("else if " + (every > 0 && i % every == 0 ? "1 / z == " : "z == ") + (i + 2) + " { require(true, \"ok\") }");
+        b.add("else { require(true, \"none\") }");
+        return contract(name, b, false);
+    }
+
+    /** {@code z - (z - (… z))}, {@code parens} deep. */
+    static String nested(int parens) {
+        String e = "z";
+        for (int i = 0; i < parens; i++) e = "z - (" + e + ")";
+        return e;
+    }
+
+    /**
+     * A chain of {@code levels} dividing conditions with empty arms (each nests one level, with two statements), whose
+     * last arm checks {@link #nested} ({@code parens} deep).
+     */
+    static String deep(String name, int levels, int parens) {
+        var b = new ArrayList<String>(List.of("if z == 0 { require(true, \"zero\") }"));
+        for (int i = 0; i < levels; i++) b.add("else if 1 / z == " + (i + 2) + " { }");
+        b.add("else { require(" + nested(parens) + " != 7, \"p\") }");
+        return contract(name, b, false);
+    }
+
+    /** {@code n} checks in a row. */
+    static String requires(String name, int n) {
+        var b = new ArrayList<String>();
+        for (int i = 0; i < n; i++) b.add("require(z != " + i + ", \"test\")");
+        return contract(name, b, false);
+    }
+
+    /** {@code n} payouts in a row (two statements each). */
+    static String pays(String name, int n) {
+        return contract(name, java.util.Collections.nCopies(n, "pay(state.owner, z)"), true);
+    }
+
+    /** The largest program at each limit: the generated function is exactly at it (JscV2AikenCompileTest runs them). */
+    static Map<String, String> atTheLimits() {
+        var m = new LinkedHashMap<String, String>();
+        m.put("Deep.jsc", deep("Deep", 113, AikenEmitter.MAX_GROUPING));                  // depth 128, 12 parentheses
+        m.put("Flat.jsc", chain("Flat", AikenEmitter.MAX_BRANCHES - 1, 0));             // 200 branches
+        m.put("Mixed.jsc", chain("Mixed", AikenEmitter.MAX_BRANCHES - 1, 20));          // 200 branches, 10 dividing
+        m.put("Reqs.jsc", requires("Reqs", AikenEmitter.MAX_STATEMENTS));                // 250 statements
+        m.put("Pays.jsc", pays("Pays", AikenEmitter.MAX_STATEMENTS / 2));               // 250 statements
+        m.put("Nested.jsc", nestedChains("Nested", 5, AikenEmitter.MAX_BRANCHES / 5));  // 200 branches over 5 nested chains
+        return m;
+    }
+
+    static JscException tooBig(String src) {
+        return assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "Lim.jsc"));
+    }
+
+    static int line(JscException e) {
+        return Integer.parseInt(e.format("Lim.jsc").split(":")[1]);
+    }
 
     @Test
-    void nestingDeeperThanTheLimitIsRefused() {
-        // C19 (review r3 on #229): Aiken v1.1.23 overflows its stack on deep nesting (600 levels), so the backend refuses
-        // a function nested deeper than MAX_DEPTH, at the statement where the limit is crossed. 6,000 branches lower
-        // without a StackOverflowError (C14) to this refusal.
-        assertDoesNotThrow(() -> JscV2.lowerAiken(chain(DEEPEST), "Deep.jsc"));
-        for (int n : new int[] {DEEPEST + 1, 6000}) {
-            var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(chain(n), "Deep.jsc"));
-            String f = e.format("Deep.jsc");
+    void programsAtTheLimitsLower() {
+        atTheLimits().forEach((f, src) -> assertDoesNotThrow(() -> JscV2.lowerAiken(src, f), f));
+    }
+
+    @Test
+    void nestingDeeperThanTheLimitIsRefusedWhereItIsFirstCrossed() {
+        // C19: Aiken v1.1.23 overflows its stack on deep nesting (603 levels), so the backend refuses deeper than 128.
+        var e = tooBig(deep("Lim", 114, AikenEmitter.MAX_GROUPING));
+        assertEquals("JSC1400", e.code);
+        assertTrue(e.format("Lim.jsc").contains("error[JSC1400]: nesting too deep for the Aiken backend: 129 > 128"), e.format("Lim.jsc"));
+        // C27: at the statement where the limit is first crossed, not one after it: 150 dividing levels and then a check
+        // on another line; the 126th level's condition is on line 7 + 126.
+        String src = chain("Lim", 150, 1).replace("    return { ...state", "    require(z != 5, \"late\")\n    return { ...state");
+        e = tooBig(src);
+        assertTrue(e.format("Lim.jsc").contains("nesting too deep"), e.format("Lim.jsc"));
+        assertTrue(line(e) > 7 && line(e) <= 7 + 128, e.format("Lim.jsc"));
+    }
+
+    @Test
+    void parenthesesDeeperThanTheLimitAreRefused() {
+        // Aiken v1.1.23 parses nested parentheses in exponential time (20 levels: 28.6 s); a one-operator chain stays flat.
+        var e = tooBig(contract("Lim", List.of("require(" + nested(AikenEmitter.MAX_GROUPING + 1) + " != 7, \"p\")"), false));
+        String f = e.format("Lim.jsc");
+        assertEquals("JSC1400", e.code, f);
+        assertTrue(f.contains("too large for the Aiken backend: " + (AikenEmitter.MAX_GROUPING + 1) + " levels of parentheses in one expression > "
+                + AikenEmitter.MAX_GROUPING), f);
+        var terms = new ArrayList<String>();
+        for (int i = 0; i < 500; i++) terms.add("z != " + i);
+        assertDoesNotThrow(() -> JscV2.lowerAiken(contract("Lim", List.of("require(" + String.join(" && ", terms) + ", \"b\")",
+                "require(" + String.join(" + ", java.util.Collections.nCopies(500, "z")) + " != 7, \"a\")"), false), "Lim.jsc"));
+    }
+
+    @Test
+    void aChainLongerThanTheLimitIsRefusedAtItsFirstBranchPastIt() {
+        // C25: Aiken folds a flat chain into nested conditionals (crashes from 1,250 branches; mixed from 1,000).
+        for (String src : List.of(chain("Lim", AikenEmitter.MAX_BRANCHES, 0), chain("Lim", AikenEmitter.MAX_BRANCHES, 20), chain("Lim", 6000, 1))) {
+            var e = tooBig(src);
+            String f = e.format("Lim.jsc");
             assertEquals("JSC1400", e.code, f);
-            // At the statement where the limit is crossed: around the 126th branch, whatever follows it.
-            int line = Integer.parseInt(f.split(":")[1]);
-            assertTrue(f.startsWith("Deep.jsc:") && line > 7 && line <= 8 + AikenEmitter.MAX_DEPTH, f);
-            assertTrue(f.contains("error[JSC1400]: nesting too deep for the Aiken backend: " + (n + 3) + " > " + AikenEmitter.MAX_DEPTH), f);
+            assertTrue(f.contains("if/else-if branches in one function > " + AikenEmitter.MAX_BRANCHES), f);
+            assertEquals(7 + AikenEmitter.MAX_BRANCHES, line(e), f);
         }
+        // E13 (review r5): the budget is the function's, its chains summed: five nested chains of 199 (995 branches)
+        // are refused in the second chain (which starts on line 7 + 199), at its second branch: the 201st.
+        var e = tooBig(nestedChains("Lim", 5, 199));
+        String f = e.format("Lim.jsc");
+        assertTrue(f.contains("if/else-if branches in one function > " + AikenEmitter.MAX_BRANCHES), f);
+        assertEquals(7 + 199 + 1, line(e), f);
+        assertDoesNotThrow(() -> JscV2.lowerAiken(nestedChains("Lim", 5, 40), "Lim.jsc"));
+    }
+
+    /**
+     * {@code levels} chains, each of {@code n} branches, each in the last arm of the one before (one branch per line: the
+     * outer chain's branches on lines 7…, then the next chain's).
+     */
+    static String nestedChains(String name, int levels, int n) {
+        var b = new ArrayList<String>();
+        for (int l = 0; l < levels; l++) {
+            int base = 1000 * l;
+            b.add((l == 0 ? "" : "else { ") + "if z == " + base + " { require(true, \"c" + l + "\") }");
+            for (int i = 1; i < n; i++) b.add("else if z == " + (base + i) + " { require(true, \"c" + l + "\") }");
+        }
+        b.add("else { require(true, \"none\") }" + " }".repeat(levels - 1));
+        return contract(name, b, false);
+    }
+
+    @Test
+    void aFunctionWithMoreStatementsThanTheLimitIsRefused() {
+        // C26: a run of checks (crashes from 1,100) or payouts (from 750, two statements each) overflows Aiken's stack.
+        var e = tooBig(requires("Lim", AikenEmitter.MAX_STATEMENTS + 1));
+        String f = e.format("Lim.jsc");
+        assertEquals("JSC1400", e.code, f);
+        assertTrue(f.contains("too large for the Aiken backend: " + (AikenEmitter.MAX_STATEMENTS + 1) + " statements in one function > "
+                + AikenEmitter.MAX_STATEMENTS), f);
+        assertEquals(7 + AikenEmitter.MAX_STATEMENTS, line(e), f);
+        e = tooBig(pays("Lim", AikenEmitter.MAX_STATEMENTS / 2 + 1));
+        assertTrue(e.format("Lim.jsc").contains("statements in one function > " + AikenEmitter.MAX_STATEMENTS), e.format("Lim.jsc"));
     }
 
     @Test

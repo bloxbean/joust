@@ -96,14 +96,16 @@ final class AikenEmitter {
         for (Ir.Method m : p.methods()) {
             int from = body.length();
             functions.add(method(m, body));
-            shallow(body.substring(from), m.pos());
+            bounded(body.substring(from), m.pos());
             if (m.kind() == Ir.Kind.ACTION && "Outcome".equals(Effects.actionRecord(p, m))) outcome = true;
         }
         for (Ir.Fn f : p.fns()) {
             int from = body.length();
             fn(f, body);
-            shallow(body.substring(from), f.pos());
+            bounded(body.substring(from), f.pos());
         }
+        // The force helper, when a force is left ({@link Seq#tail} removes some): an unused private fn is a warning.
+        if (body.indexOf("expect j__seq(") >= 0) body.append(SEQ.formatted(q("builtin.choose_data")));
         for (String h : helpers.values()) body.append(h);
         String types = types(outcome);
         String transitions = header("transitions", "one function per init, action, destroy and view of the .jsc, in source order,"
@@ -142,43 +144,94 @@ final class AikenEmitter {
     /**
      * The deepest nesting of blocks and brackets a generated function may have (C19, review r3 on #229). Aiken v1.1.23
      * parses and compiles nesting by recursion: a chain of 400 failing {@code else if} conditions (depth 403) compiles
-     * and runs under {@code aiken check -D}, 600 overflows a compiler thread's stack. Most nesting is the source's own,
+     * and runs under {@code aiken check -D}, 600 (depth 603) overflows a compiler thread's stack. Most nesting is the source's own,
      * but a chain of {@code else if}s whose conditions can fail, or of {@code &&}/{@code ||} whose right sides can, nests
      * one level per element in Aiken; 128 leaves a wide margin.
      */
     static final int MAX_DEPTH = 128;
 
     /**
-     * Refused ({@link AikenGate#tooDeep}) when {@code code} (one generated function) nests deeper than {@link #MAX_DEPTH}: at the last statement
-     * mark ({@code // File.jsc:L:C}) before the limit is crossed, else at {@code pos}. Comments and strings are skipped.
+     * The most Aiken statements ({@code let} and {@code expect}) one generated function may have (C26, review r4 on
+     * #229). Aiken compiles a block's statements by recursion, each nested in the one before, so a long run of checks or
+     * payouts overflows a compiler thread's stack as nesting does. Counted over the whole function, which bounds every
+     * path through its nested blocks. Measured on v1.1.23 with a full {@code aiken check -D} (a test worker thread, the
+     * smallest stack; {@code aiken build} never crashed): 1,000 checks in a row compile and 1,100 crash; 700 payouts (1,400
+     * statements) compile and 750 crash. 250 is a quarter of the lowest.
      */
-    private void shallow(String code, Syntax.Pos pos) {
-        int depth = 0, max = 0;
-        Syntax.Pos at = null;
+    static final int MAX_STATEMENTS = 250;
+
+    /**
+     * The most {@code if}/{@code else if} branches one generated function may have, its chains summed, nested or not
+     * (C25; E13, review r5 on #229: five nested chains of 199 crashed). Aiken folds a chain into nested conditionals. Measured as above: a flat chain compiles at 1,000 branches and crashes at 1,250; a mixed one (every
+     * twentieth condition dividing) compiles at 900 and crashes at 1,000. 200 is under a quarter of the lowest. An
+     * arithmetic or boolean chain of 3,000 operators compiles: expressions need no gate.
+     */
+    static final int MAX_BRANCHES = 200;
+
+    /** The branches of the function being emitted so far ({@link #MAX_BRANCHES}). */
+    private int branchesSoFar;
+
+    /**
+     * The deepest nesting of grouping parentheses ({@code (a - (b - c))}, not a call's) one generated function may have
+     * (review r4 on #229). Aiken v1.1.23's parser takes time exponential in it, doubling per level: {@code aiken fmt}
+     * alone takes 0.1 s at 12 levels, 1.6 s at 16 and 28.6 s at 20 (the jsc parser allows 64). 12 keeps parsing under
+     * a tenth of a second; chains of one operator stay flat ({@link #sameLevel}), so only the source's own nesting counts.
+     */
+    static final int MAX_GROUPING = 12;
+
+    /**
+     * Refused ({@link AikenGate#tooDeep}, {@link AikenGate#tooLong}) when {@code code} (one generated function) nests
+     * deeper than {@link #MAX_DEPTH} or has more than {@link #MAX_STATEMENTS} statements: at the statement mark
+     * ({@code // File.jsc:L:C}) where the limit is first crossed (C27), else at {@code pos}. Comments and strings are
+     * skipped; a statement is a line that starts with {@code let} or {@code expect}.
+     */
+    private void bounded(String code, Syntax.Pos pos) {
+        int depth = 0, max = 0, statements = 0, grouping = 0, maxGrouping = 0;
+        Syntax.Pos at = pos, deepAt = null, longAt = null, groupAt = null;
+        var groups = new ArrayDeque<Boolean>();
         String mark = "// " + file + ":";
         for (int i = 0; i < code.length(); i++) {
             char c = code.charAt(i);
-            if (c == '/' && code.startsWith("//", i)) {
+            if (c == '\n') {
+                int k = i + 1;
+                while (k < code.length() && code.charAt(k) == ' ') k++;
+                if ((code.startsWith("let ", k) || code.startsWith("expect ", k)) && ++statements == MAX_STATEMENTS + 1) longAt = at;
+            } else if (c == '/' && code.startsWith("//", i)) {
                 int end = code.indexOf('\n', i);
                 if (end < 0) end = code.length();
-                if (code.startsWith(mark, i) && depth <= MAX_DEPTH) {
+                if (code.startsWith(mark, i)) {
                     String[] lc = code.substring(i + mark.length(), end).strip().split(":");
                     if (lc.length == 2 && lc[0].matches("\\d+") && lc[1].matches("\\d+"))
                         at = new Syntax.Pos(Integer.parseInt(lc[0]), Integer.parseInt(lc[1]));
                 }
-                i = end;
+                i = end - 1;
             } else if (c == '"') {
                 for (i++; i < code.length() && code.charAt(i) != '"'; i++) if (code.charAt(i) == '\\') i++;
             } else if (c == '{' || c == '(' || c == '[') {
-                max = Math.max(max, ++depth);
+                if (++depth == MAX_DEPTH + 1 && deepAt == null) deepAt = at;
+                max = Math.max(max, depth);
+                if (c == '(') {
+                    // A grouping parenthesis: not right after a name or a closing bracket (a call, an application).
+                    char before = i > 0 ? code.charAt(i - 1) : ' ';
+                    boolean group = !(Character.isLetterOrDigit(before) || before == '_' || before == ')' || before == ']');
+                    groups.push(group);
+                    if (group && ++grouping == MAX_GROUPING + 1 && groupAt == null) groupAt = at;
+                    maxGrouping = Math.max(maxGrouping, grouping);
+                }
             } else if (c == '}' || c == ')' || c == ']') {
                 depth--;
+                if (c == ')' && !groups.isEmpty() && groups.pop()) grouping--;
             }
         }
-        if (max > MAX_DEPTH) {
-            Syntax.Pos where = at != null ? at : pos != null ? pos : new Syntax.Pos(1, 1);
-            throw AikenGate.tooDeep(where, max, MAX_DEPTH);
-        }
+        if (max > MAX_DEPTH) throw AikenGate.tooDeep(where(deepAt), max, MAX_DEPTH);
+        if (maxGrouping > MAX_GROUPING) throw AikenGate.tooLong(where(groupAt), maxGrouping + " levels of parentheses in one expression", MAX_GROUPING,
+                "Aiken v1.1.23 parses nested parentheses in time exponential in their depth");
+        if (statements > MAX_STATEMENTS) throw AikenGate.tooLong(where(longAt), statements + " statements in one function", MAX_STATEMENTS,
+                "Aiken v1.1.23 overflows its stack on long runs of statements");
+    }
+
+    private static Syntax.Pos where(Syntax.Pos at) {
+        return at != null ? at : new Syntax.Pos(1, 1);
     }
 
     // ------------------------------------------------------------------ types.ak
@@ -583,7 +636,7 @@ final class AikenEmitter {
         }
 
         Seq child() {
-            // Past the nesting limit the function is refused ({@link #shallow}); indentation stops growing there, so a
+            // Past the nesting limit the function is refused ({@link #bounded}); indentation stops growing there, so a
             // chain of thousands of levels does not cost quadratic memory before that refusal.
             return new Seq(ind.length() > 2 * MAX_DEPTH + 8 ? ind : ind + "  ");
         }
@@ -595,10 +648,31 @@ final class AikenEmitter {
         boolean empty() {
             return out.isEmpty();
         }
+
+        // The last force written ({@link #force}): its name and value, and where its two lines start and end.
+        private String forced, forcedValue;
+        private int forcedStart = -1, forcedEnd = -1;
+
+        /**
+         * The block's value: {@code result}, or, when {@code result} is the binding the block forced last and nothing
+         * came after it, that binding's value itself, with the binding and its force removed. Parity (review r4 on
+         * #229): a block evaluates its last expression as its value, at its end and only then, so the value is computed
+         * at the same point and in the same order as the force did; the force only matters for a binding read
+         * elsewhere (a lazy place, an unused argument, nowhere), and this one is read nowhere else. Applied to fn and
+         * transition bodies, the arms of if, match and ?: values and lambda bodies; the lazy right side of {@code &&} and
+         * {@code ||} keeps its force (written without a block), which is conservative.
+         */
+        String tail(String result) {
+            if (forced == null || !result.equals(forced) || out.length() != forcedEnd) return result;
+            out.setLength(forcedStart);
+            forced = null;
+            return forcedValue;
+        }
     }
 
     /** {@code { statements  result }} closed at {@code close}, or the result alone when the block wrote nothing. */
     private static String block(Seq b, String result, String close) {
+        result = b.tail(result);
         if (b.empty()) return result;
         return "{\n" + b.out + b.ind + result + "\n" + close + "}";
     }
@@ -612,9 +686,13 @@ final class AikenEmitter {
      */
     private String force(Seq s, String value, String want) {
         String t = want != null ? want : fresh("v");
+        int start = s.out.length();
         s.line("let " + t + " = " + value);
-        if (!helpers.containsKey("j__seq")) helpers.put("j__seq", SEQ.formatted(q("builtin.choose_data")));
         s.line("expect j__seq(" + t + ")");
+        s.forced = t;
+        s.forcedValue = value;
+        s.forcedStart = start;
+        s.forcedEnd = s.out.length();
         return t;
     }
 
@@ -666,6 +744,7 @@ final class AikenEmitter {
     private static final String NONE = "[]";
 
     private Function method(Ir.Method m, StringBuilder out) {
+        branchesSoFar = 0;
         var counts = new HashMap<String, Integer>();
         countPays(m.body().stmts(), counts, false);
         once = counts.getOrDefault("pay", 0) == 1 ? Set.of("pay") : Set.of();
@@ -705,14 +784,14 @@ final class AikenEmitter {
                 ret = own("State");
                 returns = "state";
                 result = Ty.STATE;
-                s.line(ex(m.body().result(), s));
+                s.line(s.tail(ex(m.body().result(), s)));
             }
             case ACTION -> {
                 result = Ty.STATE;
                 if (Effects.actionRecord(p, m) == null) {
                     ret = own("State");
                     returns = "state";
-                    s.line(ex(m.body().result(), s));
+                    s.line(s.tail(ex(m.body().result(), s)));
                 } else {
                     ret = own("Outcome");
                     returns = "outcome";
@@ -729,7 +808,7 @@ final class AikenEmitter {
                 ret = ty(m.resultType());
                 returns = "value";
                 result = m.resultType();
-                s.line(ex(m.body().result(), s));
+                s.line(s.tail(ex(m.body().result(), s)));
             }
             default -> throw new IllegalStateException("not ported: " + m.kind());
         }
@@ -764,6 +843,7 @@ final class AikenEmitter {
     }
 
     private void fn(Ir.Fn f, StringBuilder out) {
+        branchesSoFar = 0;
         redeemer = null;
         ordinals = Map.of();
         once = Set.of();
@@ -771,7 +851,7 @@ final class AikenEmitter {
         for (Ir.Local l : f.params()) sig.add(local(l) + ": " + ty(l.type));
         var s = new Seq("  ");
         stmts(f.body().stmts(), s, null);
-        s.line(ex(f.body().result(), s));
+        s.line(s.tail(ex(f.body().result(), s)));
         out.append("/// ").append(mark(f.pos())).append(" `fn ").append(f.name()).append("`\n");
         out.append("pub fn ").append(names.fn(f.name())).append("(").append(String.join(", ", sig)).append(") -> ").append(ty(f.ret()))
                 .append(" {\n").append(s.out).append("}\n\n");
@@ -861,6 +941,13 @@ final class AikenEmitter {
      * fail is lazy (Java evaluates it only when the earlier ones are false), so it is written inside the else arm.
      */
     private String chain(List<Ir.Branch> branches, int from, Ir.Block otherwise, Seq s0, Arm arm) {
+        // C25, E13 (reviews r4, r5 on #229): one budget of branches per function, over all its chains (counted as they
+        // are emitted, an outer chain before the chains in its arms); refused at the first branch past it.
+        int before = branchesSoFar;
+        branchesSoFar += branches.size() - from;
+        if (branchesSoFar > MAX_BRANCHES)
+            throw AikenGate.tooLong(branches.get(from + MAX_BRANCHES - before).pos(), branchesSoFar
+                    + " if/else-if branches in one function", MAX_BRANCHES, "Aiken v1.1.23 overflows its stack on long or nested chains");
         // Iterative (C14): a flat chain of thousands of else-ifs, each condition able to fail, nests as deep in Aiken,
         // but not on the Java stack. Each lazy condition opens a level: its frame keeps the code before it, the Seq it
         // sits in and the else arm's Seq that receives the condition's checks; the levels are closed in reverse.
@@ -880,12 +967,12 @@ final class AikenEmitter {
             }
             String c = ex(b.cond(), s);
             Seq t = s.child();
-            String v = arm.emit(b.then(), t);
+            String v = t.tail(arm.emit(b.then(), t));
             code.append(k == first ? "if " : " else if ").append(c).append(" {\n").append(t.out).append(t.ind).append(v).append("\n")
                     .append(s.ind).append("}");
         }
         Seq o = s.child();
-        String v = arm.emit(otherwise, o);
+        String v = o.tail(arm.emit(otherwise, o));
         code.append(" else {\n").append(o.out).append(o.ind).append(v).append("\n").append(s.ind).append("}");
         var out = new StringBuilder();
         for (Frame f : frames) out.append(f.code()).append(" else {\n").append(f.o().out).append(f.o().ind);
@@ -1123,7 +1210,9 @@ final class AikenEmitter {
                     // A division fails on a zero divisor only: a non-zero literal one cannot.
                     case "/", "%" -> strict(s, q(a.op().equals("/") ? AikenStd.QUOTIENT : AikenStd.REMAINDER) + "(" + l + ", " + r + ")",
                             !(a.right() instanceof Ir.Lit lit && lit.value() instanceof BigInteger v && v.signum() != 0), want);
-                    default -> paren(a.left(), l) + " " + a.op() + " " + paren(a.right(), r);
+                    // A left operand of the same precedence needs no parentheses (Aiken's arithmetic is left-associative): a
+                    // long chain stays flat, where nested parentheses cost Aiken's parser exponential time (C26, r4).
+                    default -> (sameLevel(a.left(), a.op()) ? l : paren(a.left(), l)) + " " + a.op() + " " + paren(a.right(), r);
                 };
             }
             case Ir.Compare c -> {
@@ -1146,7 +1235,8 @@ final class AikenEmitter {
                 String left = ex(l.left(), s);
                 Seq rs = s.child();
                 String right = ex(l.right(), rs);
-                if (rs.empty()) yield paren(l.left(), left) + " " + l.op() + " " + paren(l.right(), right);
+                if (rs.empty()) yield (l.left() instanceof Ir.Logic ll && ll.op().equals(l.op()) && !left.contains("\n") ? left : paren(l.left(), left))
+                        + " " + l.op() + " " + paren(l.right(), right);
                 // The right operand's checks are lazy: they run only when Java evaluates it.
                 String value = l.op().equals("&&")
                         ? "if " + left + " {\n" + rs.out + rs.ind + right + "\n" + s.ind + "} else {\n" + s.ind + "  False\n" + s.ind + "}"
@@ -1253,6 +1343,13 @@ final class AikenEmitter {
         };
     }
 
+    /** {@code e} is an arithmetic {@code + -} (or {@code *}) under an operator of the same precedence. */
+    private static boolean sameLevel(Ir.Expr e, String op) {
+        if (!(e instanceof Ir.Arith x)) return false;
+        boolean add = op.equals("+") || op.equals("-");
+        return add ? x.op().equals("+") || x.op().equals("-") : op.equals("*") && x.op().equals("*");
+    }
+
     private static String paren(Ir.Expr e, String r) {
         return compound(e) && !isName(r) ? "(" + r + ")" : r;
     }
@@ -1298,7 +1395,7 @@ final class AikenEmitter {
         String head = "fn(" + String.join(", ", ps) + ") ";
         Seq b = s.child();
         stmts(body.stmts(), b, null);
-        String r = ex(body.result(), b);
+        String r = b.tail(ex(body.result(), b));
         if (b.empty() && !r.contains("\n")) return head + "{ " + r + " }";
         return head + "{\n" + b.out + b.ind + r + "\n" + s.ind + "}";
     }

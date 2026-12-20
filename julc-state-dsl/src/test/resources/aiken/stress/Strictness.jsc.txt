@@ -21,6 +21,10 @@ fn ignore(x: Int, y: Int): Int = 42
 fn first(x: Int, y: Int): Int = x
 fn box(x: Int): Duo = Duo { a: 2, b: x }
 fn yes(x: Int): Bool = true
+// Parity (review r4): a failing value that is its block's value is not bound and forced; it is computed as the block's
+// value, at the block's end. These fail in the tail of a branch, a fn, a lambda and a match arm, with a check after.
+fn tailDiv(z: Int): Int = if z > 5 { 1 } else { 100 / (z - 3) }
+fn tailCall(z: Int): Int = z > 9 ? 1 : checked(z - 2)
 fn left(z: Int): Int {
   require(z != 0, "left")
   return z
@@ -176,6 +180,19 @@ contract Strictness {
     return { n: 1 }
   }
   action wildFail(z: Int) { return { n: match Some(10 / z) { _ => 42 } } }
+  action tailBranch(z: Int) {
+    const a = if z > 0 { 10 / (z - 1) } else { 0 }
+    require(z != 1 && z != 3, "late")
+    return { n: a }
+  }
+  action tailUnused(z: Int) { return { n: ignore(if z > 0 { 10 / (z - 1) } else { 0 }, checked(z)) } }
+  action tailFn(z: Int) {
+    const t = tailDiv(z) + tailCall(z)
+    require(z != 2, "late")
+    return { n: t }
+  }
+  action tailLambda(z: Int) { return { n: [1, 2].fold(0, (a, x) => a == 9 ? 0 : 10 / (z - x)) } }
+  action tailArm(z: Int) { return { n: match Some(z) { Some(v) => 10 / (v - 4), None => 0 } } }
 
   // C6: messages that look like comments or module calls.
   action url(z: Int) {

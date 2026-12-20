@@ -104,7 +104,7 @@ jobs:
   aiken:
     if: ${{ !inputs.fuzz_minutes }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -127,21 +127,9 @@ jobs:
         with:
           node-version: '22'
 
-      # The pinned compiler (AikenPins.COMPILER_NPM). Its install script fetches the binary: it alone is rebuilt by name,
-      # as tree-sitter-cli is in the build job. The binary's digest is printed, not pinned (ADR-0026 §2): the build
-      # record of every Aiken build records it.
+      # The pinned compiler (AikenPins.COMPILER_NPM): .github/ci/install-aiken.sh sets AIKEN_BIN.
       - name: Install Aiken v1.1.23
-        run: |
-          set -euo pipefail
-          prefix="$RUNNER_TEMP/aiken"
-          mkdir -p "$prefix"
-          npm install --ignore-scripts --no-save --no-package-lock --no-audit --no-fund --prefix "$prefix" @aiken-lang/aiken@1.1.23
-          npm rebuild --prefix "$prefix" @aiken-lang/aiken
-          bin="$prefix/node_modules/@aiken-lang/aiken/node_modules/.bin_real/aiken"
-          test -x "$bin"
-          "$bin" --version
-          sha256sum "$bin"
-          echo "AIKEN_BIN=$bin" >> "$GITHUB_ENV"
+        run: .github/ci/install-aiken.sh
 
       - name: Test julc-state-aiken with the compiler required
         run: ./gradlew --no-watch-fs :julc-state-aiken:build -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
@@ -164,12 +152,43 @@ jobs:
               sys.exit(1)
           EOF
 
+      # ADR-0026 D10 (#234 review D3): the M1 contracts' parity evidence. Every transaction of their scenarios on both
+      # validators, the mutants, I1 and I4-I8, with the compiler required, then the check that it all ran (and how many
+      # evaluations the Aiken legs made).
+      - name: Test the M1 contracts on the Aiken and the JuLC validators (examples:dsl-aiken)
+        run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
+      - name: Check that the parity tests ran
+        run: python3 .github/ci/check-aiken-parity.py
+
+      - name: Keep the untraced results
+        if: always()
+        run: mkdir -p "$RUNNER_TEMP/dsl-aiken" && cp -r examples/dsl-aiken/build/test-results/test "$RUNNER_TEMP/dsl-aiken/untraced" || true
+
+      # I8 (#234 review D7): both modules traced, so that every refusal is compared by its check or require key.
+      - name: Test the M1 contracts traced (refusals compared by trace class)
+        run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -Pjoust.traces -PaikenMutants=false -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
+      - name: Check that the traced parity tests ran
+        run: python3 .github/ci/check-aiken-parity.py --traced --no-mutants
+
+      # The four- and five-way vectors of the M1 contracts with the Aiken validator as a further leg (#234 review C8),
+      # and a consumer building a .jsc contract through the plugin under onchain = 'aiken' (#234 review C10, D4).
+      - name: Four-way vectors on the Aiken validators, and the plugin's Aiken consumer
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegTest -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          ./gradlew --no-watch-fs :julc-state-gradle-plugin:test --tests '*AikenConsumerTest*' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
       - name: Upload the test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: aiken-test-results
-          path: julc-state-aiken/build/test-results/test/*.xml
+          path: |
+            julc-state-aiken/build/test-results/test/*.xml
+            ${{ runner.temp }}/dsl-aiken/untraced/*.xml
+            examples/dsl-aiken/build/test-results/test/*.xml
+            julc-state-toolchain/build/test-results/aikenLegTest/*.xml
           if-no-files-found: warn
 
   build:
@@ -1181,10 +1200,18 @@ jobs:
           (cd examples/dapp/frontend && npm ci --ignore-scripts)
           npm install --no-save --no-package-lock --ignore-scripts --prefix js vite-plugin-node-polyfills@0.28.0 @rollup/plugin-inject@5.0.5
 
+      # examples:dsl-aiken deploys its Aiken validators (ADR-0026 D10): its shard installs the pinned compiler and
+      # requires it (#234 review D3).
+      - name: Install Aiken v1.1.23
+        if: contains(matrix.shard.tasks, ':examples:dsl-aiken:test')
+        run: |
+          .github/ci/install-aiken.sh
+          echo "AIKEN_ARGS=-Pjoust.aiken.required=true -Pjoust.aiken=$(grep '^AIKEN_BIN=' "$GITHUB_ENV" | tail -1 | cut -d= -f2-)" >> "$GITHUB_ENV"
+
       - name: Compile
         env:
           TASKS: ${{ matrix.shard.tasks }}
-        run: ./gradlew ${TASKS//:test/:testClasses} --stacktrace
+        run: ./gradlew ${TASKS//:test/:testClasses} ${AIKEN_ARGS:-} --stacktrace
 
       # DappDevnetTest skips itself without the generated clients and the dependencies of the page it serves.
       - name: Generate the dApp's clients and build its page
@@ -1206,7 +1233,7 @@ jobs:
         run: |
           extra=()
           if [ "$TASKS" = ":julc-state-host:test" ]; then extra+=(-PjoustHostE2e); fi
-          ./gradlew $TASKS -PdevnetOnly "${extra[@]}" --continue --stacktrace
+          ./gradlew $TASKS -PdevnetOnly ${AIKEN_ARGS:-} "${extra[@]}" --continue --stacktrace
 
       - name: Capture chain and indexer heights on failure
         if: failure()

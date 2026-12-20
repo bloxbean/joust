@@ -130,6 +130,19 @@ class AikenParityTest {
         }
     }
 
+    @Test
+    @Order(2)
+    void i6_theTransitionProgramsAreExamplesDsls() {
+        // #234 review C8: the portable transition programs (ADR-0015 M4) generated from both lowerings are the same.
+        var julc = org.julclang.state.processor.AikenCheckIds.transitions(JULC_JSC, PKG_PATH, CONTRACTS);
+        var aiken = org.julclang.state.processor.AikenCheckIds.transitions(AIKEN_JSC, PKG_PATH, CONTRACTS);
+        assertEquals(new java.util.TreeSet<>(CONTRACTS), julc.keySet(), "transition programs of examples/dsl's lowering");
+        for (String c : CONTRACTS) {
+            assertFalse(julc.get(c).methods().isEmpty(), c);
+            assertEquals(julc.get(c), aiken.get(c), c + ": the transition program differs between the backends");
+        }
+    }
+
     /** The generated Java with the marker's Javadoc line taken out (the marker is the only Aiken-specific text). */
     static String withoutMarker(String java) {
         var out = new StringBuilder();
@@ -248,7 +261,9 @@ class AikenParityTest {
             var rec = BuildRecord.parse(read(AikenLegs.AIKEN_CLASSES.resolve(BuildRecord.resourcePath(PKG, c))));
             assertEquals(hash, rec.scriptHash(), c);
             assertEquals(cc.version(), rec.compilerVersion(), c);
-            assertTrue(rec.compilerVersion().replaceFirst("^v", "").startsWith(AikenPins.COMPILER_VERSION.replaceFirst("^v", "") + "+"), c);
+            // AikenCompiler's grammar: the pin, bare or with a +<commit> build suffix (#234 review C2).
+            String pin = java.util.regex.Pattern.quote(AikenPins.COMPILER_VERSION.replaceFirst("^v", ""));
+            assertTrue(rec.compilerVersion().matches("v?" + pin + "(\\+[0-9A-Za-z]+)?"), c + ": " + rec.compilerVersion());
             assertEquals(sha256(cc.binary()), rec.compilerSha256(), c + ": the SHA-256 of the binary that ran");
             assertEquals(AikenPins.STDLIB_VERSION, rec.stdlibVersion(), c);
             assertEquals(AikenPins.STDLIB_TREE_HASH, rec.stdlibTreeHash(), c);
@@ -258,7 +273,8 @@ class AikenParityTest {
         }
         // Description consumers scan META-INF/joust/ non-recursively (F18): the records are one level down.
         try (Stream<Path> s = Files.list(AikenLegs.AIKEN_CLASSES.resolve("META-INF/joust"))) {
-            assertEquals(CONTRACTS.size(), s.filter(p -> p.toString().endsWith(".json")).count(), "one description per contract, no record among them");
+            assertEquals(CONTRACTS.size() + AikenLegs.PROBES.size(), s.filter(p -> p.toString().endsWith(".json")).count(),
+                    "one description per contract (and probe), no record among them");
         }
     }
 
@@ -315,6 +331,7 @@ class AikenParityTest {
         // The scenarios normally ran before this class (junit-platform.properties orders it last); in a filtered run
         // (--tests), the contracts whose scenarios did not run are run here, through the launcher.
         var missing = new java.util.TreeSet<>(CONTRACTS);
+        missing.addAll(AikenLegs.PROBES);
         AikenLegs.tally(List.copyOf(AikenLegs.RUNS)).keySet().forEach(missing::remove);
         if (!missing.isEmpty()) {
             var r = Scenarios.run(missing, false);
@@ -329,16 +346,26 @@ class AikenParityTest {
             total += t[0];
             report.append("  %-9s %6d  (%d accepted, %d refused, %d trace classes compared)%n".formatted(e.getKey(), t[0], t[1], t[2], t[3]));
         }
-        report.append("  total     %6d, mismatches %d".formatted(total, AikenLegs.MISMATCHES.size()));
+        report.append("  total     %6d, mismatches %d; %d transactions built out of ledger order were evaluated in ledger order;"
+                .formatted(total, AikenLegs.MISMATCHES.size(), AikenLegs.REORDERED.get())
+                + " %d refusals checked against the JVM's require key".formatted(AikenLegs.EXPECTED_CHECKED.get()));
         System.out.println(report);
         assertEquals(List.of(), AikenLegs.MISMATCHES, "verdict mismatches between the Aiken and the JuLC validator");
         // D10's counted legs: no contract of the milestone passes without its Aiken leg having run.
-        for (String c : CONTRACTS) {
+        for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
             int[] t = tally.get(c);
             assertNotNull(t, c + ": no transaction ran on both legs");
             assertTrue(t[1] > 0 && t[2] > 0, c + ": accepted and refused transactions on both legs");
         }
-        if (TRACES) assertTrue(runs.stream().anyMatch(AikenLegs.Run::tracesCompared), "traced builds compare trace classes");
+        if (TRACES) {
+            // #234 review C4: a one-sided trace is a mismatch (above); the rest were compared, or untraced on both.
+            long refused = runs.stream().filter(r -> !r.aiken()).count();
+            long compared = runs.stream().filter(AikenLegs.Run::tracesCompared).count();
+            System.out.println("[aiken parity] I8: " + refused + " refusals, " + compared + " compared by trace class, " + (refused - compared)
+                    + " untraced on both legs (a failing expect or builtin)");
+            assertTrue(compared > 0, "traced builds compare trace classes");
+            assertTrue(AikenLegs.EXPECTED_CHECKED.get() > 0, "refusals checked against the JVM's require key");
+        }
         Measurements.write(runs);
     }
 }

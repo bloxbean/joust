@@ -101,6 +101,7 @@ def hostSpecClasspath = { usage ->
             dependencies.project(path: ':julc-state-host'),
             dependencies.project(path: ':julc-state-server'),
             dependencies.project(path: ':julc-state-processor'),
+            dependencies.project(path: ':julc-state-dsl'),   // the .jsc lowering, for the Aiken consumer test (AikenConsumerTest)
             dependencies.create(libs.julc.annotation.processor.get()))
     // The standalone consumer resolves published JuLC coordinates even in a composite developer build.
     classpath.resolutionStrategy.useGlobalDependencySubstitutionRules = false
@@ -164,7 +165,7 @@ def hostSpecRepo = tasks.register('hostSpecTestRepository', Sync) {
         }
     }
     into layout.buildDirectory.dir('host-spec-test-repository')
-    for (String suffix : ['api', 'processor', 'runtime', 'verifier', 'serve', 'host', 'server', 'aiken']) {
+    for (String suffix : ['api', 'processor', 'runtime', 'verifier', 'serve', 'host', 'server', 'aiken', 'dsl']) {
         def module = project(":julc-state-${suffix}")
         def artifact = "${module.name}-${module.version}"
         dependsOn "${module.path}:generatePomFileForMavenJavaPublication",
@@ -190,4 +191,19 @@ tasks.named('test', Test) {
     inputs.file(counter)
     systemProperty 'joust.hostSpec.counter', counter.absolutePath
     systemProperty 'joust.hostSpec.repository', layout.buildDirectory.dir('host-spec-test-repository').get().asFile.absolutePath
+    // ADR-0026 (#234 review C10, D4): a consumer builds examples/dsl's Counter2.jsc under onchain = 'aiken' with the pinned
+    // compiler (skipped without one, unless -Pjoust.aiken.required=true) and gets the hash of fixtures/aiken/m1.json.
+    def counter2 = rootProject.file('examples/dsl/src/main/jsc/org/julclang/state/examples/dsl')
+    inputs.files(new File(counter2, 'Counter2.jsc'), new File(counter2, 'Counter2.abi.json'), rootProject.file('fixtures/aiken/m1.json'))
+            .withPropertyName('aikenConsumer').withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty 'joust.aiken.consumer.jsc', counter2.absolutePath
+    // gradle/joust-aiken.gradle, the same wiring for the JOUST build's own modules (JoustAikenScriptTest).
+    inputs.file(rootProject.file('gradle/joust-aiken.gradle')).withPropertyName('aikenScript').withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty 'joust.aiken.script', rootProject.file('gradle/joust-aiken.gradle').absolutePath
+    systemProperty 'joust.aiken.fixture', rootProject.file('fixtures/aiken/m1.json').absolutePath
+    def aikenRequired = providers.gradleProperty('joust.aiken.required').orElse(providers.systemProperty('joust.aiken.required')).orElse('false')
+    systemProperty 'joust.aiken.required', aikenRequired.get()
+    inputs.property('joust.aiken.required', aikenRequired)
+    def aikenPath = providers.gradleProperty('joust.aiken').orElse(providers.systemProperty('joust.aiken'))
+    if (aikenPath.isPresent()) systemProperty 'joust.aiken', aikenPath.get()
 }

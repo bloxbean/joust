@@ -31,7 +31,8 @@ final class Scenarios {
             "Escrow", List.of(Map.entry("EscrowAikenTest", ""), Map.entry("M1RefusalsAikenTest", "escrow_")),
             "Oracle", List.of(Map.entry("M1VectorsAikenTest", "oracle_"), Map.entry("M1RefusalsAikenTest", "oracle_")),
             "Vectors", List.of(Map.entry("M1VectorsAikenTest", "vectors_"), Map.entry("M1RefusalsAikenTest", "vectors_")),
-            "Branches", List.of(Map.entry("M1VectorsAikenTest", "branches_"), Map.entry("M1RefusalsAikenTest", "branches_")));
+            "Branches", List.of(Map.entry("M1VectorsAikenTest", "branches_"), Map.entry("M1RefusalsAikenTest", "branches_")),
+            "Probe", List.of(Map.entry("ProbeAikenTest", "")));
 
     record Result(long tests, List<String> failures) {}
 

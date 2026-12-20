@@ -36,14 +36,22 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  *       identifier ({@code Vault spend:Close allocated:in+received}; {@link AikenCheckIds}). The arm's other recorded
  *       checks are its bindings ({@code ownInput}, {@code instanceId}, {@code inlineDatum}, {@code uniqueOutput},
  *       {@code run:*}, {@code payouts:result}: an {@code expect} or a failing {@code let}), not mutated here;</li>
- *   <li><b>support</b>: one check function of the support library ({@code lib/joust/{context,instance,payout}.ak}, every
- *       {@code pub fn … -> Bool}) with its body replaced by {@code True};</li>
+ *   <li><b>support</b>: one check inside the support library ({@code lib/joust/{context,instance,payout,time}.ak}, #234
+ *       review D1, C7): every conjunct of an {@code and { … }}, every operand of an {@code &&}, each branch of a
+ *       conjunct {@code if}, a {@code when} arm's condition, the condition of an {@code if} comparing (==) inside a check,
+ *       and a one-expression check's body, each replaced by {@code True}; and a few rewrites that weaken a check rather
+ *       than drop it ({@link #REWRITES}, {@link #OWED}: a sum taken as one term, {@code ==} as {@code >=}, an exact list
+ *       pattern as a prefix);</li>
  *   <li><b>require</b>: one {@code require} (or generated check, {@code #pay}, {@code #key}, …) of the emitted transitions
  *       whose condition is replaced by {@code True}.</li>
  * </ul>
- * The contract's scenarios ({@link Scenarios}, the copied tests and {@link M1VectorsAikenTest}) then run with the mutant
- * as the Aiken leg: the mutant is killed when a scenario fails or a verdict differs from the JuLC validator's. A mutant
- * that survives fails this test unless it is listed in {@link #EQUIVALENT} with the reason it cannot change a verdict.
+ * The contract's scenarios ({@link Scenarios}: the copied tests, {@link M1VectorsAikenTest}, {@link M1RefusalsAikenTest}
+ * and, for the test-only {@code Probe}, {@link ProbeAikenTest}) then run with the mutant as the Aiken leg. The mutant is
+ * killed only by a verdict that differs from the JuLC validator's on that contract (#234 review C6). A scenario that
+ * fails without one, or a contract none of whose transactions reached the legs, fails this test separately: it is a
+ * broken run, not a kill. A mutant that survives fails this test unless it is listed in {@link #EQUIVALENT} with the
+ * reason it cannot change a verdict on a ledger. In a traced run (-Pjoust.traces) the mutants are the traced validators
+ * built at the traced level ({@code -t compact}), as the legs they replace (#234 review C3).
  * {@code -PaikenMutants=false} leaves this test out of a quick run.
  */
 @Order(Integer.MAX_VALUE)
@@ -57,23 +65,34 @@ class AikenMutationTest {
      * reason. Each was found by this test and checked by hand against the validator and the JuLC one.
      */
     static final List<Map.Entry<Pattern, String>> EQUIVALENT = List.of(
-            Map.entry(Pattern.compile("(Counter2|Pledges|Vectors|Vault|Escrow|Oracle) spend:(Close|Distribute|Release|Refund) "
-                            + Pattern.quote("allocated:in+received")),
-                    "every M1 destroy pays exactly ctx.balance in total (one pay(_, balance); Pledges: the shares' parts and the"
-                            + " remainder, or balance), and the arm's context.verify binds ctx.balance to the input's lovelace and"
-                            + " ctx.received to 0 (a destroy is not payable): the sum equals in_lovelace + ctx.received whenever the"
-                            + " transition returns"),
             Map.entry(Pattern.compile("(Counter2|Vectors|Guards|Branches) mint:CreateInstance datumFits"),
                     "the init takes no argument: its state is fixed but for the caller, which context.verify binds to a required"
                             + " signer (a 28-byte key hash on any ledger), so the initial datum is under 50 bytes, far under the limit"
-                            + " (128 or 512); the inits with unbounded arguments are killed (M1RefusalsAikenTest)"),
-            Map.entry(Pattern.compile("context\\.ends_at_or_before"),
-                    "used by the before modifier only, which no M1 example has (no validator here calls it); the processor's"
-                            + " timed fixture (AikenBackendEndToEndTest) builds it"),
+                            + " (128 or 512); the inits with unbounded arguments are killed (M1RefusalsAikenTest), and on actions"
+                            + " datum_fits is (ProbeAikenTest)"),
             Map.entry(Pattern.compile("\\w+ require \"#pay:[^\"]*\"( #\\d+)?"),
                     "a generated #pay check refuses a negative amount, which the call then adds as a payout (only 0 is skipped);"
                             + " the arm's payout.paid refuses every payout that is not positive (as the JuLC validator's"
-                            + " payoutsTagged does), so whatever the #pay check refuses, paid refuses too"));
+                            + " payoutsTagged does), so whatever the #pay check refuses, paid refuses too"),
+            Map.entry(Pattern.compile("(Counter2|Pledges|Vectors|Vault|Escrow|Oracle) spend:(Close|Distribute|Release|Refund) "
+                            + Pattern.quote("allocated:in+received")),
+                    "implied on this arm by the arm's own context.verify (ctx.balance == in_lovelace, and ctx.received == 0: a"
+                            + " destroy is not payable), since every M1 destroy pays exactly ctx.balance in total (one pay(_, balance);"
+                            + " Pledges: the shares' parts and the remainder, or balance): no transaction separates the mutant from"
+                            + " the validator. The emitted check is decided on Probe spend:Split (1 lovelace unallocated), and each"
+                            + " of those two verify conjuncts alone on Probe (ProbeAikenTest)"),
+            Map.entry(Pattern.compile(Pattern.quote("payout.paid: p.lovelace > 0")),
+                    "the transitions never return a payout that is not positive: pay skips 0 and #pay refuses a negative amount"),
+            Map.entry(Pattern.compile(Pattern.quote("payout.paid: bytearray.length(p.to) == 28")),
+                    "a payout's key is checked to be 28 bytes where it enters (Key at the redeemer and datum boundary, asKey), and"
+                            + " on a ledger no output pays a key hash of another length, so received is 0 < owed for such a key"),
+            Map.entry(Pattern.compile(Pattern.quote("instance.id_of: quantity == 1 -> quantity >= 1")),
+                    "the thread token is minted once, with quantity 1 (mints_exactly_one): no UTxO holds 2 of it on a ledger"),
+            Map.entry(Pattern.compile(Pattern.quote("instance.only_burns: q == -1 -> q < 0")),
+                    "every token under the policy has a supply of 1 (mints_exactly_one), so the ledger lets a transaction burn"
+                            + " -1 of it at most"),
+            Map.entry(Pattern.compile(Pattern.quote("instance.unique_output_with: [output] -> [output, ..]")),
+                    "two outputs carrying the thread token would hold 2 of a token whose supply is 1"));
 
     static String equivalent(String id) {
         for (var e : EQUIVALENT) if (e.getKey().matcher(id).matches()) return e.getValue();
@@ -109,10 +128,12 @@ class AikenMutationTest {
     void everyAikenCheckIsKilledBySomeScenario() throws Exception {
         assumeTrue(Boolean.parseBoolean(System.getProperty("joust.aiken.mutants", "true")), "-PaikenMutants=false");
         AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
-        List<String> contracts = AikenParityTest.CONTRACTS;
+        var contracts = new ArrayList<>(AikenParityTest.CONTRACTS);
+        contracts.addAll(AikenLegs.PROBES);
         var mutants = enumerate(contracts);
         System.out.println("[aiken mutants] " + mutants.size() + " mutants: " + count(mutants, Kind.CONJUNCT) + " validator conjuncts, "
-                + count(mutants, Kind.SUPPORT) + " support-library checks, " + count(mutants, Kind.REQUIRE) + " transition requires");
+                + count(mutants, Kind.SUPPORT) + " support-library checks, " + count(mutants, Kind.REQUIRE) + " transition requires"
+                + (AikenLegs.TRACES ? " (traced validators, -t compact)" : ""));
 
         // The unmutated scenarios pass on both legs (the baseline every kill is measured against).
         var baseline = Scenarios.run(contracts, true);
@@ -125,6 +146,8 @@ class AikenMutationTest {
             for (Mutant m : mutants) builds.add(pool.submit((Callable<Map<String, String>>) () -> build(cc, m)));
             var survivors = new ArrayList<String>();
             var stillborn = new ArrayList<String>();
+            var broken = new ArrayList<String>();
+            var texts = new java.util.HashMap<String, String>();
             var killedBy = new TreeMap<String, Integer>();
             int killed = 0;
             for (int i = 0; i < mutants.size(); i++) {
@@ -136,24 +159,28 @@ class AikenMutationTest {
                     stillborn.add(m.id() + ": " + e.getCause().getMessage().lines().findFirst().orElse(""));
                     continue;
                 }
-                String by = kill(m, scripts);
+                String by = kill(m, scripts, broken);
                 if (by == null) {
-                    survivors.add(m.id() + (m.text() == null ? "" : " [" + m.text() + "]"));
+                    survivors.add(m.id());
+                    texts.put(m.id(), m.text());
                 } else {
                     killed++;
-                    killedBy.merge(m.kind() + " " + by, 1, Integer::sum);
+                    killedBy.merge(m.kind() + " " + by + " (verdict)", 1, Integer::sum);
                 }
             }
-            var unexplained = survivors.stream().filter(s -> equivalent(s.replaceAll(" \\[.*\\]$", "")) == null).toList();
+            var unexplained = survivors.stream().filter(s -> equivalent(s) == null).toList();
             System.out.println("[aiken mutants] " + mutants.size() + " mutants, " + killed + " killed, " + survivors.size() + " survived ("
                     + (survivors.size() - unexplained.size()) + " equivalent), " + stillborn.size() + " did not compile");
             killedBy.forEach((k, n) -> System.out.println("[aiken mutants]   killed: " + k + " x" + n));
             survivors.forEach(s -> {
-                String why = equivalent(s.replaceAll(" \\[.*\\]$", ""));
-                System.out.println("[aiken mutants]   SURVIVED: " + s + (why != null ? " (equivalent: " + why + ")" : ""));
+                String why = equivalent(s);
+                System.out.println("[aiken mutants]   SURVIVED: " + s + (texts.get(s) == null ? "" : " [" + texts.get(s) + "]")
+                        + (why != null ? " (equivalent: " + why + ")" : ""));
             });
             stillborn.forEach(s -> System.out.println("[aiken mutants]   did not compile: " + s));
+            broken.forEach(s -> System.out.println("[aiken mutants]   BROKEN RUN: " + s));
             assertEquals(List.of(), stillborn, "every mutant compiles");
+            assertEquals(List.of(), broken, "mutant runs that failed without a verdict difference, or evaluated nothing");
             assertEquals(List.of(), unexplained, "surviving mutants (no scenario refuses what the mutant accepts)");
         } finally {
             pool.shutdownNow();
@@ -162,14 +189,43 @@ class AikenMutationTest {
         }
     }
 
+    /**
+     * #234 review D1, C7: the support-library mutants are the checks inside the functions (Fable's single-conjunct list,
+     * among them), and the time predicates are among them.
+     */
+    @Test
+    void supportMutants_areTheChecksInsideTheFunctions() {
+        var ids = new java.util.TreeSet<String>();
+        for (String module : SUPPORT_MODULES) {
+            for (var sm : supportMutants(module, read(PROJECT.resolve("lib/joust/" + module + ".ak")))) ids.add(sm.id());
+        }
+        System.out.println("[aiken mutants] support-library mutants (" + ids.size() + "):");
+        ids.forEach(id -> System.out.println("[aiken mutants]   " + id));
+        for (String id : List.of("context.verify: signed_by(self, ctx.caller)", "context.verify: ctx.received >= 0",
+                "context.verify: ctx.received == 0", "context.verify: ctx.balance == balance",
+                "context.verify: ctx.valid_to - ctx.valid_from <= max_validity_ms", "context.starts_at: range.lower_bound.is_inclusive",
+                "context.ends_at: !range.upper_bound.is_inclusive", "context.ends_at_or_before: to <= t",
+                "instance.continues: datum_fits(next, max_datum_bytes)", "instance.continues: lovelace >= min_ada",
+                "instance.only_burns: quantities != []", "payout.paid: received >= owed",
+                "payout.paid: owed = the sum of the key's payouts -> this payout", "payout.paid: o.datum == InlineDatum(tag)",
+                "time.after: ctx.valid_from >= t", "time.before: ctx.valid_to <= t", "instance.exact_value: actual == wanted",
+                "instance.is_state_address: address == Address { payment_credential: Script(policy), stake_credential: None, }")) {
+            assertTrue(ids.contains(id), "no support mutant " + id);
+        }
+    }
+
     static long count(List<Mutant> ms, Kind k) {
         return ms.stream().filter(m -> m.kind() == k).count();
     }
 
-    /** The first contract whose scenarios kill {@code m} with {@code scripts} as its Aiken leg; null if none does. */
-    static String kill(Mutant m, Map<String, String> scripts) {
+    /**
+     * The first contract on which {@code m} (with {@code scripts} as its Aiken leg) makes a verdict differ from the JuLC
+     * validator's; null if none does. A contract whose scenarios fail without a verdict difference, or evaluate nothing on
+     * the legs, is added to {@code broken} (#234 review C6).
+     */
+    static String kill(Mutant m, Map<String, String> scripts, List<String> broken) {
         for (String c : m.contracts()) {
-            int before = AikenLegs.MISMATCHES.size();
+            int runs = AikenLegs.RUNS.size(), verdicts = AikenLegs.VERDICT_MISMATCHES.size(), all = AikenLegs.MISMATCHES.size();
             AikenLegs.override = Map.of(c, scripts.get(c));
             AikenLegs.collect = true;
             Scenarios.Result r;
@@ -179,10 +235,28 @@ class AikenMutationTest {
                 AikenLegs.override = Map.of();
                 AikenLegs.collect = false;
             }
-            boolean mismatch = AikenLegs.MISMATCHES.size() > before;
-            // The mismatches a mutant causes are its own: they are not the unmutated validators' (the summary ran before).
-            while (AikenLegs.MISMATCHES.size() > before) AikenLegs.MISMATCHES.remove(AikenLegs.MISMATCHES.size() - 1);
-            if (mismatch || !r.failures().isEmpty()) return c + (mismatch ? " (verdict)" : " (scenario)");
+            long evaluated;
+            boolean verdict;
+            // The mutant's evaluations and mismatches are its own: dropped once counted (the summary reads the unmutated ones).
+            synchronized (AikenLegs.RUNS) {
+                var mine = AikenLegs.RUNS.subList(runs, AikenLegs.RUNS.size());
+                evaluated = mine.stream().filter(x -> x.contract().equals(c)).count();
+                mine.clear();
+            }
+            synchronized (AikenLegs.VERDICT_MISMATCHES) {
+                var mine = AikenLegs.VERDICT_MISMATCHES.subList(verdicts, AikenLegs.VERDICT_MISMATCHES.size());
+                verdict = mine.stream().anyMatch(x -> x.startsWith(c + " "));
+                mine.clear();
+            }
+            synchronized (AikenLegs.MISMATCHES) {
+                AikenLegs.MISMATCHES.subList(all, AikenLegs.MISMATCHES.size()).clear();
+            }
+            if (evaluated == 0) broken.add(m.id() + " on " + c + ": no transaction reached the legs (" + r.failures() + ")");
+            if (verdict) return c;
+            if (!r.failures().isEmpty()) {
+                broken.add(m.id() + " on " + c + ": " + r.failures().size() + " scenario failures without a verdict difference, first: "
+                        + r.failures().get(0));
+            }
         }
         return null;
     }
@@ -213,7 +287,7 @@ class AikenMutationTest {
             String c = e.getKey(), file = "validators/" + AikenParityTest.module(c) + ".ak";
             var g = generated.get(c);
             assertNotNull(g, c + ": AikenCheckIds found no contract");
-            assertEquals(e.getValue(), g.source(), c + ": the regenerated validator is the kept one");
+            assertEquals(e.getValue(), AikenLegs.TRACES ? g.traced() : g.source(), c + ": the regenerated validator is the kept one");
             var conjuncts = new LinkedHashMap<String, List<Integer>>();   // arm -> line numbers, in order
             var oneLine = new LinkedHashMap<Integer, String>();           // a one-check arm's line -> its prefix
             String[] lines = e.getValue().split("\n", -1);
@@ -269,34 +343,30 @@ class AikenMutationTest {
             }
         }
 
-        // Support-library checks: every pub fn returning Bool, in the modules the validators use.
-        Pattern fn = Pattern.compile("(?m)^pub fn (\\w+)\\(([^)]*)\\)\\s*->\\s*Bool\\s*\\{");
-        for (String module : List.of("context", "instance", "payout")) {
+        // Support-library checks, inside each check function (#234 review D1, C7).
+        var transitions = new LinkedHashMap<String, String>();
+        for (String c : contracts) transitions.put(c, read(PROJECT.resolve(transitionsFile(c))));
+        for (String module : SUPPORT_MODULES) {
             String file = "lib/joust/" + module + ".ak";
             String text = read(PROJECT.resolve(file));
-            Matcher m = fn.matcher(text);
-            while (m.find()) {
-                int open = m.end() - 1, close = matching(text, open);
-                String mutated = text.substring(0, open + 1) + "\n  True\n" + text.substring(close);
-                var users = new ArrayList<String>();
-                for (var e : validators.entrySet()) if (e.getValue().contains("use joust/" + module)) users.add(e.getKey());
-                // A check named in a validator is tried there first.
-                users.sort((x, y) -> Boolean.compare(!validators.get(x).contains(module + "." + m.group(1) + "("),
-                        !validators.get(y).contains(module + "." + m.group(1) + "(")));
-                out.add(new Mutant(Kind.SUPPORT, module + "." + m.group(1), file, mutated, List.copyOf(users)));
+            var users = new ArrayList<String>();
+            for (String c : contracts) {
+                if (validators.get(c).contains("use joust/" + module) || transitions.get(c).contains("use joust/" + module)) users.add(c);
+            }
+            assertFalse(users.isEmpty(), module + " is used by no contract");
+            for (var sm : supportMutants(module, text)) {
+                // A contract naming the function is tried first.
+                var order = new ArrayList<>(users);
+                order.sort((x, y) -> Boolean.compare(!names(validators.get(x), transitions.get(x), module, sm.fn()),
+                        !names(validators.get(y), transitions.get(y), module, sm.fn())));
+                out.add(new Mutant(Kind.SUPPORT, sm.id(), file, sm.source(), List.copyOf(order), null));
             }
         }
 
         // The emitted transitions' requires: expect or { <cond>, fail @"<key>", }.
         Pattern req = Pattern.compile("(?m)^(\\s*)expect or \\{\\n(\\s*)(.+),\\n(\\s*)fail @\"([^\"]*)\",");
         for (String c : contracts) {
-            String file;
-            try (Stream<Path> s = Files.walk(PROJECT.resolve("lib"))) {
-                file = s.filter(p -> p.endsWith(Path.of(AikenParityTest.module(c), "transitions.ak"))).findFirst()
-                        .map(p -> PROJECT.relativize(p).toString().replace('\\', '/')).orElseThrow();
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
+            String file = transitionsFile(c);
             String text = read(PROJECT.resolve(file));
             Matcher m = req.matcher(text);
             // Named by the refusal key (I8: the key both validators trace), numbered only when a key repeats.
@@ -309,6 +379,178 @@ class AikenMutationTest {
             }
         }
         return out;
+    }
+
+    static final List<String> SUPPORT_MODULES = List.of("context", "instance", "payout", "time");
+
+    /** A contract's emitted transitions module, relative to the project. */
+    static String transitionsFile(String c) {
+        try (Stream<Path> s = Files.walk(PROJECT.resolve("lib"))) {
+            return s.filter(p -> p.endsWith(Path.of(AikenParityTest.module(c), "transitions.ak"))).findFirst()
+                    .map(p -> PROJECT.relativize(p).toString().replace('\\', '/')).orElseThrow();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    static boolean names(String validator, String transitions, String module, String fn) {
+        String call = module + "." + fn + "(";
+        return validator.contains(call) || transitions.contains(call);
+    }
+
+    /** A support-library mutant: the function it is in, its id ({@code module.fn: <what is switched off>}), the module's text. */
+    record SupportMutant(String fn, String id, String source) {}
+
+    /**
+     * Rewrites that weaken a check instead of dropping it: module, function, the text and its replacement, named
+     * {@code module.fn: <text> -> <replacement>}.
+     */
+    static final List<String[]> REWRITES = List.of(
+            new String[]{"context", "verify", "ctx.valid_to - ctx.valid_from <= max_validity_ms", "ctx.valid_to - ctx.valid_from < max_validity_ms"},
+            new String[]{"instance", "id_of", "quantity == 1", "quantity >= 1"},
+            new String[]{"instance", "only_burns", "q == -1", "q < 0"},
+            new String[]{"instance", "unique_output_with", "[output]", "[output, ..]"});
+    /** payout.paid: what a key is owed, taken as this payout instead of the sum of the key's payouts. */
+    static final String OWED = "let owed = list.foldl(";
+
+    /** The support-library mutants of {@code module} (its text {@code text}), in order. */
+    static List<SupportMutant> supportMutants(String module, String text) {
+        int end = text.indexOf("\n// ---- tests");
+        if (end < 0) end = text.length();
+        String[] lines = text.split("\n", -1);
+        int codeLines = (int) text.substring(0, end).chars().filter(ch -> ch == '\n').count();
+        var out = new ArrayList<SupportMutant>();
+        var seen = new java.util.HashMap<String, Integer>();
+        java.util.function.BiConsumer<String[], String> add = (copy, label) -> {
+            int n = seen.merge(label, 1, Integer::sum);
+            out.add(new SupportMutant(label.substring(label.indexOf('.') + 1, label.indexOf(':')), label + (n > 1 ? " #" + n : ""),
+                    String.join("\n", copy)));
+        };
+        Pattern header = Pattern.compile("^(?:pub )?fn (\\w+)\\(");
+        Pattern arm = Pattern.compile("^(\\s*)(if |[A-Z]\\w*(?:\\(.*?\\))? -> |_ -> )?(.*?)( \\{)?(,?)$");
+        for (int i = 0; i < codeLines; i++) {
+            Matcher h = header.matcher(lines[i]);
+            if (!h.find()) continue;
+            String fn = h.group(1);
+            // The signature may span lines: the body opens at the first line ending with "{" from here.
+            int open = i;
+            while (!lines[open].stripTrailing().endsWith("{")) open++;
+            String signature = String.join(" ", java.util.Arrays.copyOfRange(lines, i, open + 1));
+            int close = open, depth = 0;
+            for (int k = open; k < lines.length; k++) {
+                depth += count(lines[k], '{') - count(lines[k], '}');
+                if (depth == 0) { close = k; break; }
+            }
+            String label = module + "." + fn + ": ";
+            for (String[] r : REWRITES) {
+                if (!r[0].equals(module) || !r[1].equals(fn)) continue;
+                int at = -1;
+                for (int k = open; k <= close; k++) {
+                    if (lines[k].contains(r[2])) {
+                        assertEquals(-1, at, label + r[2] + " twice");
+                        at = k;
+                    }
+                }
+                assertTrue(at >= 0, label + "no " + r[2]);
+                String[] copy = lines.clone();
+                copy[at] = lines[at].replace(r[2], r[3]);
+                add.accept(copy, label + r[2] + " -> " + r[3]);
+            }
+            if (module.equals("payout") && fn.equals("paid")) {
+                int at = -1;
+                for (int k = open; k <= close; k++) if (lines[k].contains(OWED)) at = k;
+                assertTrue(at >= 0, "payout.paid: no " + OWED);
+                int stop = at, d = 0;
+                for (int k = at; k <= close; k++) {
+                    d += count(lines[k], '(') - count(lines[k], ')');
+                    if (d == 0) { stop = k; break; }
+                }
+                String[] copy = lines.clone();
+                copy[at] = lines[at].substring(0, lines[at].indexOf(OWED)) + "let owed = p.lovelace";
+                for (int k = at + 1; k <= stop; k++) copy[k] = "";
+                add.accept(copy, label + "owed = the sum of the key's payouts -> this payout");
+            }
+            if (!signature.matches(".*\\)\\s*->\\s*Bool\\s*\\{\\s*$")) {
+                i = close;
+                continue;
+            }
+            int mutantsBefore = out.size();
+            var body = new ArrayList<Integer>();
+            for (int k = open + 1; k < close; k++) if (!lines[k].isBlank() && !lines[k].strip().startsWith("//")) body.add(k);
+            int andDepth = -1, d = 0;
+            boolean branchy = false;
+            for (int k = open + 1; k < close; k++) {
+                String l = lines[k], st = l.strip();
+                int before = d;
+                d += count(l, '{') - count(l, '}');
+                if (st.isEmpty() || st.startsWith("//")) continue;
+                if (st.equals("and {")) { andDepth = d; continue; }
+                if (andDepth >= 0 && d < andDepth) { andDepth = -1; continue; }
+                String indent = l.substring(0, l.indexOf(st));
+                if (andDepth >= 0 && before == andDepth) {
+                    if (st.endsWith(",") && count(st, '{') == count(st, '}') && count(st, '(') == count(st, ')')) {
+                        String[] copy = lines.clone();
+                        copy[k] = indent + "True,";
+                        add.accept(copy, label + st.substring(0, st.length() - 1));
+                        continue;
+                    }
+                    if (st.startsWith("if ") && st.endsWith("{")) { branchy = true; continue; }
+                }
+                if (andDepth >= 0 && branchy && before == andDepth + 1 && !st.startsWith("}")) {
+                    String[] copy = lines.clone();
+                    copy[k] = indent + "True";
+                    add.accept(copy, label + st);
+                    continue;
+                }
+                if (st.startsWith("}")) {
+                    if (d <= andDepth) branchy = false;
+                    continue;
+                }
+                if (st.matches("[)\\]},]+")) continue;   // the end of a call or a list over several lines
+                Matcher m = arm.matcher(l);
+                if (!m.matches()) continue;
+                String prefix = m.group(2) == null ? "" : m.group(2), core = m.group(3), suffix = m.group(4) == null ? "" : m.group(4);
+                String comma = m.group(5);
+                if (core.equals("False") || core.equals("True") || core.isEmpty()) continue;
+                if (core.contains(" && ")) {
+                    String[] ops = core.split(" && ");
+                    for (int o = 0; o < ops.length; o++) {
+                        String[] parts = ops.clone();
+                        parts[o] = "True";
+                        String[] copy = lines.clone();
+                        copy[k] = m.group(1) + prefix + String.join(" && ", parts) + suffix + comma;
+                        add.accept(copy, label + ops[o]);
+                    }
+                } else if (prefix.equals("if ") && core.contains(" == ")) {
+                    String[] copy = lines.clone();
+                    copy[k] = m.group(1) + prefix + "True" + suffix + comma;
+                    add.accept(copy, label + core);
+                } else if (prefix.endsWith("-> ") && !prefix.startsWith("_")) {
+                    String[] copy = lines.clone();
+                    copy[k] = m.group(1) + prefix + "True" + suffix + comma;
+                    add.accept(copy, label + core);
+                } else if (andDepth < 0 && before == 0 && k == body.get(body.size() - 1) && !st.startsWith("let ") && !st.startsWith("expect ")) {
+                    // The body's result: its only line, or its last one after the lets.
+                    String[] copy = lines.clone();
+                    copy[k] = indent + "True";
+                    add.accept(copy, label + st);
+                }
+            }
+            if (out.size() == mutantsBefore) {
+                // A one-expression body over several lines (is_state_address): the whole body.
+                String[] copy = lines.clone();
+                String all = String.join(" ", body.stream().map(x -> lines[x].strip()).toList());
+                for (int k = open + 1; k < close; k++) copy[k] = "";
+                copy[open + 1] = "  True";
+                add.accept(copy, label + all);
+            }
+            i = close;
+        }
+        return out;
+    }
+
+    static int count(String s, char c) {
+        return (int) s.chars().filter(x -> x == c).count();
     }
 
     static String replaceLine(String[] lines, int i, String with) {
@@ -342,8 +584,9 @@ class AikenMutationTest {
             }
         }
         Files.writeString(dir.resolve(m.file()), m.source());
-        // Without -D: a mutant may leave an argument unused (a warning), which is not what is being tested.
-        var run = cc.run(dir, List.of("build", "-t", "silent"));
+        // Without -D: a mutant may leave an argument unused (a warning), which is not what is being tested. At the legs'
+        // trace level: a traced run's mutants trace as the validator they replace (#234 review C3).
+        var run = cc.run(dir, List.of("build", "-t", AikenLegs.TRACES ? "compact" : "silent"));
         if (run.exitCode() != 0) throw new IllegalStateException("aiken build failed (exit " + run.exitCode() + ") in " + dir + "\n" + run.stderr());
         Blueprint bp = Blueprint.parse(Files.readString(dir.resolve("plutus.json")));
         var out = new LinkedHashMap<String, String>();

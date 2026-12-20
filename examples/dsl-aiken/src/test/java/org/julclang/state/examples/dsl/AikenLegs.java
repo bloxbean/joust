@@ -6,6 +6,7 @@ import org.julclang.core.Program;
 import org.julclang.core.flat.UplcFlatDecoder;
 import org.julclang.state.runtime.ContractSpec;
 import org.julclang.state.runtime.StateContractHandle;
+import org.julclang.state.testkit.ScriptContexts;
 import org.julclang.state.testkit.StateHarness;
 import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
@@ -28,10 +29,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>
  * {@link #of} is {@code StateHarness.of} for the scenario tests this module copies from examples/dsl and the Java examples
  * (build.gradle's {@code copyScenarios}): the harness it returns evaluates the Aiken script, and its observer runs the JuLC
- * script on the same script context with the script's own hash (policy id, address credential, purpose) replaced by the
- * JuLC script's. That is the only difference between the two transactions: everything else, the redeemers, datums, the
- * other inputs and outputs, is the same bytes. Equal verdicts per script evaluation (each spend and the mint), and with
- * traces on both sides, the same failing check or {@code require} key.
+ * script on the same transaction. Both contexts are in ledger order (values sorted), and the JuLC one is retargeted at
+ * the typed positions of the script's own hash only ({@link ScriptContexts}: policy ids, script credentials, purposes),
+ * never in a redeemer or datum. Equal verdicts per script evaluation (each spend and the mint). With traces on both sides,
+ * a refusal traced on one side must be traced on the other, with the same failing check or {@code require} key, and the
+ * JVM's key where the test states it ({@link #expecting}); a refusal no check names (a failing {@code expect} or builtin)
+ * is untraced on both.
  * <p>
  * Mutation runs ({@link AikenMutationTest}) set {@link #override} to a mutant Aiken script and {@link #collect}, so that a
  * mismatch is recorded rather than thrown (some scenario tests catch nothing, others assert).
@@ -40,6 +43,9 @@ public final class AikenLegs {
     private AikenLegs() {}
 
     static final Path JULC_CLASSES = Path.of(prop("joust.julc.classes"));
+    /** The test-only probe contracts (src/probe/jsc): their JuLC leg is this module's probe source set, not examples/dsl. */
+    static final List<String> PROBES = List.of(prop("joust.aiken.probes").split(","));
+    static final Path JULC_PROBE_CLASSES = Path.of(prop("joust.julc.probe.classes"));
     static final Path AIKEN_CLASSES = Path.of(prop("joust.aiken.classes"));
     static final ObjectMapper JSON = new ObjectMapper();
 
@@ -100,30 +106,78 @@ public final class AikenLegs {
         if (mutant != null) aikenSpec = withScript(spec, mutant);
         StateHarness<S> h = params == null ? StateHarness.of(aikenSpec) : StateHarness.of(aikenSpec, params);
         Leg julc = julcLeg(spec, params);
+        Leg aiken = leg(aikenSpec, params);
         byte[] aikenPolicy = h.policy();
         if (Arrays.equals(aikenPolicy, julc.policy())) {
             throw new IllegalStateException(spec.name() + ": the Aiken and the JuLC script have the same hash: the Aiken leg is not the Aiken build");
         }
+        if (!Arrays.equals(aikenPolicy, aiken.policy())) throw new IllegalStateException(spec.name() + ": the harness is not the Aiken leg");
         String contract = spec.name();
         h.observer((key, context, result) -> {
-            EvalResult j = ValidatorTest.evaluate(julc.program(), substitute(context, aikenPolicy, julc.policy()));
-            Run run = new Run(contract, key, call(spec.validatorClass(), key, context), result.isSuccess(), j.isSuccess(), lastTrace(result), lastTrace(j),
-                    result.budgetConsumed().cpuSteps(), result.budgetConsumed().memoryUnits(), j.budgetConsumed().cpuSteps(), j.budgetConsumed().memoryUnits());
+            // Both legs see the same transaction as the ledger would hold it (#234 review C4, C5): values in ledger order,
+            // and for the JuLC leg only the typed script-hash positions retargeted (never a redeemer or a datum).
+            PlutusData aikenContext = ScriptContexts.ledgerOrdered(context);
+            boolean ordered = aikenContext.equals(context);
+            EvalResult a = ordered ? result : ValidatorTest.evaluate(aiken.program(), aikenContext);
+            EvalResult j = ValidatorTest.evaluate(julc.program(), ScriptContexts.retarget(aikenContext, aikenPolicy, julc.policy()));
+            if (!ordered) REORDERED.incrementAndGet();
+            String expected = EXPECTED.get();
+            Run run = new Run(contract, key, call(spec.validatorClass(), key, context), a.isSuccess(), j.isSuccess(), lastTrace(a), lastTrace(j),
+                    a.budgetConsumed().cpuSteps(), a.budgetConsumed().memoryUnits(), j.budgetConsumed().cpuSteps(), j.budgetConsumed().memoryUnits());
             RUNS.add(run);
             String problem = null;
-            if (!run.agree()) {
+            if (!ordered && a.isSuccess() != result.isSuccess()) {
+                problem = contract + " " + key + ": the test's transaction is not in ledger order, and in ledger order the Aiken validator "
+                        + (a.isSuccess() ? "accepts" : "refuses") + " it (as built: " + describe(result) + ")";
+            } else if (!run.agree()) {
                 problem = contract + " " + key + ": the Aiken validator " + (run.aiken() ? "ACCEPTS" : "refuses") + " what the JuLC validator "
-                        + (run.julc() ? "accepts" : "refuses") + " (Aiken: " + describe(result) + "; JuLC: " + describe(j) + ")";
-            } else if (run.tracesCompared() && !traceClass(run.aikenTrace()).equals(traceClass(run.julcTrace()))) {
-                problem = contract + " " + key + ": both refuse, with different checks: Aiken traces \"" + run.aikenTrace()
-                        + "\", JuLC \"" + run.julcTrace() + "\"";
+                        + (run.julc() ? "accepts" : "refuses") + " (Aiken: " + describe(a) + "; JuLC: " + describe(j) + ")";
+            } else if (TRACES && !run.aiken()) {
+                // Traced builds (I8): every refusal names its check or require key on both sides, the same one, and the
+                // key the JVM refused with when the test states it.
+                // Both untraced is a refusal no check names on either side (a failing expect or builtin, as in JuLC).
+                if ((run.aikenTrace() == null) != (run.julcTrace() == null)) {
+                    problem = contract + " " + key + ": a one-sided refusal trace (Aiken: " + describe(a) + "; JuLC: " + describe(j) + ")";
+                } else if (run.aikenTrace() == null) {
+                    if (expected != null) problem = contract + " " + key + ": both refuse untraced, but the JVM refused with \"" + expected + "\"";
+                } else if (!traceClass(run.aikenTrace()).equals(traceClass(run.julcTrace()))) {
+                    problem = contract + " " + key + ": both refuse, with different checks: Aiken traces \"" + run.aikenTrace()
+                            + "\", JuLC \"" + run.julcTrace() + "\"";
+                } else if (expected != null && !traceClass(run.aikenTrace()).equals(expected)) {
+                    problem = contract + " " + key + ": both refuse with \"" + traceClass(run.aikenTrace()) + "\", but the JVM refused with \""
+                            + expected + "\"";
+                }
             }
+            if (expected != null && TRACES && !run.aiken()) EXPECTED_CHECKED.incrementAndGet();
             if (problem != null) {
                 MISMATCHES.add(problem);
+                if (!run.agree() || !ordered && a.isSuccess() != result.isSuccess()) VERDICT_MISMATCHES.add(problem);
                 if (!collect) throw new AssertionError("ADR-0026 verdict equality: " + problem);
             }
         });
         return h;
+    }
+
+    /** Whether both validators are traced (-Pjoust.traces): refusals are then compared by trace class (I8). */
+    static final boolean TRACES = Boolean.getBoolean("joust.aiken.traces");
+    /** Transactions a test built out of ledger order, evaluated again in ledger order. */
+    static final java.util.concurrent.atomic.AtomicInteger REORDERED = new java.util.concurrent.atomic.AtomicInteger();
+    /** The verdict mismatches only (no trace differences): what kills a mutant (#234 review C6). */
+    public static final List<String> VERDICT_MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
+    /** The require key the JVM refused the call with, for the evaluations of the transaction a test builds for it. */
+    static final ThreadLocal<String> EXPECTED = new ThreadLocal<>();
+    /** Refusals whose trace was checked against the JVM's require key. */
+    static final java.util.concurrent.atomic.AtomicInteger EXPECTED_CHECKED = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Runs {@code r} with {@code key} as the JVM's refusal of the call (checked against both traces in traced runs, I8). */
+    static void expecting(String key, Runnable r) {
+        String before = EXPECTED.get();
+        EXPECTED.set(key);
+        try {
+            r.run();
+        } finally {
+            EXPECTED.set(before);
+        }
     }
 
     /**
@@ -154,20 +208,25 @@ public final class AikenLegs {
     /** examples/dsl's JuLC script for {@code spec}'s contract, with {@code params} applied. */
     private static Leg julcLeg(ContractSpec<?> spec, Object params) {
         String key = spec.name() + (params == null ? "" : "|" + StateHarness.data(params));
-        return JULC.computeIfAbsent(key, k -> {
-            var julcSpec = withScript(spec, julcCborHex(spec.name()));
-            var script = StateContractHandle.scriptFor(julcSpec, params);
-            try {
-                return new Leg(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(script.getCborHex()))), script.getScriptHash());
-            } catch (Exception e) {
-                throw new IllegalStateException(e);
-            }
-        });
+        return JULC.computeIfAbsent(key, k -> leg(withScript(spec, julcCborHex(spec.name())), params));
     }
 
-    /** The JuLC validator's {@code .plutus.json} {@code cborHex} for contract {@code name}, from examples/dsl's classes. */
+    /** The program and hash of {@code spec}'s script with {@code params} applied. */
+    private static Leg leg(ContractSpec<?> spec, Object params) {
+        var script = StateContractHandle.scriptFor(spec, params);
+        try {
+            return new Leg(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(script.getCborHex()))), script.getScriptHash());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * The JuLC validator's {@code .plutus.json} {@code cborHex} for contract {@code name}: from examples/dsl's classes, or
+     * for a probe from the probe source set's.
+     */
     static String julcCborHex(String name) {
-        return cborHex(JULC_CLASSES, name);
+        return cborHex(PROBES.contains(name) ? JULC_PROBE_CLASSES : JULC_CLASSES, name);
     }
 
     /** The Aiken validator's (this module's classes). */
@@ -206,44 +265,6 @@ public final class AikenLegs {
         else throw new IllegalArgumentException("unsupported CBOR length");
         if (off + len != b.length) throw new IllegalArgumentException("trailing bytes");
         return Arrays.copyOfRange(b, off, b.length);
-    }
-
-    /**
-     * {@code d} with every byte string equal to {@code from} replaced by {@code to}. A map whose keys were in ascending
-     * order (a ledger Value, the redeemer map) is sorted again afterwards, as the ledger would hold it.
-     */
-    static PlutusData substitute(PlutusData d, byte[] from, byte[] to) {
-        return switch (d) {
-            case PlutusData.BytesData b -> Arrays.equals(b.value(), from) ? new PlutusData.BytesData(to.clone()) : b;
-            case PlutusData.IntData i -> i;
-            case PlutusData.ListData l -> new PlutusData.ListData(l.items().stream().map(x -> substitute(x, from, to)).toList());
-            case PlutusData.ConstrData c -> new PlutusData.ConstrData(c.tag(), c.fields().stream().map(x -> substitute(x, from, to)).toList());
-            case PlutusData.MapData m -> {
-                boolean sorted = ascending(m.entries());
-                var entries = new ArrayList<PlutusData.Pair>();
-                boolean changed = false;
-                for (var p : m.entries()) {
-                    var k = substitute(p.key(), from, to);
-                    changed |= k != p.key();
-                    entries.add(new PlutusData.Pair(k, substitute(p.value(), from, to)));
-                }
-                if (sorted && changed) entries.sort((x, y) -> compareKeys(x.key(), y.key()));
-                yield new PlutusData.MapData(entries);
-            }
-        };
-    }
-
-    private static boolean ascending(List<PlutusData.Pair> entries) {
-        for (int i = 1; i < entries.size(); i++) {
-            if (!(entries.get(i - 1).key() instanceof PlutusData.BytesData) || !(entries.get(i).key() instanceof PlutusData.BytesData)) return false;
-            if (compareKeys(entries.get(i - 1).key(), entries.get(i).key()) >= 0) return false;
-        }
-        return !entries.isEmpty();
-    }
-
-    private static int compareKeys(PlutusData a, PlutusData b) {
-        if (a instanceof PlutusData.BytesData x && b instanceof PlutusData.BytesData y) return Arrays.compareUnsigned(x.value(), y.value());
-        return 0;
     }
 
     static String lastTrace(EvalResult r) {

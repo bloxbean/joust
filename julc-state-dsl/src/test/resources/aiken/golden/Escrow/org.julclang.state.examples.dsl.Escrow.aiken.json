@@ -4,7 +4,7 @@
   "source": "Escrow.jsc",
   "module": "org/julclang/state/examples/dsl/escrow",
   "modules": {"types": "org/julclang/state/examples/dsl/escrow/types", "transitions": "org/julclang/state/examples/dsl/escrow/transitions"},
-  "files": {"types.ak": "9b00b7d068904a322a121b20c48289f726e225788b2a8572f6b75e97b243f415", "transitions.ak": "69482f5f4d6e85cfb874b0f8e760af068468a26f27222f5ff860bebc89ec6baf"},
+  "files": {"types.ak": "9b00b7d068904a322a121b20c48289f726e225788b2a8572f6b75e97b243f415", "transitions.ak": "b9db53a3f4bab35c072112fdb36d1626bfad8ca433e8c34283c27cf5830f4776"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",

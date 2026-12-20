@@ -81,6 +81,13 @@ final class AikenGate {
                 + " split it into fns, or build with onchain = julc");
     }
 
+    /** JSC1400 at {@code pos}: the generated Aiken would have {@code what}, past {@code max}, which Aiken cannot take ({@code why}; C25, C26). */
+    static JscException tooLong(Pos pos, String what, int max, String why) {
+        Pos at = pos == null ? new Pos(1, 1) : pos;
+        return new JscException(at.line(), at.col(), "JSC1400", "too large for the Aiken backend: " + what + " > " + max
+                + " (" + why + "); split it into fns, or build with onchain = julc");
+    }
+
     /** JSC1402 at {@code pos}: a {@code java:} import or a call of one. */
     static JscException javaImport(Pos pos, String what) {
         Pos at = pos == null ? new Pos(1, 1) : pos;
