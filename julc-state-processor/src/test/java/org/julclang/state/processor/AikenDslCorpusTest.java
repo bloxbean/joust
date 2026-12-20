@@ -304,19 +304,20 @@ class AikenDslCorpusTest {
         // Nor as a lambda's parameter or a `when` arm's pattern (the generator binds a protected name only by let/expect).
         for (String where : otherBinders(code)) {
             for (String name : PROTECTED) {
-                assertFalse(identifiers(where).contains(name), contract + ": `" + where + "` binds " + name);
+                assertFalse(AikenPatternReader.binders(where).contains(name), contract + ": `" + where + "` binds " + name);
             }
         }
     }
 
     /**
      * A {@code let} or {@code expect} binding (Codex C33): its pattern scanned whole, through balanced delimiters and any
-     * whitespace or line breaks, up to the assignment's {@code =}; {@code text} is the binding with its whitespace
-     * collapsed, {@code value} the rest of its first line at depth 0.
+     * whitespace or line breaks, up to the assignment's {@code =} or a backpassing {@code <-} (Fable V25, r11), whichever
+     * comes first ({@code op}); {@code text} is the binding with its whitespace collapsed, {@code value} the rest of its
+     * first line at depth 0. A backpassing binding's text never equals an accepted form, which all assign with {@code =}.
      */
-    record Binding(int start, String keyword, String pattern, String value, List<String> binders) {
+    record Binding(int start, String keyword, String pattern, String op, String value, List<String> binders) {
         String text() {
-            return keyword + " " + pattern + " = " + value;
+            return keyword + " " + pattern + " " + op + " " + value;
         }
     }
 
@@ -325,7 +326,7 @@ class AikenDslCorpusTest {
         var out = new ArrayList<Binding>();
         var kw = java.util.regex.Pattern.compile("(?<![A-Za-z0-9_.])(let|expect)(?![A-Za-z0-9_])").matcher(code);
         while (kw.find()) {
-            int depth = 0, eq = -1;
+            int depth = 0, eq = -1, width = 1;
             scan:
             for (int i = kw.end(); i < code.length(); i++) {
                 char ch = code.charAt(i);
@@ -334,6 +335,14 @@ class AikenDslCorpusTest {
                     case ')', ']', '}' -> {
                         if (depth == 0) break scan;   // the enclosing block ends: an expect with no pattern
                         depth--;
+                    }
+                    case '<' -> {
+                        // Backpassing (`let x <- f(y)`, `expect Some(x) <- f(y)`) binds the pattern for the rest of the block.
+                        if (depth == 0 && i + 1 < code.length() && code.charAt(i + 1) == '-') {
+                            eq = i;
+                            width = 2;
+                            break scan;
+                        }
                     }
                     case '=' -> {
                         char before = code.charAt(i - 1), after = i + 1 < code.length() ? code.charAt(i + 1) : ' ';
@@ -354,7 +363,7 @@ class AikenDslCorpusTest {
             }
             if (eq < 0) continue;
             String pattern = collapse(code.substring(kw.end(), eq));
-            int v = eq + 1;
+            int v = eq + width;
             while (v < code.length() && Character.isWhitespace(code.charAt(v))) v++;
             int e = v, d = 0;
             while (e < code.length()) {
@@ -365,23 +374,15 @@ class AikenDslCorpusTest {
                 e++;
             }
             String value = collapse(code.substring(v, e));
-            var typed = java.util.regex.Pattern.compile("^([a-z_][a-z0-9_]*) ?: ?\\S.*$").matcher(pattern);
-            List<String> binders = typed.matches() ? List.of(typed.group(1)) : identifiers(pattern);
-            out.add(new Binding(kw.start(), kw.group(1), pattern, value, binders));
+            // Every binder of every parameter (Codex C38, r12): a backpassing binding has several, each with its own type.
+            List<String> binders = AikenPatternReader.binders(pattern);
+            out.add(new Binding(kw.start(), kw.group(1), pattern, width == 2 ? "<-" : "=", value, binders));
         }
         return out;
     }
 
     static String collapse(String s) {
         return s.strip().replaceAll("\\s+", " ");
-    }
-
-    /** The lower-case identifiers of a pattern that it binds (not a field label `f:`, a module member `m.x`, nor `_`). */
-    static List<String> identifiers(String pattern) {
-        var names = new ArrayList<String>();
-        var id = java.util.regex.Pattern.compile("(?<![A-Za-z0-9_.])([a-z_][a-z0-9_]*)\\b(?!\\s*[:.(])").matcher(pattern);
-        while (id.find()) if (!id.group(1).equals("_")) names.add(id.group(1));
-        return names;
     }
 
     /**
@@ -398,28 +399,33 @@ class AikenDslCorpusTest {
             // The generator's settlement takes the next state as its parameter `next`: every call's argument is checked by
             // statesHandedOnAreTyped. No other function or lambda binds a protected name.
             if (fn.group().matches("fn\\s+j__settle\\s*\\(")) continue;
-            var params = new ArrayList<String>();
-            for (String a : arguments(code, fn.end())) params.add(a.replaceAll("^([a-z_][a-z0-9_]*)\\s*:.*$", "$1").replaceAll("\\s*:.*$", ""));
-            out.add(collapse(String.join(", ", params)));
+            out.add(collapse(String.join(", ", arguments(code, fn.end()))));
         }
+        // `if … is` patterns, read by tokens up to the branch's brace (a record pattern's brace is not it; Codex C39, r12).
         var ifIs = java.util.regex.Pattern.compile("(?<![A-Za-z0-9_])if(?![A-Za-z0-9_])").matcher(code);
         while (ifIs.find()) {
-            int depth = 0, is = -1, end = -1;
-            for (int k = ifIs.end(); k < code.length(); k++) {
+            int depth = 0, is = -1;
+            for (int k = ifIs.end(); k < code.length() && is < 0; k++) {
                 char ch = code.charAt(k);
                 if (ch == '(' || ch == '[') depth++;
                 else if ((ch == ')' || ch == ']') && depth > 0) depth--;
-                else if (depth == 0 && ch == '{') { end = k; break; }
-                else if (depth == 0 && is < 0 && code.startsWith("is", k) && !Character.isLetterOrDigit(code.charAt(k - 1))
+                else if (depth == 0 && (ch == '{' || ch == '}')) break;
+                else if (depth == 0 && code.startsWith("is", k) && !Character.isLetterOrDigit(code.charAt(k - 1))
                         && code.charAt(k - 1) != '_' && k + 2 < code.length() && !Character.isLetterOrDigit(code.charAt(k + 2))
-                        && code.charAt(k + 2) != '_') { is = k + 2; }
-                else if (depth == 0 && is >= 0 && ch == ':') { end = k; break; }
+                        && code.charAt(k + 2) != '_') is = k + 2;
             }
-            if (is >= 0 && end > is) out.add(collapse(code.substring(is, end)));
+            if (is < 0) continue;
+            int end = AikenPatternReader.ifPatternEnd(code, is);
+            assertTrue(end > is, "an `if … is` pattern without a branch at " + is);
+            out.add(collapse(code.substring(is, end)));
         }
+        // Every `when` clause's whole pattern, forward from the clause's start to its arrow (C36, C39).
+        for (String pat : AikenPatternReader.whenClauses(code)) out.add(collapse(pat));
+        // And, as a second net, the text before each arrow back to its line's start or enclosing bracket.
         var arrow = java.util.regex.Pattern.compile("->").matcher(code);
         while (arrow.find()) {
             int depth = 0, k = arrow.start() - 1;
+            while (k >= 0 && Character.isWhitespace(code.charAt(k))) k--;
             for (; k >= 0; k--) {
                 char ch = code.charAt(k);
                 if (ch == ')' || ch == ']' || ch == '}') depth++;
@@ -749,7 +755,11 @@ class AikenDslCorpusTest {
                 "let n =\n      when datum is {\n        Some(current) -> {\n          1\n        }\n        None -> 0\n      }",
                 "let f =\n      fn(current: State) {\n        current\n      }",
                 "let g =\n      if datum is Some(current): Option<State> {\n        1\n      } else {\n        0\n      }",
-                "let h =\n      fn(\n        x: Int,\n        next: State,\n      ) -> Int {\n        x\n      }")) {
+                "let h =\n      fn(\n        x: Int,\n        next: State,\n      ) -> Int {\n        x\n      }",
+                // Codex C36 (r11): the clause's arrow on a line of its own, the shadowed state routed into the transition.
+                "expect when datum is {\n      Some(current)\n        -> {\n          let next: State =\n            transitions.bump(current)\n"
+                        + "          expect j__seq(next)\n          True\n        }\n      None -> False\n    }",
+                "expect when datum is {\n      Some(\n        current,\n      )\n\n        ->\n          True\n      None -> False\n    }")) {
             org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
                     () -> protectedNamesAreBoundOnlyTheirWay("mutated", arms(typed + "\n    " + extra, "", "current")), extra);
         }
@@ -759,6 +769,159 @@ class AikenDslCorpusTest {
         assertTrue(bs.stream().anyMatch(b -> b.pattern().equals("x") && b.value().equals("foo( 1, )")), bs.toString());
         assertTrue(bs.stream().noneMatch(b -> b.pattern().startsWith("j__seq")), bs.toString());
         protectedNamesAreBoundOnlyTheirWay("ok", arms(typed, "", "current"));
+    }
+
+    /**
+     * Fable V25 (r11, with Codex's C36): 27 mutations of the generated Counter2 and Views validators, each binding
+     * {@code current} anew ahead of the spend transition's call (or around it), in the traced and the default builds.
+     * Every one is refused by {@code statesAreBoundTypedFirst}: among them backpassing ({@code let current <- f(datum)},
+     * {@code expect Some(current) <- f(datum)}) and a {@code when} clause whose arrow is on the next line, the six that
+     * passed at 33c59542. The unmutated validators pass.
+     */
+    @Test
+    void theStructuralCheck_refusesEveryRebindingOfTheOwnState() throws Exception {
+        for (String c : List.of("Counter2", "Views")) {
+            Path dir = AikenTestSupport.tempDir("joust-aiken-v25-");
+            String fqcn;
+            if (c.equals("Views")) {
+                Path d = dir.resolve("src/t/dsl");
+                Files.createDirectories(d);
+                Files.writeString(d.resolve("Views.jsc"), AikenDslReviewEvaluationTest.VIEWS);
+                fqcn = "t.dsl.Views";
+            } else {
+                Path d = dir.resolve("src/org/julclang/state/examples/dsl");
+                Files.createDirectories(d);
+                Files.copy(EXAMPLES.resolve(c + ".jsc"), d.resolve(c + ".jsc"));
+                if (Files.exists(EXAMPLES.resolve(c + ".abi.json"))) Files.copy(EXAMPLES.resolve(c + ".abi.json"), d.resolve(c + ".abi.json"));
+                fqcn = "org.julclang.state.examples.dsl." + c;
+            }
+            Path javaDir = dir.resolve("java"), emitted = dir.resolve("aiken");
+            assertEquals(0, JscMain.run(new String[]{dir.resolve("src").toString(), javaDir.toString(), "--accept-abi", "--onchain", "aiken",
+                    "--aiken-out", emitted.toString()}), "jsc");
+            var sources = new ArrayList<javax.tools.JavaFileObject>();
+            try (var files = Files.walk(javaDir)) {
+                for (Path f : files.filter(f -> f.toString().endsWith(".java")).toList()) {
+                    sources.add(AikenTestSupport.source(javaDir.relativize(f).toString(), Files.readString(f)));
+                }
+            }
+            ContractIR ir = AikenTestSupport.irs(sources).get(c);
+            var binding = AikenBindingReader.parse(Files.readAllBytes(emitted.resolve(AikenBindingReader.path(fqcn))));
+            for (boolean traced : List.of(false, true)) {
+                String ak = AikenValidatorGenerator.generate(ir, binding, traced).source();
+                String w = c + (traced ? " (traced)" : " (default)");
+                statesAreBoundTypedFirst(w, binding, ak);
+                var call = java.util.regex.Pattern.compile("(?m)^(\\s*)let next: State = transitions\\.\\w+\\(current").matcher(ak);
+                assertTrue(call.find(), w + ": the spend transition's call\n" + ak);
+                int at = call.start();
+                String ind = call.group(1);
+                int end = enclosingEnd(ak, at);
+                var line = new java.util.LinkedHashMap<String, String>();   // inserted before the call
+                line.put("C33a", "expect Some(current)=datum");
+                line.put("C33b", "expect Some(\n" + ind + "  current,\n" + ind + ") = datum");
+                line.put("C33c", "expect Some(current)\n" + ind + "  = datum");
+                line.put("let, no spaces", "let current=datum");
+                line.put("tabs", "expect Some(current)\t=\tdatum");
+                line.put("as-pattern", "expect Some(_) as current = datum");
+                line.put("tuple", "let (current, _) = (datum, 0)");
+                line.put("list pattern", "expect [current, ..] = [datum]");
+                line.put("record field pun", "let Wrap { current } = wrap(datum)");
+                line.put("record field renamed", "let Wrap { inner: current } = wrap(datum)");
+                line.put("backpassing let", "let current <- with_state(datum)");
+                line.put("backpassing let, typed", "let current: State <- with_state(datum)");
+                line.put("backpassing expect", "expect Some(current) <- with_state(datum)");
+                line.put("backpassing, two names", "let current, other <- with_two(datum)");
+                line.put("comment between", "expect Some(current) // x\n" + ind + "  = datum");
+                line.put("after another statement", "let other = 1 let current = datum");
+                // Codex C38 (r12): every parameter of a backpassing binding, each with its own type or pattern.
+                line.put("C38a backpassing, typed, second", "let _x: Int, current: State <- with_two(datum)");
+                line.put("C38b backpassing, destructured, second", "expect _x: Int, Some(current) <- with_two(datum)");
+                line.put("backpassing, typed, third", "let _x: Int, _y: List<Int>, current: State <- with_three(datum)");
+                line.put("backpassing, tuple, third", "let _x, _y: Pairs<Int, Int>, (_, current): (Int, State) <- with_three(datum)");
+                line.put("backpassing, typed, second, over lines", "let _x: Int,\n" + ind + "  current: State\n" + ind + "  <- with_two(datum)");
+                line.put("record pattern, renamed, typed", "let Wrap { inner: current }: Wrap = wrap(datum)");
+                for (var e : line.entrySet()) {
+                    String mutated = ak.substring(0, at) + ind + e.getValue() + "\n" + ak.substring(at);
+                    org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> statesAreBoundTypedFirst(w, binding, mutated),
+                            w + ": " + e.getKey());
+                }
+                var wrap = new java.util.LinkedHashMap<String, String[]>();   // a prefix before the call, a suffix before the block's end
+                wrap.put("V24a when clause", new String[]{"when datum is {\n" + ind + "  Some(current) -> {\n",
+                        ind + "  }\n" + ind + "  None -> fail\n" + ind + "}\n"});
+                wrap.put("V24b fn parameter", new String[]{"let step = fn(current: State) {\n", ind + "}\n" + ind + "step(current)\n"});
+                wrap.put("V24c if-is", new String[]{"if datum is Some(current): Option<State> {\n", ind + "} else {\n" + ind + "  fail\n" + ind + "}\n"});
+                wrap.put("if-is, no annotation", new String[]{"if datum is Some(current) {\n", ind + "} else {\n" + ind + "  fail\n" + ind + "}\n"});
+                wrap.put("when clause, pattern over lines", new String[]{"when datum is {\n" + ind + "  Some(\n" + ind + "    current,\n" + ind
+                        + "  ) -> {\n", ind + "  }\n" + ind + "  None -> fail\n" + ind + "}\n"});
+                wrap.put("when clause, alternatives", new String[]{"when (datum, datum) is {\n" + ind
+                        + "  (Some(current), _) | (_, Some(current)) -> {\n", ind + "  }\n" + ind + "  _ -> fail\n" + ind + "}\n"});
+                wrap.put("when clause, as-pattern", new String[]{"when other is {\n" + ind + "  State { .. } as current -> {\n",
+                        ind + "  }\n" + ind + "}\n"});
+                wrap.put("C36 arrow on the next line", new String[]{"when datum is {\n" + ind + "  Some(current)\n" + ind + "    -> {\n",
+                        ind + "  }\n" + ind + "  None -> fail\n" + ind + "}\n"});
+                wrap.put("fn parameter over lines", new String[]{"let step = fn(\n" + ind + "  current: State,\n" + ind + ") {\n",
+                        ind + "}\n" + ind + "step(current)\n"});
+                wrap.put("fn parameter, untyped", new String[]{"let step = fn(current) {\n", ind + "}\n" + ind + "step(current)\n"});
+                wrap.put("backpassing over the rest", new String[]{"let current <- with_state(datum)\n", ""});
+                // Codex C39 (r12): an alias on the clause's next line; a record pattern's brace in an `if … is`.
+                wrap.put("C39a when clause, alias on the next line", new String[]{"when datum is {\n" + ind + "  Some(current)\n" + ind
+                        + "    as opt -> {\n" + ind + "      expect Some(_) = opt\n", ind + "    }\n" + ind + "  None -> fail\n" + ind + "}\n"});
+                wrap.put("C39b if-is, record pattern", new String[]{"expect Some(x) = datum\n" + ind + "let box: Data = Wrap { inner: x }\n" + ind
+                        + "if box is Wrap { inner: current }: Wrap {\n", ind + "} else {\n" + ind + "  fail\n" + ind + "}\n"});
+                wrap.put("if-is, record pattern, no annotation", new String[]{"if box is Wrap { inner: current } {\n",
+                        ind + "} else {\n" + ind + "  fail\n" + ind + "}\n"});
+                wrap.put("if-is, record pun", new String[]{"if box is Wrap { current }: Wrap {\n", ind + "} else {\n" + ind + "  fail\n" + ind + "}\n"});
+                wrap.put("when clause, alias over two lines", new String[]{"when datum is {\n" + ind + "  Some(_)\n" + ind + "    as\n" + ind
+                        + "    current -> {\n", ind + "    }\n" + ind + "  None -> fail\n" + ind + "}\n"});
+                wrap.put("fn parameters, typed, second", new String[]{"let step = fn(_x: Int, current: State) {\n",
+                        ind + "}\n" + ind + "step(0, current)\n"});
+                for (var e : wrap.entrySet()) {
+                    String mutated = ak.substring(0, at) + ind + e.getValue()[0] + ak.substring(at, end) + e.getValue()[1] + ak.substring(end);
+                    org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> statesAreBoundTypedFirst(w, binding, mutated),
+                            w + ": " + e.getKey());
+                }
+                assertEquals(39, line.size() + wrap.size());
+            }
+        }
+    }
+
+    /** Codex C38/C39 (r12): the shared pattern reader collects every binder of a binding position, and only those. */
+    @Test
+    void thePatternReader_collectsEveryBinder() {
+        var cases = new java.util.LinkedHashMap<String, List<String>>();
+        cases.put("current: State", List.of("current"));
+        cases.put("_x: Int, current: State", List.of("current"));
+        cases.put("_x: Int, Some(current)", List.of("current"));
+        cases.put("a, _y: Pairs<Int, Int>, (_, b): (Int, State)", List.of("a", "b"));
+        cases.put("Wrap { inner: current }: Wrap", List.of("current"));
+        cases.put("Wrap { current, other: o }", List.of("current", "o"));
+        cases.put("Some(current)\n    as opt", List.of("current", "opt"));
+        cases.put("m.Wrap { inner: x }", List.of("x"));
+        cases.put("[x, ..rest]", List.of("x", "rest"));
+        cases.put("datum: Option<State>, own_ref: OutputReference", List.of("datum", "own_ref"));
+        for (var e : cases.entrySet()) assertEquals(e.getValue(), AikenPatternReader.binders(e.getKey()), e.getKey());
+        String ifs = "if box is Wrap { inner: current }: Wrap {\n  1\n} else { 2 }";
+        assertEquals(ifs.indexOf("Wrap {\n"), AikenPatternReader.ifPatternEnd(ifs, ifs.indexOf(" is ") + 3) - "Wrap ".length());
+        String bare = "if box is Wrap { inner: current } {\n  1\n} else { 2 }";
+        assertEquals(bare.indexOf("} {") + 2, AikenPatternReader.ifPatternEnd(bare, bare.indexOf(" is ") + 3));
+        String unit = "if box is Empty {\n  1\n} else { 2 }";
+        assertEquals(unit.indexOf('{'), AikenPatternReader.ifPatternEnd(unit, unit.indexOf(" is ") + 3));
+        assertEquals(List.of("Some(current)\n    as opt ", "None "),
+                AikenPatternReader.whenClauses("when d is {\n  Some(current)\n    as opt -> {\n    f(opt)\n  }\n  None -> fail\n}"));
+        assertEquals(List.of("Some(x) ", "None "), AikenPatternReader.whenClauses("when d is {\n  Some(x) -> x\n    + 1\n  None -> 0\n}"));
+    }
+
+    /** The end of the block (or bracket) enclosing position {@code at}. */
+    static int enclosingEnd(String s, int at) {
+        int depth = 0;
+        for (int i = at; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == '{' || ch == '(' || ch == '[') depth++;
+            else if (ch == '}' || ch == ')' || ch == ']') {
+                if (depth == 0) return i;
+                depth--;
+            }
+        }
+        throw new IllegalStateException("no enclosing block");
     }
 
     @Test
