@@ -193,11 +193,16 @@ class AikenAssetsEvaluationTest {
     void create_withFunds_isAccepted_andAnExtraTokenRefused() {
         same(create(Value.lovelace(BigInteger.ZERO)), true);
         refused(create(token(TP, TN, 1)), "create: valueOk");
+        // An instance create never accepts assets (the state type is the @Init's return type, so its record cannot add
+        // 'accepted'; .jsc: JSC0426): the tokens the caller brings are refused, an own-policy token as well (review C9).
+        refused(create(token(TP, TN, 40)), "create: valueOk");
+        refused(create(token(TP, TN, 1).merge(token(TP, new byte[]{0x01}, 1))), "create: valueOk");
+        refused(create(token(POLICY, new byte[]{0x01}, 1)), "create: valueOk");
     }
 
     // ------------------------------------------------------------------ addLiquidity: accepted, mint, send
 
-    static PlutusData add(long offered, Value kept, PlutusData registry, long claimed, PlutusData mintRedeemer) {
+    static PlutusData add(long offered, Value kept, PlutusData registry, PlutusData mintRedeemer) {
         PlutusData before = pool(LP, 0);
         PlutusData call = PlutusData.constr(0, i(50), ctx(USER, 2_000_000, IN - minAda), assets(TP, TN, offered));
         var sb = spend(before, Value.lovelace(BigInteger.ZERO), call, USER)
@@ -211,32 +216,32 @@ class AikenAssetsEvaluationTest {
 
     @Test
     void addLiquidity_acceptedMintedAndSent_isAccepted() {
-        same(add(50, token(TP, TN, 50), registry(1), 1, byAction()), true);
+        same(add(50, token(TP, TN, 50), registry(1), byAction()), true);
     }
 
     @Test
     void addLiquidity_keepingTooLittle_isRefusedByTheValueEquation() {
-        refused(add(50, token(TP, TN, 49), registry(1), 1, byAction()), "settle: valueOk");
+        refused(add(50, token(TP, TN, 49), registry(1), byAction()), "settle: valueOk");
     }
 
     @Test
     void addLiquidity_offeringOtherThanItAccepts_isRefused() {
-        refused(add(40, token(TP, TN, 50), registry(1), 1, byAction()), "settle: acceptedOk");
+        refused(add(40, token(TP, TN, 50), registry(1), byAction()), "settle: acceptedOk");
     }
 
     @Test
     void addLiquidity_claimingTheContinuingOutput_isRefusedAsUnsent() {
-        refused(add(50, token(TP, TN, 50), registry(0), 0, byAction()), "settle: sent");
+        refused(add(50, token(TP, TN, 50), registry(0), byAction()), "settle: sent");
     }
 
     @Test
     void addLiquidity_withoutARegistry_failsAlike() {
-        refused(add(50, token(TP, TN, 50), null, 1, byAction()), null);
+        refused(add(50, token(TP, TN, 50), null, byAction()), null);
     }
 
     @Test
     void addLiquidity_mintedUnderAnotherRedeemer_isRefused() {
-        refused(add(50, token(TP, TN, 50), registry(1), 1, PlutusData.constr(1)), "settle: minted");
+        refused(add(50, token(TP, TN, 50), registry(1), PlutusData.constr(1)), "settle: minted");
     }
 
     @Test
@@ -317,6 +322,11 @@ class AikenAssetsEvaluationTest {
         same(burn.mint(token(POLICY, ID, -1)).buildPlutusData(), true);
         var user = ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(PlutusData.constr(1));
         same(user.mint(token(POLICY, LP, -1)).buildPlutusData(), false);
+        // V5 (#238 r2): a reserved name moves by exactly -1; minting one (+1), or burning two, is refused.
+        var plus = ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(PlutusData.constr(1));
+        same(plus.mint(token(POLICY, ID, 1)).buildPlutusData(), false);
+        var two = ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(PlutusData.constr(1));
+        same(two.mint(token(POLICY, ID, -2)).buildPlutusData(), false);
     }
 
     static PlutusData mintFor(PlutusData spendCall) {

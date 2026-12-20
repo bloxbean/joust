@@ -138,11 +138,17 @@ class AikenDepositsEvaluationTest {
      */
     static PlutusData tx(TxOutRef own, PlutusData ownDatum, PlutusData call, PlutusData potCall, boolean potIn, long potKeeps,
                          PlutusData registry, PlutusData potNext) {
+        return tx(own, ownDatum, call, potCall, potIn, potKeeps, registry, potNext, POT_ID);
+    }
+
+    /** As above, with the pot's instance named {@code potId}. */
+    static PlutusData tx(TxOutRef own, PlutusData ownDatum, PlutusData call, PlutusData potCall, boolean potIn, long potKeeps,
+                         PlutusData registry, PlutusData potNext, byte[] potId) {
         var sb = ScriptContextTestBuilder.spending(own, ownDatum).redeemer(call)
                 .input(new TxInInfo(STALL_IN, at(STALL, STALL_ID, stallState(0), IN)));
-        if (potIn) sb.input(new TxInInfo(POT_IN, at(POT, POT_ID, potState(0, 0), IN)));
+        if (potIn) sb.input(new TxInInfo(POT_IN, at(POT, potId, potState(0, 0), IN)));
         sb.output(at(STALL, STALL_ID, stallState(PRICE - FEE), IN + PRICE - FEE))
-                .output(at(POT, POT_ID, potNext, IN + potKeeps))
+                .output(at(POT, potId, potNext, IN + potKeeps))
                 .signer(new PubKeyHash(BUYER))
                 .validRange(new Interval(new IntervalBound(new IntervalBoundType.Finite(T0), true),
                         new IntervalBound(new IntervalBoundType.Finite(T0.add(WINDOW)), false)))
@@ -212,6 +218,69 @@ class AikenDepositsEvaluationTest {
         stallRefused(sale(registry(MEMO), false), "settle: deposited");
     }
 
+    // Review V3 on #238: each deposit check refuses on its own (the rest of the context is right).
+
+    static PlutusData claimOn(long output, PlutusData memo) {
+        return PlutusData.constr(0, i(output), ref(STALL_IN), lovelaceData(FEE), memo);
+    }
+
+    @Test
+    void sell_withASecondClaimByTheStall_isRefused() {
+        // G: the stall's input claims one more deposit than it makes (the same claim twice, or another output).
+        stallRefused(sale(PlutusData.constr(0, PlutusData.list(), PlutusData.list(claimOn(1, MEMO), claimOn(1, MEMO))), true), "settle: deposited");
+        stallRefused(sale(PlutusData.constr(0, PlutusData.list(), PlutusData.list(claimOn(1, MEMO), claimOn(0, MEMO))), true), "settle: deposited");
+        // A claim by another input beside the stall's is not the stall's business.
+        same(julcStall, aikenStall, PARAMS, sale(PlutusData.constr(0, PlutusData.list(), PlutusData.list(claimOn(1, MEMO),
+                PlutusData.constr(0, i(1), ref(POT_IN), lovelaceData(FEE), MEMO))), true), true);
+    }
+
+    @Test
+    void sell_depositingIntoItself_isRefused() {
+        // I: the params name the stall's own instance; the claim is on the stall's output, which the stall spends.
+        PlutusData self = PlutusData.constr(0, PlutusData.constr(0, b(STALL), b(STALL_ID)), i(100));
+        EvalResult j = same(julcStall, aikenStall, self, tx(STALL_IN, stallState(0), sell(), collect(), true, FEE,
+                PlutusData.constr(0, PlutusData.list(), PlutusData.list(claimOn(0, MEMO))), potState(FEE, 1)), false);
+        assertTrue(j.traces().contains("settle: deposited"), j.traces().toString());
+    }
+
+    @Test
+    void sell_depositingIntoAnInstanceOfAnotherLength_isRefused() {
+        // S: a 31-byte instance name, spent and receiving like a real one.
+        byte[] shortId = AikenEvaluationOrderTest.fill(31, 0x2D);
+        PlutusData params = PlutusData.constr(0, PlutusData.constr(0, b(POT), b(shortId)), i(100));
+        EvalResult j = same(julcStall, aikenStall, params, tx(STALL_IN, stallState(0), sell(), collect(), true, FEE, registry(MEMO),
+                potState(FEE, 1), shortId), false);
+        assertTrue(j.traces().contains("settle: deposited"), j.traces().toString());
+        // The same context with the 32-byte name is accepted.
+        same(julcStall, aikenStall, PARAMS, tx(STALL_IN, stallState(0), sell(), collect(), true, FEE, registry(MEMO), potState(FEE, 1), POT_ID), true);
+    }
+
+    @Test
+    void sell_claimingTheDepositOnAnotherOutput_isRefused() {
+        // V5 (#238 r2, made_all): the only claim matching the deposit names output 0 (the stall's), not the pot's (1).
+        stallRefused(sale(PlutusData.constr(0, PlutusData.list(), PlutusData.list(claimOn(0, MEMO))), true), "settle: deposited");
+    }
+
+    @Test
+    void sell_intoAPotWhoseTokenSitsAwayFromItsScript_fails() {
+        // V5 (#238 r2, index_with): the pot's token is in an output at a wallet (claimed there): it is no receiving output.
+        TxOut away = new TxOut(new Address(new Credential.PubKeyCredential(new PubKeyHash(BUYER)), Optional.empty()),
+                Value.lovelace(BigInteger.valueOf(IN + FEE)).merge(Value.singleton(new PolicyId(POT), new TokenName(POT_ID), BigInteger.ONE)),
+                new OutputDatum.OutputDatumInline(potState(FEE, 1)), Optional.empty());
+        var ctx = ScriptContextTestBuilder.spending(STALL_IN, stallState(0)).redeemer(sell())
+                .input(new TxInInfo(STALL_IN, at(STALL, STALL_ID, stallState(0), IN)))
+                .input(new TxInInfo(POT_IN, at(POT, POT_ID, potState(0, 0), IN)))
+                .output(at(STALL, STALL_ID, stallState(PRICE - FEE), IN + PRICE - FEE))
+                .output(away)
+                .signer(new PubKeyHash(BUYER))
+                .validRange(new Interval(new IntervalBound(new IntervalBoundType.Finite(T0), true),
+                        new IntervalBound(new IntervalBoundType.Finite(T0.add(WINDOW)), false)))
+                .redeemerEntry(new ScriptPurpose.Spending(POT_IN), collect())
+                .redeemerEntry(new ScriptPurpose.Rewarding(new Credential.ScriptCredential(new ScriptHash(outputVerifier))), registry(MEMO))
+                .buildPlutusData();
+        stallRefused(ctx, null);
+    }
+
     // ------------------------------------------------------------------ the pot: deposits received
 
     @Test
@@ -222,6 +291,30 @@ class AikenDepositsEvaluationTest {
     @Test
     void collect_keepingLessThanTheDeposit_isRefused() {
         potRefused(collection(collect(), FEE - 1, potState(FEE, 1)), "settle: valueOk");
+    }
+
+    @Test
+    void collect_ignoresAClaimOnAnotherOutput() {
+        // V5 (#238 r2, keep_at): beside the deposit on the pot's output (1), a claim on output 0 is not the pot's.
+        PlutusData reg = PlutusData.constr(0, PlutusData.list(), PlutusData.list(claimOn(1, MEMO), claimOn(0, MEMO)));
+        same(julcPot, aikenPot, null, tx(POT_IN, potState(0, 0), collect(), collect(), true, FEE, reg, potState(FEE, 1)), true);
+    }
+
+    @Test
+    void handOver_withAClaimOnAnotherOutputOnly_isAccepted() {
+        // V5 (#238 r2, keep_at): a call that takes no deposits ignores a claim on another output (here 1, a wallet's).
+        PlutusData handOver = PlutusData.constr(1, b(BUYER));
+        PlutusData next = PlutusData.constr(0, b(BUYER), i(0), i(0));
+        var ctx = ScriptContextTestBuilder.spending(POT_IN, potState(0, 0)).redeemer(handOver)
+                .input(new TxInInfo(POT_IN, at(POT, POT_ID, potState(0, 0), IN)))
+                .output(at(POT, POT_ID, next, IN))
+                .output(new TxOut(new Address(new Credential.PubKeyCredential(new PubKeyHash(BUYER)), Optional.empty()),
+                        Value.lovelace(BigInteger.valueOf(FEE)), new OutputDatum.NoOutputDatum(), Optional.empty()))
+                .signer(new PubKeyHash(OWNER))
+                .redeemerEntry(new ScriptPurpose.Rewarding(new Credential.ScriptCredential(new ScriptHash(outputVerifier))),
+                        PlutusData.constr(0, PlutusData.list(), PlutusData.list(PlutusData.constr(0, i(1), ref(STALL_IN), lovelaceData(FEE), MEMO))))
+                .buildPlutusData();
+        same(julcPot, aikenPot, null, ctx, true);
     }
 
     @Test

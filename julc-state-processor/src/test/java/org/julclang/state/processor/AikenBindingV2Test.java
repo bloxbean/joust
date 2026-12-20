@@ -48,7 +48,7 @@ class AikenBindingV2Test {
     void theV2Fixture_parsesWithRolesAndARecordResult() {
         var b = parse(timed());
         AikenBindingReader.verify(b, timedIr());
-        AikenBindingReader.verifyFields(b, timedIr(), AikenBackendTest::outcome);
+        AikenBindingReader.verifyFieldNames(b, timedIr(), AikenBackendTest::outcome);
         var skim = b.method("skim");
         assertEquals(List.of("state", "arg", "ctx"), skim.params().stream().map(AikenBindingReader.Param::role).toList());
         assertEquals("record", skim.returns().kind());
@@ -138,7 +138,7 @@ class AikenBindingV2Test {
     void resultComponents_areComparedWithTheJavaRecord() {
         var b = parse(timed());
         var e = assertThrows(IllegalStateException.class,
-                () -> AikenBindingReader.verifyFields(b, timedIr(), java -> java.equals("Timed.Outcome") ? List.of("payouts", "state") : null));
+                () -> AikenBindingReader.verifyFieldNames(b, timedIr(), java -> java.equals("Timed.Outcome") ? List.of("payouts", "state") : null));
         assertTrue(e.getMessage().contains("gives the result Outcome (Timed.Outcome) the components [state, payouts], not [payouts, state]"),
                 e.getMessage());
     }

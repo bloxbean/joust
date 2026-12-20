@@ -111,6 +111,17 @@ class AikenReadsEvaluationTest {
     }
 
     @Test
+    void aReadStateWithFieldsOfAnotherType_failsAlike() {
+        // Raw data (ADR-0026 M2, #236 M1): the read state's fields are decoded where they are read, by both backends.
+        PlutusData bytesPrice = PlutusData.constr(0, PlutusData.bytes(new byte[28]), PlutusData.bytes(new byte[]{1}));
+        same(peek(at(FEED, FEED, FEED_ID, bytesPrice), 42), false);
+        // A field nobody reads (publisher, an Int): JuLC accepts and Aiken's expect refuses. That waits on the dsl's #236
+        // M1 fix (the transition deciding on the read state's data, #read:).
+        PlutusData listDatum = PlutusData.list(PlutusData.integer(1), PlutusData.integer(42));
+        same(peek(at(FEED, FEED, FEED_ID, listDatum), 42), false);
+    }
+
+    @Test
     void aReadStateTheTransitionRefuses_tracesItsRequire_evenBeforeAFalseCheck() {
         EvalResult j = same(peek(at(FEED, FEED, FEED_ID, feedState(0)), 7), false);
         assertTrue(j.traces().contains("a positive price"), j.traces().toString());

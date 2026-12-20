@@ -44,10 +44,10 @@ pub fn close(state: State, ctx: Ctx) -> Settled {
   Settled { payouts: payout.add(payout.none(), state.owner, ctx.balance), events: [] }
 }
 
-pub fn within_cap(state: State, params: Config) -> Bool {
+pub fn invariant__within_cap(state: State, params: Config) -> Bool {
   state.spent <= params.cap
 }
 
-pub fn someone(state: State) -> Bool {
+pub fn invariant__someone(state: State) -> Bool {
   list.length(state.members) > 0
 }

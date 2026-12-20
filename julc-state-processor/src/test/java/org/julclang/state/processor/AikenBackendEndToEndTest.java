@@ -128,8 +128,8 @@ class AikenBackendEndToEndTest {
             assertTrue(ak.contains("auth.quorum_well_formed(initial.members, initial.need)"), ak);
             assertTrue(ak.contains("auth.authorized(self, current.keeper, policy, id, 2, joust_verifiers)"), ak);
             assertTrue(ak.contains("auth.authorized(self, params.auditor, policy, id, 3, joust_verifiers)"), ak);
-            assertTrue(ak.contains("transitions.within_cap(next, params)"), ak);
-            assertTrue(ak.contains("transitions.someone(initial)"), ak);
+            assertTrue(ak.contains("transitions.invariant__within_cap(next, params)"), ak);
+            assertTrue(ak.contains("transitions.invariant__someone(initial)"), ak);
             assertTrue(ak.contains("r__events == result.events"), ak);
             assertTrue(ak.contains("CallSpend { to: r__to, amount: r__amount, events: List<Event> }")
                     || ak.contains("CallSpend { to: ByteArray, amount: Int, events: List<Event> }"), ak);
@@ -148,7 +148,7 @@ class AikenBackendEndToEndTest {
             assertTrue(ak.contains("effects.by_action(self, policy, by, [0, 1, 2])"), ak);
             assertTrue(ak.contains("effects.only_burns_reserved(self.mint, policy)"), ak);
             assertTrue(ak.contains("fn j__settle("), ak);
-            assertTrue(ak.contains("effects.sends_claimed(self, own.output_reference, sends, policy, output_verifier)"), ak);
+            assertTrue(ak.contains("effects.sends_claimed(self, own.output_reference, sends, sent_each, output_verifier)"), ak);
             assertCheckParity(b, "Dex", traces);
         }
     }
@@ -267,7 +267,10 @@ class AikenBackendEndToEndTest {
                 .replace("{\"name\": \"end\", \"aiken\": \"end\"", "{\"name\": \"end\", \"aiken\": \"start\"")
                 .replace("\"aiken\": \"@\"", "\"aiken\": \"end\""), s -> s, s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("has the fields [total, owner, start, end] in the blueprint"), b.result().errors().toString());
+        // Refused before the build since review V2 on #238 (the binding's fields against the types module's declarations);
+        // the blueprint check (I1) stays behind it (AikenWireCheckTest).
+        assertTrue(b.result().hasError("gives State the fields [total: Int, owner: ByteArray, end: Int, start: Int]"),
+                b.result().errors().toString());
         assertFalse(Files.exists(b.result().out().resolve("META-INF/plutus/TimedValidator.plutus.json")));
     }
 
@@ -276,7 +279,10 @@ class AikenBackendEndToEndTest {
         // Review C1: two Int fields swapped in types.ak (the binding's hashes updated) keep every shape the same.
         Built b = build("timed", false, s -> s, s -> s.replace("  start: Int,\n  end: Int,\n", "  end: Int,\n  start: Int,\n"), s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("has the fields [total, owner, end, start] in the blueprint"), b.result().errors().toString());
+        // Refused before the build since review V2 on #238 (the binding's fields against the types module's declarations);
+        // the blueprint check (I1) stays behind it (AikenWireCheckTest).
+        assertTrue(b.result().hasError("but its types module declares [total: Int, owner: ByteArray, end: Int, start: Int]"),
+                b.result().errors().toString());
     }
 
     @Test
@@ -332,20 +338,54 @@ class AikenBackendEndToEndTest {
 
     // ---- review C11/C12: generated outputs that disagree (hashes and marker consistent) are refused
 
+    // Since review F1-F5 on #238 r2 the types module is checked from the Java side before the build (verifyStructure), so
+    // these are refused there; the blueprint check (I1) stays behind it (AikenWireCheckTest covers its diagnostics).
+
     @Test
-    void aNestedRecordWithoutAFieldsEntry_isJsc1405() {
+    void aNestedRecordWithoutAFieldsEntry_andASwappedDeclaration_isRefused() {
         Built b = build("ranged", false, s -> s.replace("    \"Bounds\": [{\"name\": \"lo\", \"aiken\": \"lo\", \"type\": \"Int\"},"
                 + " {\"name\": \"hi\", \"aiken\": \"hi\", \"type\": \"Int\"}],\n", ""),
                 s -> s.replace("  lo: Int,\n  hi: Int,\n", "  hi: Int,\n  lo: Int,\n"), s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("error[JSC1405]") && b.result().hasError("no fields entry for Bounds"), b.result().errors().toString());
+        assertTrue(b.result().hasError("has Bounds declare hi: Int where Ranged.Bounds has lo"), b.result().errors().toString());
+    }
+
+    @Test
+    void aNestedRecordWithoutAFieldsEntry_isRefused() {
+        // F1: the declaration as Java has it, but no fields entry (the reached record is required, not only listed ones).
+        Built b = build("ranged", false, s -> s.replace("    \"Bounds\": [{\"name\": \"lo\", \"aiken\": \"lo\", \"type\": \"Int\"},"
+                + " {\"name\": \"hi\", \"aiken\": \"hi\", \"type\": \"Int\"}],\n", ""), s -> s, s -> s, null);
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("gives Bounds (Ranged.Bounds) the fields null"), b.result().errors().toString());
+    }
+
+    @Test
+    void swappedAliasesWithASwappedDeclaration_areRefused() {
+        // F2: the binding's Aiken names swapped together with the declaration; the names derive from the Java ones.
+        Built b = build("ranged", false, s -> s.replace("{\"name\": \"lo\", \"aiken\": \"lo\", \"type\": \"Int\"},"
+                + " {\"name\": \"hi\", \"aiken\": \"hi\", \"type\": \"Int\"}", "{\"name\": \"lo\", \"aiken\": \"hi\", \"type\": \"Int\"},"
+                + " {\"name\": \"hi\", \"aiken\": \"lo\", \"type\": \"Int\"}"),
+                s -> s.replace("  lo: Int,\n  hi: Int,\n", "  hi: Int,\n  lo: Int,\n"), s -> s, null);
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("has Bounds declare hi: Int where Ranged.Bounds has lo"), b.result().errors().toString());
+    }
+
+    @Test
+    void aDeclarationInsideAString_isNotRead() {
+        // F4: a constant whose text is the expected declaration does not hide the swapped real one.
+        Built b = build("ranged", false, s -> s, s -> s.replace("  lo: Int,\n  hi: Int,\n", "  hi: Int,\n  lo: Int,\n")
+                + "\npub const decoy = @\"pub type Bounds { lo: Int, hi: Int }\"\n", s -> s, null);
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("but its types module declares [hi: Int, lo: Int]"), b.result().errors().toString());
     }
 
     @Test
     void aNestedRecordWhoseFieldsAreSwapped_isRefused() {
         Built b = build("ranged", false, s -> s, s -> s.replace("  lo: Int,\n  hi: Int,\n", "  hi: Int,\n  lo: Int,\n"), s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("Bounds has the fields [hi, lo] in the blueprint"), b.result().errors().toString());
+        // Refused before the build since review V2 on #238 (the binding's fields against the types module's declarations);
+        // the blueprint check (I1) stays behind it (AikenWireCheckTest).
+        assertTrue(b.result().hasError("gives Bounds the fields [lo: Int, hi: Int], but its types module declares [hi: Int, lo: Int]"), b.result().errors().toString());
     }
 
     @Test
@@ -356,7 +396,9 @@ class AikenBackendEndToEndTest {
                 s -> s.replace("use t/aiken/ranged/types.{Bounds, First, Pick, Second, State}", "use t/aiken/ranged/types.{First, Limits, Pick, Second, State}")
                         .replace("pub fn set(state: State, b: Bounds) -> State {", "pub fn set(state: State, b: Limits) -> State {"), null);
         assertFalse(b.result().success(), b.result().errors().toString());
-        assertTrue(b.result().hasError("is the Aiken type t/aiken/ranged/types/Limits where t/aiken/ranged/types/Bounds was expected"),
+        // Refused before the build since review C5 on #238: the binding's parameter type is not the one its types map gives
+        // Ranged.Bounds (the wire check, I1, would refuse it after the build).
+        assertTrue(b.result().hasError("gives b of set the types Ranged.Bounds -> Limits, not Ranged.Bounds -> Bounds"),
                 b.result().errors().toString());
     }
 
@@ -365,40 +407,49 @@ class AikenBackendEndToEndTest {
         Built b = build("ranged", false, s -> s.replace("{\"name\": \"n\", \"aiken\": \"n\", \"type\": \"Int\"}",
                 "{\"name\": \"n\", \"aiken\": \"n\", \"type\": \"ByteArray\"}"), s -> s, s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("is declared ByteArray in the binding but is Int in the blueprint"), b.result().errors().toString());
+        // Refused before the build since review C5 on #238 (the field's Java type is BigInteger); the wire check would refuse
+        // it after the build.
+        assertTrue(b.result().hasError("gives the field n of State (Ranged.State) the type ByteArray, not Int (BigInteger)"),
+                b.result().errors().toString());
     }
 
     @Test
     void swappedNullaryVariants_areRefused() {
         Built b = build("ranged", false, s -> s, s -> s.replace("  First\n  Second\n", "  Second\n  First\n"), s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("has the Aiken constructor Second at index 0 where the binding puts First"), b.result().errors().toString());
+        assertTrue(b.result().hasError("has the enum Pick with the constructors [Second, First], but Ranged.Pick permits [First, Second]"),
+                b.result().errors().toString());
     }
 
     @Test
-    void aBindingWhoseTagsDisagreeWithJava_isJsc1405() {
+    void aBindingWhoseTagsDisagreeWithJava_isRefused() {
         Built b = build("ranged", false, s -> s.replace("\"constructor\": \"First\", \"tag\": 0", "\"constructor\": \"First\", \"tag\": 1")
                 .replace("\"constructor\": \"Second\", \"tag\": 1", "\"constructor\": \"Second\", \"tag\": 0"), s -> s, s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("error[JSC1405]") && b.result().hasError("gives the tag 0 to Ranged.Second"), b.result().errors().toString());
+        assertTrue(b.result().hasError("gives the variant Ranged.First of Ranged.Pick Pick.First at tag 1, not Pick.First at tag 0"),
+                b.result().errors().toString());
     }
 
     // ---- review C17/C18: the wire walk decides kinds from the Java side; tags are explicit and in range
 
     @Test
-    void anEnumWithVariantsNamedFalseAndTrue_buildsWithAiken() throws Exception {
-        // Review C17: Choice { False { n: Int }, True } is the contract's enum, not a Bool.
+    void anEnumWithVariantsNamedFalseAndTrue_isRefusedBeforeTheBuild() {
+        // Review C17 built Choice { False { n: Int }, True } as the contract's enum, not a Bool. Since review R1 on #238 r4
+        // a types module may not declare a prelude name (False and True shadow Bool's constructors), as the dsl never writes
+        // one (AikenNames refuses them, JSC1400); the wire walk's kind-by-shape rule stays covered by AikenWireCheckTest
+        // (aContractEnumTitledFalseTrue_takesTheContractPath).
         Built b = build("chooser", false);
-        assertTrue(b.result().success(), b.result().errors().toString());
-        assertCheckParity(b, "Chooser");
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("has a types module the dsl does not write: it declares the constructor False"), b.result().errors().toString());
     }
 
     @Test
-    void aBindingGivingTwoVariantsTheSameTag_isJsc1405() {
+    void aBindingGivingTwoVariantsTheSameTag_isRefused() {
         Built b = build("ranged", false, s -> s.replace("\"constructor\": \"First\", \"tag\": 0", "\"constructor\": \"First\", \"tag\": 1"),
                 s -> s, s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("error[JSC1405]") && b.result().hasError("gives two variants of Pick the tag 1"), b.result().errors().toString());
+        assertTrue(b.result().hasError("gives the variant Ranged.First of Ranged.Pick Pick.First at tag 1, not Pick.First at tag 0"),
+                b.result().errors().toString());
     }
 
     @Test
@@ -411,18 +462,19 @@ class AikenBackendEndToEndTest {
     }
 
     @Test
-    void aWireCheckFailure_keepsTheTemporaryProjectItNames() throws Exception {
-        // Review C16: without a work option, the project named in the diagnostic still exists after the compile.
+    void aBuildFailure_keepsTheTemporaryProjectItNames() throws Exception {
+        // Review C16: without a work option, the project named in the diagnostic still exists after the compile. (A failed
+        // Aiken build: the swapped enum this used is refused before the build since review F5 on #238 r2.)
         Path aiken = AikenTestSupport.aiken();
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
-        String src = AikenTestSupport.fixture("ranged", emitted, s -> s, s -> s.replace("  First\n  Second\n", "  Second\n  First\n"), s -> s);
+        String src = AikenTestSupport.fixture("ranged", emitted, s -> s, s -> s, s -> s + "\npub fn broken() -> Int {\n  #\"00\"\n}\n");
         var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Ranged.java", src)),
                 List.of("-Ajoust.aiken.emitted=" + emitted, "-Ajoust.aiken.compiler=" + aiken));
         assertFalse(r.success());
         String error = r.errors().stream().filter(e -> e.contains("project kept in ")).findFirst().orElseThrow();
         String kept = error.substring(error.indexOf("project kept in ") + "project kept in ".length(), error.lastIndexOf(')'));
         assertTrue(Files.isDirectory(Path.of(kept)), kept);
-        assertTrue(Files.exists(Path.of(kept, "plutus.json")), kept);
+        assertTrue(Files.isDirectory(Path.of(kept, "validators")), kept);
         try (var t = Files.walk(Path.of(kept).getParent())) {
             for (Path x : t.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(x);
         }

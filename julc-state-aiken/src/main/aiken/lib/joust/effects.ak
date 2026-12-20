@@ -89,8 +89,15 @@ pub fn ledger(v: assets.Value) -> Value {
 /// The native assets of a state UTxO's value: without lovelace and without its own token (`Funds.held`).
 ///
 /// JuLC twin: ValidatorGenerator's `heldOf(v, policy, id)`.
+///
+/// `v` must be canonical: the generated code passes the own input's ledger value (`ledger(own.output.value)`).
 pub fn held_of(v: Value, policy: ByteArray, id: ByteArray) -> Value {
-  value.insert_coin(policy, id, 0, value.insert_coin(#"", #"", 0, v))
+  value.insert_coin_unchecked(
+    policy,
+    id,
+    0,
+    value.insert_coin_unchecked(#"", #"", 0, v),
+  )
 }
 
 /// The ledger value `v` is exactly `expected`, compared as data (a ledger value is canonical).
@@ -144,7 +151,15 @@ fn fold_tokens(
           rest,
           p,
           own,
-          value.insert_coin(p, n, q + value.lookup_coin(p, n, acc), acc),
+          // The accumulator starts at `value.none()` and is only ever built here, so it is canonical; the entry (p, n, q)
+          // comes from a redeemer, datum or result, and `insert_coin_unchecked` still refuses its keys over 32 bytes and
+          // a quantity out of range (it skips only the accumulator's validity walk).
+          value.insert_coin_unchecked(
+            p,
+            n,
+            q + value.lookup_coin_unchecked(p, n, acc),
+            acc,
+          ),
           mode,
         )
       }
@@ -173,7 +188,8 @@ pub fn continues_value(
     actual == next,
     output.reference_script == None,
     instance.datum_fits(next, max_datum_bytes),
-    value.lookup_coin(#"", #"", expected) >= min_ada,
+    // `expected` is a sum of canonical values (the own ledger value, method values, lovelace).
+    value.lookup_coin_unchecked(#"", #"", expected) >= min_ada,
     holds_exactly(output.value, expected),
   }
 }
@@ -231,18 +247,54 @@ fn output_at(outputs: List<Output>, index: Int) -> Output {
 
 // ------------------------------------------------------------------------------------------------ sends (I29, I30)
 
-/// The total of `sends`, each value folded (mode 0).
+/// Each send's value, folded (mode 0), in order. Computed once: the total and each delivery check read these.
+///
+/// JuLC twin: the `methodValue(s.value(), policy, 0L)` of ValidatorGenerator's `sendsTotal(sends, policy)` (and of
+/// `sendMatches`, which recomputes the same value: deterministic, so reading it here changes no verdict).
+pub fn sends_folded(sends: List<Send>, policy: ByteArray) -> List<Value> {
+  when sends is {
+    [] -> []
+    [s, ..rest] -> {
+      let v = method_value(s.value, policy, 0)
+      [v, ..sends_folded(rest, policy)]
+    }
+  }
+}
+
+/// The total of folded values, summed from the last (as `sendsTotal` adds each send to the total of the rest).
 ///
 /// JuLC twin: ValidatorGenerator's `sendsTotal(sends, policy)`.
-pub fn sends_total(sends: List<Send>, policy: ByteArray) -> Value {
-  when sends is {
+pub fn total(vs: List<Value>) -> Value {
+  when vs is {
     [] -> value.none()
-    [s, ..rest] ->
-      value.union_value(
-        method_value(s.value, policy, 0),
-        sends_total(rest, policy),
-      )
+    // Each `v` is a method value (canonical by construction).
+    [v, ..rest] -> value.union_value_unchecked(v, total(rest))
   }
+}
+
+/// A ledger value `o` covers a folded value `v`: no quantity of `v` exceeds `o`'s. `valueContains(unValueData(o), v)`:
+/// the builtin refuses a negative quantity on either side, and neither has one here (a ledger output's quantities are
+/// positive; a folded value refuses negatives), so the sign checks of `value.value_contains` are not repeated, and `o`
+/// is read in place rather than converted.
+///
+/// Trust model (review of #238, decision on 75ff212b): the transaction is one the ledger accepted, whose outputs never
+/// hold a negative quantity. A fabricated TxInfo with an output holding the requested asset and an unrelated negative
+/// one would be refused by JuLC's `valueContains` and accepted here; such a context cannot reach a validator, and I2
+/// (same verdict) is claimed over ledger-produced contexts only.
+fn ledger_covers(o: assets.Value, v: Value) -> Bool {
+  list.all(
+    v,
+    fn(p) {
+      let Pair(policy, ts) = p
+      list.all(
+        ts,
+        fn(t) {
+          let Pair(n, q) = t
+          assets.quantity_of(o, policy, n) >= q
+        },
+      )
+    },
+  )
 }
 
 /// A JOUST payout or refund tag: the reference `ref`, or a refund naming it, as an inline datum (I30).
@@ -262,17 +314,9 @@ fn is_tag(d: Datum, ref: OutputReference) -> Bool {
 /// script's credential (so never a continuing output) and never a JOUST tag (I30).
 ///
 /// JuLC twin: ValidatorGenerator's `sendMatches(tx, o, s, policy)`.
-fn send_matches(
-  self: Transaction,
-  o: Output,
-  s: Send,
-  policy: ByteArray,
-) -> Bool {
+fn send_matches(self: Transaction, o: Output, s: Send, folded: Value) -> Bool {
   let shape = o.address == s.to && o.datum == s.datum && o.reference_script == None
-  let covers = value.value_contains(
-    ledger(o.value),
-    method_value(s.value, policy, 0),
-  )
+  let covers = ledger_covers(o.value, folded)
   expect seq_bool(covers)
   let script = when o.address.payment_credential is {
     Script(_) -> True
@@ -293,12 +337,14 @@ fn send_matches(
 /// Every send is delivered by an output claimed for `by` in the output registry (of the OutputVerifier `verifier`), in
 /// order, and no claim for `by` is left over (I29). Fails when sends are made without a registry.
 ///
+/// `folded` is `sends_folded(sends, policy)`, already computed (and forced) by the caller.
+///
 /// JuLC twin: ValidatorGenerator's `sendsClaimed(tx, by, sends, policy)` (`claimedAll`).
 pub fn sends_claimed(
   self: Transaction,
   by: OutputReference,
   sends: List<Send>,
-  policy: ByteArray,
+  folded: List<Value>,
   verifier: ByteArray,
 ) -> Bool {
   when sends is {
@@ -306,7 +352,7 @@ pub fn sends_claimed(
     _ -> {
       expect Some(oc) = registry(self, verifier)
       let b: Data = by
-      claimed_all(self, send_claims(oc), b, sends, policy, True)
+      claimed_all(self, send_claims(oc), b, sends, folded, True)
     }
   }
 }
@@ -316,7 +362,7 @@ fn claimed_all(
   claims: List<Data>,
   by: Data,
   rest: List<Send>,
-  policy: ByteArray,
+  folded: List<Value>,
   ok: Bool,
 ) -> Bool {
   when claims is {
@@ -324,24 +370,26 @@ fn claimed_all(
     [cl, ..more] ->
       if claim_by(cl) == by {
         when rest is {
-          [] -> claimed_all(self, more, by, rest, policy, False)
-          [s, ..others] ->
+          [] -> claimed_all(self, more, by, rest, folded, False)
+          [s, ..others] -> {
+            expect [f, ..fs] = folded
             claimed_all(
               self,
               more,
               by,
               others,
-              policy,
+              fs,
               ok && send_matches(
                 self,
                 output_at(self.outputs, claim_output(cl)),
                 s,
-                policy,
+                f,
               ),
             )
+          }
         }
       } else {
-        claimed_all(self, more, by, rest, policy, ok)
+        claimed_all(self, more, by, rest, folded, ok)
       }
   }
 }
@@ -369,7 +417,8 @@ pub fn mint_matches(
     None -> fail
   }
   let expected = if destroy {
-    value.insert_coin(policy, id, -1, declared)
+    // `declared` is a method value (canonical by construction).
+    value.insert_coin_unchecked(policy, id, -1, declared)
   } else {
     declared
   }
@@ -507,7 +556,7 @@ pub fn deposited_total(ds: List<DepositClaim>, policy: ByteArray) -> Value {
   when ds is {
     [] -> value.none()
     [d, ..rest] ->
-      value.union_value(
+      value.union_value_unchecked(
         method_value(d.value, policy, 0),
         deposited_total(rest, policy),
       )
@@ -521,7 +570,7 @@ pub fn deposits_total(ds: List<Deposit>, policy: ByteArray) -> Value {
   when ds is {
     [] -> value.none()
     [d, ..rest] ->
-      value.union_value(
+      value.union_value_unchecked(
         method_value(d.value, policy, 0),
         deposits_total(rest, policy),
       )
@@ -696,8 +745,15 @@ test method_value_never_a_reserved_name_of_the_policy() fail {
   method_value(v, pol, 2) == [] || True
 }
 
+test method_value_refuses_an_out_of_range_quantity() fail {
+  let v: Value = [
+    Pair(other, [Pair(#"01", 170141183460469231731687303715884105728)]),
+  ]
+  method_value(v, pol, 0) == [] || True
+}
+
 test held_of_drops_lovelace_and_the_thread_token() {
-  // Canonical, as a ledger value is (other, 0x01…, before pol, 0xaa…): insert_coin checks it (value.valid).
+  // A canonical value (policies ascending): m2a's insert_coin checks its input, as the builtin does.
   let v: Value = [
     Pair(#"", [Pair(#"", 5)]), Pair(other, [Pair(#"01", 2)]),
     Pair(pol, [Pair(thread, 1)]),

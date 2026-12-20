@@ -113,6 +113,11 @@ public final class Blueprint {
                 throw new IllegalArgumentException("plutus.json: the handlers of " + name + " are not one script (" + h.title()
                         + " has hash " + h.hash() + ", another " + hash + ")");
             }
+            // One handler per name (review C8 on #238): a second entry could hide the first one's schema from a check that
+            // indexes handlers by name.
+            if (names.contains(handlerName(h.title()))) {
+                throw new IllegalArgumentException("plutus.json: the validator " + name + " has two handlers " + h.title());
+            }
             names.add(handlerName(h.title()));
         }
         if (hash == null) throw new IllegalArgumentException("plutus.json: no validator " + name + " (validators: " + validatorNames() + ")");
