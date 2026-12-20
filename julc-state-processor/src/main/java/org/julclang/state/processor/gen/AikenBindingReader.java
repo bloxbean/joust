@@ -469,7 +469,9 @@ public final class AikenBindingReader {
         for (Param p : m.params()) {
             if (!p.role().equals("reads")) continue;
             var rd = t.reads().get(r++);
-            if (!p.reads().equals(rd.path())) fail(b, "gives the read " + p.java() + " of " + t.method() + " the field " + p.reads() + ", not " + rd.path());
+            // The binding names the params field (the interface note: "reads": "<params field>"); the IR's path is params.<field>.
+            String field = rd.path().startsWith("params.") ? rd.path().substring("params.".length()) : null;
+            if (!p.reads().equals(field)) fail(b, "gives the read " + p.java() + " of " + t.method() + " the field " + p.reads() + ", not " + rd.path());
             var f = b.foreign().stream().filter(x -> x.contract().equals(p.contract())).findFirst().orElse(null);
             if (f == null || !f.state().equals(p.type())) {
                 fail(b, "gives the read " + p.java() + " of " + t.method() + " the contract " + p.contract() + " and type " + p.type()

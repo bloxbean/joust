@@ -195,7 +195,7 @@ class AikenBackendTest {
     @Test
     void droppingAnyRecordedCheck_orArm_isRefused() throws Exception {
         // Review V1/C8 (I3's "no surviving mutant"): the core checks of every arm come from the State IR, not the recorder.
-        for (String name : List.of("counter2", "timed", "single", "closing", "bump", "ranged", "board", "feed")) {
+        for (String name : List.of("counter2", "timed", "single", "closing", "bump", "ranged", "board", "feed", "dex", "pot", "stall", "payee")) {
             Fixture f = fixture(name);
             var full = ValidatorGenerator.recorded(f.ir());
             AikenValidatorGenerator.generate(f.ir(), f.binding(), full, false);
@@ -266,6 +266,26 @@ class AikenBackendTest {
             var e = assertThrows(IllegalStateException.class, () -> AikenValidatorGenerator.generate(f.ir(), f.binding(), recorded, false),
                     extra[1]);
             assertTrue(e.getMessage().contains(extra[1]) && e.getMessage().contains("does not call for"), e.getMessage());
+        }
+    }
+
+    @Test
+    void aConflictingExtraAssetCheck_isRefused() throws Exception {
+        // ADR-0026 M2: the asset path's checks come from the State IR too; another operand or an extra part is refused.
+        for (String[] extra : List.of(new String[]{"dex", "spend:AddLiquidity", "settle:continue:0"},
+                new String[]{"dex", "spend:AddLiquidity", "sends:none"}, new String[]{"dex", "spend:Close", "mint:result"},
+                new String[]{"dex", "spend:Close", "accepted:result"}, new String[]{"dex", "mint:CreateInstance", "valueExact:minAda"},
+                new String[]{"dex", "mint:CreateInstance", "funds:offered"}, new String[]{"pot", "spend:HandOver", "receives:in"},
+                new String[]{"pot", "spend:HandOver", "funds:depositsIn"}, new String[]{"stall", "spend:Sell", "deposits:none"},
+                new String[]{"dex", "mint:ByAction", "lifecycleToken"})) {
+            Fixture f = fixture(extra[0]);
+            var recorded = new LinkedHashMap<>(ValidatorGenerator.recorded(f.ir()));
+            var cs = new ArrayList<>(recorded.get(extra[1]));
+            cs.add(new ValidatorGenerator.Check(extra[2], null));
+            recorded.put(extra[1], cs);
+            var e = assertThrows(IllegalStateException.class, () -> AikenValidatorGenerator.generate(f.ir(), f.binding(), recorded, false),
+                    extra[2]);
+            assertTrue(e.getMessage().contains(extra[2]) && e.getMessage().contains("does not call for"), e.getMessage());
         }
     }
 
@@ -350,12 +370,12 @@ class AikenBackendTest {
 
     @Test
     void aRefusedComponent_isJsc1400NamingIt() {
-        String timeless = COUNTER.replace("@Action public static S bump(S s, BigInteger by)",
-                "@Action public static S bump(S s, BigInteger by, Ctx ctx, Funds funds)");
-        var e2 = assertThrows(AikenException.class, () -> AikenValidatorGenerator.classify(AikenTestSupport.ir("t/C.java", timeless)));
+        String batched = COUNTER.replace("@Action public static S bump(S s, BigInteger by)",
+                "@Action @Batched public static S bump(S s, BigInteger by, Ctx ctx)");
+        var e2 = assertThrows(AikenException.class, () -> AikenValidatorGenerator.classify(AikenTestSupport.ir("t/C.java", batched)));
         assertEquals("JSC1400", e2.code());
-        assertTrue(e2.getMessage().contains("TransitionIR.hasFunds of C.bump") && e2.getMessage().contains("not supported by the Aiken backend yet"),
-                e2.getMessage());
+        assertTrue((e2.getMessage().contains("Batched") || e2.getMessage().contains("execution strategy"))
+                && e2.getMessage().contains("not supported by the Aiken backend yet"), e2.getMessage());
     }
 
     @Test
@@ -438,10 +458,10 @@ class AikenBackendTest {
     @Test
     void markedContract_withAnUnsupportedFeature_isJsc1400() {
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
-        String java = AikenTestSupport.counter2(emitted).replace("public static State reset(State s__) {",
-                "public static State reset(State s__, Ctx ctx, org.julclang.state.api.Funds funds) {");
+        String java = AikenTestSupport.counter2(emitted).replace("public static State increment(State s__, BigInteger by) {",
+                "@org.julclang.state.api.Batched public static State increment(State s__, BigInteger by, Ctx ctx) {");
         var r = compileCounter2(java, "-Ajoust.aiken.emitted=" + emitted, NO_COMPILER);
-        assertTrue(r.hasError("error[JSC1400]") && r.hasError("hasFunds"), r.errors().toString());
+        assertTrue(r.hasError("error[JSC1400]") && (r.hasError("Batched") || r.hasError("execution strategy")), r.errors().toString());
     }
 
     @Test

@@ -1,0 +1,738 @@
+//// The validator's side of a call's effects on native assets (ADR-0007, ADR-0008, ADR-0011 D3): the lifecycle token of
+//// an asset-aware state UTxO, the values a method computed folded into canonical ones, the continuing output's exact
+//// value, sends delivered through the output registry, the user mint, and deposits made and received. The twins of
+//// ValidatorGenerator's asset helpers (`lifecycleTokenOf`, `methodValue`, `continuesValue`, `sendsClaimed`,
+//// `mintMatches`, `byAction`, `indexWith`, `depositsInto`, `noDepositsAt`, `depositsMade`, …), over `joust/value`'s
+//// model of the native Value builtins.
+////
+//// The output registry (the OutputVerifier's Rewarding redeemer) is read as raw data, field by field, as JuLC's
+//// validator reads it (no constructor or shape check beyond what each access needs); a deposit claim a method sees is
+//// decoded into `DepositClaim` (Aiken checks its whole shape: it refuses more than JuLC, never less, I2). Every failure
+//// carries no message, as the JuLC twins' builtin failures carry none. Each function computes what its twin computes
+//// strictly before any lazy conjunction (I8 order): a binding that can fail is forced where its twin binds it.
+////
+//// Part of the JOUST Aiken support library (ADR-0026 D4): shared by every generated contract, never contract-specific.
+
+use aiken/builtin
+use aiken/collection/dict
+use aiken/collection/list
+use aiken/collection/pairs
+use cardano/address.{Script}
+use cardano/assets.{PolicyId}
+use cardano/transaction.{
+  Datum, InlineDatum, Input, Mint, Output, OutputReference, Spend, Transaction,
+  Withdraw,
+}
+use joust/funds.{Deposit, DepositClaim, Send}
+use joust/instance
+use joust/value.{Value}
+
+/// True, after `x` is evaluated (a constant cost: the value is wrapped as data, never walked).
+fn seq(x: Data) -> Bool {
+  builtin.choose_data(x, True, True, True, True, True)
+}
+
+/// True, after the Bool `b` is evaluated.
+fn seq_bool(b: Bool) -> Bool {
+  builtin.if_then_else(b, True, True)
+}
+
+// ------------------------------------------------------------------------------------------------ the state UTxO's value
+
+/// The single reserved token (quantity 1) under `policy` in a state UTxO's value; user tokens are ignored. Fails unless
+/// exactly one reserved name is there, with quantity 1 (I27).
+///
+/// JuLC twin: ValidatorGenerator's `lifecycleTokenOf(v, policy)` (`isReserved`: no keyed kind, which the Aiken backend
+/// does not support yet).
+pub fn lifecycle_token_of(v: assets.Value, policy: PolicyId) -> ByteArray {
+  let (entries, name, ok) = list.foldl(
+    dict.to_pairs(assets.tokens(v, policy)),
+    (0, #"", True),
+    fn(p, acc) {
+      let Pair(n, q) = p
+      let (e, nm, good) = acc
+      if value.reserved(n) {
+        (e + 1, n, good && q == 1)
+      } else {
+        (e, nm, good)
+      }
+    },
+  )
+  if ok && entries == 1 {
+    name
+  } else {
+    fail
+  }
+}
+
+/// Under `policy` the transaction only burns reserved names, one token each (I9).
+///
+/// JuLC twin: ValidatorGenerator's `onlyBurns(mint, policy)` of an asset-aware contract.
+pub fn only_burns_reserved(mint: assets.Value, policy: PolicyId) -> Bool {
+  let ts = dict.to_pairs(assets.tokens(mint, policy))
+  !list.is_empty(ts) && list.all(
+    ts,
+    fn(p) {
+      let Pair(n, q) = p
+      q == -1 && value.reserved(n)
+    },
+  )
+}
+
+/// A ledger value (an input's or output's, canonical) as `joust/value`'s.
+///
+/// JuLC twin: `Builtins.unValueData((PlutusData) (Object) v)`.
+pub fn ledger(v: assets.Value) -> Value {
+  value.from_ledger(v)
+}
+
+/// The native assets of a state UTxO's value: without lovelace and without its own token (`Funds.held`).
+///
+/// JuLC twin: ValidatorGenerator's `heldOf(v, policy, id)`.
+pub fn held_of(v: Value, policy: ByteArray, id: ByteArray) -> Value {
+  value.insert_coin(policy, id, 0, value.insert_coin(#"", #"", 0, v))
+}
+
+/// The ledger value `v` is exactly `expected`, compared as data (a ledger value is canonical).
+///
+/// JuLC twin: `Builtins.equalsData(Builtins.valueData(expected), (PlutusData) (Object) v)`.
+pub fn holds_exactly(v: assets.Value, expected: Value) -> Bool {
+  let d: Data = v
+  value.data(expected) == d
+}
+
+/// A value a method computed, as a canonical value: folded entry by entry, so any order and repeated entries are
+/// fine. Mode 0 (sends, deposits): no negative quantity. Mode 1 (accepted): no negative quantity, no lovelace. Mode 2
+/// (mint): only `policy`, any sign. Never a reserved name of `policy` (I31). An empty token map adds nothing and is never
+/// refused. Fails otherwise.
+///
+/// JuLC twin: ValidatorGenerator's `methodValue(v, policy, mode)` (`foldPolicies`, `foldTokens`).
+pub fn method_value(v: Value, policy: ByteArray, mode: Int) -> Value {
+  fold_policies(v, value.none(), policy, mode)
+}
+
+fn fold_policies(ps: Value, acc: Value, policy: ByteArray, mode: Int) -> Value {
+  when ps is {
+    [] -> acc
+    [Pair(p, ts), ..rest] -> {
+      let own = p == policy
+      let ada = builtin.length_of_bytearray(p) == 0
+      let empty = list.is_empty(ts)
+      if !empty && ( mode == 1 && ada || mode == 2 && !own ) {
+        fail
+      } else {
+        fold_policies(rest, fold_tokens(ts, p, own, acc, mode), policy, mode)
+      }
+    }
+  }
+}
+
+fn fold_tokens(
+  ts: Pairs<ByteArray, Int>,
+  p: ByteArray,
+  own: Bool,
+  acc: Value,
+  mode: Int,
+) -> Value {
+  when ts is {
+    [] -> acc
+    [Pair(n, q), ..rest] ->
+      if own && value.reserved(n) || mode != 2 && q < 0 {
+        fail
+      } else {
+        fold_tokens(
+          rest,
+          p,
+          own,
+          value.insert_coin(p, n, q + value.lookup_coin(p, n, acc), acc),
+          mode,
+        )
+      }
+  }
+}
+
+/// The unique continuing output with `(policy, id)`: at the own input's address, inline datum `next`, no reference
+/// script, the datum within `max_datum_bytes`, at least `min_ada` lovelace expected, and value exactly `expected` (I26).
+/// Fails when there is no such single output, or it has no inline datum.
+///
+/// JuLC twin: ValidatorGenerator's `continuesValue(tx, own, policy, id, next, expected)`.
+pub fn continues_value(
+  self: Transaction,
+  own: Input,
+  policy: PolicyId,
+  id: ByteArray,
+  next: Data,
+  expected: Value,
+  min_ada: Int,
+  max_datum_bytes: Int,
+) -> Bool {
+  let output = instance.unique_output_with(self.outputs, policy, id)
+  expect InlineDatum(actual) = output.datum
+  and {
+    output.address == own.output.address,
+    actual == next,
+    output.reference_script == None,
+    instance.datum_fits(next, max_datum_bytes),
+    value.lookup_coin(#"", #"", expected) >= min_ada,
+    holds_exactly(output.value, expected),
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ the output registry
+
+/// The output registry: the Rewarding redeemer of the OutputVerifier (`verifier`), if the transaction has one.
+fn registry(self: Transaction, verifier: ByteArray) -> Option<Data> {
+  pairs.get_first(self.redeemers, Withdraw(Script(verifier)))
+}
+
+fn fields(d: Data) -> List<Data> {
+  builtin.snd_pair(builtin.un_constr_data(d))
+}
+
+/// `OutputClaims.claims()`: the registry's send claims, `OutputClaim { I output, by }`.
+fn send_claims(oc: Data) -> List<Data> {
+  builtin.un_list_data(builtin.head_list(fields(oc)))
+}
+
+/// `OutputClaims.deposits()`: the registry's deposit claims, `DepositClaim { I output, by, value, memo }`.
+fn deposit_claims(oc: Data) -> List<Data> {
+  builtin.un_list_data(builtin.head_list(builtin.tail_list(fields(oc))))
+}
+
+fn claim_output(cl: Data) -> Int {
+  builtin.un_i_data(builtin.head_list(fields(cl)))
+}
+
+fn claim_by(cl: Data) -> Data {
+  builtin.head_list(builtin.tail_list(fields(cl)))
+}
+
+fn claim_value(cl: Data) -> Value {
+  expect v: Value = builtin.head_list(
+    builtin.tail_list(builtin.tail_list(fields(cl))),
+  )
+  v
+}
+
+fn claim_memo(cl: Data) -> Data {
+  builtin.head_list(
+    builtin.tail_list(builtin.tail_list(builtin.tail_list(fields(cl)))),
+  )
+}
+
+/// Output `index` of the transaction; fails if there is none.
+///
+/// JuLC twin: ValidatorGenerator's `outputAt(outputs, index)`.
+fn output_at(outputs: List<Output>, index: Int) -> Output {
+  expect [_, ..] = outputs
+  expect Some(o) = list.at(outputs, index)
+  o
+}
+
+// ------------------------------------------------------------------------------------------------ sends (I29, I30)
+
+/// Each send's value, folded (mode 0), in order. Computed once: the total and each delivery check read these.
+///
+/// JuLC twin: the `methodValue(s.value(), policy, 0L)` of ValidatorGenerator's `sendsTotal(sends, policy)` (and of
+/// `sendMatches`, which recomputes the same value: deterministic, so reading it here changes no verdict).
+pub fn sends_folded(sends: List<Send>, policy: ByteArray) -> List<Value> {
+  when sends is {
+    [] -> []
+    [s, ..rest] -> {
+      let v = method_value(s.value, policy, 0)
+      [v, ..sends_folded(rest, policy)]
+    }
+  }
+}
+
+/// The total of folded values, summed from the last (as `sendsTotal` adds each send to the total of the rest).
+///
+/// JuLC twin: ValidatorGenerator's `sendsTotal(sends, policy)`.
+pub fn total(vs: List<Value>) -> Value {
+  when vs is {
+    [] -> value.none()
+    [v, ..rest] -> value.union_value(v, total(rest))
+  }
+}
+
+/// A ledger value `o` covers a folded value `v`: no quantity of `v` exceeds `o`'s. `valueContains(unValueData(o), v)`:
+/// the builtin refuses a negative quantity on either side, and neither has one here (a ledger output's quantities are
+/// positive; a folded value refuses negatives), so the sign checks of `value.value_contains` are not repeated, and `o`
+/// is read in place rather than converted.
+fn ledger_covers(o: assets.Value, v: Value) -> Bool {
+  list.all(
+    v,
+    fn(p) {
+      let Pair(policy, ts) = p
+      list.all(
+        ts,
+        fn(t) {
+          let Pair(n, q) = t
+          assets.quantity_of(o, policy, n) >= q
+        },
+      )
+    },
+  )
+}
+
+/// A JOUST payout or refund tag: the reference `ref`, or a refund naming it, as an inline datum (I30).
+///
+/// JuLC twin: ValidatorGenerator's `isTag(d, ref)`.
+fn is_tag(d: Datum, ref: OutputReference) -> Bool {
+  when d is {
+    InlineDatum(x) -> {
+      let r: Data = ref
+      x == r || x == builtin.constr_data(0, [r])
+    }
+    _ -> False
+  }
+}
+
+/// Output `o` delivers send `s`: exact address and datum, no reference script, at least its value; never at a spent
+/// script's credential (so never a continuing output) and never a JOUST tag (I30).
+///
+/// JuLC twin: ValidatorGenerator's `sendMatches(tx, o, s, policy)`.
+fn send_matches(self: Transaction, o: Output, s: Send, folded: Value) -> Bool {
+  let shape = o.address == s.to && o.datum == s.datum && o.reference_script == None
+  let covers = ledger_covers(o.value, folded)
+  expect seq_bool(covers)
+  let script = when o.address.payment_credential is {
+    Script(_) -> True
+    _ -> False
+  }
+  let fresh = list.all(
+    self.inputs,
+    fn(i) {
+      !(script && i.output.address.payment_credential == o.address.payment_credential || is_tag(
+        o.datum,
+        i.output_reference,
+      ))
+    },
+  )
+  shape && covers && fresh
+}
+
+/// Every send is delivered by an output claimed for `by` in the output registry (of the OutputVerifier `verifier`), in
+/// order, and no claim for `by` is left over (I29). Fails when sends are made without a registry.
+///
+/// `folded` is `sends_folded(sends, policy)`, already computed (and forced) by the caller.
+///
+/// JuLC twin: ValidatorGenerator's `sendsClaimed(tx, by, sends, policy)` (`claimedAll`).
+pub fn sends_claimed(
+  self: Transaction,
+  by: OutputReference,
+  sends: List<Send>,
+  folded: List<Value>,
+  verifier: ByteArray,
+) -> Bool {
+  when sends is {
+    [] -> True
+    _ -> {
+      expect Some(oc) = registry(self, verifier)
+      let b: Data = by
+      claimed_all(self, send_claims(oc), b, sends, folded, True)
+    }
+  }
+}
+
+fn claimed_all(
+  self: Transaction,
+  claims: List<Data>,
+  by: Data,
+  rest: List<Send>,
+  folded: List<Value>,
+  ok: Bool,
+) -> Bool {
+  when claims is {
+    [] -> ok && list.is_empty(rest)
+    [cl, ..more] ->
+      if claim_by(cl) == by {
+        when rest is {
+          [] -> claimed_all(self, more, by, rest, folded, False)
+          [s, ..others] -> {
+            expect [f, ..fs] = folded
+            claimed_all(
+              self,
+              more,
+              by,
+              others,
+              fs,
+              ok && send_matches(
+                self,
+                output_at(self.outputs, claim_output(cl)),
+                s,
+                f,
+              ),
+            )
+          }
+        }
+      } else {
+        claimed_all(self, more, by, rest, folded, ok)
+      }
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ the user mint (I28)
+
+/// The user mint: if the mint redeemer of `policy` is `ByAction(own)` (constructor `by_action`), the policy's whole
+/// mint equals `declared` (and the own burn for a destroy); otherwise `declared` is empty (I28).
+///
+/// JuLC twin: ValidatorGenerator's `mintMatches(tx, policy, own, declared, destroy, id)`.
+pub fn mint_matches(
+  self: Transaction,
+  policy: PolicyId,
+  own: OutputReference,
+  declared: Value,
+  destroy: Bool,
+  id: ByteArray,
+  by_action: Int,
+) -> Bool {
+  let minted = dict.to_pairs(assets.tokens(self.mint, policy))
+  let any = !list.is_empty(minted)
+  let o: Data = own
+  let by_own = any && when pairs.get_first(self.redeemers, Mint(policy)) is {
+    Some(r) -> r == builtin.constr_data(by_action, [o])
+    None -> fail
+  }
+  let expected = if destroy {
+    value.insert_coin(policy, id, -1, declared)
+  } else {
+    declared
+  }
+  let single: Value = [Pair(policy, minted)]
+  if by_own {
+    value.data(expected) == value.data(single)
+  } else {
+    list.is_empty(declared)
+  }
+}
+
+/// MINT ByAction: input `by` is a state UTxO (its single lifecycle token) spent with a redeemer whose constructor is in
+/// `tags` (a method that may mint), which checks the mint (I28).
+///
+/// JuLC twin: ValidatorGenerator's `byAction(b, tx, policy)`.
+pub fn by_action(
+  self: Transaction,
+  policy: PolicyId,
+  by: OutputReference,
+  tags: List<Int>,
+) -> Bool {
+  list.foldl(
+    self.inputs,
+    False,
+    fn(i, found) {
+      if !found && i.output_reference == by && instance.is_state_address(
+        i.output.address,
+        policy,
+      ) {
+        let tok = lifecycle_token_of(i.output.value, policy)
+        expect seq(tok)
+        expect Some(rd) = pairs.get_first(
+          self.redeemers,
+          Spend(i.output_reference),
+        )
+        let tag = builtin.fst_pair(builtin.un_constr_data(rd))
+        builtin.length_of_bytearray(tok) > 0 && list.has(tags, tag)
+      } else {
+        found
+      }
+    },
+  )
+}
+
+// ------------------------------------------------------------------------------------------------ deposits (ADR-0011 D3)
+
+/// The index of the unique output holding `token` of `policy` at that script's address; fails otherwise (an output
+/// holding it elsewhere counts as two).
+///
+/// JuLC twin: ValidatorGenerator's `indexWith(tx, policy, token)`.
+pub fn index_with(self: Transaction, policy: ByteArray, token: ByteArray) -> Int {
+  let (_, at, count) = list.foldl(
+    self.outputs,
+    (0, -1, 0),
+    fn(o, acc) {
+      let (k, at, count) = acc
+      if assets.quantity_of(o.value, policy, token) > 0 {
+        let home = o.address.payment_credential == Script(policy)
+        (
+          k + 1,
+          k,
+          count + if home {
+            1
+          } else {
+            2
+          },
+        )
+      } else {
+        (k + 1, at, count)
+      }
+    },
+  )
+  if count == 1 {
+    at
+  } else {
+    fail
+  }
+}
+
+fn keep_at(ds: List<Data>, at: Int) -> List<Data> {
+  list.filter(ds, fn(d) { claim_output(d) == at })
+}
+
+/// The deposits claimed on this call's continuing output (`(policy, id)`), in registry order, each value canonical (I40).
+///
+/// JuLC twin: ValidatorGenerator's `depositsInto(tx, policy, id)` (with `ValueAdapter.claimsFromWire`).
+pub fn deposits_into(
+  self: Transaction,
+  policy: ByteArray,
+  id: ByteArray,
+  verifier: ByteArray,
+) -> List<DepositClaim> {
+  let at = index_with(self, policy, id)
+  expect seq(at)
+  when registry(self, verifier) is {
+    Some(oc) ->
+      list.map(
+        keep_at(deposit_claims(oc), at),
+        fn(d) {
+          expect by: OutputReference = claim_by(d)
+          DepositClaim {
+            output: claim_output(d),
+            by,
+            value: value.from_wire(claim_value(d)),
+            memo: claim_memo(d),
+          }
+        },
+      )
+    None -> []
+  }
+}
+
+/// No deposit claim names the continuing output of `(policy, id)` (a transition that is not `@Receives`, I40).
+///
+/// JuLC twin: ValidatorGenerator's `noDepositsAt(tx, policy, id)`.
+pub fn no_deposits_at(
+  self: Transaction,
+  policy: ByteArray,
+  id: ByteArray,
+  verifier: ByteArray,
+) -> Bool {
+  when registry(self, verifier) is {
+    Some(oc) -> {
+      let claims = deposit_claims(oc)
+      list.is_empty(keep_at(claims, index_with(self, policy, id)))
+    }
+    None -> True
+  }
+}
+
+/// The total value of received deposits, each folded (mode 0: never a reserved name of `policy`).
+///
+/// JuLC twin: ValidatorGenerator's `depositedTotal(ds, policy)`.
+pub fn deposited_total(ds: List<DepositClaim>, policy: ByteArray) -> Value {
+  when ds is {
+    [] -> value.none()
+    [d, ..rest] ->
+      value.union_value(
+        method_value(d.value, policy, 0),
+        deposited_total(rest, policy),
+      )
+  }
+}
+
+/// The total value of deposits made, each folded (mode 0).
+///
+/// JuLC twin: ValidatorGenerator's `depositsTotal(ds, policy)`.
+pub fn deposits_total(ds: List<Deposit>, policy: ByteArray) -> Value {
+  when ds is {
+    [] -> value.none()
+    [d, ..rest] ->
+      value.union_value(
+        method_value(d.value, policy, 0),
+        deposits_total(rest, policy),
+      )
+  }
+}
+
+/// I40: each deposit goes to a distinct instance (32 bytes) spent in this transaction, never the own one, and one
+/// registry claim by `by` names that instance's continuing output with the same value and memo; no other claim names
+/// `by`. Without a registry, only no deposits.
+///
+/// JuLC twin: ValidatorGenerator's `depositsMade(tx, by, deposits, policy, id)`.
+pub fn deposits_made(
+  self: Transaction,
+  by: OutputReference,
+  deposits: List<Deposit>,
+  policy: ByteArray,
+  id: ByteArray,
+  verifier: ByteArray,
+) -> Bool {
+  when registry(self, verifier) is {
+    None -> list.is_empty(deposits)
+    Some(oc) -> {
+      let claims = deposit_claims(oc)
+      let b: Data = by
+      let mine = list.foldl(
+        claims,
+        0,
+        fn(cl, n) {
+          if claim_by(cl) == b {
+            n + 1
+          } else {
+            n
+          }
+        },
+      )
+      expect seq(mine)
+      let (made, ok) = made_all(self, claims, b, deposits, policy, id, 0, True)
+      ok && mine == made
+    }
+  }
+}
+
+fn made_all(
+  self: Transaction,
+  claims: List<Data>,
+  by: Data,
+  rest: List<Deposit>,
+  policy: ByteArray,
+  id: ByteArray,
+  made: Int,
+  ok: Bool,
+) -> (Int, Bool) {
+  when rest is {
+    [] -> (made, ok)
+    [d, ..more] -> {
+      let distinct = !list.any(
+        more,
+        fn(e) { e.policy == d.policy && e.instance == d.instance },
+      )
+      let spent = list.any(
+        self.inputs,
+        fn(i) { assets.quantity_of(i.output.value, d.policy, d.instance) == 1 },
+      )
+      let at = index_with(self, d.policy, d.instance)
+      expect seq(at)
+      let v = value.data(method_value(d.value, policy, 0))
+      expect seq(v)
+      let claimed = list.foldl(
+        claims,
+        False,
+        fn(cl, found) {
+          let hit = claim_by(cl) == by && claim_output(cl) == at && value.data(
+            method_value(claim_value(cl), policy, 0),
+          ) == v && claim_memo(cl) == d.memo
+          hit || found
+        },
+      )
+      let not_self = !(d.policy == policy && d.instance == id)
+      made_all(
+        self,
+        claims,
+        by,
+        more,
+        policy,
+        id,
+        made + 1,
+        ok && distinct && spent && claimed && not_self && builtin.length_of_bytearray(
+          d.instance,
+        ) == 32,
+      )
+    }
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ tests
+
+const pol = #"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+const other = #"0101010101010101010101010101010101010101010101010101010101"
+
+const thread =
+  #"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+test lifecycle_token_ignores_user_tokens() {
+  let v = assets.from_lovelace(5)
+    |> assets.add(pol, thread, 1)
+    |> assets.add(pol, #"01", 7)
+  lifecycle_token_of(v, pol) == thread
+}
+
+test lifecycle_token_refuses_two_reserved_names() fail {
+  let v = assets.from_lovelace(5)
+    |> assets.add(pol, thread, 1)
+    |> assets.add(
+        pol,
+        #"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        1,
+      )
+  lifecycle_token_of(v, pol) == thread || True
+}
+
+test lifecycle_token_refuses_a_quantity_of_two() fail {
+  let v = assets.from_lovelace(5) |> assets.add(pol, thread, 2)
+  lifecycle_token_of(v, pol) == thread || True
+}
+
+test only_burns_reserved_names() {
+  and {
+    only_burns_reserved(assets.from_asset(pol, thread, -1), pol),
+    !only_burns_reserved(assets.from_asset(pol, #"01", -1), pol),
+    !only_burns_reserved(assets.zero, pol),
+  }
+}
+
+test method_value_folds_any_order_and_repeats() {
+  let v: Value = [
+    Pair(other, [Pair(#"02", 1), Pair(#"01", 2), Pair(#"02", 3)]),
+    Pair(#"", [Pair(#"", 5)]),
+  ]
+  method_value(v, pol, 0) == [
+    Pair(#"", [Pair(#"", 5)]), Pair(other, [Pair(#"01", 2), Pair(#"02", 4)]),
+  ]
+}
+
+test method_value_skips_an_empty_token_map() {
+  let v: Value = [Pair(#"", []), Pair(other, [])]
+  method_value(v, pol, 1) == []
+}
+
+test method_value_refuses_lovelace_when_accepted() fail {
+  let v: Value = [Pair(#"", [Pair(#"", 5)])]
+  method_value(v, pol, 1) == [] || True
+}
+
+test method_value_refuses_a_negative_send() fail {
+  let v: Value = [Pair(other, [Pair(#"01", -1)])]
+  method_value(v, pol, 0) == [] || True
+}
+
+test method_value_mints_only_the_own_policy() fail {
+  let v: Value = [Pair(other, [Pair(#"01", 1)])]
+  method_value(v, pol, 2) == [] || True
+}
+
+test method_value_mints_negative_quantities() {
+  let v: Value = [Pair(pol, [Pair(#"01", -3)])]
+  method_value(v, pol, 2) == [Pair(pol, [Pair(#"01", -3)])]
+}
+
+test method_value_never_a_reserved_name_of_the_policy() fail {
+  let v: Value = [Pair(pol, [Pair(thread, 1)])]
+  method_value(v, pol, 2) == [] || True
+}
+
+test method_value_refuses_an_out_of_range_quantity() fail {
+  let v: Value = [
+    Pair(other, [Pair(#"01", 170141183460469231731687303715884105728)]),
+  ]
+  method_value(v, pol, 0) == [] || True
+}
+
+test held_of_drops_lovelace_and_the_thread_token() {
+  let v: Value = [
+    Pair(#"", [Pair(#"", 5)]), Pair(pol, [Pair(thread, 1)]),
+    Pair(other, [Pair(#"01", 2)]),
+  ]
+  held_of(v, pol, thread) == [Pair(other, [Pair(#"01", 2)])]
+}

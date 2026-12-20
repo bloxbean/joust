@@ -1,0 +1,45 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "t.aiken.Pot",
+  "source": "Pot.jsc",
+  "module": "t/aiken/pot",
+  "modules": {"types": "t/aiken/pot/types", "transitions": "t/aiken/pot/transitions"},
+  "files": {"types.ak": "@TYPES@", "transitions.ak": "@TRANSITIONS@"},
+  "types": {
+    "BigInteger": "Int",
+    "Pot.State": "State",
+    "Ctx": "Ctx",
+    "Funds": "Funds",
+    "JulcList<Payout>": "List<Payout>",
+    "byte[]": "ByteArray"
+  },
+  "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "collected", "aiken": "collected", "type": "Int"},
+              {"name": "deposits", "aiken": "deposits", "type": "Int"}]
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout", "Funds": "joust/funds"},
+  "params": null,
+  "events": null,
+  "results": {},
+  "invariants": [],
+  "foreign": [],
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Pot.State", "type": "State"}},
+    {"method": "collect", "kind": "action", "function": "collect",
+     "params": [{"java": "s__", "javaType": "Pot.State", "aiken": "s__", "type": "State", "role": "state"},
+                {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"},
+                {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Pot.State", "type": "State"}},
+    {"method": "handOver", "kind": "action", "function": "hand_over",
+     "params": [{"java": "s__", "javaType": "Pot.State", "aiken": "s__", "type": "State", "role": "state"},
+                {"java": "newOwner", "javaType": "byte[]", "aiken": "new_owner", "type": "ByteArray", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Pot.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Pot.State", "aiken": "s__", "type": "State", "role": "state"},
+                {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ]
+}

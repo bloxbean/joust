@@ -138,6 +138,48 @@ class AikenBackendEndToEndTest {
     }
 
     @Test
+    void dex_fundsSendsMintsAcceptedAndASettlingDestroy_buildWithAiken() throws Exception {
+        for (boolean traces : List.of(false, true)) {
+            Built b = build("dex", traces);
+            assertTrue(b.result().success(), b.result().errors().toString());
+            String ak = Files.readString(b.project().resolve("validators/dex.ak"));
+            assertTrue(ak.contains("let id = effects.lifecycle_token_of(own.output.value, policy)"), ak);
+            assertTrue(ak.contains("ByAction { by } -> {"), ak);
+            assertTrue(ak.contains("effects.by_action(self, policy, by, [0, 1, 2])"), ak);
+            assertTrue(ak.contains("effects.only_burns_reserved(self.mint, policy)"), ak);
+            assertTrue(ak.contains("fn j__settle("), ak);
+            assertTrue(ak.contains("effects.sends_claimed(self, own.output_reference, sends, sent_each, output_verifier)"), ak);
+            assertCheckParity(b, "Dex", traces);
+        }
+    }
+
+    @Test
+    void payee_addressesAndAMapOnTheWire_buildWithAiken() throws Exception {
+        // ADR-0026 M2, the wire walk: an Address (with its Option<StakeCredential>) in the params, the state and a
+        // redeemer, and Pairs in the state, checked against the JuLC description.
+        Built b = build("payee", false);
+        assertTrue(b.result().success(), b.result().errors().toString());
+        assertCheckParity(b, "Payee", false);
+    }
+
+    @Test
+    void potAndStall_depositsMadeAndReceived_buildWithAiken() throws Exception {
+        for (boolean traces : List.of(false, true)) {
+            Built pot = build("pot", traces);
+            assertTrue(pot.result().success(), pot.result().errors().toString());
+            String ak = Files.readString(pot.project().resolve("validators/pot.ak"));
+            assertTrue(ak.contains("effects.deposits_into(self, policy, id, output_verifier)"), ak);
+            assertTrue(ak.contains("effects.no_deposits_at(self, policy, id, output_verifier)"), ak);
+            assertCheckParity(pot, "Pot", traces);
+            Built stall = build("stall", traces);
+            assertTrue(stall.result().success(), stall.result().errors().toString());
+            ak = Files.readString(stall.project().resolve("validators/stall.ak"));
+            assertTrue(ak.contains("effects.deposits_made(self, own.output_reference, deposits, policy, id, output_verifier)"), ak);
+            assertCheckParity(stall, "Stall", traces);
+        }
+    }
+
+    @Test
     void reader_readsAForeignInstanceNamedByTheParams_buildsWithAiken() throws Exception {
         for (boolean traces : List.of(false, true)) {
             Built b = buildWith("reader", traces, "feed");
