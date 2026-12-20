@@ -805,7 +805,8 @@ public final class AikenValidatorGenerator {
         // As JuLC's `ContextsLib.findOwnInput(ctx).get()`: every input read, the last match kept (never the stdlib's
         // `transaction.find_input`, which stops at the first: a malformed input after it would fail JuLC, not Aiken).
         sb.append("  expect Some(own) = list.foldl(self.inputs, None, fn(i, r) { if i.output_reference == own_ref { Some(i) } else { r } })\n");
-        sb.append("  expect Script(policy) = own.output.address.payment_credential\n");
+        // As JuLC's `AddressLib.credentialHash(ownOut.address())`: either credential kind's hash (review V13 / D3 on #230).
+        sb.append("  let policy = instance.credential_hash(own.output.address)\n");
         sb.append("  // Only a UTxO holding an instance token can be spent; anything else is junk (I10).\n");
         sb.append("  let id = instance.id_of(own.output.value, policy)\n");
         sb.append("  ").append(force("id")).append("\n");

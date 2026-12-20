@@ -1,6 +1,7 @@
 //// Payouts: lovelace a call pays to public-key credentials (julc-state-api's `Payout`/`Payouts`), and the check that
 //// the transaction pays them (ValidatorGenerator's `payoutsPaid`, invariant I7).
 
+use aiken/builtin
 use aiken/collection/list
 use aiken/primitive/bytearray
 use cardano/address.{Address, Script, VerificationKey}
@@ -79,21 +80,40 @@ pub fn paid(outputs: List<Output>, tag: Data, payouts: List<Payout>) -> Bool {
   )
 }
 
-/// The output pays the key `key`: as JuLC's `paysKey`, the credential's constructor decides, and a key credential's hash
-/// is decoded (a hash that is not a byte string fails, as `ByteStringLib.equals` fails on it), never compared as data.
+/// The output pays the key `key`, read as JuLC's compiled `paysKey` switch reads it: the credential's constructor tag
+/// decides; a key credential (0) has its hash decoded and compared, a script credential (1) has its hash decoded and pays
+/// no key, and any other constructor fails (the switch has no case for it). A hash that is not a byte string fails in
+/// either case. Never compared as data.
 fn pays_key(output: Output, key: ByteArray) -> Bool {
-  when output.address.payment_credential is {
-    VerificationKey(h) -> h == key
-    Script(_) -> False
+  let credential: Data = output.address.payment_credential
+  let c = builtin.un_constr_data(credential)
+  let tag = builtin.fst_pair(c)
+  if tag == 0 {
+    builtin.un_b_data(builtin.head_list(builtin.snd_pair(c))) == key
+  } else if tag == 1 {
+    expect _h: ByteArray = builtin.head_list(builtin.snd_pair(c))
+    False
+  } else {
+    fail
   }
 }
 
-/// The output's datum is the inline datum `tag`: as JuLC's `taggedWith`, the datum's constructor decides, and an inline
-/// datum's field is read (an inline datum without one fails), never compared as a whole.
+/// The output's datum is the inline datum `tag`, read as JuLC's compiled `taggedWith` switch reads it: the datum's
+/// constructor tag decides; an inline datum (2) has its field compared as data, no datum (0) is not tagged, a datum hash
+/// (1) has its hash decoded and is not tagged, and any other constructor fails. Never compared as a whole.
 fn tagged_with(output: Output, tag: Data) -> Bool {
-  when output.datum is {
-    InlineDatum(d) -> d == tag
-    _ -> False
+  let datum: Data = output.datum
+  let c = builtin.un_constr_data(datum)
+  let t = builtin.fst_pair(c)
+  if t == 2 {
+    builtin.head_list(builtin.snd_pair(c)) == tag
+  } else if t == 0 {
+    False
+  } else if t == 1 {
+    expect _h: ByteArray = builtin.head_list(builtin.snd_pair(c))
+    False
+  } else {
+    fail
   }
 }
 
