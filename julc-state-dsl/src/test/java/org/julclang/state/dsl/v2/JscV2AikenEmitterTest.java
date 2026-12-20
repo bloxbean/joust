@@ -515,4 +515,29 @@ class JscV2AikenEmitterTest {
             assertTrue(new String(lib.get(file), StandardCharsets.UTF_8).contains("pub fn " + fn + "("), f + " in " + file);
         }
     }
+
+    /**
+     * #230 r5 D19 (C35): the mark is written fully qualified with no import, so a contract may be named OnchainBinding: its
+     * Aiken lowering's Java compiles (javac alone here; the processor's Aiken build of it is julc-state-processor's
+     * OnchainBindingTest).
+     */
+    @Test
+    void aContractNamedOnchainBinding_compiles() throws Exception {
+        String jsc = source("Counter2").replace("Counter2", "OnchainBinding");
+        var a = JscV2.lowerAiken(jsc, "OnchainBinding.jsc");
+        String java = a.lowered().java();
+        assertTrue(java.contains("public class OnchainBinding") && java.contains("\n@org.julclang.state.api.OnchainBinding(backend = \"aiken\""), java);
+        assertFalse(java.contains("import org.julclang.state.api.OnchainBinding"), java);
+        Path dir = Files.createTempDirectory("jsc-onchainbinding-");
+        Path src = dir.resolve(a.lowered().javaPath());
+        Files.createDirectories(src.getParent());
+        Files.writeString(src, java);
+        var diags = new javax.tools.DiagnosticCollector<javax.tools.JavaFileObject>();
+        var javac = javax.tools.ToolProvider.getSystemJavaCompiler();
+        try (var fm = javac.getStandardFileManager(diags, null, null)) {
+            boolean ok = javac.getTask(null, fm, diags, List.of("-proc:none", "-d", dir.resolve("classes").toString(),
+                    "-classpath", System.getProperty("java.class.path")), null, fm.getJavaFileObjects(src)).call();
+            assertTrue(ok, diags.getDiagnostics().toString());
+        }
+    }
 }

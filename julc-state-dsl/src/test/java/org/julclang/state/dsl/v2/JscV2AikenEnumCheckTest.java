@@ -118,10 +118,10 @@ class JscV2AikenEnumCheckTest {
                 OptimizationLevel.DEFAULT_PROFILE_ID, null);
         options.setJarLibrarySources(LibrarySourceResolver.jarSourceTexts(pool, pool));
         var compiler = new JulcCompiler(StdlibRegistry.defaultRegistry(), options);
-        // The JuLC side is the JuLC lowering (no @OnchainBinding: the mark is the Aiken build's, written fully qualified,
-        // which JuLC's source scan does not follow; #230 r5 D19).
-        for (var e : Map.of("D", D, "X", X).entrySet()) {
-            String java = probe(JscV2.lower(e.getValue(), e.getKey() + ".jsc").java());
+        // JuLC builds the JuLC lowering, never the Aiken one's marked Java (ADR-0026 D3a; JuLC cannot even resolve the fully
+        // qualified mark, #230 r5 D19); the two differ only by the mark (JscV2AikenEmitterTest).
+        for (var e : Map.of("D", JscV2.lower(D, "D.jsc"), "X", JscV2.lower(X, "X.jsc")).entrySet()) {
+            String java = probe(e.getValue().java());
             var libs = LibrarySourceResolver.resolveLibrarySources(java, pool).stream().map(LibrarySource::source).toList();
             var r = compiler.compileMethod(java, "probe__", libs);
             assertFalse(r.hasErrors(), e.getKey() + ": " + r.diagnostics());
