@@ -4,7 +4,7 @@
   "source": "Registry.jsc",
   "module": "org/julclang/state/examples/dsl/registry",
   "modules": {"types": "org/julclang/state/examples/dsl/registry/types", "transitions": "org/julclang/state/examples/dsl/registry/transitions"},
-  "files": {"types.ak": "1e1fee04b05f72beb7c12a14caa1e1386460aa70b93ac7ad5c80cb57780365f2", "transitions.ak": "ca6f961d3556567c8f21f4f7d7be8c5e641d3d63ede104a7de91d3771886c390"},
+  "files": {"types.ak": "1e1fee04b05f72beb7c12a14caa1e1386460aa70b93ac7ad5c80cb57780365f2", "transitions.ak": "46d6a2a7863bb7c17558c1f8d0ed20ca28f271e87f6619100f41b4755d69e9ad"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",

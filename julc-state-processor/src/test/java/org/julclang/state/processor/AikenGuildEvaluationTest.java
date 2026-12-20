@@ -98,10 +98,10 @@ class AikenGuildEvaluationTest {
                         at(heroId, hero(GUILD_B, ALICE, 0), minAda), GUILD_B, guild(true, 0, 2), at(GUILD_B, guild(true, 1, 2), minAda), ALICE, true))));
         for (String arm : List.of("Retire", "Scrap")) {
             AikenMutants.assertGroupKilled(built, "Guild", true, AikenMutants.vectors(aiken), java.util.Set.of(
-                    "spend:" + arm + ": payout.total(payouts) == in_lovelace + ctx.received",
-                    "spend:" + arm + ": ok__1"));
+                    "spend:" + arm + ": ok__3",
+                    "spend:" + arm + ": ok__2"));
             // F33: the contract code that masks allocated (it pays ctx.balance), mutated to leave a lovelace unallocated.
-            AikenMutants.assertMaskBroken(built, "Guild", true, java.util.Set.of("spend:" + arm + ": payout.total(payouts) == in_lovelace + ctx.received"),
+            AikenMutants.assertMaskBroken(built, "Guild", true, java.util.Set.of("spend:" + arm + ": ok__3"),
                     lib, AikenMutants.inFn(arm.toLowerCase(), "s__.owner, ctx.balance)", "s__.owner, ctx.balance - 1)"), AikenMutants.vectors(aiken));
         }
         // underInstance is DEAD (pr-notes): its group, both checks removed and objects.shared_state made lenient on the id's

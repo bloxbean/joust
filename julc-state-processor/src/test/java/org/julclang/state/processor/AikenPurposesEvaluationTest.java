@@ -76,7 +76,7 @@ class AikenPurposesEvaluationTest {
         var listed = new java.util.HashSet<>(java.util.Set.of(
                 // DEAD (F24): a state over maxDatumBytes needs ctx.received >= 2^127, where the create's exact value
                 // (insertCoin) fails first, untraced in both (boundary: create_andBurn_eachCheckAlone); group below.
-                "mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)",
+                "mint:CreateInstance: ok__6",
                 // DEAD-tautology (a contract constant; JuLC computes the same): collect returns Sends.none() for 0 (the
                 // empty value on both sides) and Sends.of(payee, lovelace(amount)) otherwise, whose total is
                 // lovelace(amount) (boundary: withdraw_toThePayee_isAccepted's zero withdrawal).
@@ -85,7 +85,7 @@ class AikenPurposesEvaluationTest {
         // datumFits' group (DEAD, F24): with the create's value computed without ctx.received (so it never fails), a state
         // over maxDatumBytes whose output holds min ADA is accepted; the validator refuses it (insertCoin).
         AikenMutants.assertGroupKilled(built, "Staked", true, AikenMutants.vectors(aiken),
-                java.util.Set.of("mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)"),
+                java.util.Set.of("mint:CreateInstance: ok__6"),
                 src -> src.replace("value.insert_coin_unchecked(policy, id, 1, value.lovelace(min_ada + ctx.received))",
                         "value.insert_coin_unchecked(policy, id, 1, value.lovelace(min_ada))"));
         // F33: the contract code mutated, member by member. open's state made large for a small payment: refused by
@@ -94,7 +94,7 @@ class AikenPurposesEvaluationTest {
         BigInteger q = BigInteger.ONE.shiftLeft(4800);
         TxOut small = new TxOut(stakedAddress(), Value.lovelace(BigInteger.valueOf(minAda)).merge(thread(1)),
                 new OutputDatum.OutputDatumInline(PlutusData.constr(0, PlutusData.integer(q))), Optional.empty());
-        AikenMutants.assertMaskBroken(built, "Staked", true, java.util.Set.of("mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)"),
+        AikenMutants.assertMaskBroken(built, "Staked", true, java.util.Set.of("mint:CreateInstance: ok__6"),
                 lib, AikenMutants.inFn("open", "State { deposits: ctx.received }", "State { deposits: ctx.received + " + q + " }"),
                 List.of(new AikenMutants.Vector(PARAMS, createWith(true, thread(1), small, K1, ctxOf(K1, 0, 0, false)))));
         AikenMutants.assertMaskBroken(built, "Staked", true, java.util.Set.of("purpose:WITHDRAW: ok__4"),

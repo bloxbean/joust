@@ -4,7 +4,7 @@
   "source": "TwinReader.jsc",
   "module": "org/julclang/state/examples/dsl/twin_reader",
   "modules": {"types": "org/julclang/state/examples/dsl/twin_reader/types", "transitions": "org/julclang/state/examples/dsl/twin_reader/transitions"},
-  "files": {"types.ak": "85173d318a212ee0c280ad221561f961b17dc1105c21149fca7db0accd57048d", "transitions.ak": "2b3352a4b62ae4ffdd88d6579e211b9b065a0761c3ced1509996e0ed8ecf0b06"},
+  "files": {"types.ak": "85173d318a212ee0c280ad221561f961b17dc1105c21149fca7db0accd57048d", "transitions.ak": "cfd39b25674121e7888e3599a3444230fc6224e296ba3007fe52e1d63f25dcdc"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",

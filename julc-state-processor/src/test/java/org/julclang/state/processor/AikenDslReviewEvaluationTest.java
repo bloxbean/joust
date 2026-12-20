@@ -509,6 +509,79 @@ class AikenDslReviewEvaluationTest {
         }
     }
 
+    // ------------------------------------------------------------------ r9: C24 (the quorum count), C25/C26 (crossed decodes)
+
+    /**
+     * ADR-0026 r8's crossed I8 exception (classes 1 and 2: params, read states, own states): both refuse, Aiken first at
+     * its entry check or typed decode (untraced, or with a prefix of JuLC's traces), JuLC later with a key.
+     */
+    static void crossed(String contract, PlutusData params, PlutusData ctx, String julcKey) {
+        EvalResult j = params == null ? ValidatorTest.evaluate(built.julc(contract), ctx) : ValidatorTest.evaluate(built.julc(contract), params, ctx);
+        EvalResult a = params == null ? ValidatorTest.evaluate(built.aiken(contract), ctx) : ValidatorTest.evaluate(built.aiken(contract), params, ctx);
+        assertFalse(j.isSuccess(), "JuLC: " + j);
+        assertFalse(a.isSuccess(), "Aiken: " + a);
+        assertTrue(j.traces().contains(julcKey), "JuLC traces " + j.traces());
+        assertTrue(a.traces().size() < j.traces().size() && j.traces().subList(0, a.traces().size()).equals(a.traces()),
+                "Aiken refuses first, untraced or with a prefix of JuLC's traces: Aiken " + a.traces() + ", JuLC " + j.traces());
+    }
+
+    static final PlutusData TREASURY_PARAMS = PlutusData.constr(0, PlutusData.constr(0, b(AikenEvaluationOrderTest.fill(28, 0x99))), i(1_000_000));
+
+    static PlutusData treasuryState(long quorum, boolean frozen) {
+        return PlutusData.constr(0, keys(K1), i(quorum), PlutusData.constr(frozen ? 1 : 0));
+    }
+
+    /** rotate to the council [K1] with quorum 1, from a council [K1] with {@code quorum}, signed by K1 (then {@code extra}). */
+    static PlutusData rotate(long quorum, PlutusData extra) {
+        PlutusData before = treasuryState(quorum, true), after = treasuryState(1, true);
+        PlutusData call = PlutusData.constr(2, keys(K1), i(1), PlutusData.list(PlutusData.constr(1, i(1), i(1))));
+        PlutusData ctx = ScriptContextTestBuilder.spending(OWN, before).redeemer(call)
+                .input(new TxInInfo(OWN, stateOut(before, lovelace(IN), ID))).output(stateOut(after, lovelace(IN), ID))
+                .signer(new PubKeyHash(K1)).buildPlutusData();
+        return extra == null ? ctx : AikenLedgerValueParityTest.inserted(ctx, 8, -1, extra);
+    }
+
+    @Test
+    void c24_theQuorumCountsEverySignatory_evenUnderAThresholdBelowOne() {
+        // Codex C24: JuLC's quorumOf computes the whole membership count before it tests `threshold >= 1`, so a
+        // signatory it cannot read fails the call, untraced, even under a threshold of 0. Aiken's count sat in the second
+        // operand of `threshold >= 1 && count >= threshold` and traced `Rotate: quorum`.
+        same("Treasury", TREASURY_PARAMS, rotate(1, null), true);
+        assertEquals(List.of(), same("Treasury", TREASURY_PARAMS, rotate(1, i(7)), false).traces());
+        refused("Treasury", TREASURY_PARAMS, rotate(0, null), "Rotate: quorum");
+        assertEquals(List.of(), same("Treasury", TREASURY_PARAMS, rotate(0, i(7)), false).traces());
+    }
+
+    /** pay(K2, 1) by K1 on a frozen treasury (its require fails first in JuLC's transition). */
+    static PlutusData payFrozen() {
+        PlutusData before = treasuryState(1, true);
+        long minAda = minAda("Treasury");
+        PlutusData call = PlutusData.constr(1, b(K2), i(1), ctx(K1, 0, IN - minAda), PlutusData.list(PlutusData.constr(0, b(K2), i(1))));
+        return ScriptContextTestBuilder.spending(OWN, before).redeemer(call)
+                .input(new TxInInfo(OWN, stateOut(before, lovelace(IN), ID))).output(stateOut(before, lovelace(IN - 1), ID))
+                .output(new TxOut(wallet(K2), lovelace(1), new OutputDatum.NoOutputDatum(), Optional.empty()))
+                .signer(new PubKeyHash(K1)).validRange(window()).buildPlutusData();
+    }
+
+    @Test
+    void c25_aPrimitiveParamOfAnotherKind_isRefusedFirstByTheEntryDecode() {
+        // Codex C25, kept as ADR-0026 r8's crossed class-1 exception: the entry decode reads every params field a method
+        // references (maxPayout, an Int, holds bytes) and fails untraced; JuLC never reads it before its frozen require.
+        crossed("Treasury", PlutusData.constr(0, PlutusData.constr(0, b(AikenEvaluationOrderTest.fill(28, 0x99))), b(K1)), payFrozen(), "the treasury is frozen");
+        // The well-typed control: both trace the require.
+        refused("Treasury", TREASURY_PARAMS, payFrozen(), "the treasury is frozen");
+    }
+
+    @Test
+    void c26_aReadStateOfAnotherKind_isRefusedFirstByItsTypedDecode() {
+        // Codex C26, kept as ADR-0026 r8's crossed class-2 exception (read states): an unread field of another kind (the
+        // tag, Bytes, holds an Int) and a wrong continuation. Aiken's typed `expect rd__t: Src_State` fails untraced;
+        // JuLC never reads the tag and traces `Peek: continues`.
+        crossed("Rdr", RDR_PARAMS, read(1, src(i(7), i(5), i(0), i(9), b(new byte[]{8})), LOOKED), "Peek: continues");
+        // The well-typed control: both trace the continuation.
+        refused("Rdr", RDR_PARAMS, read(1, goodSrc(), LOOKED), "Peek: continues");
+    }
+
     // ------------------------------------------------------------------ C9: a generated canonical map update
 
     static PlutusData map(Object... kv) {

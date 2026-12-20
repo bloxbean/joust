@@ -4,7 +4,7 @@
   "source": "Mix.jsc",
   "module": "org/julclang/state/examples/dsl/mix",
   "modules": {"types": "org/julclang/state/examples/dsl/mix/types", "transitions": "org/julclang/state/examples/dsl/mix/transitions"},
-  "files": {"types.ak": "a6e1b096991d839785a44d007723d7ffd5dbd302dde2e78fc0c0c883b77bf8dc", "transitions.ak": "6768d5da760eb89d004afb8e256b8b155816ee477bacc4dbf326a0fccb3bea73"},
+  "files": {"types.ak": "a6e1b096991d839785a44d007723d7ffd5dbd302dde2e78fc0c0c883b77bf8dc", "transitions.ak": "9f656837a77e0112eb4fc2eede09ee87743d199614a370d495c98a7116d85f83"},
   "types": {
     "BigInteger": "Int",
     "Credential": "Credential",

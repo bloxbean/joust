@@ -63,7 +63,7 @@ class AikenPurposeGovernorsEvaluationTest {
         AikenMutants.assertNoSurvivor(built, "Rewarder", true, AikenMutants.vectors(aiken), p -> true, java.util.Set.of(
                 // DEAD-tautology (contract constants; JuLC computes the same): open(cfg) returns State(0) whatever its
                 // params, a 3-byte datum, so datumFits holds (boundary: the accepted create).
-                "mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)",
+                "mint:CreateInstance: ok__5",
                 // collect returns Sends.of(payee, lovelace(amount)), whose total is lovelace(amount) for every amount
                 // (boundary: withdraw_markerAmountAndSends_eachAlone's amounts 0 and -1, refused alike elsewhere).
                 "purpose:WITHDRAW: ok__5",
@@ -75,7 +75,7 @@ class AikenPurposeGovernorsEvaluationTest {
         TxOut big = new TxOut(new Address(script(SCRIPT), Optional.empty()), Value.lovelace(BigInteger.valueOf(minAda))
                 .merge(AikenOwnedEvaluationTest.token(SCRIPT, ID, 1)), new OutputDatum.OutputDatumInline(PlutusData.constr(0, PlutusData.integer(q))),
                 Optional.empty());
-        AikenMutants.assertMaskBroken(built, "Rewarder", true, java.util.Set.of("mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)"),
+        AikenMutants.assertMaskBroken(built, "Rewarder", true, java.util.Set.of("mint:CreateInstance: ok__5"),
                 lib, AikenMutants.inFn("open", "State { n: 0 }", "State { n: " + q + " }"),
                 List.of(new AikenMutants.Vector(KEY, create(big, true, AikenOwnedEvaluationTest.token(SCRIPT, ID, 1)))));
         AikenMutants.assertMaskBroken(built, "Rewarder", true, java.util.Set.of("purpose:WITHDRAW: ok__5"),

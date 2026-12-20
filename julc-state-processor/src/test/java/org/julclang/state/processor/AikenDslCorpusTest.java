@@ -71,6 +71,7 @@ class AikenDslCorpusTest {
             }
             statesAreBoundTypedFirst(c, binding, gen.source());
             spendPreambleIsJulcsBoundary(c, gen.source());
+            ownValueBeforeFunds(c, gen.source());
         }
     }
 
@@ -184,7 +185,113 @@ class AikenDslCorpusTest {
         if (spends) assertTrue(java.util.regex.Pattern.compile("\\bspend\\(").matcher(ak).find(), contract + ": spend methods need a spend handler");
         int calls = statesBound(contract, withState, ak);
         if (spends) assertTrue(calls > 0, contract + ": a transition taking the state is called");
+        var spendFns = new java.util.LinkedHashMap<String, Integer>();
+        for (var m : b.methods()) {
+            if (m.kind().equals("view")) continue;
+            for (int i = 0; i < m.params().size(); i++) if (m.params().get(i).role().equals("state")) spendFns.put(m.function(), i);
+        }
+        spendStatesAreTheOwnState(contract, spendFns, ak);
+        protectedNamesAreBoundOnlyTheirWay(contract, ak);
         statesHandedOnAreTyped(contract, ak);
+    }
+
+    /**
+     * Codex C28: in an asset-aware spend arm the own value is decoded (and forced) before the funds' inputs, the offer
+     * and the deposits in, as JuLC computes {@code inValue} before {@code fundsLocal}.
+     */
+    static void ownValueBeforeFunds(String contract, String ak) {
+        String code = withoutComments(ak);
+        var arm = java.util.regex.Pattern.compile("(?m)^        Call\\w+ .*-> \\{$").matcher(code);
+        var starts = new ArrayList<Integer>();
+        while (arm.find()) starts.add(arm.start());
+        starts.add(code.length());
+        for (int k = 0; k + 1 < starts.size(); k++) {
+            String body = code.substring(starts.get(k), starts.get(k + 1));
+            int own = body.indexOf("let in_value = effects.ledger(own.output.value)\n");
+            for (String funds : List.of("let offered_in", "let deposits_in")) {
+                int f = body.indexOf(funds);
+                if (f < 0) continue;
+                assertTrue(own >= 0 && own < f, contract + ": the own value is decoded before `" + funds + "`\n" + body);
+                assertTrue(java.util.regex.Pattern.compile("let in_value = effects\\.ledger\\(own\\.output\\.value\\)\n\\s*expect j__seq\\(in_value\\)\n")
+                        .matcher(body).find(), contract + ": in_value forced at once\n" + body);
+            }
+        }
+    }
+
+    /** The own state's typed extraction: the one way the spend handler binds {@code current}. */
+    static final String OWN_STATE = "expect current: State = instance.inline_datum(own.output)";
+
+    /**
+     * Codex C27 on #238: each spend transition (an action or destroy taking the state) gets the own state itself: its
+     * state argument is {@code current}, whose most recent visible binding is the typed extraction of the own input's
+     * inline datum (never an initializer's result, a projection or the handler's datum argument).
+     */
+    static void spendStatesAreTheOwnState(String contract, Map<String, Integer> spendFns, String ak) {
+        String code = withoutComments(ak);
+        int[] block = blocks(code);
+        int[] parent = parents(code);
+        for (var e : spendFns.entrySet()) {
+            var m = java.util.regex.Pattern.compile("\\btransitions\\." + e.getKey() + "\\(").matcher(code);
+            while (m.find()) {
+                List<String> args = arguments(code, m.end());
+                String where = contract + " " + e.getKey() + "(" + String.join(", ", args) + ")";
+                String arg = args.get(e.getValue());
+                // M3: a batch step's state is j__step's `s: State`, the fold's state from j__batch's `current: State`,
+                // which the Batch arm passes from OWN_STATE (AikenTypedReads checks the j__batch call).
+                int step = code.lastIndexOf("\nfn j__step(", m.start());
+                if (arg.equals("s") && step >= 0 && code.indexOf("\n}\n", step) > m.start() && code.startsWith("\nfn j__step(s: State,", step)) {
+                    continue;
+                }
+                assertEquals("current", arg, where + ": a spend transition takes the own state");
+                // M3: an owned object's or a keyed node's own state is the value of its typed Holding (m3StateBinding).
+                if (m3StateBinding(code, block, parent, "current", m.start())) continue;
+                assertEquals(OWN_STATE, visibleBinding(code, block, parent, "current", m.start()),
+                        where + ": the own state is its typed extraction");
+            }
+        }
+    }
+
+    /** M3: an object's or a keyed node's state destructured from the arm's typed Holding. */
+    static final String HELD_STATE = "(let|expect) (Holding(_[A-Z]\\w*)?|Keyed_[A-Z]\\w*) \\{ instance: (held_instance|_), "
+            + "(next: _, linked_at: _, )?value: current \\} = held";
+
+    /** The names a state, or the result a state is projected from, is bound to. */
+    static final List<String> PROTECTED = List.of("current", "next", "initial", "result");
+
+    /**
+     * Codex C27: a protected name is bound only in the generator's typed forms, and never by a pattern (a destructuring
+     * such as {@code expect Some(current) = datum} would shadow the typed binding without naming it plainly). Each
+     * {@code let} or {@code expect} whose pattern mentions a protected name must be exactly one of: the own state's
+     * extraction ({@code current}); a transition's result or its {@code .state} ({@code next}, {@code initial}); a
+     * transition's result ({@code result}).
+     */
+    static void protectedNamesAreBoundOnlyTheirWay(String contract, String ak) {
+        String code = withoutComments(ak);
+        var lines = java.util.regex.Pattern.compile("(?m)^\\s*((let|expect)\\s+(.+?)\\s+=\\s+(.*))$").matcher(code);
+        while (lines.find()) {
+            String line = lines.group(1).strip(), pattern = lines.group(3);
+            String plain = pattern.replaceAll("^([a-z_][a-z0-9_]*)\\s*:.*$", "$1");   // `x: Type` binds x
+            var names = new ArrayList<String>();
+            var id = java.util.regex.Pattern.compile("(?<![A-Za-z0-9_.])([a-z_][a-z0-9_]*)\\b(?!\\s*:)").matcher(
+                    plain.equals(pattern) ? pattern : plain);
+            while (id.find()) names.add(id.group(1));
+            for (String name : PROTECTED) {
+                if (!names.contains(name)) continue;
+                String where = contract + ": `" + line + "`";
+                // M3: an owned object's or a keyed node's state, destructured from the arm's typed Holding (`held`, whose
+                // binding m3StateBinding checks at each transition call): the one pattern that may bind `current`.
+                if (name.equals("current") && line.matches(HELD_STATE)) continue;
+                assertEquals(name, plain, where + " binds " + name + " by a pattern");
+                boolean ok = switch (name) {
+                    case "current" -> line.equals(OWN_STATE);
+                    // M3: an owned object's next state has its own type.
+                    case "next" -> line.matches("let next: (State|[A-Z]\\w*) = (transitions\\.\\w+\\(.*|result\\.state)");
+                    case "initial" -> line.matches("let " + name + ": State = (transitions\\.\\w+\\(.*|result\\.state)");
+                    default -> line.matches("let result(: [A-Za-z_][\\w.]*)? = transitions\\.\\w+\\(.*");
+                };
+                assertTrue(ok, where + " binds " + name + " only in its typed form");
+            }
+        }
     }
 
     /**
@@ -371,7 +478,7 @@ class AikenDslCorpusTest {
                 when redeemer is {
                   Bump -> {
                     %ARM%
-                    let next = transitions.bump(current)
+                    let next: State = transitions.bump(current)
                     expect j__seq(next)
                     True
                   }
@@ -452,6 +559,25 @@ class AikenDslCorpusTest {
                 () -> statesHandedOnAreTyped("mutated", handed("let current = datum", "let next: State = result.state")));
         org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
                 () -> statesBound("mutated", Map.of("take", 0, "bump", 0), handed("let current = datum", "let next: State = result.state")));
+    }
+
+    @Test
+    void theStructuralCheck_refusesAnInitializerOrTheDatumArgumentAsTheOwnState() {
+        // Codex C27's two mutations of a generated validator.
+        String ok = arms("expect current: State = instance.inline_datum(own.output)", "", "current");
+        Map<String, Integer> spend = Map.of("bump", 0, "close", 0);
+        spendStatesAreTheOwnState("ok", spend, ok);
+        protectedNamesAreBoundOnlyTheirWay("ok", ok);
+        String init = arms("let current: State = transitions.init(params)", "", "current");
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> spendStatesAreTheOwnState("mutated", spend, init));
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> protectedNamesAreBoundOnlyTheirWay("mutated", init));
+        String shadowed = arms("expect current: State = instance.inline_datum(own.output)\n    expect Some(current) = datum", "", "current");
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> protectedNamesAreBoundOnlyTheirWay("mutated", shadowed));
+        // A projection handed to a spend transition, and a destructured result.
+        String projected = arms("expect current: State = instance.inline_datum(own.output)", "", "next");
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> spendStatesAreTheOwnState("mutated", spend, projected));
+        String destructured = arms("expect current: State = instance.inline_datum(own.output)\n    let (result, x) = (datum, 1)", "", "current");
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> protectedNamesAreBoundOnlyTheirWay("mutated", destructured));
     }
 
     @Test

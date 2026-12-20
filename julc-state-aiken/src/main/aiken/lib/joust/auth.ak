@@ -43,7 +43,11 @@ pub fn quorum_of(
       list.foldl(keys, False, fn(key, found) { key == signer || found })
     },
   )
-  threshold >= 1 && count >= threshold
+  // JuLC computes the whole count before it tests the threshold (review r8 on #238, C24): forced here, so a malformed
+  // signatory fails even under a threshold below 1, which the `&&` would otherwise never reach the count for.
+  let enough = count >= threshold
+  expect builtin.if_then_else(enough, True, True)
+  threshold >= 1 && enough
 }
 
 /// The keys are strictly ascending (so distinct), each 28 bytes, and `1 <= threshold <= ` their number (I32).

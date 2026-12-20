@@ -122,6 +122,19 @@ class AikenReadsEvaluationTest {
     }
 
     @Test
+    void c26_aReadStateWithAnUnreadFieldOfAnotherKind_isRefusedFirstByItsTypedDecode() {
+        // Codex C26 (ADR-0026 r8's crossed class-2 exception, read states): the publisher, never read, holds an Int, and
+        // the price is 0. Aiken's typed decode of the Feed state fails untraced; JuLC reads only the price and traces its
+        // require. The well-typed control (feedState(0)) traces the require on both, below.
+        PlutusData ctx = peek(at(FEED, FEED, FEED_ID, PlutusData.constr(0, PlutusData.integer(1), PlutusData.integer(0))), 7);
+        EvalResult j = ValidatorTest.evaluate(julc, PARAMS, ctx), a = ValidatorTest.evaluate(aiken, PARAMS, ctx);
+        assertTrue(!j.isSuccess() && j.traces().contains("a positive price"), "JuLC: " + j);
+        assertTrue(!a.isSuccess() && a.traces().isEmpty(), "Aiken refuses first, untraced: " + a);
+        EvalResult control = same(peek(at(FEED, FEED, FEED_ID, feedState(0)), 7), false);
+        assertTrue(control.traces().contains("a positive price"), control.traces().toString());
+    }
+
+    @Test
     void aReadStateTheTransitionRefuses_tracesItsRequire_evenBeforeAFalseCheck() {
         EvalResult j = same(peek(at(FEED, FEED, FEED_ID, feedState(0)), 7), false);
         assertTrue(j.traces().contains("a positive price"), j.traces().toString());

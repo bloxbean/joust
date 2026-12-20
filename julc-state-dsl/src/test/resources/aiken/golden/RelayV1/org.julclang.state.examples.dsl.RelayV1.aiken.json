@@ -4,7 +4,7 @@
   "source": "RelayV1.jsc",
   "module": "org/julclang/state/examples/dsl/relay_v1",
   "modules": {"types": "org/julclang/state/examples/dsl/relay_v1/types", "transitions": "org/julclang/state/examples/dsl/relay_v1/transitions"},
-  "files": {"types.ak": "6405758d30ad9cfb73898e0e455c911b47ef6cdce7cf5228b02a9ff3616ecc29", "transitions.ak": "cf25126ef4d7a569d2da179f01778c960a7b43ef92a0256d5b2b52264e173d9c"},
+  "files": {"types.ak": "6405758d30ad9cfb73898e0e455c911b47ef6cdce7cf5228b02a9ff3616ecc29", "transitions.ak": "451737205b694bba178dce68d5b23b1a0927e729444dbdf69164ba1dc38fd5cc"},
   "types": {
     "BigInteger": "Int",
     "Constitution": "Constitution",

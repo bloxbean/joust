@@ -4,7 +4,7 @@
   "source": "StakedDesk.jsc",
   "module": "org/julclang/state/examples/dsl/staked_desk",
   "modules": {"types": "org/julclang/state/examples/dsl/staked_desk/types", "transitions": "org/julclang/state/examples/dsl/staked_desk/transitions"},
-  "files": {"types.ak": "27001edead89e7b665b62ccefb7fc0c7ec9eabd4a5b3238e9702633acc150496", "transitions.ak": "917f88b653b972a875310303b03e1fe39daf3d2de86bb54b29532e3f0471dca4"},
+  "files": {"types.ak": "27001edead89e7b665b62ccefb7fc0c7ec9eabd4a5b3238e9702633acc150496", "transitions.ak": "73fe3fcf460ecd1d53a471aff37097c437aa3b1e935d8438468ae4036fe1997f"},
   "types": {
     "BigInteger": "Int",
     "Constitution": "Constitution",
