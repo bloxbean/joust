@@ -84,6 +84,16 @@ pub type GovernanceAction {
   NicePoll
 }
 
+/// JuLC's `Optional.isPresent` over an option's data: its constructor index is 0 (nothing else is read; review C9 on #243).
+pub fn is_present(o: Data) -> Bool {
+  builtin.fst_pair(builtin.un_constr_data(o)) == 0
+}
+
+/// JuLC's `Optional.isEmpty` over an option's data: its constructor index is 1 (nothing else is read).
+pub fn is_empty(o: Data) -> Bool {
+  builtin.fst_pair(builtin.un_constr_data(o)) == 1
+}
+
 /// A proposal's data as JOUST's `ProposalProcedure` (the script info's proposal, upcast to its data).
 pub fn proposal(raw: Data) -> ProposalProcedure {
   expect p: ProposalProcedure = raw
@@ -137,5 +147,17 @@ test a_parameter_change_with_opaque_parameters_decodes() {
   when proposal(raw).governance_action is {
     ProtocolParameters { ancestor: None, guardrails: None, .. } -> True
     _ -> False
+  }
+}
+
+test an_option_is_read_by_its_tag_only() {
+  let none_extra: Data = builtin.constr_data(1, [builtin.i_data(0)])
+  and {
+    is_empty(none_extra),
+    !is_present(none_extra),
+    is_present(Some(1)),
+    is_empty(None),
+    !is_empty(builtin.constr_data(2, [])),
+    !is_present(builtin.constr_data(2, [])),
   }
 }

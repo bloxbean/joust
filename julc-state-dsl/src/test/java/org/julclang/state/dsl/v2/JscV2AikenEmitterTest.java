@@ -344,6 +344,32 @@ class JscV2AikenEmitterTest {
         assertEquals(outs.get(0), outs.get(1));
     }
 
+    /**
+     * Review C12 on #243: the binding lists a ledger-bearing container that only a body builds, never a signature
+     * ({@code const xs: List<Vote> = [choice]}), from the IR's typed locals and expressions.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aLedgerContainerOnlyABodyBuildsIsInTheBinding() {
+        var a = JscV2.lowerAiken("""
+                jsc 1
+                package t
+                contract B {
+                  params { gov: Credential }
+                  state { owner: Key }
+                  init() { return { owner: caller } }
+                  vote vo(voter: Voter, action: GovernanceActionId, choice: Vote) authorized params.gov {
+                    const xs: List<Vote> = [choice]
+                    return xs.length == 1
+                  }
+                }
+                """, "B.jsc");
+        var b = org.julclang.state.aiken.Json.object(a.bindingJson());
+        var types = (Map<String, Object>) b.get("types");
+        assertEquals("List<Vote>", types.get("JulcList<Vote>"), types.toString());
+        assertEquals("cardano/governance", ((Map<String, Object>) b.get("typeModules")).get("Vote"));
+    }
+
     @Test
     void theM3BindingNamesThePurposesAndThePriorState() throws Exception {
         var b = binding("Steward");

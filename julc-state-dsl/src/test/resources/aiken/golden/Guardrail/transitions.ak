@@ -47,30 +47,38 @@ pub fn rail(params: Config, p: j__ledger.ProposalProcedure) -> Bool {
   let params__cap = j__int(params.cap)
   expect j__seq(params__cap)
   if p.deposit > 0 {
-    let j__v6 = when p.governance_action is {
-      j__ledger.ProtocolParameters { ancestor: id, guardrails: constitution_script, .. } -> (constitution_script != None) && (when id is {
+    let j__v9 = when p.governance_action is {
+      j__ledger.ProtocolParameters { ancestor: id, guardrails: constitution_script, .. } -> {
+        let j__v3 = !eq__opt__key(constitution_script, None)
+        expect j__seq(j__v3)
+        j__v3 && (when id is {
             None -> True
             Some(_) -> False
           })
+      }
       j__ledger.HardFork { new_version: protocol_version, .. } -> (protocol_version.major <= 11) && (protocol_version.minor >= 0)
       j__ledger.TreasuryWithdrawal { beneficiaries: withdrawals, .. } -> {
-        let j__v3 = total(withdrawals)
-        expect j__seq(j__v3)
-        ((((j__v3 <= params.cap) && list.all(withdrawals, fn(j__entry4) {
-            let Pair(_c, v) = j__entry4
+        let j__v4 = total(withdrawals)
+        expect j__seq(j__v4)
+        ((((j__v4 <= params.cap) && list.all(withdrawals, fn(j__entry5) {
+            let Pair(_c, v) = j__entry5
             v > 0
           })) && (!pairs.has_key(withdrawals, jaddr.key_cred(params.payee)))) && (list.length(withdrawals) <= 3)) && (!list.is_empty(withdrawals))
       }
       j__ledger.NoConfidence { .. } -> False
-      j__ledger.ConstitutionalCommittee { evicted_members: removed_members, added_members, quorum: new_quorum, .. } -> (((list.length(removed_members) <= 1) && (list.length(pairs.keys(added_members)) <= 2) && (list.any(added_members, fn(j__entry5) {
-            let Pair(_c, e) = j__entry5
+      j__ledger.ConstitutionalCommittee { evicted_members: removed_members, added_members, quorum: new_quorum, .. } -> (((list.length(removed_members) <= 1) && (list.length(pairs.keys(added_members)) <= 2) && (list.any(added_members, fn(j__entry6) {
+            let Pair(_c, e) = j__entry6
             e > 100
           }) == False)) && (j__rat.denominator(new_quorum) > 0)) && ((j__rat.numerator(new_quorum) * 3) >= (j__rat.denominator(new_quorum) * 2))
-      j__ledger.NewConstitution { constitution, .. } -> constitution.guardrails != None
-      j__ledger.NicePoll -> (p.return_address == jaddr.key_cred(params.payee)) == False
+      j__ledger.NewConstitution { constitution, .. } -> !eq__opt__key(constitution.guardrails, None)
+      j__ledger.NicePoll -> {
+        let j__v8 = jaddr.same_credential(p.return_address, jaddr.key_cred(params.payee))
+        expect j__seq(j__v8)
+        j__v8 == False
+      }
     }
-    expect j__seq(j__v6)
-    j__v6
+    expect j__seq(j__v9)
+    j__v9
   } else {
     False
   }
@@ -78,8 +86,8 @@ pub fn rail(params: Config, p: j__ledger.ProposalProcedure) -> Bool {
 
 /// Guardrail.jsc:32:3 `fn total`
 pub fn total(m: Pairs<Credential, Int>) -> Int {
-  list.foldl(m, 0, fn(j__entry8, acc) {
-    let Pair(_c, v) = j__entry8
+  list.foldl(m, 0, fn(j__entry11, acc) {
+    let Pair(_c, v) = j__entry11
     acc + v
   })
 }
@@ -117,5 +125,20 @@ fn j__int(d: Data) -> Int {
     builtin.un_i_data(d)
   } else {
     fail
+  }
+}
+
+/// (generated) Equality of Option<Hash> values (ADR-0018 D6): a credential or an option read as JuLC reads it (review C9 on #243).
+fn eq__opt__key(a: Option<ByteArray>, b: Option<ByteArray>) -> Bool {
+  if j__ledger.is_present(a) {
+    if j__ledger.is_present(b) {
+      expect Some(x) = a
+      expect Some(y) = b
+      x == y
+    } else {
+      False
+    }
+  } else {
+    j__ledger.is_empty(b)
   }
 }

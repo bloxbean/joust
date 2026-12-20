@@ -4,7 +4,7 @@
   "source": "Guardrail.jsc",
   "module": "org/julclang/state/examples/dsl/guardrail",
   "modules": {"types": "org/julclang/state/examples/dsl/guardrail/types", "transitions": "org/julclang/state/examples/dsl/guardrail/transitions"},
-  "files": {"types.ak": "d1e31a81ee13b3546a43deb0327abc3b18cf65a8baae3dce0ea7040a4ea4cfc7", "transitions.ak": "fa117b8d1c0b7ea9244eac387fbc3ad3d7ddcec8156207fd67133a659e0e08bd"},
+  "files": {"types.ak": "d1e31a81ee13b3546a43deb0327abc3b18cf65a8baae3dce0ea7040a4ea4cfc7", "transitions.ak": "b7f64bcceef4a6357ef08acd908490e2860851749734e271546faef0c45bd5ec"},
   "types": {
     "BigInteger": "Int",
     "Constitution": "Constitution",

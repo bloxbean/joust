@@ -62,12 +62,14 @@ import java.util.regex.Pattern;
  *       with a leaf of another kind; a field the method never reads; an extra field; a wrong constructor tag. A params
  *       field never read is not decoded (as JuLC).</li>
  *   <li><b>Refuse-more classes (D12; review R1 on #243), each pinned by a direction test
- *       (JscV2AikenM3RawDataTest.theRefuseMoreClasses_areRefusedByAikenAndAcceptedByTheReference).</b> (1) The contract's
- *       own states are not decoded here: the composed validator's typed {@code expect} reads each datum first and walks
- *       all of it, so a datum with a part of the wrong kind that the method never reads (a destination's owner an Int) is
- *       refused, where JuLC's accessors check only the leaves they reach. (2) A purpose handler's params are decoded at
- *       entry like an action's ({@code #params:}): a Key params field of another length (27 bytes) is refused where JuLC
- *       answers; it arises only from a mis-deployment (the params are the deployer's).</li>
+ *       (JscV2AikenM3RawDataTest.theRefuseMoreClasses_areRefusedByAikenAndAcceptedByTheReference).</b> Class 1 (params
+ *       and read states, the entry check): a purpose handler's params are decoded at entry like an action's
+ *       ({@code #params:}), so a Key params field of another length (27 bytes) is refused where JuLC answers; it arises
+ *       only from a mis-deployment (the params are the deployer's). Class 2 (the typed decode of the states a JOUST
+ *       validator writes: own and object states, destinations, arriving values, migrate priors): they are not decoded
+ *       here; the composed validator's typed {@code expect} reads each datum first and walks all of it, so a part of the
+ *       wrong kind that the method never reads (a destination's owner an Int) is refused, where JuLC's accessors check
+ *       only the leaves they reach.</li>
  * </ul>
  */
 final class AikenEmitter {
@@ -122,6 +124,7 @@ final class AikenEmitter {
 
     private AikenEmitter(Ir.Program p) {
         this.p = p;
+        this.ledgerReads = p.methods().stream().anyMatch(m -> m.kind() == Ir.Kind.CERTIFY || m.kind() == Ir.Kind.VOTE || m.kind() == Ir.Kind.PROPOSE);
         this.names = new AikenNames(p);
         this.file = p.fileName();
         this.redeemers = MessageKeys.redeemers(p);
@@ -862,6 +865,38 @@ final class AikenEmitter {
         return holdsValue(t, new HashSet<>());
     }
 
+    /**
+     * Review C9 on #243: a program with a certify, vote or propose handler reads ledger values the validator binds with
+     * {@code let}, which no decode walked, so a credential or an option there may carry a field more or another index. Its
+     * equalities on a Credential or an Option, and on anything holding one, read as JuLC's do: a credential by
+     * {@code jaddr.same_credential} (each constructor, then the first field's bytes: AddressAdapter.sameCredential), an
+     * option by its index only ({@code j__ledger.is_present}/{@code is_empty}: Optional.isPresent/isEmpty), a record or a
+     * variant field by field, never as whole data. Every other program compares decoded values, where both readings
+     * agree, and keeps its output.
+     */
+    private final boolean ledgerReads;
+
+    boolean mirrors(Ty t) {
+        return ledgerReads && mirrors(t, new HashSet<>());
+    }
+
+    private boolean mirrors(Ty t, Set<String> seen) {
+        return switch (t) {
+            case Ty.Ledger l -> l.equals(Ty.CREDENTIAL);
+            case Ty.OptT o -> true;
+            case Ty.ListT l -> mirrors(l.elem(), seen);
+            case Ty.MapT m -> mirrors(m.val(), seen);
+            case Ty.Rec r -> seen.add(r.name()) && components(r.name()).stream().anyMatch(x -> mirrors(x, seen));
+            case Ty.EnumT e -> seen.add(e.name()) && components(e.name()).stream().anyMatch(x -> mirrors(x, seen));
+            default -> false;
+        };
+    }
+
+    /** Whether {@code t}'s equality is a helper (a Value inside, or JuLC's reading of a ledger value), not {@code ==}. */
+    private boolean helperEq(Ty t) {
+        return !t.equals(Ty.VALUE) && (holdsValue(t) || mirrors(t));
+    }
+
     private boolean holdsValue(Ty t, Set<String> seen) {
         return switch (t) {
             case Ty.Ledger l -> l.equals(Ty.VALUE);
@@ -1113,7 +1148,9 @@ final class AikenEmitter {
      * the ill-typed vectors of JscV2AikenM3RawDataTest and the plain state's, against both composed validators, Aiken's
      * never accepted what JuLC's refused (0 of 618: m3b's processor for owned, admitting and batched arms, m2b's for the
      * plain state), so a second walk here was redundant; it cost 1.5 KB of script (Keys 14.9 KB) and doubled a
-     * transition's CPU. The validator's expect is the first line; JscV2AikenM3RawDataTest runs each transition behind it.
+     * transition's CPU. The validator's expect is the first line, and a precondition (AikenBinding.SCHEMA3): passing an own
+     * state the caller did not decode with a typed expect breaks I2 (review R6 on #243). JscV2AikenM3RawDataTest runs each
+     * transition behind such an expect, written in its probes; the processor pins that its arms read every state so.
      */
 
     private Function method(Ir.Method m, StringBuilder out) {
@@ -2055,8 +2092,9 @@ final class AikenEmitter {
             }
             case Ir.Equals x -> {
                 String l = ex(x.left(), s), r = ex(x.right(), s);
-                // M2c: a record holding a Value compares its values made canonical (D6; JavaEmitter's elemEq), which can fail.
-                if (holdsValue(x.operand()) && !x.operand().equals(Ty.VALUE)) {
+                // M2c: a record holding a Value compares its values made canonical (D6; JavaEmitter's elemEq), which can fail;
+                // C9: a credential or an option as JuLC reads it, in a program with ledger reads (it can fail too).
+                if (helperEq(x.operand())) {
                     String eq = equality(x.operand()) + "(" + l + ", " + r + ")";
                     yield strict(s, x.negate() ? "!" + eq : eq, true, want);
                 }
@@ -2112,7 +2150,7 @@ final class AikenEmitter {
             }
             case Ir.Contains c -> {
                 String l = ex(c.list(), s), v = ex(c.value(), s);
-                if (holdsValue(c.elem())) {
+                if (holdsValue(c.elem()) || mirrors(c.elem())) {
                     String x = fresh("x");
                     yield strict(s, q("list.any") + "(" + l + ", fn(" + x + ") { " + equality(c.elem()) + "(" + x + ", " + v + ") })", true, want);
                 }
@@ -2497,6 +2535,7 @@ final class AikenEmitter {
      * structural equality (D6).
      */
     private String equality(Ty t) {
+        if (t.equals(Ty.CREDENTIAL)) return q("jaddr.same_credential");
         String h = "eq__" + checkMangle(t);
         if (helpers.containsKey(h)) return h;
         helpers.put(h, "");
@@ -2538,13 +2577,18 @@ final class AikenEmitter {
             }
             case Ty.ListT l -> "when a is {\n    [] -> b == []\n    [x, ..xs] ->\n      when b is {\n        [] -> False\n        [y, ..ys] -> "
                     + elemEq(l.elem(), "x", "y") + " && " + h + "(xs, ys)\n      }\n  }";
+            // C9: JuLC's eq__ for an option, by index only: a present (0) -> b present and the values equal; else b empty (1).
+            case Ty.OptT o when mirrors(t) -> "if " + q("j__ledger.is_present") + "(a) {\n    if " + q("j__ledger.is_present")
+                    + "(b) {\n      expect Some(x) = a\n      expect Some(y) = b\n      " + elemEq(o.elem(), "x", "y") + "\n    } else {\n      False\n    }\n  } else {\n    "
+                    + q("j__ledger.is_empty") + "(b)\n  }";
             case Ty.OptT o -> "when a is {\n    Some(x) ->\n      when b is {\n        Some(y) -> " + elemEq(o.elem(), "x", "y")
                     + "\n        None -> False\n      }\n    None -> b == None\n  }";
             case Ty.MapT m -> q("jmap.keys") + "(a) == " + q("jmap.keys") + "(b) && " + equality(new Ty.ListT(m.val())) + "(" + q("jmap.values")
                     + "(a), " + q("jmap.values") + "(b))";
             default -> throw new IllegalStateException("no equality helper for " + Ty.show(t));
         };
-        helpers.put(h, "/// (generated) Equality of " + Ty.show(t) + " values (ADR-0018 D6): a Value field compared as values made canonical.\nfn "
+        helpers.put(h, "/// (generated) Equality of " + Ty.show(t) + " values (ADR-0018 D6): " + (holdsValue(t) ? "a Value field compared as values made canonical"
+                : "a credential or an option read as JuLC reads it (review C9 on #243)") + ".\nfn "
                 + h + "(a: " + ty(t) + ", b: " + ty(t) + ") -> Bool {\n  " + body + "\n}\n\n");
         return h;
     }
@@ -2553,7 +2597,7 @@ final class AikenEmitter {
         if (t.equals(Ty.VALUE)) {
             return q("jvalue.same") + "(" + q("jvalue.from_wire") + "(" + a + "), " + q("jvalue.from_wire") + "(" + b + "))";
         }
-        if (holdsValue(t)) return equality(t) + "(" + a + ", " + b + ")";
+        if (helperEq(t)) return equality(t) + "(" + a + ", " + b + ")";
         return a + " == " + b;
     }
 

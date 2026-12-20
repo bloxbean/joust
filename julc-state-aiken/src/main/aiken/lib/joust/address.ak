@@ -75,9 +75,24 @@ pub fn hash_of(c: Credential) -> ByteArray {
   }
 }
 
-/// `a == b` for credentials (D6: structural, as JuLC compares them). JuLC twin: `AddressAdapter.sameCredential`.
+/// `a == b` for credentials, as JuLC compares them (JuLC twin: `AddressAdapter.sameCredential`; review C9 on #243): a
+/// switch on each side's constructor, an unknown index failing as JuLC's exhaustive switch does, then the first field's
+/// bytes. Never the whole data: a ledger value nothing decoded may carry a field more, which JuLC does not read.
 pub fn same_credential(a: Credential, b: Credential) -> Bool {
-  a == b
+  same_credential_data(a, b)
+}
+
+/// `same_credential` over the credentials' data.
+pub fn same_credential_data(da: Data, db: Data) -> Bool {
+  let pa = builtin.un_constr_data(da)
+  let pb = builtin.un_constr_data(db)
+  let ta = builtin.fst_pair(pa)
+  let tb = builtin.fst_pair(pb)
+  expect ta == 0 || ta == 1
+  expect tb == 0 || tb == 1
+  ta == tb && builtin.un_b_data(builtin.head_list(builtin.snd_pair(pa))) == builtin.un_b_data(
+    builtin.head_list(builtin.snd_pair(pb)),
+  )
 }
 
 /// `a == b` for addresses (D6: structural, every part). JuLC twin: `AddressAdapter.sameAddress`.
@@ -281,4 +296,28 @@ test a_pointer_fails_decoding() fail {
     stake_credential: Some(Pointer(1, 2, 3)),
   }
   address_from_data(a, @"k") == wallet(k28) || True
+}
+
+test same_credential_reads_the_tag_and_the_first_field_only() {
+  let key: Data = builtin.constr_data(0, [builtin.b_data(#"0a")])
+  let extra: Data = builtin.constr_data(
+    0,
+    [builtin.b_data(#"0a"), builtin.i_data(0)],
+  )
+  let script: Data = builtin.constr_data(1, [builtin.b_data(#"0a")])
+  and {
+    same_credential(VerificationKey(#"0a"), VerificationKey(#"0a")),
+    !same_credential(VerificationKey(#"0a"), Script(#"0a")),
+    !same_credential(Script(#"0a"), Script(#"0b")),
+    same_credential_data(extra, key),
+    same_credential_data(key, extra),
+    !same_credential_data(extra, script),
+  }
+}
+
+test same_credential_fails_on_an_unknown_constructor() fail {
+  same_credential_data(
+    builtin.constr_data(2, [builtin.b_data(#"0a")]),
+    builtin.constr_data(0, [builtin.b_data(#"0a")]),
+  ) || True
 }
