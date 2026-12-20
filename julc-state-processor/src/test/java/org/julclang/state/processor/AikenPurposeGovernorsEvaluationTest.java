@@ -13,6 +13,7 @@ import org.julclang.ledger.ScriptHash;
 import org.julclang.ledger.ScriptPurpose;
 import org.julclang.ledger.TxCert;
 import org.julclang.ledger.TxId;
+import org.julclang.ledger.TxInInfo;
 import org.julclang.ledger.TxOut;
 import org.julclang.ledger.TxOutRef;
 import org.julclang.ledger.Value;
@@ -47,6 +48,7 @@ class AikenPurposeGovernorsEvaluationTest {
     static final byte[] GOVERNOR = AikenEvaluationOrderTest.fill(28, 0x6A);
     static final byte[] PAYEE = AikenEvaluationOrderTest.fill(28, 0x0E);
     static final long REWARDS = 2_000_000;
+    static long minAda;
     static final BigInteger T0 = AikenEvaluationOrderTest.T0;
     static final BigInteger WINDOW = AikenEvaluationOrderTest.WINDOW;
 
@@ -55,10 +57,18 @@ class AikenPurposeGovernorsEvaluationTest {
 
     static AikenBackendEndToEndTest.Built built;
 
-    /** D10: every generated conjunct of Rewarder's validator is killed by a vector here, but the open ones (d10-pending.txt). */
+    /** D10: every generated conjunct of Rewarder's validator is killed by a vector here, but the listed DEAD ones. */
     @AfterAll
     static void noSurvivingMutant() throws Exception {
-        AikenMutants.assertNoSurvivor(built, "Rewarder", true, AikenMutants.vectors(aiken), p -> true, AikenMutants.pending("rewarder"));
+        AikenMutants.assertNoSurvivor(built, "Rewarder", true, AikenMutants.vectors(aiken), p -> true, java.util.Set.of(
+                // DEAD-tautology (contract constants; JuLC computes the same): open(cfg) returns State(0) whatever its
+                // params, a 3-byte datum, so datumFits holds (boundary: the accepted create).
+                "mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)",
+                // collect returns Sends.of(payee, lovelace(amount)), whose total is lovelace(amount) for every amount
+                // (boundary: withdraw_markerAmountAndSends_eachAlone's amounts 0 and -1, refused alike elsewhere).
+                "purpose:WITHDRAW: value.data(sent_v) == value.data(value.lovelace(r.amount))",
+                // vote returns true for every vote, so `all` holds whenever the votes are read (boundary: the accepted votes).
+                "purpose:VOTE: ok__2"));
     }
 
     @BeforeAll
@@ -71,6 +81,9 @@ class AikenPurposeGovernorsEvaluationTest {
         var v = java.util.regex.Pattern.compile("const output_verifier: ByteArray =\\s+#\"([0-9a-f]+)\"").matcher(ak);
         assertTrue(v.find());
         outputVerifier = HexFormat.of().parseHex(v.group(1));
+        var ma = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(ak);
+        assertTrue(ma.find());
+        minAda = Long.parseLong(ma.group(1));
         String java = AikenTestSupport.marked(AikenTestSupport.resource("aiken/rewarder/Rewarder.java.txt"), null);
         var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Rewarder.java", java)),
                 List.of("-Ajoust.traces=true", "-Ajulc.blueprint=false"), List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
@@ -353,5 +366,99 @@ class AikenPurposeGovernorsEvaluationTest {
         }
         System.out.println("VOTERS\n" + String.join("\n", lines));
         assertTrue(accepted.contains("tag 1 [cred]") && accepted.contains("DRep, credential script"), accepted.toString());
+    }
+
+    // ------------------------------------------------------------------ D10: the instance and the withdraw, each check alone
+
+    static final TxOutRef SEED = new TxOutRef(new org.julclang.ledger.TxId(AikenEvaluationOrderTest.fill(32, 0x5E)), BigInteger.ONE);
+    static final byte[] ID = AikenMigrationEvaluationTest.instanceId(SEED);
+
+    static TxOut stateAt(long n, long lovelace) {
+        return new TxOut(new Address(script(SCRIPT), Optional.empty()),
+                Value.lovelace(BigInteger.valueOf(lovelace)).merge(AikenOwnedEvaluationTest.token(SCRIPT, ID, 1)),
+                new OutputDatum.OutputDatumInline(PlutusData.constr(0, i(n))), Optional.empty());
+    }
+
+    static PlutusData create(TxOut out, boolean seeded, Value mint) {
+        var sb = ScriptContextTestBuilder.minting(new org.julclang.ledger.PolicyId(SCRIPT)).redeemer(PlutusData.constr(0, ref(SEED)));
+        if (seeded) sb.input(new TxInInfo(SEED, new TxOut(new Address(new Credential.PubKeyCredential(new PubKeyHash(AUDITOR)), Optional.empty()),
+                Value.lovelace(BigInteger.valueOf(20_000_000)), new OutputDatum.NoOutputDatum(), Optional.empty())));
+        if (mint != null) sb.mint(mint);
+        if (out != null) sb.output(out);
+        return sb.buildPlutusData();
+    }
+
+    static PlutusData ref(TxOutRef r) {
+        return PlutusData.constr(0, b(r.txId().hash()), i(r.index().longValueExact()));
+    }
+
+    @Test
+    void create_burn_andBump_eachCheckAlone() {
+        Value one = AikenOwnedEvaluationTest.token(SCRIPT, ID, 1);
+        TxOut out = stateAt(0, minAda);
+        same(KEY, create(out, true, one), true);
+        refused(KEY, create(out, false, one), "create: seedSpent");
+        refused(KEY, create(out, true, one.merge(AikenOwnedEvaluationTest.token(SCRIPT, new byte[] {0x01}, 1))), "create: mintOk");
+        refused(KEY, create(new TxOut(new Address(new Credential.PubKeyCredential(new PubKeyHash(AUDITOR)), Optional.empty()), out.value(),
+                out.datum(), Optional.empty()), true, one), "create: shapeOk");
+        refused(KEY, create(new TxOut(out.address(), out.value(), out.datum(), Optional.of(new ScriptHash(AikenEvaluationOrderTest.fill(28, 0x99)))),
+                true, one), "create: shapeOk");
+        refused(KEY, create(stateAt(1, minAda), true, one), "create: datumOk");
+        refused(KEY, create(stateAt(0, minAda + 1), true, one), "create: valueOk");
+        PlutusData burn = ScriptContextTestBuilder.minting(new org.julclang.ledger.PolicyId(SCRIPT)).redeemer(PlutusData.constr(1))
+                .mint(AikenOwnedEvaluationTest.token(SCRIPT, ID, -1)).buildPlutusData();
+        same(KEY, burn, true);
+        refused(KEY, ScriptContextTestBuilder.minting(new org.julclang.ledger.PolicyId(SCRIPT)).redeemer(PlutusData.constr(1))
+                .mint(AikenOwnedEvaluationTest.token(SCRIPT, ID, 1)).buildPlutusData(), null);
+        // bump: the state continues with n + 1
+        TxOutRef own = new TxOutRef(new org.julclang.ledger.TxId(AikenEvaluationOrderTest.fill(32, 0x2B)), BigInteger.ZERO);
+        TxOut in = stateAt(4, minAda);
+        PlutusData d = PlutusData.constr(0, i(4));
+        same(KEY, ScriptContextTestBuilder.spending(own, d).redeemer(PlutusData.constr(0)).input(new TxInInfo(own, in))
+                .output(stateAt(5, minAda)).buildPlutusData(), true);
+        refused(KEY, ScriptContextTestBuilder.spending(own, d).redeemer(PlutusData.constr(0)).input(new TxInInfo(own, in))
+                .output(stateAt(4, minAda)).buildPlutusData(), (String) null);
+    }
+
+    /** A withdraw of {@code amount} with its marker, the withdrawn balance, the ctx's balance and the payee's output. */
+    static PlutusData withdrawOf(long marker, long amount, long withdrawn, long ctxBalance, long paid) {
+        var sb = ScriptContextTestBuilder.rewarding(script(SCRIPT)).redeemer(PlutusData.constr(0, i(marker), i(amount), i(1),
+                        ctx(AUDITOR, ctxBalance, WINDOW.longValueExact())))
+                .withdrawal(script(SCRIPT), BigInteger.valueOf(withdrawn))
+                .signer(new PubKeyHash(AUDITOR))
+                .validRange(new Interval(new IntervalBound(new IntervalBoundType.Finite(T0), true),
+                        new IntervalBound(new IntervalBoundType.Finite(T0.add(WINDOW)), false)))
+                .output(new TxOut(new Address(new Credential.PubKeyCredential(new PubKeyHash(PAYEE)), Optional.empty()),
+                        Value.lovelace(BigInteger.valueOf(paid)), new OutputDatum.NoOutputDatum(), Optional.empty()))
+                .redeemerEntry(new ScriptPurpose.Rewarding(script(outputVerifier)), PlutusData.constr(0,
+                        PlutusData.list(PlutusData.constr(0, i(0), PlutusData.constr(0,
+                                b(com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash256(SCRIPT)), i(-1)))), PlutusData.list()));
+        return sb.buildPlutusData();
+    }
+
+    @Test
+    void withdraw_markerAmountAndSends_eachAlone() {
+        same(KEY, withdrawOf(74, REWARDS, REWARDS, REWARDS, REWARDS), true);
+        refused(KEY, withdrawOf(75, REWARDS, REWARDS, REWARDS, REWARDS), "withdraw: marked");
+        refused(KEY, withdrawOf(74, REWARDS - 1, REWARDS, REWARDS - 1, REWARDS - 1), "withdraw: amountOk");
+        refused(KEY, withdrawOf(74, REWARDS, REWARDS, REWARDS, REWARDS - 1), "withdraw: sent");
+        var lines = new java.util.ArrayList<String>();
+        for (long[] c : new long[][] {{0, 0, 0, 0}, {0, 0, 0, 1}, {-1, -1, -1, 0}, {REWARDS, REWARDS, REWARDS, REWARDS + 1}}) {
+            PlutusData ctx = withdrawOf(74, c[0], c[1], c[2], c[3]);
+            EvalResult j = ValidatorTest.evaluate(julc, KEY, ctx), a = ValidatorTest.evaluate(aiken, KEY, ctx);
+            AikenMutants.record(aiken, KEY, ctx);
+            assertEquals(j.isSuccess(), a.isSuccess(), java.util.Arrays.toString(c));
+            assertEquals(j.traces(), a.traces(), java.util.Arrays.toString(c));
+            lines.add(java.util.Arrays.toString(c) + ": " + j.isSuccess() + j.traces());
+        }
+        System.out.println("WDRAW\n" + String.join("\n", lines));
+    }
+
+    @Test
+    void vote_withNoVotes_failsAny() {
+        PlutusData base = voting(AUDITOR, null);
+        Voter voter = new Voter.DRepVoter(script(SCRIPT));
+        PlutusData empty = AikenPurposesEvaluationTest.withTxInfoField(base, 12, PlutusData.map(new PlutusData.Pair(voter.toPlutusData(), PlutusData.map())));
+        refused(KEY, empty, "vote: any");
     }
 }

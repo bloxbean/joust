@@ -59,13 +59,18 @@ class AikenOwnedEvaluationTest {
 
     static AikenBackendEndToEndTest.Built built;
 
-    /** D10: every generated conjunct of Bank's validator is killed by a vector here, but the open ones (d10-pending.txt). */
+    /** D10: every generated conjunct of Bank's validator is killed by a vector here, but the listed DEAD/equivalent ones. */
     @AfterAll
     static void noSurvivingMutant() throws Exception {
         var dead = java.util.Set.of("mint:Open: builtin.length_of_bytearray(r__instance) == 32");
-        var listed = new java.util.HashSet<>(AikenMutants.pending("bank"));
-        listed.addAll(dead);
+        var listed = new java.util.HashSet<>(dead);
+        // close pays ctx.balance to the owner, and ctxOk pins ctx.balance to the input's lovelace (received is 0), as
+        // Registry's Release (group below).
+        listed.add("spend:Close: payout.total(payouts) == in_lovelace + ctx.received");
         AikenMutants.assertNoSurvivor(built, "Bank", true, AikenMutants.vectors(aiken), p -> true, listed);
+        AikenMutants.assertGroupKilled(built, "Bank", true, AikenMutants.vectors(aiken), java.util.Set.of(
+                "spend:Close: payout.total(payouts) == in_lovelace + ctx.received",
+                "spend:Close: context.verify(ctx, self, in_lovelace, False, max_validity_ms)"));
         // underInstance is DEAD (pr-notes): its group with objects.shared_state made lenient on the id's length
         // (statement:mint:Open: objects.shared_state lenient) is killed by a verdict on a boundary vector.
         AikenMutants.assertGroupKilled(built, "Bank", true, AikenMutants.vectors(aiken), dead, AikenMutants::lenientSharedState);
@@ -343,5 +348,96 @@ class AikenOwnedEvaluationTest {
                 .input(new TxInInfo(BANK_REF, at(INSTANCE, state, minAda)))
                 .output(at(INSTANCE, bankState(true, LIMIT), minAda)).signer(new PubKeyHash(BOB)).buildPlutusData();
         refused(notAdmin, "SetPaused: signed_admin");
+    }
+
+    // ------------------------------------------------------------------ D10: each remaining check alone
+
+    /** A Ctx whose validFrom is not the range's: ctxOk alone fails. */
+    static PlutusData ctxOff(byte[] caller, long received, long balance) {
+        return PlutusData.constr(0, b(caller), i(received), i(balance), PlutusData.integer(T0.add(BigInteger.ONE)), PlutusData.integer(T0.add(WINDOW)));
+    }
+
+    static final TxOutRef CSEED = new TxOutRef(new TxId(AikenEvaluationOrderTest.fill(32, 0x5D)), BigInteger.ZERO);
+
+    static PlutusData create(TxOut out, boolean seeded, Value mint, byte[] signer, PlutusData ctx) {
+        var sb = ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(PlutusData.constr(0, ref(CSEED), i(LIMIT), ctx)).validRange(window());
+        if (seeded) sb.input(new TxInInfo(CSEED, new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(20_000_000)),
+                new OutputDatum.NoOutputDatum(), Optional.empty())));
+        if (mint != null) sb.mint(mint);
+        if (out != null) sb.output(out);
+        if (signer != null) sb.signer(new PubKeyHash(signer));
+        return sb.buildPlutusData();
+    }
+
+    @Test
+    void create_andBurn_eachCheckAlone() {
+        byte[] id = AikenMigrationEvaluationTest.instanceId(CSEED);
+        TxOut out = at(id, bankState(false, LIMIT), minAda);
+        Value one = token(id, 1);
+        PlutusData c = ctx(ADMIN, 0, 0);
+        same(create(out, true, one, ADMIN, c), true);
+        refused(create(out, false, one, ADMIN, c), "create: seedSpent");
+        refused(create(out, true, token(id, 1).merge(token(new byte[] {0x01}, 1)), ADMIN, c), "create: mintOk");
+        refused(create(new TxOut(wallet(ADMIN), out.value(), out.datum(), Optional.empty()), true, one, ADMIN, c), "create: shapeOk");
+        refused(create(new TxOut(out.address(), out.value(), out.datum(), Optional.of(new ScriptHash(AikenEvaluationOrderTest.fill(28, 0x99)))),
+                true, one, ADMIN, c), "create: shapeOk");
+        refused(create(out, true, one, BOB, c), "create: ctxOk");
+        refused(create(at(id, bankState(true, LIMIT), minAda), true, one, ADMIN, c), "create: datumOk");
+        byte[] wide = AikenEvaluationOrderTest.fill(200, 0x0A);
+        refused(create(at(id, PlutusData.constr(0, b(wide), PlutusData.constr(0), i(LIMIT)), minAda), true, one, wide, ctx(wide, 0, 0)),
+                "create: datumOk");
+        refused(create(at(id, bankState(false, LIMIT), minAda + 1), true, one, ADMIN, c), "create: valueOk");
+        // burn: only burns
+        var burn = ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(PlutusData.constr(1)).mint(token(INSTANCE, -1)).buildPlutusData();
+        same(burn, true);
+        refused(ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(PlutusData.constr(1)).mint(token(INSTANCE, 1)).buildPlutusData(), null);
+    }
+
+    static PlutusData instanceCall(PlutusData call, PlutusData state, TxOut out, byte[] signer) {
+        var sb = ScriptContextTestBuilder.spending(BANK_REF, state).redeemer(call).input(new TxInInfo(BANK_REF, at(INSTANCE, state, minAda)));
+        if (out != null) sb.output(out);
+        if (signer != null) sb.signer(new PubKeyHash(signer));
+        return sb.buildPlutusData();
+    }
+
+    @Test
+    void setPaused_andSetLimit_eachCheckAlone() {
+        PlutusData state = bankState(false, LIMIT);
+        PlutusData pause = PlutusData.constr(0, PlutusData.constr(1));
+        refused(instanceCall(pause, state, at(INSTANCE, bankState(false, LIMIT), minAda), ADMIN), "SetPaused: continues");
+        PlutusData limit = PlutusData.constr(1, i(7_000_000));
+        same(instanceCall(limit, state, at(INSTANCE, bankState(false, 7_000_000), minAda), ADMIN), true);
+        refused(instanceCall(limit, state, at(INSTANCE, bankState(false, 7_000_000), minAda), BOB), "SetLimit: signed_admin");
+        refused(instanceCall(limit, state, at(INSTANCE, bankState(false, LIMIT), minAda), ADMIN), "SetLimit: continues");
+        refused(instanceCall(PlutusData.constr(1, i(0)), state, at(INSTANCE, bankState(false, 0), minAda), ADMIN), "limit must be positive");
+    }
+
+    @Test
+    void accountCalls_eachCheckAlone() {
+        long in = minAda + BAL;
+        // BOB owns the account; ALICE calls and signs: signed_owner alone
+        PlutusData bobs = holding(INSTANCE, account(BOB, BAL));
+        PlutusData dep = PlutusData.constr(2, ctx(ALICE, 1_000_000, BAL));
+        TxOut depOut = at(objectId, holding(INSTANCE, account(BOB, BAL + 1_000_000)), in + 1_000_000);
+        refused(spendAccount(dep, bobs, in, depOut, false, ALICE, 0), "Deposit: signed_owner");
+        PlutusData held = holding(INSTANCE, account(ALICE, BAL));
+        TxOut aliceDep = at(objectId, holding(INSTANCE, account(ALICE, BAL + 1_000_000)), in + 1_000_000);
+        refused(spendAccount(PlutusData.constr(2, ctxOff(ALICE, 1_000_000, BAL)), held, in, aliceDep, false, ALICE, 0), "Deposit: ctxOk");
+
+        PlutusData wd = PlutusData.constr(3, i(1_000_000), ctx(ALICE, 0, BAL));
+        refused(spendAccount(wd, bobs, in, at(objectId, holding(INSTANCE, account(BOB, BAL - 1_000_000)), in - 1_000_000), true, ALICE, 0,
+                payout(BOB, 1_000_000)), "Withdraw: signed_owner");
+        TxOut next = at(objectId, holding(INSTANCE, account(ALICE, BAL - 1_000_000)), in - 1_000_000);
+        refused(spendAccount(PlutusData.constr(3, i(1_000_000), ctxOff(ALICE, 0, BAL)), held, in, next, true, ALICE, 0, payout(ALICE, 1_000_000)),
+                "Withdraw: ctxOk");
+        refused(spendAccount(wd, held, in, at(objectId, holding(INSTANCE, account(ALICE, BAL)), in - 1_000_000), true, ALICE, 0,
+                payout(ALICE, 1_000_000)), "Withdraw: continues");
+
+        PlutusData close = PlutusData.constr(4, ctx(ALICE, 0, in));
+        refused(spendAccount(close, bobs, in, null, false, ALICE, -1, payout(BOB, in)), "Close: signed_owner");
+        same(spendAccount(close, bobs, in, null, false, BOB, -1, payout(BOB, in)), false);
+        refused(spendAccount(PlutusData.constr(4, ctxOff(ALICE, 0, in)), held, in, null, false, ALICE, -1, payout(ALICE, in)), "Close: ctxOk");
+        refused(spendAccount(close, held, in, null, false, ALICE, -1), "Close: paid");
+        refused(spendAccount(close, held, in, null, false, ALICE, -1, payout(ALICE, in - 1)), "Close: paid");
     }
 }

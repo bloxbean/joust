@@ -1,17 +1,4 @@
 # ADR-0026 D10: mutants of this fixture that no vector of its evaluation test kills yet. NOT equivalent: open work
 # (vectors to add before M3 exits). The test fails when one is killed and still listed here, so the list only shrinks.
-mint:CreateInstance: instance.seed_consumed(self.inputs, seed)
-mint:CreateInstance: instance.mints_exactly_one(self.mint, policy, id)
-mint:CreateInstance: output.reference_script == None
-mint:CreateInstance: context.verify(ctx, self, 0, True, max_validity_ms)
-mint:CreateInstance: ok__1
+# datumFits: a datum over maxDatumBytes needs ctx.received >= 2^127, where the create value's builtin fails (F24).
 mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)
-mint:CreateInstance: auth.quorum_well_formed(params.council, params.quorum)
-mint:CreateInstance: effects.holds_exactly(output.value, value.insert_coin_unchecked(policy, id, 1, value.lovelace(min_ada + ctx.received)))
-mint:BurnInstance: effects.only_burns_reserved(self.mint, policy)
-spend:Deposit: context.verify(ctx, self, in_lovelace - min_ada, True, max_validity_ms)
-spend:Deposit: j__settle(self, own, policy, id, in_value, next, False, ctx.received, [])
-spend:Close: context.verify(ctx, self, in_lovelace, False, max_validity_ms)
-spend:Close: auth.quorum_of(self, params.council, params.quorum)
-spend:Close: j__settle(self, own, policy, id, in_value, 0, True, ctx.received, payouts)
-purpose:WITHDRAW: value.data(sent_v) == value.data(value.lovelace(r.amount))

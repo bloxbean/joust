@@ -70,10 +70,16 @@ class AikenPurposesEvaluationTest {
 
     static AikenBackendEndToEndTest.Built built;
 
-    /** D10: every generated conjunct of Staked's validator is killed by a vector here, but the open ones (d10-pending.txt). */
+    /** D10: every generated conjunct of Staked's validator is killed by a vector here, but the listed DEAD one and the open ones (d10-pending.txt). */
     @AfterAll
     static void noSurvivingMutant() throws Exception {
-        AikenMutants.assertNoSurvivor(built, "Staked", true, AikenMutants.vectors(aiken), p -> true, AikenMutants.pending("staked"));
+        var listed = new java.util.HashSet<>(AikenMutants.pending("staked"));
+        listed.addAll(java.util.Set.of(
+                // DEAD-tautology (a contract constant; JuLC computes the same): collect returns Sends.none() for 0 (the
+                // empty value on both sides) and Sends.of(payee, lovelace(amount)) otherwise, whose total is
+                // lovelace(amount) (boundary: withdraw_toThePayee_isAccepted's zero withdrawal).
+                "purpose:WITHDRAW: value.data(sent_v) == value.data(value.lovelace(r.amount))"));
+        AikenMutants.assertNoSurvivor(built, "Staked", true, AikenMutants.vectors(aiken), p -> true, listed);
     }
 
     @BeforeAll
@@ -370,5 +376,104 @@ class AikenPurposesEvaluationTest {
         same(create(Optional.of(new StakingCredential.StakingHash(script()))), true);
         refused(create(Optional.empty()), "create: shapeOk");
         refused(create(Optional.of(new StakingCredential.StakingHash(new Credential.PubKeyCredential(new PubKeyHash(K1))))), "create: shapeOk");
+    }
+
+    // ------------------------------------------------------------------ D10: the instance's arms, each check alone
+
+    static EvalResult sameWith(PlutusData params, PlutusData ctx, boolean accepted, String trace) {
+        EvalResult j = ValidatorTest.evaluate(julc, params, ctx), a = ValidatorTest.evaluate(aiken, params, ctx);
+        AikenMutants.record(aiken, params, ctx);
+        assertEquals(accepted, j.isSuccess(), "JuLC: " + j);
+        assertEquals(accepted, a.isSuccess(), "Aiken: " + a);
+        assertEquals(j.traces(), a.traces(), "the Aiken validator traces as the JuLC one does: " + a);
+        if (trace != null) assertTrue(j.traces().contains(trace), "JuLC traces " + j.traces());
+        return j;
+    }
+
+    static Address stakedAddress() {
+        return new Address(script(), Optional.of(new StakingCredential.StakingHash(script())));
+    }
+
+    static final byte[] ID = AikenEvaluationOrderTest.seededId();
+
+    static Value thread(long q) {
+        return Value.singleton(new PolicyId(SCRIPT), new TokenName(ID), BigInteger.valueOf(q));
+    }
+
+    static TxOut stateOut(long deposits, long lovelace) {
+        return new TxOut(stakedAddress(), Value.lovelace(BigInteger.valueOf(lovelace)).merge(thread(1)),
+                new OutputDatum.OutputDatumInline(PlutusData.constr(0, i(deposits))), Optional.empty());
+    }
+
+    static PlutusData ctxOf(byte[] caller, long received, long balance, boolean off) {
+        return PlutusData.constr(0, b(caller), i(received), i(balance), PlutusData.integer(off ? T0.add(BigInteger.ONE) : T0),
+                PlutusData.integer(T0.add(WINDOW)));
+    }
+
+    static Interval range() {
+        return new Interval(new IntervalBound(new IntervalBoundType.Finite(T0), true), new IntervalBound(new IntervalBoundType.Finite(T0.add(WINDOW)), false));
+    }
+
+    static PlutusData createWith(boolean seeded, Value mint, TxOut out, byte[] signer, PlutusData ctx) {
+        var seed = AikenEvaluationOrderTest.SEED;
+        var sb = ScriptContextTestBuilder.minting(new PolicyId(SCRIPT)).redeemer(PlutusData.constr(0, ref(seed), ctx)).validRange(range());
+        if (seeded) sb.input(new TxInInfo(seed, new TxOut(wallet(K1), Value.lovelace(BigInteger.valueOf(50_000_000)), new OutputDatum.NoOutputDatum(),
+                Optional.empty())));
+        if (mint != null) sb.mint(mint);
+        if (out != null) sb.output(out);
+        if (signer != null) sb.signer(new PubKeyHash(signer));
+        return sb.buildPlutusData();
+    }
+
+    @Test
+    void create_andBurn_eachCheckAlone() {
+        PlutusData c = ctxOf(K1, 5_000_000, 0, false);
+        TxOut out = stateOut(5_000_000, minAda + 5_000_000);
+        sameWith(PARAMS, createWith(true, thread(1), out, K1, c), true, null);
+        sameWith(PARAMS, createWith(false, thread(1), out, K1, c), false, "create: seedSpent");
+        sameWith(PARAMS, createWith(true, thread(1).merge(Value.singleton(new PolicyId(SCRIPT), new TokenName(new byte[] {0x01}), BigInteger.ONE)), out,
+                K1, c), false, "create: mintOk");
+        sameWith(PARAMS, createWith(true, thread(1), new TxOut(out.address(), out.value(), out.datum(),
+                Optional.of(new ScriptHash(AikenEvaluationOrderTest.fill(28, 0x99)))), K1, c), false, "create: shapeOk");
+        sameWith(PARAMS, createWith(true, thread(1), out, K2, c), false, "create: ctxOk");
+        sameWith(PARAMS, createWith(true, thread(1), out, K1, ctxOf(K1, 5_000_000, 0, true)), false, "create: ctxOk");
+        sameWith(PARAMS, createWith(true, thread(1), stateOut(5_000_001, minAda + 5_000_000), K1, c), false, "create: datumOk");
+        sameWith(PARAMS, createWith(true, thread(1), stateOut(5_000_000, minAda + 5_000_001), K1, c), false, "create: valueOk");
+        // params whose quorum is unreachable (3 of 2 keys): paramsQuorum
+        PlutusData bad = PlutusData.constr(0, PlutusData.list(b(K1), b(K2)), i(3), b(POOL), b(PAYEE), i(CAP));
+        sameWith(bad, createWith(true, thread(1), out, K1, c), false, "create: paramsQuorum_0");
+        // datumFits: pending (a datum over maxDatumBytes needs received >= 2^127, where the value builtin fails first; F24)
+        PlutusData burn = ScriptContextTestBuilder.minting(new PolicyId(SCRIPT)).redeemer(PlutusData.constr(1)).mint(thread(-1)).buildPlutusData();
+        sameWith(PARAMS, burn, true, null);
+        sameWith(PARAMS, ScriptContextTestBuilder.minting(new PolicyId(SCRIPT)).redeemer(PlutusData.constr(1)).mint(thread(1)).buildPlutusData(), false, null);
+    }
+
+    static final TxOutRef OWN = new TxOutRef(new TxId(AikenEvaluationOrderTest.fill(32, 0x2B)), BigInteger.ZERO);
+
+    static PlutusData spendState(PlutusData call, long deposits, long in, boolean quorum, Value mint, TxOut... outs) {
+        PlutusData d = PlutusData.constr(0, i(deposits));
+        var sb = council(ScriptContextTestBuilder.spending(OWN, d).redeemer(call).validRange(range()).input(new TxInInfo(OWN, stateOut(deposits, in))), quorum);
+        for (TxOut o : outs) sb.output(o);
+        if (mint != null) sb.mint(mint);
+        return sb.buildPlutusData();
+    }
+
+    @Test
+    void deposit_andClose_eachCheckAlone() {
+        long in = minAda + 5_000_000;
+        PlutusData dep = PlutusData.constr(0, ctxOf(K1, 1_000_000, 5_000_000, false));
+        sameWith(PARAMS, spendState(dep, 5_000_000, in, false, null, stateOut(6_000_000, in + 1_000_000)), true, null);
+        sameWith(PARAMS, spendState(PlutusData.constr(0, ctxOf(K1, 1_000_000, 5_000_000, true)), 5_000_000, in, false, null,
+                stateOut(6_000_000, in + 1_000_000)), false, "Deposit: ctxOk");
+        sameWith(PARAMS, spendState(dep, 5_000_000, in, false, null, stateOut(5_000_000, in + 1_000_000)), false, null);
+        sameWith(PARAMS, spendState(dep, 5_000_000, in, false, null, stateOut(6_000_000, in)), false, null);
+
+        PlutusData close = PlutusData.constr(1, ctxOf(K1, 0, in, false));
+        TxOut pay = new TxOut(wallet(PAYEE), Value.lovelace(BigInteger.valueOf(in)), new OutputDatum.OutputDatumInline(ref(OWN)), Optional.empty());
+        sameWith(PARAMS, spendState(close, 5_000_000, in, true, thread(-1), pay), true, null);
+        sameWith(PARAMS, spendState(PlutusData.constr(1, ctxOf(K1, 0, in, true)), 5_000_000, in, true, thread(-1), pay), false, "Close: ctxOk");
+        sameWith(PARAMS, spendState(close, 5_000_000, in, false, thread(-1), pay), false, "Close: quorum");
+        sameWith(PARAMS, spendState(close, 5_000_000, in, true, null, pay), false, null);
+        sameWith(PARAMS, spendState(close, 5_000_000, in, true, thread(-1)), false, null);
     }
 }
