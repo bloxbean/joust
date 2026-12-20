@@ -1,0 +1,301 @@
+package org.julclang.state.processor;
+
+import org.julclang.core.PlutusData;
+import org.julclang.core.Program;
+import org.julclang.ledger.Address;
+import org.julclang.ledger.Credential;
+import org.julclang.ledger.Interval;
+import org.julclang.ledger.IntervalBound;
+import org.julclang.ledger.IntervalBoundType;
+import org.julclang.ledger.OutputDatum;
+import org.julclang.ledger.PolicyId;
+import org.julclang.ledger.PubKeyHash;
+import org.julclang.ledger.TokenName;
+import org.julclang.ledger.TxId;
+import org.julclang.ledger.TxInInfo;
+import org.julclang.ledger.TxOut;
+import org.julclang.ledger.TxOutRef;
+import org.julclang.ledger.Value;
+import org.julclang.testkit.ScriptContextTestBuilder;
+import org.julclang.testkit.ValidatorTest;
+import org.julclang.vm.EvalResult;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * ADR-0026 I2 over hand-built contexts: the Aiken validator gives the JuLC one's verdict whatever order the TxInfo's
+ * ledger values are in (the port of #238's author follow-up on Fable's F20 to M1). JuLC reads a ledger value by key
+ * ({@code ValuesLib.assetOf}, {@code _assetOf}, {@code lovelaceOf}, {@code ledgerTokensOf}: a linear search, the first entry
+ * of a key wherever it is); the Aiken support library reads it the same way ({@code instance.ledger_tokens},
+ * {@code ledger_quantity}, {@code ledger_lovelace}), never through the stdlib's sorted lookups, which stop at the first key
+ * above the one they look for. Each case starts from a Feed transaction and rewrites one ledger value as raw data, in an
+ * order the ledger never produces. Before the fix, Aiken:
+ *
+ * <ul>
+ *   <li>missed a second thread-token carrier placed after a larger policy, and accepted (JuLC refuses), on an action and
+ *       on a create;</li>
+ *   <li>missed an own-policy mint or burn placed after a larger policy, and refused a create, a burn and a destroy that
+ *       JuLC accepts;</li>
+ *   <li>missed lovelace placed after a policy (a payout's, the own input's), and refused what JuLC accepts.</li>
+ * </ul>
+ *
+ * Every case asserts the same verdict and the same traces from both validators (traces on).
+ */
+class AikenLedgerValueParityTest {
+
+    static final byte[] HIGH = AikenEvaluationOrderTest.fill(28, 0xFF);
+    static final byte[] LOW = AikenEvaluationOrderTest.fill(28, 0x11);
+    static final byte[] TN = {0x01};
+    static final byte[] POLICY = AikenEvaluationOrderTest.POLICY;
+    static final byte[] ID = AikenEvaluationOrderTest.ID;
+    static final byte[] PUBLISHER = AikenEvaluationOrderTest.PUBLISHER;
+    static final TxOutRef OWN = AikenEvaluationOrderTest.OWN;
+    static final TxOutRef SEED = AikenEvaluationOrderTest.SEED;
+    static final long LOVELACE = AikenEvaluationOrderTest.LOVELACE;
+    static final long MIN_ADA = 3_800_000; // Feed's min_ada (FeedValidator.MIN_ADA)
+    static final BigInteger T0 = AikenEvaluationOrderTest.T0;
+    static final BigInteger WINDOW = AikenEvaluationOrderTest.WINDOW;
+
+    static Program julc;
+    static Program aiken;
+
+    @BeforeAll
+    static void build() throws Exception {
+        AikenEvaluationOrderTest.build();
+        julc = AikenEvaluationOrderTest.julc;
+        aiken = AikenEvaluationOrderTest.aiken;
+    }
+
+    static EvalResult same(PlutusData ctx, boolean accepted) {
+        EvalResult j = ValidatorTest.evaluate(julc, ctx), a = ValidatorTest.evaluate(aiken, ctx);
+        assertEquals(accepted, j.isSuccess(), "JuLC: " + j);
+        assertEquals(accepted, a.isSuccess(), "Aiken: " + a);
+        assertEquals(j.traces(), a.traces(), "the Aiken validator traces as the JuLC one does: " + a);
+        return j;
+    }
+
+    // ------------------------------------------------------------------ raw ledger values
+
+    static PlutusData b(byte[] x) {
+        return PlutusData.bytes(x);
+    }
+
+    static PlutusData.Pair token(byte[] name, long q) {
+        return new PlutusData.Pair(b(name), PlutusData.integer(q));
+    }
+
+    static PlutusData.Pair policy(byte[] p, PlutusData.Pair... tokens) {
+        return new PlutusData.Pair(b(p), PlutusData.map(tokens));
+    }
+
+    static PlutusData.Pair ada(long q) {
+        return policy(new byte[0], token(new byte[0], q));
+    }
+
+    /** A value as data, its entries in the order given (canonical or not). */
+    static PlutusData value(PlutusData.Pair... policies) {
+        return PlutusData.map(policies);
+    }
+
+    static PlutusData.ConstrData constr(PlutusData d) {
+        return (PlutusData.ConstrData) d;
+    }
+
+    static PlutusData with(PlutusData.ConstrData c, int field, PlutusData replacement) {
+        var fields = new ArrayList<>(c.fields());
+        fields.set(field, replacement);
+        return new PlutusData.ConstrData(c.constructorTag(), fields);
+    }
+
+    /** The TxInfo of a V3 script context (field 0): its inputs (0), outputs (2) and mint (4). */
+    static PlutusData.ConstrData txInfo(PlutusData ctx) {
+        return constr(constr(ctx).fields().get(0));
+    }
+
+    static PlutusData withTxInfo(PlutusData ctx, PlutusData info) {
+        return with(constr(ctx), 0, info);
+    }
+
+    static PlutusData outputValue(PlutusData ctx, int index) {
+        var outputs = ((PlutusData.ListData) txInfo(ctx).fields().get(2)).items();
+        return constr(outputs.get(index)).fields().get(1);
+    }
+
+    /** {@code ctx} with output {@code index}'s value replaced by {@code v} (raw data, as given). */
+    static PlutusData withOutputValue(PlutusData ctx, int index, PlutusData v) {
+        var info = txInfo(ctx);
+        var outputs = new ArrayList<>(((PlutusData.ListData) info.fields().get(2)).items());
+        outputs.set(index, with(constr(outputs.get(index)), 1, v));
+        return withTxInfo(ctx, with(info, 2, new PlutusData.ListData(outputs)));
+    }
+
+    /** {@code ctx} with input {@code index}'s resolved value replaced by {@code v} (raw data, as given). */
+    static PlutusData withInputValue(PlutusData ctx, int index, PlutusData v) {
+        var info = txInfo(ctx);
+        var inputs = new ArrayList<>(((PlutusData.ListData) info.fields().get(0)).items());
+        var in = constr(inputs.get(index));
+        inputs.set(index, with(in, 1, with(constr(in.fields().get(1)), 1, v)));
+        return withTxInfo(ctx, with(info, 0, new PlutusData.ListData(inputs)));
+    }
+
+    /** {@code ctx} with the mint replaced by {@code v} (raw data, as given). */
+    static PlutusData withMint(PlutusData ctx, PlutusData v) {
+        return withTxInfo(ctx, with(txInfo(ctx), 4, v));
+    }
+
+    // ------------------------------------------------------------------ Feed transactions (accepted as built)
+
+    static PlutusData state(long price) {
+        return AikenEvaluationOrderTest.state(BigInteger.valueOf(price));
+    }
+
+    static TxOut walletOut(byte[] key, long lovelace, OutputDatum datum) {
+        return new TxOut(new Address(new Credential.PubKeyCredential(new PubKeyHash(key)), Optional.empty()),
+                Value.lovelace(BigInteger.valueOf(lovelace)), datum, Optional.empty());
+    }
+
+    static TxOut walletOut() {
+        return walletOut(PUBLISHER, 2_000_000, new OutputDatum.NoOutputDatum());
+    }
+
+    /** Post (price 10 to 5) signed by the publisher; outputs: the continuing state, then {@code more}. */
+    static PlutusData post(TxOut... more) {
+        PlutusData datum = state(10), next = state(5);
+        var sb = ScriptContextTestBuilder.spending(OWN, datum).redeemer(PlutusData.constr(0, PlutusData.integer(5)))
+                .input(new TxInInfo(OWN, AikenEvaluationOrderTest.stateOut(datum, LOVELACE)))
+                .output(AikenEvaluationOrderTest.stateOut(next, LOVELACE))
+                .signer(new PubKeyHash(PUBLISHER));
+        for (TxOut o : more) sb.output(o);
+        return sb.buildPlutusData();
+    }
+
+    /** Close (amount 1) by the publisher: the instance burned, its whole balance paid to the publisher (output 0). */
+    static PlutusData close(long paid) {
+        PlutusData datum = state(10);
+        PlutusData ctx = PlutusData.constr(0, b(PUBLISHER), PlutusData.integer(0), PlutusData.integer(LOVELACE),
+                PlutusData.integer(T0), PlutusData.integer(T0.add(WINDOW)));
+        PlutusData tag = PlutusData.constr(0, b(OWN.txId().hash()), PlutusData.integer(OWN.index()));
+        return ScriptContextTestBuilder.spending(OWN, datum).redeemer(PlutusData.constr(1, PlutusData.integer(1), ctx))
+                .input(new TxInInfo(OWN, AikenEvaluationOrderTest.stateOut(datum, LOVELACE)))
+                .output(walletOut(PUBLISHER, paid, new OutputDatum.OutputDatumInline(tag)))
+                .mint(Value.singleton(new PolicyId(POLICY), new TokenName(ID), BigInteger.ONE.negate()))
+                .validRange(new Interval(new IntervalBound(new IntervalBoundType.Finite(T0), true),
+                        new IntervalBound(new IntervalBoundType.Finite(T0.add(WINDOW)), false)))
+                .signer(new PubKeyHash(PUBLISHER))
+                .buildPlutusData();
+    }
+
+    /** Create (price 5), the seed spent; outputs: the new state, then {@code more}. */
+    static PlutusData create(TxOut... more) {
+        byte[] id = AikenEvaluationOrderTest.seededId();
+        PlutusData seed = PlutusData.constr(0, b(SEED.txId().hash()), PlutusData.integer(SEED.index()));
+        var sb = ScriptContextTestBuilder.minting(new PolicyId(POLICY))
+                .redeemer(PlutusData.constr(0, seed, b(PUBLISHER), PlutusData.integer(5)))
+                .input(new TxInInfo(SEED, walletOut(PUBLISHER, 10_000_000, new OutputDatum.NoOutputDatum())))
+                .mint(Value.singleton(new PolicyId(POLICY), new TokenName(id), BigInteger.ONE))
+                .output(new TxOut(AikenEvaluationOrderTest.stateAddress(), Value.lovelace(BigInteger.valueOf(MIN_ADA))
+                        .merge(Value.singleton(new PolicyId(POLICY), new TokenName(id), BigInteger.ONE)),
+                        new OutputDatum.OutputDatumInline(state(5)), Optional.empty()));
+        for (TxOut o : more) sb.output(o);
+        return sb.buildPlutusData();
+    }
+
+    /** Burns the instance (the mint purpose's BurnInstance). */
+    static PlutusData burn() {
+        return ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(PlutusData.constr(1))
+                .mint(Value.singleton(new PolicyId(POLICY), new TokenName(ID), BigInteger.ONE.negate()))
+                .buildPlutusData();
+    }
+
+    @Test
+    void theBaseTransactions_asTheLedgerWritesThem_areAcceptedByBoth() {
+        same(post(walletOut()), true);
+        same(close(LOVELACE), true);
+        same(create(walletOut()), true);
+        same(burn(), true);
+        // The fixtures' values are canonical: rebuilt as raw data, nothing changes.
+        assertEquals(value(ada(LOVELACE), policy(POLICY, token(ID, 1))), outputValue(post(), 0));
+        same(withOutputValue(post(walletOut()), 1, value(ada(2_000_000))), true);
+        same(withMint(close(LOVELACE), value(policy(POLICY, token(ID, -1)))), true);
+    }
+
+    // ------------------------------------------------------------------ thread-token carriers (uniqueOutputWith)
+
+    @Test
+    void aSecondThreadTokenCarrier_placedAfterALargerPolicy_isRefusedByBoth() {
+        // uniqueOutputWith reads each output's thread token by key (ValuesLib._assetOf): JuLC counts two carriers and
+        // fails. The stdlib's sorted lookup stopped at the larger policy, missed the second carrier, and Aiken accepted.
+        same(withOutputValue(post(walletOut()), 1, value(ada(2_000_000), policy(HIGH, token(TN, 1)), policy(POLICY, token(ID, 1)))),
+                false);
+        // The same carrier in the ledger's order: both refuse.
+        same(withOutputValue(post(walletOut()), 1, value(ada(2_000_000), policy(POLICY, token(ID, 1)), policy(HIGH, token(TN, 1)))),
+                false);
+        // An output out of order that carries no thread token changes nothing: both accept.
+        same(withOutputValue(post(walletOut()), 1, value(ada(2_000_000), policy(HIGH, token(TN, 1)), policy(LOW, token(TN, 1)))),
+                true);
+    }
+
+    @Test
+    void aCreate_withASecondCarrierPlacedAfterALargerPolicy_isRefusedByBoth() {
+        byte[] id = AikenEvaluationOrderTest.seededId();
+        same(withOutputValue(create(walletOut()), 1, value(ada(2_000_000), policy(HIGH, token(TN, 1)), policy(POLICY, token(id, 1)))),
+                false);
+        same(withOutputValue(create(walletOut()), 1, value(ada(2_000_000), policy(POLICY, token(id, 1)), policy(HIGH, token(TN, 1)))),
+                false);
+    }
+
+    // ------------------------------------------------------------------ own-policy mints (mintsExactlyOne, onlyBurns, burned)
+
+    @Test
+    void anOwnPolicyMint_placedAfterALargerPolicy_getsTheSameVerdictFromBoth() {
+        byte[] id = AikenEvaluationOrderTest.seededId();
+        // mintsExactlyOne reads the policy's mint by key (ledgerTokensOf): JuLC sees (id, 1) and accepts the create. The
+        // stdlib's sorted lookup stopped at the larger policy, saw no own mint, and Aiken refused.
+        same(withMint(create(), value(policy(HIGH, token(TN, 1)), policy(POLICY, token(id, 1)))), true);
+        // A second own-policy token placed after the larger policy is seen by both (the same token map): both refuse.
+        same(withMint(create(), value(policy(HIGH, token(TN, 1)), policy(POLICY, token(id, 1), token(TN, 1)))), false);
+        // Nothing of the own policy minted: both refuse.
+        EvalResult j = same(withMint(create(), value(policy(HIGH, token(TN, 1)), policy(LOW, token(id, 1)))), false);
+        assertTrue(j.traces().contains("create: mintOk"), j.traces().toString());
+    }
+
+    @Test
+    void anOwnPolicyBurn_placedAfterALargerPolicy_getsTheSameVerdictFromBoth() {
+        // onlyBurns (the burn arm) and the destroy's burned check read the mint by key: JuLC sees the burn and accepts. The
+        // stdlib's sorted lookups missed it, and Aiken refused both.
+        same(withMint(burn(), value(policy(HIGH, token(TN, 1)), policy(POLICY, token(ID, -1)))), true);
+        same(withMint(burn(), value(policy(HIGH, token(TN, 1)), policy(POLICY, token(ID, -1), token(TN, 1)))), false);
+        same(withMint(close(LOVELACE), value(policy(HIGH, token(TN, 1)), policy(POLICY, token(ID, -1)))), true);
+        // Not burned (only another policy's token): both refuse, tracing burned.
+        EvalResult j = same(withMint(close(LOVELACE), value(policy(HIGH, token(ID, -1)))), false);
+        assertTrue(j.traces().contains("Close: burned"), j.traces().toString());
+    }
+
+    // ------------------------------------------------------------------ lovelace (lovelaceOf)
+
+    @Test
+    void aPayoutsLovelace_placedAfterAPolicy_getsTheSameVerdictFromBoth() {
+        // paidTo reads lovelace by key (ValuesLib.lovelaceOf): JuLC finds it and accepts. The stdlib's lovelace_of read
+        // only the first entry, and Aiken refused.
+        same(withOutputValue(close(LOVELACE), 0, value(policy(LOW, token(TN, 1)), ada(LOVELACE))), true);
+        // Short by one lovelace: both refuse, tracing paid.
+        EvalResult j = same(withOutputValue(close(LOVELACE), 0, value(policy(LOW, token(TN, 1)), ada(LOVELACE - 1))), false);
+        assertTrue(j.traces().contains("Close: paid"), j.traces().toString());
+    }
+
+    @Test
+    void theOwnInputsLovelace_placedAfterThePolicy_getsTheSameVerdictFromBoth() {
+        // inLovelace reads the own input's lovelace by key: JuLC finds the balance the Ctx states and accepts the close.
+        // The stdlib's lovelace_of read 0, and Aiken refused (the Ctx's balance is not 0).
+        same(withInputValue(close(LOVELACE), 0, value(policy(POLICY, token(ID, 1)), ada(LOVELACE))), true);
+        // The action continues from the lovelace read by key as well: both accept.
+        same(withInputValue(post(), 0, value(policy(POLICY, token(ID, 1)), ada(LOVELACE))), true);
+    }
+}

@@ -807,7 +807,7 @@ public final class AikenValidatorGenerator {
         sb.append("  // Only a UTxO holding an instance token can be spent; anything else is junk (I10).\n");
         sb.append("  let id = instance.id_of(own.output.value, policy)\n");
         sb.append("  ").append(force("id")).append("\n");
-        if (used.contains("in_lovelace")) sb.append("  let in_lovelace = assets.lovelace_of(own.output.value)\n");
+        if (used.contains("in_lovelace")) sb.append("  let in_lovelace = instance.ledger_lovelace(own.output.value)\n");
         // As JuLC's `isInstanceToken(id) && on<Call>(r, (State) (Object) OutputLib.getInlineDatum(ownOut), …)`: the kind
         // first (an answer of False, untraced), then the datum (none, or a hash, fails), then the arm (I8 order).
         var arm = new StringBuilder();
@@ -851,7 +851,7 @@ public final class AikenValidatorGenerator {
                 // `isInstanceToken(id) && on<Call>(…)` does (I8 order).
                 a.covered(id);
             } else if (id.equals("burned")) {
-                twin = "assets.quantity_of(self.mint, policy, id) == -1";
+                twin = "instance.ledger_quantity(self.mint, policy, id) == -1";
             } else if (id.equals("paid")) {
                 twin = "payout.paid(self.outputs, own_ref, payouts)";
             } else if (id.equals("payouts:result") && t.returns() == TransitionIR.Returns.RESULT) {
