@@ -31,10 +31,11 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * project ({@code build/aiken/project-<random>}, the one the processor built) with one check switched off, rebuilt with the pinned
  * compiler in a temporary copy:
  * <ul>
- *   <li><b>conjunct</b>: one conjunct of a validator arm's {@code and { … }} (or a one-check arm, the burn) replaced by
- *       {@code True}: every check of ValidatorGenerator's recorded list the generator emitted as a conjunct, named by its
- *       identifier ({@code Vault spend:Close allocated:in+received}; {@link AikenCheckIds}). The arm's other recorded
- *       checks are its bindings ({@code ownInput}, {@code instanceId}, {@code inlineDatum}, {@code uniqueOutput},
+ *   <li><b>conjunct</b>: one validator check switched off where it is computed (its forced {@code let ok__N = <check>}
+ *       becomes {@code = True}): every check of ValidatorGenerator's recorded list the generator emitted as a check, named
+ *       by its identifier ({@code Vault spend:Close allocated:in+received}; {@link AikenCheckIds}), and the spend
+ *       dispatch's kind test ({@code if instance.is_instance_token(id)} becomes {@code if True}). The arm's other
+ *       recorded checks are its bindings ({@code ownInput}, {@code instanceId}, {@code inlineDatum}, {@code uniqueOutput},
  *       {@code run:*}, {@code payouts:result}: an {@code expect} or a failing {@code let}), not mutated here;</li>
  *   <li><b>support</b>: one check inside the support library ({@code lib/joust/{context,instance,payout,time}.ak}, #234
  *       review D1, C7): every conjunct of an {@code and { … }}, every operand of an {@code &&}, each branch of a
@@ -111,17 +112,32 @@ class AikenMutationTest {
     /** The recorded checks an arm emits as bindings (an expect or a failing let), not as conjuncts. */
     static final Pattern BINDINGS = Pattern.compile("ownInput|instanceId|inlineDatum|uniqueOutput|run:\\w+|payouts:result");
 
-    /** The conjunct lines of a validator source (every line of an and-block, and one-check arms), in order. */
-    static String[] conjunctLines(String source) {
-        var out = new ArrayList<String>();
-        boolean inside = false;
-        for (String l : source.split("\n", -1)) {
-            String s = l.strip();
-            if (s.equals("and {")) inside = true;
-            else if (inside && s.equals("}")) inside = false;
-            else if (inside || l.matches("^\\s*\\w+(?: \\{.*\\})? -> \\w[\\w.]*\\(.*\\)\\s*$")) out.add(s);
+    /** A check's forced binding (#230's I8 order): {@code let ok__N = <the check>}, then {@code expect j__seq(ok__N)}. */
+    static final Pattern CHECK = Pattern.compile("^(\\s*let (ok__\\d+) = )(.+)$");
+    /** The dispatch's kind test, once for every spend arm, before the datum is read. */
+    static final Pattern KIND = Pattern.compile("^(\\s*if )instance\\.is_instance_token\\(id\\)( \\{)$");
+
+    /** Per arm (as {@link #armOf} names them), each forced check's binding name and its trace name in a traced source. */
+    static Map<String, Map<String, String>> traceNames(String traced) {
+        var out = new LinkedHashMap<String, Map<String, String>>();
+        Pattern name = Pattern.compile("debug\\.check\\((ok__\\d+), @\"([^\"]*)\"\\)");
+        String[] where = {"?", "?"};
+        for (String l : traced.split("\n", -1)) {
+            armOf(l, where);
+            Matcher m = name.matcher(l);
+            if (m.find()) out.computeIfAbsent(where[1], k -> new LinkedHashMap<>()).put(m.group(1), m.group(2));
         }
-        return out.toArray(String[]::new);
+        return out;
+    }
+
+    static final Pattern ARM = Pattern.compile("^\\s*(?:(mint|spend)\\(|(?:let )?(\\w+)(?: \\{.*\\})?(?: -> \\{| = redeemer)$)");
+
+    /** Tracks the section (where[0]) and the arm (where[1], {@code mint:CreateInstance}, {@code spend:Increment}). */
+    static void armOf(String line, String[] where) {
+        Matcher a = ARM.matcher(line);
+        if (!a.find()) return;
+        if (a.group(1) != null) where[0] = a.group(1);
+        else where[1] = where[0] + ":" + (where[0].equals("spend") && a.group(2).startsWith("Call") ? a.group(2).substring(4) : a.group(2));
     }
 
     @Test
@@ -131,7 +147,7 @@ class AikenMutationTest {
         var contracts = new ArrayList<>(AikenParityTest.CONTRACTS);
         contracts.addAll(AikenLegs.PROBES);
         var mutants = enumerate(contracts);
-        System.out.println("[aiken mutants] " + mutants.size() + " mutants: " + count(mutants, Kind.CONJUNCT) + " validator conjuncts, "
+        System.out.println("[aiken mutants] " + mutants.size() + " mutants: " + count(mutants, Kind.CONJUNCT) + " validator checks, "
                 + count(mutants, Kind.SUPPORT) + " support-library checks, " + count(mutants, Kind.REQUIRE) + " transition requires"
                 + (AikenLegs.TRACES ? " (traced validators, -t compact)" : ""));
 
@@ -276,70 +292,59 @@ class AikenMutationTest {
         var validators = new LinkedHashMap<String, String>();
         for (String c : contracts) validators.put(c, read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")));
 
-        // Validator conjuncts (and one-check arms), named by their check identifiers: the arm's emitted identifiers less
-        // its bindings, in order, as AikenValidatorGenerator emits them (regenerated here from the generated Java and the
-        // binding, and required to be the kept validator), cross-checked against the traced build's names.
+        // Validator checks, named by their check identifiers: each arm's forced `let ok__N = <check>` becomes `= True`
+        // (the check switched off where it is computed), in the order of the arm's emitted identifiers less its bindings,
+        // the dispatch's kind test and the empty conjunct (regenerated here from the generated Java and the binding, and
+        // required to be the kept validator), cross-checked against the traced build's names; and the dispatch's kind
+        // test, `if instance.is_instance_token(id)`, becomes `if True`.
         var generated = AikenCheckIds.generate(Path.of(AikenLegs.prop("joust.aiken.jsc")), Path.of(AikenLegs.prop("joust.aiken.emitted")));
-        Pattern arm = Pattern.compile("^\\s*(?:(mint|spend)\\(|(?:let )?(\\w+)(?: \\{.*\\})?(?: -> \\{?| = redeemer))");
-        Pattern oneCheck = Pattern.compile("^(\\s*\\w+(?: \\{.*\\})? -> )(\\w[\\w.]*\\(.*\\))\\s*$");
-        Pattern traceName = Pattern.compile("@\"([^\"]*)\"\\),$");
         for (var e : validators.entrySet()) {
             String c = e.getKey(), file = "validators/" + AikenParityTest.module(c) + ".ak";
             var g = generated.get(c);
             assertNotNull(g, c + ": AikenCheckIds found no contract");
             assertEquals(e.getValue(), AikenLegs.TRACES ? g.traced() : g.source(), c + ": the regenerated validator is the kept one");
-            var conjuncts = new LinkedHashMap<String, List<Integer>>();   // arm -> line numbers, in order
-            var oneLine = new LinkedHashMap<Integer, String>();           // a one-check arm's line -> its prefix
+            var checks = new LinkedHashMap<String, List<Integer>>();   // arm -> the lines of its forced checks, in order
             String[] lines = e.getValue().split("\n", -1);
-            String section = "?", where = "?";
-            boolean inside = false;
+            String[] where = {"?", "?"};
+            int kindLine = -1;
             for (int i = 0; i < lines.length; i++) {
-                String s = lines[i].strip();
-                Matcher a = arm.matcher(lines[i]);
-                if (!inside && a.find()) {
-                    if (a.group(1) != null) section = a.group(1);
-                    else where = section + ":" + (section.equals("spend") && a.group(2).startsWith("Call") ? a.group(2).substring(4) : a.group(2));
-                }
-                Matcher one = oneCheck.matcher(lines[i]);
-                if (!inside && one.matches()) {
-                    conjuncts.computeIfAbsent(where, k -> new ArrayList<>()).add(i);
-                    oneLine.put(i, one.group(1));
-                    continue;
-                }
-                if (s.equals("and {")) {
-                    inside = true;
-                    continue;
-                }
-                if (inside && s.equals("}")) {
-                    inside = false;
-                    continue;
-                }
-                if (inside) {
-                    if (!s.endsWith(",")) throw new IllegalStateException(file + ":" + (i + 1) + ": a conjunct over several lines: " + s);
-                    conjuncts.computeIfAbsent(where, k -> new ArrayList<>()).add(i);
+                armOf(lines[i], where);
+                if (KIND.matcher(lines[i]).matches()) {
+                    assertEquals(-1, kindLine, c + ": one kind test");
+                    kindLine = i;
+                } else if (CHECK.matcher(lines[i]).matches()) {
+                    checks.computeIfAbsent(where[1], k -> new ArrayList<>()).add(i);
                 }
             }
-            assertEquals(g.emitted().keySet(), conjuncts.keySet(), c + ": the arms");
-            String[] traced = conjunctLines(g.traced());
-            int t = 0;
-            for (var armLines : conjuncts.entrySet()) {
-                List<String> ids = g.emitted().get(armLines.getKey()).stream().filter(id -> !BINDINGS.matcher(id).matches()).toList();
-                assertEquals(ids.size(), armLines.getValue().size(), c + " " + armLines.getKey() + ": conjuncts " + armLines.getValue()
+            assertEquals(g.emitted().keySet(), checks.keySet(), c + ": the arms");
+            var traced = traceNames(g.traced());
+            boolean spends = false;
+            for (var armLines : checks.entrySet()) {
+                String arm = armLines.getKey();
+                spends |= arm.startsWith("spend:");
+                // The recorded checks emitted as checks: less the bindings, the dispatch's kind test and the empty conjunct.
+                List<String> ids = g.emitted().get(arm).stream()
+                        .filter(id -> !BINDINGS.matcher(id).matches() && !id.equals("kind:instance") && !id.equals("true")).toList();
+                assertEquals(ids.size(), armLines.getValue().size(), c + " " + arm + ": forced checks " + armLines.getValue()
                         + " for the checks " + ids);
                 for (int k = 0; k < ids.size(); k++) {
                     int i = armLines.getValue().get(k);
-                    String s = lines[i].strip(), id = c + " " + armLines.getKey() + " " + ids.get(k);
+                    Matcher m = CHECK.matcher(lines[i]);
+                    assertTrue(m.matches());
+                    String id = c + " " + arm + " " + ids.get(k);
                     // The traced build names the same check (traces are per JuLC local, which may cover several checks).
-                    Matcher tn = traceName.matcher(traced[t++]);
-                    if (tn.find()) {
-                        String byTrace = g.idByTrace().get(armLines.getKey()).get(tn.group(1));
-                        assertNotNull(byTrace, id + ": the traced build's name " + tn.group(1) + " is not recorded for the arm");
-                    }
-                    String mutated = oneLine.containsKey(i) ? replaceLine(lines, i, oneLine.get(i) + "True")
-                            : replaceLine(lines, i, lines[i].substring(0, lines[i].indexOf(s)) + "True,");
-                    String text = oneLine.containsKey(i) ? s.substring(oneLine.get(i).strip().length()).strip() : s.substring(0, s.length() - 1);
-                    out.add(new Mutant(Kind.CONJUNCT, id, file, mutated, List.of(c), text));
+                    String byName = traced.getOrDefault(arm, Map.of()).get(m.group(2));
+                    if (byName != null) assertNotNull(g.idByTrace().get(arm).get(byName),
+                            id + ": the traced build's name " + byName + " is not recorded for the arm");
+                    out.add(new Mutant(Kind.CONJUNCT, id, file, replaceLine(lines, i, m.group(1) + "True"), List.of(c), m.group(3)));
                 }
+            }
+            if (spends) {
+                assertTrue(kindLine >= 0, c + ": the spend dispatch tests the kind");
+                Matcher m = KIND.matcher(lines[kindLine]);
+                assertTrue(m.matches());
+                out.add(new Mutant(Kind.CONJUNCT, c + " spend kind:instance", file, replaceLine(lines, kindLine, m.group(1) + "True" + m.group(2)),
+                        List.of(c), "instance.is_instance_token(id)"));
             }
         }
 
