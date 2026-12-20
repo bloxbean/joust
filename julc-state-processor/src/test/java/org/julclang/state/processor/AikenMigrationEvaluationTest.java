@@ -109,8 +109,14 @@ class AikenMigrationEvaluationTest {
     /** D10: every generated conjunct of the four validators is killed by a vector above. */
     @AfterAll
     static void noSurvivingMutant() throws Exception {
-        // The migration arms: Adopt, the migrating destroy, and seedNotPrior in the create arm.
-        var scope = AikenMutants.arms("mint:Adopt", "spend:Upgrade").or(p -> p.contains("seed_of_previous"));
+        // The migration arms: Adopt, the migrating destroy (and the spend's kind guard), and seedNotPrior in the create arm, by
+        // its stable id (review r3 C20: its point is a forced local, ok__N, which a text match never selected).
+        var scope = AikenMutants.arms("mint:Adopt", "spend:Upgrade").or(p -> p.equals("mint:CreateInstance: seedNotPrior"));
+        // The spend's instance-kind guard, killed by an upgrade whose state token is 29 bytes (an object's length).
+        AikenMutants.assertKilled(elder, "Elder", true, AikenMutants.vectors(elderAiken), java.util.Set.of("kind:spend: kind.instance"));
+        AikenMutants.assertKilled(heir, "Heir", true, AikenMutants.vectors(heirAiken), java.util.Set.of("mint:CreateInstance: seedNotPrior"), "elder");
+        AikenMutants.assertKilled(settler, "Settler", true, AikenMutants.vectors(settlerAiken), java.util.Set.of("mint:CreateInstance: seedNotPrior"),
+                "drifter");
         // Upgrade pays nothing (Payouts.none()), so its payouts are paid in every context.
         AikenMutants.assertNoSurvivor(elder, "Elder", true, AikenMutants.vectors(elderAiken), scope,
                 java.util.Set.of("spend:Upgrade: ok__5"));
@@ -198,6 +204,9 @@ class AikenMigrationEvaluationTest {
         same(elderJulc, elderAiken, null, upgrade(HEIR, successorOut(HEIR, IN), 1, -1, ADMIN), true, true);
         // More lovelace than the instance held is still allocated.
         same(elderJulc, elderAiken, null, upgrade(HEIR, successorOut(HEIR, IN + 1), 1, -1, ADMIN), true, true);
+        // Review r3 C20: the same upgrade with the state token 29 bytes long wherever it is named: not an instance (I21).
+        same(elderJulc, elderAiken, null, AikenMutants.swap(upgrade(HEIR, successorOut(HEIR, IN), 1, -1, ADMIN), PRIOR_ID,
+                AikenEvaluationOrderTest.fill(29, 0x4F)), false, true);
         refused(elderJulc, elderAiken, null, upgrade(HEIR, successorOut(HEIR, IN), 1, -1, BOB), "Upgrade: signed_admin");
         // Only the signature (the caller is the signer), or only the Ctx (another balance), is wrong.
         refused(elderJulc, elderAiken, null, upgrade(HEIR, successorOut(HEIR, IN), 1, -1, BOB, ctx(BOB, 0, IN)), "Upgrade: signed_admin");
@@ -258,6 +267,38 @@ class AikenMigrationEvaluationTest {
     void adoptCase(long needed, PlutusData redeemer, TxOut prior, long mint, long burn, TxOut out, byte[] signer, boolean ok, String trace) {
         if (ok) same(heirJulc, heirAiken, heirParams(needed), adopt(redeemer, prior, mint, burn, out, signer), true, true);
         else refused(heirJulc, heirAiken, heirParams(needed), adopt(redeemer, prior, mint, burn, out, signer), trace);
+    }
+
+    /**
+     * #244 r3 V105 (Fable): the params-at-create I8 entry, at an adoption. Heir's params with a malformed quorum, one position
+     * per row: both refuse; where the traces differ, JuLC fails untraced (its paramsQuorum reads the keys) and Aiken answers
+     * with the adopt arm's key (the I8 entry, to be named for adopt as for create). The rows and their traces are printed.
+     */
+    @Test
+    void adopt_paramsWithAMalformedQuorum_theParamsAtCreateEntry() {
+        TxOut p = prior(elderState(HEIR, 3));
+        TxOut good = adopted(heirState(ADMIN, 3, 5), IN);
+        PlutusData ctx = adopt(adoptRedeemer(5, ADMIN), p, 1, -1, good, ADMIN);
+        var rows = new java.util.LinkedHashMap<String, PlutusData>();
+        rows.put("a key an integer", PlutusData.constr(0, b(ELDER), PlutusData.list(b(K1), i(0)), i(1)));
+        rows.put("a key of 27 bytes", PlutusData.constr(0, b(ELDER), PlutusData.list(b(K1), b(AikenEvaluationOrderTest.fill(27, 0x12))), i(1)));
+        rows.put("the keys descending", PlutusData.constr(0, b(ELDER), PlutusData.list(b(K2), b(K1)), i(1)));
+        rows.put("a key twice", PlutusData.constr(0, b(ELDER), PlutusData.list(b(K1), b(K1)), i(1)));
+        rows.put("the quorum zero", PlutusData.constr(0, b(ELDER), PlutusData.list(b(K1), b(K2)), i(0)));
+        rows.put("the keys not a list", PlutusData.constr(0, b(ELDER), i(0), i(1)));
+        int differ = 0;
+        for (var e : rows.entrySet()) {
+            EvalResult j = AikenRawContextGate.evaluate(heirJulc, e.getValue(), ctx), a = AikenRawContextGate.evaluate(heirAiken, e.getValue(), ctx);
+            System.out.println("[V105] adopt, " + e.getKey() + ": JuLC " + j.isSuccess() + j.traces() + " / Aiken " + a.isSuccess() + a.traces());
+            assertFalse(j.isSuccess(), e.getKey() + ": JuLC " + j);
+            assertFalse(a.isSuccess(), e.getKey() + ": Aiken " + a);
+            if (!j.traces().equals(a.traces())) {
+                differ++;
+                assertEquals(List.of(), j.traces(), e.getKey());
+                assertEquals(List.of("adopt: paramsQuorum_0"), a.traces(), e.getKey());
+            }
+        }
+        System.out.println("[V105] adopt: " + differ + " of " + rows.size() + " rows differ in their traces");
     }
 
     @Test

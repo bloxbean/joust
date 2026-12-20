@@ -185,8 +185,93 @@ class AikenGovernanceDecodeTest {
         both(w(voting(id(1), YES, id(2), PlutusData.constr(3))), false);
         // Not a constructor at all, and an action id of another shape.
         both(w(voting(id(1), i(1))), false);
+        // An action id of another shape (a field more; review r3 C19), JuLC's verdict pinned too: W's method never reads the
+        // id, and JuLC keys its votes loop on it with equalsData only, so it accepts; Aiken decodes this voter's action ids
+        // (D12 class 4, unreachable: the ledger writes a GovernanceActionId) and refuses untraced.
         var v = w(voting(PlutusData.constr(0, i(1), i(0)), YES));
+        assertTrue(v.julc().isSuccess(), "JuLC never reads the action id: " + v);
         assertFalse(v.aiken().isSuccess(), "an action id of another shape: " + v);
+        assertEquals(List.of(), v.aiken().traces(), "Aiken's decode refuses untraced: " + v);
+    }
+
+    // ------------------------------------------------------------------ V106: malformed params on emitted handlers
+
+    /**
+     * Review r3 V106 (Fable): the hand-written purpose fixtures (Rewarder, Staked) have no {@code #params:} entry check, so their
+     * Aiken twins trace a check name where JuLC fails untraced. On {@code .jsc}-built handlers (Guardrail's propose, W's vote)
+     * the emitted entry decode answers first: a malformed field the branch reads is refused by both with the same traces; one
+     * it never reads is refused by Aiken alone (D12 class 5), each such row named.
+     */
+    @Test
+    void v106_malformedParams_onEmittedHandlers_sameVerdictsAndTraces() {
+        PlutusData okG = proposing(procedure(PlutusData.constr(0, b(OTHER)), INFO));
+        PlutusData okW = voting(id(1), YES);
+        both(run(built.julc("Guardrail"), built.aiken("Guardrail"), G_PARAMS, okG), true);
+        both(run(built.julc("W"), built.aiken("W"), W_PARAMS, okW), true);
+        var rows = new java.util.LinkedHashMap<String, Object[]>();
+        rows.put("Guardrail payee = I 2000000", new Object[]{"Guardrail", PlutusData.constr(0, i(2_000_000), i(100)), okG});
+        rows.put("Guardrail cap bytes", new Object[]{"Guardrail", PlutusData.constr(0, b(PAYEE), b(PAYEE)), okG});
+        rows.put("Guardrail field 1 dropped", new Object[]{"Guardrail", PlutusData.constr(0, b(PAYEE)), okG});
+        rows.put("Guardrail a field more", new Object[]{"Guardrail", PlutusData.constr(0, b(PAYEE), i(100), i(0)), okG});
+        rows.put("Guardrail params I 0", new Object[]{"Guardrail", i(0), okG});
+        rows.put("W council I 0", new Object[]{"W", PlutusData.constr(0, i(0), i(1)), okW});
+        rows.put("W council with a junk key", new Object[]{"W", PlutusData.constr(0, PlutusData.list(b(K1), i(5)), i(1)), okW});
+        rows.put("W quorum bytes", new Object[]{"W", PlutusData.constr(0, PlutusData.list(b(K1)), b(K1)), okW});
+        rows.put("W field 1 dropped", new Object[]{"W", PlutusData.constr(0, PlutusData.list(b(K1))), okW});
+        // D12 class 5 (refuse-more): a params field the branch never reads, malformed. JuLC's handler has no params entry check,
+        // so it accepts; Aiken's emitted entry decode of the params refuses (untraced, or #params: for a Key's length).
+        // Only fields this vector's branch does not read may be here (Guardrail's info action reads the payee only).
+        var unread = java.util.Set.of("Guardrail cap bytes", "Guardrail field 1 dropped", "Guardrail a field more");
+        var lines = new java.util.ArrayList<String>();
+        var classFive = new java.util.TreeSet<String>();
+        for (var e : rows.entrySet()) {
+            String contract = (String) e.getValue()[0];
+            Verdicts v = run(built.julc(contract), built.aiken(contract), (PlutusData) e.getValue()[1], (PlutusData) e.getValue()[2]);
+            if (v.aiken().isSuccess()) {
+                // A field more: both decodes read the fields they know (Aiken's params decode keeps the record's arity open).
+                assertTrue(v.julc().isSuccess(), e.getKey() + ": Aiken accepts alone (I2): " + v);
+                assertEquals(v.julc().traces(), v.aiken().traces(), e.getKey());
+                lines.add(e.getKey() + ": both accept");
+            } else if (v.julc().isSuccess()) {
+                assertTrue(unread.contains(e.getKey()), e.getKey() + ": JuLC accepts a malformed field its branch reads: " + v);
+                classFive.add(e.getKey());
+                lines.add(e.getKey() + ": JuLC accepts / Aiken refuses " + v.aiken().traces() + " (class 5)");
+            } else {
+                assertEquals(v.julc().traces(), v.aiken().traces(), e.getKey() + ": the same traces: " + v);
+                lines.add(e.getKey() + ": both refuse " + v.julc().traces());
+            }
+        }
+        System.out.println("[V106]\n" + String.join("\n", lines));
+        assertTrue(classFive.contains("Guardrail cap bytes"), "the class-5 witness: " + classFive);
+    }
+
+    /**
+     * Review r3 C24 (Codex), class 5 on compiled validators, one malformed position per vector: Guardrail's params with a
+     * 27-byte payee (a Key), on otherwise canonical proposals. A hard fork never reads the payee; an info action reads it
+     * (and compares it with the return credential as data, unequal). JuLC accepts both: its handler has no params entry
+     * check. Aiken's emitted entry check refuses both with {@code #params:propose0.0} (D12 class 5: a deployment's params,
+     * checked when the handler starts; the Key's length is a value rule of the params type). Pinned.
+     */
+    @Test
+    void c24_aShortParamsKey_isCheckedAtEntry_byAiken_whateverTheBranchReads() {
+        PlutusData shortPayee = PlutusData.constr(0, b(AikenEvaluationOrderTest.fill(27, 0x0E)), i(100));
+        PlutusData hardFork = PlutusData.constr(1, PlutusData.constr(1), PlutusData.constr(0, i(10), i(0)));
+        PlutusData fork = proposing(procedure(PlutusData.constr(0, b(OTHER)), hardFork));
+        PlutusData info = proposing(procedure(PlutusData.constr(0, b(OTHER)), INFO));
+        Program j = built.julc("Guardrail"), a = built.aiken("Guardrail");
+        both(run(j, a, G_PARAMS, fork), true);
+        both(run(j, a, G_PARAMS, info), true);
+        var rows = new java.util.LinkedHashMap<String, PlutusData>();
+        rows.put("a hard fork (payee unread)", fork);
+        rows.put("an info action (payee read)", info);
+        for (var row : rows.entrySet()) {
+            Verdicts v = run(j, a, shortPayee, row.getValue());
+            assertTrue(v.julc().isSuccess(), row.getKey() + ": " + v);
+            assertEquals(List.of(), v.julc().traces(), row.getKey());
+            assertFalse(v.aiken().isSuccess(), row.getKey() + ": " + v);
+            assertEquals(List.of("#params:propose0.0"), v.aiken().traces(), row.getKey() + ": " + v);
+            System.out.println("[C24 class 5] " + row.getKey() + ": JuLC accepts / Aiken " + v.aiken().traces());
+        }
     }
 
     // ------------------------------------------------------------------ C11: duplicate action ids (Staked: only Yes)

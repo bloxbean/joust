@@ -3,6 +3,7 @@ package org.julclang.state.processor;
 import org.julclang.core.PlutusData;
 import org.julclang.core.Program;
 import org.julclang.state.testkit.RawContexts;
+import org.julclang.state.testkit.RawContextsExtra;
 import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
 import org.junit.jupiter.api.extension.AfterAllCallback;
@@ -110,11 +111,15 @@ final class AikenRawContextGate {
     private static void gate(Program julc, Program aiken, PlutusData params, PlutusData ctx) {
         String test = testClass();
         String arm = arm(ctx);
-        if (!DONE.add(System.identityHashCode(julc) + "/" + System.identityHashCode(aiken) + " " + arm)) return;
+        // Once per pair, params and arm: params decide which checks run (a governor's script credential hashes the script
+        // info, a key's signature does not; review r3 C15 went unreached when only the first params of an arm were edited).
+        if (!DONE.add(System.identityHashCode(julc) + "/" + System.identityHashCode(aiken) + " " + Objects.hashCode(params) + " " + arm)) return;
         int[] t = TALLY.computeIfAbsent(test, k -> new int[4]);
         var problems = new ArrayList<String>();
         int edits = 0, equal = 0, refuseMore = 0;
-        for (RawContexts.Variant v : RawContexts.variants(ctx)) {
+        var variants = new ArrayList<>(RawContexts.variants(ctx));
+        variants.addAll(RawContextsExtra.variants(ctx));   // the families #244's review r3 found unreached (C14, C15)
+        for (RawContexts.Variant v : variants) {
             PlutusData e = v.edit().apply(ctx, k -> k);
             boolean j = (params == null ? ValidatorTest.evaluate(julc, e) : ValidatorTest.evaluate(julc, params, e)).isSuccess();
             EvalResult ar = params == null ? ValidatorTest.evaluate(aiken, e) : ValidatorTest.evaluate(aiken, params, e);
@@ -153,6 +158,25 @@ final class AikenRawContextGate {
      * </ul>
      */
     static String refuseMoreClass(RawContexts.Variant v, PlutusData context) {
+        var sc0 = (PlutusData.ConstrData) context;
+        // D12 class 4 (#244 r3 V105's positions): what the ledger builds for a Publish, Vote or Propose purpose, decoded by the
+        // Aiken handler at entry where JuLC reads only what its method reads: the script info's argument (the certificate,
+        // the voter, the proposal procedure) and this voter's action ids.
+        var si = java.util.regex.Pattern.compile("^script info \\(purpose ([345])\\): field (\\d+) with a field more$").matcher(v.name());
+        if (v.list().equals("script info") && si.matches()) {
+            int purpose = Integer.parseInt(si.group(1)), field = Integer.parseInt(si.group(2));
+            if (field == (purpose == 4 ? 0 : 1)) return "D12 class 4: the script info's argument, decoded at entry";
+            return null;
+        }
+        var va = java.util.regex.Pattern.compile("^voter (\\d+)'s action id (\\d+) with a field more$").matcher(v.name());
+        if (v.list().equals("votes") && va.matches()) {
+            var info0 = (PlutusData.ConstrData) sc0.fields().get(0);
+            var votes = (PlutusData.MapData) info0.fields().get(12);
+            PlutusData voter = votes.entries().get(Integer.parseInt(va.group(1))).key();
+            var scriptInfo = (PlutusData.ConstrData) sc0.fields().get(2);
+            boolean own = scriptInfo.tag() == 4 && scriptInfo.fields().get(0).equals(voter);
+            return own ? "D12 class 4: this voter's action ids, decoded at entry" : null;
+        }
         var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag 3|field replaced by .*)$")
                 .matcher(v.name());
         if (!m.matches()) return null;

@@ -353,28 +353,34 @@ class AikenPurposeGovernorsEvaluationTest {
         shapes.put("not a constructor", i(0));
         var lines = new java.util.ArrayList<String>();
         var accepted = new java.util.TreeSet<String>();
-        // Unreachable refuse-more (pr-notes, "certificates"): the script info's certificate is built by the ledger, so
-        // its shape is always TxCert's. Aiken decodes it as JOUST's TxCert with a typed expect (F19), which checks the
-        // field count and the nested Credential, Delegatee and Option; JuLC decodes the arm's primitive fields only and
-        // keeps record-typed ones as data. Each: JuLC's verdict and trace pinned, Aiken refuses without a trace.
-        var refuseMore = new java.util.LinkedHashMap<String, String>();
-        refuseMore.put("tag 2 [cred, None]", "certify: allowed");
-        refuseMore.put("tag 5 [cred, None]", "certify: allowed");
-        refuseMore.put("RegStaking, credential script, extra field", null);
-        refuseMore.put("UpdateDRep, credential script, extra field", "certify: allowed");
-        refuseMore.put("RegStaking, deposit an int", null);
-        refuseMore.put("RegStaking, extra field", null);
-        refuseMore.put("DelegStaking, delegatee an int", "certify: allowed");
-        refuseMore.put("UpdateDRep, extra field", "certify: allowed");
+        // The script info's certificate is built by the ledger (transTxCert), so its shape is always TxCert's. Aiken decodes
+        // it as JOUST's TxCert with a typed expect (F19), which checks the field count and the nested Credential, Delegatee
+        // and Option; JuLC decodes the arm's primitive fields only and keeps record-typed ones as data. Two kinds of shape
+        // differ, kept apart (review r3 C19):
+        // - refuseMore: JuLC accepts, Aiken refuses (refuse-more item 11, unreachable). JuLC's verdict pinned.
+        // - tracesDiffer: both refuse, but JuLC runs the method on the lazily read certificate and traces `certify: allowed`
+        //   where Aiken's decode fails untraced: class 4 crossed with a failing check (#244 r3 V105/C19: the I8 crossed
+        //   exception extended to class 4 in the ADR's next revision). Pinned here so that any change to it is seen.
+        var refuseMore = new java.util.LinkedHashSet<String>(List.of(
+                "RegStaking, credential script, extra field",
+                "RegStaking, deposit an int",
+                "RegStaking, extra field"));
+        var tracesDiffer = new java.util.LinkedHashSet<String>(List.of(
+                "tag 2 [cred, None]",
+                "tag 5 [cred, None]",
+                "UpdateDRep, credential script, extra field",
+                "DelegStaking, delegatee an int",
+                "UpdateDRep, extra field"));
         for (var e : shapes.entrySet()) {
             PlutusData ctx = withScriptInfo(base, PlutusData.constr(3, i(1), e.getValue()));
-            if (refuseMore.containsKey(e.getKey())) {
+            if (refuseMore.contains(e.getKey()) || tracesDiffer.contains(e.getKey())) {
                 EvalResult j = AikenRawContextGate.evaluate(julc, KEY, ctx), a = AikenRawContextGate.evaluate(aiken, KEY, ctx);
-                String t = refuseMore.get(e.getKey());
-                assertEquals(t == null, j.isSuccess(), e.getKey() + ": JuLC " + j);
-                assertEquals(t == null ? List.of() : List.of(t), j.traces(), e.getKey() + ": JuLC's traces");
+                boolean more = refuseMore.contains(e.getKey());
+                assertEquals(more, j.isSuccess(), e.getKey() + ": JuLC " + j);
+                assertEquals(more ? List.of() : List.of("certify: allowed"), j.traces(), e.getKey() + ": JuLC's traces");
                 assertTrue(!a.isSuccess() && a.traces().isEmpty(), e.getKey() + ": Aiken " + a);
-                lines.add(e.getKey() + ": JuLC " + j.isSuccess() + j.traces() + " / Aiken refuses (unreachable)");
+                lines.add(e.getKey() + ": JuLC " + j.isSuccess() + j.traces() + " / Aiken refuses untraced ("
+                        + (more ? "refuse-more 11" : "both refuse, crossed class 4") + ")");
             } else {
                 lines.add(agree(e.getKey(), KEY, ctx, accepted));
             }
