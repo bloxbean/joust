@@ -811,6 +811,27 @@ final class AikenEmitter {
         return holdsValue(t, new HashSet<>());
     }
 
+    /**
+     * Whether equality of {@code t} needs the generated structural comparison instead of {@code ==} on the data: it holds a
+     * Value (compared as values, D6) or a credential or an address (compared as JuLC's {@code AddressAdapter} compares them,
+     * with tag dispatch: {@code jaddr.same_credential}, {@code jaddr.same_address}; #236, the author's address helpers).
+     */
+    boolean structural(Ty t) {
+        return structural(t, new HashSet<>());
+    }
+
+    private boolean structural(Ty t, Set<String> seen) {
+        return switch (t) {
+            case Ty.Ledger l -> l.equals(Ty.VALUE) || l.equals(Ty.ADDRESS) || l.equals(Ty.CREDENTIAL);
+            case Ty.ListT l -> structural(l.elem(), seen);
+            case Ty.OptT o -> structural(o.elem(), seen);
+            case Ty.MapT m -> structural(m.val(), seen);
+            case Ty.Rec r -> seen.add(r.name()) && components(r.name()).stream().anyMatch(x -> structural(x, seen));
+            case Ty.EnumT e -> seen.add(e.name()) && components(e.name()).stream().anyMatch(x -> structural(x, seen));
+            default -> false;
+        };
+    }
+
     private boolean holdsValue(Ty t, Set<String> seen) {
         return switch (t) {
             case Ty.Ledger l -> l.equals(Ty.VALUE);
@@ -1670,8 +1691,17 @@ final class AikenEmitter {
         return a;
     }
 
+    /**
+     * A match's scrutinee: a credential goes through {@code jaddr.credential_cases} (tag 0 or 1 with its hash decoded, any
+     * other constructor failing, as the Java lowering's switch over it), so a two-way {@code when} reads as JuLC reads (#236).
+     */
+    private String scrutinee(Ir.Expr e, Seq s) {
+        String v = ex(e, s);
+        return e.type().equals(Ty.CREDENTIAL) ? q("jaddr.credential_cases") + "(" + v + ")" : v;
+    }
+
     private void matchStmt(Ir.MatchStmt m, Seq s, Acc acc) {
-        String scrutinee = ex(m.scrutinee(), s);
+        String scrutinee = scrutinee(m.scrutinee(), s);
         if (m.arms().size() == 1) {
             // One arm always runs: its bindings destructure the scrutinee (Aiken warns on a one-clause when, C7), and its
             // statements run here.
@@ -1888,9 +1918,10 @@ final class AikenEmitter {
             case Ir.Equals x -> {
                 String l = ex(x.left(), s), r = ex(x.right(), s);
                 // M2c: a record holding a Value compares its values made canonical (D6; JavaEmitter's elemEq), which can fail.
-                if (holdsValue(x.operand()) && !x.operand().equals(Ty.VALUE)) {
-                    String eq = equality(x.operand()) + "(" + l + ", " + r + ")";
-                    yield strict(s, x.negate() ? "!" + eq : eq, true, want);
+                // #236: a credential or an address (or a type holding one) compares as AddressAdapter compares it.
+                if (structural(x.operand()) && !x.operand().equals(Ty.VALUE)) {
+                    String eq = elemEq(x.operand(), l, r);
+                    yield strict(s, x.negate() ? "!" + eq : eq, holdsValue(x.operand()), want);
                 }
                 yield paren(x.left(), l) + (x.negate() ? " != " : " == ") + paren(x.right(), r);
             }
@@ -1944,9 +1975,9 @@ final class AikenEmitter {
             }
             case Ir.Contains c -> {
                 String l = ex(c.list(), s), v = ex(c.value(), s);
-                if (holdsValue(c.elem())) {
+                if (structural(c.elem())) {
                     String x = fresh("x");
-                    yield strict(s, q("list.any") + "(" + l + ", fn(" + x + ") { " + equality(c.elem()) + "(" + x + ", " + v + ") })", true, want);
+                    yield strict(s, q("list.any") + "(" + l + ", fn(" + x + ") { " + elemEq(c.elem(), x, v) + " })", holdsValue(c.elem()), want);
                 }
                 yield q("list.has") + "(" + l + ", " + v + ")";
             }
@@ -1973,7 +2004,7 @@ final class AikenEmitter {
                 yield strict(s, value, mayFail(f.body()), want);
             }
             case Ir.Match m -> {
-                String scrutinee = ex(m.scrutinee(), s);
+                String scrutinee = scrutinee(m.scrutinee(), s);
                 boolean fails = m.arms().stream().anyMatch(a -> mayFail(a.body()));
                 if (m.arms().size() == 1) {
                     // One clause: a destructuring let (Aiken warns on a one-clause when, C7).
@@ -2288,7 +2319,8 @@ final class AikenEmitter {
     // ------------------------------------------------------------------ equality of values holding a Value (M2c, D6)
 
     /**
-     * The equality helper of {@code t}, a type holding a Value in a record or variant field: {@code eq__<t>(a, b)}, the Java
+     * The equality helper of {@code t}, a type holding a Value (or a credential or an address, #236) in a record or variant
+     * field: {@code eq__<t>(a, b)}, the Java
      * lowering's {@code eq__} helpers' order and laziness, a Value field compared as values made canonical
      * ({@code jvalue.same(jvalue.from_wire(a), jvalue.from_wire(b))}, JavaEmitter's elemEq), every other field by
      * structural equality (D6).
@@ -2341,7 +2373,8 @@ final class AikenEmitter {
                     + "(a), " + q("jmap.values") + "(b))";
             default -> throw new IllegalStateException("no equality helper for " + Ty.show(t));
         };
-        helpers.put(h, "/// (generated) Equality of " + Ty.show(t) + " values (ADR-0018 D6): a Value field compared as values made canonical.\nfn "
+        String how = holdsValue(t) ? "a Value field compared as values made canonical" : "a credential or an address compared as AddressAdapter compares it";
+        helpers.put(h, "/// (generated) Equality of " + Ty.show(t) + " values (ADR-0018 D6): " + how + ".\nfn "
                 + h + "(a: " + ty(t) + ", b: " + ty(t) + ") -> Bool {\n  " + body + "\n}\n\n");
         return h;
     }
@@ -2350,7 +2383,9 @@ final class AikenEmitter {
         if (t.equals(Ty.VALUE)) {
             return q("jvalue.same") + "(" + q("jvalue.from_wire") + "(" + a + "), " + q("jvalue.from_wire") + "(" + b + "))";
         }
-        if (holdsValue(t)) return equality(t) + "(" + a + ", " + b + ")";
+        if (t.equals(Ty.ADDRESS)) return q("jaddr.same_address") + "(" + a + ", " + b + ")";
+        if (t.equals(Ty.CREDENTIAL)) return q("jaddr.same_credential") + "(" + a + ", " + b + ")";
+        if (structural(t)) return equality(t) + "(" + a + ", " + b + ")";
         return a + " == " + b;
     }
 
