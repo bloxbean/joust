@@ -93,7 +93,14 @@ class AikenMutationTest {
                     "every token under the policy has a supply of 1 (mints_exactly_one), so the ledger lets a transaction burn"
                             + " -1 of it at most"),
             Map.entry(Pattern.compile(Pattern.quote("instance.unique_output_with: [output] -> [output, ..]")),
-                    "two outputs carrying the thread token would hold 2 of a token whose supply is 1"));
+                    "two outputs carrying the thread token would hold 2 of a token whose supply is 1"),
+            Map.entry(Pattern.compile("bytes\\.byte_at: guard .*"),
+                    "builtin.index_bytearray refuses the same indices: i < 0 or i >= the length (and a byte string on a ledger is"
+                            + " far under 2^31 bytes, so i >= 2^31 is past its end); the guard only names the refusal, which the traced"
+                            + " runs compare (I8), and Vectors' at() vectors take each refused index (-1, the length, 2^31)"),
+            Map.entry(Pattern.compile(Pattern.quote("instance.is_instance_token: bytearray.length(id) == 32 -> bytearray.length(id) >= 30")),
+                    "the policy mints only 32-byte instance names (the mint arm), and an M1 contract has no other kind: no token of"
+                            + " 30 or 31 bytes can exist under the policy on a ledger"));
 
     static String equivalent(String id) {
         for (var e : EQUIVALENT) if (e.getKey().matcher(id).matches()) return e.getValue();
@@ -186,7 +193,9 @@ class AikenMutationTest {
             }
             var unexplained = survivors.stream().filter(s -> equivalent(s) == null).toList();
             System.out.println("[aiken mutants] " + mutants.size() + " mutants, " + killed + " killed, " + survivors.size() + " survived ("
-                    + (survivors.size() - unexplained.size()) + " equivalent), " + stillborn.size() + " did not compile");
+                    + (survivors.size() - unexplained.size()) + " equivalent), " + stillborn.size() + " did not compile, " + broken.size()
+                    + " broken runs");
+            System.out.println("[aiken mutants] " + UNREACHED.size() + " adapter checks in functions no M1 contract calls (not run): " + UNREACHED);
             killedBy.forEach((k, n) -> System.out.println("[aiken mutants]   killed: " + k + " x" + n));
             survivors.forEach(s -> {
                 String why = equivalent(s);
@@ -225,7 +234,15 @@ class AikenMutationTest {
                 "instance.only_burns: quantities != []", "payout.paid: received >= owed",
                 "payout.paid: owed = the sum of the key's payouts -> this payout", "payout.paid: o.datum == InlineDatum(tag)",
                 "time.after: ctx.valid_from >= t", "time.before: ctx.valid_to <= t", "instance.exact_value: actual == wanted",
-                "instance.is_state_address: address == Address { payment_credential: Script(policy), stake_credential: None, }")) {
+                "instance.is_state_address: address == Address { payment_credential: Script(policy), stake_credential: None, }",
+                // #234 review C12: the adapters' refusal guards.
+                "bytes.as_key: guard builtin.length_of_bytearray(b) == 28", "bytes.slice: guard start < 0", "bytes.slice: guard start >= two_31",
+                "bytes.slice: guard n < 0", "bytes.slice: guard n >= two_31", "math.pow: guard e < 0", "math.pow: guard e > 1024",
+                "list.take: guard n < 0", "crypto.verify_ed25519: guard builtin.length_of_bytearray(key) != 32",
+                // r2 D10, D11: the boundaries in both directions.
+                "context.verify: ctx.received == 0 -> ctx.received <= 0", "context.starts_at_or_after: from >= t -> from > t",
+                "time.after: ctx.valid_from >= t -> ctx.valid_from > t", "time.before: ctx.valid_to <= t -> ctx.valid_to < t",
+                "instance.datum_fits: <= max_datum_bytes -> < max_datum_bytes")) {
             assertTrue(ids.contains(id), "no support mutant " + id);
         }
     }
@@ -241,7 +258,8 @@ class AikenMutationTest {
      */
     static String kill(Mutant m, Map<String, String> scripts, List<String> broken) {
         for (String c : m.contracts()) {
-            int runs = AikenLegs.RUNS.size(), verdicts = AikenLegs.VERDICT_MISMATCHES.size(), all = AikenLegs.MISMATCHES.size();
+            int runs = AikenLegs.RUNS.size(), verdicts = AikenLegs.VERDICT_MISMATCHES.size(), all = AikenLegs.MISMATCHES.size(),
+                    orders = AikenLegs.ORDER_MISMATCHES.size();
             AikenLegs.override = Map.of(c, scripts.get(c));
             AikenLegs.collect = true;
             Scenarios.Result r;
@@ -253,21 +271,29 @@ class AikenMutationTest {
             }
             long evaluated;
             boolean verdict;
+            List<String> order;
             // The mutant's evaluations and mismatches are its own: dropped once counted (the summary reads the unmutated ones).
+            // #234 review C11: the kill is read from the runs themselves, a disagreement of the two legs on the targeted
+            // contract's ledger-ordered context; an out-of-order context evaluating otherwise as built is a broken run.
             synchronized (AikenLegs.RUNS) {
                 var mine = AikenLegs.RUNS.subList(runs, AikenLegs.RUNS.size());
                 evaluated = mine.stream().filter(x -> x.contract().equals(c)).count();
+                verdict = mine.stream().anyMatch(x -> x.contract().equals(c) && !x.agree());
                 mine.clear();
             }
             synchronized (AikenLegs.VERDICT_MISMATCHES) {
-                var mine = AikenLegs.VERDICT_MISMATCHES.subList(verdicts, AikenLegs.VERDICT_MISMATCHES.size());
-                verdict = mine.stream().anyMatch(x -> x.startsWith(c + " "));
+                AikenLegs.VERDICT_MISMATCHES.subList(verdicts, AikenLegs.VERDICT_MISMATCHES.size()).clear();
+            }
+            synchronized (AikenLegs.ORDER_MISMATCHES) {
+                var mine = AikenLegs.ORDER_MISMATCHES.subList(orders, AikenLegs.ORDER_MISMATCHES.size());
+                order = List.copyOf(mine);
                 mine.clear();
             }
             synchronized (AikenLegs.MISMATCHES) {
                 AikenLegs.MISMATCHES.subList(all, AikenLegs.MISMATCHES.size()).clear();
             }
             if (evaluated == 0) broken.add(m.id() + " on " + c + ": no transaction reached the legs (" + r.failures() + ")");
+            if (!order.isEmpty()) broken.add(m.id() + " on " + c + ": a context out of ledger order evaluates otherwise as built: " + order.get(0));
             if (verdict) return c;
             if (!r.failures().isEmpty()) {
                 broken.add(m.id() + " on " + c + ": " + r.failures().size() + " scenario failures without a verdict difference, first: "
@@ -358,8 +384,18 @@ class AikenMutationTest {
             for (String c : contracts) {
                 if (validators.get(c).contains("use joust/" + module) || transitions.get(c).contains("use joust/" + module)) users.add(c);
             }
-            assertFalse(users.isEmpty(), module + " is used by no contract");
+            if (!ADAPTERS.contains(module)) assertFalse(users.isEmpty(), module + " is used by no contract");
             for (var sm : supportMutants(module, text)) {
+                if (ADAPTERS.contains(module)) {
+                    // An adapter's check is tried on the contracts calling its function; one no contract calls is unreached.
+                    var callers = users.stream().filter(c -> names(validators.get(c), transitions.get(c), module, sm.fn())).toList();
+                    if (callers.isEmpty()) {
+                        UNREACHED.add(sm.id());
+                        continue;
+                    }
+                    out.add(new Mutant(Kind.SUPPORT, sm.id(), file, sm.source(), callers, null));
+                    continue;
+                }
                 // A contract naming the function is tried first.
                 var order = new ArrayList<>(users);
                 order.sort((x, y) -> Boolean.compare(!names(validators.get(x), transitions.get(x), module, sm.fn()),
@@ -386,7 +422,16 @@ class AikenMutationTest {
         return out;
     }
 
-    static final List<String> SUPPORT_MODULES = List.of("context", "instance", "payout", "time");
+    /**
+     * The support modules whose checks are mutated: the validator's (context, instance, payout) for every contract using
+     * them, and the .jsc adapters (time, bytes, math, crypto, list) for the contracts calling each function (#234 review
+     * C12: their refusal guards are checks a transaction reaches).
+     */
+    static final List<String> SUPPORT_MODULES = List.of("context", "instance", "payout", "time", "bytes", "math", "crypto", "list");
+    static final java.util.Set<String> ADAPTERS = java.util.Set.of("time", "bytes", "math", "crypto", "list");
+
+    /** Adapter mutants in functions no M1 contract calls (listed, not run). */
+    static final java.util.Set<String> UNREACHED = new java.util.TreeSet<>();
 
     /** A contract's emitted transitions module, relative to the project. */
     static String transitionsFile(String c) {
@@ -412,9 +457,20 @@ class AikenMutationTest {
      */
     static final List<String[]> REWRITES = List.of(
             new String[]{"context", "verify", "ctx.valid_to - ctx.valid_from <= max_validity_ms", "ctx.valid_to - ctx.valid_from < max_validity_ms"},
+            // #234 review r2 D10/D11: each boundary decided in both directions.
+            new String[]{"context", "verify", "ctx.received == 0", "ctx.received <= 0"},
+            new String[]{"context", "verify", "ctx.received >= 0", "ctx.received > 0"},
+            new String[]{"context", "starts_at_or_after", "from >= t", "from > t"},
+            new String[]{"context", "ends_at_or_before", "to <= t", "to < t"},
+            new String[]{"time", "after", "ctx.valid_from >= t", "ctx.valid_from > t"},
+            new String[]{"time", "before", "ctx.valid_to <= t", "ctx.valid_to < t"},
+            new String[]{"instance", "datum_fits", "<= max_datum_bytes", "< max_datum_bytes"},
+            new String[]{"instance", "is_instance_token", "bytearray.length(id) == 32", "bytearray.length(id) >= 30"},
             new String[]{"instance", "id_of", "quantity == 1", "quantity >= 1"},
             new String[]{"instance", "only_burns", "q == -1", "q < 0"},
             new String[]{"instance", "unique_output_with", "[output]", "[output, ..]"});
+    /** A guard line: {@code if <cond> {} or {@code } else if <cond> {}. */
+    static final Pattern GUARD = Pattern.compile("^(\\s*(?:\\} else )?if )(.+)( \\{)$");
     /** payout.paid: what a key is owed, taken as this payout instead of the sum of the key's payouts. */
     static final String OWED = "let owed = list.foldl(";
 
@@ -474,6 +530,39 @@ class AikenMutationTest {
                 copy[at] = lines[at].substring(0, lines[at].indexOf(OWED)) + "let owed = p.lovelace";
                 for (int k = at + 1; k <= stop; k++) copy[k] = "";
                 add.accept(copy, label + "owed = the sum of the key's payouts -> this payout");
+            }
+            // Refusal guards, in every function (#234 review C12): an `if <cond> {` (or `} else if`) whose branch is a fail:
+            // each `||` operand of the condition as False; an `if <cond> {` whose else branch is the fail: the condition as
+            // True (as_key, as_hash).
+            for (int k = open + 1; k < close; k++) {
+                Matcher g = GUARD.matcher(lines[k]);
+                if (!g.matches()) continue;
+                String cond = g.group(2);
+                if (lines[k + 1].strip().startsWith("fail")) {
+                    String[] ops = cond.split(" \\|\\| ");
+                    for (int o = 0; o < ops.length; o++) {
+                        String[] parts = ops.clone();
+                        parts[o] = "False";
+                        String[] copy = lines.clone();
+                        copy[k] = g.group(1) + String.join(" || ", parts) + g.group(3);
+                        add.accept(copy, label + "guard " + ops[o]);
+                    }
+                    continue;
+                }
+                int d = 1;
+                for (int j = k + 1; j < close; j++) {
+                    String st = lines[j].strip();
+                    if (d == 1 && st.equals("} else {")) {
+                        if (lines[j + 1].strip().startsWith("fail")) {
+                            String[] copy = lines.clone();
+                            copy[k] = g.group(1) + "True" + g.group(3);
+                            add.accept(copy, label + "guard " + cond);
+                        }
+                        break;
+                    }
+                    d += count(lines[j], '{') - count(lines[j], '}');
+                    if (d <= 0) break;
+                }
             }
             if (!signature.matches(".*\\)\\s*->\\s*Bool\\s*\\{\\s*$")) {
                 i = close;

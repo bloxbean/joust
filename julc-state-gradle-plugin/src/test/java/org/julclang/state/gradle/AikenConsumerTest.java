@@ -38,11 +38,6 @@ class AikenConsumerTest {
         return null;
     }
 
-    static String versionOf(String binary) throws Exception {
-        Process p = new ProcessBuilder(binary, "--version").redirectErrorStream(true).start();
-        String out = new String(p.getInputStream().readAllBytes()).strip();
-        return p.waitFor() == 0 ? out : "";
-    }
 
     Path project;
 
@@ -60,6 +55,18 @@ class AikenConsumerTest {
         assertTrue(file.toFile().setExecutable(true));
     }
 
+    /** #234 review C17: a configured compiler that is missing or fails is an answer of the probe, never an exception. */
+    @Test
+    void aMissingOrFailingCompiler_isUnusable() throws IOException {
+        assertTrue(AikenVersion.probe("/no/such/aiken").startsWith(AikenVersion.UNUSABLE));
+        Path broken = temp.resolve("broken");
+        script(broken, "echo 'aiken v1.1.23'; exit 2");
+        assertEquals(AikenVersion.UNUSABLE + "--version exited with 2: aiken v1.1.23", AikenVersion.probe(broken.toString()));
+        Path plain = temp.resolve("plain");
+        Files.writeString(plain, "not executable");
+        assertTrue(AikenVersion.probe(plain.toString()).startsWith(AikenVersion.UNUSABLE));
+    }
+
     @Test
     void aConsumerBuildsAJscContractWithTheAikenBackend() throws Exception {
         String real = JoustPlugin.locateAiken(System.getProperty("joust.aiken"), System.getenv("JOUST_AIKEN"),
@@ -69,7 +76,9 @@ class AikenConsumerTest {
             skip(required, "no Aiken compiler");
             return;
         }
-        String version = versionOf(real);
+        // The plugin's bounded probe (#234 review C17): a missing, non-executable, slow or failing compiler is a skip
+        // (a failure under -Pjoust.aiken.required=true), never an exception.
+        String version = AikenVersion.probe(real);
         if (!version.matches("aiken v1\\.1\\.23(\\+[0-9A-Za-z]+)?")) {
             skip(required, real + " reports \"" + version + "\", not the pinned v1.1.23");
             return;

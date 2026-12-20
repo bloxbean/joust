@@ -19,7 +19,11 @@ import java.util.List;
  *       ledger fills with a script hash are rewritten: value policy ids (outputs, resolved inputs, mint), script
  *       credentials (payment and staking parts of addresses, withdrawals), reference-script hashes, and the purposes
  *       (the redeemer map's keys, the script info). Redeemers, datums and every other byte string stay as they are, even
- *       when they hold the same bytes.</li>
+ *       when they hold the same bytes. Two cases are refused rather than guessed (IllegalArgumentException): a map that
+ *       already has {@code to} beside {@code from} (a value, the mint, the withdrawals, the redeemers: the ledger would
+ *       hold one entry), and {@code from} in a certificate, a vote or a proposal, in their purposes or in the script
+ *       info. Certifying, voting and proposing purposes are not retargeted yet: M1's contracts have none (ADR-0026 M3
+ *       brings them).</li>
  *   <li>{@link #ledgerOrdered}: every value in ledger order, policies ascending (lovelace's empty policy first) and each
  *       policy's token names ascending, as the ledger holds a value.</li>
  * </ul>
@@ -54,8 +58,14 @@ public final class ScriptContexts {
         f.set(1, map(f.get(1), x -> input(x, from, to)));     // reference inputs
         f.set(2, map(f.get(2), x -> output(x, from, to)));    // outputs
         f.set(4, value(f.get(4), from, to));                  // mint
-        f.set(6, keys(f.get(6), k -> credential(k, from, to)));   // withdrawals
-        f.set(9, keys(f.get(9), k -> purpose(k, from, to)));      // redeemers
+        f.set(6, keys(f.get(6), k -> credential(k, from, to), from, to, "the withdrawals"));   // withdrawals
+        f.set(9, keys(f.get(9), k -> purpose(k, from, to), from, to, "the redeemers"));      // redeemers
+        // Not retargeted (M3): certificates (5), votes (10) and proposal procedures (11) must not name the script.
+        for (int i : new int[]{5, 10, 11}) {
+            if (i < f.size() && mentions(f.get(i), from)) {
+                throw new IllegalArgumentException("not retargeted: TxInfo field " + i + " (certificates, votes or proposals) names the script");
+            }
+        }
         return new ConstrData(0, f);
     }
 
@@ -92,7 +102,8 @@ public final class ScriptContexts {
         return switch (p.tag()) {
             case 0 -> new ConstrData(0, List.of(hash(p.fields().get(0), from, to)));
             case 2 -> new ConstrData(2, List.of(credential(p.fields().get(0), from, to)));
-            default -> p;
+            case 1 -> p;   // spending names an input
+            default -> unsupported(p, from, "a certifying, voting or proposing purpose");
         };
     }
 
@@ -102,13 +113,31 @@ public final class ScriptContexts {
         return switch (p.tag()) {
             case 0 -> new ConstrData(0, List.of(hash(p.fields().get(0), from, to)));
             case 2 -> new ConstrData(2, List.of(credential(p.fields().get(0), from, to)));
-            default -> p;
+            case 1 -> p;
+            default -> unsupported(p, from, "a certifying, voting or proposing script info");
+        };
+    }
+
+    private static PlutusData unsupported(ConstrData p, byte[] from, String what) {
+        if (mentions(p, from)) throw new IllegalArgumentException("not retargeted: " + what + " naming the script (tag " + p.tag() + ")");
+        return p;
+    }
+
+    /** Whether {@code d} holds the bytes {@code h} anywhere. */
+    static boolean mentions(PlutusData d, byte[] h) {
+        return switch (d) {
+            case BytesData b -> Arrays.equals(b.value(), h);
+            case ConstrData c -> c.fields().stream().anyMatch(x -> mentions(x, h));
+            case ListData l -> l.items().stream().anyMatch(x -> mentions(x, h));
+            case MapData m -> m.entries().stream().anyMatch(e -> mentions(e.key(), h) || mentions(e.value(), h));
+            default -> false;
         };
     }
 
     /** A value with policy {@code from} renamed {@code to} and then in ledger order. */
     private static PlutusData value(PlutusData d, byte[] from, byte[] to) {
         MapData m = (MapData) d;
+        collision(m, from, to, "a value");
         var entries = new ArrayList<Pair>();
         for (Pair p : m.entries()) entries.add(new Pair(hash(p.key(), from, to), p.value()));
         return orderedValue(new MapData(entries));
@@ -162,10 +191,28 @@ public final class ScriptContexts {
         return new ListData(((ListData) list).items().stream().map(f).toList());
     }
 
-    private static PlutusData keys(PlutusData d, java.util.function.UnaryOperator<PlutusData> f) {
+    private static PlutusData keys(PlutusData d, java.util.function.UnaryOperator<PlutusData> f, byte[] from, byte[] to, String what) {
         var entries = new ArrayList<Pair>();
         for (Pair p : ((MapData) d).entries()) entries.add(new Pair(f.apply(p.key()), p.value()));
+        var seen = new java.util.HashSet<String>();   // by encoding: a BytesData's array is not compared by value
+        for (Pair p : entries) {
+            if (!seen.add(java.util.HexFormat.of().formatHex(org.julclang.core.cbor.PlutusDataCborEncoder.encode(p.key())))) {
+                throw new IllegalArgumentException("not retargeted: " + what + " would hold " + p.key() + " twice");
+            }
+        }
         return new MapData(entries);
+    }
+
+    /** Refuses a map holding both {@code from} and {@code to} as keys: renamed, it would hold {@code to} twice. */
+    private static void collision(MapData m, byte[] from, byte[] to, String what) {
+        boolean f = false, t = false;
+        for (Pair p : m.entries()) {
+            if (p.key() instanceof BytesData b) {
+                f |= Arrays.equals(b.value(), from);
+                t |= Arrays.equals(b.value(), to);
+            }
+        }
+        if (f && t) throw new IllegalArgumentException("not retargeted: " + what + " holds both policies");
     }
 
     /** An Optional (Some = constructor 0 with one field, None = constructor 1). */

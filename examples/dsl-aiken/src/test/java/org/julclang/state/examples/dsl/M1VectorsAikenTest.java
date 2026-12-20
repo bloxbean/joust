@@ -71,8 +71,9 @@ class M1VectorsAikenTest {
                     "the JVM refuses: " + refused.getMessage()));
             counts.c()[1]++;
             return;
-        } catch (ArithmeticException refused) {   // a zero divisor: a builtin failure on chain, with no key
-            h.assertRejected(h.act(live, redeemer, live.state(), JulcList.empty(), signer, ctx), "the JVM refuses: " + refused.getMessage());
+        } catch (ArithmeticException refused) {   // a zero divisor: a builtin failure on chain, with no key (untraced on both)
+            AikenLegs.expecting(AikenLegs.NO_KEY, () ->
+                    h.assertRejected(h.act(live, redeemer, live.state(), JulcList.empty(), signer, ctx), "the JVM refuses: " + refused.getMessage()));
             counts.c()[1]++;
             return;
         }
@@ -95,7 +96,9 @@ class M1VectorsAikenTest {
         try {
             step = jvm.get();
         } catch (RequireException refused) {
-            h.assertRejected(h.act(live, redeemer, live.state(), JulcList.empty(), signer, ctx), "a stranger's refused call: " + refused.getMessage());
+            // The JVM's key: both validators trace it (JuLC's order: the transition runs before the modifier's check).
+            AikenLegs.expecting(refused.getMessage(), () ->
+                    h.assertRejected(h.act(live, redeemer, live.state(), JulcList.empty(), signer, ctx), "a stranger's refused call: " + refused.getMessage()));
             counts.c()[1]++;
             return;
         }
@@ -116,8 +119,8 @@ class M1VectorsAikenTest {
             try {
                 s = Oracle.init(price, c);
             } catch (RequireException refused) {
-                oracle.assertRejected(oracle.create(new OracleValidator.CreateInstance(oracle.seed(), price, c),
-                        new Oracle.State(OWNER, price, T0), c), "a price that is not positive");
+                AikenLegs.expecting(refused.getMessage(), () -> oracle.assertRejected(oracle.create(new OracleValidator.CreateInstance(oracle.seed(), price, c),
+                        new Oracle.State(OWNER, price, T0), c), "a price that is not positive"));
                 counts.c()[1]++;
                 continue;
             }
@@ -307,6 +310,14 @@ class M1VectorsAikenTest {
         }
         for (long e : new long[]{0, 10, 1024, -1, 1025}) {
             action(branches, live, new BranchesValidator.Power(n(e)), () -> new Step<>(Branches.power(s0, n(e)), JulcList.empty()), wrong, null, null, counts);
+        }
+        // pow's exponent guard (#234 review r2, C12): refused also with the state pow would give without the guard (2^-1
+        // comes out of the squaring as 1; 2^1025 fits the datum), so a validator missing the guard cannot pass.
+        for (BigInteger[] bad : List.of(new BigInteger[]{n(-1), BigInteger.ONE}, new BigInteger[]{n(1025), BigInteger.TWO.pow(1025)})) {
+            String key = assertThrows(RequireException.class, () -> Branches.power(s0, bad[0])).getMessage();
+            AikenLegs.expecting(key, () -> branches.assertRejected(branches.act(live, new BranchesValidator.Power(bad[0]),
+                    new Branches.State(OWNER, bad[1]), JulcList.empty(), null, null), "power(" + bad[0] + ") with the unguarded result"));
+            counts.c()[1]++;
         }
         // By hand (the build test's): grade(65) is 65 (the branch with statements), walk(40) is 8.
         assertEquals(n(65), Branches.grade(s0, n(65)).n());

@@ -72,6 +72,37 @@ class ScriptContextsTest {
         assertEquals(ctx, ScriptContexts.retarget(moved, B, A), "retargeting back gives the context");
     }
 
+    /** #234 review C15, C16: what retargeting cannot do faithfully is refused, never produced. */
+    @Test
+    void retarget_refusesACollision_andThePurposesItDoesNotRetarget() {
+        PlutusData userData = PlutusData.constr(0, PlutusData.integer(0));
+        // A mint (and an output) holding both policies: renamed, the ledger would hold one entry.
+        PlutusData both = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(userData).output(out(A, value(A, B), userData))
+                .mint(Value.singleton(new PolicyId(A), new TokenName(new byte[]{1}), BigInteger.ONE).merge(Value.singleton(new PolicyId(B), new TokenName(new byte[]{2}), BigInteger.ONE))).buildPlutusData();
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(both, A, B));
+        // Withdrawals from both credentials.
+        PlutusData withdrawals = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(userData)
+                .withdrawal(new Credential.ScriptCredential(new ScriptHash(A)), BigInteger.ZERO)
+                .withdrawal(new Credential.ScriptCredential(new ScriptHash(B)), BigInteger.ZERO).buildPlutusData();
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withdrawals, A, B));
+        // A certifying script info, and a certificate in the TxInfo, naming the script.
+        PlutusData base = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(userData).buildPlutusData();
+        var sc = (PlutusData.ConstrData) base;
+        PlutusData cert = PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(A)));
+        PlutusData certifying = new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1),
+                PlutusData.constr(3, PlutusData.integer(0), cert)));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(certifying, A, B));
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        var f = new java.util.ArrayList<>(info.fields());
+        f.set(5, new PlutusData.ListData(List.of(cert)));
+        PlutusData withCert = new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withCert, A, B));
+        // A certificate of another script is carried unchanged.
+        f.set(5, new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(OTHER))))));
+        PlutusData otherCert = new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
+        assertEquals(1, count(ScriptContexts.retarget(otherCert, A, B), OTHER));
+    }
+
     @Test
     void ledgerOrdered_sortsPoliciesAndTokenNames() {
         // An output whose value lists its policies out of order (the token-dust attack's shape, review C4).

@@ -67,18 +67,25 @@ fuzzOnChainDecoders 'org.julclang.state.toolchain.ValueAdapterFuzzTest.decoders'
         'org.julclang.state.toolchain.MemoFuzzTest.decodersAgree'
 fuzzTargets 'org.julclang.state.toolchain.NodeOptionsFuzzTest.portAgreesWithNode'
 
+// The four-way tests' inputs beyond the classpath: the test task's and aikenLegTest's (#234 review C14).
+def fourWayInputs = { Test t ->
+    t.inputs.dir(rootProject.file('examples/compliance/src/main/java')).withPropertyName('javaLibrarySources').withPathSensitivity(PathSensitivity.RELATIVE)
+    // ADR-0018 D15 (M1b): the five-way tests run the JavaScript reference interpreter in Node (JsLeg).
+    t.inputs.dir(rootProject.file('js/jsc-interpreter/src')).withPropertyName('jscInterpreterSources').withPathSensitivity(PathSensitivity.RELATIVE)
+    t.inputs.dir(rootProject.file('js/jsc-interpreter/bin')).withPropertyName('jscInterpreterBin').withPathSensitivity(PathSensitivity.RELATIVE)
+    t.inputs.dir(rootProject.file('js/jsc-interpreter/test/fixtures')).withPropertyName('jscInterpreterFixtures').withPathSensitivity(PathSensitivity.RELATIVE)
+    // EngineFixtureScriptsTest (M2c review r2, F9): the recorded oracle, so a change to fixtures/ alone runs it again.
+    t.inputs.dir(rootProject.file('fixtures')).withPropertyName('fixtures').withPathSensitivity(PathSensitivity.RELATIVE)
+    // The .jsc sources the four-way tests build with the toolchain (read by path, not through the classpath).
+    t.inputs.dir(rootProject.file('examples/dsl/src/main/jsc')).withPropertyName('dslJscSources').withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 // I1 compares with what the Gradle build of the examples wrote.
 tasks.named('test') {
     systemProperty 'joust.s2.debug', System.getProperty('joust.s2.debug', 'false')
     // -Pjoust.writeIrFixtures: rewrite the JavaScript interpreter's java: fixture (js/jsc-interpreter/test/fixtures/java).
     if (project.hasProperty('joust.writeIrFixtures')) systemProperty 'joust.writeIrFixtures', 'true'
-    inputs.dir(rootProject.file('examples/compliance/src/main/java')).withPropertyName('javaLibrarySources').withPathSensitivity(PathSensitivity.RELATIVE)
-    // ADR-0018 D15 (M1b): the five-way tests run the JavaScript reference interpreter in Node (JsLeg).
-    inputs.dir(rootProject.file('js/jsc-interpreter/src')).withPropertyName('jscInterpreterSources').withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.dir(rootProject.file('js/jsc-interpreter/bin')).withPropertyName('jscInterpreterBin').withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.dir(rootProject.file('js/jsc-interpreter/test/fixtures')).withPropertyName('jscInterpreterFixtures').withPathSensitivity(PathSensitivity.RELATIVE)
-    // EngineFixtureScriptsTest (M2c review r2, F9): the recorded oracle, so a change to fixtures/ alone runs it again.
-    inputs.dir(rootProject.file('fixtures')).withPropertyName('fixtures').withPathSensitivity(PathSensitivity.RELATIVE)
+    fourWayInputs(it)
     dependsOn ':examples:counter:classes', ':examples:bank:classes', ':examples:vault:classes', ':examples:escrow:classes',
             ':examples:dsl:classes', ':examples:guild:classes', ':examples:token:classes', ':examples:treasury:classes',
             ':examples:market:classes', ':examples:fees:classes', ':examples:crowdfund:classes', ':examples:pool:classes',
@@ -101,12 +108,21 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
     systemProperty 'joust.mapStore', 'memory'
     systemProperty 'joust.aiken.leg.classes', aikenClasses.get().asFile.absolutePath
     inputs.dir(aikenClasses).withPropertyName('aikenClasses').withPathSensitivity(PathSensitivity.RELATIVE)
+    fourWayInputs(it)
     dependsOn ':examples:dsl-aiken:classes'
     dependsOn tasks.named('test').get().dependsOn
     testLogging { showStandardStreams = true; events 'passed', 'failed', 'skipped' }
-    // examples:dsl-aiken disables its tasks without the compiler (and fails under -Pjoust.aiken.required=true).
+    // examples:dsl-aiken disables its tasks without the compiler; under -Pjoust.aiken.required=true a missing build is a
+    // failure here too, never a skip (#234 review C13).
     def records = new File(aikenClasses.get().asFile, 'META-INF/joust/onchain')
-    onlyIf('examples:dsl-aiken built its Aiken validators') { records.isDirectory() }
+    def required = providers.gradleProperty('joust.aiken.required').map { it != 'false' }.getOrElse(false)
+    systemProperty 'joust.aiken.required', required.toString()
+    onlyIf('examples:dsl-aiken built its Aiken validators') {
+        if (!records.isDirectory() && required) {
+            throw new GradleException("aikenLegTest: examples:dsl-aiken built no Aiken validators ($records), and -Pjoust.aiken.required is set")
+        }
+        records.isDirectory()
+    }
 }
 tasks.named('check') { dependsOn aikenLegTest }
 

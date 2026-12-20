@@ -66,6 +66,8 @@ class ProbeAikenTest {
         accepted(h.act(live, new ProbeValidator.Bump(c), Probe.bump(s, c), OWNER, c), Probe.bump(s, c));
         Ctx paid = ctx(ADA);
         accepted(h.act(live, new ProbeValidator.Give(paid), Probe.give(s, paid), OWNER, paid), Probe.give(s, paid));
+        // A payable call may receive nothing (received >= 0, at its bound).
+        accepted(h.act(live, new ProbeValidator.Give(c), Probe.give(s, c), OWNER, c), Probe.give(s, c));
         accepted(h.act(live, new ProbeValidator.Note(c), Probe.note(s, c), OWNER, c), Probe.note(s, c));
         byte[] three = {1, 2, 3};
         accepted(h.act(live, new ProbeValidator.Store(three), Probe.store(s, three), null, null), Probe.store(s, three));
@@ -88,6 +90,13 @@ class ProbeAikenTest {
         // context.verify: received == 0 unless payable. The continuing output holds the input plus what was received.
         Ctx c = ctx(ADA);
         h.assertRejected(h.act(live, new ProbeValidator.Bump(c), Probe.bump(s, c), OWNER, c), "bump() is not payable");
+    }
+
+    @Test
+    void aCallThatIsNotPayable_withANegativeAmountReceived_isRefused() {
+        // context.verify: received == 0, in the direction that takes funds out (the continuing output 1 lovelace short).
+        Ctx c = ctx(BigInteger.ONE.negate());
+        h.assertRejected(h.act(live, new ProbeValidator.Bump(c), Probe.bump(s, c), OWNER, c), "bump() with received = -1");
     }
 
     @Test
@@ -167,6 +176,50 @@ class ProbeAikenTest {
         h.assertRejected(h.act(dueLive, new ProbeValidator.Late(c), Probe.late(due, c), OWNER, c), "the window ends 1 ms after the deadline");
         Probe.State exact = new Probe.State(OWNER, BigInteger.ZERO, BigInteger.ZERO, new byte[0], c.validTo());
         h.assertAccepted(h.act(h.live(exact, FUNDS), new ProbeValidator.Late(c), Probe.late(exact, c), OWNER, c));
+    }
+
+    @Test
+    void theAfterModifier_atItsBound() {
+        // context.starts_at_or_after (after deadline): validFrom >= deadline. Exactly at the deadline is accepted.
+        Ctx c = ctx(BigInteger.ZERO);
+        Probe.State at = new Probe.State(OWNER, BigInteger.ZERO, BigInteger.ZERO, new byte[0], c.validFrom());
+        var atLive = h.live(at, FUNDS);
+        accepted(h.act(atLive, new ProbeValidator.Early(c), Probe.early(at, c), OWNER, c), Probe.early(at, c));
+        Probe.State ahead = new Probe.State(OWNER, BigInteger.ZERO, BigInteger.ZERO, new byte[0], c.validFrom().add(BigInteger.ONE));
+        h.assertRejected(h.act(h.live(ahead, FUNDS), new ProbeValidator.Early(c), Probe.early(ahead, c), OWNER, c),
+                "the window starts 1 ms before the deadline");
+    }
+
+    @Test
+    void theTimePredicatesInARequire_atTheirBounds() {
+        // time.after(t): validFrom >= t; time.before(t): validTo <= t. Each accepted at its bound; 1 ms past it the JVM
+        // refuses, and so does each validator, also with the state the body would return without the require.
+        Ctx c = ctx(BigInteger.ZERO);
+        BigInteger from = c.validFrom(), to = c.validTo();
+        accepted(h.act(live, new ProbeValidator.Opens(from, c), Probe.opens(s, from, c), OWNER, c), Probe.opens(s, from, c));
+        accepted(h.act(live, new ProbeValidator.Closes(to, c), Probe.closes(s, to, c), OWNER, c), Probe.closes(s, to, c));
+        Probe.State bumped = new Probe.State(OWNER, BigInteger.ONE, BigInteger.ZERO, new byte[0], DEADLINE);
+        BigInteger late = from.add(BigInteger.ONE), early = to.subtract(BigInteger.ONE);
+        assertEquals("not open yet", assertThrows(org.julclang.state.api.RequireException.class, () -> Probe.opens(s, late, c)).getMessage());
+        assertEquals("closed", assertThrows(org.julclang.state.api.RequireException.class, () -> Probe.closes(s, early, c)).getMessage());
+        AikenLegs.expecting("not open yet", () ->
+                h.assertRejected(h.act(live, new ProbeValidator.Opens(late, c), bumped, OWNER, c), "after(validFrom + 1)"));
+        AikenLegs.expecting("closed", () ->
+                h.assertRejected(h.act(live, new ProbeValidator.Closes(early, c), bumped, OWNER, c), "before(validTo - 1)"));
+    }
+
+    @Test
+    void aStateOfExactlyMaxDatumBytes_isAccepted_andOneByteMoreIsRefused() {
+        // instance.datum_fits: serialised size <= maxDatumBytes (128), decided at the limit.
+        int fits = -1;
+        for (int n = 0; n < 200 && fits < 0; n++) {
+            Probe.State st = new Probe.State(OWNER, BigInteger.ZERO, BigInteger.ZERO, new byte[n], DEADLINE);
+            if (org.julclang.core.cbor.PlutusDataCborEncoder.encode(StateHarness.data(st)).length == 128) fits = n;
+        }
+        assertTrue(fits > 0, "a blob length giving a 128-byte state");
+        byte[] exact = new byte[fits], over = new byte[fits + 1];
+        accepted(h.act(live, new ProbeValidator.Store(exact), Probe.store(s, exact), null, null), Probe.store(s, exact));
+        h.assertRejected(h.act(live, new ProbeValidator.Store(over), Probe.store(s, over), null, null), "a state of 129 bytes");
     }
 
     @Test

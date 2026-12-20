@@ -363,6 +363,10 @@ class AikenParityTest {
                     + " untraced on both legs (a failing expect or builtin)");
             assertTrue(compared > 0, "traced builds compare trace classes");
             assertTrue(AikenLegs.EXPECTED_CHECKED.get() > 0, "refusals checked against the JVM's require key");
+            System.out.println("[aiken parity] I8 sites: " + AikenLegs.SITES_RESOLVED.get() + " traced refusals tied to their one .jsc site"
+                    + " through the message map; " + AikenLegs.SITES_SHARED.size() + " keys repeat within one method");
+            AikenLegs.SITES_SHARED.stream().sorted().forEach(x -> System.out.println("[aiken parity]   " + x));
+            assertTrue(AikenLegs.SITES_RESOLVED.get() > 0, "refusals tied to their .jsc site");
         }
         Measurements.write(runs);
     }
