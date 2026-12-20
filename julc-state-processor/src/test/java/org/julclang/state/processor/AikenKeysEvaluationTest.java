@@ -507,6 +507,32 @@ class AikenKeysEvaluationTest {
         refused(resetBy(PlutusData.constr(2, b(KEEPER)), ok, true), (String[]) null);
     }
 
+    /**
+     * Review r10 on #238 (Codex C32) on a keyed @AuthorizedBy: JuLC's scriptApproves computes forbidden, withdrawn and
+     * bound before its {@code &&}, so unreadable withdrawals (transaction-info field 6 an integer) fail untraced even with
+     * an approval for another action, without the withdrawal, or with a forbidden governor; with their controls.
+     */
+    @Test
+    void reset_readsTheWithdrawalsWhereJulcReadsThem() {
+        PlutusData ok = approvals(approval(POLICY, BOB_TOK, 2)), other = approvals(approval(POLICY, BOB_TOK, 3));
+        java.util.function.UnaryOperator<PlutusData> bad = ctx -> AikenPurposesEvaluationTest.withTxInfoField(ctx, 6, PlutusData.integer(7));
+        accepted(resetBy(sc(KEEPER), ok, true));
+        refused(bad.apply(resetBy(sc(KEEPER), ok, true)));
+        refused(resetBy(sc(KEEPER), other, true), "Reset: authorized_0");
+        refused(bad.apply(resetBy(sc(KEEPER), other, true)));
+        refused(resetBy(sc(KEEPER), ok, false), "Reset: authorized_0");
+        refused(bad.apply(resetBy(sc(KEEPER), ok, false)));
+        // A forbidden governor (this contract's own script): refused, traced; untraced with unreadable withdrawals.
+        Credential own = new Credential.ScriptCredential(new ScriptHash(POLICY));
+        TxOut hin = bobIn(sc(POLICY), 5, minAda);
+        PlutusData forbidden = spend(nodeTx(hin, RESET).with(t -> {
+            t.outputs.add(bobIn(sc(POLICY), 0, minAda));
+            t.withdrawals.put(own, BigInteger.ZERO);
+        }), hin, RESET);
+        refused(forbidden, "Reset: authorized_0");
+        refused(bad.apply(forbidden));
+    }
+
     /** The keeper's Rewarding redeemer in the 13 shapes of the approval list (F23): JuLC's verdict pinned, both equal. */
     @Test
     void reset_approvalsOfEveryShape_sameVerdictsAndTraces() {

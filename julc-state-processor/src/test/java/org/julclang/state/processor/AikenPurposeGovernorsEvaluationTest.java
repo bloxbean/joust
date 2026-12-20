@@ -257,6 +257,41 @@ class AikenPurposeGovernorsEvaluationTest {
         refused(GOV, voting(AUDITOR, approvals(VOTE_TARGET, 1002)), "vote: authorized_0");
     }
 
+    // ------------------------------------------------------------------ authorized's three locals (#238 r10 C32)
+
+    /**
+     * Review r10 on #238 (Codex C32) on M3's governed purposes: JuLC's scriptApproves computes {@code forbidden},
+     * {@code withdrawn} and {@code bound} as statements before its {@code &&}, so unreadable withdrawals (transaction-info
+     * field 6 an integer) fail untraced even where the approval is for another action or the governor is forbidden.
+     * Crossed rows on certify and vote (neither reads the withdrawals elsewhere), with their controls.
+     */
+    @Test
+    void authorized_readsTheWithdrawalsWhereJulcReadsThem_onCertifyAndVote() {
+        PlutusData bad = i(7);
+        // certify: approved; the withdrawals alone; another action; crossed.
+        same(GOV, certifying(1, AUDITOR, approvals(certTarget(1), 1003)), true);
+        assertEquals(List.of(), same(GOV, AikenPurposesEvaluationTest.withTxInfoField(certifying(1, AUDITOR, approvals(certTarget(1), 1003)), 6, bad),
+                false).traces());
+        refused(GOV, certifying(1, AUDITOR, approvals(certTarget(1), 1004)), "certify: authorized_0");
+        assertEquals(List.of(), same(GOV, AikenPurposesEvaluationTest.withTxInfoField(certifying(1, AUDITOR, approvals(certTarget(1), 1004)), 6, bad),
+                false).traces(), "crossed: JuLC reads the withdrawals before bound");
+        // vote: the same four.
+        same(GOV, voting(AUDITOR, approvals(VOTE_TARGET, 1004)), true);
+        assertEquals(List.of(), same(GOV, AikenPurposesEvaluationTest.withTxInfoField(voting(AUDITOR, approvals(VOTE_TARGET, 1004)), 6, bad),
+                false).traces());
+        refused(GOV, voting(AUDITOR, approvals(VOTE_TARGET, 1002)), "vote: authorized_0");
+        assertEquals(List.of(), same(GOV, AikenPurposesEvaluationTest.withTxInfoField(voting(AUDITOR, approvals(VOTE_TARGET, 1002)), 6, bad),
+                false).traces(), "crossed: JuLC reads the withdrawals before bound");
+        // A forbidden governor (this script itself as the auditor): refused, traced; untraced with unreadable withdrawals.
+        PlutusData own = params(script(SCRIPT));
+        refused(own, voting(AUDITOR, approvals(VOTE_TARGET, 1004)), "vote: authorized_0");
+        assertEquals(List.of(), same(own, AikenPurposesEvaluationTest.withTxInfoField(voting(AUDITOR, approvals(VOTE_TARGET, 1004)), 6, bad),
+                false).traces(), "a forbidden governor crossed with unreadable withdrawals: JuLC reads them after forbidden");
+        refused(own, certifying(1, AUDITOR, approvals(certTarget(1), 1003)), "certify: authorized_0");
+        assertEquals(List.of(), same(own, AikenPurposesEvaluationTest.withTxInfoField(certifying(1, AUDITOR, approvals(certTarget(1), 1003)), 6, bad),
+                false).traces());
+    }
+
     // ------------------------------------------------------------------ raw shapes (JuLC decodes by switch and lazily)
 
     static PlutusData withScriptInfo(PlutusData ctx, PlutusData info) {
