@@ -82,13 +82,9 @@ pub fn paid(outputs: List<Output>, tag: Data, payouts: List<Payout>) -> Bool {
 
 /// The output pays the key `key`, read as JuLC's compiled `paysKey` switch reads it: a key credential (tag 0) has its hash
 /// compared, a script credential (1) has its hash decoded and pays no key, and any other constructor fails; a hash that
-/// is not a byte string fails in either case (`instance.credential_tag`). Never compared as data.
+/// is not a byte string fails in either case (`instance.credential_is`). Never compared as data.
 fn pays_key(output: Output, key: ByteArray) -> Bool {
-  let credential: Data = output.address.payment_credential
-  and {
-    instance.is_key_credential(credential),
-    instance.credential_hash_of(credential) == key,
-  }
+  instance.credential_is(output.address.payment_credential, 0, key)
 }
 
 /// The output's datum is the inline datum `tag`, read as JuLC's compiled `taggedWith` switch reads it: the datum's
