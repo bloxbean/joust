@@ -39,10 +39,18 @@ public final class JoustGenerators {
     }
 
     /**
-     * Reads {@code type} and generates its sources; empty when the reader reported errors (through the environment's
-     * messager). Descriptions are generated here; a host that cannot produce one reports the exception.
+     * Reads {@code type} and generates its sources with JuLC's validator; empty when the reader reported errors (through
+     * the environment's messager). Descriptions are generated here; a host that cannot produce one reports the exception.
+     * A contract lowered for the Aiken backend (its Javadoc carries the marker, well-formed or not) is refused here, at the
+     * public boundary, whichever host calls it (ADR-0026 I7; review C29 on #242): {@code error[JSC1405]} at the type, and
+     * nothing generated.
      */
     public static Optional<Generated> generate(ProcessingEnvironment env, TypeElement type, Options options) {
+        String refusal = OnchainMarker.julcRefusal(OnchainMarker.docComment(env, type), type.getQualifiedName().toString());
+        if (refusal != null) {
+            env.getMessager().printMessage(javax.tools.Diagnostic.Kind.ERROR, "error[" + OnchainMarker.BINDING + "]: " + refusal, type);
+            return Optional.empty();
+        }
         return new ContractReader(env).read(type).map(ir -> generate(ir, type, env, options));
     }
 

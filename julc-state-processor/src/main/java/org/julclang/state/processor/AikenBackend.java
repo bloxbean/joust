@@ -1,9 +1,7 @@
 package org.julclang.state.processor;
 
-import org.julclang.state.aiken.AikenBuild;
 import org.julclang.state.aiken.AikenCompiler;
 import org.julclang.state.aiken.AikenException;
-import org.julclang.state.aiken.AikenProject;
 import org.julclang.state.processor.gen.AikenBindingReader;
 import org.julclang.state.processor.gen.AikenValidatorGenerator;
 import org.julclang.state.processor.gen.ValidatorGenerator;
@@ -250,20 +248,21 @@ final class AikenBackend {
         Path dir = null;
         boolean ok = false;
         try {
-            AikenProject project = AikenContracts.project(queue.stream().map(Queued::prepared).toList());
+            AikenContracts.Project project = AikenContracts.project(queue.stream().map(Queued::prepared).toList());
             dir = projectDir();
             if (dir == null) return;
             // #230 review round 4 (D7): every build is `-t compact`, which keeps the `fail @"key"` messages of the
             // transitions' requires (JuLC keeps them in every build) and traces nothing for a failing expect; only the
             // traced build's validator names its checks (debug.check), as only JuLC's traced validator does.
             var level = AikenCompiler.TraceLevel.COMPACT;
-            AikenContracts.Prepared first = queue.get(0).prepared();
-            AikenBuild.Result r = AikenBuild.build(compiler, project, dir, first.validator().blueprintName(), first.holder(), level);
+            // The shared compile (review C25 on #242): the project's snapshot in its fresh directory, the blueprint read once,
+            // and attachment only to the contracts the compilation built.
+            AikenContracts.Compilation compiled = AikenContracts.compile(project, compiler, dir, level);
             for (Queued q : queue) {
                 at = q.origin();
                 AikenContracts.Attached attached;
                 try {
-                    attached = AikenContracts.attach(q.prepared(), r.blueprint(), r.record());
+                    attached = AikenContracts.attach(q.prepared(), compiled);
                 } catch (AikenException e) {
                     error(q.origin(), e.code(), message(e) + " (project kept in " + dir + ")");
                     continue;

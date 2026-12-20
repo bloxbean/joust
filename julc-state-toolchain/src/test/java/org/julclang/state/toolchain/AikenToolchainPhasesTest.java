@@ -262,6 +262,35 @@ class AikenToolchainPhasesTest {
         }
     }
 
+    /**
+     * Review C30: a @StateContract declared inside a method (a local class, marked or not; Codex's case) is refused on both
+     * paths as a member is, alone and beside a top-level contract, never a build that succeeds without it.
+     */
+    @Test
+    void aLocalContract_isRefused() throws Exception {
+        for (boolean marked : new boolean[]{true, false}) {
+            Toolchain.Generated g = lowered(marked);
+            String java = g.java();
+            int doc = java.indexOf("/**\n * GENERATED from");
+            String local = java.substring(doc).replace("public class Counter2", "class Counter2");
+            for (String body : List.of("    void m() {\n" + local + "\n    }\n", "    static {\n" + local + "\n    }\n",
+                    "    Object o = new Object() {\n        void m() {\n" + local + "\n        }\n    };\n")) {
+                String wrapper = java.substring(0, doc) + "public class Wrapper {\n" + body + "}\n";
+                String file = PKG + "Wrapper.java";
+                Map<String, String> alone = Map.of(file, wrapper);
+                Map<String, String> beside = Map.of(file, wrapper, PKG + "Other.java", bareJava().replace("public class Counter2", "public class Other"));
+                for (Map<String, String> files : List.of(alone, beside)) {
+                    for (Toolchain.Result r : new Toolchain.Result[]{Toolchain.build(files, Map.of()), AikenToolchain.build(files, Map.of()).result()}) {
+                        assertFalse(r.ok(), r.diagnostics().toString());
+                        assertTrue(r.diagnostics().stream().anyMatch(d -> d.severity() == Toolchain.Severity.ERROR
+                                && d.message().contains("@StateContract must be on a top-level class: Counter2 is a local class")
+                                && (!marked || "JSC1405".equals(d.code()))), marked + " " + body + ": " + r.diagnostics());
+                    }
+                }
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ the committed ABI (C14)
 
     @Test
@@ -293,6 +322,35 @@ class AikenToolchainPhasesTest {
                 counter2Abi), Map.of()), "JSC0002");
         assertAbiRefused(AikenToolchain.build(Map.of(PKG + "Counter2.jsc", jsc, PKG + "Counter2.abi.json", counter2Abi,
                 back + "Counter2.abi.json", counter2Abi), Map.of()), "JSC0002");
+        // Review C28: one lexical identity for sources and manifests (dot segments, doubled separators, backslashes). Codex's
+        // aliases: the source's directory spelled x/./, x//, x/t/../ (and x\.\), with the right manifest at that spelling
+        // and a stale one at x/Counter2.abi.json, is two manifests for one contract; the alias alone finds x's manifest.
+        for (String dir : List.of("x/./", "x//", "x/t/../", "x\\.\\", "./x/")) {
+            assertAbiRefused(AikenToolchain.build(Map.of(dir + "Counter2.jsc", jsc, dir + "Counter2.abi.json", counter2Abi,
+                    "x/Counter2.abi.json", vault), Map.of()), "JSC0002");
+            AikenToolchain.Built alias = AikenToolchain.build(Map.of(dir + "Counter2.jsc", jsc, "x/Counter2.abi.json", counter2Abi), Map.of());
+            assertTrue(alias.ok(), dir + ": " + alias.result().diagnostics());
+            assertEquals(1, alias.pending().size(), dir);
+            assertAbiRefused(AikenToolchain.build(Map.of(dir + "Counter2.jsc", jsc, "x/Counter2.abi.json", vault), Map.of()), "JSC0002");
+        }
+        assertEquals("x/Counter2.jsc", Toolchain.canonicalPath("/x//t/..\\./Counter2.jsc"));
+        assertNull(Toolchain.canonicalPath("../x/Counter2.jsc"));
+        assertNull(Toolchain.canonicalPath("x/../../Counter2.jsc"));
+        assertNull(Toolchain.canonicalPath("./"));
+        // The same source under two spellings is one source given twice; a path out of the build is refused.
+        for (Toolchain.Result r : new Toolchain.Result[]{
+                Toolchain.build(Map.of("x/Counter2.jsc", jsc, "x/./Counter2.jsc", jsc), Map.of()),
+                AikenToolchain.build(Map.of("x/Counter2.jsc", jsc, "x//Counter2.jsc", jsc, "x/Counter2.abi.json", counter2Abi), Map.of()).result()}) {
+            assertFalse(r.ok(), r.diagnostics().toString());
+            assertTrue(r.diagnostics().stream().anyMatch(d -> d.message().contains("both produce x/Counter2.java")), r.diagnostics().toString());
+        }
+        for (Toolchain.Result r : new Toolchain.Result[]{Toolchain.build(Map.of("../Counter2.jsc", jsc), Map.of()),
+                AikenToolchain.build(Map.of("x/../../Counter2.jsc", jsc), Map.of()).result()}) {
+            assertFalse(r.ok(), r.diagnostics().toString());
+            assertTrue(r.diagnostics().stream().anyMatch(d -> d.message().contains("is not a relative path inside the build")), r.diagnostics().toString());
+        }
+        assertAbiRefused(AikenToolchain.build(Map.of(PKG + "Counter2.jsc", jsc, PKG + "Counter2.abi.json", counter2Abi,
+                "../" + PKG + "Counter2.abi.json", counter2Abi), Map.of()), "JSC0002");
         // Generation only (the fuzzer's programs) checks none, and takes no manifest.
         assertTrue(AikenToolchain.buildGeneratedForTests(Map.of(PKG + "Counter2.jsc", jsc), Map.of()).ok());
         assertThrows(IllegalArgumentException.class, () -> AikenToolchain.buildGeneratedForTests(counter2(), Map.of()));
@@ -392,49 +450,32 @@ class AikenToolchainPhasesTest {
     }
 
     /**
-     * Review C20: what happens in the staging directory between the compiler and the capture is refused (JSC1404): a
-     * transition module changed, a validator added, plutus.json replaced by another build's (not the blueprint the
-     * compiler read); and a compiled result whose bytes no longer have their digest is refused at attach.
+     * Reviews C20, C25, C31: phase two's compile is the shared one (AikenContracts.compile, whose checks of the project
+     * directory are AikenContractsCompileTest's), its blueprint digest is the bytes the compiler integration read once
+     * (the plutus.json in the kept directory), and a compilation of another phase one's project is refused at attach
+     * even when it is placed inside this phase one's Compiled (only reflection can).
      */
     @Test
-    void compile_capturesOneSnapshot_andAttachChecksItsDigest(@TempDir Path work) throws Exception {
+    void compile_isTheSharedCompile_ofPhaseOnesOwnProject(@TempDir Path work) throws Exception {
         AikenCompiler compiler = compiler();
         AikenToolchain.Built built = AikenToolchain.build(counter2(), Map.of());
         assertTrue(built.ok(), built.result().diagnostics().toString());
+        AikenToolchain.Compiled compiled = AikenToolchain.compile(built, compiler, work.resolve("own"));
+        Path ownDir;
+        try (Stream<Path> l = Files.list(work.resolve("own"))) {
+            ownDir = l.findFirst().orElseThrow();
+        }
+        assertEquals(org.julclang.state.aiken.AikenResources.sha256Hex(Files.readAllBytes(ownDir.resolve("plutus.json"))), compiled.blueprintSha256());
+        assertTrue(AikenToolchain.attachScripts(built, compiled).result().ok());
+
         Map<String, String> editedFiles = new HashMap<>(counter2());
         editedFiles.put(PKG + "Counter2.jsc", editedFiles.get(PKG + "Counter2.jsc").replace("require(by > 0,", "require(by > 1000,"));
         AikenToolchain.Built edited = AikenToolchain.build(editedFiles, Map.of());
-        AikenToolchain.compile(edited, compiler, work.resolve("edited"));
-        Path editedDir;
-        try (Stream<Path> l = Files.list(work.resolve("edited"))) {
-            editedDir = l.findFirst().orElseThrow();
-        }
-        byte[] otherBlueprint = Files.readAllBytes(editedDir.resolve("plutus.json"));
-
-        String transitions = built.project().sources().keySet().stream().filter(p -> p.endsWith("transitions.ak")).findFirst().orElseThrow();
-        java.util.function.Consumer<Path> changeModule = d -> write(d.resolve(transitions), "\n// changed during the build\n", true);
-        java.util.function.Consumer<Path> addValidator = d -> write(d.resolve("validators/extra.ak"), "test x() { True }\n", false);
-        java.util.function.Consumer<Path> swapBlueprint = d -> {
-            try {
-                Files.write(d.resolve("plutus.json"), otherBlueprint);
-            } catch (java.io.IOException e) {
-                throw new java.io.UncheckedIOException(e);
-            }
-        };
-        int n = 0;
-        for (var hook : java.util.List.of(changeModule, addValidator, swapBlueprint)) {
-            Path parent = work.resolve("hook" + n++);
-            AikenException e = assertThrows(AikenException.class, () -> AikenToolchain.compile(built, compiler, parent, hook));
-            assertEquals(AikenException.BUILD, e.code(), e.getMessage());
-            assertTrue(e.getMessage().contains(hook == swapBlueprint ? "not the one the compiler wrote" : "changed or added"), e.getMessage());
-        }
-
-        // The digest, at attach: the captured bytes replaced behind the result's back (only reflection can) are refused.
-        AikenToolchain.Compiled compiled = AikenToolchain.compile(built, compiler, work.resolve("ok"));
-        var field = AikenToolchain.Compiled.class.getDeclaredField("blueprint");
+        AikenToolchain.Compiled editedCompiled = AikenToolchain.compile(edited, compiler, work.resolve("edited"));
+        var field = AikenToolchain.Compiled.class.getDeclaredField("compilation");
         field.setAccessible(true);
-        field.set(compiled, otherBlueprint);
-        assertMismatch(AikenToolchain.attachScripts(built, compiled), "not the ones captured");
+        field.set(compiled, field.get(editedCompiled));
+        assertMismatch(AikenToolchain.attachScripts(built, compiled), "another Aiken project");
     }
 
     static void deleteContents(Path dir) throws Exception {
@@ -503,44 +544,32 @@ class AikenToolchainPhasesTest {
 
     // ------------------------------------------------------------------ the size warning (R5), test-only injection
 
+    /**
+     * D7: the size limit measures the Aiken script (I9). No .jsc contract the Aiken backend admits compiles past 15,000
+     * bytes, and no public or package boundary takes a hand-made blueprint any more (review C25), so the warning itself is
+     * checked here, and phase two is checked to measure each attached script (its size is the hand-off's) and to leave a
+     * script under the limit unwarned.
+     */
     @Test
     void anAikenScriptOverTheRuntimesLimit_isWarnedAtBuildTime(@TempDir Path work) throws Exception {
-        // No .jsc contract the Aiken backend admits compiles past 15,000 bytes, so phase two is handed, through the
-        // package-private test-only boundary (attachUnchecked: no public caller can do this), Counter2's own blueprint with
-        // its program padded past the limit and its hash recomputed. The project and the trace level are phase one's.
+        int size = JscV2.RUNTIME_SCRIPT_LIMIT + 200;
+        Toolchain.Diagnostic w = AikenToolchain.sizeWarning("Counter2", size, "t/Counter2.jsc");
+        assertNotNull(w);
+        assertEquals(Toolchain.Severity.WARNING, w.severity());
+        assertEquals("JSC9015", w.code());
+        assertEquals("t/Counter2.jsc", w.file());
+        assertTrue(w.message().contains("Counter2") && w.message().contains(size + " bytes"), w.message());
+        assertNull(AikenToolchain.sizeWarning("Counter2", JscV2.RUNTIME_SCRIPT_LIMIT, "t/Counter2.jsc"));
+
         AikenCompiler compiler = compiler();
         AikenToolchain.Built built = AikenToolchain.build(counter2(), Map.of());
         assertTrue(built.ok(), built.result().diagnostics().toString());
-        AikenToolchain.Compiled own = AikenToolchain.compile(built, compiler, work.resolve("own"));
-        String json;
-        try (Stream<Path> l = Files.list(work.resolve("own"))) {
-            json = Files.readString(l.findFirst().orElseThrow().resolve("plutus.json"));
-        }
-        Blueprint.Validator v = Blueprint.parse(json).validator(built.pending().get(0).prepared().validator().blueprintName());
-        String code = v.compiledCode(), hash = v.hash();
-        byte[] flat = flat(HexFormat.of().parseHex(code));
-        int size = JscV2.RUNTIME_SCRIPT_LIMIT + 200;
-        byte[] padded = java.util.Arrays.copyOf(flat, size);
-        byte[] cbor = new byte[3 + size];
-        cbor[0] = 0x59;
-        cbor[1] = (byte) (size >> 8);
-        cbor[2] = (byte) size;
-        System.arraycopy(padded, 0, cbor, 3, size);
-        byte[] tagged = new byte[cbor.length + 1];
-        tagged[0] = 0x03;
-        System.arraycopy(cbor, 0, tagged, 1, cbor.length);
-        String bigCode = HexFormat.of().formatHex(cbor), bigHash = HexFormat.of().formatHex(Blake2bUtil.blake2bHash224(tagged));
-        Blueprint big = Blueprint.parse(json.replace(code, bigCode).replace(hash, bigHash));
-        AikenToolchain.Attached a = AikenToolchain.attachUnchecked(built, big, own.record());
-        assertTrue(a.result().ok(), "a warning, not an error: " + a.result().diagnostics());
-        var w = a.result().diagnostics().stream().filter(d -> "JSC9015".equals(d.code())).findFirst()
-                .orElseThrow(() -> new AssertionError("no JSC9015: " + a.result().diagnostics()));
-        assertEquals(Toolchain.Severity.WARNING, w.severity());
-        assertTrue(w.message().contains("Counter2") && w.message().contains(size + " bytes"), w.message());
-        assertEquals(size, a.result().contracts().get(0).scriptSizeBytes());
-        // Its own script, under the limit, is not warned.
-        AikenToolchain.Attached small = AikenToolchain.attachScripts(built, own);
+        AikenToolchain.Attached small = AikenToolchain.attachScripts(built, AikenToolchain.compile(built, compiler, work.resolve("own")));
+        assertTrue(small.result().ok(), small.result().diagnostics().toString());
         assertTrue(small.result().diagnostics().stream().noneMatch(d -> "JSC9015".equals(d.code())), small.result().diagnostics().toString());
+        var c = small.result().contracts().get(0);
+        assertEquals(HexFormat.of().parseHex(c.scriptCborHex()).length > 0, true);
+        assertTrue(c.scriptSizeBytes() > 0 && c.scriptSizeBytes() < JscV2.RUNTIME_SCRIPT_LIMIT, String.valueOf(c.scriptSizeBytes()));
     }
 
     /** The content of one CBOR byte string. */

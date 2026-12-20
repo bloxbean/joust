@@ -153,21 +153,27 @@ public final class Toolchain {
     }
 
     /**
-     * Reports every type nested (at any depth) in {@code outer} that carries {@code @StateContract}: the processor's rule,
-     * "@StateContract must be on a top-level class" ({@code ContractReader}), with the Aiken marker's refusal named too when
-     * its Javadoc carries one (review C23 on #242).
+     * Reports every class declared in {@code unit} that is not top-level (a member at any depth, a local class, record or
+     * interface in a method or initializer) and carries {@code @StateContract}: the processor's rule, "@StateContract must
+     * be on a top-level class" ({@code ContractReader}), with the Aiken marker's refusal named too when its Javadoc carries
+     * one (reviews C23, C30 on #242). Walks the attributed trees, so local declarations are found as members are.
      */
-    static void refuseNestedContracts(AttributedEnvironment env, TypeElement outer) {
-        for (var e : outer.getEnclosedElements()) {
-            if (!(e instanceof TypeElement nested)) continue;
-            if (isStateContract(nested)) {
-                String refusal = org.julclang.state.processor.OnchainMarker.julcRefusal(env.docComment(nested), nested.getQualifiedName().toString());
-                env.report(env.diagnostic(Severity.ERROR, "@StateContract must be on a top-level class: " + nested.getQualifiedName()
-                        + " is nested in " + outer.getQualifiedName() + (refusal == null ? "" : " (and " + refusal + ")"), nested, "joust",
-                        refusal == null ? null : org.julclang.state.processor.OnchainMarker.BINDING));
+    static void refuseNonTopLevelContracts(AttributedEnvironment env, com.sun.source.util.Trees trees, CompilationUnitTree unit) {
+        new com.sun.source.util.TreePathScanner<Void, Void>() {
+            @Override
+            public Void visitClass(ClassTree node, Void unused) {
+                if (trees.getElement(getCurrentPath()) instanceof TypeElement t && t.getNestingKind() != javax.lang.model.element.NestingKind.TOP_LEVEL
+                        && isStateContract(t)) {
+                    String name = t.getQualifiedName().isEmpty() ? t.getSimpleName().toString() : t.getQualifiedName().toString();
+                    String refusal = org.julclang.state.processor.OnchainMarker.julcRefusal(env.docComment(t), name);
+                    env.report(env.diagnostic(Severity.ERROR, "@StateContract must be on a top-level class: " + name + " is "
+                            + (t.getNestingKind() == javax.lang.model.element.NestingKind.MEMBER ? "a member" : "a local class") + " of "
+                            + t.getEnclosingElement() + (refusal == null ? "" : " (and " + refusal + ")"), t, "joust",
+                            refusal == null ? null : org.julclang.state.processor.OnchainMarker.BINDING));
+                }
+                return super.visitClass(node, unused);
             }
-            refuseNestedContracts(env, nested);
-        }
+        }.scan(new TreePath(unit), null);
     }
 
     /** JuLC's backend: every validator compiled by JuLC; a build that asks for another backend is refused at each file. */
@@ -488,10 +494,17 @@ public final class Toolchain {
         //    java: imports name certified Java libraries (M4b), certified once, when the first one is needed.
         // A lowered file and a handwritten one must never compete for the same sources entry (#199).
         // Check before lowering so neither input order can leave an accepted manifest or a partial build.
-        var origins = new java.util.HashMap<java.nio.file.Path, String>();
+        // One lexical identity for a file name, the ABI manifests' too (review C28 on #242): canonicalPath.
+        var origins = new java.util.HashMap<String, String>();
         for (String name : new java.util.TreeSet<>(files.keySet())) {
             if (!name.endsWith(".java") && !name.endsWith(".jsc")) continue;
-            var unit = java.nio.file.Path.of(name.replace('\\', '/').replaceFirst("\\.jsc$", ".java")).normalize();
+            String canonical = canonicalPath(name);
+            if (canonical == null) {
+                diagnostics.add(new Diagnostic(Severity.ERROR, name + " is not a relative path inside the build (a '..' leads out of it, or"
+                        + " the name is empty).", name, 1, 1, "toolchain", null));
+                continue;
+            }
+            var unit = canonical.replaceFirst("\\.jsc$", ".java");
             String previous = origins.putIfAbsent(unit, name);
             if (previous != null) {
                 diagnostics.add(new Diagnostic(Severity.ERROR, previous + " and " + name
@@ -668,12 +681,12 @@ public final class Toolchain {
             if (!attribution.result().isAccepted() || attribution.trees() == null) return false;
             var env = new AttributedEnvironment(attribution.elements(), attribution.types(), attribution.trees(), options, diagnostics);
             for (CompilationUnitTree unit : attribution.roots()) {
+                // A @StateContract on a type that is not top-level (a member, a local class in a method) is refused, as the
+                // processor's ContractReader refuses it, never left out of a build that then succeeds (reviews C23, C30).
+                refuseNonTopLevelContracts(env, attribution.trees(), unit);
                 for (Tree decl : unit.getTypeDecls()) {
                     if (!(decl instanceof ClassTree)) continue;
                     var element = attribution.trees().getElement(new TreePath(new TreePath(unit), decl));
-                    // A @StateContract on a nested type is refused, as the processor's ContractReader refuses it, never left
-                    // out of a build that then succeeds (review C23 on #242).
-                    if (element instanceof TypeElement outer) refuseNestedContracts(env, outer);
                     if (element instanceof TypeElement type && validatorPurpose(type) != null) {
                         String qualified = type.getQualifiedName().toString();
                         try {
@@ -886,6 +899,25 @@ public final class Toolchain {
     private static boolean isStateContract(TypeElement type) {
         return type.getAnnotationMirrors().stream().anyMatch(a ->
                 ((TypeElement) a.getAnnotationType().asElement()).getQualifiedName().contentEquals(STATE_CONTRACT));
+    }
+
+    /**
+     * The canonical form of a file name of the build, the one identity sources and ABI manifests are compared by (review
+     * C28 on #242): '/'-separated (a '\\' is a separator), no leading '/', no empty or "." segment, each ".." resolved
+     * against the segment before it. Null when a ".." leads out of the build or nothing is left.
+     */
+    static String canonicalPath(String name) {
+        var segments = new java.util.ArrayDeque<String>();
+        for (String seg : name.replace('\\', '/').split("/", -1)) {
+            if (seg.isEmpty() || seg.equals(".")) continue;
+            if (seg.equals("..")) {
+                if (segments.isEmpty()) return null;
+                segments.removeLast();
+                continue;
+            }
+            segments.addLast(seg);
+        }
+        return segments.isEmpty() ? null : String.join("/", segments);
     }
 
     private static boolean hasErrors(List<Diagnostic> diagnostics) {

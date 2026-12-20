@@ -230,7 +230,7 @@ class AikenContractsModulesTest {
         AikenContracts.Prepared p = prepared.get(0);
         // The prepared contract's own modules assemble.
         var project = AikenContracts.project(List.of(p));
-        assertArrayEquals(f.modules().get(f.binding().typesPath()), project.files().get(f.binding().typesPath()));
+        assertArrayEquals(f.modules().get(f.binding().typesPath()), project.aikenProject().files().get(f.binding().typesPath()));
         // A Prepared built by hand with a stale module, or a file of its own, never reaches the project.
         var stale = copy(p.libFiles());
         stale.put(f.binding().typesPath(), "pub type State {\n  count: Int,\n}\n".getBytes(StandardCharsets.UTF_8));
@@ -244,8 +244,10 @@ class AikenContractsModulesTest {
         assertEquals("JSC1405", e.code(), e.getMessage());
         // The modules a Prepared holds are the checked copy: changing the caller's map afterwards changes nothing.
         var mine = copy(f.modules());
-        assertThrows(UnsupportedOperationException.class, () -> p.libFiles().put("x", new byte[0]));
+        p.libFiles().put("x", new byte[0]);
+        p.libFiles().values().forEach(b -> java.util.Arrays.fill(b, (byte) 0));
         mine.clear();
         assertEquals(2, p.libFiles().size());
+        assertArrayEquals(f.modules().get(f.binding().typesPath()), p.libFiles().get(f.binding().typesPath()));
     }
 }

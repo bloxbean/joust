@@ -1,8 +1,12 @@
 package org.julclang.state.processor;
 
+import org.julclang.state.aiken.AikenBuild;
+import org.julclang.state.aiken.AikenCompiler;
 import org.julclang.state.aiken.AikenException;
 import org.julclang.state.aiken.AikenProject;
+import org.julclang.state.aiken.AikenResources;
 import org.julclang.state.aiken.Blueprint;
+import org.julclang.state.aiken.BlueprintSnapshot;
 import org.julclang.state.aiken.BuildRecord;
 import org.julclang.state.aiken.ScriptHandOff;
 import org.julclang.state.processor.gen.AikenBindingReader;
@@ -17,6 +21,7 @@ import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.util.Elements;
 import java.util.HashMap;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -77,14 +82,67 @@ public final class AikenContracts {
      * A marked contract ready for the Aiken build: its generated sources (the holder, the client, the description), the
      * binding and the dsl's modules, and the Aiken validator generated from the State IR.
      *
-     * @param holder   the binary name of the holder class (the hand-off file belongs to it)
-     * @param libFiles the dsl-emitted modules ({@code lib/<module>/types.ak}, {@code transitions.ak}), checked against the
-     *                 binding's hashes
+     * Made by {@link #generate} (package-private constructor: review C25 on #242), immutable: the modules are copied in and
+     * out. {@code holder} is the binary name of the holder class (the hand-off file belongs to it); {@code libFiles} are the
+     * dsl-emitted modules ({@code lib/<module>/types.ak}, {@code transitions.ak}), checked against the binding's hashes.
      */
-    public record Prepared(String packageName, String name, String holder, JoustGenerators.Generated generated,
-                           AikenBindingReader.Binding binding, Map<String, byte[]> libFiles, AikenValidatorGenerator.Output validator) {
+    public static final class Prepared {
+        private final String packageName;
+        private final String name;
+        private final String holder;
+        private final JoustGenerators.Generated generated;
+        private final AikenBindingReader.Binding binding;
+        private final Map<String, byte[]> libFiles;
+        private final AikenValidatorGenerator.Output validator;
+
+        Prepared(String packageName, String name, String holder, JoustGenerators.Generated generated, AikenBindingReader.Binding binding,
+                 Map<String, byte[]> libFiles, AikenValidatorGenerator.Output validator) {
+            this.packageName = packageName;
+            this.name = name;
+            this.holder = holder;
+            this.generated = generated;
+            this.binding = binding;
+            this.libFiles = copy(libFiles);
+            this.validator = validator;
+        }
+
+        public String packageName() {
+            return packageName;
+        }
+
+        public String name() {
+            return name;
+        }
+
+        public String holder() {
+            return holder;
+        }
+
+        public JoustGenerators.Generated generated() {
+            return generated;
+        }
+
+        public AikenBindingReader.Binding binding() {
+            return binding;
+        }
+
+        /** The modules (a copy). */
+        public Map<String, byte[]> libFiles() {
+            return copy(libFiles);
+        }
+
+        public AikenValidatorGenerator.Output validator() {
+            return validator;
+        }
+
         public String fqcn() {
             return packageName.isEmpty() ? name : packageName + "." + name;
+        }
+
+        private static Map<String, byte[]> copy(Map<String, byte[]> m) {
+            var out = new TreeMap<String, byte[]>();
+            if (m != null) m.forEach((k, v) -> out.put(k, v == null ? null : v.clone()));
+            return out;
         }
     }
 
@@ -538,25 +596,204 @@ public final class AikenContracts {
     }
 
     /**
+     * One Aiken project for a list of prepared contracts, bound to them (review C25 on #242): the contracts (as given:
+     * identity counts), the project assembled from them, and the tree hash of its sources. Made only by {@link #project}.
+     */
+    public static final class Project {
+        private final List<Prepared> contracts;
+        private final AikenProject project;
+        private final String treeHash;
+
+        private Project(List<Prepared> contracts, AikenProject project) {
+            this.contracts = List.copyOf(contracts);
+            this.project = project;
+            this.treeHash = AikenResources.treeHash(project.sources());
+        }
+
+        /** The contracts the project was assembled from (unmodifiable). */
+        public List<Prepared> contracts() {
+            return contracts;
+        }
+
+        /** The assembled project (immutable: its file maps are returned as copies). */
+        public AikenProject aikenProject() {
+            return project;
+        }
+
+        /** The tree hash of the project's own sources ({@link AikenProject#sources}). */
+        public String treeHash() {
+            return treeHash;
+        }
+    }
+
+    /**
+     * One compilation of a {@link Project} (reviews C20, C25, C31 on #242): the project, the tree hash of the sources the
+     * compiler read (the project's), the trace level, the blueprint as read once ({@link BlueprintSnapshot}: bytes, their
+     * SHA-256, parsed from those bytes) and the build record. Made only by {@link #compile}; immutable, and nothing in it
+     * is read from a directory later. {@link #attach} takes a contract and the compilation that built it, nothing else.
+     */
+    public static final class Compilation {
+        private final Project project;
+        private final String treeHash;
+        private final AikenCompiler.TraceLevel traceLevel;
+        private final BlueprintSnapshot blueprint;
+        private final BuildRecord record;
+
+        private Compilation(Project project, String treeHash, AikenCompiler.TraceLevel traceLevel, BlueprintSnapshot blueprint, BuildRecord record) {
+            this.project = project;
+            this.treeHash = treeHash;
+            this.traceLevel = traceLevel;
+            this.blueprint = blueprint;
+            this.record = record;
+        }
+
+        public Project project() {
+            return project;
+        }
+
+        /** The tree hash of the sources the compiler read: the project's. */
+        public String treeHash() {
+            return treeHash;
+        }
+
+        public AikenCompiler.TraceLevel traceLevel() {
+            return traceLevel;
+        }
+
+        /** The SHA-256 of the blueprint's bytes, as read once after the build. */
+        public String blueprintSha256() {
+            return blueprint.sha256();
+        }
+
+        public BuildRecord record() {
+            return record;
+        }
+    }
+
+    /**
      * One Aiken project for {@code contracts}: their dsl modules and validators, with the support library and stdlib.
      * Each contract's modules are checked again against its binding ({@link #checkModules}): a {@link Prepared} built by
      * hand, not by {@link #prepare}, cannot bring a stale module, or a file of its own, into the project.
      */
-    public static AikenProject project(List<Prepared> contracts) {
+    public static Project project(List<Prepared> contracts) {
+        if (contracts.isEmpty()) throw new IllegalArgumentException("no contract to build an Aiken project of");
         var builder = AikenProject.builder("joust/contracts");
         for (Prepared p : contracts) {
             builder.files(checkModules(p.binding(), p.libFiles()));
             builder.file(p.validator().path(), p.validator().source());
         }
-        return builder.build();
+        return new Project(contracts, builder.build());
     }
 
     /**
-     * The hand-off file and the build record of {@code p} from the compiled project's {@code blueprint}, after the static
-     * wire check (I1, JSC1404); {@code build} is the build's record (compiler, stdlib, support library, trace level),
-     * whose script hash is replaced by the contract's.
+     * Builds {@code project} with {@code compiler} at {@code level} in {@code dir} (absent or empty; the caller makes it
+     * fresh): the project's sources are written there (the snapshot {@link Project#treeHash} hashed), its {@code lib/}
+     * and {@code validators/} made read-only where POSIX allows, the compiler run ({@link AikenBuild#compile}: the pinned
+     * version, Plutus, the stdlib and the support library checked), the blueprint read once ({@link BlueprintSnapshot}),
+     * and the sources hashed again: they must be the project's, nothing changed or added under {@code lib/} or
+     * {@code validators/}. The permissions are restored afterwards. Throws {@link AikenException} (JSC1403, JSC1404).
+     * <p>
+     * What a process of the same user changes in {@code dir} while the compiler runs, and restores before it returns, no
+     * check after the build can see; a fresh, owner-only directory keeps other writers out.
      */
-    public static Attached attach(Prepared p, Blueprint blueprint, BuildRecord build) {
+    public static Compilation compile(Project project, AikenCompiler compiler, Path dir, AikenCompiler.TraceLevel level) {
+        return compile(project, compiler, dir, level, d -> { });
+    }
+
+    /** As above; {@code afterBuild} runs on {@code dir} after the compiler and before the checks (tests only). */
+    static Compilation compile(Project project, AikenCompiler compiler, Path dir, AikenCompiler.TraceLevel level,
+                               java.util.function.Consumer<Path> afterBuild) {
+        if (!AikenResources.treeHash(project.aikenProject().sources()).equals(project.treeHash())) {
+            throw new IllegalStateException("JOUST internal error (ADR-0026 D6): the Aiken project changed after it was hashed");
+        }
+        project.aikenProject().writeTo(dir);
+        try {
+            setReadOnly(dir, true);
+            Prepared first = project.contracts().get(0);
+            AikenBuild.Result r = AikenBuild.compile(compiler, dir, first.validator().blueprintName(), first.holder(), level);
+            afterBuild.accept(dir);
+            String tree = treeHashIn(project, dir);
+            if (tree == null || !tree.equals(project.treeHash())) {
+                throw new AikenException(AikenException.BUILD, "the Aiken project in " + dir + " is not the one assembled after its build"
+                        + " (tree hash " + tree + ", assembled " + project.treeHash() + "): a file was changed or added while it was built");
+            }
+            if (!level.flag().equals(r.record().traceLevel())) {
+                throw new AikenException(AikenException.BUILD, "the Aiken project was built at the trace level " + r.record().traceLevel()
+                        + ", not " + level.flag());
+            }
+            return new Compilation(project, tree, level, r.snapshot(), r.record());
+        } finally {
+            setReadOnly(dir, false);
+        }
+    }
+
+    /**
+     * The tree hash of the sources in {@code dir} at the paths of {@code project}, after its build: every source file of
+     * the project as it is there now, and any other file under {@code lib/} and {@code validators/} (which the compiler
+     * would have built too). Null when {@code dir} cannot be read.
+     */
+    private static String treeHashIn(Project project, Path dir) {
+        var files = new TreeMap<String, byte[]>();
+        try {
+            for (String p : project.aikenProject().sources().keySet()) {
+                Path f = dir.resolve(p);
+                if (java.nio.file.Files.isRegularFile(f, java.nio.file.LinkOption.NOFOLLOW_LINKS)) files.put(p, java.nio.file.Files.readAllBytes(f));
+            }
+            for (String sub : List.of("lib", "validators")) {
+                Path d = dir.resolve(sub);
+                if (!java.nio.file.Files.isDirectory(d, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                AikenResources.readDir(d).forEach((p, b) -> files.putIfAbsent(sub + "/" + p, b));
+            }
+        } catch (java.io.IOException | RuntimeException e) {
+            return null;
+        }
+        return AikenResources.treeHash(files);
+    }
+
+    /** Makes {@code lib/} and {@code validators/} under {@code dir} read-only (or writable again), where POSIX allows it. */
+    private static void setReadOnly(Path dir, boolean readOnly) {
+        if (!java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) return;
+        for (String sub : List.of("lib", "validators")) {
+            Path root = dir.resolve(sub);
+            if (!java.nio.file.Files.isDirectory(root, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+            try (var paths = java.nio.file.Files.walk(root)) {
+                var all = paths.toList();
+                // Writable again from the top down, read-only from the bottom up, so that every directory can be entered.
+                for (Path p : readOnly ? all.reversed() : all) {
+                    boolean d = java.nio.file.Files.isDirectory(p, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                    String perms = readOnly ? (d ? "r-x------" : "r--------") : (d ? "rwx------" : "rw-------");
+                    java.nio.file.Files.setPosixFilePermissions(p, java.nio.file.attribute.PosixFilePermissions.fromString(perms));
+                }
+            } catch (java.io.IOException e) {
+                if (readOnly) throw new AikenException(AikenException.BUILD, "cannot make the Aiken sources in " + dir + " read-only: " + e.getMessage(), e);
+            }
+        }
+    }
+
+    /**
+     * The hand-off file and the build record of {@code p} from {@code compilation}, the compilation of the project {@code p}
+     * was assembled into (review C25 on #242: this very {@link Prepared}; otherwise JSC1404), after the static wire check
+     * (I1, JSC1404).
+     */
+    public static Attached attach(Prepared p, Compilation compilation) {
+        if (compilation == null) throw new AikenException(AikenException.BUILD, "nothing was compiled for " + p.fqcn());
+        if (compilation.project().contracts().stream().noneMatch(q -> q == p)) {
+            throw new AikenException(AikenException.BUILD, p.fqcn() + " is not one of the contracts this compilation built: compile the"
+                    + " project it was assembled into (AikenContracts.project, then compile)");
+        }
+        if (!AikenResources.sha256Hex(compilation.blueprint.bytes()).equals(compilation.blueprint.sha256())) {
+            throw new AikenException(AikenException.BUILD, "the compiled blueprint's bytes are not the ones read after the build");
+        }
+        return attachRaw(p, compilation.blueprint.blueprint(), compilation.record());
+    }
+
+    /**
+     * The hand-off file and the build record of {@code p} from {@code blueprint}, after the static wire check (I1,
+     * JSC1404); {@code build} is the build's record (compiler, stdlib, support library, trace level), whose script hash is
+     * replaced by the contract's. No check of where the blueprint came from: package-private, behind {@link #attach}
+     * (and tests).
+     */
+    static Attached attachRaw(Prepared p, Blueprint blueprint, BuildRecord build) {
         String name = p.validator().blueprintName();
         Blueprint.Validator v;
         try {
