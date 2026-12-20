@@ -397,9 +397,10 @@ class AikenMutationTest {
             MISSING_GROUPS.forEach(g -> d10.add("group not generated: " + g));
             d10report.forEach(x -> System.out.println("[aiken mutants]   kind " + x));
             d10.forEach(x -> System.out.println("[aiken mutants]   D10 PROBLEM: " + x));
-            System.out.println("[aiken mutants] " + mutants.size() + " mutants, " + killed + " killed, " + survivors.size() + " survived ("
-                    + (survivors.size() - unexplained.size()) + " equivalent), " + stillborn.size() + " did not compile, " + broken.size()
-                    + " broken runs");
+            // Single mutants here (killed + survived + did not compile); the group mutants are counted in the D10 line.
+            System.out.println("[aiken mutants] " + (mutants.size() - groupVerdicts.size()) + " mutants, " + killed + " killed, " + survivors.size()
+                    + " survived (" + (survivors.size() - unexplained.size()) + " equivalent), " + stillborn.size() + " did not compile, "
+                    + broken.size() + " broken runs");
             System.out.println("[aiken mutants] " + ORDER_NOTED.size() + " killed mutants also met out-of-order contexts that they evaluate"
                     + " otherwise as built (the mutant's own difference, on contexts no ledger admits; the kill is on the ordered context)");
             ORDER_NOTED.forEach(n -> System.out.println("[aiken mutants]   order: " + n));
@@ -441,8 +442,8 @@ class AikenMutationTest {
                 "context.verify: ctx.valid_to - ctx.valid_from <= max_validity_ms", "context.starts_at: range.lower_bound.is_inclusive",
                 "context.ends_at: !range.upper_bound.is_inclusive", "context.ends_at_or_before: to <= t",
                 "instance.continues: datum_fits(next, max_datum_bytes)", "instance.continues: lovelace >= min_ada",
-                "instance.only_burns: quantities != []", "payout.paid: received >= owed",
-                "payout.paid: owed = the sum of the key's payouts -> this payout", "payout.paid: o.datum == InlineDatum(tag)",
+                "instance.only_burns: tokens != []", "payout.paid: received >= owed",
+                "payout.paid: owed = the sum of the key's payouts -> this payout", "payout.paid: tagged_with(o, tag)",
                 "time.after: ctx.valid_from >= t", "time.before: ctx.valid_to <= t", "instance.exact_value: actual == wanted",
                 "instance.is_state_address: address == Address { payment_credential: Script(policy), stake_credential: None, }",
                 // #234 review C12: the adapters' refusal guards.
@@ -455,8 +456,9 @@ class AikenMutationTest {
                 "instance.datum_fits: <= max_datum_bytes -> < max_datum_bytes",
                 // r3 D14.
                 "context.verify: ctx.received >= 0 -> ctx.received >= -1",
-                "instance.seed_consumed: input.output_reference == seed -> input.output_reference.transaction_id == seed.transaction_id",
-                "instance.mints_exactly_one: ledger_tokens(mint, policy) == [Pair(id, 1)] -> pairs.keys(ledger_tokens(mint, policy)) == [id]")) {
+                "instance.seed_consumed: let o: Data = input.output_reference"
+                        + " -> let o: Data = OutputReference { ..input.output_reference, output_index: seed.output_index }",
+                "instance.mints_exactly_one: ledger_tokens_data(mint, policy) == builtin.map_data(one) -> list.map(builtin.un_map_data(ledger_tokens_data(mint, policy)), builtin.fst_pair) == list.map(one, builtin.fst_pair)")) {
             assertTrue(ids.contains(id), "no support mutant " + id);
         }
     }
@@ -781,19 +783,26 @@ class AikenMutationTest {
             new String[]{"context", "verify", "ctx.received >= 0", "ctx.received > 0"},
             // #234 review D14.
             new String[]{"context", "verify", "ctx.received >= 0", "ctx.received >= -1"},
-            new String[]{"instance", "seed_consumed", "input.output_reference == seed",
-                    "input.output_reference.transaction_id == seed.transaction_id"},
-            new String[]{"instance", "mints_exactly_one", "ledger_tokens(mint, policy) == [Pair(id, 1)]",
-                    "pairs.keys(ledger_tokens(mint, policy)) == [id]"},
+            // The seed matched by its transaction id only (the index taken from the seed itself).
+            new String[]{"instance", "seed_consumed", "let o: Data = input.output_reference",
+                    "let o: Data = OutputReference { ..input.output_reference, output_index: seed.output_index }"},
+            // The minted names compared, not their quantities.
+            new String[]{"instance", "mints_exactly_one", "ledger_tokens_data(mint, policy) == builtin.map_data(one)",
+                    "list.map(builtin.un_map_data(ledger_tokens_data(mint, policy)), builtin.fst_pair) == list.map(one, builtin.fst_pair)"},
             new String[]{"context", "starts_at_or_after", "from >= t", "from > t"},
             new String[]{"context", "ends_at_or_before", "to <= t", "to < t"},
             new String[]{"time", "after", "ctx.valid_from >= t", "ctx.valid_from > t"},
             new String[]{"time", "before", "ctx.valid_to <= t", "ctx.valid_to < t"},
             new String[]{"instance", "datum_fits", "<= max_datum_bytes", "< max_datum_bytes"},
             new String[]{"instance", "is_instance_token", "bytearray.length(id) == 32", "bytearray.length(id) >= 30"},
-            new String[]{"instance", "id_of", "quantity == 1", "quantity >= 1"},
-            new String[]{"instance", "only_burns", "q == -1", "q < 0"},
-            new String[]{"instance", "unique_output_with", "[output]", "[output, ..]"});
+            new String[]{"instance", "id_of", "builtin.un_i_data(builtin.snd_pair(t)) == 1", "builtin.un_i_data(builtin.snd_pair(t)) >= 1"},
+            new String[]{"instance", "burns_one", "builtin.un_i_data(builtin.snd_pair(t)) == -1", "builtin.un_i_data(builtin.snd_pair(t)) < 0"},
+            new String[]{"instance", "unique_output_with", "[output]", "[output, ..]"},
+            // m2b r5 writes holds_instance's conjuncts over several lines: each is switched off by a rewrite of its own
+            // line (the script hash, then the token map compared as data, which becomes an always-true comparison).
+            new String[]{"reads", "holds_instance", "hash == policy && joust_instance", "True && joust_instance"},
+            new String[]{"reads", "holds_instance", "joust_instance.ledger_tokens_data(output.value, policy) == builtin.map_data(",
+                    "builtin.map_data([]) != builtin.map_data("});
     /** A guard line: {@code if <cond> {} or {@code } else if <cond> {}. */
     static final Pattern GUARD = Pattern.compile("^(\\s*(?:\\} else )?if )(.+)( \\{)$");
     /** payout.paid: what a key is owed, taken as this payout instead of the sum of the key's payouts. */
@@ -815,10 +824,12 @@ class AikenMutationTest {
         int codeLines = (int) text.substring(0, end).chars().filter(ch -> ch == '\n').count();
         var out = new ArrayList<SupportMutant>();
         var seen = new java.util.HashMap<String, Integer>();
+        boolean[] written = {false};   // a REWRITES entry: written for its line by hand, so made even on an unbalanced line
         java.util.function.BiConsumer<String[], String> add = (copy, label) -> {
             // A line-wise rewrite of a line that is part of a construct over several lines (an unbalanced line) is not a
             // check switched off but a syntax error: listed, not made (ADR-0026 M2's support modules have such lines).
-            for (int k = 0; k < lines.length && !M1_MODULES.contains(module); k++) {
+            // A REWRITES entry that does not compile fails the run ("did not compile"), so it needs no such filter.
+            for (int k = 0; k < lines.length && !M1_MODULES.contains(module) && !written[0]; k++) {
                 if (copy[k].equals(lines[k])) continue;
                 if (!balanced(lines[k]) || !balanced(copy[k])) {
                     MULTILINE.add(label);
@@ -861,7 +872,9 @@ class AikenMutationTest {
                 assertTrue(at >= 0, label + "no " + r[2]);
                 String[] copy = lines.clone();
                 copy[at] = lines[at].replace(r[2], r[3]);
+                written[0] = true;
                 add.accept(copy, label + r[2] + " -> " + r[3]);
+                written[0] = false;
             }
             if (module.equals("payout") && fn.equals("paid")) {
                 int at = -1;
