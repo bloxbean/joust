@@ -482,8 +482,10 @@ values (the by-key reads make the verdicts equal), a certificate deposit `Some` 
 redeemer (reachable, F23; fixed).
 
 **I8 exceptions.** On ill-typed data where both validators refuse, these trace differences are allowed and no others:
-- the entry check's single trace with a `#params:` or `#read:` prefix, or **(M3, provisional)** `#state:` (own
-  object states) or `#old:` (a migrate's prior state), where JuLC raises a later key (the
+- the entry check's single trace with a `#params:` or `#read:` prefix, or **(M3, provisional)** `#old:` (a
+  migrate's prior state), where JuLC raises a later key. (`#state:` was withdrawn in r6b: own states, owned objects
+  included, are decoded by the composed validator's typed `expect` before any transition runs, which is the class-2
+  refusal; #243 removed the redundant transition-level decode, and a structural test pins the typed reads.) (the
   typed differentials assert zero entry-check refusals on well-typed inputs);
 - a failing typed `expect` is untraced: a deposit claim (JuLC traces `settle: valueOk`); malformed params at create
   (JuLC fails untraced, Aiken traces `create: paramsQuorum_<i>` or an earlier `create: invariant_<i>`).
@@ -723,3 +725,5 @@ original, check by check, in the PR that ports it.
 - **r6a** (2026-12-20; P3 wording from the approving review of `00690eda`, F41): DEAD's single exception stated
   once; rule 9 named the static allow-list everywhere and scoped by module; rule 8 covers generated code too; D12's
   pointer to "Open at r5/r6".
+- **r6b** (2026-12-20; from #243's r2 review, R9): the provisional `#state:` I8 exception withdrawn; own states rest on
+  the validator's typed decode (class 2), pinned by a structural test.
