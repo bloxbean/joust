@@ -320,6 +320,24 @@ class AikenBackendTest {
     }
 
     @Test
+    void theCreateShape_isOneShortCircuitingConjunct_underBothIds() throws Exception {
+        // Review D8 on #230: JuLC's create computes shapeOk = isStateAddress(...) && referenceScript().isEmpty() as one local
+        // (recorded under stateAddress and noRefScript), so the reference script is read only at the state address. The
+        // continuing output's noRefScript stays a separate local (JuLC's continues computes it before the join).
+        for (String name : List.of("counter2", "bump", "single")) {
+            var out = AikenValidatorGenerator.generate(fixture(name).ir(), fixture(name).binding(), true);
+            String ak = out.source();
+            String create = ak.substring(ak.indexOf("CreateInstance { seed"), ak.indexOf("BurnInstance ->"));
+            assertTrue(create.contains("= instance.is_state_address(output.address, policy) && instance.has_no_reference_script(output)\n"),
+                    name + ":\n" + create);
+            assertEquals(1, create.split("has_no_reference_script", -1).length - 1, name + ": read once, after the address");
+            assertTrue(out.emitted().get("mint:CreateInstance").containsAll(List.of("stateAddress", "noRefScript")), out.emitted().toString());
+            // Traced: the one conjunct names JuLC's local, once.
+            assertEquals(1, create.split("shapeOk\"", -1).length - 1, create);
+        }
+    }
+
+    @Test
     void transitionResults_areTyped() throws Exception {
         // Review C2: the result of every transition is annotated, so a function returning another type fails to compile.
         String ak = AikenValidatorGenerator.generate(fixture("timed").ir(), fixture("timed").binding(), false).source();

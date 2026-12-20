@@ -165,12 +165,16 @@ public final class AikenLegs {
             if (!run.agree()) {
                 verdict = contract + " " + key + ": the Aiken validator " + (run.aiken() ? "ACCEPTS" : "refuses") + " what the JuLC validator "
                         + (run.julc() ? "accepts" : "refuses") + " (Aiken: " + describe(a) + "; JuLC: " + describe(j) + ")";
-            } else if (TRACES && !run.aiken()) {
-                // Traced builds (I8): every refusal names its check or require key on both sides, the same one, and the
-                // key the JVM refused with when the test states it.
-                // Both untraced is a refusal no check names on either side (a failing expect or builtin, as in JuLC).
-                if ((run.aikenTrace() == null) != (run.julcTrace() == null)) {
-                    problem = contract + " " + key + ": a one-sided refusal trace (Aiken: " + describe(a) + "; JuLC: " + describe(j) + ")";
+            } else if (!run.aiken()) {
+                // I8 in both builds (#230 review round 4, D7): the default build traces a transition's require key (JuLC
+                // keeps it in every build), the traced one also names the failing check; either way the two validators
+                // leave the same list of traces, and the key the JVM refused with when the test states it.
+                // Both untraced is a refusal no key names on either side (a failing expect or builtin, as in JuLC).
+                List<String> at = classes(a), jt = classes(j);
+                if (!at.equals(jt)) {
+                    problem = contract + " " + key + ": " + ((run.aikenTrace() == null) != (run.julcTrace() == null) ? "a one-sided refusal trace"
+                            : "the refusal traces differ") + " (Aiken: " + a.traces() + ", " + describe(a) + "; JuLC: " + j.traces() + ", "
+                            + describe(j) + ")";
                 } else if (run.aikenTrace() == null) {
                     if (expected != null && !expected.equals(NO_KEY)) {
                         problem = contract + " " + key + ": both refuse untraced, but the JVM refused with \"" + expected + "\"";
@@ -187,7 +191,7 @@ public final class AikenLegs {
                     problem = site(contract, run.call(), traceClass(run.aikenTrace()), expected != null);
                 }
             }
-            if (expected != null && TRACES && !run.aiken()) EXPECTED_CHECKED.incrementAndGet();
+            if (expected != null && !run.aiken()) EXPECTED_CHECKED.incrementAndGet();
             // #234 review C11: a kill is a disagreement of the two legs on the same ledger-ordered context; a test's
             // context that is out of order and evaluates otherwise as built is a broken run, never a kill.
             if (sink != null) {   // a mutation run: recorded in its own sink, never thrown
@@ -211,7 +215,10 @@ public final class AikenLegs {
         return h;
     }
 
-    /** Whether both validators are traced (-Pjoust.traces): refusals are then compared by trace class (I8). */
+    /**
+     * Whether both validators are traced (-Pjoust.traces): their refusals then also name the failing check. Refusals are
+     * compared by trace class in both builds (I8; #230 review round 4, D7).
+     */
     static final boolean TRACES = Boolean.getBoolean("joust.aiken.traces");
     /** Transactions a test built out of ledger order, evaluated again in ledger order. */
     static final java.util.concurrent.atomic.AtomicInteger REORDERED = new java.util.concurrent.atomic.AtomicInteger();
@@ -414,6 +421,12 @@ public final class AikenLegs {
         String t = trace.strip();
         int nl = t.indexOf('\n');
         return nl < 0 ? t : t.substring(0, nl);
+    }
+
+    /** The trace classes of every trace an evaluation left, in order (#230 review round 4: the lists, not the last only). */
+    static List<String> classes(EvalResult r) {
+        List<String> t = r.traces();
+        return t == null ? List.of() : t.stream().map(AikenLegs::traceClass).toList();
     }
 
     static String describe(EvalResult r) {
