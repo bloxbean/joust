@@ -501,13 +501,17 @@ asserts the direction (Aiken refuses, JuLC accepts):
    non-canonical builder reaches it and the canonical form is always available.
 3. **A deposit claim with a malformed `by`.** *Reason:* the OutputVerifier's own `spends(tx, d.by())` refuses the
    transaction anyway.
-4. **Malformed ledger-built purpose values** **(M3, provisional)**: certificate shapes (an extra field, an Int
-   deposit, an Int delegatee); *(r8)* a voter credential with an extra field, and a governance action id of another
-   shape, which the purpose handlers decode before the transition (#243 C10). *Reason:* the script info's certificate,
-   voter and votes map are built by the ledger (`transTxCert`, F31; the votes map from the transaction body), always
-   well-formed.
-5. **A Key params field of another length in a purpose handler**, which runs without an init **(M3, provisional)**.
-   *Reason:* only a mis-deployed contract meets it.
+4. **Malformed ledger-built purpose values** **(M3, provisional)**, at exactly these positions *(r12, #244 V105)*:
+   the script info's argument (Publishing field 1, the certificate; Voting field 0, the voter; Proposing field 1, the
+   proposal procedure); the script info's index (Publishing/Proposing field 0) when it is not an Int; and this
+   voter's entry in the votes map (each action id and its first vote; other voters' entries are read by neither).
+   Examples: certificate shapes (an extra field, an Int deposit, an Int delegatee), a voter credential with an extra
+   field, a governance action id of another shape (#243 C10). *Reason:* the script info and the votes map are built
+   by the ledger (`transTxCert`, F31; the votes map from the transaction body), always well-formed.
+5. **A malformed params field in a purpose handler**, which runs without an init **(M3, provisional; widened in
+   r12)**: a Key of another length, or any field of the wrong shape, even one the selected branch never reads
+   (#244 C24/V106: a 27-byte payee, a cap given as bytes). It is class 1's entry check applied to a handler.
+   *Reason:* params are fixed at deployment; only a mis-deployed contract meets it, and it then refuses everything.
 
 Withdrawn in r5: a state address with extra fields (it existed only while `is_state_address` compared the whole
 address, which the tag-dispatch rule forbids). Withdrawn in r4: negative output quantities (the sign checks were restored; the two validators now agree), unsorted
@@ -524,6 +528,9 @@ redeemer (reachable, F23; fixed).
   field on a transaction that JuLC refuses later with a key. The entry check or typed decode refuses first, with its
   prefix or untraced (Codex D12 on #230; C25, C26 on #238). Each position is pinned by a crossed regression with a
   well-typed control that traces the same key on both;
+- *(r12, M3, provisional)* crossed cases of class 4: a malformed ledger-built purpose value on a transaction JuLC
+  refuses later with a key (e.g. `certify: allowed`); Aiken's typed decode refuses first, untraced. Pinned by the five
+  certificate shapes in #244's `certify_certificatesOfEveryShape`, each with a well-typed control;
 - *(r7)* on a spend whose datum argument and redeemer are both malformed, both refuse untraced but in another order:
   Aiken's validator lowering casts the typed redeemer before the body, so the datum-option check cannot run first
   without making the redeemer's blueprint schema opaque (which I1 refuses);
@@ -782,3 +789,6 @@ original, check by check, in the PR that ports it.
 - **r11** (2026-12-21; from #230's round-7 review, D29–D37): the compile-side layer is scoped. It runs after ANALYZE,
   only in compilations with a marked type, and leaves compiled dependencies to JuLC (bloxbean/julc#411). Every path
   that serves a contract script goes through the load-side pin.
+- **r12** (2026-12-21; from #244's r3 reviews, V105, C19, C24): class 4 names its positions; class 5 covers any
+  malformed purpose-handler params field; crossed class-4 cases join the I8 list. `#old:` is kept, pinned through an
+  emitted migrate (V107).
