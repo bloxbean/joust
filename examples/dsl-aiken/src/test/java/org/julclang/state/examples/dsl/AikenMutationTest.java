@@ -293,6 +293,54 @@ class AikenMutationTest {
     }
 
     /**
+     * ADR-0026 D10: a DEAD exemption for a support function that no validator calls ("no validator calls" in its reason)
+     * holds only while nothing calls it. That means no validator, no transitions module, and no library function outside
+     * the set of such functions (test blocks aside). Once something calls it, the exemption fails here instead of hiding
+     * a survivor.
+     */
+    @Test
+    void deadUncalledHelpers_areCalledByNothing() throws java.io.IOException {
+        var uncalled = new java.util.TreeSet<String>();   // module.fn
+        for (var x : D10.EXEMPT) {
+            if (x.why() == D10.Exempt.DEAD && x.reason().contains("no validator calls")) uncalled.add(x.kind().substring(0, x.kind().indexOf(':')));
+        }
+        var calls = new ArrayList<String>();
+        List<Path> files;
+        try (var w = java.nio.file.Files.walk(PROJECT)) {
+            files = w.filter(p -> p.toString().endsWith(".ak") && !p.toString().contains("/build/")).sorted().toList();
+        }
+        Pattern def = Pattern.compile("^(?:pub )?fn (\\w+)\\(");
+        for (Path p : files) {
+            String rel = PROJECT.relativize(p).toString();
+            String module = rel.startsWith("lib/joust/") ? rel.substring("lib/joust/".length(), rel.length() - 3) : null;
+            String enclosing = null;
+            boolean inTest = false;
+            var lines = read(p).split("\n", -1);
+            for (int i = 0; i < lines.length; i++) {
+                String line = lines[i];
+                if (line.startsWith("test ")) inTest = true;
+                else if (inTest && line.equals("}")) {
+                    inTest = false;
+                    continue;
+                }
+                if (inTest) continue;
+                Matcher d = def.matcher(line);
+                boolean isDef = d.find();
+                if (isDef) enclosing = d.group(1);
+                for (String u : uncalled) {
+                    String m = u.substring(0, u.indexOf('.')), fn = u.substring(u.indexOf('.') + 1);
+                    boolean own = m.equals(module);
+                    if (!Pattern.compile((own ? "(?<![\\w.])" : "\\b" + Pattern.quote(m) + "\\.") + Pattern.quote(fn) + "\\(").matcher(line).find()) continue;
+                    if (own && (isDef && fn.equals(enclosing) || uncalled.contains(m + "." + enclosing))) continue;
+                    calls.add(rel + ":" + (i + 1) + " calls " + u);
+                }
+            }
+        }
+        assertEquals(List.of(), calls, "DEAD (no validator calls) helpers that something calls");
+        System.out.println("[aiken mutants] DEAD uncalled helpers: " + uncalled + ", called by nothing");
+    }
+
+    /**
      * #234 review D1, C7: the support-library mutants are the checks inside the functions (Fable's single-conjunct list,
      * among them), and the time predicates are among them.
      */
@@ -578,7 +626,10 @@ class AikenMutationTest {
             for (var sm : supportMutants(module, text)) {
                 if (ADAPTERS.contains(module)) {
                     // An adapter's check is tried on the contracts calling its function; one no contract calls is unreached.
-                    var callers = users.stream().filter(c -> names(validators.get(c), transitions.get(c), module, sm.fn())).toList();
+                    // A contract calls the function when it names it or a function of the module that reaches it (keys_from
+                    // reaches before): tried on every contract that can reach it.
+                    var reaching = reaching(text, sm.fn());
+                    var callers = users.stream().filter(c -> reaching.stream().anyMatch(fn -> names(validators.get(c), transitions.get(c), module, fn))).toList();
                     if (callers.isEmpty()) {
                         UNREACHED.add(sm.id());
                         continue;
@@ -634,6 +685,41 @@ class AikenMutationTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /** The functions of a module's text that reach {@code fn} (itself included), through calls inside the module. */
+    static java.util.Set<String> reaching(String text, String fn) {
+        var bodies = new LinkedHashMap<String, String>();
+        Matcher d = Pattern.compile("(?m)^(?:pub )?fn (\\w+)\\(").matcher(text);
+        var starts = new ArrayList<int[]>();
+        var names = new ArrayList<String>();
+        while (d.find()) {
+            starts.add(new int[]{d.start()});
+            names.add(d.group(1));
+        }
+        for (int i = 0; i < names.size(); i++) {
+            int end = i + 1 < names.size() ? starts.get(i + 1)[0] : text.length();
+            String body = text.substring(starts.get(i)[0], end);
+            int t = body.indexOf("\ntest ");
+            // Comments left out: the next function's doc comment falls in this one's text.
+            String code = java.util.Arrays.stream((t < 0 ? body : body.substring(0, t)).split("\n", -1))
+                    .filter(l -> !l.strip().startsWith("//")).collect(java.util.stream.Collectors.joining("\n"));
+            bodies.put(names.get(i), code);
+        }
+        var out = new java.util.LinkedHashSet<String>(List.of(fn));
+        boolean grew = true;
+        while (grew) {
+            grew = false;
+            for (var e : bodies.entrySet()) {
+                if (out.contains(e.getKey())) continue;
+                String body = e.getValue().substring(e.getValue().indexOf('(') + 1);
+                if (out.stream().anyMatch(f -> Pattern.compile("(?<![\\w.])" + Pattern.quote(f) + "\\(").matcher(body).find())) {
+                    out.add(e.getKey());
+                    grew = true;
+                }
+            }
+        }
+        return out;
     }
 
     static boolean names(String validator, String transitions, String module, String fn) {

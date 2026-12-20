@@ -331,6 +331,7 @@ public final class StateHarness<S> {
         for (Payout p : payouts) owed.merge(HexFormat.of().formatHex(p.to()), p.lovelace(), BigInteger::add);
         PlutusData tag = data(live.ref());
         for (var e : owed.entrySet()) {
+            if (unpaidNegativePayouts && e.getValue().signum() < 0) continue;   // opt-in only: see unpaidNegativePayouts(boolean)
             tx.outputs.add(new TxOut(pkhAddress(HexFormat.of().parseHex(e.getKey())), Value.lovelace(e.getValue()),
                     new OutputDatum.OutputDatumInline(tag), Optional.empty()));
             tx.payoutOutputs.add(tx.outputs.size() - 1);
@@ -410,6 +411,21 @@ public final class StateHarness<S> {
      */
     public StateHarness<S> ledgerRules(boolean on) {
         this.ledgerRules = on;
+        return this;
+    }
+
+    private boolean unpaidNegativePayouts = false;
+
+    /**
+     * Off by default, and nothing but a mutation or parity test should turn it on (ADR-0026 D10 rule 3: the pay pair). On, a
+     * payout list that nets a negative amount to an address gets no output for that address: a would-be transaction of a
+     * mutant whose {@code #pay} checks are gone then stays one the ledger accepts, so the validators decide it
+     * ({@code payout.paid} refuses a non-positive payout) instead of the ledger rule on negative quantities. Off (the
+     * default), every owed address gets its output, a negative one included, and {@link #evaluate} refuses that transaction
+     * as the ledger does ({@link #ledgerProblem}).
+     */
+    public StateHarness<S> unpaidNegativePayouts(boolean on) {
+        this.unpaidNegativePayouts = on;
         return this;
     }
 
@@ -676,6 +692,7 @@ public final class StateHarness<S> {
         for (Payout p : payouts) owed.merge(HexFormat.of().formatHex(p.to()), p.lovelace(), BigInteger::add);
         PlutusData tag = data(ref);
         for (var e : owed.entrySet()) {
+            if (unpaidNegativePayouts && e.getValue().signum() < 0) continue;   // opt-in only: see unpaidNegativePayouts(boolean)
             tx.outputs.add(new TxOut(pkhAddress(HexFormat.of().parseHex(e.getKey())), Value.lovelace(e.getValue()),
                     new OutputDatum.OutputDatumInline(tag), Optional.empty()));
             tx.payoutOutputs.add(tx.outputs.size() - 1);

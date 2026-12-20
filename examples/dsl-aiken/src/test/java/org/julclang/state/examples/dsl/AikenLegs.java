@@ -203,7 +203,7 @@ public final class AikenLegs {
                 if (base[0] != base[1]) continue;
                 EvalResult ar = ValidatorTest.evaluate(aiken, ac);
                 boolean a = ar.isSuccess();
-                if (TRACES && !a && !base[0]) {
+                if (!a && !base[0]) {   // a same-key vector, in both builds (D7: the keys kept)
                     String at = lastTrace(ar), jk = RAW_JULC_KEY.get(key);
                     if (at != null && traceClass(at).equals(jk)) sink.sameKeys().add(jk);
                 }
@@ -302,7 +302,7 @@ public final class AikenLegs {
             if (sink != null && !run.agree() && run.aiken() && !mutant.allBut().isEmpty() && mutant.contract().equals(contract)) {
                 confirm(mutant, spec, params, p -> ScriptContexts.retarget(aikenContext, aikenPolicy, p), contract + " " + key);
             }
-            if (sink != null && TRACES && !run.aiken() && !run.julc() && run.aikenTrace() != null && run.julcTrace() != null
+            if (sink != null && !run.aiken() && !run.julc() && run.aikenTrace() != null && run.julcTrace() != null
                     && traceClass(run.aikenTrace()).equals(traceClass(run.julcTrace()))) {
                 sink.sameKeys().add(traceClass(run.aikenTrace()));
             }

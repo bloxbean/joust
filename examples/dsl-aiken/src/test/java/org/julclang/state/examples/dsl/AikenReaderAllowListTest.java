@@ -48,48 +48,8 @@ class AikenReaderAllowListTest {
     }
 
     static {
-        // auth.ak
-        allow("lib/joust/auth.ak|approves|aiken/collection/list.foldl", VG + "1476 approves folds every approval of the governor's redeemer");
-        allow("lib/joust/auth.ak|authorized|aiken/collection/list.has", "not transaction data: verifiers is the generated list of the"
-                + " contract's verifier hashes (a constant)");
-        allow("lib/joust/auth.ak|authorized|aiken/collection/pairs.get_first", VG + "1473 tx.redeemers().containsKey(purpose) / get(purpose):"
-                + " JuLC's map get stops at the first matching key, as get_first does");
-        allow("lib/joust/auth.ak|authorized|aiken/collection/pairs.has_key", VG + "1470 tx.withdrawals().containsKey(c): the first matching key,"
-                + " as has_key");
-        allow("lib/joust/auth.ak|quorum_of|aiken/collection/list.count", VG + "1425 for (var sig : tx.signatories()): every signatory read;"
-                + " list.count reads every element too");
-        allow("lib/joust/auth.ak|quorum_of|aiken/collection/list.foldl", VG + "1425 the inner loop compares every key with each signatory");
-        allow("lib/joust/auth.ak|quorum_well_formed|aiken/collection/list.length", "not transaction data: the quorum keys of the params or state");
         // context.ak
         allow("lib/joust/context.ak|signed_by|aiken/collection/list.foldl", "ContextsLib.java:109 (julc-stdlib) signedBy reads every signatory; a fold");
-        // effects.ak
-        allow("lib/joust/effects.ak|by_action|aiken/collection/list.foldl", VG + "1657 for (var in : tx.inputs()): every input");
-        allow("lib/joust/effects.ak|by_action|aiken/collection/list.has", "not transaction data: tags is the generated list of the"
-                + " constructors of the methods that may mint (a constant)");
-        allow("lib/joust/effects.ak|by_action|aiken/collection/pairs.get_first", VG + "1660 tx.redeemers().get(Spending(in.outRef())): the first"
-                + " matching key");
-        allow("lib/joust/effects.ak|claimed_all|aiken/collection/list.is_empty", "not transaction data: rest is the transition's sends");
-        allow("lib/joust/effects.ak|deposits_into|aiken/collection/list.map", VG + "2169 ValueAdapter.claimsFromWire(keepAt(...)) maps every kept"
-                + " claim");
-        allow("lib/joust/effects.ak|deposits_made|aiken/collection/list.foldl", VG + "2222 depositsMade counts every claim of the registry");
-        allow("lib/joust/effects.ak|deposits_made|aiken/collection/list.is_empty", "not transaction data: deposits is the transition's result");
-        allow("lib/joust/effects.ak|fold_policies|aiken/collection/list.is_empty", "not transaction data: a method value (the transition's)");
-        allow("lib/joust/effects.ak|index_with|aiken/collection/list.foldl", VG + "2143 indexWith reads every output");
-        allow("lib/joust/effects.ak|keep_at|aiken/collection/list.filter", VG + "2176 keepAt recurses over every claim");
-        allow("lib/joust/effects.ak|lifecycle_token_of|aiken/collection/list.foldl", VG + "1914 lifecycleTokenOf reads every token of the policy");
-        allow("lib/joust/effects.ak|made_all|aiken/collection/list.any", "not transaction data: more is the rest of the transition's deposits");
-        allow("lib/joust/effects.ak|made_all|aiken/collection/list.foldl", VG + "2222 depositsMade's loops read every input and every claim");
-        allow("lib/joust/effects.ak|mint_matches|aiken/collection/list.is_empty", "not transaction data: declared is the method's mint value");
-        allow("lib/joust/effects.ak|mint_matches|aiken/collection/pairs.get_first", VG + "2122 tx.redeemers().get(Minting(policy)): the first"
-                + " matching key");
-        allow("lib/joust/effects.ak|no_deposits_at|aiken/collection/list.is_empty", VG + "2192 keepAt(...).isEmpty(): keep_at has read every claim"
-                + " (a filter) before the test");
-        allow("lib/joust/effects.ak|only_burns_reserved|aiken/collection/list.foldl", VG + "2395 every token of the policy read");
-        allow("lib/joust/effects.ak|output_at|aiken/collection/list.at", VG + "2038 outputAt walks the outputs to the index without decoding an"
-                + " element (assigning one decodes nothing); list.at decodes none either: the element at the index is read by the caller on both");
-        allow("lib/joust/effects.ak|registry|aiken/collection/pairs.get_first", VG + "2140 tx.redeemers().get(purpose): the first matching key");
-        allow("lib/joust/effects.ak|send_matches|aiken/collection/list.all", VG + "2080 sendMatches reads every input; list.all stops only at an"
-                + " input that makes the output not fresh, where send_matches is False and sends_claimed refuses (JuLC refuses there too)");
         // instance.ak
         allow("lib/joust/instance.ak|only_burns|aiken/collection/list.foldl", VG + "2395 onlyBurns reads every token of the policy");
         allow("lib/joust/instance.ak|only_burns|[]:tokens != [] && all_burn", VG + "2395 a decoded token list tested for emptiness and folded"
@@ -99,26 +59,12 @@ class AikenReaderAllowListTest {
         // payout.ak
         allow("lib/joust/payout.ak|paid|aiken/collection/list.foldl", VG + "2555 payoutsTagged reads every payout and every output");
         allow("lib/joust/payout.ak|total|aiken/collection/list.foldl", "not transaction data: the transition's payouts");
-        // reads.ak
-        allow("lib/joust/reads.ak|foreign_state|aiken/collection/list.foldl", VG + "1210 foreignState reads every reference input (ref.resolved()"
-                + " on each, C16/V11)");
-        allow("lib/joust/reads.ak|foreign_state|aiken/collection/list.length", VG + "1219 the datum's fields counted in full");
-        // address.ak, value.ak
-        allow("lib/joust/address.ak|stake_data|[]:fields == []", "AddressAdapter.java:190 stakeData: Builtins.nullList(fields) for a"
-                + " Constr 1: the same emptiness test of the same field list, no element decoded on either");
-        allow("lib/joust/value.ak|wire_policies|[]:if ( first || builtin.less_than_bytearray(prev, p) ) && ts != [] {", "ValueAdapter's wire"
-                + " check: a policy's token list is non-empty and is folded by check_tokens in the same branch (consumed)");
         // generated validators
         allow("validators|*|aiken/collection/list.foldl", VG + "493 ContextsLib.findOwnInput (julc-stdlib ContextsLib.java:145): every input read, the last match kept, as the fold");
-        allow("validators|*|[]:let paid = payouts == [] || payout.paid(self.outputs, own.output_reference, payouts)", VG + "1888 payouts.isEmpty()"
-                + " || payoutsPaid(...): payouts is the transition's result, not transaction data");
         // generated transitions (.jsc bodies)
-        allow("transitions|*|aiken/collection/list.any", JSC + JE + "1816 any is `body || rec`, which stops at the first true, as list.any");
         allow("transitions|*|aiken/collection/list.all", JSC + JE + "1817 all is `body && rec`, which stops at the first false, as list.all");
         allow("transitions|*|aiken/collection/list.find", JSC + JE + "1818 find returns at the first match, as list.find");
         allow("transitions|*|aiken/collection/list.has", JSC + JE + "2172 has stops at the first equal element");
-        allow("transitions|*|aiken/collection/list.length", JSC + JE + "1722 length is size()");
-        allow("transitions|*|aiken/collection/list.is_empty", JSC + JE + "1723 isEmpty()");
         allow("transitions|*|aiken/collection/list.foldl", JSC + "a fold over a .jsc list reads every element on both");
         allow("transitions|*|aiken/collection/list.reverse", JSC + "a list built by a .jsc loop, reversed");
         allow("transitions|*|aiken/collection/list.map", JSC + "a .jsc map reads every element on both");

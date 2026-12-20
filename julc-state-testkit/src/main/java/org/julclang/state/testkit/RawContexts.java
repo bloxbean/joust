@@ -25,9 +25,10 @@ import java.util.function.UnaryOperator;
  * transaction id, treasury fields). For a list: a malformed element inserted at every position (before and after any
  * match), and each element replaced. For a TxInInfo or TxOut: each field replaced, the out-ref's, address's,
  * credentials', datum's and reference script's constructor tags put out of range, and the value's keys reordered and
- * repeated; and an output paying a key, copied after itself with no datum and with a datum hash (a ledger admits both:
- * their verdicts must be equal). For a map: a malformed entry first and last, each key and each value replaced, each entry repeated, the
- * order reversed.
+ * repeated; a finite validity bound's type replaced by a constructor that is not Finite but carries the same time;
+ * and an output paying a key, copied after itself with no datum, with a datum hash (a ledger admits both: their
+ * verdicts must be equal), with an unknown datum constructor and with an unknown payment credential constructor. For a map: a malformed entry first and last, each key
+ * and each value replaced, each entry repeated, the order reversed.
  *
  * <p>The same edit is applied to both validators' contexts. They differ only in the script's own hash (and so, in a
  * value, in where the own policy sorts): lists and the non-value maps are edited by position, a value's entries by key,
@@ -45,10 +46,10 @@ public final class RawContexts {
     /** One edited context: the TxInfo list or map it edits ({@link #LISTS}), what it does, and the edit. */
     public record Variant(String list, String name, Edit edit) {}
 
-    /** The TxInfo positions edited, by name (V3 field order). */
+    /** The TxInfo positions edited, by name (V3 field order), then the script info (the spend's datum argument). */
     public static final List<String> LISTS = List.of("inputs", "reference inputs", "outputs", "fee", "mint", "certificates",
             "withdrawals", "validity range", "signatories", "redeemers", "datums", "transaction id", "votes",
-            "proposal procedures", "treasury");
+            "proposal procedures", "treasury", "script info");
 
     static final PlutusData J_INT = new IntData(BigInteger.valueOf(-7));
     static final PlutusData J_TAG = new ConstrData(87, List.of());
@@ -90,6 +91,17 @@ public final class RawContexts {
             }
         }
         if (n > 4) value(out, "mint", "", info.fields().get(4), (c, f) -> editField(c, 4, f));
+        if (n > 7) bounds(out, info.fields().get(7));
+        // A spend's datum argument as None (the own input still holding its inline datum): no ledger passes it, and a
+        // validator that reads the state from its own input must answer it as JuLC's boundary check does.
+        if (scriptContext instanceof ConstrData sc && sc.fields().size() == 3 && sc.fields().get(2) instanceof ConstrData si
+                && si.tag() == 1 && si.fields().size() == 2 && si.fields().get(1) instanceof ConstrData d && d.tag() == 0) {
+            out.add(new Variant("script info", "the datum argument None", (c, k) -> {
+                var cs = (ConstrData) c;
+                var info2 = (ConstrData) cs.fields().get(2);
+                return withField(c, 2, withField(info2, 1, new ConstrData(1, List.of())));
+            }));
+        }
         for (int field : new int[]{6, 9, 10, 12}) {
             if (field >= n || !(info.fields().get(field) instanceof MapData m)) continue;
             map(out, LISTS.get(field), field, m);
@@ -106,21 +118,58 @@ public final class RawContexts {
     }
 
     /**
-     * Well-formed edits a ledger admits: an output paying a key, copied right after itself with no datum and with a datum
-     * hash (an extra payment to the same key, which a helper reading the outputs by datum must pass over). D12: the
-     * verdicts must be equal.
+     * An output paying a key, copied right after itself with no datum and with a datum hash (an extra payment to the same
+     * key, which a helper reading the outputs by datum must pass over: well formed, a ledger admits both), and with a datum
+     * constructor no ledger writes, 3, holding a hash, and with a payment credential constructor no ledger writes, 2 (a
+     * helper dispatching on either must fail on it, as JuLC's switch does, and not pass it over). D12: the verdicts must
+     * be equal.
      */
     private static void keyOutputCopies(List<Variant> out, int at, PlutusData o) {
         if (!(o instanceof ConstrData t) || t.fields().size() != 4) return;
         if (!(field(field(t, 0), 0) instanceof ConstrData pc) || pc.tag() != 0) return;
         PlutusData none = new ConstrData(0, List.of());
         PlutusData hash = new ConstrData(1, List.of(new BytesData(new byte[32])));
-        for (PlutusData d : List.of(none, hash)) {
-            out.add(new Variant("outputs", "outputs " + at + " copied after it with " + (d == none ? "no datum" : "a datum hash"),
+        PlutusData unknown = new ConstrData(3, List.of(new BytesData(new byte[32])));
+        for (PlutusData d : List.of(none, hash, unknown)) {
+            out.add(new Variant("outputs", "outputs " + at + " copied after it with " + (d == none ? "no datum" : d == hash ? "a datum hash"
+                    : "datum Constr 3 [32 bytes]"),
                     (c, k) -> editList(c, 2, xs -> {
                         xs.add(at + 1, withField(xs.get(at), 2, d));
                         return xs;
                     })));
+        }
+        out.add(new Variant("outputs", "outputs " + at + " copied after it with payment credential tag 2", (c, k) -> editList(c, 2, xs -> {
+            PlutusData x = xs.get(at);
+            xs.add(at + 1, withField(x, 0, withField(field(x, 0), 0, retag(field(field(x, 0), 0), 2))));
+            return xs;
+        })));
+    }
+
+    /**
+     * The validity range's bounds (#230 review round 5, D15): a finite bound's type replaced by a constructor that is not
+     * Finite but carries the same time (NegativeInfinity and PositiveInfinity with a time field, an unknown constructor 9
+     * with and without it), the inclusive flag kept. A reader that takes the time without dispatching on the type would
+     * accept these.
+     */
+    private static void bounds(List<Variant> out, PlutusData range) {
+        if (!(range instanceof ConstrData r) || r.fields().size() != 2) return;
+        for (int b = 0; b < 2; b++) {
+            if (!(field(r, b) instanceof ConstrData bound) || bound.fields().size() != 2) continue;
+            if (!(field(bound, 0) instanceof ConstrData type) || type.tag() != 1 || type.fields().size() != 1) continue;
+            PlutusData time = type.fields().get(0);
+            String which = b == 0 ? "lower" : "upper";
+            int bb = b;
+            for (PlutusData t : List.of(new ConstrData(0, List.of(time)), new ConstrData(2, List.of(time)), new ConstrData(9, List.of(time)),
+                    new ConstrData(9, List.of()))) {
+                var ct = (ConstrData) t;
+                out.add(new Variant("validity range", which + " bound type replaced by Constr " + ct.tag() + (ct.fields().isEmpty() ? " []" : " [its time]"),
+                        (c, k) -> editField(c, 7, x -> withField(x, bb, withField(field(x, bb), 0, t)))));
+            }
+            // A Finite bound without its time, and no signatory: JuLC computes every conjunct of the context check, so the
+            // bound's read fails even though the signature check is already False (the forced reads, #230 review round 4).
+            PlutusData noTime = new ConstrData(1, List.of());
+            out.add(new Variant("validity range", which + " bound type Constr 1 [] and no signatory",
+                    (c, k) -> editField(editField(c, 7, x -> withField(x, bb, withField(field(x, bb), 0, noTime))), 8, x -> new ListData(List.of()))));
         }
     }
 

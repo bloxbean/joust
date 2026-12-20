@@ -131,10 +131,11 @@ final class D10 {
             // A kind whose kills are all trace or boundary kills counts as killed only when each of those mutants is a
             // confirmed member of a group killed by a verdict (rule 3, r6).
             var weak = all.stream().filter(id -> kind(id).equals(e.getKey()) && (trace.contains(id) || boundary.contains(id))).toList();
-            // A kind with no kill at all is killed by a pair (r6): one of its mutants a confirmed member of a group killed by a
-            // verdict (the check masked by the contract's own code: refused with it, accepted without it).
-            boolean killed = n[1] > 0 || (weak.isEmpty() ? all.stream().anyMatch(id -> kind(id).equals(e.getKey()) && confirmedMembers.contains(id))
-                    : confirmedMembers.containsAll(weak));
+            // A kind is also killed by a pair (r6): one of its mutants a confirmed member of a group killed by a verdict (the
+            // check masked by the contract's own code: refused with it, accepted without it), whatever its other mutants'
+            // trace or boundary kills (a pair shows the kind on a verdict; its other instances are then equivalent ones).
+            boolean paired = all.stream().anyMatch(id -> kind(id).equals(e.getKey()) && confirmedMembers.contains(id));
+            boolean killed = n[1] > 0 || paired || (!weak.isEmpty() && confirmedMembers.containsAll(weak));
             if (!killed && x == null) {
                 if (n[2] + n[3] == 0) problems.add("F21: the kind " + e.getKey() + " has no kill (" + n[0] + " mutants)");
                 else problems.add("rule 3: the kind " + e.getKey() + " is killed only by trace or boundary kills, and these are not confirmed"
