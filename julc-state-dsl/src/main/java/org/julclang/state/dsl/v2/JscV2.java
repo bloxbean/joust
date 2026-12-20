@@ -259,6 +259,7 @@ public final class JscV2 {
         Ir.Program p = check(source, fileName, id, modules, javaLibraries, null);
         AikenGate.check(p);
         AikenGate.imports(source, id, modules, javaLibraries);
+        AikenGate.markable(p, source);
         AikenEmitter.Emitted e = AikenEmitter.emit(p);
         String binding = AikenBinding.json(p, e);
         String sha = AikenBinding.sha256(binding);
