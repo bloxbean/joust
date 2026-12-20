@@ -64,5 +64,8 @@ ext.pitTests = ['org.julclang.state.dsl.v2.*CheckerTest', 'org.julclang.state.ds
                 'org.julclang.state.dsl.JscMainAcceptTest', 'org.julclang.state.dsl.JscMainFmtTest',
                 'org.julclang.state.dsl.v2.JscAcceptAbiTest',
                 // #130 round r3 (Codex X5): its remapping of javac's diagnostics, the source selection and the public lowering.
-                'org.julclang.state.dsl.JscMainRemapTest', 'org.julclang.state.dsl.JscCleanupTest']
+                'org.julclang.state.dsl.JscMainRemapTest', 'org.julclang.state.dsl.JscCleanupTest',
+                // ADR-0026 M1 (#229 CI): JscMain's Aiken output (AikenOut: the manifest, the cleanup, the fresh writes);
+                // pure file logic, no Aiken compiler needed.
+                'org.julclang.state.dsl.JscMainAikenTest']
 apply from: rootProject.file('gradle/pitest.gradle')
