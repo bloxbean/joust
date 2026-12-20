@@ -164,8 +164,13 @@ check list and its tests, not of its templates. Alternatives in §5.
 ### D3a. The binding file and the recorded check list (new in r2)
 
 - **Selector and binding.** Under `aiken`, `generateJsc` writes, per contract, `<fqcn>.aiken.json` into a dedicated
-  output directory (not a source directory), and marks the generated Java's Javadoc with the backend and the SHA-256
-  of that binding file (a marker like the library marker of F17, kept equal to the dsl's by a test). The processor
+  output directory (not a source directory), and marks the generated Java with the backend and the SHA-256 of that
+  binding file. *(r9)* The mark is a **source-retained annotation** on the contract class (in `julc-state-api`, for
+  example `@OnchainBinding(backend = "aiken", sha256 = "<64 lower-case hex>")`), read through javac's model; r2–r8
+  used a Javadoc marker, which review showed cannot be parsed robustly (reflowed lines, HTML entities, inline tags and
+  zero-width characters each let a marked contract fall back to JuLC: #242 C19, C26, C27). Every host refuses to build
+  an annotated contract with JuLC (JSC1405), at every public generation entry point; the digest must be exactly 64
+  lower-case hex characters, and the annotation may appear once. The processor
   (option `joust.aiken.emitted=<dir>`, a declared input of the compile task) builds an Aiken validator for exactly the
   marked contracts, refuses a marked contract whose binding file is missing or whose hash differs (so a stale binding
   from an earlier `generateJsc` cannot pair with newer Java), and refuses a binding file for an unmarked contract.
@@ -748,3 +753,5 @@ original, check by check, in the PR that ports it.
 - **r8** (2026-12-20; from #238's r8 review, C25/C26): the crossed I8 exception covers classes 1 and 2 (params, read
   states, own states), each pinned with a control; the alternative (a traced decode at every primitive leaf) cost
   script size on contracts near the 15,000-byte bound for no verdict difference.
+- **r9** (2026-12-20; from #242's r4 review, C26/C27): D3a's mark is a source-retained annotation, not a Javadoc
+  marker; every public generation entry point refuses an annotated contract under JuLC.
