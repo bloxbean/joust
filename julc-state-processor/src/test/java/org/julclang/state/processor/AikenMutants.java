@@ -86,6 +86,38 @@ final class AikenMutants {
         return survivors;
     }
 
+    /**
+     * Review F21/F22: the group mutant of checks that mask each other (each named "arm: expression") must be killed by a
+     * verdict difference on {@code vectors}; an equivalence reason may only lean on such a group.
+     */
+    static void assertGroupKilled(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors,
+                                  Set<String> group, String... others) throws Exception {
+        var sources = new ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
+        for (String o : others) {
+            String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
+            sources.add(AikenTestSupport.source("t/aiken/" + c + ".java",
+                    AikenTestSupport.marked(AikenTestSupport.resource("aiken/" + o + "/" + c + ".java.txt"), null)));
+        }
+        ContractIR ir = AikenTestSupport.irs(sources).get(contract);
+        var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken." + contract))));
+        var base = AikenValidatorGenerator.mutant(ir, binding, traces, -1);
+        var indices = new java.util.TreeSet<Integer>();
+        for (String g : group) {
+            int i = base.points().indexOf(g);
+            assertTrue(i >= 0 && base.points().lastIndexOf(g) == i, contract + ": no single mutation point " + g);
+            indices.add(i);
+        }
+        Path copy = AikenTestSupport.tempDir("joust-aiken-group-");
+        AikenEvaluationOrderTest.copyTree(b.project(), copy);
+        Program original = build(copy);
+        var m = AikenValidatorGenerator.mutant(ir, binding, traces, indices);
+        Files.writeString(copy.resolve(m.output().path()), m.output().source());
+        Program p = build(copy);
+        boolean killed = false;
+        for (int k = 0; k < vectors.size() && !killed; k++) killed = eval(p, vectors.get(k)) != eval(original, vectors.get(k));
+        assertTrue(killed, contract + ": the group mutant " + group + " survives");
+    }
+
     /** A scope: the mutation points of these arms ("mint:Adopt", "spend:Batch", ...). */
     static java.util.function.Predicate<String> arms(String... arms) {
         return p -> {

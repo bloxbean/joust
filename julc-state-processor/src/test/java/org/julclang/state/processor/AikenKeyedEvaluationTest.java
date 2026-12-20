@@ -1037,6 +1037,24 @@ class AikenKeyedEvaluationTest {
 
     // ------------------------------------------------------------------ D10 and budgets
 
+    /**
+     * Vectors for the group mutants behind the equivalents (review F21/F22): each group's checks removed together must
+     * change a verdict. Remove_Entry naming one input as both anchor and removed (distinct, relinkOk, burned), and a
+     * Release whose Ctx balance and payout are one lovelace short (ctxOk and allocated).
+     */
+    @Test
+    void groupVectors_forTheEquivalents() {
+        PlutusData self = entryOut(NAME, 0, ALICE_ENTRY, NAME, NODE_ADA).datum() instanceof OutputDatum.OutputDatumInline d ? d.datum() : null;
+        Tx same = new Tx();
+        same.inputs.add(new TxInInfo(NODE, at(E_TOK, self, NODE_ADA)));
+        same.redeemers.put(new ScriptPurpose.Spending(NODE), link());
+        same.mint = mint(E_TOK, -1);
+        same.outputs.add(at(E_TOK, node(E_NODE, new byte[0], LATE, ALICE_ENTRY), NODE_ADA));
+        refused(same.minting(remove(NODE, NODE)), "remove_Entry: distinct");
+        Tx rm = removeTx().with(t -> t.outputs.set(1, payout(ALICE, NODE_ADA - 1, NODE)));
+        refused(spend(rm, rm.inputs.get(1).resolved(), PlutusData.constr(RELEASE, ctx(ALICE, 0, NODE_ADA - 1))), "Release: ctxOk");
+    }
+
     /** Budgets (traces off), the same accepted contexts for both: the keyed arms (ADR-0026 M3 notes' table). */
     @Test
     void budget_keyedArms() {
@@ -1089,5 +1107,12 @@ class AikenKeyedEvaluationTest {
                 "mint:Insert_grant: ok__2",
                 // release pays ctx.balance to the owner, and ctxOk pins ctx.balance to the input's lovelace (received is 0).
                 "spend:Release: payout.total(payouts) == in_lovelace + ctx.received"));
+        // The checks those reasons lean on, removed together, are killed (F21/F22).
+        AikenMutants.assertGroupKilled(traced, "Registry", true, AikenMutants.vectors(aiken), java.util.Set.of(
+                "mint:Remove_Entry: anchor != removed", "mint:Remove_Entry: ok__3",
+                "mint:Remove_Entry: keyed.no_output_with(self.outputs, policy, removed_tok)"));
+        AikenMutants.assertGroupKilled(traced, "Registry", true, AikenMutants.vectors(aiken), java.util.Set.of(
+                "spend:Release: payout.total(payouts) == in_lovelace + ctx.received",
+                "spend:Release: context.verify(ctx, self, in_lovelace, False, max_validity_ms)"));
     }
 }

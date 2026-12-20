@@ -123,9 +123,17 @@ public final class AikenValidatorGenerator {
      * Only for tests: they build each mutant and look for a vector it accepts where the validator refuses.
      */
     public static Mutant mutant(ContractIR c, AikenBindingReader.Binding binding, boolean traces, int index) {
+        return mutant(c, binding, traces, index < 0 ? Set.of() : Set.of(index));
+    }
+
+    /**
+     * A group mutant (ADR-0026 D10, review F21/F22): every conjunct in {@code indices} replaced by {@code True} together,
+     * for checks that mask each other (an equivalence reason may only lean on checks whose group mutant is killed).
+     */
+    public static Mutant mutant(ContractIR c, AikenBindingReader.Binding binding, boolean traces, Set<Integer> indices) {
         classify(c);
         var g = new AikenValidatorGenerator(c, binding, ValidatorGenerator.recorded(c), traces);
-        g.mutant = index;
+        g.mutant = Set.copyOf(indices);
         Output o = g.render();
         return new Mutant(o, List.copyOf(g.points));
     }
@@ -133,15 +141,15 @@ public final class AikenValidatorGenerator {
     /** A mutant's source ({@link #mutant}) and every mutation point of the validator, in order. */
     public record Mutant(Output output, List<String> points) {}
 
-    /** The conjunct to drop (D10 mutants), or -1. */
-    private int mutant = -1;
+    /** The conjuncts to drop (D10 mutants); empty for none. */
+    private Set<Integer> mutant = Set.of();
     /** Every generated conjunct, as "arm: expression", in generation order (D10 mutants). */
     private final List<String> points = new ArrayList<>();
 
     /** A generated conjunct: {@code expr}, or {@code True} when it is the mutant's (D10). */
     private String mutable(String arm, String expr) {
         points.add(arm + ": " + expr);
-        return points.size() - 1 == mutant ? "True" : expr;
+        return mutant.contains(points.size() - 1) ? "True" : expr;
     }
 
     /** {@link #generate} with the check list {@link ValidatorGenerator} records for {@code c}. */
