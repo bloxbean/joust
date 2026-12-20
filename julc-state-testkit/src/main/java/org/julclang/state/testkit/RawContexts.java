@@ -1,0 +1,372 @@
+package org.julclang.state.testkit;
+
+import org.julclang.core.PlutusData;
+import org.julclang.core.PlutusData.BytesData;
+import org.julclang.core.PlutusData.ConstrData;
+import org.julclang.core.PlutusData.IntData;
+import org.julclang.core.PlutusData.ListData;
+import org.julclang.core.PlutusData.MapData;
+import org.julclang.core.PlutusData.Pair;
+
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.function.UnaryOperator;
+
+/**
+ * ADR-0026 D10 rule 8 (the raw-context differential): edits of an accepted Plutus V3 script context that put malformed
+ * data where a validator reads the transaction. Two validators of one contract are compared on each edited context:
+ * the Aiken one must never accept what the JuLC one refuses, and outside D12's refuse-more classes their verdicts must
+ * be equal.
+ *
+ * <p>Every list and map of the TxInfo is edited: inputs, reference inputs, outputs, certificates, signatories, proposal
+ * procedures (lists); mint, withdrawals, redeemers, datums, votes (maps); and the scalar fields (fee, validity range,
+ * transaction id, treasury fields). For a list: a malformed element inserted at every position (before and after any
+ * match), and each element replaced. For a TxInInfo or TxOut: each field replaced, the out-ref's, address's,
+ * credentials', datum's and reference script's constructor tags put out of range, and the value's keys reordered and
+ * repeated; and an output paying a key, copied after itself with no datum and with a datum hash (a ledger admits both:
+ * their verdicts must be equal). For a map: a malformed entry first and last, each key and each value replaced, each entry repeated, the
+ * order reversed.
+ *
+ * <p>The same edit is applied to both validators' contexts. They differ only in the script's own hash (and so, in a
+ * value, in where the own policy sorts): lists and the non-value maps are edited by position, a value's entries by key,
+ * through {@code key}, which maps a policy of the first context to the same policy in the other.
+ */
+public final class RawContexts {
+    private RawContexts() {}
+
+    /** An edit of a script context: {@code key} maps a value key read from the context the variants came from. */
+    @FunctionalInterface
+    public interface Edit {
+        PlutusData apply(PlutusData scriptContext, UnaryOperator<PlutusData> key);
+    }
+
+    /** One edited context: the TxInfo list or map it edits ({@link #LISTS}), what it does, and the edit. */
+    public record Variant(String list, String name, Edit edit) {}
+
+    /** The TxInfo positions edited, by name (V3 field order). */
+    public static final List<String> LISTS = List.of("inputs", "reference inputs", "outputs", "fee", "mint", "certificates",
+            "withdrawals", "validity range", "signatories", "redeemers", "datums", "transaction id", "votes",
+            "proposal procedures", "treasury");
+
+    static final PlutusData J_INT = new IntData(BigInteger.valueOf(-7));
+    static final PlutusData J_TAG = new ConstrData(87, List.of());
+    static final PlutusData J_SHORT = new BytesData(new byte[27]);
+
+    /** The edits of {@code scriptContext} (a V3 context whose TxInfo has the ledger's shape). */
+    public static List<Variant> variants(PlutusData scriptContext) {
+        ConstrData info = txInfo(scriptContext);
+        var out = new ArrayList<Variant>();
+        int n = info.fields().size();
+        for (int field : new int[]{0, 1, 2, 5, 8, 13}) {
+            if (field >= n || !(info.fields().get(field) instanceof ListData l)) continue;
+            String list = LISTS.get(field);
+            List<PlutusData> junk = field == 8 ? List.of(J_INT, J_TAG, J_SHORT) : List.of(J_INT, J_TAG);
+            for (int i = 0; i <= l.items().size(); i++) {
+                for (PlutusData j : junk) {
+                    int at = i;
+                    out.add(new Variant(list, "malformed element " + describe(j) + " at " + at, (c, k) -> editList(c, field, xs -> {
+                        xs.add(at, j);
+                        return xs;
+                    })));
+                }
+            }
+            for (int i = 0; i < l.items().size(); i++) {
+                int at = i;
+                for (PlutusData j : junk) {
+                    out.add(new Variant(list, "element " + at + " replaced by " + describe(j), (c, k) -> editList(c, field, xs -> {
+                        xs.set(at, j);
+                        return xs;
+                    })));
+                }
+                PlutusData e = l.items().get(i);
+                if (field == 0 || field == 1) inInfo(out, list, field, at, e);
+                if (field == 2) txOut(out, list + " " + at, e, (c, f) -> editList(c, field, xs -> {
+                    xs.set(at, f.apply(xs.get(at)));
+                    return xs;
+                }));
+                if (field == 2) keyOutputCopies(out, at, e);
+            }
+        }
+        if (n > 4) value(out, "mint", "", info.fields().get(4), (c, f) -> editField(c, 4, f));
+        for (int field : new int[]{6, 9, 10, 12}) {
+            if (field >= n || !(info.fields().get(field) instanceof MapData m)) continue;
+            map(out, LISTS.get(field), field, m);
+        }
+        for (int field : new int[]{3, 7, 11, 14, 15}) {
+            if (field >= n) continue;
+            String list = field >= 14 ? "treasury" : LISTS.get(field);
+            for (PlutusData j : List.of(J_INT, J_TAG)) {
+                if (j.equals(info.fields().get(field))) continue;
+                out.add(new Variant(list, "field " + field + " replaced by " + describe(j), (c, k) -> editField(c, field, x -> j)));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Well-formed edits a ledger admits: an output paying a key, copied right after itself with no datum and with a datum
+     * hash (an extra payment to the same key, which a helper reading the outputs by datum must pass over). D12: the
+     * verdicts must be equal.
+     */
+    private static void keyOutputCopies(List<Variant> out, int at, PlutusData o) {
+        if (!(o instanceof ConstrData t) || t.fields().size() != 4) return;
+        if (!(field(field(t, 0), 0) instanceof ConstrData pc) || pc.tag() != 0) return;
+        PlutusData none = new ConstrData(0, List.of());
+        PlutusData hash = new ConstrData(1, List.of(new BytesData(new byte[32])));
+        for (PlutusData d : List.of(none, hash)) {
+            out.add(new Variant("outputs", "outputs " + at + " copied after it with " + (d == none ? "no datum" : "a datum hash"),
+                    (c, k) -> editList(c, 2, xs -> {
+                        xs.add(at + 1, withField(xs.get(at), 2, d));
+                        return xs;
+                    })));
+        }
+    }
+
+    /** A TxInInfo at {@code at} of list {@code field}: its out-ref and its resolved output. */
+    private static void inInfo(List<Variant> out, String list, int field, int at, PlutusData e) {
+        if (!(e instanceof ConstrData in) || in.fields().size() != 2) return;
+        String where = list + " " + at;
+        TxOutEdit self = (c, f) -> editList(c, field, xs -> {
+            xs.set(at, f.apply(xs.get(at)));
+            return xs;
+        });
+        out.add(new Variant(list, where + ": out-ref replaced by " + describe(J_INT), (c, k) -> self.apply(c, x -> withField(x, 0, J_INT))));
+        out.add(new Variant(list, where + ": out-ref tag 1", (c, k) -> self.apply(c, x -> withField(x, 0, retag(field(x, 0), 1)))));
+        out.add(new Variant(list, where + ": out-ref id replaced by " + describe(J_INT),
+                (c, k) -> self.apply(c, x -> withField(x, 0, withField(field(x, 0), 0, J_INT)))));
+        out.add(new Variant(list, where + ": out-ref index replaced by " + describe(J_SHORT),
+                (c, k) -> self.apply(c, x -> withField(x, 0, withField(field(x, 0), 1, J_SHORT)))));
+        out.add(new Variant(list, where + ": resolved output replaced by " + describe(J_INT), (c, k) -> self.apply(c, x -> withField(x, 1, J_INT))));
+        txOut(out, where + ": resolved", in.fields().get(1), (c, f) -> self.apply(c, x -> withField(x, 1, f.apply(field(x, 1)))));
+    }
+
+    @FunctionalInterface
+    private interface TxOutEdit {
+        PlutusData apply(PlutusData scriptContext, UnaryOperator<PlutusData> edit);
+    }
+
+    /** A TxOut, reached through {@code at}: its fields, tags and value. */
+    private static void txOut(List<Variant> out, String where, PlutusData o, TxOutEdit at) {
+        if (!(o instanceof ConstrData t) || t.fields().size() != 4) return;
+        String list = where.startsWith("outputs") ? "outputs" : where.startsWith("reference inputs") ? "reference inputs" : "inputs";
+        for (int f = 0; f < 4; f++) {
+            int ff = f;
+            out.add(new Variant(list, where + " output field " + f + " replaced by " + describe(J_INT), (c, k) -> at.apply(c, x -> withField(x, ff, J_INT))));
+        }
+        out.add(new Variant(list, where + " address tag 1", (c, k) -> at.apply(c, x -> withField(x, 0, retag(field(x, 0), 1)))));
+        out.add(new Variant(list, where + " payment credential tag 2",
+                (c, k) -> at.apply(c, x -> withField(x, 0, withField(field(x, 0), 0, retag(field(field(x, 0), 0), 2))))));
+        out.add(new Variant(list, where + " payment credential hash replaced by " + describe(J_INT),
+                (c, k) -> at.apply(c, x -> withField(x, 0, withField(field(x, 0), 0, withField(field(field(x, 0), 0), 0, J_INT))))));
+        out.add(new Variant(list, where + " payment credential hash replaced by " + describe(J_SHORT),
+                (c, k) -> at.apply(c, x -> withField(x, 0, withField(field(x, 0), 0, withField(field(field(x, 0), 0), 0, J_SHORT))))));
+        out.add(new Variant(list, where + " stake credential tag 2", (c, k) -> at.apply(c, x -> withField(x, 0, withField(field(x, 0), 1, retag(field(field(x, 0), 1), 2))))));
+        PlutusData stake = field(field(t, 0), 1);
+        if (stake instanceof ConstrData s && s.tag() == 0 && !s.fields().isEmpty()) {
+            out.add(new Variant(list, where + " staking part tag 2", (c, k) -> at.apply(c, x -> withField(x, 0, withField(field(x, 0), 1,
+                    withField(field(field(x, 0), 1), 0, retag(field(field(field(x, 0), 1), 0), 2)))))));
+        }
+        out.add(new Variant(list, where + " datum tag 3", (c, k) -> at.apply(c, x -> withField(x, 2, retag(field(x, 2), 3)))));
+        if (field(t, 2) instanceof ConstrData d && !d.fields().isEmpty()) {
+            for (PlutusData j : List.of(J_INT, J_TAG)) {
+                if (d.tag() == 2 && j == J_INT) continue;   // an inline datum may be any data: J_INT is a well-formed datum
+                out.add(new Variant(list, where + " datum field replaced by " + describe(j), (c, k) -> at.apply(c, x -> withField(x, 2, withField(field(x, 2), 0, j)))));
+            }
+        }
+        out.add(new Variant(list, where + " reference script tag 2", (c, k) -> at.apply(c, x -> withField(x, 3, retag(field(x, 3), 2)))));
+        value(out, list, where + " ", t.fields().get(1), (c, f) -> at.apply(c, x -> withField(x, 1, f.apply(field(x, 1)))));
+    }
+
+    /** A value (a TxOut's or the mint), reached through {@code at}: its entries by key, reordered and repeated. */
+    private static void value(List<Variant> out, String list, String where, PlutusData v, TxOutEdit at) {
+        if (!(v instanceof MapData m)) return;
+        out.add(new Variant(list, where + "value: malformed entry first", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+            es.add(0, new Pair(J_TAG, J_INT));
+            return es;
+        }))));
+        out.add(new Variant(list, where + "value: malformed entry last", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+            es.add(new Pair(J_TAG, J_INT));
+            return es;
+        }))));
+        if (m.entries().size() > 1) {
+            out.add(new Variant(list, where + "value: policies reversed", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                Collections.reverse(es);
+                return es;
+            }))));
+        }
+        for (Pair p : m.entries()) {
+            PlutusData key = p.key();
+            String name = where + "value: policy " + shortKey(key);
+            out.add(new Variant(list, name + " repeated", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                int i = indexOf(es, k.apply(key));
+                if (i >= 0) es.add(es.get(i));
+                return es;
+            }))));
+            out.add(new Variant(list, name + " key replaced by " + describe(J_INT), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                int i = indexOf(es, k.apply(key));
+                if (i >= 0) es.set(i, new Pair(J_INT, es.get(i).value()));
+                return es;
+            }))));
+            out.add(new Variant(list, name + " tokens replaced by " + describe(J_INT), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                int i = indexOf(es, k.apply(key));
+                if (i >= 0) es.set(i, new Pair(es.get(i).key(), J_INT));
+                return es;
+            }))));
+            if (!(p.value() instanceof MapData tokens) || tokens.entries().isEmpty()) continue;
+            out.add(new Variant(list, name + " first token repeated", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                int i = indexOf(es, k.apply(key));
+                if (i >= 0) es.set(i, new Pair(es.get(i).key(), mapEdit(es.get(i).value(), ts -> {
+                    ts.add(ts.get(0));
+                    return ts;
+                })));
+                return es;
+            }))));
+            out.add(new Variant(list, name + " first quantity replaced by " + describe(J_SHORT), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                int i = indexOf(es, k.apply(key));
+                if (i >= 0) es.set(i, new Pair(es.get(i).key(), mapEdit(es.get(i).value(), ts -> {
+                    ts.set(0, new Pair(ts.get(0).key(), J_SHORT));
+                    return ts;
+                })));
+                return es;
+            }))));
+            // Out-of-range quantities (D12: equal on any data): the first one negated, and zero (a ledger value holds neither).
+            if (tokens.entries().get(0).value() instanceof IntData q && q.value().signum() != 0) {
+                for (var nq : List.of(q.value().negate(), java.math.BigInteger.ZERO)) {
+                    out.add(new Variant(list, name + " first quantity " + (nq.signum() == 0 ? "zero" : "negated"), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                        int i = indexOf(es, k.apply(key));
+                        if (i >= 0) es.set(i, new Pair(es.get(i).key(), mapEdit(es.get(i).value(), ts -> {
+                            ts.set(0, new Pair(ts.get(0).key(), new IntData(nq)));
+                            return ts;
+                        })));
+                        return es;
+                    }))));
+                }
+            }
+            out.add(new Variant(list, name + " first token name replaced by " + describe(J_INT), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                int i = indexOf(es, k.apply(key));
+                if (i >= 0) es.set(i, new Pair(es.get(i).key(), mapEdit(es.get(i).value(), ts -> {
+                    ts.set(0, new Pair(J_INT, ts.get(0).value()));
+                    return ts;
+                })));
+                return es;
+            }))));
+            if (tokens.entries().size() > 1) {
+                out.add(new Variant(list, name + " tokens reversed", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                    int i = indexOf(es, k.apply(key));
+                    if (i >= 0) es.set(i, new Pair(es.get(i).key(), mapEdit(es.get(i).value(), ts -> {
+                        Collections.reverse(ts);
+                        return ts;
+                    })));
+                    return es;
+                }))));
+            }
+        }
+    }
+
+    /** A map of the TxInfo other than a value: by position. */
+    private static void map(List<Variant> out, String list, int field, MapData m) {
+        TxOutEdit at = (c, f) -> editField(c, field, f);
+        out.add(new Variant(list, "malformed entry first", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+            es.add(0, new Pair(J_TAG, J_INT));
+            return es;
+        }))));
+        out.add(new Variant(list, "malformed entry last", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+            es.add(new Pair(J_TAG, J_INT));
+            return es;
+        }))));
+        if (m.entries().size() > 1) {
+            out.add(new Variant(list, "entries reversed", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                Collections.reverse(es);
+                return es;
+            }))));
+        }
+        for (int i = 0; i < m.entries().size(); i++) {
+            int ii = i;
+            out.add(new Variant(list, "entry " + i + " repeated", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                es.add(ii + 1, es.get(ii));
+                return es;
+            }))));
+            out.add(new Variant(list, "key " + i + " replaced by " + describe(J_TAG), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                es.set(ii, new Pair(J_TAG, es.get(ii).value()));
+                return es;
+            }))));
+            if (m.entries().get(i).key() instanceof ConstrData) {
+                out.add(new Variant(list, "key " + i + " tag 7", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                    es.set(ii, new Pair(retag(es.get(ii).key(), 7), es.get(ii).value()));
+                    return es;
+                }))));
+            }
+            // A redeemer or a datum may be any data: only the withdrawals' amounts and the votes have a type to break.
+            if (field == 6 || field == 12) {
+                out.add(new Variant(list, "value " + i + " replaced by " + describe(field == 6 ? J_TAG : J_INT), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                    es.set(ii, new Pair(es.get(ii).key(), field == 6 ? J_TAG : J_INT));
+                    return es;
+                }))));
+            }
+        }
+    }
+
+    // ---- data helpers ----------------------------------------------------------------------------------------------
+
+    static ConstrData txInfo(PlutusData scriptContext) {
+        return (ConstrData) ((ConstrData) scriptContext).fields().get(0);
+    }
+
+    static PlutusData editField(PlutusData scriptContext, int field, UnaryOperator<PlutusData> f) {
+        ConstrData sc = (ConstrData) scriptContext;
+        ConstrData info = txInfo(sc);
+        var fs = new ArrayList<>(info.fields());
+        fs.set(field, f.apply(fs.get(field)));
+        var top = new ArrayList<>(sc.fields());
+        top.set(0, new ConstrData(info.tag(), fs));
+        return new ConstrData(sc.tag(), top);
+    }
+
+    static PlutusData editList(PlutusData scriptContext, int field, UnaryOperator<List<PlutusData>> f) {
+        return editField(scriptContext, field, l -> new ListData(f.apply(new ArrayList<>(((ListData) l).items()))));
+    }
+
+    static PlutusData mapEdit(PlutusData m, UnaryOperator<List<Pair>> f) {
+        if (!(m instanceof MapData map)) return m;
+        return new MapData(f.apply(new ArrayList<>(map.entries())));
+    }
+
+    static PlutusData field(PlutusData d, int i) {
+        return d instanceof ConstrData c && i < c.fields().size() ? c.fields().get(i) : J_INT;
+    }
+
+    static PlutusData withField(PlutusData d, int i, PlutusData x) {
+        if (!(d instanceof ConstrData c) || i >= c.fields().size()) return d;
+        var fs = new ArrayList<>(c.fields());
+        fs.set(i, x);
+        return new ConstrData(c.tag(), fs);
+    }
+
+    static PlutusData retag(PlutusData d, int tag) {
+        return d instanceof ConstrData c ? new ConstrData(tag, c.fields()) : d;
+    }
+
+    static int indexOf(List<Pair> es, PlutusData key) {
+        for (int i = 0; i < es.size(); i++) if (es.get(i).key().equals(key)) return i;
+        return -1;
+    }
+
+    static String describe(PlutusData j) {
+        return j == J_INT ? "an integer" : j == J_TAG ? "an unknown constructor" : j == J_SHORT ? "27 bytes" : "data";
+    }
+
+    static String shortKey(PlutusData key) {
+        if (key instanceof BytesData b) {
+            String hex = java.util.HexFormat.of().formatHex(b.value());
+            return hex.isEmpty() ? "(lovelace)" : hex.length() > 8 ? hex.substring(0, 8) + "…" : hex;
+        }
+        return "?";
+    }
+
+    /** {@code key} for the other context: {@code from} renamed {@code to}, every other key as it is. */
+    public static UnaryOperator<PlutusData> renaming(byte[] from, byte[] to) {
+        return k -> k instanceof BytesData b && java.util.Arrays.equals(b.value(), from) ? new BytesData(to.clone()) : k;
+    }
+}

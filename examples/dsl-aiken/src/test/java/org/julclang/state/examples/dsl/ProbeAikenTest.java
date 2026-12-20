@@ -85,6 +85,19 @@ class ProbeAikenTest {
         h.assertAccepted(h.act(farLive, new ProbeValidator.Bump(widest), Probe.bump(far, widest), OWNER, widest));
     }
 
+    /**
+     * ADR-0026 D10 rule 4 (r6): asHash, the only check between the redeemer and acceptance. A 28-byte value is accepted; a
+     * 5-byte value is refused by both validators (the JVM refuses the call too: the would-be state is built by hand), and by
+     * no mutant without the check.
+     */
+    @Test
+    void asHash_isTheOnlyCheck() {
+        byte[] h28 = StateHarness.fill(28, 0x5C), h5 = {1, 2, 3, 4, 5};
+        accepted(h.act(live, new ProbeValidator.Hash(h28), Probe.hash(s, h28), null, null), Probe.hash(s, h28));
+        Probe.State five = new Probe.State(OWNER, BigInteger.ZERO, BigInteger.ZERO, h5, DEADLINE);
+        h.assertRejected(h.act(live, new ProbeValidator.Hash(h5), five, null, null), "asHash of 5 bytes");
+    }
+
     @Test
     void aCallThatIsNotPayable_withLovelaceReceived_isRefused() {
         // context.verify: received == 0 unless payable. The continuing output holds the input plus what was received.

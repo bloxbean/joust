@@ -6,6 +6,7 @@ import org.julclang.core.Program;
 import org.julclang.core.flat.UplcFlatDecoder;
 import org.julclang.state.runtime.ContractSpec;
 import org.julclang.state.runtime.StateContractHandle;
+import org.julclang.state.testkit.RawContexts;
 import org.julclang.state.testkit.ScriptContexts;
 import org.julclang.state.testkit.StateHarness;
 import org.julclang.testkit.ValidatorTest;
@@ -49,6 +50,74 @@ final class AikenLeg {
     static final List<String> MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
 
     private record Script(Program program, byte[] policy) {}
+
+    /**
+     * ADR-0026 D10 rule 8 (r6, the raw-context differential; on unless {@code -Djoust.aiken.leg.raw=false}): each arm's first
+     * context both validators accept is edited ({@link RawContexts}: malformed elements before and after the match in every
+     * list and map a helper reads, constructor tags out of range, value keys reordered and repeated) and both evaluate every
+     * edit. The Aiken validator must never accept what the JuLC one refuses; otherwise the verdicts must be equal, but in
+     * D12's refuse-more classes.
+     */
+    static final boolean RAW = !"false".equals(System.getProperty("joust.aiken.leg.raw", "true"));
+    static final Set<String> RAW_DONE = ConcurrentHashMap.newKeySet();
+    /** Per contract and list: edits, equal verdicts, Aiken alone accepts, Aiken alone refuses. */
+    static final Map<String, int[]> RAW_TALLY = new ConcurrentHashMap<>();
+    /** Per arm kind (purpose): edits. */
+    static final Map<String, int[]> RAW_ARMS = new ConcurrentHashMap<>();
+    static final List<String> RAW_PROBLEMS = java.util.Collections.synchronizedList(new ArrayList<>());
+    static final List<String> RAW_REFUSE_MORE = java.util.Collections.synchronizedList(new ArrayList<>());
+
+    /** The arm of a context: contract, purpose (the key's first word) and the redeemer's constructor. */
+    static String arm(String contract, String key, PlutusData context) {
+        PlutusData r = ((PlutusData.ConstrData) context).fields().get(1);
+        return contract + " " + key.replaceAll(" .*", "") + " " + (r instanceof PlutusData.ConstrData c ? "#" + c.tag() : "?");
+    }
+
+    /** D12's refuse-more classes an edit can reach: the own state's or a read state's datum decoded at entry. */
+    static String refuseMoreClass(RawContexts.Variant v, PlutusData context) {
+        var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag 3|field replaced by .*)$").matcher(v.name());
+        if (!m.matches()) return null;
+        if (m.group(1).equals("reference inputs")) return "D12 class 1/2: a read state decoded at entry";
+        var sc = (PlutusData.ConstrData) context;
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        var purpose = (PlutusData.ConstrData) sc.fields().get(2);
+        if (purpose.tag() != 1) return null;
+        PlutusData in = ((PlutusData.ListData) info.fields().get(0)).items().get(Integer.parseInt(m.group(2)));
+        return ((PlutusData.ConstrData) in).fields().get(0).equals(purpose.fields().get(0)) ? "D12 class 2: the own state's typed decode" : null;
+    }
+
+    private static void raw(String contract, String arm, Script aiken, Program julc, PlutusData julcContext, byte[] julcPolicy) {
+        PlutusData aikenContext = ScriptContexts.retarget(julcContext, julcPolicy, aiken.policy());
+        var rename = RawContexts.renaming(julcPolicy, aiken.policy());
+        for (RawContexts.Variant v : RawContexts.variants(julcContext)) {
+            PlutusData jc, ac;
+            try {
+                jc = v.edit().apply(julcContext, k -> k);
+                ac = v.edit().apply(aikenContext, rename);
+            } catch (RuntimeException e) {
+                throw new IllegalStateException(arm + ": raw edit " + v.list() + " / " + v.name() + " failed", e);
+            }
+            EvalResult j = ValidatorTest.evaluate(julc, jc), a = ValidatorTest.evaluate(aiken.program(), ac);
+            int[] t = RAW_TALLY.computeIfAbsent(contract + "\t" + v.list(), k -> new int[4]);
+            int[] ak = RAW_ARMS.computeIfAbsent(arm.split(" ")[1], k -> new int[1]);
+            synchronized (t) {
+                t[0]++;
+                if (j.isSuccess() == a.isSuccess()) t[1]++;
+                else t[a.isSuccess() ? 2 : 3]++;
+            }
+            synchronized (ak) {
+                ak[0]++;
+            }
+            String what = arm + " [" + v.list() + ": " + v.name() + "]";
+            if (a.isSuccess() && !j.isSuccess()) {
+                RAW_PROBLEMS.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (JuLC traces " + j.traces() + ")");
+            } else if (!a.isSuccess() && j.isSuccess()) {
+                String c = refuseMoreClass(v, julcContext);
+                if (c == null) RAW_PROBLEMS.add(what + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + a.traces() + ")");
+                else RAW_REFUSE_MORE.add(what + " (" + c + ")");
+            }
+        }
+    }
 
     private static final Map<String, Script> SCRIPTS = new ConcurrentHashMap<>();
 
@@ -95,6 +164,10 @@ final class AikenLeg {
                 problem = contract + " " + key + ": the Aiken validator " + (a.isSuccess() ? "ACCEPTS" : "refuses")
                         + " what the JuLC validator " + (j.isSuccess() ? "accepts" : "refuses") + " (Aiken traces " + a.traces()
                         + ", JuLC traces " + j.traces() + ")";
+            }
+            if (problem == null && RAW && a.isSuccess() && j.isSuccess()) {
+                String arm = arm(contract, key, julcContext);
+                if (RAW_DONE.add(arm)) raw(contract, arm, aiken, f.harness.program(), julcContext, julcPolicy);
             }
             if (problem != null) {
                 MISMATCHES.add(problem);

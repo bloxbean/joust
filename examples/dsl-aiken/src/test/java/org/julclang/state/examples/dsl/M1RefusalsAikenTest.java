@@ -68,18 +68,88 @@ class M1RefusalsAikenTest {
         return t;
     }
 
-    /** Accepted as built, refused once its state UTxO holds a token of another kind. */
+    /**
+     * Accepted as built, refused once its state UTxO holds a token of another kind, and refused in each transaction a
+     * ledger never admits ({@link #ledgerImpossible}).
+     */
     static <S> void kinds(StateHarness<S> h, TxModel tx, StateHarness.Live<S> live, S next, String what) {
         h.assertAccepted(tx);
         h.assertRejected(otherKind(h, tx, live, next), what + ": a token of the policy that is not an instance token");
+        ledgerImpossible(h, tx).forEach((how, t) -> h.assertRejected(t, what + ": " + how));
     }
 
-    /** A mint under the burn redeemer that mints one more token of the policy (no spend, no burn). */
+    /**
+     * A mint under the burn redeemer that mints one more token of the policy (no spend, no burn); and the create's
+     * transactions a ledger never admits ({@link #ledgerImpossible}).
+     */
     static void mintUnderTheBurnRedeemer(StateHarness<?> h, TxModel create, Object burn) {
         TxModel t = create.copy();
         t.mintRedeemer = StateHarness.data(burn);
         h.assertRejected(t, "the burn redeemer mints");
+        ledgerImpossible(h, create).forEach((how, x) -> h.assertRejected(x, "the create: " + how));
     }
+
+    /**
+     * ADR-0026 D10 (#226 F21, the ledger-rule conjuncts): {@code tx} (an accepted call) changed as no ledger admits, each
+     * change deciding one instance-token rule at its boundary: the instance token renamed to 30 bytes (is_instance_token),
+     * the state input holding 2 of it (id_of), the create minting 2 (mints_exactly_one), the destroy burning 2
+     * (only_burns), a second output holding it (unique_output_with).
+     */
+    static java.util.Map<String, TxModel> ledgerImpossible(StateHarness<?> h, TxModel tx) {
+        var out = new java.util.LinkedHashMap<String, TxModel>();
+        byte[] p = h.policy();
+        byte[] id = tx.token != null ? tx.token : h.instanceId();
+        if (id == null || id.length != 32) return out;
+        byte[] token = id, thirty = java.util.Arrays.copyOf(id, 30);
+        java.util.function.UnaryOperator<Value> rename = v -> {
+            BigInteger q = org.julclang.state.api.Assets.quantity(v, p, token);
+            return q.signum() == 0 ? v : org.julclang.state.api.Assets.add(org.julclang.state.api.Assets.subtract(v,
+                    org.julclang.state.api.Assets.of(p, token, q)), org.julclang.state.api.Assets.of(p, thirty, q));
+        };
+        TxModel r = tx.copy();
+        for (int i = 0; i < r.inputs.size(); i++) {
+            var in = r.inputs.get(i);
+            var o = in.resolved();
+            r.inputs.set(i, new TxInInfo(in.outRef(), new org.julclang.ledger.TxOut(o.address(), rename.apply(o.value()), o.datum(), o.referenceScript())));
+        }
+        for (int i = 0; i < r.outputs.size(); i++) {
+            var o = r.outputs.get(i);
+            r.outputs.set(i, new org.julclang.ledger.TxOut(o.address(), rename.apply(o.value()), o.datum(), o.referenceScript()));
+        }
+        r.mint = rename.apply(r.mint);
+        out.put("the instance token renamed to 30 bytes", r);
+        var one = org.julclang.state.api.Assets.of(p, token, BigInteger.ONE);
+        org.julclang.ledger.TxOut holder = null;
+        for (var o : tx.outputs) if (holder == null && org.julclang.state.api.Assets.quantity(o.value(), p, token).signum() > 0) holder = o;
+        if (tx.kind == TxModel.Kind.CREATE) {
+            TxModel t = tx.copy();
+            t.mint = org.julclang.state.api.Assets.add(t.mint, one);
+            out.put("the create minting 2 of the instance token", t);
+        } else if (!tx.inputs.isEmpty()) {
+            TxModel t = tx.copy();
+            for (int i = 0; i < t.inputs.size(); i++) {
+                var in = t.inputs.get(i);
+                var o = in.resolved();
+                if (org.julclang.state.api.Assets.quantity(o.value(), p, token).signum() > 0) {
+                    t.inputs.set(i, new TxInInfo(in.outRef(), new org.julclang.ledger.TxOut(o.address(),
+                            org.julclang.state.api.Assets.add(o.value(), one), o.datum(), o.referenceScript())));
+                }
+            }
+            out.put("the state input holding 2 of the instance token", t);
+            if (tx.kind == TxModel.Kind.DESTROY) {
+                TxModel u = t.copy();
+                u.mint = org.julclang.state.api.Assets.subtract(u.mint, one);
+                out.put("the destroy burning 2 of the instance token", u);
+            }
+        }
+        if (holder != null && tx.kind != TxModel.Kind.DESTROY) {
+            TxModel u = tx.copy();
+            u.outputs.add(holder);
+            out.put("two outputs holding the instance token", u);
+        }
+        return out;
+    }
+
 
     // ------------------------------------------------------------------ Counter2
 

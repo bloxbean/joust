@@ -377,6 +377,31 @@ class AikenParityTest {
                 .formatted(total, AikenLegs.MISMATCHES.size(), AikenLegs.REORDERED.get())
                 + " %d refusals checked against the JVM's require key".formatted(AikenLegs.EXPECTED_CHECKED.get()));
         System.out.println(report);
+        if (AikenLegs.RAW) {
+            // ADR-0026 D10 rule 8 on the scenarios' arms (the four-way leg reports its own: aikenLegTest).
+            var perList = new TreeMap<String, int[]>();
+            var perContract = new TreeMap<String, int[]>();
+            AikenLegs.RAW_TALLY.forEach((k, t) -> {
+                String[] cl = k.split("\t");
+                for (var m : List.of(perList.computeIfAbsent(cl[1], x -> new int[4]), perContract.computeIfAbsent(cl[0], x -> new int[4]))) {
+                    for (int i = 0; i < 4; i++) m[i] += t[i];
+                }
+            });
+            int edits = perList.values().stream().mapToInt(t -> t[0]).sum();
+            System.out.println("[aiken parity] raw: " + edits + " edited contexts over " + AikenLegs.RAW_DONE.size() + " arms of " + perContract.size()
+                    + " contracts; " + perList.values().stream().mapToInt(t -> t[2]).sum() + " accepted by the Aiken validator alone; "
+                    + AikenLegs.RAW_REFUSE_MORE.size() + " refused by it alone in a D12 refuse-more class; " + AikenLegs.RAW_PROBLEMS.size() + " problems");
+            perList.forEach((l, t) -> System.out.println("[aiken parity]   raw list " + l + ": " + t[0] + " edits, " + t[1] + " equal, " + t[2]
+                    + " accepted by Aiken alone, " + t[3] + " refused by Aiken alone"));
+            perContract.forEach((c, t) -> System.out.println("[aiken parity]   raw contract " + c + ": " + t[0] + " edits, " + t[1] + " equal"));
+            AikenLegs.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken parity]   raw refuse-more: " + x));
+            AikenLegs.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   RAW PROBLEM: " + x));
+            for (String l : List.of("inputs", "reference inputs", "outputs", "signatories", "mint", "withdrawals", "certificates", "redeemers",
+                    "votes", "proposal procedures", "datums")) {
+                assertTrue(perList.containsKey(l) && perList.get(l)[0] > 0, "rule 8: no edited context for " + l);
+            }
+            assertEquals(List.of(), AikenLegs.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential)");
+        }
         assertEquals(List.of(), AikenLegs.MISMATCHES, "verdict mismatches between the Aiken and the JuLC validator");
         // D10's counted legs: no contract of the milestone passes without its Aiken leg having run.
         for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
