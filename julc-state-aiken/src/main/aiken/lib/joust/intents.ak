@@ -50,18 +50,38 @@ pub fn is_intent_token(id: ByteArray) -> Bool {
 
 /// The intent token under `policy` in `v` (the last one, as the JuLC loop keeps it), or the empty name.
 ///
+/// Read as JuLC reads it (`ValuesLib.flattenTyped`, then a loop over every entry): every policy's token map is read as a
+/// map, every entry's policy is decoded (`e.policyId()`), and a token name only for an entry of `policy` (`&&`); no
+/// quantity is decoded.
+///
 /// JuLC twin: ValidatorGenerator's `intentTokenOf(v, policy)`.
 pub fn intent_token_of(v: Value, policy: PolicyId) -> ByteArray {
+  let d: Data = v
+  // flattenStep first reads every policy's map (unMapData), before the loop reads an entry.
+  let maps = list.map(
+    builtin.un_map_data(d),
+    fn(e) {
+      Pair(builtin.fst_pair(e), builtin.un_map_data(builtin.snd_pair(e)))
+    },
+  )
   list.foldl(
-    instance.ledger_tokens(v, policy),
+    maps,
     #"",
-    fn(p, found) {
-      let Pair(name, _) = p
-      if is_intent_token(name) {
-        name
-      } else {
-        found
-      }
+    fn(e, found) {
+      let Pair(p, ts) = e
+      list.foldl(
+        ts,
+        found,
+        fn(t, f) {
+          if builtin.un_b_data(p) == policy && is_intent_token(
+            builtin.un_b_data(builtin.fst_pair(t)),
+          ) {
+            builtin.un_b_data(builtin.fst_pair(t))
+          } else {
+            f
+          }
+        },
+      )
     },
   )
 }

@@ -240,7 +240,9 @@ pub fn mints_exactly(
   id: ByteArray,
   qty: Int,
 ) -> Bool {
-  instance.ledger_tokens(mint, policy) == [Pair(id, qty)]
+  // Compared as data, the token map not decoded (`EqualsData`, as JuLC compares it).
+  let one = [Pair(builtin.b_data(id), builtin.i_data(qty))]
+  instance.ledger_tokens_data(mint, policy) == builtin.map_data(one)
 }
 
 /// No output holds `id` of this policy.
@@ -269,10 +271,18 @@ pub fn no_output_with(
 ///
 /// JuLC twin: ValidatorGenerator's `onesMinted(mint, policy)`.
 pub fn ones_minted(mint: Value, policy: PolicyId) -> Int {
-  let quantities = pairs.values(instance.ledger_tokens(mint, policy))
-  // Stops at the first other quantity, as JuLC's `ok = ok && ...` stops reading them; both then fail.
-  expect list.all(quantities, fn(q) { q == 1 })
-  list.length(quantities)
+  // As JuLC's loop reads it: every entry counted, no name decoded, each quantity decoded until the first that is not 1
+  // (`ok = ok && ...` reads no quantity after it); then a failure if one was not 1.
+  let (n, ok) = list.foldl(
+    builtin.un_map_data(instance.ledger_tokens_data(mint, policy)),
+    (0, True),
+    fn(t, acc) {
+      let (n, ok) = acc
+      (n + 1, ok && builtin.un_i_data(builtin.snd_pair(t)) == 1)
+    },
+  )
+  expect ok
+  n
 }
 
 /// Under this policy the transaction only burns, one token per name, and never a keyed token (I9; ADR-0016 I49: a
@@ -280,14 +290,16 @@ pub fn ones_minted(mint: Value, policy: PolicyId) -> Int {
 ///
 /// JuLC twin: ValidatorGenerator's `onlyBurns(mint, policy)` in a keyed contract.
 pub fn only_burns(mint: Value, policy: PolicyId) -> Bool {
-  let tokens = instance.ledger_tokens(mint, policy)
-  // Every token read, as JuLC's loop does (never stopping at the first offender: #238 review).
+  let tokens = builtin.un_map_data(instance.ledger_tokens_data(mint, policy))
+  // Every token read, as JuLC's loop does (never stopping at the first offender: #238 review): its quantity decoded, its
+  // name only for a burn of one (`q != -1 || isKeyToken(n)`).
   list.foldl(
     tokens,
-    tokens != [],
-    fn(p, ok) {
-      let Pair(name, q) = p
-      if q != -1 || is_key_token(name) {
+    !builtin.null_list(tokens),
+    fn(t, ok) {
+      if builtin.un_i_data(builtin.snd_pair(t)) != -1 || is_key_token(
+        builtin.un_b_data(builtin.fst_pair(t)),
+      ) {
         False
       } else {
         ok

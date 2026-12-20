@@ -98,7 +98,12 @@ pub fn seed_of_previous(
         let at_previous = ledger.credential_is_script(credential) && ledger.credential_hash(
           credential,
         ) == previous
-        let holds_previous = instance.ledger_tokens(i.output.value, previous) != []
+        // `!nullList(unMapData(ledgerTokensOf(...)))`: the token map not decoded.
+        let holds_previous = !builtin.null_list(
+          builtin.un_map_data(
+            instance.ledger_tokens_data(i.output.value, previous),
+          ),
+        )
         expect builtin.choose_data(at_previous, True, True, True, True, True)
         expect builtin.choose_data(holds_previous, True, True, True, True, True)
         at_previous || holds_previous
