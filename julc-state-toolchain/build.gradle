@@ -108,6 +108,9 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
     jvmArgs '--enable-native-access=ALL-UNNAMED'
     systemProperty 'joust.mapStore', 'memory'
     systemProperty 'joust.aiken.leg.classes', aikenClasses.get().asFile.absolutePath
+    // -Pjoust.traces: examples/dsl and examples:dsl-aiken build traced validators; the leg then compares refusals by
+    // trace class (ADR-0026 I8).
+    systemProperty 'joust.aiken.leg.traces', (project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false').toString()
     inputs.dir(aikenClasses).withPropertyName('aikenClasses').withPathSensitivity(PathSensitivity.RELATIVE)
     fourWayInputs(it)
     dependsOn ':examples:dsl-aiken:classes'

@@ -57,6 +57,15 @@ final class AikenLeg {
 
     /** Per contract: evaluations, Aiken accepted, Aiken refused. */
     static final Map<String, int[]> TALLY = new ConcurrentHashMap<>();
+
+    /**
+     * Whether both validators are traced (-Pjoust.traces: examples/dsl's JuLC builds and examples:dsl-aiken's Aiken
+     * builds): a refusal then names its check or require key on both sides, the same one (ADR-0026 I8), as
+     * examples:dsl-aiken's AikenLegs compares for the scenarios. Both untraced is a refusal no check names on either side.
+     */
+    static final boolean TRACES = Boolean.getBoolean("joust.aiken.leg.traces");
+    /** Refusals compared by trace class (both traced, the same class), per contract. */
+    static final Map<String, int[]> TRACED = new ConcurrentHashMap<>();
     static final List<String> MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
 
     record Script(Program program, byte[] policy) {}
@@ -174,6 +183,18 @@ final class AikenLeg {
                 problem = contract + " " + key + ": the Aiken validator " + (a.isSuccess() ? "ACCEPTS" : "refuses")
                         + " what the JuLC validator " + (j.isSuccess() ? "accepts" : "refuses") + " (Aiken traces " + a.traces()
                         + ", JuLC traces " + j.traces() + ")";
+            } else if (TRACES && !a.isSuccess()) {
+                String at = lastTrace(a), jt = lastTrace(j);
+                if ((at == null) != (jt == null)) {
+                    problem = contract + " " + key + ": a one-sided refusal trace (Aiken " + a.traces() + ", JuLC " + j.traces() + ")";
+                } else if (at != null && !traceClass(at).equals(traceClass(jt))) {
+                    problem = contract + " " + key + ": both refuse, with different checks: Aiken traces \"" + at + "\", JuLC \"" + jt + "\"";
+                } else if (at != null) {
+                    int[] c = TRACED.computeIfAbsent(contract, k -> new int[1]);
+                    synchronized (c) {
+                        c[0]++;
+                    }
+                }
             }
             if (problem != null) {
                 MISMATCHES.add(problem);
@@ -207,6 +228,18 @@ final class AikenLeg {
                 throw new IllegalStateException(e);
             }
         }
+    }
+
+    static String lastTrace(EvalResult r) {
+        List<String> t = r.traces();
+        return t == null || t.isEmpty() ? null : t.get(t.size() - 1);
+    }
+
+    /** What a refusal trace names (its first line): a require key, or a validator check's name (AikenLegs.traceClass). */
+    static String traceClass(String trace) {
+        String t = trace.strip();
+        int nl = t.indexOf('\n');
+        return nl < 0 ? t : t.substring(0, nl);
     }
 
     /** The per-contract tally, for the report. */

@@ -503,6 +503,13 @@ class JscV2M2cFourWayTest {
         ok(f.check("stay", made, List.of(), at(fill(0x0A), 0, 0), null));
         f.mutants("stay", made, List.of(), at(fill(0x0A), 0, 0), null);
         JsLeg.check(f);
+        // ADR-0026 M2: params whose Value makes the initial state over the datum limit (the default, 512 bytes): the init
+        // succeeds and its transaction is refused (datum_fits), on both validators.
+        var wide = new java.util.ArrayList<Object>();
+        for (int i = 1; i <= 24; i++) wide.addAll(List.of(org.julclang.state.testkit.StateHarness.fill(28, i), N01, n(1)));
+        var big = new FourWay("Stash", SOURCES.get("Stash.jsc"), TRANSITIONS.get("Stash"), stashParams(vv(wide.toArray()), h), MODULES);
+        big.transactionLevel("init", null, List.of(), at(fill(0x0A), 0, 0), fill(0x0A));
+        JsLeg.check(big);
         // Params outside the domain: refused by the init on every leg (input:params), so no such instance exists.
         var bad = new LinkedHashMap<String, Rec>();
         bad.put("a Value of a 1-byte policy", stashParams(vv(new byte[]{1}, N01, n(1)), h));

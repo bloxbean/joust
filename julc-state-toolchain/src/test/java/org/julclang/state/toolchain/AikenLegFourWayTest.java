@@ -11,6 +11,7 @@ import org.junit.platform.launcher.listeners.SummaryGeneratingListener;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 
@@ -103,6 +104,12 @@ class AikenLegFourWayTest {
         AikenLeg.tally().forEach((c, t) -> System.out.println("[aiken leg]   " + c + ": " + t[0] + " contexts, each on both validators ("
                 + t[1] + " accepted, " + t[2] + " refused; " + t[3] + " built out of ledger order, evaluated ordered), mismatches "
                 + AikenLeg.MISMATCHES.stream().filter(m -> m.startsWith(c + " ")).count()));
+        if (AikenLeg.TRACES) {
+            int compared = AikenLeg.TRACED.values().stream().mapToInt(c -> c[0]).sum();
+            System.out.println("[aiken leg] traced: " + compared + " trace classes compared, over " + AikenLeg.TRACED.size() + " contracts "
+                    + new TreeMap<>(AikenLeg.TRACED.entrySet().stream().collect(java.util.stream.Collectors.toMap(Map.Entry::getKey, e -> e.getValue()[0]))));
+            assertTrue(compared > 0, "a traced leg compared no trace class (-Pjoust.traces)");
+        }
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
         assertEquals(List.of(), failures, "four-way tests with the Aiken leg on");
         assertTrue(s.getTestsSucceededCount() > 0, "no four-way test ran");

@@ -3016,6 +3016,55 @@ final class FourWay {
         return verdict;
     }
 
+    /** {@code d} with its first Map of 28-byte keys and integer values made non-canonical, by how (none: no such map). */
+    static Map<String, org.julclang.core.PlutusData> nonCanonicalMaps(org.julclang.core.PlutusData d) {
+        var out = new LinkedHashMap<String, org.julclang.core.PlutusData>();
+        for (String how : List.of("a repeated key", "two keys swapped", "a 29-byte key last")) {
+            var state = new int[1];   // 0: no map yet, 1: tampered, 2: the first map cannot be tampered this way
+            var t = tamperFirstMap(d, how, state);
+            if (state[0] == 1) out.put(how, t);
+        }
+        return out;
+    }
+
+    private static org.julclang.core.PlutusData tamperFirstMap(org.julclang.core.PlutusData d, String how, int[] state) {
+        if (state[0] != 0) return d;
+        return switch (d) {
+            case org.julclang.core.PlutusData.MapData m when !m.entries().isEmpty() && m.entries().stream().allMatch(e ->
+                    e.key() instanceof org.julclang.core.PlutusData.BytesData k && k.value().length == 28
+                            && e.value() instanceof org.julclang.core.PlutusData.IntData) -> {
+                var es = new ArrayList<>(m.entries());
+                switch (how) {
+                    case "a repeated key" -> es.add(1, es.get(0));
+                    case "two keys swapped" -> {
+                        if (es.size() < 2) {
+                            state[0] = 2;
+                            yield d;
+                        }
+                        var first = es.get(0);
+                        es.set(0, es.get(1));
+                        es.set(1, first);
+                    }
+                    default -> es.add(new org.julclang.core.PlutusData.Pair(new org.julclang.core.PlutusData.BytesData(StateHarness.fill(29, 0x2A)),
+                            es.get(0).value()));
+                }
+                state[0] = 1;
+                yield new org.julclang.core.PlutusData.MapData(es);
+            }
+            case org.julclang.core.PlutusData.ConstrData c -> {
+                var fs = new ArrayList<org.julclang.core.PlutusData>();
+                for (var f : c.fields()) fs.add(tamperFirstMap(f, how, state));
+                yield new org.julclang.core.PlutusData.ConstrData(c.tag(), fs);
+            }
+            case org.julclang.core.PlutusData.ListData l -> {
+                var xs = new ArrayList<org.julclang.core.PlutusData>();
+                for (var x : l.items()) xs.add(tamperFirstMap(x, how, state));
+                yield new org.julclang.core.PlutusData.ListData(xs);
+            }
+            default -> d;
+        };
+    }
+
     /**
      * ADR-0026 M2: attacks on what an accepted transaction's effects need (the asset path's support checks, the M2
      * mutation run's support-module mutants): each must be refused.
@@ -3037,6 +3086,35 @@ final class FourWay {
             extra.depositClaims = new ArrayList<>(tx.depositClaims);
             extra.depositClaims.add(tx.depositClaims.get(0));
             out.put("a deposit claimed twice", extra);
+            // A memo's Map<Key|Hash, Int> made non-canonical (map.keys_ok, SortedMaps.before): a key repeated, two keys swapped,
+            // a 29-byte key after a 28-byte one (canonical order: shorter first); the action reads the memo, and refuses it. The
+            // output verifier's redeemer is written as data here: StateHarness.data's canonical CBOR would sort and merge keys.
+            try {
+                var claimsData = StateHarness.class.getDeclaredMethod("outputClaimsData", org.julclang.state.testkit.TxModel.class);
+                claimsData.setAccessible(true);
+                var ovHash = StateHarness.class.getDeclaredField("outputVerifierHash");
+                ovHash.setAccessible(true);
+                var honest = (org.julclang.core.PlutusData.ConstrData) claimsData.invoke(null, tx);
+                var ov = new org.julclang.ledger.Credential.ScriptCredential(new org.julclang.ledger.ScriptHash((byte[]) ovHash.get(harness)));
+                var claims = ((org.julclang.core.PlutusData.ListData) honest.fields().get(1)).items();
+                for (int c = 0; c < claims.size(); c++) {
+                    var claim = (org.julclang.core.PlutusData.ConstrData) claims.get(c);   // DepositClaim(output, by, value, memo)
+                    for (var bad : nonCanonicalMaps(claim.fields().get(3)).entrySet()) {
+                        var cs = new ArrayList<>(claims);
+                        var fs = new ArrayList<>(claim.fields());
+                        fs.set(3, bad.getValue());
+                        cs.set(c, new org.julclang.core.PlutusData.ConstrData(claim.tag(), fs));
+                        var m = tx.copy();
+                        m.depositClaims = null;
+                        m.outputClaims = null;
+                        m.withdrawals.put(ov, new org.julclang.core.PlutusData.ConstrData(0, List.of(honest.fields().get(0),
+                                new org.julclang.core.PlutusData.ListData(cs))));
+                        out.put("deposit memo " + c + " whose map has " + bad.getKey(), m);
+                    }
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
         }
         for (int i : tx.sendOutputs) {
             var o = tx.outputs.get(i);

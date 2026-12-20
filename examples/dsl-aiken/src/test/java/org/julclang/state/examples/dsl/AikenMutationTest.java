@@ -107,7 +107,134 @@ class AikenMutationTest {
                             + " inputs) leaves a quantity of 1 the only one a transaction can carry"),
             Map.entry(Pattern.compile(Pattern.quote("instance.is_instance_token: bytearray.length(id) == 32 -> bytearray.length(id) >= 30")),
                     "the policy mints only 32-byte instance names (the mint arm), and an M1 contract has no other kind: no token of"
-                            + " 30 or 31 bytes can exist under the policy on a ledger"));
+                            + " 30 or 31 bytes can exist under the policy on a ledger"),
+
+            // ---- ADR-0026 M2: the toolchain contracts (AikenLegRun) and the M2 support modules
+            Map.entry(Pattern.compile("(StdBytes|Pot|Ratio|StashReader|Tipper|Stall|Kiosk|Inbox|Tips) mint:CreateInstance datumFits .*"),
+                    "the init takes no argument and reads no params into its state: the state is fixed but for the caller (a"
+                            + " 28-byte required signer), so the initial datum is under 100 bytes, far under the limit (128 to 1024)"),
+            Map.entry(Pattern.compile("(Coins|Wards) mint:CreateInstance datumFits .*"),
+                    "the init's arguments are bounded: an Address is a checked input (28-byte hashes, no pointer: address_ok), a"
+                            + " Credential too, the caller a 28-byte signer and Coins' label blake2b_224: the datum is under 200 bytes,"
+                            + " under 512. Stash, whose initial state holds its params' Value, is killed (a 24-policy params vector)"),
+            Map.entry(Pattern.compile(Pattern.quote("Ratio mint:CreateInstance invariant:ratio [transitions.invariant__ratio(initial)]")),
+                    "the initial state is fixed, {total: 0, count: 1}, and 0 / 1 >= 0"),
+            Map.entry(Pattern.compile("\\w+ require \"#funds:[^\"]*\" .*"),
+                    "a #funds check (accepted == received) duplicates the settle's accepted_ok, which every arm of an asset-aware"
+                            + " contract runs on the same two values (the method's accepted total and the transaction's assets in)"),
+            Map.entry(Pattern.compile("(Coins|Dex|Tipper|Wards) require \"#accept:[^\"]*\" .*"),
+                    "an #accept check (no lovelace, positive quantities, no reserved own name) is the settle's"
+                            + " method_value(accepted, policy, 1) on the sum of the accepts, which every arm runs; each of these"
+                            + " actions accepts one value, or (Coins.lodge) two parts of one asset that are non-negative once n > 0"
+                            + " (\"lodge something\"), so no part the sum hides can be refused alone"),
+            Map.entry(Pattern.compile("(Coins|Dex|Tipper|Tips|Wards) require \"#send:[^\"]*\" \\[jvalue\\.sendable\\(j__v\\d+, funds\\.policy\\)\\]"),
+                    "a #send's sendable (positive quantities, no reserved own name) is the settle's per-send"
+                            + " method_value(s.value, policy, 0) in sends_total, which refuses a negative quantity and a reserved own"
+                            + " name; a canonical value holds no zero quantity, so the two agree on every value"),
+            Map.entry(Pattern.compile("(Coins|Wards) require \"#send:[^\"]*\" \\[(jvalue\\.sendable\\(j__v\\d+, funds\\.policy\\) && )?"
+                            + "jaddr\\.not_own_script\\(j__to\\d+, funds\\.policy\\)\\]"),
+                    "sendable as above; not_own_script duplicates send_matches' fresh, which refuses a send to a script an input"
+                            + " of the transaction sits at, and the own state input sits at the own script"),
+            Map.entry(Pattern.compile("Coins require \"#mint:spend1\\.2\" .*"),
+                    "redeem's mint(label, 1): the quantity is the constant 1 and label is 28 bytes (blake2b_224), so mintable"),
+            Map.entry(Pattern.compile("(Coins require \"#mint:spend0\\.1\"|Coins require \"lodge something\"|Dex require \"#mint:spend0\\.1\""
+                            + "|Dex require \"deposit too small\") .*"),
+                    "mutual masks: lodge's \"lodge something\" (n > 0) and its mint(label, n)'s n > 0 refuse the same calls, as"
+                            + " addLiquidity's \"deposit too small\" (minted > 0) and its mint(lpName, minted); the names are 28 bytes"
+                            + " (blake2b_224), so mintable. Removing either check leaves the other to refuse"),
+            Map.entry(Pattern.compile("(Coins require \"#mint:spend1\\.1\"|Dex require \"#mint:spend1\\.1\") .*"),
+                    "redeem's burn(label, n + 1) and removeLiquidity's burn(lpName, lp): the quantity is positive once \"bad"
+                            + " amount\" (n > 0) or \"bad LP amount\" (lp > 0) holds, and the names are 28 bytes"),
+            Map.entry(Pattern.compile(Pattern.quote("Dex require \"bad LP amount\" [(lp > 0) && (lp <= state.lp_supply)]")),
+                    "lp <= 0 is refused by the burn's lp > 0 (#mint), and lp > lp_supply cannot be supplied: LP tokens are minted"
+                            + " only by addLiquidity, which adds them to lp_supply (the burn and the accept need lp of them); with"
+                            + " lp_supply 0 the division by lp_supply fails"),
+            Map.entry(Pattern.compile(Pattern.quote("Dex require \"add both ADA and tokens\" [(ctx.received > 0) && (token_in > 0)]")),
+                    "received is never negative; with received 0 or token_in 0 the LP minted is 0 (received when the pool is"
+                            + " empty, else a min with a zero term) and \"deposit too small\" refuses; a negative token_in is refused"
+                            + " by the accept's positive quantity (the settle's method_value mode 1)"),
+            Map.entry(Pattern.compile(Pattern.quote("Coins require \"not enough held\" [j__v13]")),
+                    "redeem sends tokens(policy, name, n) from the state's held assets: with n > 0 (\"bad amount\") a held"
+                            + " quantity under n makes the continuing value negative, which holds_exactly never matches (a ledger"
+                            + " value has no negative quantity)"),
+            Map.entry(Pattern.compile("Coins require \"(scale|withoutLovelace|isEmpty|covers)\" .*"),
+                    "identities of the value library on a 28-byte policy (probe's check__key runs first, and is killed): scale,"
+                            + " withoutLovelace and isEmpty of tokens(policy, name, n) + lovelace(n) hold for every n, and v covers"
+                            + " none for every v; a name over 32 bytes or a quantity out of range fails in the value builtins on"
+                            + " both validators before the requires"),
+            Map.entry(Pattern.compile("(Coins require \"#input:spend[01]\\.0\"|Wards require \"#input:spend3\\.0\") \\[check__key\\(policy\\)\\]"),
+                    "lodge's, redeem's and pair's policy is used only in a value the transaction must hold (lodge and pair: the"
+                            + " accepted value equals the assets in; redeem: the held assets cover it): a ledger value's policies are"
+                            + " lovelace's or 28 bytes, so another length is refused there (probe's, read back into the state, is"
+                            + " killed)"),
+            Map.entry(Pattern.compile("(Tipper require \"#input:spend1\\.0\" \\[check__key\\(to\\)\\]"
+                            + "|Treasury require \"#input:spend1\\.0\" \\[check__key\\(to\\)\\])"),
+                    "refund sends to wallet(to) and pay pays to, both a positive amount (\"refund out of range\", \"amount out of"
+                            + " range\"): no output on a ledger is at a key hash of another length than 28, so the send or payout is"
+                            + " unmatched (as payout.paid's length check, M1). Treasury.close's to, paid 0 when the balance is 0, is"
+                            + " killed"),
+            Map.entry(Pattern.compile(Pattern.quote("Tipper require \"#send:spend1.1\" [jvalue.sendable(j__v9, funds.policy)]")
+                    + "|" + Pattern.quote("Tipper require \"#send:spend1.2\" [jvalue.sendable(j__v12, funds.policy)]")),
+                    "lovelace only, positive (amount > 0, or 2 ADA): sendable holds"),
+            Map.entry(Pattern.compile("(Tipper|Stall) require \"#deposit:spend0\\.1\" .*"),
+                    "the deposited value is positive lovelace (Tipper: amount > 0, plus the received assets, positive on a"
+                            + " ledger; Stall: fee >= 200, as below), so depositable holds"),
+            Map.entry(Pattern.compile(Pattern.quote("Stall require \"the fee rounds to zero\" [fee >= 1]")),
+                    "the init refuses feeBps outside (0, 10000) (killed), and the price is at least 2 ADA: fee = price * feeBps /"
+                            + " 10000 >= 200"),
+            Map.entry(Pattern.compile(Pattern.quote("Treasury require \"not enough funds\" [amount <= ctx.balance]")),
+                    "balance is the state UTxO's lovelace (pay is not payable): paying more leaves the continuing output under"
+                            + " min ADA (continues_value), so the arm refuses it anyway"),
+            Map.entry(Pattern.compile("(Crowdfund spend:(Claim|Close)|Kiosk spend:Close|Treasury spend:Close|Council spend:Close) "
+                            + Pattern.quote("allocated:in+received") + " .*"),
+                    "as M1's destroys: context.verify binds ctx.balance to in_lovelace and ctx.received to 0, and each of these"
+                            + " destroys pays exactly balance (one pay(_, balance))"),
+            Map.entry(Pattern.compile("(Council spend:(SetMembers|Stamp)|Treasury spend:(Rotate|Freeze)) paid .*"),
+                    "the action pays nothing: its payouts are always [], and paid of [] is True"),
+            Map.entry(Pattern.compile("(Treasury mint:CreateInstance invariant:reachable|Treasury spend:Rotate invariant:reachable"
+                            + "|Council mint:CreateInstance invariant:someone|Council spend:SetMembers invariant:someone) .*"),
+                    "implied by the quorum shape checked on the same state (auth.quorum_well_formed: 1 <= threshold <= the"
+                            + " number of keys), which is killed on these arms"),
+            Map.entry(Pattern.compile("(Treasury spend:(Fund|Pay|Freeze) (invariant:reachable|quorumShape:council)"
+                            + "|Council spend:(Spend|Stamp|Audit) (invariant:someone|quorumShape:members)) .*"),
+                    "the action leaves the quorum's keys and threshold unchanged, so the shape and the invariant hold by"
+                            + " induction: checked where they are made (the init, Rotate, SetMembers: killed)"),
+            Map.entry(Pattern.compile("Council spend:(Stamp|SetMembers|Audit) invariant:withinCap .*"),
+                    "stamp and setMembers leave spent unchanged (it held on the input, by induction from the init, killed); audit"
+                            + " sets spent to 0, and 0 <= cap held at the init (spent 0 there) and the params never change"),
+            Map.entry(Pattern.compile("(Council require \"#input:mint0\\.1\" \\[check__list__key\\(members\\)\\]"
+                            + "|Council require \"#input:spend1\\.0\" \\[check__list__key\\(new_members\\)\\]"
+                            + "|Treasury require \"#input:mint0\\.1\" \\[check__list__key\\(council\\)\\]"
+                            + "|Treasury require \"#input:spend2\\.0\" \\[check__list__key\\(new_council\\)\\])"),
+                    "the keys become the next state's quorum keys, whose shape the arm checks (quorum_well_formed: each key 28"
+                            + " bytes, strictly ascending): a malformed key list is refused there"),
+            Map.entry(Pattern.compile(Pattern.quote("auth.quorum_of: threshold >= 1")),
+                    "every threshold quorum_of sees is a params' or a state's whose shape (threshold >= 1) is checked where it is"
+                            + " made: the params' at the init, the state's on every output"),
+            Map.entry(Pattern.compile("crypto\\.verify_ed25519: guard .*"),
+                    "builtin.verify_ed25519_signature refuses a key that is not 32 bytes and a signature that is not 64 bytes; the"
+                            + " guard only names the refusal (as bytes.byte_at's)"),
+            Map.entry(Pattern.compile("bits\\.read_bit: guard .*"),
+                    "builtin.read_bit refuses an index past the end; the guard only names the refusal"),
+            Map.entry(Pattern.compile("bytes\\.as_hash: guard .*"),
+                    "every call is asHash(paymentScript(a) ?? #00) behind paymentScript(a) == None ||, so it sees only a checked"
+                            + " address's script hash, 28 bytes"),
+            Map.entry(Pattern.compile("effects\\.seq(_bool)?: .*"),
+                    "seq only keeps a binding from being dropped; its argument is evaluated before the call (strict), and every"
+                            + " binding it forces is used later in the same branch, so a failure in it refuses either way"),
+            Map.entry(Pattern.compile(Pattern.quote("effects.mint_matches: fail")),
+                    "the ledger runs the policy (with its Mint redeemer) whenever the transaction mints under it, so the redeemer"
+                            + " is always there when any is true"),
+            Map.entry(Pattern.compile(Pattern.quote("effects.by_action: builtin.length_of_bytearray(tok) > 0")),
+                    "lifecycle_token_of fails unless the input holds exactly one reserved name (29 or 32 bytes), so tok is never"
+                            + " empty"),
+            Map.entry(Pattern.compile("value\\.(acceptable|sendable): policies_ok\\(.*"),
+                    "acceptable and sendable back the #accept and #send checks, which the settle duplicates (above)"),
+            Map.entry(Pattern.compile(Pattern.quote("value.same: da == db")),
+                    "same backs only the #funds checks, which the settle's accepted_ok duplicates (above)"),
+            Map.entry(Pattern.compile(Pattern.quote("value.mintable: builtin.length_of_bytearray(name) <= 32")),
+                    "a name over 32 bytes fails in the settle's mint value (insert_coin refuses a key over 32 bytes), and no ledger"
+                            + " mints one"));
 
     static String equivalent(String id) {
         for (var e : EQUIVALENT) if (e.getKey().matcher(id).matches()) return e.getValue();

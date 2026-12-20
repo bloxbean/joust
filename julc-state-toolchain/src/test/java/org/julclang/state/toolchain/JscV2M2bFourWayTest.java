@@ -100,6 +100,9 @@ class JscV2M2bFourWayTest {
         }
         OTHER_PARAMS.put("a 27-byte auditor key", new FourWay("Council", council, transitions,
                 rec("Config", keys(K1, K2, K3), n(2), keyCred(new byte[27]), ada(50))));
+        // Treasury's guardian: a malformed credential is refused by the init's params check.
+        OTHER_PARAMS.put("Treasury: a 27-byte guardian", new FourWay("Treasury", files.get("org/julclang/state/examples/dsl/Treasury.jsc"),
+                LEGS.get("Treasury").transitions, rec("Config", scriptCred(new byte[27]), ada(100))));
         OTHER_PARAMS.put("a negative cap", new FourWay("Council", council, transitions, rec("Config", keys(K1, K2, K3), n(2), keyCred(AUDITOR), n(-1))));
     }
 
@@ -288,6 +291,9 @@ class JscV2M2bFourWayTest {
         var auditor = OTHER_PARAMS.get("a 27-byte auditor key");
         assertEquals("refused", auditor.check("init", null, List.of(keys(A, B), n(1), keyCred(KEEPER)), at(OWNER, 0, 0), OWNER));
         assertEquals("input:params", auditor.lastRefusal);
+        var guardian = OTHER_PARAMS.get("Treasury: a 27-byte guardian");
+        assertEquals("refused", guardian.check("init", null, List.of(keys(A, B), n(1)), at(A, 500_000_000, 0), A));
+        assertEquals("input:params", guardian.lastRefusal);
         OTHER_PARAMS.get("a negative cap").invariantRefused("invariant:withinCap", "init", null, List.of(keys(A, B), n(1), keyCred(KEEPER)),
                 at(OWNER, 0, 0), OWNER);
     }
