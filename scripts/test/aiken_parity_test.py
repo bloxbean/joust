@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""check-aiken-parity.py's own tests (#234 review C18): the checks on small synthetic JUnit reports, with no Gradle.
+
+    python3 -m unittest discover -s scripts/test -p '*_test.py'
+"""
+import importlib.util
+import tempfile
+import unittest
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+spec = importlib.util.spec_from_file_location('check_aiken_parity', ROOT / '.github/ci/check-aiken-parity.py')
+check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+
+LEGS = '  total       4644, mismatches 0; 12 transactions built out of ledger order were evaluated in ledger order\n' \
+       '  Counter2      120  (60 accepted, 60 refused, 60 trace classes compared)\n'
+MUTANTS = '[aiken mutants] 300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile, 0 broken runs\n'
+SITES = '[aiken parity] I8 sites: 900 traced refusals tied to their one .jsc site through the message map; 0 keys repeat\n'
+
+
+def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None):
+    cases = ''.join(f'<testcase name="t{i}">' + ('<skipped/>' if i < skipped else '') + '</testcase>' for i in range(tests))
+    (directory / (file or f'TEST-org.julclang.{name}.xml')).write_text(
+        f'<testsuite name="org.julclang.{name}" tests="{tests}" skipped="{skipped}" failures="{failures}" errors="0">{cases}'
+        f'<system-out>{escape(out)}</system-out></testsuite>')
+
+
+class ParityTest(unittest.TestCase):
+    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS):
+        with tempfile.TemporaryDirectory() as root:
+            d = Path(root) / 'examples/dsl-aiken/build/test-results/test'
+            d.mkdir(parents=True)
+            for name in check.NEED:
+                kw = (overrides or {}).get(name, {})
+                if kw is None:
+                    continue
+                suite(d, name, out=out if name == 'AikenParityTest' else '', **kw)
+            return check.check_parity(root, traced=traced, mutants=mutants)[0]
+
+    def test_aCompleteRun_passes(self):
+        self.assertEqual([], self.run_with())
+
+    def test_aRequiredSuiteMissingOrEmpty_fails(self):
+        self.assertTrue(any('did not run' in p for p in self.run_with({'ProbeAikenTest': None})))
+        self.assertTrue(any('no test in' in p for p in self.run_with({'ProbeAikenTest': {'tests': 0}})))
+
+    def test_aSkipOrAFailure_fails(self):
+        self.assertTrue(any('skipped' in p for p in self.run_with({'VaultAikenTest': {'skipped': 1}})))
+        self.assertTrue(any('failed' in p for p in self.run_with({'VaultAikenTest': {'failures': 1}})))
+
+    def test_theMutantsSkipped_inARunWithoutThem_pass(self):
+        self.assertEqual([], self.run_with({'AikenMutationTest': {'skipped': 1}}, mutants=False, out=LEGS))
+
+    def test_noEvaluationOrAMismatch_fails(self):
+        self.assertTrue(self.run_with(out=MUTANTS))
+        self.assertTrue(self.run_with(out=LEGS.replace('mismatches 0', 'mismatches 2') + MUTANTS))
+
+    def test_mutationSummaries_thatDoNotAddUp_fail(self):
+        for bad in ('0 mutants, 0 killed, 0 survived (0 equivalent), 0 did not compile',
+                    '300 mutants, 250 killed, 40 survived (40 equivalent), 0 did not compile',
+                    '300 mutants, 260 killed, 40 survived (39 equivalent), 0 did not compile',
+                    '300 mutants, 258 killed, 40 survived (40 equivalent), 2 did not compile',
+                    '300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile, 3 broken runs'):
+            self.assertTrue(self.run_with(out=LEGS + f'[aiken mutants] {bad}\n'), bad)
+        self.assertTrue(any('missing' in p for p in self.run_with(out=LEGS)))
+
+    def test_summariesTruncatedOrMalformed_fail(self):
+        for bad in ('300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile',
+                    '300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile, 1 broken run',
+                    '300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile, x broken runs'):
+            problems = self.run_with(out=LEGS + f'[aiken mutants] {bad}\n')
+            self.assertTrue(any('malformed or truncated' in p for p in problems), (bad, problems))
+
+    def test_aFailureInASuiteOfTheSameSimpleName_isNeverHidden(self):
+        for order in ('a', 'z'):   # sorted before and after the real report
+            with tempfile.TemporaryDirectory() as root:
+                d = Path(root) / 'examples/dsl-aiken/build/test-results/test'
+                d.mkdir(parents=True)
+                for name in check.NEED:
+                    suite(d, name, out=LEGS + MUTANTS if name == 'AikenParityTest' else '')
+                # Another package's ProbeAikenTest that failed, written before or after the real one.
+                suite(d, 'other.ProbeAikenTest', failures=1, file=f'TEST-{order}.xml')
+                self.assertTrue(any('failed' in p for p in check.check_parity(root)[0]), order)
+
+    def test_aClassReportedTwice_fails(self):
+        with tempfile.TemporaryDirectory() as root:
+            d = Path(root) / 'examples/dsl-aiken/build/test-results/test'
+            d.mkdir(parents=True)
+            for name in check.NEED:
+                suite(d, name, out=LEGS + MUTANTS if name == 'AikenParityTest' else '')
+            suite(d, 'ProbeAikenTest', file='TEST-again.xml')
+            self.assertTrue(any('twice' in p for p in check.check_parity(root)[0]))
+
+    def test_tracedRuns_needComparedClassesAndSites(self):
+        self.assertEqual([], self.run_with(traced=True, out=LEGS + MUTANTS + SITES))
+        self.assertTrue(any('.jsc site' in p for p in self.run_with(traced=True)))
+        self.assertTrue(any('trace class' in p for p in self.run_with(traced=True, out=LEGS.replace('60 trace', '0 trace') + MUTANTS + SITES)))
+
+
+class LegTest(unittest.TestCase):
+    OUT = '[aiken leg] 25 four-way tests passed, 0 failed, 0 aborted, 0 skipped\n' + ''.join(
+        f'[aiken leg]   {c}: 50 contexts, each on both validators (20 accepted, 30 refused; 0 built out of ledger order, evaluated'
+        f' ordered), mismatches 0\n' for c in sorted(check.LEG_CONTRACTS))
+
+    def leg(self, out=OUT, **kw):
+        with tempfile.TemporaryDirectory() as root:
+            d = Path(root) / 'julc-state-toolchain/build/test-results/aikenLegTest'
+            d.mkdir(parents=True)
+            if out is not None:
+                suite(d, 'state.toolchain.AikenLegFourWayTest', out=out, **kw)
+            return check.check_leg(root)[0]
+
+    def test_aRun_passes(self):
+        self.assertEqual([], self.leg())
+
+    def test_noResults_aSkipOrAnAbortedFourWayTest_fails(self):
+        self.assertTrue(self.leg(out=None))
+        self.assertTrue(self.leg(skipped=1))
+        self.assertTrue(self.leg(out=self.OUT.replace('0 aborted', '2 aborted')))
+        self.assertTrue(self.leg(out=''))
+
+    def test_everyContractRow_isRequired_withAcceptedRefusedAndNoMismatch(self):
+        rows = self.OUT.splitlines(True)
+        vectors = next(r for r in rows if 'Vectors:' in r)
+        self.assertTrue(any('Vectors: no row' in p for p in self.leg(out=''.join(r for r in rows if r is not vectors))))
+        self.assertTrue(self.leg(out=self.OUT.replace(vectors, vectors.replace('mismatches 0', 'mismatches 1'))))
+        self.assertTrue(self.leg(out=self.OUT.replace(vectors, vectors.replace('(20 accepted', '(0 accepted'))))
+        self.assertTrue(self.leg(out=self.OUT.replace(vectors, vectors.replace('30 refused', '0 refused'))))
+
+
+if __name__ == '__main__':
+    unittest.main()

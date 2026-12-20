@@ -1,4 +1,5 @@
 description = 'JOUST .jsc: a state-contract surface syntax that lowers to a Java @StateContract (ADR-0005)'
+apply from: rootProject.file('gradle/joust-aiken-required.gradle')   // ext.joustAikenRequired (#234 review C22)
 
 // ADR-0021 §15 (M5d): the formatter's layout generator, shared with julc-state-toolchain's script-hash test.
 sourceSets.test.java.srcDir 'src/testShared/java'
@@ -18,9 +19,8 @@ tasks.named('test') {
     // ADR-0026: JscV2AikenCompileTest's compiler, as julc-state-aiken's tests find it: -Pjoust.aiken=<path>, else
     // JOUST_AIKEN, else aiken on PATH, else (tests only) aikup's ~/.aiken/bin/aiken. Skipped without one, failing instead
     // under -Pjoust.aiken.required=true (or -Djoust.aiken.required=true).
-    def aikenRequired = providers.gradleProperty('joust.aiken.required').orElse(providers.systemProperty('joust.aiken.required')).orElse('false')
-    systemProperty 'joust.aiken.required', aikenRequired.get()
-    inputs.property('joust.aiken.required', aikenRequired)
+    systemProperty 'joust.aiken.required', joustAikenRequired.toString()   // gradle/joust-aiken-required.gradle (#234 review C22)
+    inputs.property('joust.aiken.required', joustAikenRequired)
     def aikenPath = providers.gradleProperty('joust.aiken').orElse(providers.systemProperty('joust.aiken'))
     if (aikenPath.isPresent()) systemProperty 'joust.aiken', aikenPath.get()
     // -Djsc.writeModels=true: JscLangTest rewrites the language core's golden document models (ADR-0021 D12).

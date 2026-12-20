@@ -44,16 +44,19 @@ runs the script under TestKit with the configuration cache.
 | `ProbeAikenTest` | The `Probe` calls above: each refused transaction is one the method itself accepts, so only the validator's check refuses it. |
 | `AikenParityTest` | I6 (descriptions, clients, generated Java and message maps equal, except the backend field and the marker), I1 (wire shapes), I5 (one script, the blueprint's), I4 (two fresh offline builds give the same hashes as the build records), and the verdict summary. |
 | `AikenHashFixtureTest` | I4's pin: every contract's script hash, at `silent` and at `compact`, equals `fixtures/aiken/m1.json`; the run's own level is also checked against its build records. |
-| `AikenMutationTest` | I7: each validator check (switched off where it is computed), each check inside the support library (every conjunct and `&&` operand, and a few weakening rewrites) and each transition require is switched off in turn. A mutant is killed only by a verdict that differs from the JuLC validator's on its contract; a run that fails otherwise, or evaluates nothing, fails the test. Every mutant must be killed or justified as equivalent. |
+| `AikenMutationTest` | I7: each validator check (switched off where it is computed), each check inside the support library (every conjunct and `&&` operand, each refusal guard of every function a contract calls, including the `.jsc` adapters in `bytes`, `math`, `list`, `crypto` and `time`, and rewrites that move each boundary by one) and each transition require is switched off in turn. A mutant is killed only by a run in which the two validators disagree on its contract's ledger-ordered context; a run that fails otherwise, evaluates nothing, or meets a context that evaluates otherwise out of ledger order without such a disagreement, fails the test. A killed mutant's out-of-order contexts that it evaluates otherwise as built are listed (the mutant's own difference, on contexts no ledger admits); the unmutated validators may have none. Every mutant must be killed or justified as equivalent. |
 | `AikenDevnetTest`, `VaultDevnetAikenTest`, `EscrowDevnetAikenTest` | The Aiken scripts on Yaci DevKit, through the generated clients. The policy ids are the Aiken scripts' hashes. |
 
 `AikenLegs` makes every evaluation run on both validators. The testkit's harness evaluates the Aiken script, and an
 observer (`StateHarness.observer`) evaluates `examples/dsl`'s JuLC script on the same transaction. Both contexts are in
 ledger order (`ScriptContexts.ledgerOrdered`: a test that built a value out of order is evaluated again in order), and
 the JuLC one is retargeted only where the ledger puts the script's own hash (`ScriptContexts.retarget`: policy ids,
-script credentials, purposes), never in a redeemer or a datum. The two verdicts must be equal. When both sides are
-traced, every refusal must be traced on both, with the same check or `require` key, and with the key the JVM refused
-with where the test states it.
+script credentials, purposes), never in a redeemer or a datum. Retargeting refuses what it cannot do faithfully: a map
+holding both hashes, and the script's hash in a certificate, a vote, a proposal or their purposes (M1's contracts have
+none; ADR-0026 M3 brings them). The two verdicts must be equal. When both sides are traced, every refusal must be
+traced on both, with the same check or `require` key, and with the key the JVM refused with where the test states it
+(a builtin failure on the JVM, such as a zero divisor, must be untraced on both). A `require` or `pay` key is tied to
+its `.jsc` site through the message map: it must be a site of the method the redeemer calls.
 
 Outside this module, `:julc-state-toolchain:aikenLegTest` runs the M1 contracts' four- and five-way tests with the Aiken
 validator evaluated on every context the JuLC validator evaluates, and the plugin's `AikenConsumerTest` builds
@@ -61,32 +64,41 @@ Counter2.jsc through `joust { onchain = 'aiken' }` and checks its hash against `
 it in the `aiken` job (`.github/ci/check-aiken-parity.py` checks that it ran and prints the leg count), and the DevKit
 tests in a DevKit shard.
 
-## Results (2026-12-20, emitter #229 r5, processor #230 r4 with the evaluation-order fix, review r1 of #234)
+## Results (2026-12-20, emitter #229 r5, processor #230 r4 with the evaluation-order fix, review r3 of #234)
 
-- **Verdict equality: 4,644 evaluations, 0 mismatches.** Branches 704, Counter2 96, Escrow 108, Guards 408, Oracle 120,
-  Pledges 172, Probe 210, Vault 122, Vectors 2,704. Every contract has accepted and refused transactions. 261
-  transactions a test built out of ledger order were evaluated again in ledger order, with the same verdict. With
-  `-Pjoust.traces` (both validators traced, Aiken at `-t compact`): the same 4,644 evaluations, 0 mismatches. Of 3,798
-  refusals, 2,680 were compared by trace class, all equal, 186 of them against the require key the JVM refused with;
-  the other 1,118 are untraced on both legs (a failing `expect` or builtin, which no check names). The mutants give
-  the same result on the traced validators.
+- **Verdict equality: 4,750 evaluations, 0 mismatches.** Branches 706, Counter2 96, Escrow 108, Guards 408, Oracle 120,
+  Pledges 172, Probe 314, Vault 122, Vectors 2,704. Every contract has accepted and refused transactions. Transactions a
+  test built out of ledger order (264) were evaluated again in ledger order, with the same verdict. With
+  `-Pjoust.traces` (both validators traced, Aiken at `-t compact`): the same 4,750 evaluations, 0 mismatches. Of 3,889
+  refusals, 2,746 were compared by trace class, all equal, 196 of them against the key the JVM refused with, and 225
+  `require` or `pay` keys were tied to their one `.jsc` site in the called method (no key repeats within a method), and
+  every other traced name is a check of the called arm (read from the traced validator); the other 1,143 are untraced on both legs (a failing `expect` or builtin, which no check names). The mutants give the
+  same result on the traced validators.
 - **Four-way leg (`aikenLegTest`): 967 contexts, 0 mismatches.** Branches 48, Counter2 22, Escrow 264, Oracle 75,
-  Pledges 86, Vault 180, Vectors 292.
-- **Mutants: 266 (174 validator checks, 42 support-library checks, 50 transition requires).** 231 were killed and 35
-  survived, all justified as equivalent in `AikenMutationTest.EQUIVALENT`. No run broke, none failed to compile. The
-  equivalent ones:
+  Pledges 86, Vault 180, Vectors 292; 25 four-way tests (JscV2FourWayTest 7, JscV2M1cFourWayTest 6,
+  JscV2M2cFourWayTest 9, JscV2M1eR2BuildTest 3), none aborted or skipped.
+- **Mutants: 296 (181 validator checks, 63 support-library checks, 52 transition requires).** 256 were killed and 40
+  survived, all justified as equivalent in `AikenMutationTest.EQUIVALENT`. No run broke, none failed to compile. 17
+  adapter checks sit in functions no M1 contract calls (`bytes.take`, `drop`, `as_hash`, the comparisons, `crypto`,
+  `list.nth`, `drop`, the ranges, `math.div`, `mod`) and are listed, not run. The equivalent ones:
   - The generated `#pay` requires (19 mutants). `payout.paid` refuses every payout that is not positive.
   - Destroy arms of the M1 contracts, `allocated:in+received` (7 mutants). Each of them pays exactly `ctx.balance`, and
     `context.verify` binds the balance to the input's lovelace and `received` to 0 on a destroy. The check is killed on
     `Probe.split`, which can leave funds unallocated.
   - `mint:CreateInstance datumFits` for the four inits without arguments (4 mutants). Their initial datum is under 50
-    bytes. The inits with unbounded arguments (and `Probe.init`) are killed.
+    bytes. The inits with unbounded arguments (and `Probe.init`) are killed, and so is `datum_fits` at its exact limit
+    (`Probe.store`: a 128-byte state accepted, 129 refused).
   - `payout.paid`'s `p.lovelace > 0` and `bytearray.length(p.to) == 28` (2 mutants). The transitions never return a
     payout that is not positive (`pay` skips 0, `#pay` refuses a negative amount). A key is checked to be 28 bytes
     where it enters (`Key` in the redeemer and the datum), and no output on a ledger pays a key hash of another length.
-  - Three weakening rewrites of ledger invariants: `instance.id_of` with `quantity >= 1`, `instance.only_burns` with
-    `q < 0` and `instance.unique_output_with` with `[output, ..]`. They would differ only on a transaction the ledger
-    does not admit: a second instance token, or a mint the policy did not approve.
+  - `instance.mints_exactly_one` for any quantity (1 mutant): the arm's `unique_output_with` and `exact_value` put
+    exactly 1 of the fresh id (blake2b of the spent seed) in one output, and the ledger's balance allows no other mint.
+  - Four weakening rewrites of ledger invariants: `instance.id_of` with `quantity >= 1`, `instance.only_burns` with
+    `q < 0`, `instance.unique_output_with` with `[output, ..]` and `instance.is_instance_token` with a length of 30 or
+    more. They would differ only on a transaction the ledger does not admit: a second instance token, a mint the policy
+    did not approve, or an instance name that is not 32 bytes (the policy mints no other).
+  - `bytes.byte_at`'s three guards (3 mutants). `builtin.index_bytearray` refuses the same indices; the guards only name
+    the refusal, which the traced runs compare.
 - **DevKit.** Counter2 (deploy, two increments, reset, close) and Oracle (deploy, post, close) ran through
   `AikenDevnetTest`. Vault and Escrow ran through their examples' own DevKit flows. The node evaluated the Aiken scripts.
 

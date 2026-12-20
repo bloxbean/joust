@@ -80,7 +80,6 @@ the milestone that adds each one.
 - the standard library's `std/bits`, `std/value`, `std/address` and `std/certs`, and every module not named above;
 - other transaction facts, and `funds.*`;
 - the contract option `stakeSelf`;
-
 - params (`Config`), invariants, events and `emit`;
 - `send`, `mint`, `burn`, `accept` and deposits;
 - inline `Map`s, `BigMap`s and ledger types;
@@ -125,7 +124,7 @@ in the way is refused, never followed.
 ## How it is checked
 
 [`examples/dsl-aiken`](https://github.com/bloxbean/joust/blob/main/examples/dsl-aiken) builds eight of the `.jsc` examples with the Aiken backend. Every scenario evaluates each
-transaction on both validators, the Aiken one and JuLC's, and the verdicts must be equal: about 4,600 evaluations,
+transaction on both validators, the Aiken one and JuLC's, and the verdicts must be equal: about 4,700 evaluations,
 with no disagreement. A mutation test switches off each check of the Aiken validators and of the support library in
 turn, and every switch must change a verdict or be justified as unable to. Counter2, Oracle, Vault and Escrow also ran
 on Yaci DevKit, where the node evaluated the Aiken scripts. On those eight contracts the Aiken scripts are about 20 %

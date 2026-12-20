@@ -45,6 +45,22 @@ contract Probe(maxDatumBytes = 128) {
     return { ...state, n: n + 1 }
   }
 
+  // After the deadline only (the after modifier: the validator's starts-at-or-after check, at its bound).
+  action early() after deadline {
+    return { ...state, n: n + 1 }
+  }
+
+  // The time predicates in a require (std time's after and before), at their bounds.
+  action opens(t: Int) {
+    require(after(t), "not open yet")
+    return { ...state, n: n + 1 }
+  }
+
+  action closes(t: Int) {
+    require(before(t), "closed")
+    return { ...state, n: n + 1 }
+  }
+
   // Two payouts to the same key: the outputs must pay their sum. With gap > 0 the payouts leave that much of the
   // balance unallocated: every such call is refused (the destroy arm's allocated check).
   destroy split(part: Int, gap: Int) only owner {

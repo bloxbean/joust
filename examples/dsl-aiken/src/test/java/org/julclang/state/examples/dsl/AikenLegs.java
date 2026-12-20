@@ -1,5 +1,6 @@
 package org.julclang.state.examples.dsl;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.julclang.core.PlutusData;
 import org.julclang.core.Program;
@@ -36,8 +37,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * JVM's key where the test states it ({@link #expecting}); a refusal no check names (a failing {@code expect} or builtin)
  * is untraced on both.
  * <p>
- * Mutation runs ({@link AikenMutationTest}) set {@link #override} to a mutant Aiken script and {@link #collect}, so that a
- * mismatch is recorded rather than thrown (some scenario tests catch nothing, others assert).
+ * Mutation runs ({@link AikenMutationTest}) set {@link #MUTANT}, per thread (several run at once, #234 review D13): a
+ * mutant Aiken script for one contract, and a {@link Sink} that records the run's evaluations and mismatches rather than
+ * throwing (some scenario tests catch nothing, others assert).
  */
 public final class AikenLegs {
     private AikenLegs() {}
@@ -87,10 +89,17 @@ public final class AikenLegs {
     /** The verdict mismatches; in a normal run, every one also failed its test. */
     public static final List<String> MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
 
-    /** Mutation runs: the contract (simple name) whose Aiken script is replaced, and the replacement (CBOR hex). */
-    static volatile Map<String, String> override = Map.of();
-    /** Mutation runs: record mismatches instead of throwing. */
-    static volatile boolean collect = false;
+    /** A mutation run's evaluations and mismatches (its own, whatever runs beside it). */
+    record Sink(List<Run> runs, List<String> verdicts, List<String> orders, List<String> all) {
+        Sink() {
+            this(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+        }
+    }
+
+    /** A mutation run on this thread: the contract whose Aiken script is replaced, the replacement (CBOR hex), its sink. */
+    record Mutant(String contract, String cborHex, Sink sink) {}
+
+    static final ThreadLocal<Mutant> MUTANT = new ThreadLocal<>();
 
     private record Leg(Program program, byte[] policy) {}
 
@@ -102,8 +111,9 @@ public final class AikenLegs {
 
     public static <S> StateHarness<S> of(ContractSpec<S> spec, Object params) {
         ContractSpec<S> aikenSpec = spec;
-        String mutant = override.get(spec.name());
-        if (mutant != null) aikenSpec = withScript(spec, mutant);
+        Mutant mutant = MUTANT.get();
+        if (mutant != null && mutant.contract().equals(spec.name())) aikenSpec = withScript(spec, mutant.cborHex());
+        Sink sink = mutant == null ? null : mutant.sink();
         StateHarness<S> h = params == null ? StateHarness.of(aikenSpec) : StateHarness.of(aikenSpec, params);
         Leg julc = julcLeg(spec, params);
         Leg aiken = leg(aikenSpec, params);
@@ -124,13 +134,17 @@ public final class AikenLegs {
             String expected = EXPECTED.get();
             Run run = new Run(contract, key, call(spec.validatorClass(), key, context), a.isSuccess(), j.isSuccess(), lastTrace(a), lastTrace(j),
                     a.budgetConsumed().cpuSteps(), a.budgetConsumed().memoryUnits(), j.budgetConsumed().cpuSteps(), j.budgetConsumed().memoryUnits());
-            RUNS.add(run);
-            String problem = null;
+            if (sink == null) RUNS.add(run);
+            else sink.runs().add(run);
+            // #234 review C23: the ordering problem and the verdict problem are recorded independently (a kill must not
+            // hide an ordering failure of the same run); the trace comparison applies when the verdicts agree.
+            String order = null, verdict = null, problem = null;
             if (!ordered && a.isSuccess() != result.isSuccess()) {
-                problem = contract + " " + key + ": the test's transaction is not in ledger order, and in ledger order the Aiken validator "
+                order = contract + " " + key + ": the test's transaction is not in ledger order, and in ledger order the Aiken validator "
                         + (a.isSuccess() ? "accepts" : "refuses") + " it (as built: " + describe(result) + ")";
-            } else if (!run.agree()) {
-                problem = contract + " " + key + ": the Aiken validator " + (run.aiken() ? "ACCEPTS" : "refuses") + " what the JuLC validator "
+            }
+            if (!run.agree()) {
+                verdict = contract + " " + key + ": the Aiken validator " + (run.aiken() ? "ACCEPTS" : "refuses") + " what the JuLC validator "
                         + (run.julc() ? "accepts" : "refuses") + " (Aiken: " + describe(a) + "; JuLC: " + describe(j) + ")";
             } else if (TRACES && !run.aiken()) {
                 // Traced builds (I8): every refusal names its check or require key on both sides, the same one, and the
@@ -139,21 +153,41 @@ public final class AikenLegs {
                 if ((run.aikenTrace() == null) != (run.julcTrace() == null)) {
                     problem = contract + " " + key + ": a one-sided refusal trace (Aiken: " + describe(a) + "; JuLC: " + describe(j) + ")";
                 } else if (run.aikenTrace() == null) {
-                    if (expected != null) problem = contract + " " + key + ": both refuse untraced, but the JVM refused with \"" + expected + "\"";
+                    if (expected != null && !expected.equals(NO_KEY)) {
+                        problem = contract + " " + key + ": both refuse untraced, but the JVM refused with \"" + expected + "\"";
+                    }
+                } else if (NO_KEY.equals(expected)) {
+                    problem = contract + " " + key + ": a builtin failure on the JVM, but both legs trace \"" + traceClass(run.aikenTrace()) + "\"";
                 } else if (!traceClass(run.aikenTrace()).equals(traceClass(run.julcTrace()))) {
                     problem = contract + " " + key + ": both refuse, with different checks: Aiken traces \"" + run.aikenTrace()
                             + "\", JuLC \"" + run.julcTrace() + "\"";
                 } else if (expected != null && !traceClass(run.aikenTrace()).equals(expected)) {
                     problem = contract + " " + key + ": both refuse with \"" + traceClass(run.aikenTrace()) + "\", but the JVM refused with \""
                             + expected + "\"";
+                } else {
+                    problem = site(contract, run.call(), traceClass(run.aikenTrace()), expected != null);
                 }
             }
             if (expected != null && TRACES && !run.aiken()) EXPECTED_CHECKED.incrementAndGet();
-            if (problem != null) {
-                MISMATCHES.add(problem);
-                if (!run.agree() || !ordered && a.isSuccess() != result.isSuccess()) VERDICT_MISMATCHES.add(problem);
-                if (!collect) throw new AssertionError("ADR-0026 verdict equality: " + problem);
+            // #234 review C11: a kill is a disagreement of the two legs on the same ledger-ordered context; a test's
+            // context that is out of order and evaluates otherwise as built is a broken run, never a kill.
+            if (sink != null) {   // a mutation run: recorded in its own sink, never thrown
+                if (order != null) sink.orders().add(order);
+                if (verdict != null) sink.verdicts().add(verdict);
+                for (String x : new String[]{order, verdict, problem}) if (x != null) sink.all().add(x);
+                return;
             }
+            if (order != null) {
+                MISMATCHES.add(order);
+                ORDER_MISMATCHES.add(order);
+            }
+            if (verdict != null) {
+                MISMATCHES.add(verdict);
+                VERDICT_MISMATCHES.add(verdict);
+            }
+            if (problem != null) MISMATCHES.add(problem);
+            String first = order != null ? order : verdict != null ? verdict : problem;
+            if (first != null) throw new AssertionError("ADR-0026 verdict equality: " + first);
         });
         return h;
     }
@@ -162,12 +196,79 @@ public final class AikenLegs {
     static final boolean TRACES = Boolean.getBoolean("joust.aiken.traces");
     /** Transactions a test built out of ledger order, evaluated again in ledger order. */
     static final java.util.concurrent.atomic.AtomicInteger REORDERED = new java.util.concurrent.atomic.AtomicInteger();
+    /** Contexts a test built out of ledger order whose as-built Aiken verdict differs from the ordered one (C11). */
+    public static final List<String> ORDER_MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
     /** The verdict mismatches only (no trace differences): what kills a mutant (#234 review C6). */
     public static final List<String> VERDICT_MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
     /** The require key the JVM refused the call with, for the evaluations of the transaction a test builds for it. */
     static final ThreadLocal<String> EXPECTED = new ThreadLocal<>();
     /** Refusals whose trace was checked against the JVM's require key. */
     static final java.util.concurrent.atomic.AtomicInteger EXPECTED_CHECKED = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** The JVM's refusal was a builtin failure (no key): in traced runs both legs must refuse untraced. */
+    static final String NO_KEY = "\u0000no key";
+    /** Traced refusals tied to their one .jsc site; the messages that repeat within one method (#234 review C4). */
+    static final java.util.concurrent.atomic.AtomicInteger SITES_RESOLVED = new java.util.concurrent.atomic.AtomicInteger();
+    public static final java.util.Set<String> SITES_SHARED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final Map<String, JsonNode> JSCMAPS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * #234 review C4: a traced refusal naming a {@code require} or {@code pay} key is tied to its .jsc site through the
+     * message map ({@code <Contract>.jscmap.json}): the key must be a site of the method the redeemer calls (init for
+     * the create), so a key that two methods share (Oracle's "price must be positive", lines 11 and 17) resolves to the
+     * method's own. A key repeated within one method is listed (it cannot be resolved further). Null, or the problem.
+     */
+    static String site(String contract, String call, String traceClass, boolean jvmKey) {
+        JsonNode messages = JSCMAPS.computeIfAbsent(contract, AikenLegs::jscmap).get("messages");
+        return site(contract, call, traceClass, jvmKey, messages, () -> checkNames(contract, call), true);
+    }
+
+    /** {@link #site} over a given message map and the called arm's check names (AikenSitesTest). */
+    static String site(String contract, String call, String traceClass, boolean jvmKey, JsonNode messages,
+                       java.util.function.Supplier<java.util.Set<String>> checks, boolean count) {
+        JsonNode sites = messages == null ? null : messages.get(traceClass);
+        if (sites == null) {
+            // #234 review C20: not in the message map. Only a check of the called arm's validator may be named so (its
+            // names read from the traced validator, independently of the map); a key the JVM refused with never is.
+            if (!jvmKey && checks.get().contains(traceClass)) return null;
+            return contract + " " + call + ": the refusal \"" + traceClass + "\" is neither in " + contract + ".jscmap.json"
+                    + (jvmKey ? " (the JVM refused with it)" : " nor a check of the " + call + " arm " + checks.get());
+        }
+        String method = call.equals("CreateInstance") ? "init" : Character.toLowerCase(call.charAt(0)) + call.substring(1);
+        var mine = new ArrayList<JsonNode>();
+        for (JsonNode n : sites) if (method.equals(n.path("in").asText())) mine.add(n);
+        if (mine.isEmpty()) {
+            return contract + " " + call + ": the refusal \"" + traceClass + "\" is no site of " + method + " (its sites: " + sites + ")";
+        }
+        if (!count) return null;
+        if (mine.size() > 1) SITES_SHARED.add(contract + "." + method + ": \"" + traceClass + "\" at " + mine.size() + " sites");
+        else SITES_RESOLVED.incrementAndGet();
+        return null;
+    }
+
+    private static final Map<String, Map<String, java.util.Set<String>>> CHECK_NAMES = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The names the traced validator of {@code contract} gives the checks of {@code call}'s arm ({@code debug.check}). */
+    static java.util.Set<String> checkNames(String contract, String call) {
+        var arms = CHECK_NAMES.computeIfAbsent(contract, c -> {
+            var g = org.julclang.state.processor.AikenCheckIds.generate(Path.of(prop("joust.aiken.jsc")), Path.of(prop("joust.aiken.emitted"))).get(c);
+            if (g == null) throw new IllegalStateException("AikenCheckIds found no " + c);
+            var out = new java.util.HashMap<String, java.util.Set<String>>();
+            AikenMutationTest.traceNames(g.traced()).forEach((arm, names) -> out.put(arm.substring(arm.indexOf(':') + 1), java.util.Set.copyOf(names.values())));
+            return out;
+        });
+        return arms.getOrDefault(call, java.util.Set.of());
+    }
+
+    private static JsonNode jscmap(String contract) {
+        try (var s = java.nio.file.Files.walk(Path.of(prop("joust.aiken.jsc")))) {
+            Path p = s.filter(f -> f.getFileName().toString().equals(contract + ".jscmap.json")).findFirst()
+                    .orElseThrow(() -> new IllegalStateException("no " + contract + ".jscmap.json"));
+            return JSON.readTree(p.toFile());
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
 
     /** Runs {@code r} with {@code key} as the JVM's refusal of the call (checked against both traces in traced runs, I8). */
     static void expecting(String key, Runnable r) {
