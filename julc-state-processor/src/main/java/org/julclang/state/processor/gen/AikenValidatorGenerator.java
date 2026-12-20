@@ -414,6 +414,16 @@ public final class AikenValidatorGenerator {
     }
 
     /**
+     * Whether any transition returns sends. JuLC's settle takes sends whenever the contract has sends, deposits or receives
+     * ({@code hasSends}); where no transition returns any, every arm passes none, and the sends part of the settlement
+     * (the total, its subtraction, {@code sendsClaimed}) is the identity and true: the Aiken settle leaves it out, and
+     * the arms' {@code sends:none} checks hold as they stand.
+     */
+    static boolean anySends(ContractIR c) {
+        return c.allTransitions().stream().anyMatch(TransitionIR::resultSends);
+    }
+
+    /**
      * The checks of a state the validator accepts as an output (ADR-0009 I32, I34; ValidatorGenerator's outputChecks):
      * each invariant of the state, and each quorum shape kept in the state.
      */
@@ -1272,11 +1282,11 @@ public final class AikenValidatorGenerator {
         used.add("j__settle");
         k("min_ada");
         k("max_datum_bytes");
-        if (c.hasSends() || c.hasDeposits() || c.hasReceives()) k("output_verifier");
+        if (anySends(c) || c.hasDeposits() || c.hasReceives()) k("output_verifier");
         var args = new ArrayList<String>(List.of("self", "own", "policy", "id", "in_value", continuing(t) ? "next" : "0",
                 bool(t.destroys()), t.hasCtx() ? "ctx.received" : "0",
                 t.returns() == TransitionIR.Returns.PAYOUTS ? "payouts" : t.resultPayouts() ? "result.payouts" : "[]"));
-        if (c.hasSends()) args.add(t.resultSends() ? "result.sends" : "[]");
+        if (anySends(c)) args.add(t.resultSends() ? "result.sends" : "[]");
         if (c.hasMints()) {
             args.add(t.resultMint() ? "result.mint" : "value.none()");
             args.add(bool(t.resultMint()));
@@ -1302,7 +1312,7 @@ public final class AikenValidatorGenerator {
      * offered (I31); deposits made and refused (I40). Every local computed in its order, then the named conjunction.
      */
     private String settleFn() {
-        boolean sends = c.hasSends(), mints = c.hasMints(), accepts = anyAccepts(c), deposits = c.hasDeposits(), receives = c.hasReceives();
+        boolean sends = anySends(c), mints = c.hasMints(), accepts = anyAccepts(c), deposits = c.hasDeposits(), receives = c.hasReceives();
         var params = new ArrayList<String>(List.of("self: Transaction", "own: Input", "policy: PolicyId", "id: ByteArray",
                 "in_value: Value", "next: Data", "destroy: Bool", "received: Int", "payouts: List<Payout>"));
         if (sends) params.add("sends: List<Send>");
@@ -1332,7 +1342,9 @@ public final class AikenValidatorGenerator {
             mintV = "mint_v";
         }
         if (sends) {
-            body.add("let sent_v = effects.sends_total(sends, policy)");
+            // Each send folded once (forced through their total): the total and the delivery checks read the same values.
+            body.add("let sent_each = effects.sends_folded(sends, policy)");
+            body.add("let sent_v = effects.total(sent_each)");
             body.add(force("sent_v"));
             sentV = "sent_v";
         }
@@ -1364,7 +1376,7 @@ public final class AikenValidatorGenerator {
         body.add("let paid = payouts == [] || payout.paid(self.outputs, own.output_reference, payouts)");
         checks.add(new String[]{"paid", "paid"});
         if (sends) {
-            body.add("let sent = effects.sends_claimed(self, own.output_reference, sends, policy, " + k("output_verifier") + ")");
+            body.add("let sent = effects.sends_claimed(self, own.output_reference, sends, sent_each, " + k("output_verifier") + ")");
             body.add(forceBool("sent"));
             checks.add(new String[]{"sent", "sent"});
         }

@@ -231,18 +231,48 @@ fn output_at(outputs: List<Output>, index: Int) -> Output {
 
 // ------------------------------------------------------------------------------------------------ sends (I29, I30)
 
-/// The total of `sends`, each value folded (mode 0).
+/// Each send's value, folded (mode 0), in order. Computed once: the total and each delivery check read these.
+///
+/// JuLC twin: the `methodValue(s.value(), policy, 0L)` of ValidatorGenerator's `sendsTotal(sends, policy)` (and of
+/// `sendMatches`, which recomputes the same value: deterministic, so reading it here changes no verdict).
+pub fn sends_folded(sends: List<Send>, policy: ByteArray) -> List<Value> {
+  when sends is {
+    [] -> []
+    [s, ..rest] -> {
+      let v = method_value(s.value, policy, 0)
+      [v, ..sends_folded(rest, policy)]
+    }
+  }
+}
+
+/// The total of folded values, summed from the last (as `sendsTotal` adds each send to the total of the rest).
 ///
 /// JuLC twin: ValidatorGenerator's `sendsTotal(sends, policy)`.
-pub fn sends_total(sends: List<Send>, policy: ByteArray) -> Value {
-  when sends is {
+pub fn total(vs: List<Value>) -> Value {
+  when vs is {
     [] -> value.none()
-    [s, ..rest] ->
-      value.union_value(
-        method_value(s.value, policy, 0),
-        sends_total(rest, policy),
-      )
+    [v, ..rest] -> value.union_value(v, total(rest))
   }
+}
+
+/// A ledger value `o` covers a folded value `v`: no quantity of `v` exceeds `o`'s. `valueContains(unValueData(o), v)`:
+/// the builtin refuses a negative quantity on either side, and neither has one here (a ledger output's quantities are
+/// positive; a folded value refuses negatives), so the sign checks of `value.value_contains` are not repeated, and `o`
+/// is read in place rather than converted.
+fn ledger_covers(o: assets.Value, v: Value) -> Bool {
+  list.all(
+    v,
+    fn(p) {
+      let Pair(policy, ts) = p
+      list.all(
+        ts,
+        fn(t) {
+          let Pair(n, q) = t
+          assets.quantity_of(o, policy, n) >= q
+        },
+      )
+    },
+  )
 }
 
 /// A JOUST payout or refund tag: the reference `ref`, or a refund naming it, as an inline datum (I30).
@@ -262,17 +292,9 @@ fn is_tag(d: Datum, ref: OutputReference) -> Bool {
 /// script's credential (so never a continuing output) and never a JOUST tag (I30).
 ///
 /// JuLC twin: ValidatorGenerator's `sendMatches(tx, o, s, policy)`.
-fn send_matches(
-  self: Transaction,
-  o: Output,
-  s: Send,
-  policy: ByteArray,
-) -> Bool {
+fn send_matches(self: Transaction, o: Output, s: Send, folded: Value) -> Bool {
   let shape = o.address == s.to && o.datum == s.datum && o.reference_script == None
-  let covers = value.value_contains(
-    ledger(o.value),
-    method_value(s.value, policy, 0),
-  )
+  let covers = ledger_covers(o.value, folded)
   expect seq_bool(covers)
   let script = when o.address.payment_credential is {
     Script(_) -> True
@@ -293,12 +315,14 @@ fn send_matches(
 /// Every send is delivered by an output claimed for `by` in the output registry (of the OutputVerifier `verifier`), in
 /// order, and no claim for `by` is left over (I29). Fails when sends are made without a registry.
 ///
+/// `folded` is `sends_folded(sends, policy)`, already computed (and forced) by the caller.
+///
 /// JuLC twin: ValidatorGenerator's `sendsClaimed(tx, by, sends, policy)` (`claimedAll`).
 pub fn sends_claimed(
   self: Transaction,
   by: OutputReference,
   sends: List<Send>,
-  policy: ByteArray,
+  folded: List<Value>,
   verifier: ByteArray,
 ) -> Bool {
   when sends is {
@@ -306,7 +330,7 @@ pub fn sends_claimed(
     _ -> {
       expect Some(oc) = registry(self, verifier)
       let b: Data = by
-      claimed_all(self, send_claims(oc), b, sends, policy, True)
+      claimed_all(self, send_claims(oc), b, sends, folded, True)
     }
   }
 }
@@ -316,7 +340,7 @@ fn claimed_all(
   claims: List<Data>,
   by: Data,
   rest: List<Send>,
-  policy: ByteArray,
+  folded: List<Value>,
   ok: Bool,
 ) -> Bool {
   when claims is {
@@ -324,24 +348,26 @@ fn claimed_all(
     [cl, ..more] ->
       if claim_by(cl) == by {
         when rest is {
-          [] -> claimed_all(self, more, by, rest, policy, False)
-          [s, ..others] ->
+          [] -> claimed_all(self, more, by, rest, folded, False)
+          [s, ..others] -> {
+            expect [f, ..fs] = folded
             claimed_all(
               self,
               more,
               by,
               others,
-              policy,
+              fs,
               ok && send_matches(
                 self,
                 output_at(self.outputs, claim_output(cl)),
                 s,
-                policy,
+                f,
               ),
             )
+          }
         }
       } else {
-        claimed_all(self, more, by, rest, policy, ok)
+        claimed_all(self, more, by, rest, folded, ok)
       }
   }
 }
@@ -694,6 +720,13 @@ test method_value_mints_negative_quantities() {
 test method_value_never_a_reserved_name_of_the_policy() fail {
   let v: Value = [Pair(pol, [Pair(thread, 1)])]
   method_value(v, pol, 2) == [] || True
+}
+
+test method_value_refuses_an_out_of_range_quantity() fail {
+  let v: Value = [
+    Pair(other, [Pair(#"01", 170141183460469231731687303715884105728)]),
+  ]
+  method_value(v, pol, 0) == [] || True
 }
 
 test held_of_drops_lovelace_and_the_thread_token() {

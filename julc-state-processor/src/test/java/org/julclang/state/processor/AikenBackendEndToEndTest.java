@@ -148,7 +148,7 @@ class AikenBackendEndToEndTest {
             assertTrue(ak.contains("effects.by_action(self, policy, by, [0, 1, 2])"), ak);
             assertTrue(ak.contains("effects.only_burns_reserved(self.mint, policy)"), ak);
             assertTrue(ak.contains("fn j__settle("), ak);
-            assertTrue(ak.contains("effects.sends_claimed(self, own.output_reference, sends, policy, output_verifier)"), ak);
+            assertTrue(ak.contains("effects.sends_claimed(self, own.output_reference, sends, sent_each, output_verifier)"), ak);
             assertCheckParity(b, "Dex", traces);
         }
     }
