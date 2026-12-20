@@ -512,7 +512,8 @@ asserts the direction (Aiken refuses, JuLC accepts):
 4. **Malformed ledger-built purpose values** **(M3, provisional)**, at exactly these positions *(r12, #244 V105)*:
    the script info's argument (Publishing field 1, the certificate; Voting field 0, the voter; Proposing field 1, the
    proposal procedure); the script info's index (Publishing/Proposing field 0) when it is not an Int; and this
-   voter's entry in the votes map (each action id and its first vote; other voters' entries are read by neither).
+   voter's entry in the votes map (each action id and each of its votes; *(r15, V111)* a later vote with an extra
+   field is refused too; other voters' entries are read by neither).
    Examples: certificate shapes (an extra field, an Int deposit, an Int delegatee), a voter credential with an extra
    field, a governance action id of another shape (#243 C10). *Reason:* the script info and the votes map are built
    by the ledger (`transTxCert`, F31; the votes map from the transaction body), always well-formed.
@@ -527,13 +528,14 @@ values (the by-key reads make the verdicts equal), a certificate deposit `Some` 
 redeemer (reachable, F23; fixed).
 
 **I8 exceptions.** On ill-typed data where both validators refuse, these trace differences are allowed and no others:
-- the entry check's single trace with a `#params:` or `#read:` prefix, or **(M3, provisional)** `#old:` (a
-  migrate's prior state), where JuLC raises a later key. (`#state:` was withdrawn in r6b: own states, owned objects
+- the entry check's single trace with a `#params:` or `#read:` prefix, where JuLC raises a later key. *(r15, #244
+  V111: the `#old:` entry is withdrawn; Aiken never traces `#old:` where JuLC does not, in 33,883 edits.)* (`#state:` was withdrawn in r6b: own states, owned objects
   included, are decoded by the composed validator's typed `expect` before any transition runs, which is the class-2
   refusal; #243 removed the redundant transition-level decode, and a structural test pins the typed reads.) (the
   typed differentials assert zero entry-check refusals on well-typed inputs);
 - *(r7, widened in r8)* crossed cases of classes 1 and 2: an ill-typed own state, foreign read state or params
-  field on a transaction that JuLC refuses later with a key. The entry check or typed decode refuses first, with its
+  field, or *(r15, M3, provisional)* a migrate's prior state, on a transaction that JuLC refuses with a key (for the
+  prior state, JuLC's `#old:` key against Aiken untraced). The entry check or typed decode refuses first, with its
   prefix or untraced (Codex D12 on #230; C25, C26 on #238). Each position is pinned by a crossed regression with a
   well-typed control that traces the same key on both;
 - *(r13)* **spread lists, against the JVM only** (#231): for a list literal with a spread whose items can fail,
@@ -811,3 +813,6 @@ original, check by check, in the PR that ports it.
   it. I8 gains the spread-list exception on its JVM leg until #231.
 - **r14** (2026-12-21; from #234's re-check, V208): a DEAD kind still needs every instance confirmed, with the masking
   check named.
+- **r15** (2026-12-21; from #244's r4 reviews, V111, C41): the `#old:` I8 entry withdrawn (the observed difference is a
+  crossed class-2 case on a migrate's prior state, now named there and pinned); class 4 covers each vote of this
+  voter's entries. `adopt: paramsQuorum_<i>` is not an exception: the quorum check reads every key JuLC reads (C41).
