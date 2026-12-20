@@ -47,8 +47,8 @@ final class AikenTypedReads {
     static final Map<String, Pattern> BINDINGS = Map.of(
             "shared", Pattern.compile("expect shared: State = objects\\.shared_state\\(self, policy, (r__instance|held_instance), (True|False)\\)"),
             "destination__", Pattern.compile("expect destination__: State = objects\\.admitted_by\\(self, policy, r__into, id, \\[[0-9, ]*\\], (True|False)\\)"),
-            "arriving__", Pattern.compile("expect arriving__: \\w+ = objects\\.arriving_value\\(self, policy, .*\\)"),
-            "prior__", Pattern.compile("expect prior__: \\w+ = prior_data__"),
+            "arriving__", Pattern.compile("expect arriving__: ([\\w.]+) = objects\\.arriving_value\\(self, policy, (r__\\w+), (True|False)\\)"),
+            "prior__", Pattern.compile("expect prior__: ([\\w.]+) = prior_data__"),
             "cert", Pattern.compile("let cert: TxCert = j__ledger\\.tx_cert\\(raw__cert\\)"),
             "voter__", Pattern.compile("expect voter__: Voter = raw__voter"),
             "action__", Pattern.compile("expect action__: GovernanceActionId = raw__action"),
@@ -58,6 +58,8 @@ final class AikenTypedReads {
     /** The sources the names above are read from, each bound once, exactly so. */
     static final Map<String, Pattern> SOURCES = Map.of(
             "prior_data__", Pattern.compile("let prior_data__: Data = instance\\.inline_datum\\(prior_out__\\)"),
+            // Review r4 C44: the whole chain, the prior output looked up among the spent inputs by the redeemer's seed.
+            "prior_out__", Pattern.compile("let prior_out__: Output = purposes\\.spent_output\\(self\\.inputs, seed\\)"),
             "raw__cert", Pattern.compile("let raw__cert: Data = certificate"),
             "raw__voter", Pattern.compile("let raw__voter: Data = voter"),
             "raw__action", Pattern.compile("let raw__action: Data = p\\.1st"),
@@ -94,6 +96,28 @@ final class AikenTypedReads {
                 out.add("binds held otherwise: " + l);
             }
             if (binds(l, "it") && !l.equals("expect it: Intent = d")) out.add("binds it otherwise: " + l);
+        }
+        // Review r4 C44: the declared types are the binding's for the role, and the arriving object is the one the call names
+        // (the admitted call's redeemer field, the same as arrives_here's).
+        for (String raw : lines) {
+            String l = raw.strip();
+            for (String n : List.of("prior__", "arriving__")) {
+                Matcher bm = BINDINGS.get(n).matcher(l);
+                if (!binds(l, n) || !bm.matches()) continue;
+                String role = n.replace("__", "");
+                var types = new java.util.TreeSet<String>();
+                for (var mm : binding.methods()) for (var p : mm.params()) if (p.role().equals(role)) types.add(p.type());
+                if (!types.contains(bm.group(1))) out.add("reads " + n + " as " + bm.group(1) + ", its binding's types " + types + ": " + l);
+                if (n.equals("arriving__")) {
+                    String object = bm.group(2);
+                    if (!source.contains("let arrives__ = objects.arrives_here(self, policy, " + object + ", id, ")) {
+                        out.add("reads arriving__ for " + object + ", not the object arrives_here checks: " + l);
+                    }
+                    if (!Pattern.compile("\\{[^}\\n]*\\b\\w+: " + Pattern.quote(object) + "\\b").matcher(source).find()) {
+                        out.add("reads arriving__ for " + object + ", which no redeemer pattern binds: " + l);
+                    }
+                }
+            }
         }
         if (source.contains("j__step(") && !(source.contains("expect current: State = instance.inline_datum(own.output)")
                 && source.contains("expect it: Intent = d"))) {

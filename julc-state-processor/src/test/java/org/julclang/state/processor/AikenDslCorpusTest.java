@@ -139,7 +139,7 @@ class AikenDslCorpusTest {
         int purposes = 0;
         var untyped = new ArrayList<String>();
         int[] reads = {0};
-        boolean sanity = false, priorSanity = false;
+        boolean sanity = false, priorSanity = false, arrivingSanity = false;
         int renameSanity = 0;
         for (Path f : bindings) {
             var binding = AikenBindingReader.parse(Files.readAllBytes(f));
@@ -174,6 +174,23 @@ class AikenDslCorpusTest {
                 assertTrue(!other.equals(gen.source()) && !AikenTypedReads.check(other, binding, new int[1]).isEmpty(),
                         c + ": the check misses a prior state read from other data");
                 priorSanity = true;
+                // Review r4 C44: the prior output looked up among the reference inputs, and the prior read as another type.
+                String refs = gen.source().replace("purposes.spent_output(self.inputs, seed)", "purposes.spent_output(self.reference_inputs, seed)");
+                assertTrue(!refs.equals(gen.source()) && !AikenTypedReads.check(refs, binding, new int[1]).isEmpty(),
+                        c + ": the check misses a prior output looked up among the reference inputs");
+                String retyped = gen.source().replaceFirst("expect prior__: [\\w.]+ = ", "expect prior__: Data = ");
+                assertTrue(!retyped.equals(gen.source()) && !AikenTypedReads.check(retyped, binding, new int[1]).isEmpty(),
+                        c + ": the check misses a prior read as another type");
+            }
+            if (gen.source().contains("expect arriving__: ")) {
+                // Review r4 C44: the arriving object named by another identifier, and read as another type.
+                String other = gen.source().replaceFirst("objects\\.arriving_value\\(self, policy, r__\\w+,", "objects.arriving_value(self, policy, id,");
+                assertTrue(!other.equals(gen.source()) && !AikenTypedReads.check(other, binding, new int[1]).isEmpty(),
+                        c + ": the check misses an arriving object of another identifier");
+                String retyped = gen.source().replaceFirst("expect arriving__: [\\w.]+ = ", "expect arriving__: Data = ");
+                assertTrue(!retyped.equals(gen.source()) && !AikenTypedReads.check(retyped, binding, new int[1]).isEmpty(),
+                        c + ": the check misses an arriving object read as another type");
+                arrivingSanity = true;
             }
             var call = AikenTypedReads.CALL.matcher(gen.source());
             if (call.find()) {
@@ -184,7 +201,8 @@ class AikenDslCorpusTest {
         }
         assertEquals(List.of(), untyped);
         assertTrue(sanity && reads[0] > 100, "typed reads checked: " + reads[0]);
-        assertTrue(priorSanity && renameSanity > 40, "negative mutations: prior " + priorSanity + ", renamed calls " + renameSanity);
+        assertTrue(priorSanity && arrivingSanity && renameSanity > 40, "negative mutations: prior " + priorSanity + ", arriving "
+                + arrivingSanity + ", renamed calls " + renameSanity);
         System.out.println("[aiken] typed reads: " + reads[0] + " transition arguments, each bound by its typed read");
         System.out.println("[aiken] every example: " + bindings.size() + " bindings, " + purposes + " with purpose handlers");
         assertEquals(all.size(), bindings.size(), "a binding per contract");
