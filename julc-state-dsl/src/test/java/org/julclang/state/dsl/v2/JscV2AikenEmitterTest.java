@@ -71,7 +71,7 @@ class JscV2AikenEmitterTest {
         String note = " * Built with the Aiken on-chain backend (ADR-0026 D3a): see its @OnchainBinding.\n";
         String ann = "@OnchainBinding(backend = \"aiken\", sha256 = \"" + a.bindingSha256() + "\")\n";
         String java = a.lowered().java();
-        assertTrue(java.contains(imp) && java.contains(note) && java.contains(ann + "@StateContract"), java);
+        assertTrue(java.contains(imp) && java.contains(note + " */\n" + ann), java);
         assertEquals(julc.java(), java.replace(imp, "").replace(note, "").replace(ann, ""), "only those lines differ from the JuLC lowering");
         assertFalse(julc.java().contains("OnchainBinding"), "a JuLC build's Java is not annotated");
         assertEquals(AikenBinding.sha256(a.bindingJson()), a.bindingSha256());

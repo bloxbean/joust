@@ -278,9 +278,13 @@ public final class JscV2 {
         if (i < 0 || end < 0 || at < 0 || java.indexOf("\n@StateContract", at + 1) >= 0) {
             throw new IllegalStateException("the generated Java has no single @StateContract class with a Javadoc");
         }
+        // The annotation right after the Javadoc, ahead of the source-map comment that names @StateContract's line: the three
+        // lines come before every mapped line, so the source map's Java lines all move down by three.
+        int after = end + "\n */\n".length();
+        if (after > at) throw new IllegalStateException("the contract's Javadoc is not before its @StateContract");
         return java.substring(0, i) + "import " + ONCHAIN_BINDING + ";\n" + java.substring(i, end)
                 + "\n * Built with the Aiken on-chain backend (ADR-0026 D3a): see its @OnchainBinding."
-                + java.substring(end, at) + "\n@OnchainBinding(backend = \"aiken\", sha256 = \"" + sha + "\")" + java.substring(at);
+                + java.substring(end, after) + "@OnchainBinding(backend = \"aiken\", sha256 = \"" + sha + "\")\n" + java.substring(after);
     }
 
     private static Lowered lowered(Ir.Program p, String source, String fileName, String sha) {
