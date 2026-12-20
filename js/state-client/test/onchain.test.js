@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { onchainOf, checkScriptPairing, deploymentProblems, verifyPrepared, verifyKeyed, JoustContract } from '../src/index.js';
+import { onchainOf, checkScriptPairing, deploymentProblems, verifyPrepared, verifyKeyed, verifyComposed, JoustContract } from '../src/index.js';
 import { fixtureInputs } from './sends-world.js';
 
 const H = 'ab'.repeat(28);
@@ -65,4 +65,26 @@ test('verifyPrepared, verifyKeyed and JoustContract refuse a description and a d
   const k = await verifyKeyed({ description: registry, deployment: { policy: 'cd'.repeat(28) }, txHex: '', call: {}, wallet: {}, chain: {} });
   assert.equal(k.problems.length, 1);
   assert.match(k.problems[0], /not one build/);
+});
+
+test('verifyComposed refuses a step whose description and deployment are of different builds, naming the step (#230 D58)', async () => {
+  const i = fixtureInputs('vault/003-deposit.json').single;
+  const aiken = (scriptHash) => {
+    const d = structuredClone(i.description);
+    d['x-joust'].onchain = scriptHash === undefined ? { backend: 'aiken' } : { backend: 'aiken', scriptHash };
+    return d;
+  };
+  assert.deepEqual((await verifyComposed({ ...i, steps: [i] })).problems, [], 'the recorded JuLC call, as a one-call composition');
+  assert.deepEqual((await verifyComposed({ ...i, steps: [{ ...i, description: aiken(i.deployment.policy) }] })).problems, []);
+  for (const [d, refused] of [[aiken(H), /not one build/], [aiken(undefined), /gives no script hash/]]) {
+    const one = await verifyComposed({ ...i, steps: [{ ...i, description: d }] });
+    assert.equal(one.problems.length, 1, JSON.stringify(one.problems));
+    assert.match(one.problems[0], /^step 1 \(deposit\): /);
+    assert.match(one.problems[0], refused);
+    // A mismatch after a valid first step: the second step is named, the first is not.
+    const mixed = await verifyComposed({ ...i, steps: [i, { ...i, description: d }] });
+    assert.equal(mixed.problems.length, 1, JSON.stringify(mixed.problems));
+    assert.match(mixed.problems[0], /^step 2 \(deposit\): /);
+    assert.match(mixed.problems[0], refused);
+  }
 });

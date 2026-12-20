@@ -132,6 +132,7 @@ class VerifierVectorsTest {
             Map.entry("continuingOutput/thread#address", "the one thread token away from the contract address leaves no continuation (#count)"),
             Map.entry("continuingOutput/thread#count", "with the token in another output #address refuses; with none, the token was burnt (mint/action#notThread, mint/instance)"),
             Map.entry("continuingOutput/thread#notDestroy", "a destroy burns the token (mint/instance), so no output holds it"),
+            Map.entry("notVerifiable/onchain#hash", "without params, #policy refuses any hash that is not the anchored policy's 56 lowercase hex digits; with params notVerifiable/classify#params refuses the contract"),
             Map.entry("continuingOutput/thread#single", "one thread token exists: mint/instance#single and the balance allow no second"),
             Map.entry("lowerBound/context#present", "a missing bound reads as 0, which #notBefore refuses"),
             Map.entry("upperBound/window#present", "a missing bound reads as 0, which #afterNow refuses"),

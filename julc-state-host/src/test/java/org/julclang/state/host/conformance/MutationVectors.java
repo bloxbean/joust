@@ -852,6 +852,20 @@ public final class MutationVectors {
             }
             e.body(18,"d90102"+head(4,n)+kept);
         }));
+        // #230 D57 (ADR-0026 D6): the anchored description and the contract's own policy are one build. An Aiken entry names
+        // the backend and the unapplied script's hash, which for a contract without params is the anchored policy; a shared
+        // verifier's hash is never the contract's. Each refused by notVerifiable/onchain alone, on a publication and a call.
+        for (String source : List.of(PUB,SPEND)) {
+            String prefix = source.equals(PUB) ? "publication-" : "action-";
+            cases.add(new Case(prefix+"onchain-aiken",source,null,e -> onchain(e,"aiken",e.v.at("/anchors/policy").asText())));
+            cases.add(new Case(prefix+"onchain-other-hash",source,"notVerifiable/onchain",e -> onchain(e,"aiken",OTHER)));
+            cases.add(new Case(prefix+"onchain-no-hash",source,"notVerifiable/onchain",e -> onchain(e,"aiken",null)));
+            cases.add(new Case(prefix+"onchain-no-backend",source,"notVerifiable/onchain",e -> onchain(e,null,e.v.at("/anchors/policy").asText())));
+            cases.add(new Case(prefix+"onchain-upper-case",source,"notVerifiable/onchain",
+                    e -> onchain(e,"aiken",e.v.at("/anchors/policy").asText().toUpperCase())));
+            cases.add(new Case(prefix+"onchain-verifier-hash",source,"notVerifiable/onchain",
+                    e -> onchain(e,"aiken",e.v.at("/anchors/outputVerifier/hash").asText())));
+        }
         return cases;
     }
 
@@ -878,6 +892,13 @@ public final class MutationVectors {
         var outs=e.ledger.b.get(1);
         e.swap(outs,"9f"+outs.raw().substring(2)+"ff");
         e.swap(e.ledger.body,"bf"+e.ledger.body.raw().substring(2)+"ff");
+    }
+
+    /** The anchored description's {@code x-joust.onchain}: {@code backend} and {@code scriptHash}, each left out when null. */
+    static void onchain(Edit e, String backend, String scriptHash) {
+        var o = ((ObjectNode) e.v.at("/anchors/description/x-joust")).putObject("onchain");
+        if (backend != null) o.put("backend", backend);
+        if (scriptHash != null) o.put("scriptHash", scriptHash);
     }
 
     static final class Edit {
