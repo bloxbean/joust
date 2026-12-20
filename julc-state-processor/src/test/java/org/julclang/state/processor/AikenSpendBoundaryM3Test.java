@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   continue, the keyed continue, retire and relink, the created node, the created object, and a migrate's new
  *   instance.</li>
  * </ul>
+ * V20 (#238): a continuing or created output's inline datum field is read where JuLC's strict datumOk reads it.
  * Each vector checks equal verdicts and equal traces (traced builds).
  */
 class AikenSpendBoundaryM3Test {
@@ -100,6 +101,11 @@ class AikenSpendBoundaryM3Test {
             PlutusData cast = AikenKeyedEvaluationTest.castTx().minting(AikenKeyedEvaluationTest.castOk());
             out.add(new Case("Registry cast (the relinked head)", AikenKeyedEvaluationTest.julc, AikenKeyedEvaluationTest.aiken, null, cast, false, 0));
             out.add(new Case("Registry cast (the created node)", AikenKeyedEvaluationTest.julc, AikenKeyedEvaluationTest.aiken, null, cast, false, 1));
+            PlutusData made = AikenKeyedEvaluationTest.createTx().minting(AikenKeyedEvaluationTest.create());
+            out.add(new Case("Registry create (the created Ballot head)", AikenKeyedEvaluationTest.julc, AikenKeyedEvaluationTest.aiken, null, made,
+                    false, 1));
+            out.add(new Case("Registry create (the created Entry head)", AikenKeyedEvaluationTest.julc, AikenKeyedEvaluationTest.aiken, null, made,
+                    false, 2));
         }
         {
             // Pool (batched intents): an intent cancelled by its owner, and one taken in a batch.
@@ -155,10 +161,21 @@ class AikenSpendBoundaryM3Test {
 
     /** {@code ctx} with output {@code index}'s reference-script field (3) replaced (raw). */
     static PlutusData withOutputRefScript(PlutusData ctx, int index, PlutusData replacement) {
+        return withOutputField(ctx, index, 3, replacement);
+    }
+
+    /** {@code ctx} with field {@code field} of output {@code index} replaced (raw: 0 address, 1 value, 2 datum, 3 script). */
+    static PlutusData withOutputField(PlutusData ctx, int index, int field, PlutusData replacement) {
         var info = constr(constr(ctx).fields().get(0));
         var outputs = new ArrayList<>(((PlutusData.ListData) info.fields().get(2)).items());
-        outputs.set(index, AikenStateEvidence.with(outputs.get(index), 3, replacement));
+        outputs.set(index, AikenStateEvidence.with(outputs.get(index), field, replacement));
         return AikenStateEvidence.with(ctx, 0, AikenStateEvidence.with(info, 2, PlutusData.list(outputs.toArray(PlutusData[]::new))));
+    }
+
+    /** Output {@code index}'s field {@code field} (raw). */
+    static PlutusData outputField(PlutusData ctx, int index, int field) {
+        var info = constr(constr(ctx).fields().get(0));
+        return constr(((PlutusData.ListData) info.fields().get(2)).items().get(index)).fields().get(field);
     }
 
     static final PlutusData I7 = PlutusData.integer(7);
@@ -202,6 +219,47 @@ class AikenSpendBoundaryM3Test {
             same(c, "tag 2", withOutputRefScript(c.ctx(), c.output(), PlutusData.constr(2)), false, problems);
         }
         assertEquals(List.of(), problems);
-        assertEquals(9, checked);
+        assertEquals(11, checked);
+    }
+
+    /**
+     * Review V20 on #238 (Fable): JuLC's datumOk is a strict local that reads the continuing (or created) output's inline
+     * datum field ({@code getInlineDatum}) whatever the other checks answer, so an InlineDatum constructor without its
+     * field fails there even when the address, the reference script or the value is wrong too. The Aiken twins force the
+     * field right after their {@code expect InlineDatum(..)} ({@code instance.continues}, {@code keyed.relinked},
+     * {@code keyed.head_created}) or compare it in a forced conjunct (the object create, the keyed continue and retire,
+     * the created node, the adopted instance). Crossed rows: the missing field alone and with each earlier check failing.
+     */
+    @Test
+    void theInlineDatumField_isReadWhereJulcReadsIt_onEveryM3OutputCheck() {
+        var problems = new ArrayList<String>();
+        PlutusData wallet = PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(new byte[28])), PlutusData.constr(1));
+        PlutusData some = PlutusData.constr(0, PlutusData.bytes(new byte[28]));
+        PlutusData noField = PlutusData.constr(2);
+        int checked = 0;
+        for (Case c : cases()) {
+            if (c.output() < 0) continue;
+            checked++;
+            int o = c.output();
+            PlutusData honest = outputField(c.ctx(), o, 2);
+            assertTrue(honest instanceof PlutusData.ConstrData d && d.tag() == 2 && d.fields().size() == 1, c.name() + ": inline " + honest);
+            PlutusData bare = withOutputField(c.ctx(), o, 2, noField);
+            same(c, "InlineDatum without its field", bare, false, problems);
+            same(c, "InlineDatum without its field, at a wallet address", withOutputField(bare, o, 0, wallet), false, problems);
+            same(c, "InlineDatum without its field, with a reference script", withOutputField(bare, o, 3, some), false, problems);
+            same(c, "InlineDatum without its field, the value without its lovelace", withOutputField(bare, o, 1, PlutusData.map()),
+                    false, problems);
+            same(c, "InlineDatum of another state (an Int), at a wallet address",
+                    withOutputField(withOutputField(c.ctx(), o, 2, PlutusData.constr(2, I7)), o, 0, wallet), false, problems);
+            // JuLC reads field 0 only: a second field is never read.
+            same(c, "InlineDatum with a second field", withOutputField(c.ctx(), o, 2, PlutusData.constr(2,
+                    constr(honest).fields().get(0), I7)), null, problems);
+            same(c, "a datum hash, at a wallet address", withOutputField(withOutputField(c.ctx(), o, 2, PlutusData.constr(1,
+                    PlutusData.bytes(new byte[32]))), o, 0, wallet), false, problems);
+            same(c, "no datum, with a reference script", withOutputField(withOutputField(c.ctx(), o, 2, PlutusData.constr(0)), o, 3, some),
+                    false, problems);
+        }
+        assertEquals(List.of(), problems);
+        assertEquals(11, checked);
     }
 }

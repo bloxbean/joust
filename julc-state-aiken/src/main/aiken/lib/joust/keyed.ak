@@ -171,6 +171,9 @@ pub fn relinked(
   )
   let lovelace = instance.ledger_lovelace(out.value)
   expect InlineDatum(actual) = out.datum
+  // JuLC's datumOk reads the inline datum's field strictly (getInlineDatum), whatever the address: an InlineDatum
+  // constructor without its field fails here, as there (review V20 on #238), not only when `actual == expected` is reached.
+  expect builtin.choose_data(actual, True, True, True, True, True)
   // JuLC computes each conjunct as a local, strictly: the reference script's constructor is read (and fails when it is
   // not one) whatever the address. No other conjunct can fail or trace, so it is read first.
   and {
@@ -330,18 +333,28 @@ pub fn head_created(
     tag,
     [builtin.b_data(of), builtin.b_data(#""), builtin.i_data(0)],
   )
+  // JuLC computes minted, shapeOk, datumOk and valueOk as locals, in this order, strictly, then joins them: each is
+  // evaluated here at its position (I8; review C20/V20 on #238). shapeOk reads the address's credential (a malformed one
+  // fails) and the reference script's constructor (`isEmpty`: another tag is not None, a non-constructor fails);
+  // datumOk reads the inline datum's field (an InlineDatum without its field fails, whatever came before).
+  let minted = instance.ledger_quantity(self.mint, policy, hid) == 1
+  expect builtin.if_then_else(minted, True, True)
+  let shape_ok = instance.is_state_address_of(out.address, policy, staked) && instance.has_no_reference_script(
+    out,
+  )
+  expect builtin.if_then_else(shape_ok, True, True)
   expect InlineDatum(actual) = out.datum
-  and {
-    instance.ledger_quantity(self.mint, policy, hid) == 1,
-    instance.is_state_address_of(out.address, policy, staked) && out.reference_script == None,
-    actual == head,
-    lovelace >= min_ada && instance.exact_value(
-      out.value,
-      policy,
-      hid,
-      lovelace,
-    ),
-  }
+  expect builtin.choose_data(actual, True, True, True, True, True)
+  let datum_ok = actual == head
+  expect builtin.if_then_else(datum_ok, True, True)
+  let value_ok = lovelace >= min_ada && instance.exact_value(
+    out.value,
+    policy,
+    hid,
+    lovelace,
+  )
+  expect builtin.if_then_else(value_ok, True, True)
+  minted && shape_ok && datum_ok && value_ok
 }
 
 test key_id_is_29_bytes_starting_0x4b() {
