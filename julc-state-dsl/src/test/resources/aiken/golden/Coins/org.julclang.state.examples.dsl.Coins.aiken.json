@@ -4,7 +4,7 @@
   "source": "Coins.jsc",
   "module": "org/julclang/state/examples/dsl/coins",
   "modules": {"types": "org/julclang/state/examples/dsl/coins/types", "transitions": "org/julclang/state/examples/dsl/coins/transitions"},
-  "files": {"types.ak": "aac88a4204c8925e23a8c8b8ae2705f9d8af39f45b218a559bd773afb989e996", "transitions.ak": "30af230cc0f9ebf7d5eee8c801dd6f1a63da8c535972116a293e267ebd9492d1"},
+  "files": {"types.ak": "aac88a4204c8925e23a8c8b8ae2705f9d8af39f45b218a559bd773afb989e996", "transitions.ak": "c54fa6d7862991ea620fcf59b9f75323886c92a9626807994563496df6f5a6de"},
   "types": {
     "Address": "Address",
     "BigInteger": "Int",

@@ -4,7 +4,7 @@
   "source": "Pot.jsc",
   "module": "org/julclang/state/examples/dsl/pot",
   "modules": {"types": "org/julclang/state/examples/dsl/pot/types", "transitions": "org/julclang/state/examples/dsl/pot/transitions"},
-  "files": {"types.ak": "c5a2c876301ab82c657e0679bc8634235167fd5ce71dfb181a010a9fafbc240b", "transitions.ak": "95f90509bfb5e8ae975c40e588dae69fa1e30cdeba406ed7f7483a65e3d494dd"},
+  "files": {"types.ak": "c5a2c876301ab82c657e0679bc8634235167fd5ce71dfb181a010a9fafbc240b", "transitions.ak": "0465e2ac65e76e3559a29f0242df664ab96f0859b6cd275ab94c25404baaa8bb"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",
