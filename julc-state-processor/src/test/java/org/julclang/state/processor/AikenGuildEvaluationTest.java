@@ -15,6 +15,7 @@ import org.julclang.processor.JulcAnnotationProcessor;
 import org.julclang.testkit.ScriptContextTestBuilder;
 import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -56,9 +57,17 @@ class AikenGuildEvaluationTest {
     static long minAda;
     static byte[] heroId;
 
+    static AikenBackendEndToEndTest.Built built;
+
+    /** D10: every generated conjunct of Guild's validator is killed by a vector here, but the open ones (d10-pending.txt). */
+    @AfterAll
+    static void noSurvivingMutant() throws Exception {
+        AikenMutants.assertNoSurvivor(built, "Guild", true, AikenMutants.vectors(aiken), p -> true, AikenMutants.pending("guild"));
+    }
+
     @BeforeAll
     static void build() throws Exception {
-        var built = AikenBackendEndToEndTest.build("guild", true);
+        built = AikenBackendEndToEndTest.build("guild", true);
         assertTrue(built.result().success(), built.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(built, "Guild", true);
         aiken = AikenEvaluationOrderTest.load(built.result().out(), "t.aiken.GuildValidator");
@@ -92,6 +101,7 @@ class AikenGuildEvaluationTest {
 
     static EvalResult same(PlutusData ctx, boolean accepted) {
         EvalResult j = ValidatorTest.evaluate(julc, ctx), a = ValidatorTest.evaluate(aiken, ctx);
+        AikenMutants.record(aiken, null, ctx);
         assertEquals(accepted, j.isSuccess(), "JuLC: " + j);
         assertEquals(accepted, a.isSuccess(), "Aiken: " + a);
         assertEquals(j.traces(), a.traces(), "the Aiken validator traces as the JuLC one does: " + a);

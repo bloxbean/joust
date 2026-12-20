@@ -29,6 +29,7 @@ import org.julclang.processor.JulcAnnotationProcessor;
 import org.julclang.testkit.ScriptContextTestBuilder;
 import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -67,9 +68,17 @@ class AikenPurposesEvaluationTest {
     static long minAda;
     static byte[] outputVerifier;
 
+    static AikenBackendEndToEndTest.Built built;
+
+    /** D10: every generated conjunct of Staked's validator is killed by a vector here, but the open ones (d10-pending.txt). */
+    @AfterAll
+    static void noSurvivingMutant() throws Exception {
+        AikenMutants.assertNoSurvivor(built, "Staked", true, AikenMutants.vectors(aiken), p -> true, AikenMutants.pending("staked"));
+    }
+
     @BeforeAll
     static void build() throws Exception {
-        var built = AikenBackendEndToEndTest.build("staked", true);
+        built = AikenBackendEndToEndTest.build("staked", true);
         assertTrue(built.result().success(), built.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(built, "Staked", true);
         aiken = AikenEvaluationOrderTest.load(built.result().out(), "t.aiken.StakedValidator");
@@ -113,6 +122,7 @@ class AikenPurposesEvaluationTest {
 
     static EvalResult same(PlutusData ctx, boolean accepted) {
         EvalResult j = ValidatorTest.evaluate(julc, PARAMS, ctx), a = ValidatorTest.evaluate(aiken, PARAMS, ctx);
+        AikenMutants.record(aiken, PARAMS, ctx);
         assertEquals(accepted, j.isSuccess(), "JuLC: " + j);
         assertEquals(accepted, a.isSuccess(), "Aiken: " + a);
         assertEquals(j.traces(), a.traces(), "the Aiken validator traces as the JuLC one does: " + a);

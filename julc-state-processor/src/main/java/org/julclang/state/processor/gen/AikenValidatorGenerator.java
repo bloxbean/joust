@@ -117,6 +117,33 @@ public final class AikenValidatorGenerator {
         return new AikenValidatorGenerator(c, binding, recorded, traces).render();
     }
 
+    /**
+     * A mutant of the validator (ADR-0026 D10, "no surviving mutant"): the generated conjunct number {@code index} (in
+     * generation order; -1 for none) replaced by {@code True}, with every mutation point named (its arm and expression).
+     * Only for tests: they build each mutant and look for a vector it accepts where the validator refuses.
+     */
+    public static Mutant mutant(ContractIR c, AikenBindingReader.Binding binding, boolean traces, int index) {
+        classify(c);
+        var g = new AikenValidatorGenerator(c, binding, ValidatorGenerator.recorded(c), traces);
+        g.mutant = index;
+        Output o = g.render();
+        return new Mutant(o, List.copyOf(g.points));
+    }
+
+    /** A mutant's source ({@link #mutant}) and every mutation point of the validator, in order. */
+    public record Mutant(Output output, List<String> points) {}
+
+    /** The conjunct to drop (D10 mutants), or -1. */
+    private int mutant = -1;
+    /** Every generated conjunct, as "arm: expression", in generation order (D10 mutants). */
+    private final List<String> points = new ArrayList<>();
+
+    /** A generated conjunct: {@code expr}, or {@code True} when it is the mutant's (D10). */
+    private String mutable(String arm, String expr) {
+        points.add(arm + ": " + expr);
+        return points.size() - 1 == mutant ? "True" : expr;
+    }
+
     /** {@link #generate} with the check list {@link ValidatorGenerator} records for {@code c}. */
     public static Output generate(ContractIR c, AikenBindingReader.Binding binding, boolean traces) {
         return generate(c, binding, ValidatorGenerator.recorded(c), traces);
@@ -231,8 +258,8 @@ public final class AikenValidatorGenerator {
         ti.put("arriving", ok("arrivingValue (objects.arriving_value), the call's arriving object"));
         ti.put("resultDeposits", ok("deposits:result (effects.deposits_made)"));
         ti.put("receives", ok("funds:depositsIn, receives:in|refuse (effects.deposits_into, no_deposits_at)"));
-        ti.put("keyed", refused("keyed objects", FALSE));
-        ti.put("retire", refused("keyed objects (retire)", FALSE));
+        ti.put("keyed", refused("keyed objects (ADR-0016; ADR-0026 M3, not built yet)", FALSE));
+        ti.put("retire", refused("keyed objects (retire; ADR-0026 M3, not built yet)", FALSE));
         m.put(TransitionIR.class, ti);
 
         var pi = new LinkedHashMap<String, Rule>();
@@ -261,7 +288,7 @@ public final class AikenValidatorGenerator {
         oi.put("components", nested());
         oi.put("holding", ok("its Holding constructor (Holding, or Holding_<simple> in a sealed Holding)"));
         oi.put("tag", ok("its Holding constructor's index"));
-        oi.put("keyed", refused("keyed objects (@Owned(key))", NULL));
+        oi.put("keyed", refused("keyed objects (@Owned(key); ADR-0026 M3, not built yet)", NULL));
         m.put(ContractIR.OwnedIR.class, oi);
         var ki = new LinkedHashMap<String, Rule>();
         for (String k : List.of("keyField", "keyIndex", "maxKeyBytes", "signedKey", "cooldownMs", "windowMs", "typeId", "headTag",
@@ -690,8 +717,8 @@ public final class AikenValidatorGenerator {
         var spend = new ArrayList<TransitionIR>(c.spendTransitions());
         spend.addAll(c.ownedSpendTransitions());
         if (!c.owned().isEmpty() && c.assetAware()) {
-            throw new AikenException(UNSUPPORTED, "owned objects in an asset-aware contract (" + c.name() + ") are not supported by the"
-                    + " Aiken backend yet; build with onchain = julc");
+            throw new AikenException(UNSUPPORTED, "owned objects in an asset-aware contract (" + c.name() + "; ADR-0026 M3, not built"
+                    + " yet) are not supported by the Aiken backend yet; build with onchain = julc");
         }
         if (spend.isEmpty() && !c.hasBatched()) {
             // Without a spend handler the state's type is not in the blueprint, and the wire check (I1) could not see it.
@@ -1276,7 +1303,7 @@ public final class AikenValidatorGenerator {
                 stmts.add(forceBool(v));
             }
             done.add(ch.id());
-            return traced(v, ch.trace());
+            return traced(mutable(name, v), ch.trace());
         }
 
         /** A recorded check whose twin is emitted elsewhere (hoisted) or is the empty conjunct. */
@@ -1813,12 +1840,12 @@ public final class AikenValidatorGenerator {
                 + "          let rd = intents.redeemer_of(self, input)\n"
                 + "          expect j__seq(rd)\n"
                 + "          let step_ok = and {\n"
-                + "              builtin.fst_pair(builtin.un_constr_data(rd)) == " + (batchTag() + 1) + ",\n"
-                + "              to <= it.deadline,\n"
-                + "              assets.quantity_of(self.mint, policy, tok) == -1,\n"
-                + "              intents.refunded(self.outputs, it.refund, input.output_reference, assets.lovelace_of(input.output.value) - it.received),\n"
-                + "              payout.paid(self.outputs, input.output_reference, payouts),\n"
-                + "              next_balance >= 0,\n"
+                + "              " + mutable(BATCH, "builtin.fst_pair(builtin.un_constr_data(rd)) == " + (batchTag() + 1) + "") + ",\n"
+                + "              " + mutable(BATCH, "to <= it.deadline") + ",\n"
+                + "              " + mutable(BATCH, "assets.quantity_of(self.mint, policy, tok) == -1") + ",\n"
+                + "              " + mutable(BATCH, "intents.refunded(self.outputs, it.refund, input.output_reference, assets.lovelace_of(input.output.value) - it.received)") + ",\n"
+                + "              " + mutable(BATCH, "payout.paid(self.outputs, input.output_reference, payouts)") + ",\n"
+                + "              " + mutable(BATCH, "next_balance >= 0") + ",\n"
                 + "            }\n"
                 + "          (next, next_balance, n + 1, good && step_ok)\n"
                 + "        } else {\n"
@@ -1831,7 +1858,8 @@ public final class AikenValidatorGenerator {
                 + "  )\n"
                 + "let continues = instance.continues(self, own, policy, id, state, balance + min_ada, min_ada, max_datum_bytes)\n"
                 + forceBool("continues") + "\n"
-                + "and {\n  from_ok,\n  to_ok,\n  narrow,\n  ok,\n  applied > 0,\n  continues,\n}\n";
+                + "and {\n" + String.join("", List.of("from_ok", "to_ok", "narrow", "ok", "applied > 0", "continues").stream()
+                        .map(x -> "  " + mutable(BATCH, x) + ",\n").toList()) + "}\n";
         used.add("j__seq");
         sb.append(indent(body, 2)).append("}\n\n");
         return sb.toString();

@@ -18,6 +18,7 @@ import org.julclang.processor.JulcAnnotationProcessor;
 import org.julclang.testkit.ScriptContextTestBuilder;
 import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -63,10 +64,20 @@ class AikenBatchEvaluationTest {
 
     static Program julc, aiken, julcQuiet, aikenQuiet;
     static long minAda;
+    static AikenBackendEndToEndTest.Built traced;
+
+    /** D10: every generated conjunct of Pool's validator is killed by a vector here, but the listed equivalents. */
+    @AfterAll
+    static void noSurvivingMutant() throws Exception {
+        AikenMutants.assertNoSurvivor(traced, "Pool", true, AikenMutants.vectors(aiken), AikenMutants.arms("mint:CreateIntent",
+                "spend:Batch", "spend:InBatch", "spend:CancelIntent"), java.util.Set.of(
+                // No batched Pool action pays out more than it receives (a purchase's change is received - price).
+                "spend:Batch: next_balance >= 0"));
+    }
 
     @BeforeAll
     static void build() throws Exception {
-        var traced = AikenBackendEndToEndTest.build("pool", true);
+        traced = AikenBackendEndToEndTest.build("pool", true);
         assertTrue(traced.result().success(), traced.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(traced, "Pool", true);
         aiken = AikenEvaluationOrderTest.load(traced.result().out(), "t.aiken.PoolValidator");
@@ -274,7 +285,14 @@ class AikenBatchEvaluationTest {
         // The batch's bounds: not the transaction's, or wider than the window allows.
         batch(mixed(2), b -> b.batch = PlutusData.constr(BATCH, PlutusData.integer(FROM.add(BigInteger.ONE)), PlutusData.integer(TO)), false);
         batch(mixed(2), b -> b.batch = PlutusData.constr(BATCH, PlutusData.integer(FROM), PlutusData.integer(TO.add(BigInteger.ONE))), false);
+        // A batch bound inside the transaction's (the end earlier): only toOk is false.
+        batch(mixed(2), b -> b.batch = PlutusData.constr(BATCH, PlutusData.integer(FROM), PlutusData.integer(TO.subtract(BigInteger.ONE))), false);
         BigInteger far = FROM.add(BigInteger.valueOf(10_000_000_000L));
+        // Wider than the window allows, every intent in time: only narrow is false.
+        batch(List.of(new Intent(0, BOB, 1_500_000, null, far, ID)), b -> {
+            b.batch = PlutusData.constr(BATCH, PlutusData.integer(FROM), PlutusData.integer(far));
+            b.range = new Interval(new IntervalBound(new IntervalBoundType.Finite(FROM), true), new IntervalBound(new IntervalBoundType.Finite(far), false));
+        }, false);
         batch(mixed(1), b -> {
             b.batch = PlutusData.constr(BATCH, PlutusData.integer(FROM), PlutusData.integer(far));
             b.range = new Interval(new IntervalBound(new IntervalBoundType.Finite(FROM), true), new IntervalBound(new IntervalBoundType.Finite(far), false));

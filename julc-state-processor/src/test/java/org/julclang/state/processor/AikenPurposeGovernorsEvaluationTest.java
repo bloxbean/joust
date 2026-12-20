@@ -21,6 +21,7 @@ import org.julclang.processor.JulcAnnotationProcessor;
 import org.julclang.testkit.ScriptContextTestBuilder;
 import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -52,9 +53,17 @@ class AikenPurposeGovernorsEvaluationTest {
     static Program julc, aiken;
     static byte[] outputVerifier;
 
+    static AikenBackendEndToEndTest.Built built;
+
+    /** D10: every generated conjunct of Rewarder's validator is killed by a vector here, but the open ones (d10-pending.txt). */
+    @AfterAll
+    static void noSurvivingMutant() throws Exception {
+        AikenMutants.assertNoSurvivor(built, "Rewarder", true, AikenMutants.vectors(aiken), p -> true, AikenMutants.pending("rewarder"));
+    }
+
     @BeforeAll
     static void build() throws Exception {
-        var built = AikenBackendEndToEndTest.build("rewarder", true);
+        built = AikenBackendEndToEndTest.build("rewarder", true);
         assertTrue(built.result().success(), built.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(built, "Rewarder", true);
         aiken = AikenEvaluationOrderTest.load(built.result().out(), "t.aiken.RewarderValidator");
@@ -90,6 +99,7 @@ class AikenPurposeGovernorsEvaluationTest {
 
     static EvalResult same(PlutusData params, PlutusData ctx, boolean accepted) {
         EvalResult j = ValidatorTest.evaluate(julc, params, ctx), a = ValidatorTest.evaluate(aiken, params, ctx);
+        AikenMutants.record(aiken, params, ctx);
         assertEquals(accepted, j.isSuccess(), "JuLC: " + j);
         assertEquals(accepted, a.isSuccess(), "Aiken: " + a);
         assertEquals(j.traces(), a.traces(), "the Aiken validator traces as the JuLC one does: " + a);

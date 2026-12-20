@@ -1,0 +1,135 @@
+package org.julclang.state.processor;
+
+import org.julclang.core.PlutusData;
+import org.julclang.core.Program;
+import org.julclang.state.processor.gen.AikenBindingReader;
+import org.julclang.state.processor.gen.AikenValidatorGenerator;
+import org.julclang.state.processor.ir.ContractIR;
+import org.julclang.testkit.ValidatorTest;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * ADR-0026 D10, "no surviving mutant", for the Aiken leg: every generated conjunct of a fixture's validator is dropped in
+ * turn ({@link AikenValidatorGenerator#mutant}, the conjunct replaced by {@code True}), the mutant is built with the pinned
+ * Aiken, and the vectors the evaluation tests ran on the validator are run on it. A mutant is killed when some vector
+ * the validator refuses is accepted by it (or the reverse). A survivor must be named, with its reason, as equivalent.
+ * A scope selects the arms a test covers (the arms new in a milestone); the generator-level I3 tests cover the rest.
+ */
+final class AikenMutants {
+
+    private AikenMutants() {
+    }
+
+    /** A vector: the params (null for none) and the script context. */
+    record Vector(PlutusData params, PlutusData ctx) {}
+
+    private static final Map<Program, List<Vector>> VECTORS = Collections.synchronizedMap(new IdentityHashMap<>());
+
+    /** Notes a vector evaluated on the Aiken program {@code aiken}. */
+    static void record(Program aiken, PlutusData params, PlutusData ctx) {
+        VECTORS.computeIfAbsent(aiken, k -> Collections.synchronizedList(new ArrayList<>())).add(new Vector(params, ctx));
+    }
+
+    static List<Vector> vectors(Program aiken) {
+        return List.copyOf(VECTORS.getOrDefault(aiken, List.of()));
+    }
+
+    /**
+     * Builds every mutant of {@code contract}'s validator (built as {@code b}, {@code traces} as it was) and runs
+     * {@code vectors}: returns the survivors' mutation points ("arm: expression").
+     */
+    static List<String> survivors(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors,
+                                  java.util.function.Predicate<String> scope, String... others) throws Exception {
+        assertTrue(!vectors.isEmpty(), contract + ": no vectors were recorded");
+        var sources = new ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
+        for (String o : others) {
+            String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
+            sources.add(AikenTestSupport.source("t/aiken/" + c + ".java",
+                    AikenTestSupport.marked(AikenTestSupport.resource("aiken/" + o + "/" + c + ".java.txt"), null)));
+        }
+        ContractIR ir = AikenTestSupport.irs(sources).get(contract);
+        var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken." + contract))));
+        var base = AikenValidatorGenerator.mutant(ir, binding, traces, -1);
+        Path project = b.project();
+        assertEquals(base.output().source(), Files.readString(project.resolve(base.output().path())), "the built validator is the base");
+        Path copy = AikenTestSupport.tempDir("joust-aiken-mutants-");
+        AikenEvaluationOrderTest.copyTree(project, copy);
+        Program original = build(copy);
+        var verdicts = new ArrayList<Boolean>();
+        for (Vector v : vectors) verdicts.add(eval(original, v));
+        var survivors = new ArrayList<String>();
+        int built = 0;
+        for (int i = 0; i < base.points().size(); i++) {
+            if (!scope.test(base.points().get(i))) continue;
+            built++;
+            var m = AikenValidatorGenerator.mutant(ir, binding, traces, i);
+            Files.writeString(copy.resolve(m.output().path()), m.output().source());
+            Program p = build(copy);
+            boolean killed = false;
+            for (int k = 0; k < vectors.size() && !killed; k++) killed = eval(p, vectors.get(k)) != verdicts.get(k);
+            if (!killed) survivors.add(base.points().get(i));
+        }
+        assertTrue(built > 0, contract + ": no mutation point in scope");
+        return survivors;
+    }
+
+    /** A scope: the mutation points of these arms ("mint:Adopt", "spend:Batch", ...). */
+    static java.util.function.Predicate<String> arms(String... arms) {
+        return p -> {
+            for (String a : arms) if (p.startsWith(a + ": ")) return true;
+            return false;
+        };
+    }
+
+    /** {@link #survivors}, which must all be among {@code equivalent} (each listed with its reason in the M3 notes). */
+    static void assertNoSurvivor(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors,
+                                 java.util.function.Predicate<String> scope, Set<String> equivalent, String... others) throws Exception {
+        var s = survivors(b, contract, traces, vectors, scope, others);
+        System.out.println("D10 " + contract + " survivors (" + s.size() + "):\n  " + String.join("\n  ", s));
+        var unexpected = new TreeSet<>(s);
+        unexpected.removeAll(equivalent);
+        assertTrue(unexpected.isEmpty(), contract + ": surviving mutants " + unexpected);
+        var stale = new TreeSet<>(equivalent);
+        stale.removeAll(s);
+        assertTrue(stale.isEmpty(), contract + ": listed as equivalent or pending but killed " + stale);
+    }
+
+    /**
+     * The fixture's open survivors ({@code aiken/<fixture>/d10-pending.txt}): mutants no vector kills yet, which are not
+     * equivalent. {@link #assertNoSurvivor} fails when one of them is killed, so the list only shrinks.
+     */
+    static Set<String> pending(String fixture) {
+        var out = new TreeSet<String>();
+        for (String l : AikenTestSupport.resource("aiken/" + fixture + "/d10-pending.txt").split("\n")) {
+            if (!l.isBlank() && !l.startsWith("#")) out.add(l.strip());
+        }
+        return out;
+    }
+
+    private static boolean eval(Program p, Vector v) {
+        return (v.params() == null ? ValidatorTest.evaluate(p, v.ctx()) : ValidatorTest.evaluate(p, v.params(), v.ctx())).isSuccess();
+    }
+
+    /** {@code aiken build} (no -D: a mutant may leave a binding unused) and the validator's script. */
+    private static Program build(Path project) throws Exception {
+        var pb = new ProcessBuilder(AikenTestSupport.aiken().toString(), "build", "-t", "compact").directory(project.toFile())
+                .redirectErrorStream(true);
+        Process proc = pb.start();
+        String log = new String(proc.getInputStream().readAllBytes());
+        assertTrue(proc.waitFor(300, TimeUnit.SECONDS) && proc.exitValue() == 0, log);
+        return AikenEvaluationOrderTest.spendProgram(project.resolve("plutus.json"));
+    }
+}
