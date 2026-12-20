@@ -14,9 +14,13 @@ pub fn init(params: Config) -> State {
       check__config(params),
       fail @"#params:mint0.0",
     }
-  let j__v1 = jvalue.from_wire(params.v)
+  let params__v = jvalue.to_wire(jvalue.from_data(params.v))
+  expect j__seq(params__v)
+  let params__h = dec__key(params.h, @"#params:mint0.0")
+  expect j__seq(params__h)
+  let j__v1 = jvalue.from_wire(params__v)
   expect j__seq(j__v1)
-  let j__v2 = jvalue.asset(j__bytes(builtin.b_data(params.h)), #"01", 1)
+  let j__v2 = jvalue.asset(params__h, #"01", 1)
   expect j__seq(j__v2)
   let j__v3 = jvalue.add(j__v1, j__v2)
   expect j__seq(j__v3)
@@ -49,12 +53,12 @@ fn check__key(v: ByteArray) -> Bool {
   builtin.length_of_bytearray(v) == 28
 }
 
-/// (generated) An ByteArray leaf decoded from data: its kind checked on the data, so that the check survives
-/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
-fn j__bytes(d: Data) -> ByteArray {
-  if builtin.choose_data(d, False, False, False, False, True) {
-    builtin.un_b_data(d)
-  } else {
-    fail
+/// (generated) Decodes a Hash checked input, failing with k on another shape (ADR-0018 D5).
+fn dec__key(d: Data, k: String) -> ByteArray {
+  let b = builtin.un_b_data(d)
+  expect or {
+    builtin.length_of_bytearray(b) == 28,
+    fail k,
   }
+  b
 }

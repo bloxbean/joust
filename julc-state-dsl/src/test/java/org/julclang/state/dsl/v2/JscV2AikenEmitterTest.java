@@ -113,11 +113,17 @@ class JscV2AikenEmitterTest {
     void theMessageKeysAreTheJavaLoweringsKeys(String name) throws Exception {
         var a = aiken(name);
         var java = a.lowered().messages().stream().map(JscV2.Site::message).collect(Collectors.toCollection(TreeSet::new));
-        assertEquals(java, new TreeSet<>(a.messages()), name);
+        // Review r3 on #236: beyond the Java lowering's keys, only the entry decode's (#params: of a method that reads the
+        // params, #read: of a read state): a malformed deployment input's trace class, an I8 exception for those inputs.
+        var extra = new TreeSet<>(a.messages());
+        extra.removeAll(java);
+        assertTrue(new TreeSet<>(a.messages()).containsAll(java), name + ": " + java + " vs " + a.messages());
+        assertTrue(extra.stream().allMatch(k -> k.startsWith("#params:") || k.startsWith("#read:")), name + ": " + extra);
         // And every one of them is in the Aiken source, as a literal or in a support function the source calls.
         for (String m : a.messages()) {
             // A require's literal, or (M2) a checked input's key handed to its decoder (#memo:).
-            boolean literal = a.transitionsAk().contains("fail @" + AikenEmitter.str(m)) || a.transitionsAk().contains("(funds.deposits, @" + AikenEmitter.str(m) + ")");
+            boolean literal = a.transitionsAk().contains("fail @" + AikenEmitter.str(m)) || a.transitionsAk().contains("(funds.deposits, @" + AikenEmitter.str(m) + ")")
+                    || a.transitionsAk().contains(", @" + AikenEmitter.str(m) + ")");   // an entry decode's key
             boolean adapter = AikenStd.twins().stream().anyMatch(t -> t.messages().contains(m)
                     && a.transitionsAk().contains(t.function() + "("));
             assertTrue(literal || adapter, name + ": " + m);

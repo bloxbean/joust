@@ -356,8 +356,10 @@ pub fn value_contains(a: Value, b: Value) -> Bool {
 /// `insert_coin` without the validity check.
 ///
 /// Precondition: `v` is canonical, either a ledger value from the script context (the ledger's own, so canonical) or the
-/// result of a checked function of this module. On such a value it equals `insert_coin`. On any other value the result
-/// is unspecified, so never pass it a value decoded from a datum, a redeemer, a memo or a parameter.
+/// result of a checked function of this module that returns a canonical value (not `to_wire`, whose result is in wire
+/// order). On such a value it equals `insert_coin`. On any other value the result is unspecified: never pass it a value
+/// decoded from a datum, a redeemer, a memo or a parameter, a stored Value field not yet through `from_wire`, or a
+/// `to_wire` result.
 pub fn insert_coin_unchecked(
   p: ByteArray,
   n: ByteArray,
@@ -369,16 +371,18 @@ pub fn insert_coin_unchecked(
 
 /// `lookup_coin` without the validity check.
 ///
-/// Precondition: `v` is canonical (a ledger value from the script context, or the result of a checked function). On
-/// such a value it equals `lookup_coin`. On any other value the result is unspecified.
+/// Precondition: as `insert_coin_unchecked`'s: `v` is a ledger value from the script context or a canonical result of
+/// a checked function (not `to_wire`'s, and not a stored Value field before `from_wire`). On such a value it equals
+/// `lookup_coin`. On any other value the result is unspecified.
 pub fn lookup_coin_unchecked(p: ByteArray, n: ByteArray, v: Value) -> Int {
   lookup_raw(p, n, v)
 }
 
 /// `union_value` without the validity checks.
 ///
-/// Precondition: `a` and `b` are canonical (ledger values from the script context, or results of checked functions). On
-/// such values it equals `union_value`. On any other value the result is unspecified.
+/// Precondition: as `insert_coin_unchecked`'s, for both: ledger values from the script context or canonical results of
+/// checked functions (not `to_wire`'s, and not stored Value fields before `from_wire`). On such values it equals
+/// `union_value`. On any other value the result is unspecified.
 pub fn union_value_unchecked(a: Value, b: Value) -> Value {
   union_raw(a, b)
 }
