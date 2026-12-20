@@ -48,6 +48,7 @@ class AikenLedgerValueParityTest {
         AikenDepositsEvaluationTest.build();
         AikenReadsEvaluationTest.build();
         AikenEvaluationOrderTest.build();
+        AikenPlainPathEvaluationTest.build();
     }
 
     // ------------------------------------------------------------------ raw ledger values
@@ -519,6 +520,130 @@ class AikenLedgerValueParityTest {
         return j;
     }
 
+    // ------------------------------------------------------------------ r6: foreign reads, quorum keys, the mint's entry
+
+    @Test
+    void aReferenceInputAfterTheReadThatJulcCannotResolve_isRefusedByBoth() {
+        // C16 / V11: JuLC's foreignState loop reads `ref.resolved()` of every reference input before its `!found &&`
+        // (VG:1211), so a reference input without a readable field 1 fails it, after the match as well as before.
+        PlutusData ok = AikenReadsEvaluationTest.peek(AikenReadsEvaluationTest.at(AikenReadsEvaluationTest.FEED,
+                AikenReadsEvaluationTest.FEED, AikenReadsEvaluationTest.FEED_ID, AikenReadsEvaluationTest.feedState(42)), 42);
+        for (PlutusData junk : List.of(JUNK, PlutusData.constr(0), PlutusData.constr(0, outRef(0x6F, 0)))) {
+            reads(inserted(ok, 1, -1, junk), false);
+            reads(inserted(ok, 1, 0, junk), false);
+        }
+        // Controls: a resolved output that is present but unreadable, after the match, is passed over by both (only the
+        // field is read there, as JuLC reads it; the condition runs only until the match).
+        reads(inserted(ok, 1, -1, PlutusData.constr(0, outRef(0x6F, 0), JUNK)), true);
+        reads(inserted(ok, 1, -1, PlutusData.constr(0, outRef(0x6F, 0), txOut(JUNK, value(ada(1)), PlutusData.constr(0)))), true);
+    }
+
+    @Test
+    void aMalformedQuorumKeyBesideTheSigner_isRefusedByBoth() {
+        // C17: quorumOf compares every key with every signatory (VG:1428–1432, ByteStringLib.equals): a key that is not
+        // bytes fails it, after the matching key as well as before. The params quorum is checked at creation only.
+        byte[] k1 = AikenPlainPathEvaluationTest.K1, k2 = AikenPlainPathEvaluationTest.K2, k3 = AikenPlainPathEvaluationTest.K3;
+        PlutusData s = AikenPlainPathEvaluationTest.state(AikenPlainPathEvaluationTest.keys(k1, k2), 2, 0);
+        PlutusData next = AikenPlainPathEvaluationTest.state(AikenPlainPathEvaluationTest.keys(k1, k2), 2, 1_000_000);
+        PlutusData ctx = AikenPlainPathEvaluationTest.spend(s, AikenPlainPathEvaluationTest.spendCall(k3, 1_000_000,
+                        AikenPlainPathEvaluationTest.spentEvents(k3, 1_000_000)), k1)
+                .output(AikenPlainPathEvaluationTest.stateOut(next, AikenPlainPathEvaluationTest.IN - 1_000_000))
+                .output(AikenPlainPathEvaluationTest.payout(k3, 1_000_000)).buildPlutusData();
+        PlutusData base = AikenPlainPathEvaluationTest.PARAMS;
+        board(base, ctx, true);
+        board(with(constr(base), 0, PlutusData.list(b(k1), JUNK)), ctx, false);   // after the match
+        board(with(constr(base), 0, PlutusData.list(JUNK, b(k1))), ctx, false);   // before it
+        board(with(constr(base), 0, PlutusData.list(b(k1), b(k3))), ctx, true);   // control: bytes keys
+    }
+
+    static EvalResult board(PlutusData params, PlutusData ctx, boolean accepted) {
+        return AikenPlainPathEvaluationTest.same(params, ctx, accepted);
+    }
+
+    /** {@code ctx} with the Minting(_) redeemer replaced by {@code rd} (TxInfo field 9). */
+    static PlutusData withMintRedeemer(PlutusData ctx, PlutusData rd) {
+        var info = txInfo(ctx);
+        var es = new ArrayList<PlutusData.Pair>();
+        for (var e : ((PlutusData.MapData) info.fields().get(9)).entries()) {
+            boolean mint = e.key() instanceof PlutusData.ConstrData c && c.constructorTag().signum() == 0;
+            es.add(mint ? new PlutusData.Pair(e.key(), rd) : e);
+        }
+        return withTxInfo(ctx, with(info, 9, PlutusData.map(es.toArray(new PlutusData.Pair[0]))));
+    }
+
+    @Test
+    void aMintEntryThatIsNotAMap_isRefusedByBoth() {
+        // V13: mintMatches decodes the policy's entry (`!nullList(unMapData(minted))`, VG:2121) whatever the redeemer.
+        // `un_map_data(m) != []` compiled to a comparison of data, and the optimiser dropped the decode, so Aiken accepted.
+        PlutusData base = swapWithMintRedeemer();
+        PlutusData otherRef = PlutusData.constr(2, outRef(0x6E, 1));
+        for (PlutusData x : List.of(PlutusData.integer(5), b(TN), PlutusData.list(), PlutusData.list(PlutusData.integer(1)),
+                PlutusData.constr(0))) {
+            PlutusData mint = value(new PlutusData.Pair(b(POLICY), x));
+            // ByAction(own): both refuse, no trace (before: Aiken traced `settle: minted`).
+            EvalResult j = dex(withMint(base, mint), false);
+            assertEquals(List.of(), j.traces());
+            for (PlutusData rd : List.of(otherRef, PlutusData.constr(1), PlutusData.integer(0))) {
+                dex(withMintRedeemer(withMint(base, mint), rd), false);
+            }
+            dex(withMint(swap(), mint), false);   // no Mint redeemer at all
+        }
+        // Controls: a map entry, empty or not, and another policy's entry that is not a map.
+        for (PlutusData.Pair p : List.of(policy(POLICY), policy(POLICY, token(LP, 5)), new PlutusData.Pair(b(HIGH), PlutusData.integer(5)))) {
+            for (PlutusData rd : List.of(otherRef, PlutusData.constr(1), PlutusData.integer(0))) {
+                PlutusData c = withMintRedeemer(withMint(base, value(p)), rd);
+                dex(c, org.julclang.testkit.ValidatorTest.evaluate(AikenAssetsEvaluationTest.julc, c).isSuccess());
+            }
+        }
+    }
+
+    // ================================================================== refused by Aiken alone (documented, safe for I2)
+
+    /** JuLC accepts, Aiken refuses: the direction ADR-0026 I2 allows, each listed in the PR body. */
+    static void refusedByAikenAlone(org.julclang.core.Program julc, org.julclang.core.Program aiken, PlutusData params, PlutusData ctx) {
+        EvalResult j = params == null ? org.julclang.testkit.ValidatorTest.evaluate(julc, ctx) : org.julclang.testkit.ValidatorTest.evaluate(julc, params, ctx);
+        EvalResult a = params == null ? org.julclang.testkit.ValidatorTest.evaluate(aiken, ctx) : org.julclang.testkit.ValidatorTest.evaluate(aiken, params, ctx);
+        assertEquals(true, j.isSuccess(), "JuLC: " + j);
+        assertEquals(false, a.isSuccess(), "Aiken: " + a);
+    }
+
+    @Test
+    void aForeignStateWithAMalformedUnreadField_isRefusedByAikenAlone() {
+        // C18: the typed decode of a read state checks every field; JuLC reads only the fields the transition uses (the
+        // price here, not the publisher). Kept under the trusted-writer assumption: a state is written only by a JOUST
+        // validator holding the instance token, and that validator writes well-typed states.
+        PlutusData ok = AikenReadsEvaluationTest.peek(AikenReadsEvaluationTest.at(AikenReadsEvaluationTest.FEED,
+                AikenReadsEvaluationTest.FEED, AikenReadsEvaluationTest.FEED_ID, AikenReadsEvaluationTest.feedState(42)), 42);
+        PlutusData real = items(ok, 1).get(0);
+        PlutusData realOut = constr(real).fields().get(1);
+        PlutusData bad = PlutusData.constr(2, PlutusData.constr(0, PlutusData.integer(1), PlutusData.integer(42)));
+        refusedByAikenAlone(AikenReadsEvaluationTest.julc, AikenReadsEvaluationTest.aiken, AikenReadsEvaluationTest.PARAMS,
+                withItems(ok, 1, List.of(with(constr(real), 1, with(constr(realOut), 2, bad)))));
+    }
+
+    @Test
+    void aStateAddressWithExtraFields_isRefusedByAikenAlone() {
+        // V12's other direction: the state input's address with a stake "none" that has a field, a third address field,
+        // or a credential with a second field. JuLC's isStateAddress reads fields by position and accepts; Aiken compares
+        // the address as data and refuses. The ledger writes none of these.
+        PlutusData ok = AikenAssetsEvaluationTest.mintFor(PlutusData.constr(0, PlutusData.integer(1),
+                AikenAssetsEvaluationTest.ctx(USER, 1, 1), AikenAssetsEvaluationTest.assets(TP, TN, 1)));
+        dex(ok, true);
+        PlutusData own = items(ok, 0).get(0);
+        PlutusData ownRef = constr(own).fields().get(0);
+        PlutusData ownOut = constr(own).fields().get(1);
+        PlutusData none = PlutusData.constr(1);
+        PlutusData script = PlutusData.constr(1, b(POLICY));
+        for (PlutusData address : List.of(PlutusData.constr(0, script, PlutusData.constr(1, PlutusData.integer(0))),
+                PlutusData.constr(0, script, none, PlutusData.integer(0)),
+                PlutusData.constr(0, PlutusData.constr(1, b(POLICY), PlutusData.integer(9)), none))) {
+            PlutusData input = PlutusData.constr(0, ownRef, with(constr(ownOut), 0, address));
+            var ins = new ArrayList<>(items(ok, 0));
+            ins.set(0, input);
+            refusedByAikenAlone(AikenAssetsEvaluationTest.julc, AikenAssetsEvaluationTest.aiken, null, withItems(ok, 0, ins));
+        }
+    }
+
     // ================================================================== V9: keys that are not bytes (now passed over alike)
 
     @Test
@@ -569,15 +694,8 @@ class AikenLedgerValueParityTest {
         PlutusData badOwn = with(constr(own), 1, with(constr(ownOut), 1, PlutusData.map(entries.toArray(new PlutusData.Pair[0]))));
         var ins = new ArrayList<>(items(spend, 0));
         ins.set(0, badOwn);
-        sameVerdict(withItems(spend, 0, ins));
-    }
-
-    /** Both validators give the same verdict and traces, whichever it is. */
-    static void sameVerdict(PlutusData ctx) {
-        EvalResult j = org.julclang.testkit.ValidatorTest.evaluate(AikenAssetsEvaluationTest.julc, ctx);
-        EvalResult a = org.julclang.testkit.ValidatorTest.evaluate(AikenAssetsEvaluationTest.aiken, ctx);
-        assertEquals(j.isSuccess(), a.isSuccess(), "JuLC: " + j + "\nAiken: " + a);
-        assertEquals(j.traces(), a.traces());
-        System.out.println("PROBE sameVerdict accepted=" + j.isSuccess() + " traces=" + j.traces());
+        // Refused by both, with the same (empty) traces: lifecycleTokenOf passes the user token over, and a later read of
+        // the state value (heldOf's unValueData) fails on its quantity on both sides (#238 r6, V14).
+        dex(withItems(spend, 0, ins), false);
     }
 }

@@ -86,7 +86,7 @@ pub fn only_burns_reserved(mint: assets.Value, policy: PolicyId) -> Bool {
       }
     },
   )
-  tokens != [] && all_burn
+  !builtin.null_list(tokens) && all_burn
 }
 
 /// A ledger value (an input's or output's, canonical) as `joust/value`'s.
@@ -407,7 +407,9 @@ pub fn mint_matches(
 ) -> Bool {
   // The policy's mint as data, as JuLC reads it (`_tokensOf`, keys as data, the map not decoded).
   let minted = instance.ledger_tokens_data(self.mint, policy)
-  let any = builtin.un_map_data(minted) != []
+  // JuLC's form, `!nullList(unMapData(minted))` (VG:2121). A comparison `!= []` would be compiled as one of data, and
+  // the optimiser drops the `un_map_data` round trip: a policy entry that is not a map would pass (#238 r6, V13).
+  let any = !builtin.null_list(builtin.un_map_data(minted))
   let o: Data = own
   let by_own = any && when pairs.get_first(self.redeemers, Mint(policy)) is {
     Some(r) -> r == builtin.constr_data(by_action, [o])

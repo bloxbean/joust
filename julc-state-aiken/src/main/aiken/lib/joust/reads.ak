@@ -22,12 +22,29 @@ pub fn foreign_state(
   instance: ByteArray,
   fields: Int,
 ) -> Data {
-  expect Some(input) = list.find(
+  // JuLC's loop reads `ref.resolved()` (field 1) of every reference input before its `!found &&` (VG:1211): the field
+  // is read on each, the condition only until the first match, which is kept (#238 r6, C16 / V11).
+  let found = list.foldl(
     self.reference_inputs,
-    fn(i) { holds_instance(i.output, policy, instance) },
+    None,
+    fn(i, r) {
+      let o = i.output
+      let d: Data = o
+      expect seq(d)
+      when r is {
+        Some(_) -> r
+        None ->
+          if holds_instance(o, policy, instance) {
+            Some(o)
+          } else {
+            None
+          }
+      }
+    },
   )
+  expect Some(output) = found
   // As JuLC's getInlineDatum: a datum hash or no datum fails.
-  expect InlineDatum(datum) = input.output.datum
+  expect InlineDatum(datum) = output.datum
   let shape = builtin.un_constr_data(datum)
   expect and {
       bytearray.length(instance) == 32,
@@ -35,6 +52,11 @@ pub fn foreign_state(
       list.length(builtin.snd_pair(shape)) == fields,
     }
   datum
+}
+
+/// True, after `x` is evaluated (a constant cost: the value is wrapped as data, never walked).
+fn seq(x: Data) -> Bool {
+  builtin.choose_data(x, True, True, True, True, True)
 }
 
 /// The output is at `policy`'s script (any stake credential) and its tokens under `policy` are exactly `instance` once.
