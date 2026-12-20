@@ -77,13 +77,22 @@ class AikenMutationTest {
     enum Kind { CONJUNCT, SUPPORT, REQUIRE, GROUP }
 
     /** One mutant: what it switches off, the file it rewrites, and the contracts whose validator it can change. */
-    record Mutant(Kind kind, String id, String file, String source, List<String> contracts, String text, Map<String, String> sources) {
+    /**
+     * A mutant. {@code allBut}, for a group mutant (ADR-0026 D10 rule 3, r6): per member, the sources with every other
+     * member removed and this one kept (the member's confirmation compares that build with the group's on one vector).
+     */
+    record Mutant(Kind kind, String id, String file, String source, List<String> contracts, String text, Map<String, String> sources,
+                  Map<String, Map<String, String>> allBut) {
         Mutant(Kind kind, String id, String file, String source, List<String> contracts, String text) {
             this(kind, id, file, source, contracts, text, Map.of(file, source));
         }
 
+        Mutant(Kind kind, String id, String file, String source, List<String> contracts, String text, Map<String, String> sources) {
+            this(kind, id, file, source, contracts, text, sources, Map.of());
+        }
+
         Mutant withContracts(List<String> cs) {
-            return new Mutant(kind, id, file, source, cs, text, sources);
+            return new Mutant(kind, id, file, source, cs, text, sources, allBut);
         }
 
         Mutant(Kind kind, String id, String file, String source, List<String> contracts) {
@@ -280,20 +289,30 @@ class AikenMutationTest {
             for (Mutant m : mutants) {
                 results.add(pool.submit((Callable<Object[]>) () -> {
                     Map<String, String> scripts;
+                    var allBut = new LinkedHashMap<String, String>();   // a group's member -> its "all but" script (its one contract)
                     try {
                         scripts = build(cc, m);
+                        for (var e : m.allBut().entrySet()) {
+                            allBut.put(e.getKey(), build(cc, new Mutant(Kind.GROUP, m.id() + " but " + e.getKey(), m.file(), null, m.contracts(), null,
+                                    e.getValue())).get(m.contracts().get(0)));
+                        }
                     } catch (Exception e) {   // did not compile: a stillborn mutant, never run
                         return new Object[]{STILLBORN, String.valueOf(e.getMessage()).lines().findFirst().orElse("")};
                     }
                     var broken = new ArrayList<String>();
                     var notes = new ArrayList<String>();
+                    var confirmed = new TreeMap<String, String>();
+                    var sameKeys = new java.util.TreeSet<String>();
                     var here = m.contracts().stream().filter(contracts::contains).toList();
-                    String by = here.isEmpty() ? null : kill(m.withContracts(here), scripts, broken, notes);
+                    String by = here.isEmpty() ? null : kill(m.withContracts(here), scripts, allBut, broken, notes, confirmed, sameKeys);
                     // Not killed here by a verdict: the four-way tests try its other contracts (deferred, in AikenLegMutants); a
-                    // verdict there outranks a trace kill here (a group mutant needs one; a citation names verdict kills).
+                    // verdict there outranks a trace kill here (a group mutant needs one; a citation names verdict kills). A group
+                    // whose members are not all confirmed here tries there too; and a mutant whose kind may be REDECODE (its
+                    // same-key refusals are collected on both).
                     var later = m.contracts().stream().filter(legContracts::contains).toList();
                     boolean verdictHere = by != null && !by.endsWith(TRACE);
-                    return new Object[]{by, broken, notes, !verdictHere && !later.isEmpty() ? deferred(m, later, scripts) : null};
+                    boolean more = !verdictHere || confirmed.size() < allBut.size() || D10.redecode(m.id(), M2);
+                    return new Object[]{by, broken, notes, more && !later.isEmpty() ? deferred(m, later, scripts, allBut) : null, confirmed, sameKeys};
                 }));
             }
             var survivors = new ArrayList<String>();
@@ -305,6 +324,8 @@ class AikenMutationTest {
             var verdictKilled = new java.util.HashSet<String>();
             var traceKilled = new java.util.HashSet<String>();
             var groupVerdicts = new TreeMap<String, Boolean>();
+            var groupConfirmed = new TreeMap<String, java.util.Set<String>>();
+            var sameKeys = new TreeMap<String, java.util.Set<String>>();
             var outcomes = new ArrayList<String>();
             var batch = new ArrayList<String>();
             var rows = new ArrayList<Object[]>();
@@ -335,15 +356,29 @@ class AikenMutationTest {
                     assertNotNull(leg, m.id() + ": no result from the four-way tests");
                     // A verdict on the four-way tests; else the trace kill here (r[0]); else a trace kill there.
                     if (leg[0] == null && r[0] == null && leg[3] != null) TRACE_DETAIL.put(m.id(), (String) leg[3]);
+                    @SuppressWarnings("unchecked") var cf = new TreeMap<String, String>((Map<String, String>) r[4]);
+                    @SuppressWarnings("unchecked") var lc = (Map<String, String>) leg[4];
+                    lc.forEach(cf::putIfAbsent);
+                    @SuppressWarnings("unchecked") var sk = new java.util.TreeSet<String>((java.util.Set<String>) r[5]);
+                    @SuppressWarnings("unchecked") var ls = (java.util.Set<String>) leg[5];
+                    sk.addAll(ls);
                     r = new Object[]{leg[0] != null ? leg[0] : r[0] != null ? r[0] : leg[2] != null ? leg[2] + TRACE : null,
-                            concat((List<?>) r[1], (List<?>) leg[1]), r[2], null};
+                            concat((List<?>) r[1], (List<?>) leg[1]), r[2], null, cf, sk};
                 }
                 String by = (String) r[0];
+                @SuppressWarnings("unchecked") var sameKeysOf = (java.util.Set<String>) r[5];
+                if (!sameKeysOf.isEmpty()) sameKeys.put(m.id(), sameKeysOf);
                 // A trace kill counts for a single mutant; a group mutant needs a verdict (D10 groups).
                 if (m.kind() == Kind.GROUP) {
-                    groupVerdicts.put(m.id().substring("group ".length()), by != null && !by.endsWith(TRACE));
+                    String gname = m.id().substring("group ".length());
+                    groupVerdicts.put(gname, by != null && !by.endsWith(TRACE));
+                    @SuppressWarnings("unchecked") var cf = (Map<String, String>) r[4];
+                    groupConfirmed.put(gname, cf.keySet());
+                    var unconfirmed = m.allBut().keySet().stream().filter(x -> !cf.containsKey(x)).toList();
                     outcomes.add("[aiken mutants]   outcome " + (by == null ? "survived" : by.endsWith(TRACE) ? "trace only" : "verdict")
-                            + ": " + m.id() + (by == null ? "" : " on " + by) + detail(m.id(), by));   // printed with the others (System.out is off here)
+                            + ": " + m.id() + (by == null ? "" : " on " + by) + detail(m.id(), by) + "; members confirmed " + cf.size() + " of "
+                            + m.allBut().size() + (unconfirmed.isEmpty() ? "" : ", unconfirmed " + unconfirmed));   // printed with the others (System.out is off here)
+                    cf.forEach((member, vector) -> outcomes.add("[aiken mutants]     confirmed: " + gname + " / " + member + " by " + vector));
                     @SuppressWarnings("unchecked") var gb = (List<String>) r[1];
                     broken.addAll(gb);
                     continue;
@@ -393,7 +428,7 @@ class AikenMutationTest {
                     + groupVerdicts.values().stream().filter(x -> x).count() + " killed by a verdict");
             outcomes.forEach(System.out::println);
             var d10report = new ArrayList<String>();
-            var d10 = D10.problems(singles, verdictKilled, traceKilled, boundaryKilled, groupVerdicts, M2, ROOT, d10report);
+            var d10 = D10.problems(singles, verdictKilled, traceKilled, boundaryKilled, groupVerdicts, groupConfirmed, sameKeys, M2, ROOT, d10report);
             MISSING_GROUPS.forEach(g -> d10.add("group not generated: " + g));
             d10report.forEach(x -> System.out.println("[aiken mutants]   kind " + x));
             d10.forEach(x -> System.out.println("[aiken mutants]   D10 PROBLEM: " + x));
@@ -473,12 +508,14 @@ class AikenMutationTest {
      * the legs, is added to {@code broken} (#234 review C6).
      */
     /** A deferred mutant's line for AikenLegMutants: its id, its four-way contracts in order, and their mutated scripts. */
-    static String deferred(Mutant m, List<String> later, Map<String, String> scripts) {
+    static String deferred(Mutant m, List<String> later, Map<String, String> scripts, Map<String, String> allBut) {
         var o = AikenLegs.JSON.createObjectNode().put("id", m.id());
         var cs = o.putArray("contracts");
         later.forEach(cs::add);
         var sc = o.putObject("scripts");
         for (String c : later) sc.put(c, scripts.get(c));
+        var ab = o.putObject("allBut");
+        allBut.forEach(ab::put);
         return o.toString();
     }
 
@@ -493,12 +530,13 @@ class AikenMutationTest {
      * The first contract on which {@code m} makes a verdict differ ({@code c}); failing that, the first on which only a
      * refusal's trace class differs ({@code c + TRACE}, traced runs; I8); null if neither.
      */
-    static String kill(Mutant m, Map<String, String> scripts, List<String> broken, List<String> orderNoted) {
+    static String kill(Mutant m, Map<String, String> scripts, Map<String, String> allBut, List<String> broken, List<String> orderNoted,
+                       Map<String, String> confirmed, java.util.Set<String> sameKeys) {
         String traced = null;
         for (String c : m.contracts()) {
             // The mutant's evaluations and mismatches are its own (a sink on this thread; the summary reads the unmutated ones).
             var sink = new AikenLegs.Sink();
-            AikenLegs.MUTANT.set(new AikenLegs.Mutant(c, scripts.get(c), sink));
+            AikenLegs.MUTANT.set(new AikenLegs.Mutant(c, scripts.get(c), sink, allBut));
             Scenarios.Result r;
             try {
                 r = Scenarios.run(List.of(c), false);
@@ -507,9 +545,13 @@ class AikenMutationTest {
             }
             // #234 review C11: the kill is read from the runs themselves, a disagreement of the two legs on the targeted
             // contract's ledger-ordered context; an out-of-order context evaluating otherwise as built is a broken run.
+            // Rule 8's edits as vectors (ADR-0026 D10, r6), when the scenarios did not decide the mutant.
+            if (!(sink.runs().stream().anyMatch(x -> x.contract().equals(c) && !x.agree()) && sink.confirmed().size() == allBut.size())) sink.runRaw();
             long evaluated = sink.runs().stream().filter(x -> x.contract().equals(c)).count();
             boolean verdict = sink.runs().stream().anyMatch(x -> x.contract().equals(c) && !x.agree());
             List<String> order = sink.orders();
+            sink.confirmed().forEach(confirmed::putIfAbsent);
+            sameKeys.addAll(sink.sameKeys());
             if (evaluated == 0) broken.add(m.id() + " on " + c + ": no transaction reached the legs (" + r.failures() + ")");
             // #234 review C23: recorded whether or not the mutant is killed. With a kill (an ordered disagreement) the
             // as-built difference is the mutant's own, on a context no ledger admits: listed; without one it breaks the run.
@@ -585,31 +627,49 @@ class AikenMutationTest {
                 regions.computeIfAbsent(m.file(), k -> new ArrayList<>()).add(new int[]{a, original.length() - b});
                 texts.computeIfAbsent(m.file(), k -> new ArrayList<>()).add(mutated.substring(a, mutated.length() - b));
             }
-            var sources = new LinkedHashMap<String, String>();
-            for (var f : regions.entrySet()) {
-                var rs = f.getValue();
-                var ts = texts.get(f.getKey());
-                var order = new ArrayList<Integer>();
-                for (int i = 0; i < rs.size(); i++) order.add(i);
-                order.sort((x, y) -> Integer.compare(rs.get(y)[0], rs.get(x)[0]));
-                var sb = new StringBuilder(read(PROJECT.resolve(f.getKey())));
-                int last = Integer.MAX_VALUE;
-                for (int i : order) {
-                    assertTrue(rs.get(i)[1] <= last, g.name() + ": two members rewrite overlapping text of " + f.getKey());
-                    sb.replace(rs.get(i)[0], rs.get(i)[1], ts.get(i));
-                    last = rs.get(i)[0];
-                }
-                sources.put(f.getKey(), sb.toString());
-            }
+            // The member index of each region (a member rewrites one region of one file).
+            var owner = new LinkedHashMap<String, List<Integer>>();
+            for (int i = 0; i < members.size(); i++) owner.computeIfAbsent(members.get(i).file(), k -> new ArrayList<>()).add(i);
+            var sources = applied(g.name(), regions, texts, owner, -1);
+            // ADR-0026 D10 rule 3 (r6): one contract per group, and per member the build with every other member removed.
             var contracts = new java.util.LinkedHashSet<String>();
             members.forEach(m -> contracts.addAll(m.contracts()));
+            if (g.contract() == null || !contracts.contains(g.contract())) {
+                MISSING_GROUPS.add(g.name() + ": its contract " + g.contract() + " is not one its members run on " + contracts);
+                continue;
+            }
+            var allBut = new LinkedHashMap<String, Map<String, String>>();
+            for (int i = 0; i < members.size(); i++) allBut.put(g.members().get(i), applied(g.name(), regions, texts, owner, i));
             String first = sources.keySet().iterator().next();
-            out.add(new Mutant(Kind.GROUP, "group " + g.name(), first, sources.get(first), List.copyOf(contracts), null, sources));
+            out.add(new Mutant(Kind.GROUP, "group " + g.name(), first, sources.get(first), List.of(g.contract()), null, sources, allBut));
         }
         return out;
     }
 
     static final List<String> MISSING_GROUPS = new ArrayList<>();
+
+    /** The group's rewrites applied per file, from the end; {@code keep}: the member left unmutated (-1: none). */
+    static Map<String, String> applied(String group, Map<String, List<int[]>> regions, Map<String, List<String>> texts,
+                                       Map<String, List<Integer>> owner, int keep) {
+        var sources = new LinkedHashMap<String, String>();
+        for (var f : regions.entrySet()) {
+            var rs = f.getValue();
+            var ts = texts.get(f.getKey());
+            var who = owner.get(f.getKey());
+            var order = new ArrayList<Integer>();
+            for (int i = 0; i < rs.size(); i++) order.add(i);
+            order.sort((x, y) -> Integer.compare(rs.get(y)[0], rs.get(x)[0]));
+            var sb = new StringBuilder(read(PROJECT.resolve(f.getKey())));
+            int last = Integer.MAX_VALUE;
+            for (int i : order) {
+                assertTrue(rs.get(i)[1] <= last, group + ": two members rewrite overlapping text of " + f.getKey());
+                if (who.get(i) != keep) sb.replace(rs.get(i)[0], rs.get(i)[1], ts.get(i));
+                last = rs.get(i)[0];
+            }
+            sources.put(f.getKey(), sb.toString());
+        }
+        return sources;
+    }
 
     static Mutant rewrite(String member) {
         String[] p = member.substring("rewrite:".length()).split("\\|", 3);

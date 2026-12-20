@@ -339,6 +339,10 @@ class JscV2M2cFourWayTest {
                 jar(funds(f, at(BUYER, 51_000_000, 5_000_000), ValueV.NONE, ValueV.NONE), jarState), BUYER));
         assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("01"), ada(3)),
                 jar(funds(f, at(BUYER, 2_999_999, 5_000_000), ValueV.NONE, ValueV.NONE), jarState), BUYER));
+        // ADR-0026 D10 rule 3 (r6): a tip of nothing is refused by the range check, and by the #deposit check alone too (a
+        // deposit of no value): the vector on which tipper-deposit's #deposit member is confirmed.
+        assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("01"), ada(0)),
+                jar(funds(f, at(BUYER, 0, 5_000_000), ValueV.NONE, ValueV.NONE), jarState), BUYER));
         // A read state whose map is not canonical: a checked input (#read:), refused where the call starts.
         var unsorted = new MapV(List.of(Bytes.of(B), Bytes.of(A)), List.of(ada(1), ada(1)));
         assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("01"), ada(3)), jar(funds(f, at(BUYER, 3_000_000, 5_000_000),

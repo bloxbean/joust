@@ -158,6 +158,10 @@ jobs:
       # trace class of a refusal, I8; each group of checks that mask one another is also removed together and must be
       # killed by a verdict), the M2 ones run on the toolchain's four-way tests in separate JVMs; then the checks that it all
       # ran, every kind killed, every survivor explained by an exact entry, no stale entry and every M2 contract reached.
+      # D10 r6: each run also edits every list and map a helper reads in each arm's context (rule 8, the raw-context
+      # differential: Aiken accepts => JuLC accepts, verdicts equal outside D12's refuse-more classes; in the traced run
+      # the edits are vectors for the mutants), and scans the Aiken sources' transaction readers against the allow-list
+      # (rule 9); check-aiken-parity.py gates both, here and after aikenLegTest (--leg).
       - name: Test the M1 contracts on the Aiken and the JuLC validators (examples:dsl-aiken)
         run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -PaikenMutants=false -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 

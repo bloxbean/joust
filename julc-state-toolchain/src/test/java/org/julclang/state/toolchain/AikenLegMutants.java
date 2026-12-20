@@ -131,6 +131,8 @@ public final class AikenLegMutants {
     static String kill(JsonNode m, Map<String, Set<String>> byContract) throws Exception {
         var broken = new ArrayList<String>();
         String by = null, traceBy = null, traceDetail = null;
+        var confirmed = new TreeMap<String, String>();
+        var sameKeys = new TreeSet<String>();
         for (JsonNode cn : m.get("contracts")) {
             String c = cn.asText();
             var ids = byContract.get(c);
@@ -139,10 +141,17 @@ public final class AikenLegMutants {
                 continue;
             }
             JsonNode script = m.get("scripts").get(c);
-            var mutant = new AikenLeg.Mutant(script == null ? Map.of() : Map.of(c, script.asText()), skip(m.get("id").asText()));
+            // A group mutant (one contract) carries each member's "all but this member" script (ADR-0026 D10 rule 3, r6).
+            var allBut = new java.util.LinkedHashMap<String, String>();
+            m.path("allBut").fields().forEachRemaining(e -> allBut.put(e.getKey(), e.getValue().asText()));
+            var mutant = new AikenLeg.Mutant(script == null ? Map.of() : Map.of(c, script.asText()), skip(m.get("id").asText()), allBut);
             var failures = run(ids.stream().map(DiscoverySelectors::selectUniqueId).map(s -> (DiscoverySelector) s).toList(), mutant, null);
+            boolean decided = mutant.mismatches().stream().anyMatch(x -> x.startsWith(c + " ")) && mutant.confirmed().size() == allBut.size();
+            if (!decided) mutant.runRaw();   // rule 8's edits as vectors (ADR-0026 D10, r6)
             int[] evaluated = mutant.evaluated().get(c);
             boolean verdict = mutant.mismatches().stream().anyMatch(x -> x.startsWith(c + " "));
+            mutant.confirmed().forEach(confirmed::putIfAbsent);
+            sameKeys.addAll(mutant.sameKeys());
             if (evaluated == null || evaluated[0] == 0) broken.add(m.get("id").asText() + " on " + c + ": no evaluation reached the leg");
             if (verdict) {
                 by = c;
@@ -164,6 +173,10 @@ public final class AikenLegMutants {
         else r.put("trace", traceBy);
         // The first trace difference on that contract (for the report: which checks the two validators named).
         if (traceBy != null) r.put("traceDetail", traceDetail);
+        var cf = r.putObject("confirmed");
+        confirmed.forEach(cf::put);
+        var sk = r.putArray("sameKeys");
+        sameKeys.forEach(sk::add);
         var b = r.putArray("broken");
         broken.forEach(b::add);
         return JSON.writeValueAsString(r);

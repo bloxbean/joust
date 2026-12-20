@@ -18,6 +18,18 @@ LEGS = '  total       4644, mismatches 0; 12 transactions built out of ledger or
        '  Counter2      120  (60 accepted, 60 refused, 60 trace classes compared)\n'
 MUTANTS = '[aiken mutants] 300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile, 0 broken runs\n' \
           '[aiken mutants] D10: 200 killed by a verdict, 60 by a trace class alone (I8), 4 by a support-library unit test alone (F21 boundary); 3 group mutants, 3 killed by a verdict\n'
+LISTS = ('inputs', 'reference inputs', 'outputs', 'signatories', 'mint', 'withdrawals', 'certificates', 'redeemers', 'votes',
+         'proposal procedures', 'datums')
+
+
+def raw(who):
+    return (f'[aiken {who}] raw: 1100 edited contexts over 40 arms of 7 contracts; 0 accepted by the Aiken validator alone; 2 refused by it'
+            ' alone in a D12 refuse-more class; 0 problems\n'
+            + ''.join(f'[aiken {who}]   raw list {l}: 100 edits, 99 equal, 0 accepted by Aiken alone, 1 refused by Aiken alone\n' for l in LISTS))
+
+
+RULE9 = '[aiken parity] rule 9: 49 reader sites, 49 allow-list entries, 0 problems\n'
+LEGS = LEGS + raw('parity') + RULE9
 SITES = '[aiken parity] I8 sites: 900 traced refusals tied to their one .jsc site through the message map; 0 keys repeat\n'
 
 
@@ -125,6 +137,22 @@ class ParityTest(unittest.TestCase):
         self.assertEqual([], self.run_with(out=LEGS + MUTANTS, mutants=True))
 
 
+    def test_rule8_needsItsLine_everyList_noAikenOnlyAccept_andNoProblem(self):
+        self.assertTrue(any('raw-context' in p for p in self.run_with(out=LEGS.replace(raw('parity'), '') + MUTANTS)))
+        self.assertTrue(any('accepted by the Aiken validator alone' in p
+                            for p in self.run_with(out=LEGS.replace('0 accepted by the Aiken', '3 accepted by the Aiken') + MUTANTS)))
+        dropped = LEGS.replace('[aiken parity]   raw list votes: 100 edits', '[aiken parity]   raw list votes: 0 edits')
+        self.assertTrue(any("['votes']" in p for p in self.run_with(out=dropped + MUTANTS)))
+        problem = '[aiken parity]   RAW PROBLEM: Kiosk spend#0 [reference inputs: junk last]: Aiken accepts, JuLC refuses\n'
+        self.assertTrue(any('Kiosk' in p for p in self.run_with(out=LEGS + MUTANTS + problem)))
+        # The leg's lines do not stand in for the parity run's.
+        self.assertTrue(any('raw-context' in p for p in self.run_with(out=LEGS.replace(raw('parity'), raw('leg')) + MUTANTS)))
+
+    def test_rule9_needsItsLine_andNoProblem(self):
+        self.assertTrue(any('rule 9' in p for p in self.run_with(out=LEGS.replace(RULE9, '') + MUTANTS)))
+        self.assertTrue(any('rule 9' in p for p in self.run_with(out=LEGS.replace(RULE9, RULE9.replace('0 problems', '2 problems')) + MUTANTS)))
+
+
 class MilestoneExitTest(unittest.TestCase):
     def exit_with(self, files):
         with tempfile.TemporaryDirectory() as root:
@@ -143,7 +171,7 @@ class MilestoneExitTest(unittest.TestCase):
 class LegTest(unittest.TestCase):
     OUT = '[aiken leg] 25 four-way tests passed, 0 failed, 0 aborted, 0 skipped\n' + ''.join(
         f'[aiken leg]   {c}: 50 contexts, each on both validators (20 accepted, 30 refused; 0 built out of ledger order, evaluated'
-        f' ordered), mismatches 0\n' for c in sorted(check.LEG_CONTRACTS))
+        f' ordered), mismatches 0\n' for c in sorted(check.LEG_CONTRACTS)) + raw('leg')
 
     def leg(self, out=OUT, **kw):
         with tempfile.TemporaryDirectory() as root:
@@ -169,6 +197,11 @@ class LegTest(unittest.TestCase):
         self.assertTrue(self.leg(out=self.OUT.replace(vectors, vectors.replace('mismatches 0', 'mismatches 1'))))
         self.assertTrue(self.leg(out=self.OUT.replace(vectors, vectors.replace('(20 accepted', '(0 accepted'))))
         self.assertTrue(self.leg(out=self.OUT.replace(vectors, vectors.replace('30 refused', '0 refused'))))
+
+    def test_rule8_isGatedOnTheLeg(self):
+        self.assertTrue(any('raw-context' in p for p in self.leg(out=self.OUT.replace(raw('leg'), ''))))
+        self.assertTrue(any('RAW' in p or 'problems' in p for p in self.leg(out=self.OUT + '[aiken leg]   RAW PROBLEM: Coins mint#1 [inputs: x]\n')))
+        self.assertTrue(any('accepted by the Aiken' in p for p in self.leg(out=self.OUT.replace('0 accepted by the Aiken', '1 accepted by the Aiken'))))
 
 
 if __name__ == '__main__':

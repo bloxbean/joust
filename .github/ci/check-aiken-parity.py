@@ -13,6 +13,10 @@ With mutants, ADR-0026 D10 as tightened by #226 F21/F22: the D10 line is there (
 support-library unit test reported apart; every group mutant killed by a verdict) and no D10 problem was printed (a kind with no kill, a citation
 of a check not killed by a verdict, a stale entry or exemption, a group not killed).
 
+ADR-0026 D10 rule 8 (r6, the raw-context differential): the run's "raw:" line is there, with edited contexts on every
+list a helper reads (RAW_LISTS), none accepted by the Aiken validator alone and no RAW PROBLEM; with --leg, the same for
+the four-way leg's line. Rule 9 (the static reader allow-list): its line is there with no problem.
+
 With --milestone-exit (F22): no pending list (`d10-pending*.txt`, anywhere but build and node_modules) has an entry.
 
 With --leg: `:julc-state-toolchain:aikenLegTest` ran its test with no failure or skip, and the four-way tests ran with
@@ -47,6 +51,15 @@ D10_PROBLEM = re.compile(r'D10 PROBLEM: (.*)')
 SCOPE = re.compile(r'\[aiken mutants\] scope: (M1\+M2|M1)\b')
 BASELINE = re.compile(r'\[aiken mutants\] four-way scenarios \(toolchain\), unmutated: (.*)$', re.M)
 BASELINE_ROW = re.compile(r'(\w+) (\d+) tests/(\d+) evaluations')
+# ADR-0026 D10 rule 8 (r6): the raw-context differential's summary, per list, and its problems.
+RAW_LISTS = ('inputs', 'reference inputs', 'outputs', 'signatories', 'mint', 'withdrawals', 'certificates', 'redeemers', 'votes',
+             'proposal procedures', 'datums')
+RAW = re.compile(r'\[aiken (parity|leg)\] raw: (\d+) edited contexts over (\d+) arms of (\d+) contracts; (\d+) accepted by the Aiken'
+                 r' validator alone; (\d+) refused by it alone in a D12 refuse-more class; (\d+) problems')
+RAW_LIST = re.compile(r'\[aiken (parity|leg)\]\s+raw list ([a-z ]+): (\d+) edits, (\d+) equal, (\d+) accepted by Aiken alone,'
+                      r' (\d+) refused by Aiken alone')
+RAW_PROBLEM = re.compile(r'\[aiken (parity|leg)\]\s+RAW PROBLEM: (.*)')
+RULE9 = re.compile(r'\[aiken parity\] rule 9: (\d+) reader sites, (\d+) allow-list entries, (\d+) problems')
 LEG_ROW = re.compile(r'\[aiken leg\]\s+(\w+): (\d+) contexts, each on both validators \((\d+) accepted, (\d+) refused;[^)]*\), mismatches (\d+)')
 
 
@@ -67,6 +80,28 @@ def suites(directory):
 
 def simple(fqcn):
     return fqcn.rsplit('.', 1)[-1]
+
+
+def check_raw(out, who):
+    """D10 rule 8's problems in one run's output (`who`: parity or leg), and a summary fragment."""
+    m = next((x for x in RAW.finditer(out) if x.group(1) == who), None)
+    if not m:
+        return [f"rule 8: the raw-context differential's line is missing ([aiken {who}] raw:)"], "rule 8: no line"
+    edits, arms, contracts, aiken_only, refuse_more, problems_n = (int(m.group(i)) for i in range(2, 8))
+    problems = []
+    if edits == 0:
+        problems.append("rule 8: no edited context")
+    if aiken_only:
+        problems.append(f"rule 8: {aiken_only} edited contexts accepted by the Aiken validator alone")
+    lists = {x.group(2): int(x.group(3)) for x in RAW_LIST.finditer(out) if x.group(1) == who}
+    unreached = [l for l in RAW_LISTS if lists.get(l, 0) == 0]
+    if unreached:
+        problems.append(f"rule 8: no edited context for {unreached}")
+    listed = [x.group(2).strip() for x in RAW_PROBLEM.finditer(out) if x.group(1) == who]
+    if problems_n or listed:
+        problems.append(f"rule 8: {max(problems_n, len(listed))} problems" + (f" ({'; '.join(listed[:5])})" if listed else ""))
+    return problems, (f"rule 8: {edits} edited contexts over {arms} arms of {contracts} contracts, {aiken_only} accepted by Aiken alone,"
+                      f" {refuse_more} refused by it alone in a refuse-more class")
 
 
 def check_parity(root, traced=False, mutants=True, m2=False):
@@ -107,6 +142,16 @@ def check_parity(root, traced=False, mutants=True, m2=False):
 
     summary = (f"examples:dsl-aiken: {tests} tests, {failed} failed, {len(skipped)} skipped; Aiken legs: {legs} evaluations on"
                f" both validators, {mismatches} mismatches; {compared} trace classes compared")
+    raw_problems, raw_summary = check_raw(out, 'parity')
+    problems += raw_problems
+    summary += "; " + raw_summary
+    r9 = RULE9.search(out)
+    if not r9:
+        problems.append("rule 9: the reader allow-list's line is missing")
+    else:
+        summary += f"; rule 9: {r9.group(1)} reader sites"
+        if int(r9.group(1)) == 0 or int(r9.group(3)):
+            problems.append(f"rule 9: {r9.group(1)} reader sites, {r9.group(3)} problems")
     if mutants:
         m = MUTATION.search(out)
         if not m:
@@ -181,7 +226,10 @@ def check_leg(root):
             problems.append(f"{c}: no row on the Aiken leg")
         elif r[1] == 0 or r[2] == 0 or r[3] != 0:
             problems.append(f"{c}: {r[1]} accepted, {r[2]} refused, {r[3]} mismatches on the Aiken leg")
-    return problems, f"aikenLegTest: {tests} tests, {failed} failed, {len(skipped)} skipped; {contexts} contexts on the Aiken leg"
+    raw_problems, raw_summary = check_raw(out, 'leg')
+    problems += raw_problems
+    return problems, (f"aikenLegTest: {tests} tests, {failed} failed, {len(skipped)} skipped; {contexts} contexts on the Aiken leg; "
+                      + raw_summary)
 
 
 def check_milestone_exit(root):

@@ -76,9 +76,14 @@ final class AikenLegRun {
                     }
                     continue;
                 }
+                // {by, broken, trace, traceDetail, confirmed group members (member -> vector), same-key refusal classes}
+                var confirmed = new java.util.TreeMap<String, String>();
+                r.path("confirmed").fields().forEachRemaining(e -> confirmed.put(e.getKey(), e.getValue().asText()));
+                var sameKeys = new java.util.TreeSet<String>();
+                r.path("sameKeys").forEach(x -> sameKeys.add(x.asText()));
                 results.put(r.get("id").asText(), new Object[]{r.get("by").isNull() ? null : r.get("by").asText(), b,
                         r.path("trace").isTextual() ? r.get("trace").asText() : null,
-                        r.path("traceDetail").isTextual() ? r.get("traceDetail").asText() : null});
+                        r.path("traceDetail").isTextual() ? r.get("traceDetail").asText() : null, confirmed, sameKeys});
             }
         }
         AikenMutationTest.deleteTree(work);

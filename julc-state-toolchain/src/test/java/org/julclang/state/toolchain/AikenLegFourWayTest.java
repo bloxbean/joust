@@ -115,6 +115,7 @@ class AikenLegFourWayTest {
             assertTrue(compared > 0, "a traced leg compared no trace class (-Pjoust.traces)");
         }
         measurements();
+        if (AikenLeg.RAW) raw();
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
         assertEquals(List.of(), failures, "four-way tests with the Aiken leg on");
         assertTrue(s.getTestsSucceededCount() > 0, "no four-way test ran");
@@ -136,6 +137,40 @@ class AikenLegFourWayTest {
             assertTrue(t[1] > 0 && t[2] > 0, c + ": accepted and refused contexts on the Aiken leg");
             assertTrue(t[0] >= MIN_CONTEXTS.getOrDefault(c, 1), c + ": " + t[0] + " contexts, fewer than " + MIN_CONTEXTS.get(c));
         }
+    }
+
+    /** The lists and maps rule 8 must cover with a non-zero count (ADR-0026 D10 rule 8, r6). */
+    static final List<String> RAW_REQUIRED = List.of("inputs", "reference inputs", "outputs", "signatories", "mint", "withdrawals",
+            "certificates", "redeemers", "votes", "proposal procedures", "datums");
+
+    /** ADR-0026 D10 rule 8: the raw-context differential's report and gate ({@link AikenLeg#raw}). */
+    static void raw() {
+        var perList = new TreeMap<String, int[]>();
+        var perContract = new TreeMap<String, int[]>();
+        AikenLeg.RAW_TALLY.forEach((k, t) -> {
+            String[] cl = k.split("\t");
+            for (var m : List.of(perList.computeIfAbsent(cl[1], x -> new int[4]), perContract.computeIfAbsent(cl[0], x -> new int[4]))) {
+                for (int i = 0; i < 4; i++) m[i] += t[i];
+            }
+        });
+        int total = perList.values().stream().mapToInt(t -> t[0]).sum();
+        int aikenOnly = perList.values().stream().mapToInt(t -> t[2]).sum();
+        long arms = AikenLeg.RAW_DONE.size();
+        System.out.println("[aiken leg] raw: " + total + " edited contexts over " + arms + " arms of " + perContract.size() + " contracts; "
+                + aikenOnly + " accepted by the Aiken validator alone; " + AikenLeg.RAW_REFUSE_MORE.size() + " refused by it alone in a D12"
+                + " refuse-more class; " + AikenLeg.RAW_PROBLEMS.size() + " problems");
+        perList.forEach((l, t) -> System.out.println("[aiken leg]   raw list " + l + ": " + t[0] + " edits, " + t[1] + " equal, " + t[2]
+                + " accepted by Aiken alone, " + t[3] + " refused by Aiken alone"));
+        new TreeMap<>(AikenLeg.RAW_ARMS).forEach((k, t) -> System.out.println("[aiken leg]   raw arm kind " + k + ": " + t[0] + " edits"));
+        perContract.forEach((c, t) -> System.out.println("[aiken leg]   raw contract " + c + ": " + t[0] + " edits, " + t[1] + " equal"));
+        AikenLeg.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken leg]   raw refuse-more: " + x));
+        AikenLeg.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken leg]   RAW PROBLEM: " + x));
+        for (String l : RAW_REQUIRED) {
+            int[] t = perList.get(l);
+            assertTrue(t != null && t[0] > 0, "rule 8: no edited context for " + l);
+        }
+        for (String c : COVERED) assertTrue(perContract.containsKey(c), "rule 8: no edited context for " + c);
+        assertEquals(List.of(), AikenLeg.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential)");
     }
 
     /**

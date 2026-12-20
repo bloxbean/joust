@@ -85,6 +85,58 @@ class ProbeAikenTest {
         h.assertAccepted(h.act(farLive, new ProbeValidator.Bump(widest), Probe.bump(far, widest), OWNER, widest));
     }
 
+    /**
+     * ADR-0026 D10 rule 4 (r6): asHash and a map argument's order check, each the only check between the redeemer and
+     * acceptance. A 28-byte value and a canonical map are accepted; a 5-byte value and keys out of order are refused by both
+     * validators (the JVM refuses both calls too: their would-be states are built by hand), and by no mutant without the check.
+     */
+    @Test
+    void asHashAndAMapArgumentsOrder_areTheOnlyChecks() {
+        byte[] h28 = StateHarness.fill(28, 0x5C), h5 = {1, 2, 3, 4, 5};
+        accepted(h.act(live, new ProbeValidator.Hash(h28), Probe.hash(s, h28), null, null), Probe.hash(s, h28));
+        Probe.State five = new Probe.State(OWNER, BigInteger.ZERO, BigInteger.ZERO, h5, DEADLINE);
+        h.assertRejected(h.act(live, new ProbeValidator.Hash(h5), five, null, null), "asHash of 5 bytes");
+        org.julclang.core.types.JulcMap<byte[], BigInteger> ordered = org.julclang.core.types.JulcMap.<byte[], BigInteger>empty()
+                .insert(OTHER, BigInteger.ONE).insert(OWNER, BigInteger.TWO);   // insert prepends: OWNER (0xA1..) before OTHER (0xB2..)
+        accepted(h.act(live, new ProbeValidator.Tally(ordered), Probe.tally(s, ordered), null, null), Probe.tally(s, ordered));
+        // The redeemer's map with its two keys swapped (the encoder writes maps canonical, so the swap is made on the data).
+        TxModel swapped = h.act(live, new ProbeValidator.Tally(ordered), new Probe.State(OWNER, BigInteger.valueOf(3), BigInteger.ZERO,
+                new byte[0], DEADLINE), null, null);
+        var ref = swapped.spendRedeemers.keySet().iterator().next();
+        var r = (org.julclang.core.PlutusData.ConstrData) swapped.spendRedeemers.get(ref);
+        var m = (org.julclang.core.PlutusData.MapData) r.fields().get(0);
+        var entries = new java.util.ArrayList<>(m.entries());
+        java.util.Collections.reverse(entries);
+        var fields = new java.util.ArrayList<>(r.fields());
+        fields.set(0, new org.julclang.core.PlutusData.MapData(entries));
+        swapped.spendRedeemers.put(ref, new org.julclang.core.PlutusData.ConstrData(r.tag(), fields));
+        h.assertRejected(swapped, "map keys out of order (the JVM refuses the call: the would-be state by hand)");
+        // Keys of unequal length: the shorter first is canonical (#ff before #0000), whatever the bytes; swapped, refused.
+        org.julclang.core.types.JulcMap<byte[], BigInteger> mixed = org.julclang.core.types.JulcMap.<byte[], BigInteger>empty()
+                .insert(new byte[]{0, 0}, BigInteger.ONE).insert(new byte[]{(byte) 0xFF}, BigInteger.TWO);
+        accepted(h.act(live, new ProbeValidator.Tally(mixed), Probe.tally(s, mixed), null, null), Probe.tally(s, mixed));
+        h.assertRejected(withMap(h.act(live, new ProbeValidator.Tally(mixed), Probe.tally(s, mixed), null, null), true, null),
+                "a longer key before a shorter one");
+        // A first key of 65 bytes (a map's Bytes key is at most 64), the only entry.
+        h.assertRejected(withMap(h.act(live, new ProbeValidator.Tally(mixed), new Probe.State(OWNER, BigInteger.ONE, BigInteger.ZERO, new byte[0],
+                DEADLINE), null, null), false, new byte[65]), "a 65-byte map key");
+    }
+
+    /** {@code tx} with its spend redeemer's map (field 0) reversed, or replaced by the one entry {@code key -> 1}. */
+    static TxModel withMap(TxModel tx, boolean reverse, byte[] key) {
+        var ref = tx.spendRedeemers.keySet().iterator().next();
+        var r = (org.julclang.core.PlutusData.ConstrData) tx.spendRedeemers.get(ref);
+        var m = (org.julclang.core.PlutusData.MapData) r.fields().get(0);
+        var entries = new java.util.ArrayList<>(m.entries());
+        if (reverse) java.util.Collections.reverse(entries);
+        else entries = new java.util.ArrayList<>(java.util.List.of(new org.julclang.core.PlutusData.Pair(new org.julclang.core.PlutusData.BytesData(key),
+                new org.julclang.core.PlutusData.IntData(BigInteger.ONE))));
+        var fields = new java.util.ArrayList<>(r.fields());
+        fields.set(0, new org.julclang.core.PlutusData.MapData(entries));
+        tx.spendRedeemers.put(ref, new org.julclang.core.PlutusData.ConstrData(r.tag(), fields));
+        return tx;
+    }
+
     @Test
     void aCallThatIsNotPayable_withLovelaceReceived_isRefused() {
         // context.verify: received == 0 unless payable. The continuing output holds the input plus what was received.
