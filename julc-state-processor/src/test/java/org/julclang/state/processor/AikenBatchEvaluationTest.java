@@ -71,8 +71,10 @@ class AikenBatchEvaluationTest {
     static void noSurvivingMutant() throws Exception {
         // Review r3 C20: per kind, by stable id: cancellation's signature and burn, and each clause's kind guard.
         AikenMutants.assertKilled(traced, "Pool", true, AikenMutants.vectors(aiken), java.util.Set.of(
-                "spend:CancelIntent: cancelIntent.signed", "spend:CancelIntent: cancelIntent.burned",
-                "kind:spend:Batch: kind.instance", "kind:spend:InBatch: kind.intent", "kind:spend:CancelIntent: kind.intent"));
+                "spend:CancelIntent: cancelIntent.signed", "spend:CancelIntent: cancelIntent.burned"));
+        // ADR r12: every kind Pool's guards check (each clause's), killed by a token of another kind.
+        AikenMutants.assertKinds(traced, "Pool", true, AikenMutants.vectors(aiken), java.util.Set.of(
+                "kind:spend:Batch: kind.instance", "kind:spend:InBatch: kind.intent", "kind:spend:CancelIntent: kind.intent"), java.util.Set.of(), List.of());
         AikenMutants.assertNoSurvivor(traced, "Pool", true, AikenMutants.vectors(aiken), AikenMutants.arms("mint:CreateIntent",
                 "spend:Batch", "spend:InBatch", "spend:CancelIntent"), java.util.Set.of(
                 // No batched Pool action pays out more than it receives (a purchase's change is received - price).

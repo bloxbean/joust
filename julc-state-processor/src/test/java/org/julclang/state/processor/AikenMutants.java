@@ -340,6 +340,65 @@ final class AikenMutants {
         assertTrue(s.isEmpty(), contract + ": the checks " + ids + " have surviving mutants " + s);
     }
 
+    /** The token kinds a spend arm's guard checks ("kind:<arm>: kind.<k>"); a Holding or node tag may be re-decoded. */
+    private static final Set<String> TAGS = Set.of("kind.holding", "kind.node");
+
+    /**
+     * Review r3 C20, ADR-0026 r12: a token-kind check is one D12 requires on any data, so every kind a contract's guards
+     * check has a verdict kill: on one designated arm per kind ({@code killed}: "kind:<arm>: kind.<k>"), a token of
+     * another kind standing where the right one was, refused by the validator and accepted by the mutant without that
+     * guard. A Holding or node tag may instead be REDECODE ({@code redecoded}): its guard dropped, the sealed
+     * {@code expect} still refuses each of {@code tagged} (a datum of another constructor under the arm, refused by the
+     * validator), and the mutant gives the validator's verdict on every recorded vector. Fails when a kind the contract
+     * checks has neither.
+     */
+    static void assertKinds(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors, Set<String> killed,
+                            Set<String> redecoded, List<Vector> tagged, String... others) throws Exception {
+        var sources = new ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
+        for (String o : others) {
+            String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
+            sources.add(AikenTestSupport.source("t/aiken/" + c + ".java",
+                    AikenTestSupport.marked(AikenTestSupport.resource("aiken/" + o + "/" + c + ".java.txt"), null)));
+        }
+        ContractIR ir = AikenTestSupport.irs(sources).get(contract);
+        var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken." + contract))));
+        var base = AikenValidatorGenerator.mutant(ir, binding, traces, -1);
+        var kinds = new TreeSet<String>();
+        for (String id : base.ids()) if (id.startsWith("kind:")) kinds.add(id.substring(id.lastIndexOf(": ") + 2));
+        assertTrue(!kinds.isEmpty(), contract + ": no kind guard");
+        for (String k : kinds) {
+            boolean kill = killed.stream().anyMatch(i -> i.endsWith(": " + k));
+            boolean redecode = TAGS.contains(k) && redecoded.stream().anyMatch(i -> i.endsWith(": " + k));
+            assertTrue(kill || redecode, contract + ": the kind " + k + " has no designated kill" + (TAGS.contains(k) ? " or re-decode pin" : "")
+                    + " (its guards: " + base.ids().stream().filter(i -> i.startsWith("kind:") && i.endsWith(": " + k)).toList() + ")");
+        }
+        for (String r : redecoded) {
+            assertTrue(TAGS.contains(r.substring(r.lastIndexOf(": ") + 2)), contract + ": only a Holding or node tag may be REDECODE: " + r);
+        }
+        System.out.println("D10 " + contract + " kinds " + kinds + ": killed " + new TreeSet<>(killed) + ", REDECODE " + new TreeSet<>(redecoded));
+        if (!killed.isEmpty()) assertKilled(b, contract, traces, vectors, killed, others);
+        if (redecoded.isEmpty()) return;
+        assertTrue(!tagged.isEmpty(), contract + ": REDECODE without a vector of another constructor");
+        Path copy = AikenTestSupport.tempDir("joust-aiken-redecode-");
+        AikenEvaluationOrderTest.copyTree(b.project(), copy);
+        Program original = build(copy);
+        for (Vector v : tagged) assertTrue(!eval(original, v), contract + ": the validator accepts a vector of another constructor");
+        var verdicts = new ArrayList<Boolean>();
+        for (Vector v : vectors) verdicts.add(eval(original, v));
+        for (String id : redecoded) {
+            int i = base.ids().indexOf(id);
+            assertTrue(i >= 0 && base.ids().lastIndexOf(id) == i, contract + ": no single mutation point with the id " + id + " in " + base.ids());
+            var m = AikenValidatorGenerator.mutant(ir, binding, traces, i);
+            Files.writeString(copy.resolve(m.output().path()), m.output().source());
+            Program p = build(copy);
+            for (Vector v : tagged) assertTrue(!eval(p, v), contract + ": " + id + " dropped, the sealed expect accepts a datum of another constructor");
+            for (int k = 0; k < vectors.size(); k++) {
+                assertEquals(verdicts.get(k), eval(p, vectors.get(k)), contract + ": " + id + " dropped changes the verdict on vector #" + k);
+            }
+            System.out.println("D10 " + contract + " " + id + " = " + base.points().get(i) + ": REDECODE (" + tagged.size() + " vectors of another constructor)");
+        }
+    }
+
     /**
      * {@code d} with every byte string equal to {@code from} replaced by {@code to}: a token's name changed wherever the
      * context names it (values, mints, datums), so a token of one kind stands where another kind's was (review r3 C20's

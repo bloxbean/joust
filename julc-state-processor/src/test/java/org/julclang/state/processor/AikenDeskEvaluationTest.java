@@ -95,6 +95,9 @@ class AikenDeskEvaluationTest {
         // fails on any instance id that is not 32 bytes, as JuLC's sharedState does: underInstance can never be false alone).
         AikenMutants.assertNoSurvivor(built, "Desk", true, AikenMutants.vectors(aiken), p -> true, java.util.Set.of(
                 "mint:Start: ok__7", "mint:Start: ok__3"));
+        // ADR r12: the instance and object kinds, killed on File and Add (aTokenOfAnotherKind_isRefusedByTheKindGuard).
+        AikenMutants.assertKinds(built, "Desk", true, AikenMutants.vectors(aiken), java.util.Set.of(
+                "kind:spend:File: kind.instance", "kind:spend:Add: kind.object"), java.util.Set.of(), List.of());
         // underInstance is DEAD: its group (the check removed and objects.shared_state made lenient on the id's length,
         // mutant statement:mint:Start: objects.shared_state lenient) is killed by a verdict on the 31-byte boundary vector.
         AikenMutants.assertGroupKilled(built, "Desk", true, AikenMutants.vectors(aiken),
@@ -431,6 +434,17 @@ class AikenDeskEvaluationTest {
                 .validRange(window()).input(new TxInInfo(r, in)).output(out);
         if (signer != null) sb.signer(new PubKeyHash(signer));
         return sb.buildPlutusData();
+    }
+
+    /**
+     * ADR r12 (review r3 C20): a token of another kind where the right one was: the instance's token 29 bytes long under
+     * File, the folder's 32 bytes long under Add. Both refuse; each kind guard's mutant accepts (noSurvivingMutant).
+     */
+    @Test
+    void aTokenOfAnotherKind_isRefusedByTheKindGuard() {
+        refused(AikenMutants.swap(file(2, at(DESK_A, desk(2), minAda, 0), CLERK, false), DESK_A, AikenEvaluationOrderTest.fill(29, 0x4F)), null);
+        refused(AikenMutants.swap(add(3, 3, 0, folderOut(DESK_A, folder(ALICE, 2), IN, 8), ALICE), folderIdOf(),
+                AikenEvaluationOrderTest.fill(32, 0x77)), null);
     }
 
     @Test

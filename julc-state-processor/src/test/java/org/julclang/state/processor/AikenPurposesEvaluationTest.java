@@ -79,6 +79,8 @@ class AikenPurposesEvaluationTest {
                 // lovelace(amount) (boundary: withdraw_toThePayee_isAccepted's zero withdrawal).
                 "purpose:WITHDRAW: ok__4"));
         AikenMutants.assertNoSurvivor(built, "Staked", true, AikenMutants.vectors(aiken), p -> true, listed);
+        // ADR r12: the spend's instance kind, killed by a deposit with its state token 29 bytes long (aTokenOfAnotherKind_isRefused).
+        AikenMutants.assertKinds(built, "Staked", true, AikenMutants.vectors(aiken), java.util.Set.of("kind:spend: kind.instance"), java.util.Set.of(), List.of());
         // The create's datumFits is one conjunct with the datum's equality since #238 r9 (C29: JuLC's one datumOk local),
         // killed alone by any wrong datum; its size half is no separate mutation point (it was DEAD, F24).
         // F33: the contract code mutated: collect leaving a lovelace unallocated is refused by allocated, accepted without it.
@@ -504,6 +506,16 @@ class AikenPurposesEvaluationTest {
         for (TxOut o : outs) sb.output(o);
         if (mint != null) sb.mint(mint);
         return sb.buildPlutusData();
+    }
+
+    /** ADR r12 (review r3 C20): a deposit whose state token is 29 bytes long wherever it is named: not an instance. */
+    @Test
+    void aTokenOfAnotherKind_isRefused() {
+        long in = minAda + 5_000_000;
+        PlutusData dep = PlutusData.constr(0, ctxOf(K1, 1_000_000, 5_000_000, false));
+        PlutusData ok = spendState(dep, 5_000_000, in, false, null, stateOut(6_000_000, in + 1_000_000));
+        sameWith(PARAMS, ok, true, null);
+        sameWith(PARAMS, AikenMutants.swap(ok, ID, AikenEvaluationOrderTest.fill(29, 0x4F)), false, null);
     }
 
     @Test

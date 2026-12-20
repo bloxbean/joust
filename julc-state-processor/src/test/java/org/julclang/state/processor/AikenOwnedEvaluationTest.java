@@ -68,9 +68,9 @@ class AikenOwnedEvaluationTest {
         // Registry's Release (group below).
         listed.add("spend:Close: ok__3");
         AikenMutants.assertNoSurvivor(built, "Bank", true, AikenMutants.vectors(aiken), p -> true, listed);
-        // Review r3 C20: the object and instance kind guards, each killed by a token of the other kind.
-        AikenMutants.assertKilled(built, "Bank", true, AikenMutants.vectors(aiken), java.util.Set.of(
-                "kind:spend:Deposit: kind.object", "kind:spend:SetLimit: kind.instance"));
+        // Review r3 C20, ADR r12: every kind Bank's guards check, killed on a designated arm by a token of the other kind.
+        AikenMutants.assertKinds(built, "Bank", true, AikenMutants.vectors(aiken), java.util.Set.of(
+                "kind:spend:Deposit: kind.object", "kind:spend:SetLimit: kind.instance"), java.util.Set.of(), List.of());
         AikenMutants.assertGroupKilled(built, "Bank", true, AikenMutants.vectors(aiken), java.util.Set.of(
                 "spend:Close: ok__3",
                 "spend:Close: ok__2"));

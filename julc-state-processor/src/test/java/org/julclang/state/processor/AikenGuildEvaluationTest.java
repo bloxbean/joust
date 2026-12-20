@@ -80,6 +80,12 @@ class AikenGuildEvaluationTest {
                 "spend:Retire: ok__3",
                 "spend:Scrap: ok__3"));
         AikenMutants.assertNoSurvivor(built, "Guild", true, AikenMutants.vectors(aiken), p -> true, listed);
+        // ADR r12: the instance and object kinds killed on SetOpen and LevelUp (aTokenOfAnotherKind_isRefusedByTheKindGuard);
+        // the Holding tag is REDECODE: dropped, LevelUp's `expect Holding_Hero` still refuses an item.
+        AikenMutants.assertKinds(built, "Guild", true, AikenMutants.vectors(aiken), java.util.Set.of(
+                "kind:spend:SetOpen: kind.instance", "kind:spend:LevelUp: kind.object"), java.util.Set.of("kind:spend:LevelUp: kind.holding"),
+                List.of(new AikenMutants.Vector(null, spendObject(PlutusData.constr(3), item(GUILD_A, ALICE, 1),
+                        at(heroId, item(GUILD_A, ALICE, 1), minAda), ALICE))));
         // The contract-masked invariants: each mask broken in the transitions module (recruit makes level 0; forge drops
         // its power bound; transfer drops its level-2 require), (a) refused with the conjunct, (b) accepted without it.
         String lib = "lib/t/aiken/guild/transitions.ak";
@@ -416,6 +422,18 @@ class AikenGuildEvaluationTest {
                 .input(new TxInInfo(A_REF, at(GUILD_A, state, minAda))).output(out);
         if (signer != null) sb.signer(new PubKeyHash(signer));
         return sb.buildPlutusData();
+    }
+
+    /**
+     * ADR r12 (review r3 C20): a token of another kind where the right one was: the instance's token 29 bytes long under
+     * SetOpen, the hero's 32 bytes long under LevelUp. Both refuse; each kind guard's mutant accepts (noSurvivingMutant).
+     */
+    @Test
+    void aTokenOfAnotherKind_isRefusedByTheKindGuard() {
+        PlutusData setOpen = spendGuild(PlutusData.constr(0, PlutusData.constr(0)), guild(true, 0, 1), at(GUILD_A, guild(false, 0, 1), minAda), MASTER);
+        refused(AikenMutants.swap(setOpen, GUILD_A, AikenEvaluationOrderTest.fill(29, 0x4F)), null);
+        PlutusData levelUp = spendObject(PlutusData.constr(3), hero(GUILD_A, ALICE, 1), at(heroId, hero(GUILD_A, ALICE, 2), minAda), ALICE);
+        refused(AikenMutants.swap(levelUp, heroId, AikenEvaluationOrderTest.fill(32, 0x77)), null);
     }
 
     @Test

@@ -112,8 +112,14 @@ class AikenMigrationEvaluationTest {
         // The migration arms: Adopt, the migrating destroy (and the spend's kind guard), and seedNotPrior in the create arm, by
         // its stable id (review r3 C20: its point is a forced local, ok__N, which a text match never selected).
         var scope = AikenMutants.arms("mint:Adopt", "spend:Upgrade").or(p -> p.equals("mint:CreateInstance: seedNotPrior"));
-        // The spend's instance-kind guard, killed by an upgrade whose state token is 29 bytes (an object's length).
-        AikenMutants.assertKilled(elder, "Elder", true, AikenMutants.vectors(elderAiken), java.util.Set.of("kind:spend: kind.instance"));
+        // ADR r12: each spend's instance-kind guard, killed by a spend whose state token is 29 bytes (an object's length):
+        // Elder's upgrade, Heir's bump, Drifter's upgrade, Settler's increment.
+        AikenMutants.assertKinds(elder, "Elder", true, AikenMutants.vectors(elderAiken), java.util.Set.of("kind:spend: kind.instance"), java.util.Set.of(), List.of());
+        AikenMutants.assertKinds(heir, "Heir", true, AikenMutants.vectors(heirAiken), java.util.Set.of("kind:spend: kind.instance"),
+                java.util.Set.of(), List.of(), "elder");
+        AikenMutants.assertKinds(drifter, "Drifter", true, AikenMutants.vectors(drifterAiken), java.util.Set.of("kind:spend: kind.instance"), java.util.Set.of(), List.of());
+        AikenMutants.assertKinds(settler, "Settler", true, AikenMutants.vectors(settlerAiken), java.util.Set.of("kind:spend: kind.instance"),
+                java.util.Set.of(), List.of(), "drifter");
         AikenMutants.assertKilled(heir, "Heir", true, AikenMutants.vectors(heirAiken), java.util.Set.of("mint:CreateInstance: seedNotPrior"), "elder");
         AikenMutants.assertKilled(settler, "Settler", true, AikenMutants.vectors(settlerAiken), java.util.Set.of("mint:CreateInstance: seedNotPrior"),
                 "drifter");
@@ -484,6 +490,32 @@ class AikenMigrationEvaluationTest {
         if (!mint.isEmpty()) sb.mint(mint);
         if (successorOut != null) sb.output(successorOut);
         return sb.buildPlutusData();
+    }
+
+    /**
+     * ADR r12 (review r3 C20): Heir's, Drifter's and Settler's spends check the instance kind first, as JuLC's
+     * {@code isInstanceToken(id) && on<Call>(…)}: each accepted spend, its state token 29 bytes long wherever it is named
+     * (an object's length), refused by both.
+     */
+    @Test
+    void eachSpend_takesOnlyAnInstanceToken() {
+        byte[] id = instanceId(OWN);
+        byte[] asObject = AikenEvaluationOrderTest.fill(29, 0x4F);
+        PlutusData hs = heirState(ADMIN, 3, 5);
+        PlutusData bump = ScriptContextTestBuilder.spending(OWN, hs).redeemer(PlutusData.constr(0)).validRange(window())
+                .input(new TxInInfo(OWN, at(HEIR, id, hs, IN))).output(at(HEIR, id, heirState(ADMIN, 4, 5), IN))
+                .signer(new PubKeyHash(ADMIN)).buildPlutusData();
+        same(heirJulc, heirAiken, heirParams(1), bump, true, true);
+        same(heirJulc, heirAiken, heirParams(1), AikenMutants.swap(bump, id, asObject), false, true);
+        PlutusData next = PlutusData.constr(0, b(ADMIN), i(3));
+        PlutusData drifted = drift(stakedAt(SETTLER, id, next, IN), 1, -1, ADMIN);
+        same(drifterJulc, drifterAiken, DRIFTER_PARAMS, AikenMutants.swap(drifted, PRIOR_ID, asObject), false, true);
+        PlutusData ss = PlutusData.constr(0, b(ADMIN), i(3));
+        PlutusData inc = ScriptContextTestBuilder.spending(OWN, ss).redeemer(PlutusData.constr(0)).validRange(window())
+                .input(new TxInInfo(OWN, stakedAt(SETTLER, id, ss, IN))).output(stakedAt(SETTLER, id, PlutusData.constr(0, b(ADMIN), i(4)), IN))
+                .buildPlutusData();
+        same(settlerJulc, settlerAiken, SETTLER_PARAMS, inc, true, true);
+        same(settlerJulc, settlerAiken, SETTLER_PARAMS, AikenMutants.swap(inc, id, asObject), false, true);
     }
 
     @Test

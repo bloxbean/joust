@@ -670,6 +670,27 @@ class AikenKeysEvaluationTest {
 
     // ------------------------------------------------------------------ SetOpen: the instance
 
+    /**
+     * ADR r12 (review r3 C20): a token of another kind where the right one was: the instance's token 29 bytes long under
+     * SetOpen, the note's 32 bytes long under Bump, the head's 32 bytes long under Link. Both refuse; each kind guard's
+     * mutant accepts (noSurvivingMutant).
+     */
+    @Test
+    void aTokenOfAnotherKind_isRefusedByTheKindGuard() {
+        TxOut st = keysState(true);
+        PlutusData so = PlutusData.constr(K_SET_OPEN, PlutusData.constr(0));
+        PlutusData setOpen = spend(nodeTx(st, so).with(t -> { t.outputs.add(keysState(false)); t.signers.add(ADMIN); }), st, so);
+        refused(AikenMutants.swap(setOpen, INSTANCE, AikenEvaluationOrderTest.fill(29, 0x4F)), (String[]) null);
+        TxOut in = noteAt(note(ALICE, 5), minAda + 2);
+        PlutusData bump = PlutusData.constr(K_BUMP);
+        PlutusData bumped = spend(nodeTx(in, bump).with(t -> { t.outputs.add(noteAt(note(ALICE, 6), minAda + 2)); t.signers.add(ALICE); }), in, bump);
+        refused(AikenMutants.swap(bumped, NOTE_ID, AikenEvaluationOrderTest.fill(32, 0x77)), (String[]) null);
+        Tx tx = registerTx(0).with(t -> t.redeemers.put(new ScriptPurpose.Minting(PID), registerOk()));
+        TxOut head = tx.inputs.get(0).resolved();
+        refused(AikenMutants.swap(spendAt(ANCHOR, tx, head, PlutusData.constr(K_LINK)), HEAD_TOK, AikenEvaluationOrderTest.fill(32, 0x77)),
+                (String[]) null);
+    }
+
     @Test
     void setOpen_byTheAdmin() {
         TxOut in = keysState(true);
@@ -735,6 +756,20 @@ class AikenKeysEvaluationTest {
                 "spend:Tear: ok__3"));
         AikenMutants.assertGroupKilled(built, "Keys", true, AikenMutants.vectors(aiken),
                 java.util.Set.of("mint:Jot: ok__3"), AikenMutants.lenientSharedStateIn("InitJot {"));
+        // ADR r12: the instance, object and key kinds, killed on SetOpen, Bump and Link (aTokenOfAnotherKind_isRefusedByTheKindGuard);
+        // the node and Holding tags are REDECODE: dropped, Touch's and Bump's sealed expects still refuse a head, a retired
+        // node and a note token over a keyed node.
+        TxOut head = handleHead(new byte[0], 0);
+        TxOut ret = at(BOB_TOK, retired(H_RETIRED, new byte[0], 0, BOBH), minAda);
+        TxOut odd = at(NOTE_ID, node(H_NODE, new byte[0], 0, handle(ALICE, BOBH, vk(CAROL), 0)), minAda);
+        PlutusData r = touch(used(BOBH, 3));
+        PlutusData bump = PlutusData.constr(K_BUMP);
+        AikenMutants.assertKinds(built, "Keys", true, AikenMutants.vectors(aiken), java.util.Set.of(
+                "kind:spend:SetOpen: kind.instance", "kind:spend:Bump: kind.object", "kind:spend:Link: kind.keyed"),
+                java.util.Set.of("kind:spend:Touch: kind.node", "kind:spend:Bump: kind.holding"), List.of(
+                        new AikenMutants.Vector(null, spend(touchTx(head, r, head), head, r)),
+                        new AikenMutants.Vector(null, spend(touchTx(ret, r, ret), ret, r)),
+                        new AikenMutants.Vector(null, spend(nodeTx(odd, bump).with(t -> t.signers.add(ALICE)), odd, bump))));
         AikenMutants.assertGroupKilled(built, "Keys", true, AikenMutants.vectors(aiken), java.util.Set.of(
                 "spend:Tear: ok__3",
                 "spend:Tear: ok__2"));

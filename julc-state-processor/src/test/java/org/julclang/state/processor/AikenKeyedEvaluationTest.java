@@ -1027,6 +1027,24 @@ class AikenKeyedEvaluationTest {
         }), bRet, link()));
     }
 
+    /**
+     * ADR r12 (review r3 C20): a token of another kind where the right one was: the instance's token 29 bytes long under
+     * SetOpen, the head's 32 bytes long under Link. Both refuse; each kind guard's mutant accepts (noSurvivingMutant).
+     */
+    @Test
+    void aTokenOfAnotherKind_isRefusedByTheKindGuard() {
+        TxOut in = stateOut(true);
+        PlutusData r = PlutusData.constr(SET_OPEN, PlutusData.constr(0));
+        PlutusData setOpen = spend(nodeTx(in, r).with(t -> { t.outputs.add(stateOut(false)); t.signers.add(ADMIN); }), in, r);
+        refused(AikenMutants.swap(setOpen, INSTANCE, AikenEvaluationOrderTest.fill(29, 0x4F)));
+        TxOut eHead = at(E_HEAD_TOK, head(E_HEAD, new byte[0], 0), minAda);
+        PlutusData link = spendAt(ANCHOR, new Tx().with(t -> {
+            t.inputs.add(new TxInInfo(ANCHOR, eHead));
+            t.redeemers.put(new ScriptPurpose.Minting(PID), claim(NAME, 1, List.of(BOB), 1, ctx(ALICE, 0, 0)));
+        }), eHead, link());
+        refused(AikenMutants.swap(link, E_HEAD_TOK, AikenEvaluationOrderTest.fill(32, 0x77)));
+    }
+
     @Test
     void setOpen_byTheAdmin() {
         TxOut in = stateOut(true);
@@ -1300,6 +1318,13 @@ class AikenKeyedEvaluationTest {
                 "mint:Insert_grant: ok__3",
                 // release pays ctx.balance to the owner, and ctxOk pins ctx.balance to the input's lovelace (received is 0).
                 "spend:Release: ok__4"));
+        // ADR r12: the instance and key kinds, killed on SetOpen and Link (aTokenOfAnotherKind_isRefusedByTheKindGuard); the
+        // node tag is REDECODE: dropped, Change's sealed expect still refuses a retired ballot and a ballot head.
+        PlutusData change = PlutusData.constr(CHANGE, i(7));
+        TxOut bRet = at(keyId(INSTANCE, T_BALLOT, ALICE), retired(B_RETIRED, new byte[0], 0, ALICE), minAda);
+        AikenMutants.assertKinds(traced, "Registry", true, AikenMutants.vectors(aiken), java.util.Set.of(
+                "kind:spend:SetOpen: kind.instance", "kind:spend:Link: kind.keyed"), java.util.Set.of("kind:spend:Change: kind.node"), List.of(
+                        new AikenMutants.Vector(null, spend(nodeTx(bRet, change).with(t -> t.signers.add(ALICE)), bRet, change))));
         // The checks those reasons lean on, removed together, are killed (F21/F22).
         AikenMutants.assertGroupKilled(traced, "Registry", true, AikenMutants.vectors(aiken), java.util.Set.of(
                 "mint:Remove_Entry: ok__1", "mint:Remove_Entry: ok__5",

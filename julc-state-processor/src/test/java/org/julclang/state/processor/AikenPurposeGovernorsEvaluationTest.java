@@ -60,6 +60,8 @@ class AikenPurposeGovernorsEvaluationTest {
     /** D10: every generated conjunct of Rewarder's validator is killed by a vector here, but the listed DEAD ones. */
     @AfterAll
     static void noSurvivingMutant() throws Exception {
+        // ADR r12: the spend's instance kind, killed by bump with its state token 29 bytes long (aTokenOfAnotherKind_isRefused).
+        AikenMutants.assertKinds(built, "Rewarder", true, AikenMutants.vectors(aiken), java.util.Set.of("kind:spend: kind.instance"), java.util.Set.of(), List.of());
         AikenMutants.assertNoSurvivor(built, "Rewarder", true, AikenMutants.vectors(aiken), p -> true, java.util.Set.of(
                 // collect returns Sends.of(payee, lovelace(amount)), whose total is lovelace(amount) for every amount
                 // (boundary: withdraw_markerAmountAndSends_eachAlone's amounts 0 and -1, refused alike elsewhere).
@@ -488,6 +490,17 @@ class AikenPurposeGovernorsEvaluationTest {
                 .output(stateAt(5, minAda)).buildPlutusData(), true);
         refused(KEY, ScriptContextTestBuilder.spending(own, d).redeemer(PlutusData.constr(0)).input(new TxInInfo(own, in))
                 .output(stateAt(4, minAda)).buildPlutusData(), (String) null);
+    }
+
+    /** ADR r12 (review r3 C20): bump with its state token 29 bytes long wherever it is named: not an instance. */
+    @Test
+    void aTokenOfAnotherKind_isRefused() {
+        TxOutRef own = new TxOutRef(new org.julclang.ledger.TxId(AikenEvaluationOrderTest.fill(32, 0x2B)), BigInteger.ZERO);
+        PlutusData d = PlutusData.constr(0, i(4));
+        PlutusData bump = ScriptContextTestBuilder.spending(own, d).redeemer(PlutusData.constr(0)).input(new TxInInfo(own, stateAt(4, minAda)))
+                .output(stateAt(5, minAda)).buildPlutusData();
+        same(KEY, bump, true);
+        refused(KEY, AikenMutants.swap(bump, ID, AikenEvaluationOrderTest.fill(29, 0x4F)), null);
     }
 
     /** A withdraw of {@code amount} with its marker, the withdrawn balance, the ctx's balance and the payee's output. */
