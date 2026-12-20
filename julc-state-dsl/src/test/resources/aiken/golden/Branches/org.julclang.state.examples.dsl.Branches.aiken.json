@@ -1,0 +1,37 @@
+{
+  "schema": "joust.aiken.binding/1",
+  "contract": "org.julclang.state.examples.dsl.Branches",
+  "source": "Branches.jsc",
+  "module": "org/julclang/state/examples/dsl/branches",
+  "modules": {"types": "org/julclang/state/examples/dsl/branches/types", "transitions": "org/julclang/state/examples/dsl/branches/transitions"},
+  "files": {"types.ak": "a56c8dc62a5c65bf68c8c6d9d3b1cf0698fcf1d82ceaa7ea7630f9829c73dbf2", "transitions.ak": "646f4cefb8104d5a38512c2c5042a18eb7d284a137931d2f0f0ed89a8d436f36"},
+  "types": {
+    "BigInteger": "Int",
+    "Branches.Outcome": "Outcome",
+    "Branches.State": "State",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "byte[]": "ByteArray"
+  },
+  "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "n", "aiken": "n", "type": "Int"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Branches.State", "type": "State"}},
+    {"method": "settle", "kind": "action", "function": "settle",
+     "params": [{"java": "s__", "javaType": "Branches.State", "aiken": "state", "type": "State"}, {"java": "to", "javaType": "byte[]", "aiken": "to", "type": "ByteArray"}, {"java": "x", "javaType": "BigInteger", "aiken": "x", "type": "Int"}],
+     "hasCtx": false, "returns": {"kind": "outcome", "javaType": "Branches.Outcome", "type": "Outcome"}},
+    {"method": "grade", "kind": "action", "function": "grade",
+     "params": [{"java": "s__", "javaType": "Branches.State", "aiken": "state", "type": "State"}, {"java": "x", "javaType": "BigInteger", "aiken": "x", "type": "Int"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Branches.State", "type": "State"}},
+    {"method": "walk", "kind": "action", "function": "walk",
+     "params": [{"java": "s__", "javaType": "Branches.State", "aiken": "state", "type": "State"}, {"java": "x", "javaType": "BigInteger", "aiken": "x", "type": "Int"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Branches.State", "type": "State"}},
+    {"method": "power", "kind": "action", "function": "power",
+     "params": [{"java": "s__", "javaType": "Branches.State", "aiken": "state", "type": "State"}, {"java": "e", "javaType": "BigInteger", "aiken": "e", "type": "Int"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Branches.State", "type": "State"}}
+  ]
+}

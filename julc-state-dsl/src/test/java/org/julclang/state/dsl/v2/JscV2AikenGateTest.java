@@ -1,0 +1,354 @@
+package org.julclang.state.dsl.v2;
+
+import org.julclang.state.dsl.JscException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * ADR-0026 D9 (M1): the Aiken backend's gate. Every feature outside M1 is refused with JSC1400 at its site, naming the
+ * milestone that ports it; a {@code java:} import is JSC1402; nothing is ever built with JuLC instead (I7).
+ */
+class JscV2AikenGateTest {
+
+    static JscException refusal(String fileName) {
+        String id = Examples.DIR + fileName;
+        String text = Examples.files().get(id);
+        assertNotNull(text, id);
+        return assertThrows(JscException.class, () -> JscV2.lowerAiken(text, fileName, id, Examples.modules(), JavaLibraries.NONE));
+    }
+
+    /** The examples outside M1, each refused at the first feature the gate meets (file:line:col, the feature, the milestone). */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "Armory.jsc     | 11:9  | an owned type (Vault)                        | M3",
+            "Bounds.jsc     | 9:1   | a BigMap (BigMap<Bytes, Int>)                | M4",
+            "Coins.jsc      | 10:1  | the contract option assetSlots               | M2",
+            "Council.jsc    | 8:3   | params (Config)                              | M2",
+            "CounterV1.jsc  | 23:3  | the modifier migrates (on upgrade)           | M3",
+            "CounterV2.jsc  | 1:1   | importing a contract                         | M2",
+            "Crowdfund.jsc  | 8:1   | an inline Map (Map<Key, Int>)                | M2",
+            "fees.jsc       | 1:1   | a .jsc library                               | M4",
+            "Shop.jsc       | 1:1   | importing a .jsc library (fees.jsc)          | M4",
+            "Ferry.jsc      | 53:3  | an invariant (cap)                           | M2",
+            "Inbox.jsc      | 14:1  | the ledger type Address                      | M2",
+            "Jar.jsc        | 13:3  | the modifier batched (on tip)                | M3",
+            "Pot.jsc        | 15:3  | the modifier receives (on collect)           | M2",
+            "StakedQueue.jsc| 8:1   | the contract option stakeSelf                | M3",
+            "StdBytes.jsc   | 38:37 | std/bits's andBytes                          | M2",
+            "Keys.jsc       | 77:3  | an invariant (fewUses)                       | M2",
+    })
+    void featuresOutsideM1AreRefusedAtTheirSite(String file, String at, String feature, String milestone) {
+        var e = refusal(file);
+        assertEquals("JSC1400", e.code, e.format(file));
+        String f = e.format(file);
+        assertTrue(f.startsWith(file + ":" + at + ": error[JSC1400]: " + feature), f);
+        assertTrue(f.contains("is not supported by the Aiken backend yet (ADR-0026 " + milestone + "); build with onchain = julc"), f);
+    }
+
+    @Test
+    void expModIsRefusedWhateverTheMilestone() {
+        // The support library has no exp_mod: Aiken v1.1.23 has no ExpModInteger builtin (coordinator decision, R11).
+        var e = refusal("StdMath.jsc");
+        assertEquals("JSC1400", e.code, e.format("StdMath.jsc"));
+        assertTrue(e.format("StdMath.jsc").startsWith("StdMath.jsc:25:27: error[JSC1400]: expMod is not supported by the Aiken backend:"
+                + " Aiken v1.1.23 has no ExpModInteger builtin, and a loop cannot match its cost; build with onchain = julc"), e.format("StdMath.jsc"));
+    }
+
+    static JscException refused(String members) {
+        return assertThrows(JscException.class, () -> JscV2.lowerAiken(JscV2CheckerTest.contract(members), "T.jsc"));
+    }
+
+    @Test
+    void anEventIsRefused() {
+        var e = refused("  action a() {\n    emit(Tipped { by: caller })\n    return state\n  }\n  event Tipped { by: Key }");
+        assertEquals("JSC1400", e.code, e.format("T.jsc"));
+        assertTrue(e.getMessage().contains("(ADR-0026 M2)"), e.getMessage());
+    }
+
+    // ------------------------------------------------------------------ size and depth (C19, C25, C26, C27)
+
+    /** A contract {@code name} in package {@code t.lim} whose action {@code go(z)} has {@code body} (open when it pays). */
+    static String contract(String name, List<String> body, boolean open) {
+        var src = new StringBuilder("jsc 1\npackage t.lim\ncontract ").append(name).append(" {\n")
+                .append("  state { owner: Key, n: Int }\n  init() { return { owner: caller, n: 0 } }\n")
+                .append("  action go(z: Int)").append(open ? " open" : "").append(" {\n");
+        for (String l : body) src.append("    ").append(l).append("\n");
+        return src.append("    return { ...state, n: z }\n  }\n}\n").toString();
+    }
+
+    /** {@code if z == 0} and {@code n} else-ifs; every {@code every}-th condition (from the first) divides by z (0: none). */
+    static String chain(String name, int n, int every) {
+        var b = new ArrayList<String>(List.of("if z == 0 { require(true, \"zero\") }"));
+        for (int i = 0; i < n; i++)
+            b.add("else if " + (every > 0 && i % every == 0 ? "1 / z == " : "z == ") + (i + 2) + " { require(true, \"ok\") }");
+        b.add("else { require(true, \"none\") }");
+        return contract(name, b, false);
+    }
+
+    /** {@code z - (z - (… z))}, {@code parens} deep. */
+    static String nested(int parens) {
+        String e = "z";
+        for (int i = 0; i < parens; i++) e = "z - (" + e + ")";
+        return e;
+    }
+
+    /**
+     * A chain of {@code levels} dividing conditions with empty arms (each nests one level, with two statements), whose
+     * last arm checks {@link #nested} ({@code parens} deep).
+     */
+    static String deep(String name, int levels, int parens) {
+        var b = new ArrayList<String>(List.of("if z == 0 { require(true, \"zero\") }"));
+        for (int i = 0; i < levels; i++) b.add("else if 1 / z == " + (i + 2) + " { }");
+        b.add("else { require(" + nested(parens) + " != 7, \"p\") }");
+        return contract(name, b, false);
+    }
+
+    /** {@code n} checks in a row. */
+    static String requires(String name, int n) {
+        var b = new ArrayList<String>();
+        for (int i = 0; i < n; i++) b.add("require(z != " + i + ", \"test\")");
+        return contract(name, b, false);
+    }
+
+    /** {@code n} payouts in a row (two statements each). */
+    static String pays(String name, int n) {
+        return contract(name, java.util.Collections.nCopies(n, "pay(state.owner, z)"), true);
+    }
+
+    /** The largest program at each limit: the generated function is exactly at it (JscV2AikenCompileTest runs them). */
+    static Map<String, String> atTheLimits() {
+        var m = new LinkedHashMap<String, String>();
+        m.put("Deep.jsc", deep("Deep", 113, AikenEmitter.MAX_GROUPING));                  // depth 128, 12 parentheses
+        m.put("Flat.jsc", chain("Flat", AikenEmitter.MAX_BRANCHES - 1, 0));             // 200 branches
+        m.put("Mixed.jsc", chain("Mixed", AikenEmitter.MAX_BRANCHES - 1, 20));          // 200 branches, 10 dividing
+        m.put("Reqs.jsc", requires("Reqs", AikenEmitter.MAX_STATEMENTS));                // 250 statements
+        m.put("Pays.jsc", pays("Pays", AikenEmitter.MAX_STATEMENTS / 2));               // 250 statements
+        m.put("Nested.jsc", nestedChains("Nested", 5, AikenEmitter.MAX_BRANCHES / 5));  // 200 branches over 5 nested chains
+        return m;
+    }
+
+    static JscException tooBig(String src) {
+        return assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "Lim.jsc"));
+    }
+
+    static int line(JscException e) {
+        return Integer.parseInt(e.format("Lim.jsc").split(":")[1]);
+    }
+
+    @Test
+    void programsAtTheLimitsLower() {
+        atTheLimits().forEach((f, src) -> assertDoesNotThrow(() -> JscV2.lowerAiken(src, f), f));
+    }
+
+    @Test
+    void nestingDeeperThanTheLimitIsRefusedWhereItIsFirstCrossed() {
+        // C19: Aiken v1.1.23 overflows its stack on deep nesting (603 levels), so the backend refuses deeper than 128.
+        var e = tooBig(deep("Lim", 114, AikenEmitter.MAX_GROUPING));
+        assertEquals("JSC1400", e.code);
+        assertTrue(e.format("Lim.jsc").contains("error[JSC1400]: nesting too deep for the Aiken backend: 129 > 128"), e.format("Lim.jsc"));
+        // C27: at the statement where the limit is first crossed, not one after it: 150 dividing levels and then a check
+        // on another line; the 126th level's condition is on line 7 + 126.
+        String src = chain("Lim", 150, 1).replace("    return { ...state", "    require(z != 5, \"late\")\n    return { ...state");
+        e = tooBig(src);
+        assertTrue(e.format("Lim.jsc").contains("nesting too deep"), e.format("Lim.jsc"));
+        assertTrue(line(e) > 7 && line(e) <= 7 + 128, e.format("Lim.jsc"));
+    }
+
+    @Test
+    void parenthesesDeeperThanTheLimitAreRefused() {
+        // Aiken v1.1.23 parses nested parentheses in exponential time (20 levels: 28.6 s); a one-operator chain stays flat.
+        var e = tooBig(contract("Lim", List.of("require(" + nested(AikenEmitter.MAX_GROUPING + 1) + " != 7, \"p\")"), false));
+        String f = e.format("Lim.jsc");
+        assertEquals("JSC1400", e.code, f);
+        assertTrue(f.contains("too large for the Aiken backend: " + (AikenEmitter.MAX_GROUPING + 1) + " levels of parentheses in one expression > "
+                + AikenEmitter.MAX_GROUPING), f);
+        var terms = new ArrayList<String>();
+        for (int i = 0; i < 500; i++) terms.add("z != " + i);
+        assertDoesNotThrow(() -> JscV2.lowerAiken(contract("Lim", List.of("require(" + String.join(" && ", terms) + ", \"b\")",
+                "require(" + String.join(" + ", java.util.Collections.nCopies(500, "z")) + " != 7, \"a\")"), false), "Lim.jsc"));
+    }
+
+    @Test
+    void aChainLongerThanTheLimitIsRefusedAtItsFirstBranchPastIt() {
+        // C25: Aiken folds a flat chain into nested conditionals (crashes from 1,250 branches; mixed from 1,000).
+        for (String src : List.of(chain("Lim", AikenEmitter.MAX_BRANCHES, 0), chain("Lim", AikenEmitter.MAX_BRANCHES, 20), chain("Lim", 6000, 1))) {
+            var e = tooBig(src);
+            String f = e.format("Lim.jsc");
+            assertEquals("JSC1400", e.code, f);
+            assertTrue(f.contains("if/else-if branches in one function > " + AikenEmitter.MAX_BRANCHES), f);
+            assertEquals(7 + AikenEmitter.MAX_BRANCHES, line(e), f);
+        }
+        // E13 (review r5): the budget is the function's, its chains summed: five nested chains of 199 (995 branches)
+        // are refused in the second chain (which starts on line 7 + 199), at its second branch: the 201st.
+        var e = tooBig(nestedChains("Lim", 5, 199));
+        String f = e.format("Lim.jsc");
+        assertTrue(f.contains("if/else-if branches in one function > " + AikenEmitter.MAX_BRANCHES), f);
+        assertEquals(7 + 199 + 1, line(e), f);
+        assertDoesNotThrow(() -> JscV2.lowerAiken(nestedChains("Lim", 5, 40), "Lim.jsc"));
+    }
+
+    /**
+     * {@code levels} chains, each of {@code n} branches, each in the last arm of the one before (one branch per line: the
+     * outer chain's branches on lines 7…, then the next chain's).
+     */
+    static String nestedChains(String name, int levels, int n) {
+        var b = new ArrayList<String>();
+        for (int l = 0; l < levels; l++) {
+            int base = 1000 * l;
+            b.add((l == 0 ? "" : "else { ") + "if z == " + base + " { require(true, \"c" + l + "\") }");
+            for (int i = 1; i < n; i++) b.add("else if z == " + (base + i) + " { require(true, \"c" + l + "\") }");
+        }
+        b.add("else { require(true, \"none\") }" + " }".repeat(levels - 1));
+        return contract(name, b, false);
+    }
+
+    @Test
+    void aFunctionWithMoreStatementsThanTheLimitIsRefused() {
+        // C26: a run of checks (crashes from 1,100) or payouts (from 750, two statements each) overflows Aiken's stack.
+        var e = tooBig(requires("Lim", AikenEmitter.MAX_STATEMENTS + 1));
+        String f = e.format("Lim.jsc");
+        assertEquals("JSC1400", e.code, f);
+        assertTrue(f.contains("too large for the Aiken backend: " + (AikenEmitter.MAX_STATEMENTS + 1) + " statements in one function > "
+                + AikenEmitter.MAX_STATEMENTS), f);
+        assertEquals(7 + AikenEmitter.MAX_STATEMENTS, line(e), f);
+        e = tooBig(pays("Lim", AikenEmitter.MAX_STATEMENTS / 2 + 1));
+        assertTrue(e.format("Lim.jsc").contains("statements in one function > " + AikenEmitter.MAX_STATEMENTS), e.format("Lim.jsc"));
+    }
+
+    @Test
+    void anEventDeclarationIsRefusedWithoutAnEmit() {
+        // C10: declared events are the checker's Event enum; with no emit statement they once passed the gate.
+        String src = """
+                jsc 1
+                package t
+                contract Probe {
+                  state { n: Int, ev: Event }
+                  event Ping { i: Int }
+                  init() { return { n: 0, ev: Ping { i: 0 } } }
+                  action add(z: Int) { return { n: z, ev: Ping { i: z } } }
+                }
+                """;
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "Probe.jsc"));
+        assertEquals("JSC1400", e.code, e.format("Probe.jsc"));
+        assertTrue(e.format("Probe.jsc").startsWith("Probe.jsc:5:9: error[JSC1400]: events (event Ping) is not supported by the Aiken backend yet (ADR-0026 M2)"),
+                e.format("Probe.jsc"));
+    }
+
+    @Test
+    void aDeclaredEnumNamedEventIsNotAnEvent() {
+        // Without events, a contract may declare its own enum Event: an ordinary enum, built by the Aiken backend.
+        var a = JscV2.lowerAiken("""
+                jsc 1
+                package t
+                enum Event { Ping { i: Int }, Pong }
+                contract Probe {
+                  state { n: Int, ev: Event }
+                  init() { return { n: 0, ev: Pong } }
+                  action add(z: Int) { return { n: z, ev: Ping { i: z } } }
+                }
+                """, "Probe.jsc");
+        assertTrue(a.typesAk().contains("pub type Event {"), a.typesAk());
+    }
+
+    @Test
+    void aQuorumIsRefusedAtItsMethod() {
+        String src = """
+                jsc 1
+                package t
+                contract Q {
+                  state { members: List<Key>, need: Int, n: Int }
+                  init(members: List<Key>) { return { members, need: 1, n: 0 } }
+                  action a() quorum members need { return { ...state, n: n + 1 } }
+                }
+                """;
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "Q.jsc"));
+        assertEquals("JSC1400", e.code, e.format("Q.jsc"));
+        assertTrue(e.format("Q.jsc").startsWith("Q.jsc:6:3: error[JSC1400]: the modifier quorum (on a)"), e.format("Q.jsc"));
+        assertTrue(e.getMessage().contains("(ADR-0026 M2)"), e.getMessage());
+    }
+
+    @Test
+    void aJavaImportIsJsc1402AtItsCall() {
+        String src = """
+                jsc 1
+                package t
+                import { twice } from "java:com.acme.L"
+                contract J {
+                  state { owner: Key, n: Int }
+                  init() { return { owner: caller, n: 0 } }
+                  action a(x: Int) { return { ...state, n: twice(x) } }
+                }
+                """;
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "J.jsc", null, JscModules.NONE, Examples.JAVA));
+        assertEquals("JSC1402", e.code, e.format("J.jsc"));
+        assertTrue(e.format("J.jsc").startsWith("J.jsc:7:"), e.format("J.jsc"));
+        assertTrue(e.getMessage().contains("java: library's Java body has no Aiken twin (ADR-0026 D8)"), e.getMessage());
+        // The JuLC lowering of the same file is unaffected.
+        assertNotNull(JscV2.lower(src, "J.jsc", null, JscModules.NONE, Examples.JAVA).java());
+    }
+
+    @Test
+    void anUncalledJavaImportIsJsc1402AtTheFileStart() {
+        String src = """
+                jsc 1
+                package t
+                import { twice } from "java:com.acme.L"
+                contract J {
+                  state { owner: Key, n: Int }
+                  init() { return { owner: caller, n: twice(1) } }
+                }
+                """;
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "J.jsc", null, JscModules.NONE, Examples.JAVA));
+        assertEquals("JSC1402", e.code);
+    }
+
+    @Test
+    void aReservedTypeNameIsRefused() {
+        String src = """
+                jsc 1
+                package t
+                type Redeemer = { n: Int }
+                contract T {
+                  state { owner: Key, l: Redeemer }
+                  init() { return { owner: caller, l: Redeemer { n: 0 } } }
+                }
+                """;
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "T.jsc"));
+        assertEquals("JSC1400", e.code);
+        assertTrue(e.getMessage().contains("the type name 'Redeemer'"), e.getMessage());
+        assertNotNull(JscV2.lower(src, "T.jsc").java(), "JuLC builds it");
+    }
+
+    @Test
+    void theM1ContractsPass() throws Exception {
+        for (String n : JscV2AikenEmitterTest.M1) {
+            String id = Examples.DIR + n + ".jsc";
+            assertNotNull(JscV2.lowerAiken(Examples.files().get(id), n + ".jsc", id, Examples.modules(), JavaLibraries.NONE), n);
+        }
+    }
+
+    /** Exactly the M1 contracts of the examples pass the gate; every other one is refused with a JSC14xx code. */
+    @Test
+    void everyOtherExampleIsRefusedWithABackendCode() {
+        int refused = 0;
+        for (var e : Examples.files().entrySet()) {
+            String file = e.getKey().substring(e.getKey().lastIndexOf('/') + 1);
+            String name = file.replace(".jsc", "");
+            if (JscV2AikenEmitterTest.M1.contains(name)) continue;
+            if (Examples.importsJava(e.getValue())) continue;   // needs the certifier: aJavaImportIsJsc1402AtItsCall
+            var x = assertThrows(JscException.class, () -> JscV2.lowerAiken(e.getValue(), file, e.getKey(), Examples.modules(), JavaLibraries.NONE),
+                    file);
+            assertTrue(x.code.startsWith("JSC14"), x.format(file));
+            refused++;
+        }
+        assertTrue(refused > 50, "refused: " + refused);
+    }
+}

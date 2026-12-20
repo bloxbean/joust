@@ -1,0 +1,30 @@
+{
+  "schema": "joust.aiken.binding/1",
+  "contract": "org.julclang.state.examples.dsl.Oracle",
+  "source": "Oracle.jsc",
+  "module": "org/julclang/state/examples/dsl/oracle",
+  "modules": {"types": "org/julclang/state/examples/dsl/oracle/types", "transitions": "org/julclang/state/examples/dsl/oracle/transitions"},
+  "files": {"types.ak": "24b73f98fa012775b7f070c28baad2b553e6cb15593418f1d5ded1d91e924358", "transitions.ak": "c96073281a4c7b30c0c78e71d7b20380e8a277483d88733f3e40f6baed243c51"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "Oracle.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "variants": [],
+  "fields": {
+    "State": [{"name": "publisher", "aiken": "publisher", "type": "ByteArray"}, {"name": "price", "aiken": "price", "type": "Int"}, {"name": "updatedAt", "aiken": "updated_at", "type": "Int"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "price", "javaType": "BigInteger", "aiken": "price", "type": "Int"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Oracle.State", "type": "State"}},
+    {"method": "post", "kind": "action", "function": "post",
+     "params": [{"java": "s__", "javaType": "Oracle.State", "aiken": "state", "type": "State"}, {"java": "newPrice", "javaType": "BigInteger", "aiken": "new_price", "type": "Int"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Oracle.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Oracle.State", "aiken": "state", "type": "State"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ]
+}
