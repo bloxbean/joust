@@ -71,6 +71,13 @@ class JoustAikenScriptTest {
             assertTrue(r.getOutput().contains("the Aiken compiler is required"), bad + ": " + r.getOutput());
             assertTrue(r.getOutput().contains(bad.equals("broken") ? "--version exited with 3" : "not the pinned v1.1.23"), bad + ": " + r.getOutput());
         }
+        // #234 review C22: one predicate, case-insensitive, from -P or -D (the Gradle property wins).
+        assertTrue(runner("compileJava", "-Pjoust.aiken=tools/rc", "-Pjoust.aiken.required= TRUE ").buildAndFail().getOutput()
+                .contains("the Aiken compiler is required"));
+        assertTrue(runner("compileJava", "-Pjoust.aiken=tools/rc", "-Djoust.aiken.required=True").buildAndFail().getOutput()
+                .contains("the Aiken compiler is required"));
+        assertEquals(TaskOutcome.SKIPPED, runner("compileJava", "-Pjoust.aiken=tools/rc", "-Pjoust.aiken.required=FALSE",
+                "-Djoust.aiken.required=true").build().task(":compileJava").getOutcome());
         // Not required: the module is skipped with a notice.
         // (-P...=false: the test JVM's -Djoust.aiken.required=true can reach TestKit's daemon, and the script reads it.)
         BuildResult skipped = runner("compileJava", "-Pjoust.aiken=tools/rc", "-Pjoust.aiken.required=false").build();
