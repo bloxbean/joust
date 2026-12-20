@@ -93,19 +93,73 @@ pub fn not_own_script(a: Address, policy: ByteArray) -> Bool {
   }
 }
 
-/// A checked input: a credential's hash has 28 bytes. JuLC twin: `AddressAdapter.credentialOk` (its tags and field
-/// counts are checked by the validator's decoding).
+// ---- checked inputs, decided on the data (review r1 on #236, M1)
+//
+// As the JuLC twin, on the data itself, not by matching the typed value: a params value (the validator's parameter,
+// which Aiken does not validate) or a read state may hold any constructor, and a `when` on the typed value takes its
+// last clause for any other tag and never counts fields. So every tag and every field count is checked here.
+
+/// A checked input: the ledger's encoding of a credential (`Constr 0` or `1` with one field), holding a 28-byte hash.
+/// JuLC twin: `AddressAdapter.credentialOk`.
 pub fn credential_ok(c: Credential) -> Bool {
-  builtin.length_of_bytearray(hash_of(c)) == 28
+  let d: Data = c
+  credential_data(builtin.un_constr_data(d))
 }
 
-/// A checked input: a checked payment credential, and no staking part or a staking hash with a checked credential (a
-/// pointer is refused). JuLC twin: `AddressAdapter.addressOk`.
+/// A checked input: the ledger's encoding of an address (`Constr 0 [payment, staking]`), a checked payment credential,
+/// and a staking part that is none (`Constr 1 []`) or a staking hash (`Constr 0 [Constr 0 [credential]]`) with a
+/// checked credential; a pointer is refused. JuLC twin: `AddressAdapter.addressOk`.
 pub fn address_ok(a: Address) -> Bool {
-  credential_ok(a.payment_credential) && when a.stake_credential is {
-    None -> True
-    Some(Inline(c)) -> credential_ok(c)
-    Some(Pointer { .. }) -> False
+  let d: Data = a
+  let Pair(tag, fields) = builtin.un_constr_data(d)
+  if tag == 0 {
+    when fields is {
+      [p, s] ->
+        credential_data(builtin.un_constr_data(p)) && stake_data(
+          builtin.un_constr_data(s),
+        )
+      _ -> False
+    }
+  } else {
+    False
+  }
+}
+
+/// `AddressAdapter.credentialData`.
+fn credential_data(c: Pair<Int, List<Data>>) -> Bool {
+  let Pair(tag, fields) = c
+  if tag == 0 || tag == 1 {
+    when fields is {
+      [h] -> builtin.length_of_bytearray(builtin.un_b_data(h)) == 28
+      _ -> False
+    }
+  } else {
+    False
+  }
+}
+
+/// `AddressAdapter.stakeData`: none (`Constr 1 []`) or a staking hash (`Constr 0 [Constr 0 [credential]]`).
+fn stake_data(s: Pair<Int, List<Data>>) -> Bool {
+  let Pair(tag, fields) = s
+  if tag == 1 {
+    fields == []
+  } else if tag == 0 {
+    when fields is {
+      [h] -> {
+        let Pair(ht, hf) = builtin.un_constr_data(h)
+        if ht == 0 {
+          when hf is {
+            [c] -> credential_data(builtin.un_constr_data(c))
+            _ -> False
+          }
+        } else {
+          False
+        }
+      }
+      _ -> False
+    }
+  } else {
+    False
   }
 }
 
@@ -142,6 +196,9 @@ pub fn address_from_data(d: Data, k: String) -> Address {
     [p, s] ->
       if tag == 0 {
         let pay = credential_from_data(p, k)
+        // Forced here: the payment part is checked before the staking part is unpacked, as the JuLC twin does, so a
+        // memo wrong in both refuses with `k` (review r1 on #236, C4).
+        expect credential_ok(pay)
         let Pair(st, sf) = builtin.un_constr_data(s)
         if st == 1 {
           when sf is {
@@ -178,6 +235,9 @@ pub fn address_from_data(d: Data, k: String) -> Address {
 }
 
 // ------------------------------------------------------------------------------------------------ tests
+
+// Review r1 on #236 (M1): tags and field counts are checked on the data; AddressVectorsTest applies malformed data
+// (which typed literals cannot hold) and compares with the JuLC twin.
 
 const k28 = #"00000000000000000000000000000000000000000000000000000001"
 

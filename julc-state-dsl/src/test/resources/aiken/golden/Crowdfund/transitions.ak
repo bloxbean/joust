@@ -28,7 +28,7 @@ pub fn init(goal: Int, deadline: Int, min_contribution: Int, ctx: Ctx) -> State 
       time.before(ctx, deadline),
       fail @"deadline must be in the future",
     }
-  State { creator: ctx.caller, goal: goal, deadline: deadline, min_contribution: min_contribution, raised: 0, backers: [] }
+  State { creator: ctx.caller, goal: goal, deadline: deadline, min_contribution: min_contribution, raised: 0, backers: j__empty__map__key__int() }
 }
 
 /// Crowdfund.jsc:18:3 `action contribute() payable`
@@ -157,4 +157,9 @@ pub fn contribution_of(state: State, backer: ByteArray) -> Int {
 /// written, at a constant cost (the value is wrapped as Data, not walked), whatever reads it later.
 fn j__seq(x: Data) -> Bool {
   builtin.choose_data(x, True, True, True, True, True)
+}
+
+/// (generated) An empty Map<Key, Int>, typed as a map (as data: map data, ADR-0018 D5).
+fn j__empty__map__key__int() -> Pairs<ByteArray, Int> {
+  []
 }

@@ -106,6 +106,7 @@ fn deposits_in__slip(ds: List<DepositClaim>, k: String) -> List<Deposit_Slip> {
       let tail = deposits_in__slip(rest, k)
       expect j__seq(tail)
       let memo = dec__slip(d.memo, k)
+      expect j__seq(memo)
       [Deposit_Slip { value: d.value, memo }, ..tail]
     }
   }
@@ -192,7 +193,7 @@ fn dec__opt__int(d: Data, k: String) -> Option<Int> {
       !builtin.null_list(fs) && builtin.null_list(builtin.tail_list(fs)),
       fail k,
     }
-    let x = builtin.un_i_data(builtin.head_list(fs))
+    let x = j__int(builtin.head_list(fs))
     Some(x)
   } else {
     expect or {
@@ -200,6 +201,16 @@ fn dec__opt__int(d: Data, k: String) -> Option<Int> {
       fail k,
     }
     None
+  }
+}
+
+/// (generated) An Int leaf decoded from data: its kind checked on the data, so that the check survives
+/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
+fn j__int(d: Data) -> Int {
+  if builtin.choose_data(d, False, False, False, True, False) {
+    builtin.un_i_data(d)
+  } else {
+    fail
   }
 }
 
@@ -221,7 +232,7 @@ fn dec__kind(d: Data, k: String) -> Kind {
       !builtin.null_list(fs),
       fail k,
     }
-    let v0 = builtin.un_i_data(builtin.head_list(fs))
+    let v0 = j__int(builtin.head_list(fs))
     expect j__seq(v0)
     let f1 = builtin.tail_list(fs)
     expect or {
@@ -242,10 +253,20 @@ fn dec_items__bytes(xs: List<Data>, k: String) -> List<ByteArray> {
   when xs is {
     [] -> []
     [x, ..rest] -> {
-      let v = builtin.un_b_data(x)
+      let v = j__bytes(x)
       expect j__seq(v)
       [v, ..dec_items__bytes(rest, k)]
     }
+  }
+}
+
+/// (generated) An ByteArray leaf decoded from data: its kind checked on the data, so that the check survives
+/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
+fn j__bytes(d: Data) -> ByteArray {
+  if builtin.choose_data(d, False, False, False, False, True) {
+    builtin.un_b_data(d)
+  } else {
+    fail
   }
 }
 
@@ -264,7 +285,7 @@ fn dec_pairs__key__int(ps: Pairs<Data, Data>, first: Bool, prev: ByteArray, k: S
         builtin.length_of_bytearray(key) == 28 && (first || jmap.before(prev, key)),
         fail k,
       }
-      let val = builtin.un_i_data(vd)
+      let val = j__int(vd)
       expect j__seq(val)
       let tail = dec_pairs__key__int(rest, False, key, k)
       [Pair(key, val), ..tail]
@@ -280,6 +301,7 @@ fn deposits_in__key(ds: List<DepositClaim>, k: String) -> List<Deposit_Bytes> {
       let tail = deposits_in__key(rest, k)
       expect j__seq(tail)
       let memo = dec__key(d.memo, k)
+      expect j__seq(memo)
       [Deposit_Bytes { value: d.value, memo }, ..tail]
     }
   }
@@ -302,7 +324,8 @@ fn deposits_in__bytes(ds: List<DepositClaim>, k: String) -> List<Deposit_Bytes> 
     [d, ..rest] -> {
       let tail = deposits_in__bytes(rest, k)
       expect j__seq(tail)
-      let memo = builtin.un_b_data(d.memo)
+      let memo = j__bytes(d.memo)
+      expect j__seq(memo)
       [Deposit_Bytes { value: d.value, memo }, ..tail]
     }
   }
@@ -316,6 +339,7 @@ fn deposits_in__value(ds: List<DepositClaim>, k: String) -> List<Deposit_Value> 
       let tail = deposits_in__value(rest, k)
       expect j__seq(tail)
       let memo = jvalue.from_data(d.memo)
+      expect j__seq(memo)
       [Deposit_Value { value: d.value, memo }, ..tail]
     }
   }

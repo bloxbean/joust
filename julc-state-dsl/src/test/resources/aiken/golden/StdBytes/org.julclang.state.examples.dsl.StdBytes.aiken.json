@@ -4,7 +4,7 @@
   "source": "StdBytes.jsc",
   "module": "org/julclang/state/examples/dsl/std_bytes",
   "modules": {"types": "org/julclang/state/examples/dsl/std_bytes/types", "transitions": "org/julclang/state/examples/dsl/std_bytes/transitions"},
-  "files": {"types.ak": "98c7e530c8aa23ebcea46988d2969d4717c35b55f3bb37239baaf738da8186dc", "transitions.ak": "04ef601e6dd80360b47a29877577b85750df23e7c30662da5b122136b04432ef"},
+  "files": {"types.ak": "98c7e530c8aa23ebcea46988d2969d4717c35b55f3bb37239baaf738da8186dc", "transitions.ak": "63aaacbeb7ba3765667ef97d826d4d1ec6243aaca80baa930efebe044263169e"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",
