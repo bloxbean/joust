@@ -712,5 +712,9 @@ class AikenKeysEvaluationTest {
         AikenMutants.assertGroupKilled(built, "Keys", true, AikenMutants.vectors(aiken), java.util.Set.of(
                 "spend:Tear: payout.total(payouts) == in_lovelace + ctx.received",
                 "spend:Tear: context.verify(ctx, self, in_lovelace, False, max_validity_ms)"));
+        // F33: the contract code that masks allocated (tear pays ctx.balance), mutated to leave a lovelace unallocated.
+        AikenMutants.assertMaskBroken(built, "Keys", true, java.util.Set.of("spend:Tear: payout.total(payouts) == in_lovelace + ctx.received"),
+                "lib/t/aiken/keys/transitions.ak", AikenMutants.inFn("tear", "s__.owner, ctx.balance)", "s__.owner, ctx.balance - 1)"),
+                AikenMutants.vectors(aiken));
     }
 }

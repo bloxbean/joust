@@ -100,6 +100,9 @@ class AikenGuildEvaluationTest {
             AikenMutants.assertGroupKilled(built, "Guild", true, AikenMutants.vectors(aiken), java.util.Set.of(
                     "spend:" + arm + ": payout.total(payouts) == in_lovelace + ctx.received",
                     "spend:" + arm + ": context.verify(ctx, self, in_lovelace, False, max_validity_ms)"));
+            // F33: the contract code that masks allocated (it pays ctx.balance), mutated to leave a lovelace unallocated.
+            AikenMutants.assertMaskBroken(built, "Guild", true, java.util.Set.of("spend:" + arm + ": payout.total(payouts) == in_lovelace + ctx.received"),
+                    lib, AikenMutants.inFn(arm.toLowerCase(), "s__.owner, ctx.balance)", "s__.owner, ctx.balance - 1)"), AikenMutants.vectors(aiken));
         }
         // underInstance is DEAD (pr-notes): its group, both checks removed and objects.shared_state made lenient on the id's
         // length (statement:mint:Recruit/Forge: objects.shared_state lenient), is killed by a verdict on a boundary vector.
@@ -516,6 +519,8 @@ class AikenGuildEvaluationTest {
             TxOut less = new TxOut(wallet(ALICE), Value.lovelace(BigInteger.valueOf(in - 1)), new OutputDatum.OutputDatumInline(ref(OBJ_REF)),
                     Optional.empty());
             refused(spendHeld(PlutusData.constr(call, ctx(ALICE, 0, in - 1)), held, in, List.of(less), ALICE, burn), arm + ": ctxOk");
+            // The ctx's balance right, a lovelace short: paid alone (allocated's contract-code group, noSurvivingMutant).
+            refused(spendHeld(PlutusData.constr(call, ctx(ALICE, 0, in)), held, in, List.of(less), ALICE, burn), arm + ": paid");
         }
     }
 }

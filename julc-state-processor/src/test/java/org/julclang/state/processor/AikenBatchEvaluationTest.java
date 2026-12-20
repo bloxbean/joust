@@ -73,6 +73,12 @@ class AikenBatchEvaluationTest {
                 "spend:Batch", "spend:InBatch", "spend:CancelIntent"), java.util.Set.of(
                 // No batched Pool action pays out more than it receives (a purchase's change is received - price).
                 "spend:Batch: next_balance >= 0"));
+        // F33: buy paying a change one lovelace above the balance (the next balance -1): refused by next_balance >= 0,
+        // accepted without it.
+        long x = IN - minAda + 3_000_000 + 1;
+        AikenMutants.assertMaskBroken(traced, "Pool", true, java.util.Set.of("spend:Batch: next_balance >= 0"), "lib/t/aiken/pool/transitions.ak",
+                AikenMutants.inFn("buy", "let change = ctx.received - s.price\n", "let change = ctx.received - s.price + " + x + "\n"),
+                AikenMutants.vectors(aiken));
     }
 
     @BeforeAll
@@ -296,6 +302,16 @@ class AikenBatchEvaluationTest {
         batch(mixed(1), b -> {
             b.batch = PlutusData.constr(BATCH, PlutusData.integer(FROM), PlutusData.integer(far));
             b.range = new Interval(new IntervalBound(new IntervalBoundType.Finite(FROM), true), new IntervalBound(new IntervalBoundType.Finite(far), false));
+        }, false);
+        // A purchase paid a change one lovelace above the balance (the balance -1 after it), then a donation that covers it
+        // (the final balance 1.5 ADA - 1, so `continues` holds): next_balance >= 0's contract-code group (noSurvivingMutant).
+        // The validators refuse it (the purchase pays no change, so the continuing balance is another).
+        long over = IN - minAda + 3_000_000 + 1;
+        batch(List.of(purchase(0, 3_000_000, 3_000_000), donation(1, 1_500_000)), b -> {
+            Intent it = b.intents.get(0);
+            b.changes.set(0, new TxOut(wallet(it.owner()), Value.lovelace(BigInteger.valueOf(over)), new OutputDatum.OutputDatumInline(ref(it.ref())),
+                    Optional.empty()));
+            b.next = at(POOL, ID, apply(START, b.intents, 0).state().data(), minAda + 1_500_000 - 1);
         }, false);
         // No intent of this instance at all.
         batch(List.of(), b -> b.extraInputs.add(new TxInInfo(new Intent(9, BOB, 1_500_000, null, TO, OTHER).ref(),

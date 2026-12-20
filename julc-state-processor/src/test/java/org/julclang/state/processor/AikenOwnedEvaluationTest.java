@@ -71,6 +71,10 @@ class AikenOwnedEvaluationTest {
         AikenMutants.assertGroupKilled(built, "Bank", true, AikenMutants.vectors(aiken), java.util.Set.of(
                 "spend:Close: payout.total(payouts) == in_lovelace + ctx.received",
                 "spend:Close: context.verify(ctx, self, in_lovelace, False, max_validity_ms)"));
+        // F33: the contract code that masks allocated (close pays ctx.balance), mutated to leave a lovelace unallocated.
+        AikenMutants.assertMaskBroken(built, "Bank", true, java.util.Set.of("spend:Close: payout.total(payouts) == in_lovelace + ctx.received"),
+                "lib/t/aiken/bank/transitions.ak", AikenMutants.inFn("close", "s__.owner, ctx.balance)", "s__.owner, ctx.balance - 1)"),
+                AikenMutants.vectors(aiken));
         // underInstance is DEAD (pr-notes): its group with objects.shared_state made lenient on the id's length
         // (statement:mint:Open: objects.shared_state lenient) is killed by a verdict on a boundary vector.
         AikenMutants.assertGroupKilled(built, "Bank", true, AikenMutants.vectors(aiken), dead, AikenMutants::lenientSharedState);

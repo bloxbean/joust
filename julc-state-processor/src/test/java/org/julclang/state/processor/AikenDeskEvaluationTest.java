@@ -99,6 +99,12 @@ class AikenDeskEvaluationTest {
         // mutant statement:mint:Start: objects.shared_state lenient) is killed by a verdict on the 31-byte boundary vector.
         AikenMutants.assertGroupKilled(built, "Desk", true, AikenMutants.vectors(aiken),
                 java.util.Set.of("mint:Start: builtin.length_of_bytearray(r__instance) == 32"), AikenMutants::lenientSharedState);
+        // F33: Start's invariant is contract-masked (start makes one page): start making none is refused with the
+        // invariant and accepted without it.
+        AikenMutants.assertMaskBroken(built, "Desk", true, java.util.Set.of("mint:Start: ok__1"), "lib/t/aiken/desk/transitions.ak",
+                AikenMutants.inFn("start", "pages: 1 }", "pages: 0 }"),
+                List.of(new AikenMutants.Vector(null, build(new Start(5, 5, 0, ctx(ALICE, 0, 0), DESK_A, TP, true, 1, true,
+                        folderOut(DESK_A, folder(ALICE, 0), minAda, 5), ALICE)))));
     }
 
     // ------------------------------------------------------------------ data

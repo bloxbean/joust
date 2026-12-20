@@ -725,6 +725,10 @@ class AikenKeyedEvaluationTest {
         refused(spend(ok.with(t -> t.outputs.add(t.outputs.get(0))), in, r));
         refused(spend(ok.with(t -> t.outputs.set(0, toWallet(t.outputs.get(0)))), in, r), "keyedContinues: sameAddress", c);
         refused(spend(ok.with(t -> t.outputs.set(0, ballotOut(new byte[0], 0, ALICE, 6, minAda + 2))), in, r), "keyedContinues: datumOk", c);
+        // Another voter (the key) in the continuing ballot: datumOk alone (key_kept reads the method's result; its
+        // contract-code group, noSurvivingMutant).
+        refused(spend(ok.with(t -> t.outputs.set(0, at(keyId(INSTANCE, T_BALLOT, ALICE), node(B_NODE, new byte[0], 0, ballot(BOB, 7)), minAda + 2))),
+                in, r), "keyedContinues: datumOk", c);
         refused(spend(ok.with(t -> t.outputs.set(0, ballotOut(utf8("z"), 0, ALICE, 7, minAda + 2))), in, r), "keyedContinues: datumOk", c);
         refused(spend(ok.with(t -> t.outputs.set(0, ballotOut(new byte[0], 1, ALICE, 7, minAda + 2))), in, r), "keyedContinues: datumOk", c);
         refused(spend(ok.with(t -> t.outputs.set(0, withRefScript(t.outputs.get(0)))), in, r), "keyedContinues: noRefScript", c);
@@ -1303,5 +1307,19 @@ class AikenKeyedEvaluationTest {
         AikenMutants.assertGroupKilled(traced, "Registry", true, AikenMutants.vectors(aiken), java.util.Set.of(
                 "spend:Release: payout.total(payouts) == in_lovelace + ctx.received",
                 "spend:Release: context.verify(ctx, self, in_lovelace, False, max_validity_ms)"));
+        // F33: the contract-masked entries, each with the contract code that masks it mutated (member by member).
+        String lib = "lib/t/aiken/registry/transitions.ak";
+        AikenMutants.assertMaskBroken(traced, "Registry", true, java.util.Set.of("spend:Release: payout.total(payouts) == in_lovelace + ctx.received"),
+                lib, AikenMutants.inFn("release", "s__.owner, ctx.balance)", "s__.owner, ctx.balance - 1)"), AikenMutants.vectors(aiken));
+        // grant makes tier 4 (its invariant: 0..3): refused with the invariant, accepted without it.
+        AikenMutants.assertMaskBroken(traced, "Registry", true, java.util.Set.of("mint:Insert_grant: ok__2"), lib,
+                AikenMutants.inFn("grant", "stake: 0, tier: 0,", "stake: 0, tier: 4,"),
+                List.of(new AikenMutants.Vector(null, grantTx().with(t -> t.outputs.set(1, entryOut(new byte[0], LATE,
+                        entry(NAME, BOB, 0, 4, List.of(BOB), 1), NAME, minAda))).minting(grant(NAME, BOB, ctx(ADMIN, 0, 0))))));
+        // change rewrites the ballot's voter (its key): refused by key_kept, accepted without it (vector: a ballot naming BOB,
+        // change_continuesTheBallot).
+        AikenMutants.assertMaskBroken(traced, "Registry", true, java.util.Set.of("keyed:keyedContinues: key_kept"), lib,
+                AikenMutants.inFn("change", "Ballot { ..s__, choice: choice }", "Ballot { voter: #\"" + java.util.HexFormat.of().formatHex(BOB)
+                        + "\", choice: choice }"), AikenMutants.vectors(aiken));
     }
 }

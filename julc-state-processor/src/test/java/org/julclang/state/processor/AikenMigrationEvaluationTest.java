@@ -121,6 +121,23 @@ class AikenMigrationEvaluationTest {
                 java.util.Set.of("spend:Upgrade: payout.paid(self.outputs, own_ref, payouts)"));
         AikenMutants.assertNoSurvivor(settler, "Settler", true, AikenMutants.vectors(settlerAiken), scope, java.util.Set.of("mint:Adopt: ok__2"),
                 "drifter");
+        // F33: Upgrade's paid is contract-masked (upgrade pays nothing): upgrade paying a lovelace, the successor holding a
+        // lovelace less (so allocated holds), is refused by paid and accepted without it.
+        String pay = "  payout.add(payout.none(), #\"abababababababababababababababababababababababababababab\", 1)";
+        AikenMutants.assertMaskBroken(elder, "Elder", true, java.util.Set.of("spend:Upgrade: payout.paid(self.outputs, own_ref, payouts)"),
+                "lib/t/aiken/elder/transitions.ak", AikenMutants.inFn("upgrade", "  []", pay), AikenMutants.vectors(elderAiken));
+        AikenMutants.assertMaskBroken(drifter, "Drifter", true, java.util.Set.of("spend:Upgrade: payout.paid(self.outputs, own_ref, payouts)"),
+                "lib/t/aiken/drifter/transitions.ak", AikenMutants.inFn("upgrade", "  []", pay), AikenMutants.vectors(drifterAiken));
+        // REDECODE (r6): Adopt's shapeOk is checked again by the typed decode of the prior state: on a prior of another
+        // constructor the validator and the mutant refuse alike, with the same traces.
+        var h = AikenMutants.assertRedecode(heir, "Heir", true, "mint:Adopt: ok__2", new AikenMutants.Vector(heirParams(1),
+                adopt(adoptRedeemer(5, ADMIN), prior(PlutusData.constr(1, b(ADMIN), b(HEIR), i(3))), 1, -1, adopted(heirState(ADMIN, 3, 5), IN), ADMIN)),
+                "elder");
+        assertEquals(h.get(0), h.get(1));
+        var st = AikenMutants.assertRedecode(settler, "Settler", true, "mint:Adopt: ok__2", new AikenMutants.Vector(SETTLER_PARAMS,
+                settle(stakedAt(DRIFTER, PRIOR_ID, PlutusData.constr(1, b(ADMIN), b(SETTLER), i(3)), IN), -1,
+                        stakedAt(SETTLER, SETTLED_ID, PlutusData.constr(0, b(ADMIN), i(3)), IN))), "drifter");
+        assertEquals(st.get(0), st.get(1));
     }
 
     static long minAda(AikenBackendEndToEndTest.Built b, String name) throws Exception {

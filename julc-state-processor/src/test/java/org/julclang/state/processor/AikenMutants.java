@@ -87,20 +87,43 @@ final class AikenMutants {
     }
 
     /**
-     * Review F21/F22: the group mutant of checks that mask each other (each named "arm: expression") must be killed by a
-     * verdict difference on {@code vectors}; an equivalence reason may only lean on such a group.
+     * A member of a D10 group that is code, not a mutation point: a source edit of the validator ({@code path} null, applied
+     * after the points are dropped) or of a module of the project ({@code path} project-relative, e.g. the contract's
+     * {@code lib/t/aiken/<c>/transitions.ak}: the contract code that masks a check).
      */
+    record Edit(String path, java.util.function.UnaryOperator<String> f) {}
+
     static void assertGroupKilled(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors,
                                   Set<String> group, String... others) throws Exception {
-        assertGroupKilled(b, contract, traces, vectors, group, null, others);
+        assertGroup(b, contract, traces, vectors, group, List.of(), others);
+    }
+
+    /** {@link #assertGroup} with the validator statement {@code statement} (a source edit; null for none) as a member. */
+    static void assertGroupKilled(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors,
+                                  Set<String> group, java.util.function.UnaryOperator<String> statement, String... others) throws Exception {
+        assertGroup(b, contract, traces, vectors, group, statement == null ? List.of() : List.of(new Edit(null, statement)), others);
     }
 
     /**
-     * A DEAD check's group mutant (coordinator's D10 rule): the points of {@code group} removed and the masking statement
-     * mutated by {@code statement} (a source edit of the mutated validator, which must change it), killed by a verdict.
+     * A contract-masked check (Guild's invariants and the like): {@link #assertGroup} with the contract code that masks
+     * it, mutated by {@code library} in the module at {@code libPath}, as a member. Its member-by-member confirmation is
+     * the pair: (a) the contract code mutated, the check intact, refuses; (b) both, accepts; and the check dropped with
+     * the contract code as it is refuses too.
      */
-    static void assertGroupKilled(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors,
-                                  Set<String> group, java.util.function.UnaryOperator<String> statement, String... others) throws Exception {
+    static void assertMaskBroken(AikenBackendEndToEndTest.Built b, String contract, boolean traces, Set<String> group, String libPath,
+                                 java.util.function.UnaryOperator<String> library, List<Vector> vectors, String... others) throws Exception {
+        assertGroup(b, contract, traces, vectors, group, List.of(new Edit(libPath, library)), others);
+    }
+
+    /**
+     * ADR-0026 D10 (r6) group rule, for one contract: the members are the mutation points {@code points} (each dropped,
+     * replaced by True) and the code {@code edits}. The group mutant (every member applied) is killed by a verdict: some
+     * vector the validator refuses and it accepts. And it is confirmed member by member: for each member m, some vector
+     * on which the mutant applying every member except m still refuses, while the group mutant accepts (so no member is
+     * idle in the group). Each member's vector is printed.
+     */
+    static void assertGroup(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors,
+                            Set<String> points, List<Edit> edits, String... others) throws Exception {
         var sources = new ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
         for (String o : others) {
             String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
@@ -110,62 +133,151 @@ final class AikenMutants {
         ContractIR ir = AikenTestSupport.irs(sources).get(contract);
         var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken." + contract))));
         var base = AikenValidatorGenerator.mutant(ir, binding, traces, -1);
-        var indices = new java.util.TreeSet<Integer>();
-        for (String g : group) {
+        var members = new ArrayList<String>();
+        var index = new java.util.HashMap<String, Integer>();
+        for (String g : new TreeSet<>(points)) {
             int i = base.points().indexOf(g);
             assertTrue(i >= 0 && base.points().lastIndexOf(g) == i, contract + ": no single mutation point " + g);
-            indices.add(i);
+            index.put(g, i);
+            members.add(g);
         }
+        for (int e = 0; e < edits.size(); e++) {
+            Edit ed = edits.get(e);
+            String text = ed.path() == null ? base.output().source() : Files.readString(b.project().resolve(ed.path()));
+            assertTrue(!ed.f().apply(text).equals(text), contract + ": edit " + e + " (" + ed.path() + ") changes nothing");
+            members.add("edit " + e + (ed.path() == null ? " (validator)" : " (" + ed.path() + ")"));
+        }
+        assertTrue(!members.isEmpty(), contract + ": an empty group");
         Path copy = AikenTestSupport.tempDir("joust-aiken-group-");
         AikenEvaluationOrderTest.copyTree(b.project(), copy);
-        Program original = build(copy);
-        var m = AikenValidatorGenerator.mutant(ir, binding, traces, indices);
-        String source = m.output().source();
-        if (statement != null) {
-            String edited = statement.apply(source);
-            assertTrue(!edited.equals(source), contract + ": the statement mutation of " + group + " changes nothing");
-            source = edited;
+        String label = contract + " group " + members;
+        Program original = variant(b, copy, ir, binding, traces, index, edits, members, Set.of());
+        Program full = variant(b, copy, ir, binding, traces, index, edits, members, new java.util.HashSet<>(members));
+        var candidates = new ArrayList<Integer>();
+        for (int k = 0; k < vectors.size(); k++) if (!eval(original, vectors.get(k)) && eval(full, vectors.get(k))) candidates.add(k);
+        if (candidates.isEmpty()) {
+            for (int k = 0; k < Math.min(3, vectors.size()); k++) {
+                System.out.println("D10 " + label + " vector #" + k + ": validator " + run(original, vectors.get(k)).isSuccess()
+                        + run(original, vectors.get(k)).traces() + " / group " + run(full, vectors.get(k)).isSuccess() + run(full, vectors.get(k)).traces());
+            }
         }
-        Files.writeString(copy.resolve(m.output().path()), source);
-        Program p = build(copy);
-        boolean killed = false;
-        for (int k = 0; k < vectors.size() && !killed; k++) killed = eval(p, vectors.get(k)) != eval(original, vectors.get(k));
-        assertTrue(killed, contract + ": the group mutant " + group + " survives");
+        assertTrue(!candidates.isEmpty(), label + ": the group mutant survives (no vector the validator refuses and it accepts)");
+        var lines = new ArrayList<String>();
+        for (String m : members) {
+            var applied = new java.util.HashSet<>(members);
+            applied.remove(m);
+            Program others1 = variant(b, copy, ir, binding, traces, index, edits, members, applied);
+            Integer hit = null;
+            for (int k : candidates) if (!eval(others1, vectors.get(k))) { hit = k; break; }
+            assertTrue(hit != null, label + ": member " + m + " is idle (every vector the group accepts is accepted without it too)");
+            lines.add(m + ": vector #" + hit);
+        }
+        System.out.println("D10 " + label + " confirmed member by member:\n  " + String.join("\n  ", lines));
+    }
+
+    /** Builds the variant of the validator with the members in {@code applied} applied (points dropped, edits made). */
+    private static Program variant(AikenBackendEndToEndTest.Built b, Path copy, ContractIR ir, AikenBindingReader.Binding binding, boolean traces,
+                                   java.util.Map<String, Integer> index, List<Edit> edits, List<String> members, Set<String> applied)
+            throws Exception {
+        var dropped = new TreeSet<Integer>();
+        for (var e : index.entrySet()) if (applied.contains(e.getKey())) dropped.add(e.getValue());
+        var m = dropped.isEmpty() ? AikenValidatorGenerator.mutant(ir, binding, traces, -1) : AikenValidatorGenerator.mutant(ir, binding, traces, dropped);
+        String validator = m.output().source();
+        var libs = new java.util.LinkedHashMap<String, String>();
+        for (Edit ed : edits) if (ed.path() != null) libs.putIfAbsent(ed.path(), Files.readString(b.project().resolve(ed.path())));
+        int first = index.size();
+        for (int e = 0; e < edits.size(); e++) {
+            if (!applied.contains(members.get(first + e))) continue;
+            Edit ed = edits.get(e);
+            if (ed.path() == null) validator = ed.f().apply(validator);
+            else libs.put(ed.path(), ed.f().apply(libs.get(ed.path())));
+        }
+        Files.writeString(copy.resolve(m.output().path()), validator);
+        for (var l : libs.entrySet()) Files.writeString(copy.resolve(l.getKey()), l.getValue());
+        return build(copy);
+    }
+
+    /** A contract-code edit inside {@code pub fn <fn>(...)} only: {@code from} (which must occur there) becomes {@code to}. */
+    static java.util.function.UnaryOperator<String> inFn(String fn, String from, String to) {
+        return text -> {
+            int at = text.indexOf("pub fn " + fn + "(");
+            assertTrue(at >= 0, "no fn " + fn);
+            int end = text.indexOf("\n}\n", at);
+            String body = text.substring(at, end);
+            assertTrue(body.contains(from), "fn " + fn + " has no " + from);
+            return text.substring(0, at) + body.replace(from, to) + text.substring(end);
+        };
     }
 
     /**
-     * A contract-masked DEAD check (coordinator, Guild's invariants): the contract code that masks it, mutated by
-     * {@code library} in the module at {@code libPath} (project-relative), in both builds. (a) With the check intact, the
-     * validator refuses every vector; (b) with the points of {@code group} dropped, it accepts every vector. That pair is
-     * the check's kill: it catches exactly the change of contract code it is there for.
+     * The contract-masked pair alone, for a check whose masking contract code has no other reader (its member-by-member
+     * confirmation cannot hold: with the check dropped, the code is read by nothing). (a) The contract code mutated by
+     * {@code library}, the check intact: refused; (b) the check dropped too: accepted; on every vector.
      */
-    static void assertMaskBroken(AikenBackendEndToEndTest.Built b, String contract, boolean traces, Set<String> group, String libPath,
-                                 java.util.function.UnaryOperator<String> library, List<Vector> vectors) throws Exception {
-        assertTrue(!vectors.isEmpty(), contract + ": no vectors for " + group);
-        ContractIR ir = AikenTestSupport.irs(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java()))).get(contract);
+    static void assertMaskPair(AikenBackendEndToEndTest.Built b, String contract, boolean traces, String point, String libPath,
+                               java.util.function.UnaryOperator<String> library, List<Vector> vectors, String... others) throws Exception {
+        var sources = new ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
+        for (String o : others) {
+            String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
+            sources.add(AikenTestSupport.source("t/aiken/" + c + ".java",
+                    AikenTestSupport.marked(AikenTestSupport.resource("aiken/" + o + "/" + c + ".java.txt"), null)));
+        }
+        ContractIR ir = AikenTestSupport.irs(sources).get(contract);
         var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken." + contract))));
         var base = AikenValidatorGenerator.mutant(ir, binding, traces, -1);
-        var indices = new java.util.TreeSet<Integer>();
-        for (String g : group) {
-            int i = base.points().indexOf(g);
-            assertTrue(i >= 0 && base.points().lastIndexOf(g) == i, contract + ": no single mutation point " + g);
-            indices.add(i);
-        }
-        Path copy = AikenTestSupport.tempDir("joust-aiken-mask-");
+        int i = base.points().indexOf(point);
+        assertTrue(i >= 0 && base.points().lastIndexOf(point) == i, contract + ": no single mutation point " + point);
+        Path copy = AikenTestSupport.tempDir("joust-aiken-pair-");
         AikenEvaluationOrderTest.copyTree(b.project(), copy);
         Path lib = copy.resolve(libPath);
         String text = Files.readString(lib);
         String edited = library.apply(text);
-        assertTrue(!edited.equals(text), contract + ": the contract-code mutation for " + group + " changes nothing");
+        assertTrue(!edited.equals(text), contract + ": the contract-code mutation changes nothing");
         Files.writeString(lib, edited);
         Program intact = build(copy);
-        var m = AikenValidatorGenerator.mutant(ir, binding, traces, indices);
+        var m = AikenValidatorGenerator.mutant(ir, binding, traces, i);
         Files.writeString(copy.resolve(m.output().path()), m.output().source());
         Program dropped = build(copy);
+        assertTrue(!vectors.isEmpty(), contract + ": no vectors");
         for (Vector v : vectors) {
-            assertTrue(!eval(intact, v), contract + ": with the contract code mutated, the validator must refuse (" + group + ")");
-            assertTrue(eval(dropped, v), contract + ": with " + group + " dropped too, the validator must accept");
+            assertTrue(!eval(intact, v), contract + ": (a) with the contract code mutated, the validator must refuse (" + point + ")");
+            assertTrue(eval(dropped, v), contract + ": (b) with " + point + " dropped too, the validator must accept");
         }
+        System.out.println("D10 " + contract + " mask pair " + point + ": (a) refused, (b) accepted on " + vectors.size() + " vector(s)");
+    }
+
+    /**
+     * REDECODE (ADR-0026 D10 r6): a check that a later decode of the same input repeats. Its mutant survives because both
+     * the validator and the mutant refuse that input: shown on {@code vector}, where both refuse; returns both trace lists.
+     */
+    static List<List<String>> assertRedecode(AikenBackendEndToEndTest.Built b, String contract, boolean traces, String point, Vector vector,
+                                             String... others) throws Exception {
+        var sources = new ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
+        for (String o : others) {
+            String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
+            sources.add(AikenTestSupport.source("t/aiken/" + c + ".java",
+                    AikenTestSupport.marked(AikenTestSupport.resource("aiken/" + o + "/" + c + ".java.txt"), null)));
+        }
+        ContractIR ir = AikenTestSupport.irs(sources).get(contract);
+        var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken." + contract))));
+        var base = AikenValidatorGenerator.mutant(ir, binding, traces, -1);
+        int i = base.points().indexOf(point);
+        assertTrue(i >= 0 && base.points().lastIndexOf(point) == i, contract + ": no single mutation point " + point);
+        Path copy = AikenTestSupport.tempDir("joust-aiken-redecode-");
+        AikenEvaluationOrderTest.copyTree(b.project(), copy);
+        Program original = build(copy);
+        var m = AikenValidatorGenerator.mutant(ir, binding, traces, i);
+        Files.writeString(copy.resolve(m.output().path()), m.output().source());
+        Program mutant = build(copy);
+        var o = run(original, vector);
+        var r = run(mutant, vector);
+        assertTrue(!o.isSuccess() && !r.isSuccess(), contract + ": REDECODE " + point + ": both must refuse the vector");
+        System.out.println("D10 " + contract + " REDECODE " + point + ": validator " + o.traces() + " / mutant " + r.traces());
+        return List.of(o.traces(), r.traces());
+    }
+
+    private static org.julclang.vm.EvalResult run(Program p, Vector v) {
+        return v.params() == null ? ValidatorTest.evaluate(p, v.ctx()) : ValidatorTest.evaluate(p, v.params(), v.ctx());
     }
 
     /**

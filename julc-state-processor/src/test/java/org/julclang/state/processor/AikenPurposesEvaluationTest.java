@@ -88,6 +88,19 @@ class AikenPurposesEvaluationTest {
                 java.util.Set.of("mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)"),
                 src -> src.replace("value.insert_coin_unchecked(policy, id, 1, value.lovelace(min_ada + ctx.received))",
                         "value.insert_coin_unchecked(policy, id, 1, value.lovelace(min_ada))"));
+        // F33: the contract code mutated, member by member. open's state made large for a small payment: refused by
+        // datumFits, accepted without it; collect leaving a lovelace unallocated: refused by allocated, accepted without it.
+        String lib = "lib/t/aiken/staked/transitions.ak";
+        BigInteger q = BigInteger.ONE.shiftLeft(4800);
+        TxOut small = new TxOut(stakedAddress(), Value.lovelace(BigInteger.valueOf(minAda)).merge(thread(1)),
+                new OutputDatum.OutputDatumInline(PlutusData.constr(0, PlutusData.integer(q))), Optional.empty());
+        AikenMutants.assertMaskBroken(built, "Staked", true, java.util.Set.of("mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)"),
+                lib, AikenMutants.inFn("open", "State { deposits: ctx.received }", "State { deposits: ctx.received + " + q + " }"),
+                List.of(new AikenMutants.Vector(PARAMS, createWith(true, thread(1), small, K1, ctxOf(K1, 0, 0, false)))));
+        AikenMutants.assertMaskBroken(built, "Staked", true, java.util.Set.of("purpose:WITHDRAW: value.data(sent_v) == value.data(allocated_v__)"),
+                lib, AikenMutants.inFn("collect", "value: value.lovelace(amount)", "value: value.lovelace(amount - 1)"),
+                List.of(new AikenMutants.Vector(PARAMS, withdrawal(rewards(74, REWARDS), REWARDS, true, paid(PAYEE, REWARDS - 1),
+                        registry(rewardRef(), 0)))));
     }
 
     @BeforeAll

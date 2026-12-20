@@ -69,6 +69,20 @@ class AikenPurposeGovernorsEvaluationTest {
                 "purpose:WITHDRAW: value.data(sent_v) == value.data(allocated_v__)",
                 // vote returns true for every vote, so `all` holds whenever the votes are read (boundary: the accepted votes).
                 "purpose:VOTE: ok__2"));
+        // F33: each is contract-masked; the contract code mutated, member by member.
+        String lib = "lib/t/aiken/rewarder/transitions.ak";
+        java.math.BigInteger q = java.math.BigInteger.ONE.shiftLeft(4800);
+        TxOut big = new TxOut(new Address(script(SCRIPT), Optional.empty()), Value.lovelace(BigInteger.valueOf(minAda))
+                .merge(AikenOwnedEvaluationTest.token(SCRIPT, ID, 1)), new OutputDatum.OutputDatumInline(PlutusData.constr(0, PlutusData.integer(q))),
+                Optional.empty());
+        AikenMutants.assertMaskBroken(built, "Rewarder", true, java.util.Set.of("mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)"),
+                lib, AikenMutants.inFn("open", "State { n: 0 }", "State { n: " + q + " }"),
+                List.of(new AikenMutants.Vector(KEY, create(big, true, AikenOwnedEvaluationTest.token(SCRIPT, ID, 1)))));
+        AikenMutants.assertMaskBroken(built, "Rewarder", true, java.util.Set.of("purpose:WITHDRAW: value.data(sent_v) == value.data(allocated_v__)"),
+                lib, AikenMutants.inFn("collect", "value: value.lovelace(amount),", "value: value.lovelace(amount - 1),"), AikenMutants.vectors(aiken));
+        // vote's answer has no reader but the check: the pair alone (Staked kills the same generated check alone).
+        AikenMutants.assertMaskPair(built, "Rewarder", true, "purpose:VOTE: ok__2", lib, AikenMutants.inFn("vote", "  True", "  False"),
+                List.of(new AikenMutants.Vector(KEY, voting(AUDITOR, null))));
     }
 
     @BeforeAll
