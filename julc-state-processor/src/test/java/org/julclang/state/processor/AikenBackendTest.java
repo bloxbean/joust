@@ -590,7 +590,8 @@ class AikenBackendTest {
     static AikenBindingReader.Binding rebuilt(AikenBindingReader.Binding b, Map<String, String> types,
                                               Map<String, List<AikenBindingReader.Field>> fields) {
         return new AikenBindingReader.Binding(b.contract(), b.source(), b.module(), b.typesModule(), b.transitionsModule(), b.files(),
-                types, b.variants(), b.methods(), fields, b.typeModules(), b.params(), b.events(), b.results(), b.invariants(), b.foreign());
+                types, b.variants(), b.methods(), fields, b.typeModules(), b.params(), b.events(), b.results(), b.invariants(), b.foreign(),
+                b.owned());
     }
 
     /** Timed's result record's components (the only record of the fixtures besides the state). */

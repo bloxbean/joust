@@ -145,7 +145,7 @@ class AikenBackendEndToEndTest {
             String ak = Files.readString(b.project().resolve("validators/dex.ak"));
             assertTrue(ak.contains("let id = effects.lifecycle_token_of(own.output.value, policy)"), ak);
             assertTrue(ak.contains("ByAction { by } -> {"), ak);
-            assertTrue(ak.contains("effects.by_action(self, policy, by, [0, 1, 2])"), ak);
+            assertTrue(ak.contains("effects.by_action(self, policy, by, [0, 1, 2], False)"), ak);
             assertTrue(ak.contains("effects.only_burns_reserved(self.mint, policy)"), ak);
             assertTrue(ak.contains("fn j__settle("), ak);
             assertTrue(ak.contains("effects.sends_claimed(self, own.output_reference, sends, sent_each, output_verifier)"), ak);

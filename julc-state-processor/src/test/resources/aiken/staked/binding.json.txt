@@ -35,6 +35,7 @@
   "results": {},
   "invariants": [],
   "foreign": [],
+  "owned": [],
   "methods": [
     {"method": "open", "kind": "init", "function": "open",
      "params": [{"java": "params__", "javaType": "Staked.Config", "aiken": "_params", "type": "Config", "role": "params"},

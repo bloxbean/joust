@@ -150,7 +150,16 @@ public final class AikenWireCheck {
             }
             w.walk(handler + " redeemer", schema(d, "redeemer"), schema(a, "redeemer"));
             w.params(handler, desc, a);
-            if (handler.equals("spend")) w.walk("state", schema(d, "datum"), w.unwrapOption(schema(d, "datum"), schema(a, "datum")));
+            if (handler.equals("spend") && !binding.owned().isEmpty()) {
+                // ADR-0003: the datum is the state (instance tokens) or an object's Holding (0x4F tokens). The state is walked
+                // as without objects; the Holding is the processor's own type (validators/<c>.ak), checked here against the
+                // description's: each constructor at its tag, an instance (bytes) and the owned record named by the binding.
+                var alts = w.datumAlternatives(schema(d, "datum"));
+                w.walk("state", alts.get(0), w.unwrapOption(alts.get(0), schema(a, "datum")));
+                w.holding(alts.subList(1, alts.size()));
+            } else if (handler.equals("spend")) {
+                w.walk("state", schema(d, "datum"), w.unwrapOption(schema(d, "datum"), schema(a, "datum")));
+            }
         }
     }
 
@@ -403,6 +412,56 @@ public final class AikenWireCheck {
         return m;
     }
 
+    /**
+     * An owned contract's datum in the description: exactly {@code anyOf [State, Holding]} (one owned type) or
+     * {@code anyOf [State, Holding_<T>…]} (one per owned type, in the binding's order), all references.
+     */
+    private List<Object> datumAlternatives(Object datum) {
+        Map<String, Object> n = node("state", datum, "description");
+        int want = 1 + (binding.owned().size() == 1 ? 1 : binding.owned().size());
+        if (!(n.get("anyOf") instanceof List<?> l) || l.size() != want) throw mismatch("state", "is not the state or a Holding in the description");
+        for (Object o : l) if (refKey(o) == null) throw mismatch("state", "is not the state or a Holding in the description");
+        allow("state", n, SUM, "description");
+        return List.copyOf(l);
+    }
+
+    /**
+     * The description's Holding: one constructor per owned record, in the binding's order, at its tag, with the fields
+     * {@code instance} (bytes) and {@code value} (a reference to the owned record's Java type). One owned type: a type
+     * {@code Holding} with that constructor; several: a type {@code Holding_<T>} each, with its constructor at its tag.
+     */
+    private void holding(List<Object> alternatives) {
+        boolean sealed = binding.owned().size() > 1;
+        int ctorsSeen = 0;
+        for (int k = 0; k < alternatives.size(); k++) {
+            Object desc = alternatives.get(k);
+            String key = refKey(desc);
+            String simple = binding.owned().get(sealed ? k : 0).java();
+            simple = simple.substring(simple.lastIndexOf('.') + 1);
+            String suffix = sealed ? ".Holding_" + simple : ".Holding";
+            if (key == null || !key.startsWith(javaPackage) || !key.endsWith(suffix)) throw mismatch("Holding", "is " + key + ", not the validator's " + suffix.substring(1));
+            Map<String, Object> s = resolve("Holding", node("Holding", desc, "description"), descDefs, "description");
+            if (!form("Holding", s, "description").equals("sum")) throw mismatch("Holding", "is not a constructor type in the description");
+            var cs = ctors("Holding", s, "description", binding.owned().size());
+            if (cs.size() != (sealed ? 1 : binding.owned().size())) throw mismatch("Holding", "has " + cs.size() + " constructors");
+            for (var ctor : cs) {
+                int i = sealed ? k : ctorsSeen;
+                ctorsSeen++;
+                String path = "Holding." + i;
+                if (ctor.index() != i || ctor.fields().size() != 2) throw mismatch(path, "is not constructor " + i + " with two fields");
+                if (!fieldTitle(ctor.fields().get(0)).equals("instance") || !fieldTitle(ctor.fields().get(1)).equals("value")) {
+                    throw mismatch(path, "does not have the fields instance and value");
+                }
+                Map<String, Object> inst = resolve(path + ".instance", node(path, ctor.fields().get(0), "description"), descDefs, "description");
+                if (!form(path + ".instance", inst, "description").equals("bytes")) throw mismatch(path + ".instance", "is not bytes");
+                String v = refKey(ctor.fields().get(1));
+                String want = javaPackage + binding.owned().get(i).java();
+                if (!want.equals(v)) throw mismatch(path + ".value", "is " + v + ", not the owned record " + want);
+            }
+        }
+        if (ctorsSeen != binding.owned().size()) throw mismatch("Holding", "has " + ctorsSeen + " constructors, not " + binding.owned().size());
+    }
+
     /** The blueprint key of the state's Aiken type, from the description's datum (a contract type) and the binding. */
     private String stateKey(Object descDatum) {
         String dKey = refKey(node("state", descDatum, "description"));
@@ -474,6 +533,11 @@ public final class AikenWireCheck {
      */
     @SuppressWarnings("unchecked")
     private static List<Ctor> ctors(String path, Map<String, Object> s, String side) {
+        return ctors(path, s, side, ((List<?>) s.get("anyOf")).size());
+    }
+
+    /** {@link #ctors(String, Map, String)}, with indices below {@code bound} (a sealed Holding's one constructor sits at its tag). */
+    private static List<Ctor> ctors(String path, Map<String, Object> s, String side, int bound) {
         List<?> alts = (List<?>) s.get("anyOf");
         if (alts.isEmpty()) throw mismatch(path, "is a sum without constructors in the " + side);
         var out = new ArrayList<Ctor>();
@@ -494,8 +558,8 @@ public final class AikenWireCheck {
                 throw mismatch(path, "has the constructor " + title + " with the index " + raw + ", not an integer, in the " + side);
             }
             var index = new BigInteger(raw.toString());
-            if (index.signum() < 0 || index.compareTo(BigInteger.valueOf(alts.size())) >= 0) {
-                throw mismatch(path, "has the constructor " + title + " at the index " + raw + ", outside 0.." + (alts.size() - 1)
+            if (index.signum() < 0 || index.compareTo(BigInteger.valueOf(bound)) >= 0) {
+                throw mismatch(path, "has the constructor " + title + " at the index " + raw + ", outside 0.." + (bound - 1)
                         + ", in the " + side);
             }
             if (!seen.add(index.intValueExact())) throw mismatch(path, "has two constructors at the index " + raw + " in the " + side);
