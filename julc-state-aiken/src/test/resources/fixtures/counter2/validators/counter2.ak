@@ -7,7 +7,6 @@
 //// `counter2/transitions`.
 
 use aiken/collection/list
-use cardano/address.{Script}
 use cardano/assets.{PolicyId}
 use cardano/transaction.{OutputReference, Transaction}
 use counter2/transitions
@@ -34,7 +33,7 @@ validator counter2 {
     self: Transaction,
   ) {
     expect Some(own) = list.foldl(self.inputs, None, fn(i, r) { if i.output_reference == own_ref { Some(i) } else { r } })
-    expect Script(policy) = own.output.address.payment_credential
+    let policy = instance.credential_hash(own.output.address)
     // Only a UTxO holding an instance token can be spent; anything else is junk (I10).
     let id = instance.id_of(own.output.value, policy)
     expect instance.is_instance_token(id)
