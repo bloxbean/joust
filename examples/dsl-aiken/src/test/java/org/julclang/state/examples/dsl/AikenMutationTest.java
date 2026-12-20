@@ -461,6 +461,54 @@ class AikenMutationTest {
     }
 
     /**
+     * ADR-0026 D10: a DEAD exemption for a support function that no validator calls ("no validator calls" in its reason)
+     * holds only while nothing calls it. That means no validator, no transitions module, and no library function outside
+     * the set of such functions (test blocks aside). Once something calls it, the exemption fails here instead of hiding
+     * a survivor.
+     */
+    @Test
+    void deadUncalledHelpers_areCalledByNothing() throws java.io.IOException {
+        var uncalled = new java.util.TreeSet<String>();   // module.fn
+        for (var x : D10.EXEMPT) {
+            if (x.why() == D10.Exempt.DEAD && x.reason().contains("no validator calls")) uncalled.add(x.kind().substring(0, x.kind().indexOf(':')));
+        }
+        var calls = new ArrayList<String>();
+        List<Path> files;
+        try (var w = java.nio.file.Files.walk(PROJECT)) {
+            files = w.filter(p -> p.toString().endsWith(".ak") && !p.toString().contains("/build/")).sorted().toList();
+        }
+        Pattern def = Pattern.compile("^(?:pub )?fn (\\w+)\\(");
+        for (Path p : files) {
+            String rel = PROJECT.relativize(p).toString();
+            String module = rel.startsWith("lib/joust/") ? rel.substring("lib/joust/".length(), rel.length() - 3) : null;
+            String enclosing = null;
+            boolean inTest = false;
+            var lines = read(p).split("\n", -1);
+            for (int i = 0; i < lines.length; i++) {
+                String line = lines[i];
+                if (line.startsWith("test ")) inTest = true;
+                else if (inTest && line.equals("}")) {
+                    inTest = false;
+                    continue;
+                }
+                if (inTest) continue;
+                Matcher d = def.matcher(line);
+                boolean isDef = d.find();
+                if (isDef) enclosing = d.group(1);
+                for (String u : uncalled) {
+                    String m = u.substring(0, u.indexOf('.')), fn = u.substring(u.indexOf('.') + 1);
+                    boolean own = m.equals(module);
+                    if (!Pattern.compile((own ? "(?<![\\w.])" : "\\b" + Pattern.quote(m) + "\\.") + Pattern.quote(fn) + "\\(").matcher(line).find()) continue;
+                    if (own && (isDef && fn.equals(enclosing) || uncalled.contains(m + "." + enclosing))) continue;
+                    calls.add(rel + ":" + (i + 1) + " calls " + u);
+                }
+            }
+        }
+        assertEquals(List.of(), calls, "DEAD (no validator calls) helpers that something calls");
+        System.out.println("[aiken mutants] DEAD uncalled helpers: " + uncalled + ", called by nothing");
+    }
+
+    /**
      * #234 review D1, C7: the support-library mutants are the checks inside the functions (Fable's single-conjunct list,
      * among them), and the time predicates are among them.
      */

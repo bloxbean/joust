@@ -348,7 +348,7 @@ final class D10Lists {
                     List.of("Treasury mint:CreateInstance quorumShape:council,quorum", "Treasury spend:Rotate quorumShape:council,quorum", "auth.quorum_well_formed: ascending(keys, None)")),
             new D10.Equivalent("Tipper require \"#input:spend1.0\"", "M2",
                     "refund sends wallet(to) a positive amount (\"refund out of range\", killed): no output on a ledger is at a key hash of another length than 28, so the send is unmatched",
-                    List.of("Tipper require \"refund out of range\"", "effects.send_matches: o.address == s.to", "ledger:no output pays a key hash of another length than 28")),
+                    List.of("Tipper require \"refund out of range\"", "effects.send_matches: shape", "ledger:no output pays a key hash of another length than 28")),
             new D10.Equivalent("Treasury require \"#input:spend1.0\"", "M2",
                     "pay pays to a positive amount (\"amount out of range\", killed): no output on a ledger pays a key hash of another length than 28, so paid's received is 0 < owed (payout.paid's own length check is killed by its unit test); close's to, paid 0 when the balance is 0, is killed",
                     List.of("Treasury require \"amount out of range\"", "Treasury require \"#input:spend4.0\"", "ledger:no output pays a key hash of another length than 28")),
@@ -417,7 +417,13 @@ final class D10Lists {
                     List.of("group:by-action-dead-Coins", "group:by-action-dead-Dex")),
             new D10.Equivalent("reads.seq: builtin.choose_data(x, True, True, True, True, True)", "M2",
                     "reads.seq keeps foreign_state's reference-input reads computed where they are written (C16/V11); it is effects.seq's body, and Aiken applies an argument before the body, so the value is evaluated, and a failing one refuses, where seq stands either way (unit test seq_keeps_a_failing_value_evaluated, on the identical function)",
-                    List.of("builtin:Aiken applies an argument before the body")));
+                    List.of("builtin:Aiken applies an argument before the body")),
+            new D10.Equivalent("instance.is_script_credential: credential_tag(credential) == 1", "M1",
+                    "no validator calls the function (instance.is_script_credential): it is shared with M3, and no M1 or M2 validator, transitions module or called library function names it (AikenMutationTest.deadUncalledHelpers_areCalledByNothing fails once one does), so no group can exist; its dispatch is checked by the library's unit test",
+                    List.of("bound:AikenMutationTest.deadUncalledHelpers_areCalledByNothing")),
+            new D10.Equivalent("instance.is_script_address: is_script_credential(address.payment_credential)", "M1",
+                    "no validator calls the function (instance.is_script_address): it is shared with M3, and no M1 or M2 validator, transitions module or called library function names it (AikenMutationTest.deadUncalledHelpers_areCalledByNothing fails once one does), so no group can exist; its dispatch is checked by the library's unit test",
+                    List.of("bound:AikenMutationTest.deadUncalledHelpers_areCalledByNothing")));
 
     static final List<D10.Exemption> EXEMPT = List.of(
             new D10.Exemption("#read", "M2", REDECODE,
@@ -446,7 +452,19 @@ final class D10Lists {
                     "ak:julc-state-aiken/src/main/aiken/lib/joust/crypto.ak#a_63_byte_signature_fails"),
             new D10.Exemption("reads.seq: builtin.choose_data(x, True, True, True, True, True)", "M2", BUILTIN,
                     "reads.seq is effects.seq's body: Aiken applies an argument before the body, so the forced value's own failure is the refusal, at the same point, with or without choose_data (the boundary test is effects.seq's, on the identical function)",
-                    "ak:julc-state-aiken/src/main/aiken/lib/joust/effects.ak#seq_keeps_a_failing_value_evaluated"));
+                    "ak:julc-state-aiken/src/main/aiken/lib/joust/effects.ak#seq_keeps_a_failing_value_evaluated"),
+            new D10.Exemption("instance.is_key_credential: credential_tag(credential) == 0", "M1", DEAD,
+                    "no validator calls the function: it is shared with M3, and no M1 or M2 validator, transitions module or called library function names it (AikenMutationTest.deadUncalledHelpers_areCalledByNothing fails once one does), so no group can exist; its dispatch is checked by the library's unit test",
+                    "ak:julc-state-aiken/src/main/aiken/lib/joust/instance.ak#credentials_dispatch_on_the_tag"),
+            new D10.Exemption("instance.is_script_credential: credential_tag(credential) == 1", "M1", DEAD,
+                    "no validator calls the function: it is shared with M3, and no M1 or M2 validator, transitions module or called library function names it (AikenMutationTest.deadUncalledHelpers_areCalledByNothing fails once one does), so no group can exist; its dispatch is checked by the library's unit test",
+                    "ak:julc-state-aiken/src/main/aiken/lib/joust/instance.ak#credentials_dispatch_on_the_tag"),
+            new D10.Exemption("instance.is_script_address: is_script_credential(address.payment_credential)", "M1", DEAD,
+                    "no validator calls the function: it is shared with M3, and no M1 or M2 validator, transitions module or called library function names it (AikenMutationTest.deadUncalledHelpers_areCalledByNothing fails once one does), so no group can exist; its dispatch is checked by the library's unit test",
+                    "ak:julc-state-aiken/src/main/aiken/lib/joust/instance.ak#credentials_dispatch_on_the_tag"),
+            new D10.Exemption("instance.has_no_stake_credential: is_none_data(address.stake_credential)", "M1", DEAD,
+                    "no validator calls the function: it is shared with M3, and no M1 or M2 validator, transitions module or called library function names it (AikenMutationTest.deadUncalledHelpers_areCalledByNothing fails once one does), so no group can exist; its dispatch is checked by the library's unit test",
+                    "ak:julc-state-aiken/src/main/aiken/lib/joust/instance.ak#has_no_stake_credential_on_typed_addresses"));
 
     static final List<D10.Group> GROUPS = List.of(
             new D10.Group("pay-Branches", "M1", "Branches", List.of(

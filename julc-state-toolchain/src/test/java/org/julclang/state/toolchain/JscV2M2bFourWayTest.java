@@ -151,6 +151,10 @@ class JscV2M2bFourWayTest {
                 at(A, 0, 500_000_000).signedBy(List.of(Bytes.of(A), Bytes.of(C))))));
         f.as(List.of(A), null).modifierRefused("pay", council, List.of(Bytes.of(BOB), ada(10)), at(A, 0, 500_000_000), A);
         assertEquals("modifier:quorum council quorum", f.lastRefusal);
+        // ADR-0026 D10 rule 3 (r6): a hand-built state with quorum 0 (no validated output writes one); pay keeps it. quorum_of's
+        // threshold >= 1 refuses it on the input, quorum_well_formed's on the next state (the pair quorum-dead-Treasury).
+        assertEquals("refused", f.as(List.of(A), null).check("pay", treasury(keys(A, B, C), 0, false), List.of(Bytes.of(BOB), ada(10)),
+                at(A, 0, 500_000_000), A));
         f.as(List.of(A, BOB), null).modifierRefused("pay", council, List.of(Bytes.of(BOB), ada(10)), at(A, 0, 500_000_000), A);
         assertEquals("refused", f.as(List.of(A, B), null).check("pay", council, List.of(Bytes.of(BOB), ada(101)), at(A, 0, 500_000_000), A));
         assertEquals("refused", f.as(List.of(A, B), null).check("pay", council, List.of(Bytes.of(BOB), ada(10)), at(A, 0, 5_000_000), A));
@@ -238,6 +242,11 @@ class JscV2M2bFourWayTest {
         ok(f.as(List.of(B), null).check("setMembers", s, List.of(keys(A), n(1)), null, B));
         f.as(List.of(C), null).modifierRefused("setMembers", s, List.of(keys(A, B, C), n(2)), null, C);
         f.as(List.of(A), null).invariantRefused("invariant:quorum members need", "setMembers", s, List.of(keys(C, A), n(1)), null, A);
+        // ADR-0026 D10 rule 3 (r6): a hand-built state with need 0 (no validated output writes one), kept at 0. quorum_of's
+        // threshold >= 1 refuses it on the input, quorum_well_formed's on the next state: refused by each alone, accepted
+        // with both gone (the pair quorum-dead-Council).
+        assertEquals("refused", f.as(List.of(A), null).check("setMembers", council(keyCred(KEEPER), keys(A, B), 0, n(0)),
+                List.of(keys(A, B), n(0)), null, A));
 
         // stamp: authorized by the state's credential: a key signs, or a script approves; an event of the window's start.
         ok(f.check("stamp", s, List.of(), at(KEEPER, 0, 0), KEEPER));

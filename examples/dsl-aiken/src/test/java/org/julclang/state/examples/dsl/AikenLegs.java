@@ -135,6 +135,8 @@ public final class AikenLegs {
     static final List<String> RAW_REFUSE_MORE = java.util.Collections.synchronizedList(new ArrayList<>());
     private static final Map<String, boolean[]> RAW_BASELINE = new ConcurrentHashMap<>();
     private static final Map<String, String> RAW_JULC_KEY = new ConcurrentHashMap<>();
+    /** Per raw edit, the trace list both unmutated validators leave when they refuse it alike (a mutant's trace kill). */
+    private static final Map<String, List<String>> RAW_SAME_TRACES = new ConcurrentHashMap<>();
     private static final Map<String, Leg> ALL_BUT = new ConcurrentHashMap<>();
 
     static String arm(String contract, String key, PlutusData context) {
@@ -174,10 +176,11 @@ public final class AikenLegs {
                 boolean[] base = RAW_BASELINE.computeIfAbsent(key, k -> {
                     PlutusData uc = v.edit().apply(ScriptContexts.retargetWithRuntime(julcContext, julc.policy(), unmutated.policy()),
                             RawContexts.renaming(julc.policy(), unmutated.policy()));
-                    EvalResult jr = ValidatorTest.evaluate(julc.program(), jc);
+                    EvalResult jr = ValidatorTest.evaluate(julc.program(), jc), ur = ValidatorTest.evaluate(unmutated.program(), uc);
                     String jt = lastTrace(jr);
                     if (jt != null) RAW_JULC_KEY.put(k, traceClass(jt));
-                    return new boolean[]{jr.isSuccess(), ValidatorTest.evaluate(unmutated.program(), uc).isSuccess()};
+                    if (TRACES && !jr.isSuccess() && !ur.isSuccess() && rawTraces(jr).equals(rawTraces(ur))) RAW_SAME_TRACES.put(k, rawTraces(jr));
+                    return new boolean[]{jr.isSuccess(), ur.isSuccess()};
                 });
                 if (base[0] != base[1]) continue;
                 EvalResult ar = ValidatorTest.evaluate(aiken, ac);
@@ -187,6 +190,12 @@ public final class AikenLegs {
                     if (at != null && traceClass(at).equals(jk)) sink.sameKeys().add(jk);
                 }
                 sink.runs().add(new Run(contract, vector, call, a, base[0], null, null, 0, 0, 0, 0));
+                // I8 on an edit (#230 review round 5, D15): where both unmutated validators refuse with the same traces, a
+                // mutant refusing with other traces is killed by its trace.
+                List<String> same = RAW_SAME_TRACES.get(key);
+                if (!a && same != null && !rawTraces(ar).equals(same)) {
+                    sink.traces().add(contract + " " + vector + ": both refuse, the traces differ (Aiken: " + rawTraces(ar) + "; JuLC: " + same + ")");
+                }
                 if (a != base[0]) {
                     sink.verdicts().add(vector + ": Aiken " + (a ? "accepts" : "refuses") + ", JuLC " + (base[0] ? "accepts" : "refuses"));
                     if (a && !mutant.allBut().isEmpty()) {
@@ -288,23 +297,23 @@ public final class AikenLegs {
             if (!run.agree()) {
                 verdict = contract + " " + key + ": the Aiken validator " + (run.aiken() ? "ACCEPTS" : "refuses") + " what the JuLC validator "
                         + (run.julc() ? "accepts" : "refuses") + " (Aiken: " + describe(a) + "; JuLC: " + describe(j) + ")";
+            } else if (TRACES && !rawTraces(a).equals(rawTraces(j))) {
+                // Traced builds (I8), on every evaluation, an acceptance included (#230 review round 5, D13): the two
+                // validators leave the same list of traces, compared as they are (traceClass only resolves a key). The
+                // default build joins once m2b has M1's compact default (round 4, D7).
+                problem = contract + " " + key + ": " + (!run.aiken() && (run.aikenTrace() == null) != (run.julcTrace() == null)
+                        ? "a one-sided refusal trace" : "the traces differ") + " (Aiken: " + rawTraces(a) + ", " + describe(a) + "; JuLC: "
+                        + rawTraces(j) + ", " + describe(j) + ")";
+                traceDiff = problem;
             } else if (TRACES && !run.aiken()) {
-                // Traced builds (I8): every refusal names its check or require key on both sides, the same one, and the
-                // key the JVM refused with when the test states it.
-                // Both untraced is a refusal no check names on either side (a failing expect or builtin, as in JuLC).
-                if ((run.aikenTrace() == null) != (run.julcTrace() == null)) {
-                    problem = contract + " " + key + ": a one-sided refusal trace (Aiken: " + describe(a) + "; JuLC: " + describe(j) + ")";
-                    traceDiff = problem;
-                } else if (run.aikenTrace() == null) {
+                // The same traces: every refusal names its key the way the JVM refused, when the test states it. Both
+                // untraced is a refusal no key names on either side (a failing expect or builtin, as in JuLC).
+                if (run.aikenTrace() == null) {
                     if (expected != null && !expected.equals(NO_KEY)) {
                         problem = contract + " " + key + ": both refuse untraced, but the JVM refused with \"" + expected + "\"";
                     }
                 } else if (NO_KEY.equals(expected)) {
                     problem = contract + " " + key + ": a builtin failure on the JVM, but both legs trace \"" + traceClass(run.aikenTrace()) + "\"";
-                } else if (!traceClass(run.aikenTrace()).equals(traceClass(run.julcTrace()))) {
-                    problem = contract + " " + key + ": both refuse, with different checks: Aiken traces \"" + run.aikenTrace()
-                            + "\", JuLC \"" + run.julcTrace() + "\"";
-                    traceDiff = problem;
                 } else if (expected != null && !traceClass(run.aikenTrace()).equals(expected)) {
                     problem = contract + " " + key + ": both refuse with \"" + traceClass(run.aikenTrace()) + "\", but the JVM refused with \""
                             + expected + "\"";
@@ -548,6 +557,12 @@ public final class AikenLegs {
         String t = trace.strip();
         int nl = t.indexOf('\n');
         return nl < 0 ? t : t.substring(0, nl);
+    }
+
+    /** Every trace an evaluation left, in order and unmodified (#230 review round 5, D13: compared as they are). */
+    static List<String> rawTraces(EvalResult r) {
+        List<String> t = r.traces();
+        return t == null ? List.of() : t;
     }
 
     static String describe(EvalResult r) {
