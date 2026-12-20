@@ -214,6 +214,8 @@ pub fn continues_value(
 ) -> Bool {
   let output = instance.unique_output_with(self.outputs, policy, id)
   expect InlineDatum(actual) = output.datum
+  // The datum's field is read here, as JuLC's strict datumOk reads it (an `expect` checks only the tag; #238 r8 V20).
+  expect builtin.choose_data(actual, True, True, True, True, True)
   // As instance.continues: JuLC's continuesValue computes each conjunct as a local, strictly, then joins them, so the
   // reference script's constructor is read (tag only, `isEmpty`; a non-constructor fails) whatever the address. Read
   // first, ahead of the lazy `and` (m1a 6b2fd4e0, review D5).

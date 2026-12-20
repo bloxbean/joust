@@ -71,7 +71,17 @@ class AikenDslCorpusTest {
             spendPreambleIsJulcsBoundary(c, gen.source());
             ownValueBeforeFunds(c, gen.source());
         }
+        // Fable V23 on #238: this is the default (deployable) build. Each validator fits StateContractHandle.scriptFor's
+        // bound for a reference script (15,000 bytes, before params are applied). A traced build is not held to it.
+        var over = new ArrayList<String>();
+        for (var e : AikenCorpusSizeReport.sizes(r).entrySet()) {
+            if (e.getValue() > MAX_SCRIPT_BYTES) over.add(e.getKey() + " " + e.getValue());
+        }
+        assertTrue(over.isEmpty(), "default builds over " + MAX_SCRIPT_BYTES + " bytes: " + over);
     }
+
+    /** StateContractHandle.scriptFor refuses a larger script (ADR-0009 r2). */
+    static final int MAX_SCRIPT_BYTES = 15_000;
 
     /**
      * Review R2 on #243, tightened by review r7 on #238 (C22): the transitions take the plain state with no entry decode
@@ -467,6 +477,14 @@ class AikenDslCorpusTest {
         int own = body.indexOf("expect Some(own) = ");
         int policy = body.indexOf("let policy = instance.credential_hash(own.output.address)\n");
         assertTrue(check >= 0 && ok > check && own > ok && policy > own, contract + ": the spend preamble\n" + body.substring(0, Math.min(800, body.length())));
+        // Fable V21 on #238: JuLC's preamble computes inLovelace as a statement after the token, before the arm, on every
+        // spend: Aiken reads it there and forces it at once, ahead of the own state's extraction and every arm.
+        var lovelace = java.util.regex.Pattern.compile("\n *expect j__seq\\(id\\)\n *let in_lovelace = instance\\.ledger_lovelace\\(own\\.output\\.value\\)\n"
+                + " *expect j__seq\\(in_lovelace\\)\n").matcher(body);
+        assertTrue(lovelace.find() && lovelace.start() > policy, contract + ": in_lovelace read and forced in the preamble\n"
+                + body.substring(0, Math.min(1200, body.length())));
+        int current = body.indexOf("expect current: State = ");
+        assertTrue(current < 0 || current > lovelace.end(), contract + ": in_lovelace before the own state");
         assertTrue(!ak.contains("payment_credential"), contract + ": no address read by Aiken's two-way match");
         assertTrue(!ak.contains("reference_script == None"), contract + ": the reference script read by tag");
     }
