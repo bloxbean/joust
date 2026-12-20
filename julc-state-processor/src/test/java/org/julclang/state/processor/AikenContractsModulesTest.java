@@ -168,6 +168,26 @@ class AikenContractsModulesTest {
         assertTrue(stale.startsWith("JSC1405 ") && stale.contains("is not the one the generated Java of t.aiken.Counter2 was written with"), stale);
         String newerJava = generate(old.java(), edited.bindingBytes(), edited.modules(), Map.of("newer", same)).get("newer");
         assertTrue(newerJava.startsWith("JSC1405 "), newerJava);
+        // Review C21: the edited Java's Javadoc with the original's marker too (before or after its own), or the original's
+        // digest with something glued to it: malformed, refused whatever the order (JSC1405), with the original's binding
+        // and modules as with the edited one's.
+        String oldMarker = AikenBackend.AIKEN_MARKER + " " + AikenTestSupport.sha(new String(old.bindingBytes(), StandardCharsets.UTF_8));
+        String newMarker = AikenBackend.AIKEN_MARKER + " " + AikenTestSupport.sha(new String(edited.bindingBytes(), StandardCharsets.UTF_8));
+        assertTrue(edited.java().contains(newMarker), "the edited Java's own marker");
+        for (String doc : List.of(oldMarker + "\n * " + newMarker, newMarker + "\n * " + oldMarker, oldMarker + "x")) {
+            String java = edited.java().replace(newMarker, doc);
+            for (Fixture f : List.of(old, edited)) {
+                String r = generate(java, f.bindingBytes(), f.modules(), Map.of("ambiguous", same)).get("ambiguous");
+                assertTrue(r.startsWith("JSC1405 ") && r.contains("is malformed"), doc + ": " + r);
+            }
+        }
+        // Review C19: the marker wrapped across lines is the same marker: the edited pair still prepares, the stale one
+        // is still refused.
+        String wrapped = edited.java().replace(newMarker, newMarker.replace("on-chain backend ", "on-chain\n * backend ")
+                .replace("sha256: ", "sha256:\n *   "));
+        assertNotEquals(edited.java(), wrapped);
+        assertEquals("ok", generate(wrapped, edited.bindingBytes(), edited.modules(), Map.of("wrapped", same)).get("wrapped"));
+        assertTrue(generate(wrapped, old.bindingBytes(), old.modules(), Map.of("stale", same)).get("stale").startsWith("JSC1405 "));
         // Unmarked Java has no binding at all.
         String unmarked = generate(AikenTestSupport.marked(AikenTestSupport.resource("aiken/counter2/Counter2.java.txt"), null),
                 old.bindingBytes(), old.modules(), Map.of("unmarked", same)).get("unmarked");

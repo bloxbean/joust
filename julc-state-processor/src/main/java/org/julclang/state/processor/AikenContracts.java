@@ -132,26 +132,28 @@ public final class AikenContracts {
     }
 
     /**
-     * Verifies {@code bytes} (a binding file, read from {@code where}) against {@code type}'s own Javadoc, as javac (or the
-     * host's {@link OnchainMarker.DocSource}) gives it: the contract carries the Aiken marker, the marker's SHA-256 is that
+     * Verifies {@code bytes} (a binding file, read from {@code where}) against {@code type}'s own Javadoc (the comment
+     * javac associates with the declaration): the contract carries exactly one well-formed Aiken marker, its SHA-256 is that
      * of {@code bytes}, and the binding names the contract (the processor's check, now in the shared steps; review C13 on
      * #242). JSC1405 otherwise.
      */
     public static VerifiedBinding verifyBinding(ProcessingEnvironment env, TypeElement type, byte[] bytes, String where) {
         String fqcn = type.getQualifiedName().toString();
-        String doc = OnchainMarker.docComment(env, type);
-        if (!OnchainMarker.marked(doc)) {
+        // One snapshot of the caller's bytes, hashed and parsed (review C21 on #242): a caller cannot change them in between.
+        byte[] own = bytes == null ? null : bytes.clone();
+        OnchainMarker.Marker marker = OnchainMarker.parse(OnchainMarker.docComment(env, type));
+        if (!marker.marked()) {
             throw new AikenException(AikenBackend.BINDING, fqcn + " carries no Aiken marker: a binding (" + where + ") is for a contract"
                     + " lowered for the Aiken backend only");
         }
-        String sha = OnchainMarker.markerSha256(doc);
-        if (!sha.matches("[0-9a-f]{64}")) {
-            throw new AikenException(AikenBackend.BINDING, "the Aiken marker of " + fqcn + " carries no binding SHA-256 (\"" + sha + "\")");
+        if (marker.state() != OnchainMarker.Marker.State.WELL_FORMED) {
+            throw new AikenException(AikenBackend.BINDING, "the Aiken marker of " + fqcn + " is malformed: " + marker.problem() + "; regenerate it");
         }
-        if (bytes == null) {
+        String sha = marker.sha256();
+        if (own == null) {
             throw new AikenException(AikenBackend.BINDING, "no binding file for " + fqcn + " (" + where + "); run generateJsc with onchain = aiken");
         }
-        AikenBindingReader.Binding b = binding(bytes, sha, fqcn, where);
+        AikenBindingReader.Binding b = binding(own, sha, fqcn, where);
         if (!fqcn.equals(b.contract())) {
             throw new AikenException(AikenBackend.BINDING, "the binding file " + where + " is for " + b.contract() + ", not " + fqcn);
         }

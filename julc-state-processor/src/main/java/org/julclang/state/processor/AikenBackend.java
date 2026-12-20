@@ -111,11 +111,6 @@ final class AikenBackend {
         return OnchainMarker.marked(env.getElementUtils().getDocComment(type));
     }
 
-    /** The binding hash the marker of {@code type} carries ("" when it carries none). */
-    String marker(TypeElement type) {
-        return OnchainMarker.markerSha256(env.getElementUtils().getDocComment(type));
-    }
-
     /**
      * An unmarked contract is refused (JSC1405) when a binding file for it is in the emitted directory (a stale binding),
      * or when the build chose {@code -Ajoust.onchain=aiken} and the contract was generated from a {@code .jsc} file (stale
@@ -206,9 +201,9 @@ final class AikenBackend {
     }
 
     private AikenContracts.VerifiedBinding binding(ContractIR ir, TypeElement type) {
-        String sha = marker(type);
-        if (!sha.matches("[0-9a-f]{64}")) {
-            throw new AikenException(BINDING, "the Aiken marker of " + fqcn(ir) + " carries no binding SHA-256 (\"" + sha + "\")");
+        OnchainMarker.Marker m = OnchainMarker.parse(env.getElementUtils().getDocComment(type));
+        if (m.state() != OnchainMarker.Marker.State.WELL_FORMED) {
+            throw new AikenException(BINDING, "the Aiken marker of " + fqcn(ir) + " is malformed: " + m.problem() + "; regenerate it");
         }
         if (emitted == null) {
             throw new AikenException(BINDING, fqcn(ir) + " is marked for the Aiken backend, but the processor has no binding directory"

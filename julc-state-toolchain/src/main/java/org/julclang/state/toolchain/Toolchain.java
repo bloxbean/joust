@@ -152,6 +152,24 @@ public final class Toolchain {
         void pending(JoustGenerators.Generated g, java.util.function.Function<String, String> manifest);
     }
 
+    /**
+     * Reports every type nested (at any depth) in {@code outer} that carries {@code @StateContract}: the processor's rule,
+     * "@StateContract must be on a top-level class" ({@code ContractReader}), with the Aiken marker's refusal named too when
+     * its Javadoc carries one (review C23 on #242).
+     */
+    static void refuseNestedContracts(AttributedEnvironment env, TypeElement outer) {
+        for (var e : outer.getEnclosedElements()) {
+            if (!(e instanceof TypeElement nested)) continue;
+            if (isStateContract(nested)) {
+                String refusal = org.julclang.state.processor.OnchainMarker.julcRefusal(env.docComment(nested), nested.getQualifiedName().toString());
+                env.report(env.diagnostic(Severity.ERROR, "@StateContract must be on a top-level class: " + nested.getQualifiedName()
+                        + " is nested in " + outer.getQualifiedName() + (refusal == null ? "" : " (and " + refusal + ")"), nested, "joust",
+                        refusal == null ? null : org.julclang.state.processor.OnchainMarker.BINDING));
+            }
+            refuseNestedContracts(env, nested);
+        }
+    }
+
     /** JuLC's backend: every validator compiled by JuLC; a build that asks for another backend is refused at each file. */
     static final Onchain JULC = new Onchain() {
         @Override
@@ -653,6 +671,9 @@ public final class Toolchain {
                 for (Tree decl : unit.getTypeDecls()) {
                     if (!(decl instanceof ClassTree)) continue;
                     var element = attribution.trees().getElement(new TreePath(new TreePath(unit), decl));
+                    // A @StateContract on a nested type is refused, as the processor's ContractReader refuses it, never left
+                    // out of a build that then succeeds (review C23 on #242).
+                    if (element instanceof TypeElement outer) refuseNestedContracts(env, outer);
                     if (element instanceof TypeElement type && validatorPurpose(type) != null) {
                         String qualified = type.getQualifiedName().toString();
                         try {
