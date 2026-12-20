@@ -68,7 +68,7 @@ class OnchainBindingToolchainTest {
         assertTrue(java.contains("annotation.Entrypoint public static boolean validate("), java);
         var built = Toolchain.build(Map.of(PATH, java), Map.of());
         assertFalse(built.ok());
-        assertTrue(built.diagnostics().stream().anyMatch(d -> jsc1405(d, "org.julclang.state.examples.dsl.Counter2 carries @OnchainBinding, which only a @StateContract that is neither a validator")),
+        assertTrue(built.diagnostics().stream().anyMatch(d -> jsc1405(d, "org.julclang.state.examples.dsl.Counter2 carries @OnchainBinding, which only a top-level @StateContract that is neither a validator")),
                 built.diagnostics().toString());
         assertTrue(built.validators().isEmpty() && built.contracts().isEmpty());
     }
@@ -105,5 +105,31 @@ class OnchainBindingToolchainTest {
         assertTrue(built.diagnostics().stream().anyMatch(d -> jsc1405(d, "app.V would be compiled by JuLC, but it uses [ex.lib.Counter2 (through"
                 + " app.V -> ex.lib.L -> ex.lib.Counter2)]")), built.diagnostics().toString());
         assertTrue(built.validators().isEmpty(), "no validator built");
+    }
+
+    @Test
+    void aMarkOnANestedType_isAJsc1405Diagnostic_whateverElseItIs() {
+        // Codex's case (#230 r7 D30): a validator's nested redeemer record carrying a mark, alone, as a library, as a contract.
+        for (String extra : java.util.List.of("", "@org.julclang.stdlib.annotation.OnchainLibrary\n    ", "@org.julclang.state.api.StateContract\n    ")) {
+            String validator = """
+                    package app;
+                    import java.math.BigInteger;
+                    import org.julclang.core.PlutusData;
+                    import org.julclang.stdlib.annotation.Entrypoint;
+                    import org.julclang.stdlib.annotation.SpendingValidator;
+                    import org.julclang.state.api.OnchainBinding;
+                    @SpendingValidator
+                    public class NV {
+                        %s@OnchainBinding(backend = "aiken", sha256 = "%s")
+                        public record N(BigInteger n) {}
+                        @Entrypoint public static boolean validate(N r, PlutusData c) { return r.n().signum() >= 0; }
+                    }
+                    """.formatted(extra, "ab".repeat(32));
+            var built = Toolchain.build(Map.of("app/NV.java", validator), Map.of());
+            assertFalse(built.ok(), extra + built.diagnostics());
+            assertTrue(built.diagnostics().stream().anyMatch(d -> jsc1405(d, "app.NV.N carries @OnchainBinding, which only a top-level @StateContract")),
+                    extra + built.diagnostics());
+            assertTrue(built.validators().isEmpty(), "no validator built");
+        }
     }
 }

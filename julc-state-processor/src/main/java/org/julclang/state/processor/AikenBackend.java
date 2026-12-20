@@ -88,6 +88,8 @@ final class AikenBackend {
     private final Path work;
     private final boolean traces;
     private final List<Queued> queue = new ArrayList<>();
+    /** #230 r7 D34: the marked contracts handed to {@link #prepare} (queued, or refused there with an error). */
+    private final java.util.Set<String> handled = new java.util.HashSet<>();
     private final Map<String, TypeElement> validatorNames = new HashMap<>();
     private boolean located;
     private AikenCompiler compiler;
@@ -118,6 +120,15 @@ final class AikenBackend {
     private static Path path(String s) {
         String v = blankToNull(s);
         return v == null ? null : Path.of(v).toAbsolutePath().normalize();
+    }
+
+    /**
+     * Whether the marked contract {@code qualifiedName} was handed to the Aiken backend (#230 r7 D34). After analysis, a
+     * marked contract that was not (one another processor wrote while processing was over, which no round saw) is
+     * refused: it has no holder, client, script or pin.
+     */
+    boolean handled(String qualifiedName) {
+        return handled.contains(qualifiedName);
     }
 
     /** Whether {@code type} carries {@code @OnchainBinding} (well formed or not: {@link #binding} refuses a malformed one). */
@@ -165,6 +176,7 @@ final class AikenBackend {
      * parity. Reports every refusal at {@code type}; returns whether it was queued for the last round.
      */
     boolean prepare(ContractIR ir, TypeElement type, String description) {
+        handled.add(type.getQualifiedName().toString());
         if (built) {
             // #230 r6 (item 1): one build per compilation, in the round after the contracts were queued.
             error(type, AikenException.BUILD, fqcn(ir) + " is annotated @OnchainBinding but first appeared in round " + rounds

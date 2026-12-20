@@ -578,27 +578,32 @@ public final class Toolchain {
             }
             if (!attribution.result().isAccepted() || attribution.trees() == null) return false;
             var env = new AttributedEnvironment(attribution.elements(), attribution.types(), attribution.trees(), options, diagnostics);
-            // ADR-0026 D3a (r9): the toolchain builds with JuLC only. A contract marked @OnchainBinding is refused before any
-            // dispatch, a plain validator's included (#230 r5 D18); so is a misplaced mark, and every class JuLC would compile
-            // whose resolved references reach a marked type, through the library pool too (the dependency closure: r6 D22,
-            // D23, D25, D26); each as a JSC1405 diagnostic, before any validator or transition program is compiled.
+            // ADR-0026 D3a (r9, r11): the toolchain builds with JuLC only. Every mark is refused before any dispatch, on any
+            // class at any depth (a plain validator's included, #230 r5 D18; a nested type's, r7 D30); and so is every class JuLC
+            // would compile whose final resolved references reach a marked type, through the library pool too (the dependency
+            // closure: r6 D22-D26, r7 D33, D35); each as a JSC1405 diagnostic, before any validator or transition program is
+            // compiled. This runs over JuLC's finished attribution (no annotation-processing rounds here, so r7 D32 cannot
+            // arise); the pool's units are not listed by JuLC's attribution API, so it runs whether or not a mark is present.
             int before = diagnostics.size();
             for (CompilationUnitTree unit : attribution.roots()) {
                 for (Tree decl : unit.getTypeDecls()) {
                     if (!(decl instanceof ClassTree)) continue;
-                    var element = attribution.trees().getElement(new TreePath(new TreePath(unit), decl));
-                    if (element instanceof TypeElement type && OnchainBindings.read(type).present()) {
-                        String message = OnchainBindings.misplaced(type) ? OnchainBindings.misplacedMessage(type)
-                                : "error[JSC1405]: " + type.getQualifiedName() + " is annotated @OnchainBinding: it was lowered for the"
-                                + " Aiken backend (ADR-0026 D3a), and the toolchain builds with JuLC only; regenerate its Java with onchain = julc";
-                        diagnostics.add(new Diagnostic(Severity.ERROR, message, unit.getSourceFile().getName(),
-                                line(attribution.trees(), unit, decl), -1, "joust", "JSC1405"));
-                    }
-                    if (element instanceof TypeElement type && OnchainBindings.julcCompiles(type)) {
-                        var chains = OnchainBindings.reach(attribution.trees(), type);
-                        if (!chains.isEmpty()) {
-                            diagnostics.add(new Diagnostic(Severity.ERROR, OnchainBindings.reachMessage(type, chains),
-                                    unit.getSourceFile().getName(), line(attribution.trees(), unit, decl), -1, "joust", "JSC1405"));
+                    if (!(attribution.trees().getElement(new TreePath(new TreePath(unit), decl)) instanceof TypeElement top)) continue;
+                    for (TypeElement type : OnchainBindings.allTypes(top)) {
+                        Tree at = attribution.trees().getTree(type) == null ? decl : attribution.trees().getTree(type);
+                        if (OnchainBindings.read(type).present()) {
+                            String message = OnchainBindings.misplaced(type) ? OnchainBindings.misplacedMessage(type)
+                                    : "error[JSC1405]: " + type.getQualifiedName() + " is annotated @OnchainBinding: it was lowered for the"
+                                    + " Aiken backend (ADR-0026 D3a), and the toolchain builds with JuLC only; regenerate its Java with onchain = julc";
+                            diagnostics.add(new Diagnostic(Severity.ERROR, message, unit.getSourceFile().getName(),
+                                    line(attribution.trees(), unit, at), -1, "joust", "JSC1405"));
+                        }
+                        if (OnchainBindings.julcCompiles(type)) {
+                            var chains = OnchainBindings.reach(attribution.trees(), type);
+                            if (!chains.isEmpty()) {
+                                diagnostics.add(new Diagnostic(Severity.ERROR, OnchainBindings.reachMessage(type, chains),
+                                        unit.getSourceFile().getName(), line(attribution.trees(), unit, at), -1, "joust", "JSC1405"));
+                            }
                         }
                     }
                 }
