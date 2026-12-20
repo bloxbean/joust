@@ -68,8 +68,42 @@ class OnchainBindingToolchainTest {
         assertTrue(java.contains("annotation.Entrypoint public static boolean validate("), java);
         var built = Toolchain.build(Map.of(PATH, java), Map.of());
         assertFalse(built.ok());
-        assertTrue(built.diagnostics().stream().anyMatch(d -> jsc1405(d, "org.julclang.state.examples.dsl.Counter2 is annotated @OnchainBinding")),
+        assertTrue(built.diagnostics().stream().anyMatch(d -> jsc1405(d, "org.julclang.state.examples.dsl.Counter2 carries @OnchainBinding, which only a @StateContract that is neither a validator")),
                 built.diagnostics().toString());
         assertTrue(built.validators().isEmpty() && built.contracts().isEmpty());
+    }
+
+    @Test
+    void aMarkedContractInTheLibraryPool_reachedThroughAPooledLibrary_isAJsc1405Diagnostic() throws Exception {
+        // Codex's case (#230 r6 D22): the marked Counter2 and an unmarked library L calling it are Java library sources
+        // (the pool, not roots); the project's validator V calls L. JuLC would compile L, so V is refused through it.
+        String counter2 = markedCounter2().replace("package org.julclang.state.examples.dsl;", "package ex.lib;");
+        String library = """
+                package ex.lib;
+                import java.math.BigInteger;
+                import org.julclang.stdlib.annotation.OnchainLibrary;
+                @OnchainLibrary
+                public class L {
+                    public static boolean valid(BigInteger r) { return r.signum() >= 0; }
+                    public static BigInteger now(Counter2.State s) { return Counter2.current(s); }
+                }
+                """;
+        String validator = """
+                package app;
+                import java.math.BigInteger;
+                import ex.lib.L;
+                import org.julclang.stdlib.annotation.Entrypoint;
+                import org.julclang.stdlib.annotation.SpendingValidator;
+                @SpendingValidator
+                public class V {
+                    @Entrypoint public static boolean validate(BigInteger r, BigInteger c) { return L.valid(r); }
+                }
+                """;
+        var built = Toolchain.build(Map.of("app/V.java", validator), Map.of(),
+                Map.of("ex/lib/Counter2.java", counter2, "ex/lib/L.java", library));
+        assertFalse(built.ok(), built.diagnostics().toString());
+        assertTrue(built.diagnostics().stream().anyMatch(d -> jsc1405(d, "app.V would be compiled by JuLC, but it uses [ex.lib.Counter2 (through"
+                + " app.V -> ex.lib.L -> ex.lib.Counter2)]")), built.diagnostics().toString());
+        assertTrue(built.validators().isEmpty(), "no validator built");
     }
 }
