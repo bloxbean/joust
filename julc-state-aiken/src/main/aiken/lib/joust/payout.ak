@@ -91,7 +91,12 @@ fn pays_key(output: Output, key: ByteArray) -> Bool {
 /// constructor tag decides; an inline datum (2) has its field compared as data, no datum (0) is not tagged, a datum hash
 /// (1) has its hash decoded and is not tagged, and any other constructor fails. Never compared as a whole.
 fn tagged_with(output: Output, tag: Data) -> Bool {
-  let datum: Data = output.datum
+  datum_tagged(output.datum, tag)
+}
+
+/// `tagged_with` on the output's datum as data: constructor 2 (inline) compares its field with `tag`; 0 (none) is not
+/// tagged; 1 (hash) decodes its hash as a byte string and is not tagged; any other constructor fails.
+fn datum_tagged(datum: Data, tag: Data) -> Bool {
   let c = builtin.un_constr_data(datum)
   let t = builtin.fst_pair(c)
   if t == 2 {
@@ -182,4 +187,28 @@ test paid_refuses_each_broken_part() {
     !paid([paying(alice, 7, InlineDatum(9))], 9, none() |> add(alice, -1)),
     !paid([paying(#"01", 7, InlineDatum(9))], 9, none() |> add(#"01", 1)),
   }
+}
+
+test datum_tagged_dispatches_on_the_tag() {
+  let tag = builtin.i_data(42)
+  and {
+    datum_tagged(builtin.constr_data(2, [tag]), tag),
+    // A field after the inline datum is unread.
+    datum_tagged(builtin.constr_data(2, [tag, builtin.i_data(1)]), tag),
+    !datum_tagged(builtin.constr_data(2, [builtin.i_data(41)]), tag),
+    !datum_tagged(builtin.constr_data(0, []), tag),
+    !datum_tagged(builtin.constr_data(1, [builtin.b_data(#"00")]), tag),
+  }
+}
+
+test datum_tagged_fails_on_a_hash_that_is_not_bytes() fail {
+  datum_tagged(builtin.constr_data(1, [builtin.i_data(7)]), builtin.i_data(42)) || True
+}
+
+test datum_tagged_fails_on_a_tag_no_switch_names() fail {
+  datum_tagged(builtin.constr_data(3, [builtin.i_data(42)]), builtin.i_data(42)) || True
+}
+
+test datum_tagged_fails_on_an_inline_datum_without_its_field() fail {
+  datum_tagged(builtin.constr_data(2, []), builtin.i_data(42)) || True
 }
