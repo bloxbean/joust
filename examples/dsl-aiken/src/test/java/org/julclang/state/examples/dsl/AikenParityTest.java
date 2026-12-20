@@ -114,7 +114,13 @@ class AikenParityTest {
             JsonNode julc = AikenLegs.JSON.readTree(read(AikenLegs.JULC_CLASSES.resolve(res)));
             JsonNode aiken = AikenLegs.JSON.readTree(read(AikenLegs.AIKEN_CLASSES.resolve(res)));
             assertFalse(julc.path("x-joust").has("onchain"), c + ": a JuLC build's description has no backend field (§7)");
-            assertEquals(AikenLegs.JSON.readTree("{\"backend\":\"aiken\"}"), aiken.path("x-joust").path("onchain"), c);
+            // #230 final pass D38: the backend, and the hash of the unapplied script the Aiken build wrote beside it.
+            String cbor = AikenLegs.JSON.readTree(read(AikenLegs.AIKEN_CLASSES.resolve("META-INF/plutus/" + PKG.replace('.', '/') + "/"
+                    + c + "Validator.plutus.json"))).get("cborHex").asText();
+            String hash = com.bloxbean.cardano.client.util.HexUtil.encodeHexString(
+                    com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder().cborHex(cbor).build().getScriptHash());
+            assertEquals(AikenLegs.JSON.readTree("{\"backend\":\"aiken\",\"scriptHash\":\"" + hash + "\"}"),
+                    aiken.path("x-joust").path("onchain"), c);
             ((ObjectNode) aiken.get("x-joust")).remove("onchain");
             assertEquals(julc, aiken, c + ": the descriptions differ beyond x-joust.onchain");
         }
