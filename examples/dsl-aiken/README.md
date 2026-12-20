@@ -26,7 +26,11 @@ and with JuLC in the `probe` source set, which is its JuLC leg.
 The compiler is Aiken v1.1.23. The build looks for it, in order, in `-Pjoust.aiken=<path>`, `JOUST_AIKEN`, `aiken` on
 `PATH`, and aikup's `~/.aiken/bin/aiken`. Without it the module's tasks are disabled with a `[aiken] ... SKIPPED`
 notice, so the default build stays green. `gradle/joust-aiken.gradle` wires the backend for this build's own modules;
-it is the same wiring as the plugin's `joust { onchain = 'aiken' }`.
+it is the same wiring as the plugin's `joust { onchain = 'aiken' }`. It does not apply the plugin, because the plugin is
+a module of this build (applying it would need an included build or a published plugin). Instead the two share the
+version grammar (`aiken v1.1.23` or `+<commit>`), a bounded `--version` probe (`ValueSource`), the binary as a
+compileJava input, and the emptying of the work directory without following links. The plugin's `JoustAikenScriptTest`
+runs the script under TestKit with the configuration cache.
 
 ## What runs
 
