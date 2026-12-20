@@ -4,7 +4,7 @@
   "source": "Stash.jsc",
   "module": "org/julclang/state/examples/dsl/stash",
   "modules": {"types": "org/julclang/state/examples/dsl/stash/types", "transitions": "org/julclang/state/examples/dsl/stash/transitions"},
-  "files": {"types.ak": "142d91c6a09a97fcd62fb73fdf22d39f77c798a4611c75ae5a2eaca5bfea485e", "transitions.ak": "a9a8b2858a2409fd0f7bca8a11467639afa3ad97c6767a513a8f2971ce2df967"},
+  "files": {"types.ak": "142d91c6a09a97fcd62fb73fdf22d39f77c798a4611c75ae5a2eaca5bfea485e", "transitions.ak": "311784b30d1a324f96e35323cd277e055392971b0c06c6d55e8d303ad9923aec"},
   "types": {
     "BigInteger": "Int",
     "Stash.Config": "Config",
