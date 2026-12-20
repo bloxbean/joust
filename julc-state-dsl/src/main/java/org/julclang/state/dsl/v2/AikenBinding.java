@@ -190,7 +190,9 @@ final class AikenBinding {
         out.append("  \"fields\": {\n").append(String.join(",\n", fs)).append("\n  },\n");
         out.append("  \"params\": ").append(p.params() == null ? "null" : "{\"java\": " + q(c + "." + Ir.PARAMS) + ", \"type\": " + q(Ir.PARAMS) + "}")
                 .append(",\n");
-        boolean events = p.enums().values().stream().anyMatch(Ir.EnumType::events);
+        // The events' type when a method's result carries them (an emit), as the processor reads it from the Java results:
+        // a contract that declares an event and never emits it has none (the M2c five-way Aiken leg).
+        boolean events = e.records().stream().anyMatch(r -> r.components().stream().anyMatch(comp -> comp.getKey().equals("events")));
         out.append("  \"events\": ").append(events ? "{\"java\": " + q(c + "." + Ir.EVENT) + ", \"type\": " + q(Ir.EVENT) + "}" : "null").append(",\n");
         out.append("  \"results\": {").append(results.isEmpty() ? "" : "\n" + String.join(",\n", results) + "\n  ").append("},\n");
         out.append("  \"methods\": [\n").append(String.join(",\n", methods)).append("\n  ],\n");
