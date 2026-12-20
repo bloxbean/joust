@@ -53,9 +53,14 @@ import java.util.regex.Pattern;
  *       compares its values made canonical (D6). Inline maps are association lists in canonical key order
  *       ({@code joust/map}); checked inputs, memos and read states are checked or decoded as the Java helpers do.</li>
  *   <li><b>Inputs nothing decodes (review r3 on #236).</b> Each params field a method reads, and each read state, is
- *       decoded in full at the method's entry (forced), so no access path sees unchecked data; stricter than JuLC on
- *       malformed parts never reached (I2's safe direction), with the entry decode's key as their trace (an I8 exception
- *       for malformed deployment inputs only).</li>
+ *       decoded in full at the method's (or invariant's) entry, forced, as a check (the body reads the original data),
+ *       so no access path meets unchecked data. Stricter than JuLC, whose accessors check only the leaves they reach
+ *       (I2's safe direction; the entry decode's key is their trace, an I8 exception for malformed deployment inputs
+ *       only). On params, the Aiken code refuses where JuLC accepts: a malformed field read only on a branch not taken;
+ *       a malformed part of a field copied whole (JuLC copies the data unchecked); a Key (or Hash) params field of
+ *       another length read in an action (JuLC checks params Keys only in an init). On read states: a list copied whole
+ *       with a leaf of another kind; a field the method never reads; an extra field; a wrong constructor tag. A params
+ *       field never read is not decoded (as JuLC).</li>
  * </ul>
  */
 final class AikenEmitter {
@@ -1005,8 +1010,20 @@ final class AikenEmitter {
         return "params";
     }
 
-    /** The params fields the current method decoded at entry, by field, with the name of the decoded value (r3 on #236). */
-    private final Map<String, String> decodedParams = new HashMap<>();
+    /**
+     * Each params field {@code body} reads, decoded in full here and forced, as a check (r3 on #236; r4: the result is
+     * discarded and the original data read). An Int or Bytes field fails bare, as the Java lowering's accessor; any
+     * other with {@code k}.
+     */
+    private void checkParams(Ir.Block body, Seq s, String k) {
+        var read = new HashSet<String>();
+        paramsFields(body, read);
+        for (var f : p.record(Ir.PARAMS).fields().entrySet()) {
+            if (!read.contains(f.getKey())) continue;
+            if (!(f.getValue() instanceof Ty.Prim pr && (pr.equals(Ty.INT) || pr.equals(Ty.BYTES)))) messages.add(k);
+            force(s, decodeAt(f.getValue(), params() + "." + AikenNames.field(f.getKey()), k), "params__" + AikenNames.field(f.getKey()));
+        }
+    }
 
     /** The params fields {@code node} (an IR record, list or block, walked by its components) reads. */
     private static void paramsFields(Object node, Set<String> into) {
@@ -1075,39 +1092,29 @@ final class AikenEmitter {
         }
         // Review r3 on #236 (C8-C10, Fable's seven shapes; after M5): the params and the read states are data nothing
         // decoded (Aiken validates no validator parameter; the transition gets a read state as its datum holds it). Each
-        // params field the method reads, and each read state, is decoded in full here with the checked decoders memos
-        // use, forced, and read from then on: every access path (a field, a match pattern, a ?? or if, a helper or lambda
-        // argument, a fold, a const read in one branch) sees checked data, so no Int or Bytes leaf of another kind reaches
-        // the state through Aiken's cancellation of un_i_data/un_b_data against the data the transition builds (I7).
+        // params field the method reads (an invariant's too, r4 C11), and each read state, is decoded in full here with
+        // the checked decoders memos use and forced, as a check: the body then reads the original data (r4 C12: copied as
+        // JuLC copies it), which every access path (a field, a match pattern, a ?? or if, a helper or lambda argument, a
+        // fold, a const read in one branch) now meets well formed, so no Int or Bytes leaf of another kind reaches the
+        // state through Aiken's cancellation of un_i_data/un_b_data against the data the transition builds (I7).
         // The params are read only field by field (params.f, Ir.ParamsRef), so every route from a field starts at its
         // read, and a field never read is not decoded. Deliberately stricter than JuLC, whose accessors check only the
         // leaves read: a malformed part of a field read (or of a read state) that the method never reaches is refused
         // (safe by I2; the inputs are the deployer's params and foreign states their own validator writes), and fails
         // with this key, not the accessor's bare failure (an I8 exception for malformed deployment inputs only; an Int
-        // or Bytes field still fails bare). Measured (review r3): Treasury.pay 7.34M -> 7.88M CPU; a two-field record
-        // field 6.0M -> 11.7M.
-        decodedParams.clear();
-        if (p.params() != null && free.params && Effects.takesParams(p, m)) {
-            var read = new HashSet<String>();
-            paramsFields(m.body(), read);
-            String k = MessageKeys.key("params", redeemer, 0);
-            for (var f : p.record(Ir.PARAMS).fields().entrySet()) {
-                if (!read.contains(f.getKey())) continue;
-                // An Int or Bytes field fails bare, as the Java lowering's accessor; any other with the key.
-                if (!(f.getValue() instanceof Ty.Prim pr && (pr.equals(Ty.INT) || pr.equals(Ty.BYTES)))) messages.add(k);
-                String n = "params__" + AikenNames.field(f.getKey());
-                force(s, decodeAt(f.getValue(), params() + "." + AikenNames.field(f.getKey()), k), n);
-                decodedParams.put(f.getKey(), n);
-            }
-        }
+        // or Bytes field still fails bare). Measured (review r4, against r2): Treasury.pay 7.34M -> 8.48M CPU; reading a
+        // two-field record field 6.0M -> 12.7M; Council's withinCap invariant 2.49M -> 3.87M.
+        // Review r4 on #236 (C12): the decode is a check only. Its result is discarded; the body reads (and copies) the
+        // original data, which the check proved well formed, so a Value in a record keeps its order as JuLC copies it.
+        if (p.params() != null && free.params && Effects.takesParams(p, m)) checkParams(m.body(), s, MessageKeys.key("params", redeemer, 0));
         readNo = 0;
         for (Ir.Read r : m.reads()) {
             readNo++;
             String k = MessageKeys.key("read", redeemer, readNo);
-            messages.add(k);
             String n = local(r.local());
             if (n.startsWith("_")) continue;   // never read: nothing reaches the state from it
-            force(s, decoder(r.local().type) + "(" + n + ", @" + str(k) + ")", n);
+            messages.add(k);
+            force(s, decoder(r.local().type) + "(" + n + ", @" + str(k) + ")", n + "__checked");
         }
         // M2c (ADR-0011 D3): receives T: every deposit's memo decoded as T, before the body runs (#memo:).
         Ir.Mod rv = m.receives();
@@ -1283,9 +1290,11 @@ final class AikenEmitter {
             sig.add("params: " + own(Ir.PARAMS));
         }
         var s = new Seq("  ");
+        String fname = "invariant__" + AikenNames.value(inv.name());
+        // Review r4 on #236 (C11): an invariant reads the params as a method does: each field it reads is checked first.
+        if (u.params && p.params() != null) checkParams(inv.body(), s, MessageKeys.key("params", fname, 0));
         stmts(inv.body().stmts(), s, null);
         s.line(s.tail(ex(inv.body().result(), s)));
-        String fname = "invariant__" + AikenNames.value(inv.name());
         out.append("/// ").append(mark(inv.pos())).append(" `invariant ").append(inv.name()).append("`\n");
         out.append("pub fn ").append(fname).append("(").append(String.join(", ", sig)).append(") -> Bool {\n").append(s.out).append("}\n\n");
         return new InvariantFn(inv.name(), fname, List.copyOf(params));
@@ -1991,8 +2000,7 @@ final class AikenEmitter {
             // ---- M2
             case Ir.FundsRef f -> f.field().equals("deposits") && ((Ty.DepositT) ((Ty.ListT) f.type()).elem()).memo() != null ? DEPOSITS
                     : funds() + "." + f.field();   // the support library's Funds fields (policy, self, received, held, deposits)
-            case Ir.ParamsRef r -> wire(r.type(), decodedParams.containsKey(r.field()) ? decodedParams.get(r.field())
-                    : params() + "." + AikenNames.field(r.field()), s, want);
+            case Ir.ParamsRef r -> wire(r.type(), params() + "." + AikenNames.field(r.field()), s, want);
             case Ir.DepositField d -> operand(d.target(), s) + "." + d.field();
             case Ir.LedgerOp o -> twin(AikenStd.LEDGER.get(o.op()), o.args(), s, want);
             case Ir.MapEmpty m -> emptyMap(m.type());

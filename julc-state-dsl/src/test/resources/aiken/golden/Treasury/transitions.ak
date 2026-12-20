@@ -49,7 +49,7 @@ pub fn pay(state: State, params: Config, to: ByteArray, amount: Int, ctx: Ctx) -
     }
   // Treasury.jsc:28:5
   expect or {
-      (amount > 0) && (amount <= params__max_payout),
+      (amount > 0) && (amount <= params.max_payout),
       fail @"amount out of range",
     }
   // Treasury.jsc:29:5

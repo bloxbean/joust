@@ -23,8 +23,8 @@ pub fn buy(state: State, params: Config, price: Oracle_State, qty: Int, ctx: Ctx
     }
   let params__max_age_ms = j__int(params.max_age_ms)
   expect j__seq(params__max_age_ms)
-  let price = dec__oracle__state(price, @"#read:spend0.1")
-  expect j__seq(price)
+  let price__checked = dec__oracle__state(price, @"#read:spend0.1")
+  expect j__seq(price__checked)
   // Kiosk.jsc:20:5
   expect or {
       qty > 0,
@@ -32,7 +32,7 @@ pub fn buy(state: State, params: Config, price: Oracle_State, qty: Int, ctx: Ctx
     }
   // Kiosk.jsc:21:5
   expect or {
-      time.before(ctx, price.updated_at + params__max_age_ms),
+      time.before(ctx, price.updated_at + params.max_age_ms),
       fail @"stale price",
     }
   // Kiosk.jsc:22:5

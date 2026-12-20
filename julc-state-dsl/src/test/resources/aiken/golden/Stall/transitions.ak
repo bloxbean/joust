@@ -18,7 +18,7 @@ pub fn init(params: Config, ctx: Ctx) -> State {
   expect j__seq(params__fee_bps)
   // Stall.jsc:14:5
   expect or {
-      (params__fee_bps > 0) && (params__fee_bps < 10000),
+      (params.fee_bps > 0) && (params.fee_bps < 10000),
       fail @"fee in (0, 100%)",
     }
   State { owner: ctx.caller, sales: 0 }
@@ -36,38 +36,39 @@ pub fn sell(state: State, params: Config, price: Int, ctx: Ctx) -> Outcome {
       fail @"pay exactly the price, at least 2 ADA",
     }
   // Stall.jsc:21:5
-  let fee = math.quot(price * params__fee_bps, 10000)
+  let fee = math.quot(price * params.fee_bps, 10000)
   // Stall.jsc:22:5
   expect or {
       fee >= 1,
       fail @"the fee rounds to zero",
     }
   // Stall.jsc:23:5
-  let j__v1 = jvalue.lovelace(fee)
-  expect j__seq(j__v1)
-  let j__memo2 = ctx.caller
+  let j__target1 = params.pot
+  let j__v2 = jvalue.lovelace(fee)
+  expect j__seq(j__v2)
+  let j__memo3 = ctx.caller
   expect or {
-      jvalue.depositable(j__v1),
+      jvalue.depositable(j__v2),
       fail @"#deposit:spend0.1",
     }
-  let j__deposits3 = jfunds.add_deposit([], params__pot, j__v1, j__memo2)
-  Outcome { state: State { owner: state.owner, sales: state.sales + price - fee }, deposits: j__deposits3 }
+  let j__deposits4 = jfunds.add_deposit([], j__target1, j__v2, j__memo3)
+  Outcome { state: State { owner: state.owner, sales: state.sales + price - fee }, deposits: j__deposits4 }
 }
 
 /// Stall.jsc:27:3 `destroy close() only owner`
 pub fn close(state: State, ctx: Ctx) -> List<Payout> {
   // Stall.jsc:28:5
-  let j__amount4 = ctx.balance
+  let j__amount5 = ctx.balance
   expect or {
-      j__amount4 >= 0,
+      j__amount5 >= 0,
       fail @"#pay:spend1.1",
     }
-  let j__payouts5 = if j__amount4 == 0 {
+  let j__payouts6 = if j__amount5 == 0 {
       []
     } else {
-      payout.add([], state.owner, j__amount4)
+      payout.add([], state.owner, j__amount5)
     }
-  j__payouts5
+  j__payouts6
 }
 
 /// (generated) True, after `x` is evaluated: binding a value and expecting this keeps it computed where it is

@@ -433,6 +433,9 @@ class JscV2AikenCompileTest {
         void assertAgreement() {
             assertTrue(failures.isEmpty(), failures.size() + " of " + calls + " calls disagree:\n"
                     + String.join("\n", failures.subList(0, Math.min(Integer.getInteger("jsc.aikenShow", 20), failures.size()))));
+            // Review r4 on #236 (Fable): the calls are typed Aiken literals, so honest data: an entry decode that refuses
+            // one is a decoder refusing honest data.
+            assertEquals(0, entryDecode, "calls refused at the entry decode (honest typed data)");
         }
 
         @Override

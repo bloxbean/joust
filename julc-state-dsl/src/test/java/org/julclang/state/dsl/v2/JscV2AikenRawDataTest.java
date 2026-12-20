@@ -83,6 +83,65 @@ class JscV2AikenRawDataTest {
             }
             """;
 
+    /** Review r4 on #236: a read state holding a record with a Value, which a reader cannot forward whole (refused). */
+    static final String SB = """
+            jsc 1
+            package t.raw
+
+            type Box = { v: Value }
+
+            contract SB {
+              state { owner: Key, box: Box }
+              init() { return { owner: caller, box: Box { v: Value.lovelace(1) } } }
+            }
+            """;
+
+    static final String RB = """
+            jsc 1
+            package t.raw
+
+            import contract { SB } from "./SB.jsc"
+
+            contract RB {
+              params { src: Instance<SB> }
+              state { owner: Key }
+              init() { return { owner: caller } }
+
+              action fwd(t: reads params.src) open {
+                send(wallet(owner), Value.lovelace(2000000), t.box)
+                return state
+              }
+            }
+            """;
+
+    /** Review r4 on #236 (Fable): a read state's Value copied into the state keeps the wire order JuLC's copy writes. */
+    static final String SV = """
+            jsc 1
+            package t.raw
+
+            contract SV {
+              state { owner: Key, v: Value }
+              init() { return { owner: caller, v: Value.none() } }
+            }
+            """;
+
+    static final String RV = """
+            jsc 1
+            package t.raw
+
+            import contract { SV } from "./SV.jsc"
+
+            contract RV {
+              params { src: Instance<SV> }
+              state { owner: Key, v: Value }
+              init() { return { owner: caller, v: Value.none() } }
+
+              action copyValue(t: reads params.src) open {
+                return { ...state, v: t.v }
+              }
+            }
+            """;
+
     static final String RR = """
             jsc 1
             package t.raw
@@ -226,6 +285,38 @@ class JscV2AikenRawDataTest {
                   }
                 }
                 """);
+        // Review r4 on #236 (Codex C11): an invariant reads params (Int and Bytes fields; never is never read).
+        R3.put("C11i", """
+                jsc 1
+                package t.raw
+                contract C11i {
+                  params { fee: Int, tag: Bytes, never: Int }
+                  state { owner: Key, seen: Int }
+                  init() { return { owner: caller, seen: 0 } }
+                  invariant safe = [params.fee] == [params.fee] && [params.tag] == [params.tag]
+                }
+                """);
+        R3.put("C11g", """
+                jsc 1
+                package t.raw
+                contract C11g {
+                  params { fee: Int, tag: Bytes, never: Int }
+                  state { owner: Key, seen: Int }
+                  init() { return { owner: caller, seen: 0 } }
+                  invariant safe = [params.fee] != [0] && [params.tag] != [#00]
+                }
+                """);
+        // Review r4 on #236 (Codex C12): a params record holding a Value, copied whole into the state: copied as it is.
+        R3.put("C12w", """
+                jsc 1
+                package t.raw
+                type Box = { v: Value }
+                contract C12w {
+                  params { box: Box }
+                  state { owner: Key, saved: Box }
+                  init() { return { owner: caller, saved: params.box } }
+                }
+                """);
         R3.put("C10s", """
                 jsc 1
                 package t.raw
@@ -342,6 +433,10 @@ class JscV2AikenRawDataTest {
         var m5 = JscModules.of(Map.of("t/raw/S.jsc", S, "t/raw/RR.jsc", RR));
         var src = JscV2.lowerAiken(S, "S.jsc", "t/raw/S.jsc", m5, JavaLibraries.NONE);
         var rr = JscV2.lowerAiken(RR, "RR.jsc", "t/raw/RR.jsc", m5, JavaLibraries.NONE);
+        var m7 = JscModules.of(Map.of("t/raw/SV.jsc", SV, "t/raw/RV.jsc", RV));
+        var sv = JscV2.lowerAiken(SV, "SV.jsc", "t/raw/SV.jsc", m7, JavaLibraries.NONE);
+        var rv = JscV2.lowerAiken(RV, "RV.jsc", "t/raw/RV.jsc", m7, JavaLibraries.NONE);
+
         String probes = """
                 use cardano/transaction.{OutputReference}
                 use joust/context.{Ctx}
@@ -359,6 +454,8 @@ class JscV2AikenRawDataTest {
                 use %L%/transitions as l
                 use %L%/types as l_t
                 use %Q%/transitions as q
+                use %RV%/transitions as rv
+                use %RV%/types as rv_t
                 use %K%/transitions as kk
                 %R3USE%
                 use %K%/types as kk_t
@@ -532,6 +629,35 @@ class JscV2AikenRawDataTest {
                   d
                 }
 
+                pub fn r4_c11i(params: c11i_t.Config) -> Bool {
+                  expect c11i.invariant__safe(c11i_t.State { owner: own, seen: 0 }, params)
+                  True
+                }
+
+                pub fn r4_c11g(params: c11g_t.Config) -> Bool {
+                  expect c11g.invariant__safe(c11g_t.State { owner: own, seen: 0 }, params)
+                  True
+                }
+
+                // The state saves params.box exactly as the params hold it (the data compared, not the values).
+                pub fn r4_c12w(params: c12w_t.Config) -> Bool {
+                  let s = c12w.init(params, ctx(0))
+                  let saved: Data = s.saved
+                  let given: Data = params.box
+                  expect saved == given
+                  True
+                }
+
+                // The state's v is the read state's v as its datum holds it (wire order in, wire order out).
+                pub fn r4_rv_copy(t: rv_t.SV_State) -> Bool {
+                  let cfg = rv_t.Config { src: ForeignInstance { policy: jar_pol, instance: inst } }
+                  let s = rv.copy_value(rv_t.State { owner: own, v: [] }, cfg, t)
+                  let saved: Data = s.v
+                  let given: Data = t.v
+                  expect saved == given
+                  True
+                }
+
                 pub fn rr_pick(t: rr_t.S_State) -> Data {
                   let cfg = rr_t.Config { src: ForeignInstance { policy: jar_pol, instance: inst } }
                   let s = rr.pick(rr_t.State { owner: own, tag: #"", n: 0 }, cfg, t)
@@ -552,9 +678,9 @@ class JscV2AikenRawDataTest {
                   d
                 }
                 """.replace("%TIPS%", module(tips)).replace("%INBOX%", module(inbox)).replace("%KIOSK%", module(kiosk))
-                .replace("%TIPPER%", module(tipper)).replace("%P%", module(p)).replace("%L%", module(l)).replace("%Q%", module(q)).replace("%K%", module(kk)).replace("%R3USE%", r3Uses(r3)).replace("%RR%", module(rr)).replace("%LEAVES%", leafProbes());
+                .replace("%TIPPER%", module(tipper)).replace("%P%", module(p)).replace("%L%", module(l)).replace("%Q%", module(q)).replace("%K%", module(kk)).replace("%R3USE%", r3Uses(r3)).replace("%RR%", module(rr)).replace("%RV%", module(rv)).replace("%LEAVES%", leafProbes());
         dir = tmp.resolve("raw");
-        JscV2AikenCompileTest.project(dir, concat(List.of(tips, inbox, kiosk, tipper, p, l, q, src, rr, kk), r3.values()), Map.of("lib/raw/probes.ak", probes));
+        JscV2AikenCompileTest.project(dir, concat(List.of(tips, inbox, kiosk, tipper, p, l, q, src, rr, kk, sv, rv), r3.values()), Map.of("lib/raw/probes.ak", probes));
     }
 
     @org.junit.jupiter.api.AfterAll
@@ -916,6 +1042,61 @@ class JscV2AikenRawDataTest {
             if (run(fn, bad).equals("ok")) problems.add(fn + ": the targeted params are accepted (JuLC refuses them)");
         });
         assertEquals(List.of(), problems);
+    }
+
+    @Test
+    void round4_invariantsReadCheckedParams_andRecordsHoldingAValueAreCopiedAsTheyAre() {
+        // Review r4 on #236. C11: an invariant reading an Int and a Bytes params field refuses either of another kind (JuLC's
+        // accessor fails), accepts the honest params and one whose never-read field is of another kind. C12: a params
+        // record holding a Value (token names in wire order, or reversed) is copied into the state as the params hold it,
+        // as JuLC copies it; so is a read state's record forwarded as a datum.
+        PlutusData b1 = b(new byte[]{1}), b4 = b(new byte[]{4});
+        var problems = new ArrayList<String>();
+        java.util.function.BiConsumer<String, Map<String, PlutusData>> verdicts = (fn, cases) -> cases.forEach((what, d) -> {
+            boolean honest = what.startsWith("honest") || what.startsWith("accepted");
+            if (run(fn, d).equals("ok") != honest) problems.add(fn + ": " + what + (honest ? " is refused" : " is accepted (JuLC refuses it)"));
+        });
+        for (String fn : List.of("r4_c11i", "r4_c11g")) {
+            var inv = new LinkedHashMap<String, PlutusData>();
+            inv.put("honest", c(0, i(5), b1, i(0)));
+            inv.put("a fee (Int) of bytes", c(0, b4, b1, i(0)));
+            inv.put("a tag (Bytes) of an integer", c(0, i(5), i(9), i(0)));
+            inv.put("accepted: never, never read, of bytes", c(0, i(5), b1, b4));
+            verdicts.accept(fn, inv);
+        }
+        assertEquals("refused", run("r4_c11g", c(0, i(0), b1, i(0))), "C11g: a zero fee breaks the invariant");
+        byte[] tp = fill(28, 0x70);
+        PlutusData wire = pmap(b(tp), pmap(b(new byte[]{1}), i(1), b(new byte[]{2}), i(2)));
+        PlutusData raw = pmap(b(tp), pmap(b(new byte[]{2}), i(2), b(new byte[]{1}), i(1)));
+        var box = new LinkedHashMap<String, PlutusData>();
+        box.put("honest: a box with its names in wire order, copied as it is", c(0, c(0, wire)));
+        box.put("honest: a box with its names reversed, copied as it is", c(0, c(0, raw)));
+        verdicts.accept("r4_c12w", box);
+        // Fable: an honest multi-asset Value (names in wire order: shorter first) copied out of a read state keeps it.
+        PlutusData multi = pmap(b(tp), pmap(b(new byte[]{2}), i(2), b(new byte[]{1, 1}), i(1)));
+        verdicts.accept("r4_rv_copy", Map.of("honest: a read multi-asset Value in wire order, copied as it is", c(0, b(fill(28, 0x0A)), multi)));
+        assertEquals(List.of(), problems);
+        // A read state's record cannot be copied whole: the reader's state holds its own types only, and a foreign record
+        // is no send datum (ADR-0018 D5), so a read Value is reached only through its field (made canonical on both sides).
+        var m6 = JscModules.of(Map.of("t/raw/SB.jsc", SB, "t/raw/RB.jsc", RB));
+        var e = assertThrows(org.julclang.state.dsl.JscException.class, () -> JscV2.lowerAiken(RB, "RB.jsc", "t/raw/RB.jsc", m6, JavaLibraries.NONE));
+        assertTrue(e.getMessage().contains("SB.Box cannot be a send's datum"), e.getMessage());
+    }
+
+    @Test
+    void aFnCannotReachTheParams() {
+        // Review r4 on #236 (Codex's fncapture): a fn body has no params to read (JSC0433), so no route starts there.
+        var e = assertThrows(org.julclang.state.dsl.JscException.class, () -> JscV2.lowerAiken("""
+                jsc 1
+                package t.raw
+                contract Fc {
+                  params { fee: Int }
+                  state { owner: Key, seen: Int }
+                  fn read(): Int = params.fee
+                  init() { return { owner: caller, seen: read() } }
+                }
+                """, "Fc.jsc"));
+        assertTrue(e.getMessage().contains("params is not available in a fn"), e.getMessage());
     }
 
     @Test

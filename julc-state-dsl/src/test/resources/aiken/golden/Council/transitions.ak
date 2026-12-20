@@ -112,6 +112,8 @@ pub fn close(state: State, ctx: Ctx) -> Settled {
 
 /// Council.jsc:55:3 `invariant withinCap`
 pub fn invariant__within_cap(state: State, params: Config) -> Bool {
+  let params__cap = j__int(params.cap)
+  expect j__seq(params__cap)
   state.spent <= params.cap
 }
 
@@ -139,4 +141,14 @@ fn check__key(v: ByteArray) -> Bool {
 /// (generated) A Config input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
 fn check__config(v: Config) -> Bool {
   check__list__key(v.board) && jaddr.credential_ok(v.auditor)
+}
+
+/// (generated) An Int leaf decoded from data: its kind checked on the data, so that the check survives
+/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
+fn j__int(d: Data) -> Int {
+  if builtin.choose_data(d, False, False, False, True, False) {
+    builtin.un_i_data(d)
+  } else {
+    fail
+  }
 }
