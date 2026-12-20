@@ -165,12 +165,27 @@ check list and its tests, not of its templates. Alternatives in §5.
 
 - **Selector and binding.** Under `aiken`, `generateJsc` writes, per contract, `<fqcn>.aiken.json` into a dedicated
   output directory (not a source directory), and marks the generated Java with the backend and the SHA-256 of that
-  binding file. *(r9)* The mark is a **source-retained annotation** on the contract class (in `julc-state-api`, for
-  example `@OnchainBinding(backend = "aiken", sha256 = "<64 lower-case hex>")`), read through javac's model; r2–r8
-  used a Javadoc marker, which review showed cannot be parsed robustly (reflowed lines, HTML entities, inline tags and
-  zero-width characters each let a marked contract fall back to JuLC: #242 C19, C26, C27). Every host refuses to build
-  an annotated contract with JuLC (JSC1405), at every public generation entry point; the digest must be exactly 64
-  lower-case hex characters, and the annotation may appear once. The processor
+  binding file. *(r9, r10)* The mark is a **source-retained annotation** on the contract class,
+  `@org.julclang.state.api.OnchainBinding(backend = "aiken", sha256 = "<64 lower-case hex>")`, written fully qualified
+  with no import and read through javac's model. r2–r8 used a Javadoc marker, which review showed cannot be parsed
+  robustly (#242 C19, C26, C27). The guarantee that a marked contract never gets a JuLC script is layered (r10):
+  1. **Load side (primary).** The generated client's spec records `onchain = "aiken"`. The Aiken build writes, in one
+     step, the script resources and a pin `<Holder>Aiken.SCRIPT_HASH`. For an aiken spec, `scriptFor` refuses unless
+     the pin loads through the holder's class loader from the holder's own code source, and equals the hash of the
+     unapplied script read beside the holder. JuLC specs are unchanged. The pin checks the pairing; it does not
+     authenticate (whoever can write the output location can write both).
+  2. **Selection.** Only a direct mark on a plain `@StateContract` selects Aiken. A repeated mark, a mark in a genuine
+     `@Repeatable` container, or a mark on a validator or library is JSC1405; a mark nested in an ordinary annotation's
+     array is not a mark. Generation runs from source only (a contract read from a class file is JSC1405). The Aiken
+     build runs in the round after the contract is queued; a marked contract first seen later is JSC1404. Contract
+     names that would shadow the mark's qualified name are JSC1400.
+  3. **Compile side (defence in depth).** JOUST's processor (supporting `*`, claiming nothing, re-checking after
+     ANALYZE) and the toolchain (over its roots and library pool) refuse with JSC1405 any class JuLC would compile
+     whose javac-resolved references reach a marked type. A refuse-only exact-text check of the dsl's provenance line
+     catches stale JuLC-lowered Java.
+  Trust model: the build and its plugins are trusted; a processor that claims `@StateContract` to supply its own
+  validator is a hostile build (an upstream JuLC check is requested in bloxbean/julc#411). Stale class-path copies
+  are general build hygiene and affect JuLC builds equally. The processor
   (option `joust.aiken.emitted=<dir>`, a declared input of the compile task) builds an Aiken validator for exactly the
   marked contracts, refuses a marked contract whose binding file is missing or whose hash differs (so a stale binding
   from an earlier `generateJsc` cannot pair with newer Java), and refuses a binding file for an unmarked contract.
@@ -755,3 +770,5 @@ original, check by check, in the PR that ports it.
   script size on contracts near the 15,000-byte bound for no verdict difference.
 - **r9** (2026-12-20; from #242's r4 review, C26/C27): D3a's mark is a source-retained annotation, not a Javadoc
   marker; every public generation entry point refuses an annotated contract under JuLC.
+- **r10** (2026-12-21; from #230's round-6 review, D22–D28): D3a's guarantee is layered: a load-side pin of the
+  script hash (primary), direct-mark selection from source only, and resolved-reference refusal at compile time.
