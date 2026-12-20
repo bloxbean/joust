@@ -132,6 +132,18 @@ class ProbeAikenTest {
         tfields.set(0, new org.julclang.core.PlutusData.MapData(tentries));
         tail.spendRedeemers.put(tref, new org.julclang.core.PlutusData.ConstrData(tr.tag(), tfields));
         h.assertRejected(tail, "the second and third map keys out of order");
+        // A later key of 65 bytes, after a 1-byte one (shorter first: canonical): each key is checked, not the first only
+        // (map.keys_data_from's key_ok).
+        TxModel longTail = h.act(live, new ProbeValidator.Tally(three), new Probe.State(OWNER, BigInteger.TWO, BigInteger.ZERO, new byte[0],
+                DEADLINE), null, null);   // the would-be state of the two entries, by hand (the JVM refuses the call)
+        var lref = longTail.spendRedeemers.keySet().iterator().next();
+        var lr = (org.julclang.core.PlutusData.ConstrData) longTail.spendRedeemers.get(lref);
+        var lfields = new java.util.ArrayList<>(lr.fields());
+        lfields.set(0, new org.julclang.core.PlutusData.MapData(java.util.List.of(
+                new org.julclang.core.PlutusData.Pair(new org.julclang.core.PlutusData.BytesData(new byte[]{1}), new org.julclang.core.PlutusData.IntData(BigInteger.ONE)),
+                new org.julclang.core.PlutusData.Pair(new org.julclang.core.PlutusData.BytesData(new byte[65]), new org.julclang.core.PlutusData.IntData(BigInteger.ONE)))));
+        longTail.spendRedeemers.put(lref, new org.julclang.core.PlutusData.ConstrData(lr.tag(), lfields));
+        h.assertRejected(longTail, "a later map key of 65 bytes");
         // A first key of 65 bytes (a map's Bytes key is at most 64), the only entry.
         h.assertRejected(withMap(h.act(live, new ProbeValidator.Tally(mixed), new Probe.State(OWNER, BigInteger.ONE, BigInteger.ZERO, new byte[0],
                 DEADLINE), null, null), false, new byte[65]), "a 65-byte map key");
