@@ -106,7 +106,7 @@ class AikenMutationTest {
                     "the mint arm's unique_output_with and exact_value put exactly 1 of the id in the outputs, in one output; the id is"
                             + " blake2b of the seed the create spends, so no input holds it, and the ledger's balance (mint = outputs -"
                             + " inputs) leaves a quantity of 1 the only one a transaction can carry"),
-            Map.entry(Pattern.compile(Pattern.quote("payout.tagged_with: guard t == 0") + "|" + Pattern.quote("payout.tagged_with: guard t == 1") + "|"
+            Map.entry(Pattern.compile(Pattern.quote("payout.datum_tagged: guard t == 0") + "|" + Pattern.quote("payout.datum_tagged: guard t == 1") + "|"
                             + Pattern.quote("instance.credential_tag: guard tag == 0 || tag == 1") + "|"
                             + Pattern.quote("instance.credential_is: guard t == 0 || t == 1") + "|"
                             + Pattern.quote("instance.credential_is: t == 0 || t == 1") + "|"
@@ -118,10 +118,18 @@ class AikenMutationTest {
                             + " stake shapes on the state address) in AikenLedgerValueParityTest (#230 review V12, V13; M3 audit)"),
             Map.entry(Pattern.compile(Pattern.quote("instance.is_key_credential: credential_tag(credential) == 0") + "|"
                             + Pattern.quote("instance.is_script_credential: credential_tag(credential) == 1") + "|"
-                            + Pattern.quote("instance.is_script_address: is_script_credential(address.payment_credential)")),
+                            + Pattern.quote("instance.is_script_address: is_script_credential(address.payment_credential)") + "|"
+                            + Pattern.quote("instance.has_no_stake_credential: is_none_data(address.stake_credential)")),
                     "no M1 validator calls the function: the credential helpers are shared with M2 and M3, and M1 reads a"
                             + " credential through credential_is (is_state_address, pays_key) and credential_hash (the spend"
-                            + " preamble), whose mutants are run; the helpers' dispatch is checked by the support library's tests"),
+                            + " preamble) and a stake credential through is_none_data (is_state_address_data), whose mutants are"
+                            + " run; the helpers' dispatch is checked by the support library's tests"),
+            Map.entry(Pattern.compile(Pattern.quote("instance.datum_option_ok: tag == 0")),
+                    "on a ledger the spend handler's datum argument is Some(the inline datum) for every UTxO holding a thread"
+                            + " token (create and continues put one there, and only such a UTxO passes id_of); the mutant differs"
+                            + " only on None, which reaches a validator only with a UTxO that id_of refuses anyway. The argument's"
+                            + " shapes are compared on hand-built contexts in AikenLedgerValueParityTest and"
+                            + " AikenRedeemerBoundaryTest (#230 review round 3, Codex D4)"),
             Map.entry(Pattern.compile(Pattern.quote("instance.is_instance_token: bytearray.length(id) == 32 -> bytearray.length(id) >= 30")),
                     "the policy mints only 32-byte instance names (the mint arm), and an M1 contract has no other kind: no token of"
                             + " 30 or 31 bytes can exist under the policy on a ledger"));
@@ -289,8 +297,9 @@ class AikenMutationTest {
                 "instance.only_burns: tokens != []", "payout.paid: received >= owed",
                 "payout.paid: owed = the sum of the key's payouts -> this payout", "payout.paid: tagged_with(o, tag)",
                 "time.after: ctx.valid_from >= t", "time.before: ctx.valid_to <= t", "instance.exact_value: actual == wanted",
-                "instance.is_state_address: credential_is(address.payment_credential, 1, policy)",
-                "instance.is_state_address: has_no_stake_credential(address)",
+                "instance.is_state_address_data: credential_is(builtin.head_list(fields), 1, policy)",
+                "instance.is_state_address_data: is_none_data(builtin.head_list(builtin.tail_list(fields)))",
+                "instance.continues: has_no_reference_script(output)",
                 // #234 review C12: the adapters' refusal guards.
                 "bytes.as_key: guard builtin.length_of_bytearray(b) == 28", "bytes.slice: guard start < 0", "bytes.slice: guard start >= two_31",
                 "bytes.slice: guard n < 0", "bytes.slice: guard n >= two_31", "math.pow: guard e < 0", "math.pow: guard e > 1024",
