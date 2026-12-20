@@ -1288,7 +1288,7 @@ public final class AikenValidatorGenerator {
         a.stmts.add("let raw__cert: Data = certificate");
         a.stmts.add("let policy = purposes.cert_owner(raw__cert)");
         a.stmts.add(force("policy"));
-        a.stmts.add("let cert: TxCert = ledger.tx_cert(raw__cert)");
+        a.stmts.add("let cert: TxCert = j__ledger.tx_cert(raw__cert)");
         a.stmts.add(force("cert"));
         for (var ch : recordedFor(arm)) {
             String id = ch.id();
@@ -1940,8 +1940,8 @@ public final class AikenValidatorGenerator {
         // (its switch: another tag or a missing or non-bytes hash fails, extra fields are not read); a local computed in
         // order, before the prior datum is read.
         a.stmts.add("let prior_credential__: Data = prior_out__.address.payment_credential");
-        a.conj(recordedCheck(ADOPT, "check:priorOk"), "builtin.length_of_bytearray(prior_id__) == 32 && ledger.credential_is_script("
-                + "prior_credential__) && ledger.credential_hash(prior_credential__) == previous__", true);
+        a.conj(recordedCheck(ADOPT, "check:priorOk"), "builtin.length_of_bytearray(prior_id__) == 32 && j__ledger.credential_is_script("
+                + "prior_credential__) && j__ledger.credential_hash(prior_credential__) == previous__", true);
         a.bind("prior_data__", "Data", "instance.inline_datum(prior_out__)");
         // As JuLC's Builtins.constrTag: data that is not a constructor fails rather than answering False.
         a.conj(recordedCheck(ADOPT, "check:shapeOk"), "builtin.fst_pair(builtin.un_constr_data(prior_data__)) == 0 && purposes.field_count("
@@ -3254,7 +3254,7 @@ public final class AikenValidatorGenerator {
         std.put("cardano/address", List.of("Address", "Credential", "Script"));
         std.put("cardano/assets", List.of("PolicyId"));
         std.put("cardano/certificate", List.of("Certificate"));
-        std.put("cardano/governance", List.of("ProposalProcedure", "Voter"));
+        std.put("cardano/governance", List.of("Voter"));
         std.put("cardano/script_context", List.of("Publishing", "ScriptContext", "Voting", "Withdrawing"));
         std.put("cardano/transaction", List.of("InlineDatum", "Input", "Output", "OutputReference", "Transaction"));
         std.put("joust/auth", List.of());
@@ -3265,7 +3265,7 @@ public final class AikenValidatorGenerator {
         std.put("joust/instance", List.of());
         std.put("joust/intents", List.of());
         std.put("joust/keyed", List.of());
-        std.put("joust/ledger", List.of("TxCert"));
+        std.put("joust/ledger", List.of("TxCert", "ProposalProcedure"));
         std.put("joust/objects", List.of());
         std.put("joust/payout", List.of("Payout"));
         std.put("joust/purposes", List.of());
@@ -3291,13 +3291,20 @@ public final class AikenValidatorGenerator {
 
     /** {@code use module.{names it uses}}, or null when the code uses neither the module's alias nor any of the names. */
     private static String use(String module, String code, List<String> candidates) {
-        String alias = module.substring(module.lastIndexOf('/') + 1);
+        String own = MODULE_ALIASES.get(module);
+        String alias = own != null ? own : module.substring(module.lastIndexOf('/') + 1);
         boolean aliasUsed = Pattern.compile("(?<![A-Za-z0-9_.])" + Pattern.quote(alias) + "\\.[a-z]").matcher(code).find();
         var names = new ArrayList<String>();
         for (String n : candidates) if (Pattern.compile("\\b" + n + "\\b").matcher(code).find()) names.add(n);
         if (!aliasUsed && names.isEmpty()) return null;
-        return "use " + module + (names.isEmpty() ? "" : ".{" + String.join(", ", names) + "}");
+        return "use " + module + (names.isEmpty() ? "" : ".{" + String.join(", ", names) + "}") + (own != null ? " as " + own : "");
     }
+
+    /**
+     * The modules the validator calls by an alias of JOUST's own (the dsl's {@code AikenStd.MODULES}, review C5 on #243):
+     * {@code joust/ledger} is {@code j__ledger}, as in the transitions.
+     */
+    private static final Map<String, String> MODULE_ALIASES = Map.of("joust/ledger", "j__ledger", "joust/certs", "j__certs");
 
     /** The code without comments and string literals (for the usage scans). */
     private static String code(String text) {

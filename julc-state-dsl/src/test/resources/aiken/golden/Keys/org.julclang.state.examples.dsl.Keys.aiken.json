@@ -1,0 +1,83 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "org.julclang.state.examples.dsl.Keys",
+  "source": "Keys.jsc",
+  "module": "org/julclang/state/examples/dsl/keys",
+  "modules": {"types": "org/julclang/state/examples/dsl/keys/types", "transitions": "org/julclang/state/examples/dsl/keys/transitions"},
+  "files": {"types.ak": "a89ff8c8fcbcb53679b6a6ed51aaeb6eda5fc09f7d35d0c557041274e848affc", "transitions.ak": "af38b1ce578485753a965c6edee022abaa27be65fa4cff151456b4167156fec6"},
+  "types": {
+    "BigInteger": "Int",
+    "Credential": "Credential",
+    "Ctx": "Ctx",
+    "JulcList<Keys.Event>": "List<Event>",
+    "JulcList<Payout>": "List<Payout>",
+    "Keys.Badge": "Badge",
+    "Keys.Event": "Event",
+    "Keys.Pass": "Pass",
+    "Keys.Seat": "Seat",
+    "Keys.SeatOutcome": "SeatOutcome",
+    "Keys.State": "State",
+    "boolean": "Bool",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Credential": "cardano/address", "Ctx": "joust/context", "Payout": "joust/payout"},
+  "variants": [
+    {"java": "Keys.Noted", "type": "Event", "constructor": "Noted", "tag": 0}
+  ],
+  "fields": {
+    "State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "isOpen", "aiken": "is_open", "type": "Bool"}],
+    "Badge": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "level", "aiken": "level", "type": "Int"}],
+    "Seat": [{"name": "holder", "aiken": "holder", "type": "ByteArray"}, {"name": "code", "aiken": "code", "type": "ByteArray"}, {"name": "note", "aiken": "note", "type": "ByteArray"}, {"name": "guard", "aiken": "guard", "type": "Credential"}],
+    "Pass": [{"name": "holder", "aiken": "holder", "type": "ByteArray"}, {"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "uses", "aiken": "uses", "type": "Int"}],
+    "Noted": [{"name": "by", "aiken": "by", "type": "ByteArray"}],
+    "SeatOutcome": [{"name": "state", "aiken": "state", "type": "Seat"}, {"name": "events", "aiken": "events", "type": "List<Event>"}]
+  },
+  "params": null,
+  "events": {"java": "Keys.Event", "type": "Event"},
+  "results": {
+    "SeatOutcome": [{"name": "state", "type": "Seat"}, {"name": "events", "type": "List<Event>"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Keys.State", "type": "State"}},
+    {"method": "setOpen", "kind": "action", "function": "set_open",
+     "params": [{"java": "s__", "javaType": "Keys.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "nowOpen", "javaType": "boolean", "aiken": "now_open", "type": "Bool", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Keys.State", "type": "State"}},
+    {"method": "award", "kind": "ownedInit", "function": "award",
+     "params": [{"java": "keys", "javaType": "Keys.State", "aiken": "keys", "type": "State", "role": "shared"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Keys.Badge", "type": "Badge"}},
+    {"method": "drop", "kind": "ownedDestroy", "function": "drop",
+     "params": [{"java": "s__", "javaType": "Keys.Badge", "aiken": "state", "type": "Badge", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
+    {"method": "take", "kind": "ownedInit", "function": "take",
+     "params": [{"java": "code", "javaType": "byte[]", "aiken": "code", "type": "ByteArray", "role": "arg"}, {"java": "holder", "javaType": "byte[]", "aiken": "holder", "type": "ByteArray", "role": "arg"}, {"java": "guard", "javaType": "Credential", "aiken": "guard", "type": "Credential", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Keys.Seat", "type": "Seat"}},
+    {"method": "mine", "kind": "ownedInit", "function": "mine",
+     "params": [{"java": "code", "javaType": "byte[]", "aiken": "code", "type": "ByteArray", "role": "arg"}, {"java": "guard", "javaType": "Credential", "aiken": "guard", "type": "Credential", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Keys.Seat", "type": "Seat"}},
+    {"method": "write", "kind": "ownedAction", "function": "write",
+     "params": [{"java": "s__", "javaType": "Keys.Seat", "aiken": "state", "type": "Seat", "role": "state"}, {"java": "text", "javaType": "byte[]", "aiken": "text", "type": "ByteArray", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "record", "record": "SeatOutcome", "javaType": "Keys.SeatOutcome", "type": "SeatOutcome"}},
+    {"method": "free", "kind": "ownedDestroy", "function": "free",
+     "params": [{"java": "s__", "javaType": "Keys.Seat", "aiken": "state", "type": "Seat", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
+    {"method": "leave", "kind": "ownedDestroy", "function": "leave",
+     "params": [{"java": "s__", "javaType": "Keys.Seat", "aiken": "state", "type": "Seat", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
+    {"method": "issue", "kind": "ownedInit", "function": "issue",
+     "params": [{"java": "holder", "javaType": "byte[]", "aiken": "holder", "type": "ByteArray", "role": "arg"}, {"java": "owner", "javaType": "byte[]", "aiken": "owner", "type": "ByteArray", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Keys.Pass", "type": "Pass"}},
+    {"method": "use", "kind": "ownedAction", "function": "u_757365",
+     "params": [{"java": "s__", "javaType": "Keys.Pass", "aiken": "state", "type": "Pass", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Keys.Pass", "type": "Pass"}},
+    {"method": "end", "kind": "ownedDestroy", "function": "end",
+     "params": [{"java": "s__", "javaType": "Keys.Pass", "aiken": "state", "type": "Pass", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [
+    {"name": "fewUses", "function": "invariant__few_uses", "params": [{"java": "s__", "javaType": "Keys.Pass", "aiken": "state", "type": "Pass", "role": "state"}], "owned": "Pass"}
+  ],
+  "foreign": [],
+  "owned": [{"java": "Keys.Badge", "type": "Badge"}, {"java": "Keys.Seat", "type": "Seat"}, {"java": "Keys.Pass", "type": "Pass"}]
+}

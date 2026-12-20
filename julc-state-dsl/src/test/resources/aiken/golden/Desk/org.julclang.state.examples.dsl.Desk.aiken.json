@@ -1,0 +1,67 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "org.julclang.state.examples.dsl.Desk",
+  "source": "Desk.jsc",
+  "module": "org/julclang/state/examples/dsl/desk",
+  "modules": {"types": "org/julclang/state/examples/dsl/desk/types", "transitions": "org/julclang/state/examples/dsl/desk/transitions"},
+  "files": {"types.ak": "7f38f0e939edb23a4da63f70cfc627812dc26c2bc3b0df01e18b89889b711339", "transitions.ak": "2c1e68f141f49a15c9c185cb564baed978b5c875fe4f065cacb9dcc8850edadf"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "Desk.Config": "Config",
+    "Desk.Folder": "Folder",
+    "Desk.State": "State",
+    "ForeignInstance": "ForeignInstance",
+    "Funds": "Funds",
+    "JulcList<Payout>": "List<Payout>",
+    "Oracle.State": "Oracle_State",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "ForeignInstance": "joust/funds", "Funds": "joust/funds", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "clerk", "aiken": "clerk", "type": "ByteArray"}, {"name": "credits", "aiken": "credits", "type": "Int"}, {"name": "price", "aiken": "price", "type": "Int"}, {"name": "filed", "aiken": "filed", "type": "Int"}],
+    "Folder": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "pages", "aiken": "pages", "type": "Int"}],
+    "Config": [{"name": "feed", "aiken": "feed", "type": "ForeignInstance"}],
+    "Oracle_State": [{"name": "publisher", "aiken": "publisher", "type": "ByteArray"}, {"name": "price", "aiken": "price", "type": "Int"}, {"name": "updatedAt", "aiken": "updated_at", "type": "Int"}]
+  },
+  "params": {"java": "Desk.Config", "type": "Config"},
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "Desk.Config", "aiken": "_params", "type": "Config", "role": "params"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Desk.State", "type": "State"}},
+    {"method": "credit", "kind": "action", "function": "credit",
+     "params": [{"java": "s__", "javaType": "Desk.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Desk.State", "type": "State"}},
+    {"method": "quote", "kind": "action", "function": "quote",
+     "params": [{"java": "s__", "javaType": "Desk.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "params__", "javaType": "Desk.Config", "aiken": "_params", "type": "Config", "role": "params"}, {"java": "p", "javaType": "Oracle.State", "aiken": "p", "type": "Oracle_State", "role": "reads", "reads": "feed", "contract": "Oracle"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Desk.State", "type": "State"}},
+    {"method": "shelve", "kind": "action", "function": "shelve",
+     "params": [{"java": "s__", "javaType": "Desk.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "id", "javaType": "byte[]", "aiken": "_id", "type": "ByteArray", "role": "arg"}, {"java": "arriving", "javaType": "Desk.Folder", "aiken": "arriving", "type": "Folder", "role": "arriving"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Desk.State", "type": "State"}},
+    {"method": "start", "kind": "ownedInit", "function": "start",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Desk.Folder", "type": "Folder"}},
+    {"method": "add", "kind": "ownedAction", "function": "add",
+     "params": [{"java": "s__", "javaType": "Desk.Folder", "aiken": "state", "type": "Folder", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Desk.Folder", "type": "Folder"}},
+    {"method": "tear", "kind": "ownedAction", "function": "tear",
+     "params": [{"java": "s__", "javaType": "Desk.Folder", "aiken": "state", "type": "Folder", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Desk.Folder", "type": "Folder"}},
+    {"method": "pass", "kind": "ownedAction", "function": "pass",
+     "params": [{"java": "s__", "javaType": "Desk.Folder", "aiken": "state", "type": "Folder", "role": "state"}, {"java": "to", "javaType": "Desk.State", "aiken": "_to", "type": "State", "role": "into"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Desk.Folder", "type": "Folder"}},
+    {"method": "shred", "kind": "ownedDestroy", "function": "shred",
+     "params": [{"java": "s__", "javaType": "Desk.Folder", "aiken": "state", "type": "Folder", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [
+    {"name": "somePages", "function": "invariant__some_pages", "params": [{"java": "s__", "javaType": "Desk.Folder", "aiken": "state", "type": "Folder", "role": "state"}], "owned": "Folder"}
+  ],
+  "foreign": [
+    {"contract": "Oracle", "fqcn": "org.julclang.state.examples.dsl.Oracle", "state": "Oracle_State"}
+  ],
+  "owned": [{"java": "Desk.Folder", "type": "Folder"}]
+}

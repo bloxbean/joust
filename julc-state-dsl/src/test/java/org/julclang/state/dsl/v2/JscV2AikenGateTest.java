@@ -15,7 +15,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * ADR-0026 D9 (M1, M2): the Aiken backend's gate. Every feature outside M1 and M2 is refused with JSC1400 at its site,
+ * ADR-0026 D9 (M1 to M3): the Aiken backend's gate. Every feature outside M1 to M3 is refused with JSC1400 at its site,
  * naming the milestone that ports it; a {@code java:} import is JSC1402; nothing is ever built with JuLC instead (I7).
  */
 class JscV2AikenGateTest {
@@ -28,28 +28,21 @@ class JscV2AikenGateTest {
     }
 
     /**
-     * The examples outside M1 and M2, each refused at the first feature the gate meets (file:line:col, the feature, the
-     * milestone). Shop is M2's in ADR-0026 §8 but imports a {@code .jsc} library: it moves to M4 with that feature.
+     * The examples outside M1 to M3, each refused at the first feature the gate meets (file:line:col, the feature, the
+     * milestone). Shop is M2's in ADR-0026 §8 but imports a {@code .jsc} library: it moves to M4 with that feature. M3
+     * ports owned objects, migration, the purposes, batched actions and keyed objects: its examples are built (the
+     * emitter test's M3 list), TwinReader too (Twin's owned objects are ported).
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "Armory.jsc     | 11:9  | an owned type (Vault)                        | M3",
+            // M3 ports Armory's owned type: its BigMap is M4's.
+            "Armory.jsc     | 11:9  | a BigMap (BigMap<Bytes, Int>)                | M4",
             "Bounds.jsc     | 9:1   | a BigMap (BigMap<Bytes, Int>)                | M4",
-            "CounterV1.jsc  | 23:3  | the modifier migrates (on upgrade)           | M3",
-            "CounterV2.jsc  | 16:3  | init migrate (migrate)                       | M3",
             "fees.jsc       | 1:1   | a .jsc library                               | M4",
             "Shop.jsc       | 1:1   | importing a .jsc library (fees.jsc)          | M4",
-            "Ferry.jsc      | 18:9  | an owned type (Pass)                         | M3",
-            "Guardrail.jsc  | 19:3  | a propose handler (rail)                     | M3",
-            "Jar.jsc        | 13:3  | the modifier batched (on tip)                | M3",
-            "Mixed.jsc      | 13:9  | a keyed owned type (Slot)                    | M3",
-            "StakedQueue.jsc| 8:1   | the contract option stakeSelf                | M3",
-            "Steward.jsc    | 27:3  | a withdraw handler (take)                    | M3",
             "Token.jsc      | 7:1   | a BigMap (BigMap<Key, Int>)                  | M4",
-            // #236 r1: a contract importing a contract the backend refuses (Twin: owned objects) is refused at the import.
-            "TwinReader.jsc | 4:1   | the imported contract Twin is not supported  | M3",
     })
-    void featuresOutsideM2AreRefusedAtTheirSite(String file, String at, String feature, String milestone) {
+    void featuresOutsideM3AreRefusedAtTheirSite(String file, String at, String feature, String milestone) {
         var e = refusal(file);
         assertEquals("JSC1400", e.code, e.format(file));
         String f = e.format(file);
@@ -76,6 +69,88 @@ class JscV2AikenGateTest {
         var a = JscV2.lowerAiken(JscV2CheckerTest.contract("  action a() {\n    emit(Tipped { by: caller })\n    return state\n  }\n  event Tipped { by: Key }"), "T.jsc");
         assertTrue(a.typesAk().contains("pub type Event {\n  Tipped { by: ByteArray }\n}"), a.typesAk());
         assertTrue(a.transitionsAk().contains("let j__events1 = [Tipped { by: ctx.caller }]"), a.transitionsAk());
+    }
+
+    /**
+     * M3 (the coordinator's decision 4): ctx in a certify, vote or propose handler fails closed. The checker already
+     * refuses each source route (caller, the window's names, funds: ADR-0010 D1) and never marks those handlers as
+     * using ctx; the gate refuses any such handler that would reach it anyway (JSC1400 at the handler, naming it), so a
+     * later change to the checker cannot build a handler without the Ctx the Java lowering reads.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "certify | certify c(cert: TxCert) authorized params.gov = caller == params.pool | caller is not available in a certify handler",
+            "vote    | vote v(voter: Voter, a: GovernanceActionId, x: Vote) authorized params.gov = validTo > 5 | validTo is not available in a vote handler",
+            "propose | propose p(pp: ProposalProcedure) = received > 0 | received is not available in a propose handler"})
+    void ctxInACertifyVoteOrProposeHandlerIsRefused(String kind, String handler, String checker) {
+        String src = """
+                jsc 1
+                package t
+                contract H {
+                  params { pool: Key, gov: Credential }
+                  state { owner: Key }
+                  init() { return { owner: caller } }
+                  %s
+                }
+                """.formatted(handler);
+        // The source route: refused by the checker, for either backend.
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "H.jsc"));
+        assertTrue(e.format("H.jsc").contains(checker), e.format("H.jsc"));
+        assertThrows(JscException.class, () -> JscV2.lower(src, "H.jsc"));
+        // Without ctx the handler builds; the same IR with ctx marked used is refused by the gate.
+        String plain = src.replace("caller == params.pool", "true").replace("validTo > 5", "true").replace("received > 0", "pp.deposit > 0");
+        assertNotNull(JscV2.lowerAiken(plain, "H.jsc"), plain);
+        Ir.Program p = JscV2.check(plain, "H.jsc", null);
+        var methods = new ArrayList<Ir.Method>();
+        for (Ir.Method m : p.methods()) {
+            methods.add(m.kind().name().equalsIgnoreCase(kind) ? new Ir.Method(m.kind(), m.name(), m.params(), m.mods(), m.checked(), true,
+                    m.pays(), m.body(), m.resultType(), m.pos(), m.reads(), m.owned(), m.migration()) : m);
+        }
+        var forced = new Ir.Program(p.pkg(), p.fileName(), p.name(), p.options(), p.records(), p.enums(), p.state(), methods, p.fns(),
+                p.timeFields(), p.recursiveFns(), p.warnings(), p.params(), p.invariants(), p.contracts(), p.library(), p.libraries(),
+                p.javaLibraries(), p.owned(), p.keyed());
+        var g = assertThrows(JscException.class, () -> AikenGate.check(forced));
+        String f = g.format("H.jsc");
+        assertEquals("JSC1400", g.code, f);
+        assertTrue(f.startsWith("H.jsc:7:3: error[JSC1400]: the " + kind + " handler "), f);
+        assertTrue(f.contains("uses ctx") && f.contains("build with onchain = julc"), f);
+    }
+
+    /**
+     * Review C7 on #243: the gate allows only the ledger types the emitter declares. An IR with a governance type the
+     * emitter has no declaration for (the checker never makes one today) is refused at the type's position, not at emission.
+     */
+    @Test
+    void aLedgerTypeTheEmitterDoesNotDeclareIsRefused() {
+        String src = """
+                jsc 1
+                package t
+                fn fresh(x: Option<GovernanceActionId>): Bool = match x { None => true, _ => false }
+                contract F {
+                  params { cap: Int }
+                  state { owner: Key }
+                  init() { return { owner: caller } }
+                  propose rail(p: ProposalProcedure) = fresh(None) && p.deposit <= params.cap
+                }
+                """;
+        assertNotNull(JscV2.lowerAiken(src, "F.jsc"));
+        Ir.Program p = JscV2.check(src, "F.jsc", null);
+        var fns = new ArrayList<Ir.Fn>();
+        for (Ir.Fn f : p.fns()) {
+            var params = new ArrayList<Ir.Local>();
+            for (Ir.Local l : f.params()) {
+                params.add(new Ir.Local(l.name, new Ty.OptT(new Ty.Gov("FutureType")), l.taint, l.pos, l.seq, l.fieldTaints));
+            }
+            fns.add(new Ir.Fn(f.name(), params, f.ret(), f.body(), f.pos()));
+        }
+        var forced = new Ir.Program(p.pkg(), p.fileName(), p.name(), p.options(), p.records(), p.enums(), p.state(), p.methods(), fns,
+                p.timeFields(), p.recursiveFns(), p.warnings(), p.params(), p.invariants(), p.contracts(), p.library(), p.libraries(),
+                p.javaLibraries(), p.owned(), p.keyed());
+        var g = assertThrows(JscException.class, () -> AikenGate.check(forced));
+        String f = g.format("F.jsc");
+        assertEquals("JSC1400", g.code, f);
+        assertTrue(f.contains("the ledger type FutureType") && f.contains("build with onchain = julc"), f);
+        assertTrue(f.startsWith("F.jsc:3:"), "at the helper's parameter: " + f);
     }
 
     @Test
@@ -442,6 +517,7 @@ class JscV2AikenGateTest {
             assertTrue(x.code.startsWith("JSC14"), x.format(file));
             refused++;
         }
-        assertTrue(refused > 40, "refused: " + refused);
+        // M3: what is left is M4's (BigMaps, .jsc libraries) and expMod.
+        assertTrue(refused >= 13, "refused: " + refused);
     }
 }

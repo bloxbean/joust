@@ -1,0 +1,49 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "org.julclang.state.examples.dsl.CounterV2",
+  "source": "CounterV2.jsc",
+  "module": "org/julclang/state/examples/dsl/counter_v2",
+  "modules": {"types": "org/julclang/state/examples/dsl/counter_v2/types", "transitions": "org/julclang/state/examples/dsl/counter_v2/transitions"},
+  "files": {"types.ak": "a4923c857c5562f5c3966ac3a62321d582a750f8faeb56cfd0fa43ec4a580f11", "transitions.ak": "d68d1ea2ee93122cbc5866e90bb24181920e0b521b817894f0cd4b18bb444224"},
+  "types": {
+    "BigInteger": "Int",
+    "CounterV1.State": "CounterV1_State",
+    "CounterV2.Config": "Config",
+    "CounterV2.State": "State",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "count", "aiken": "count", "type": "Int"}, {"name": "step", "aiken": "step", "type": "Int"}],
+    "Config": [{"name": "previous", "aiken": "previous", "type": "ByteArray"}],
+    "CounterV1_State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "successor", "aiken": "successor", "type": "ByteArray"}, {"name": "count", "aiken": "count", "type": "Int"}]
+  },
+  "params": {"java": "CounterV2.Config", "type": "Config"},
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "CounterV2.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "CounterV2.State", "type": "State"}},
+    {"method": "migrate", "kind": "migrate", "function": "migrate",
+     "params": [{"java": "params__", "javaType": "CounterV2.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "old", "javaType": "CounterV1.State", "aiken": "old", "type": "CounterV1_State", "role": "prior", "reads": "previous", "contract": "CounterV1"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "CounterV2.State", "type": "State"}},
+    {"method": "increment", "kind": "action", "function": "increment",
+     "params": [{"java": "s__", "javaType": "CounterV2.State", "aiken": "state", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "CounterV2.State", "type": "State"}},
+    {"method": "setStep", "kind": "action", "function": "set_step",
+     "params": [{"java": "s__", "javaType": "CounterV2.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "newStep", "javaType": "BigInteger", "aiken": "new_step", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "CounterV2.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "CounterV2.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [],
+  "foreign": [
+    {"contract": "CounterV1", "fqcn": "org.julclang.state.examples.dsl.CounterV1", "state": "CounterV1_State"}
+  ],
+  "owned": []
+}

@@ -29,7 +29,7 @@
   },
   "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout", "Send": "joust/funds", "TxCert": "joust/ledger",
                   "Voter": "cardano/governance", "GovernanceActionId": "cardano/governance", "Vote": "cardano/governance",
-                  "ProposalProcedure": "cardano/governance"},
+                  "ProposalProcedure": "joust/ledger"},
   "params": {"java": "Staked.Config", "type": "Config"},
   "events": null,
   "results": {},

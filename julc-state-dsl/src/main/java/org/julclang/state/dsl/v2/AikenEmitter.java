@@ -61,6 +61,13 @@ import java.util.regex.Pattern;
  *       another length read in an action (JuLC checks params Keys only in an init). On read states: a list copied whole
  *       with a leaf of another kind; a field the method never reads; an extra field; a wrong constructor tag. A params
  *       field never read is not decoded (as JuLC).</li>
+ *   <li><b>Refuse-more classes (D12; review R1 on #243), each pinned by a direction test
+ *       (JscV2AikenM3RawDataTest.theRefuseMoreClasses_areRefusedByAikenAndAcceptedByTheReference).</b> (1) The contract's
+ *       own states are not decoded here: the composed validator's typed {@code expect} reads each datum first and walks
+ *       all of it, so a datum with a part of the wrong kind that the method never reads (a destination's owner an Int) is
+ *       refused, where JuLC's accessors check only the leaves they reach. (2) A purpose handler's params are decoded at
+ *       entry like an action's ({@code #params:}): a Key params field of another length (27 bytes) is refused where JuLC
+ *       answers; it arises only from a mis-deployment (the params are the deployer's).</li>
  * </ul>
  */
 final class AikenEmitter {
@@ -93,7 +100,7 @@ final class AikenEmitter {
     record ResultRecord(String name, List<Map.Entry<String, String>> components) {}
 
     /** An invariant's function (M2b): the {@code .jsc} name, the Aiken function, and its parameters (the state, the params). */
-    record InvariantFn(String name, String function, List<Param> params) {}
+    record InvariantFn(String name, String function, List<Param> params, String owned) {}
 
     /** The emitted modules, the transitions, and every message the Aiken code can trace (directly or in an adapter). */
     record Emitted(String modulePath, String typesAk, String transitionsAk, List<Function> functions, Set<String> messages,
@@ -301,7 +308,7 @@ final class AikenEmitter {
         if (p.params() != null) out.append("/// ").append(mark(p.params().pos())).append(" The params (ADR-0009 D1).\n").append(record(Ir.PARAMS, p.params()));
         // M2c: each imported contract's state and declared types, under C_T, with their own encodings: a read state is the
         // other contract's datum, whichever backend built it.
-        for (Ir.Foreign f : p.contracts().values()) {
+        for (Ir.Foreign f : AikenEmitter.foreign(p)) {
             out.append("/// (generated) ").append(f.name()).append("'s state, as its datum holds it (import contract, ADR-0011 D2).\n");
             out.append(record(AikenNames.typeName(f.state().name()), f.state()));
             for (Ir.RecordType r : f.records().values()) {
@@ -352,7 +359,11 @@ final class AikenEmitter {
             case "Received" -> "What an action that takes native assets returns: the next state, what it accepted, its other effects";
             case "Settled" -> "What a destroy returns when a destroy of the contract sends, mints, emits or deposits: its effects";
             case "Created" -> "What an init that accepts returns: the first state and what it accepted";
-            default -> "A result record";
+            case "Stepped" -> "What a batched action with effects returns when the direct actions' Outcome holds events: the next state and its payouts";
+            case "Exchanged" -> "What an owned destroy that takes native assets returns: its effects and what it accepted";
+            default -> name.endsWith("Outcome") ? "What an owned action with effects returns: the next object, then each kind of effect in source order"
+                    : name.endsWith("Received") ? "What an owned action that takes native assets returns: the next object, what it accepted, its other effects"
+                    : name.endsWith("Created") ? "What an owned init that accepts returns: the new object and what it accepted" : "A result record";
         };
     }
 
@@ -377,16 +388,21 @@ final class AikenEmitter {
      * {@link Effects#recordKinds}).
      */
     private List<ResultRecord> resultRecords() {
-        var names = new LinkedHashSet<String>();
+        var names = new TreeSet<String>();
         for (Ir.Method m : p.methods()) {
             String r = Effects.record(p, m);
             if (r != null) names.add(r);
         }
+        // The Java lowering's order: M2's records first (Outcome, Stepped, Received, Settled), then the others by name
+        // (M3a: Created, Exchanged, the owned types' <T>Outcome, <T>Received, <T>Created).
+        var order = new ArrayList<String>(List.of("Outcome", "Stepped", "Received", "Settled"));
+        for (String r : names) if (!order.contains(r)) order.add(r);
         var out = new ArrayList<ResultRecord>();
-        for (String r : List.of("Outcome", "Received", "Settled", "Created")) {
+        for (String r : order) {
             if (!names.contains(r)) continue;
             var comps = new ArrayList<Map.Entry<String, String>>();
-            if (Effects.stateOf(p, r) != null) comps.add(Map.entry("state", "State"));
+            String state = Effects.stateOf(p, r);
+            if (state != null) comps.add(Map.entry("state", AikenNames.typeName(state)));
             for (String k : Effects.recordKinds(p, r)) comps.add(Map.entry(Effects.component(k), kindType(k)));
             out.add(new ResultRecord(r, List.copyOf(comps)));
         }
@@ -427,27 +443,44 @@ final class AikenEmitter {
         return out.append("}\n\n").toString();
     }
 
-    /** The Aiken type of a {@code .jsc} type (M1's and M2's: the gate refused the others). */
+    /**
+     * The imported contracts, by name: the IR holds them in an unordered map ({@code Map.copyOf}, whose iteration order
+     * varies from one JVM to the next), and the generated modules and the binding must be the same bytes on every build.
+     */
+    static List<Ir.Foreign> foreign(Ir.Program p) {
+        return new TreeMap<>(p.contracts()).values().stream().toList();
+    }
+
+    /** The Aiken type of a {@code .jsc} type, as the binding names it (the purposes' ledger types unqualified). */
     static String type(Ty t) {
+        return type(t, false);
+    }
+
+    /**
+     * The Aiken type of a {@code .jsc} type (the gate refused the others); {@code qualified}: a purposes' ledger type by
+     * its module's alias ({@code j__ledger.TxCert}, {@code governance.Voter}), as the transitions write it (M3, {@link AikenGov}).
+     */
+    static String type(Ty t, boolean qualified) {
         return switch (t) {
             case Ty.Prim pr -> switch (pr.name()) {
                 case "Int" -> "Int";
                 case "Bool" -> "Bool";
                 default -> "ByteArray";
             };
-            case Ty.ListT l -> "List<" + type(l.elem()) + ">";
-            case Ty.OptT o -> "Option<" + type(o.elem()) + ">";
+            case Ty.ListT l -> "List<" + type(l.elem(), qualified) + ">";
+            case Ty.OptT o -> "Option<" + type(o.elem(), qualified) + ">";
             case Ty.Rec r -> AikenNames.typeName(r.name());
             case Ty.EnumT e -> AikenNames.typeName(e.name());
             // M2: an inline map is a canonical association list (keys are byte strings); the ledger types the support
             // library's and the stdlib's; an instance is julc-state-api's ForeignInstance; a deposit the claim, or decoded.
-            case Ty.MapT m -> "Pairs<ByteArray, " + type(m.val()) + ">";
+            case Ty.MapT m -> "Pairs<ByteArray, " + type(m.val(), qualified) + ">";
             case Ty.Ledger l -> l.name();
             case Ty.Instance i -> "ForeignInstance";
             case Ty.DepositT d -> d.memo() == null ? "DepositClaim" : "Deposit_" + Ty.mangle(d.memo());
             case Ty.BigMapT m -> throw new IllegalStateException("not ported: " + Ty.show(t));
-            case Ty.Gov g -> throw new IllegalStateException("not ported: " + Ty.show(t));
-            case Ty.LedgerMapT m -> throw new IllegalStateException("not ported: " + Ty.show(t));
+            // M3: the stdlib's governance and certificate types; a LedgerMap is the ledger's association list.
+            case Ty.Gov g -> qualified && !g.equals(Gov.DATA) ? AikenGov.alias(g.name()) + "." + AikenGov.name(g.name()) : AikenGov.name(g.name());
+            case Ty.LedgerMapT m -> "Pairs<" + type(m.key(), qualified) + ", " + type(m.val(), qualified) + ">";
         };
     }
 
@@ -508,13 +541,29 @@ final class AikenEmitter {
     /** {@link #type}, each of the contract's types (and the library's) in it recorded for the imports. */
     private String ty(Ty t) {
         switch (t) {
-            case Ty.ListT l -> ty(l.elem());
-            case Ty.OptT o -> ty(o.elem());
+            // Containers from their elements as ty renders them (review C2 on #243: a ledger type inside, such as an
+            // Option<GovernanceActionId>, keeps its module's qualification; every other element renders as type does).
+            case Ty.ListT l -> {
+                return "List<" + ty(l.elem()) + ">";
+            }
+            case Ty.OptT o -> {
+                return "Option<" + ty(o.elem()) + ">";
+            }
+            case Ty.MapT m -> {
+                return "Pairs<ByteArray, " + ty(m.val()) + ">";
+            }
             case Ty.Rec r -> own(AikenNames.typeName(r.name()));
             case Ty.EnumT e -> own(AikenNames.typeName(e.name()));
-            case Ty.MapT m -> ty(m.val());
             case Ty.DepositT d -> {
                 if (d.memo() != null) own(type(t));
+            }
+            // M3: a ledger type by its module's alias (recorded for the imports); a LedgerMap's key and value.
+            case Ty.Gov g -> {
+                if (!g.equals(Gov.DATA)) aliases.add(AikenGov.alias(g.name()));
+                return type(t, true);
+            }
+            case Ty.LedgerMapT m -> {
+                return "Pairs<" + ty(m.key()) + ", " + ty(m.val()) + ">";
             }
             default -> { }
         }
@@ -555,6 +604,8 @@ final class AikenEmitter {
             for (Ir.Local l : m.checked()) uses.merge(l, 1, Integer::sum);
             // M2c: a read state is checked too when its type needs it (#read:).
             for (Ir.Read r : m.reads()) if (Ty.needsCheck(r.local().type, this::components)) uses.merge(r.local(), 1, Integer::sum);
+            // M3c: so is the prior state of a migrate (#old:).
+            if (m.migration() != null && Ty.needsCheck(m.migration().old().type, this::components)) uses.merge(m.migration().old(), 1, Integer::sum);
         }
         for (Ir.Invariant inv : p.invariants()) new Counter().block(inv.body());
         for (Ir.Fn f : p.fns()) new Counter().block(f.body());
@@ -1055,10 +1106,21 @@ final class AikenEmitter {
         return call.substring(0, call.length() - ", k)".length()) + ", @" + str(k) + ")";
     }
 
+    /*
+     * No entry decode of the contract's own states (review R2 on #243, measured): the composed validator reads each one
+     * with a typed expect before the transition runs (expect current: State, held: Holding, shared, destination__,
+     * arriving__, the batch's current), and Aiken's typed expect walks the whole datum (kinds, tags, field counts). Over
+     * the ill-typed vectors of JscV2AikenM3RawDataTest and the plain state's, against both composed validators, Aiken's
+     * never accepted what JuLC's refused (0 of 618: m3b's processor for owned, admitting and batched arms, m2b's for the
+     * plain state), so a second walk here was redundant; it cost 1.5 KB of script (Keys 14.9 KB) and doubled a
+     * transition's CPU. The validator's expect is the first line; JscV2AikenM3RawDataTest runs each transition behind it.
+     */
+
     private Function method(Ir.Method m, StringBuilder out) {
         branchesSoFar = 0;
         fundsRead = false;
         paramsRead = false;
+        kind = m.kind();
         var counts = new HashMap<String, Integer>();
         countEffects(m.body().stmts(), counts, false);
         var single = new HashSet<String>();
@@ -1080,6 +1142,21 @@ final class AikenEmitter {
             String k = MessageKeys.key("params", redeemer, 0);
             messages.add(k);
             require(s, check(new Ty.Rec(Ir.PARAMS), params()), k);
+        }
+        // M3 (ADR-0011 D4, review A44): the adopted (prior) state is a checked input too (#old:), after the params and
+        // before the read states, in the interpreter's order (I8: a malformed prior state and a malformed read state
+        // refuse with the prior's key on both sides). It is another contract's datum (the previous version's, whichever
+        // backend built it), handed over as the processor's typed decode leaves it, so it is also decoded in full here, as
+        // a read state is, and forced (the body then reads the original data).
+        Ir.Local old = m.migration() == null ? null : m.migration().old();
+        String oldKey = old == null ? null : MessageKeys.key("old", redeemer, 1);
+        if (old != null && Ty.needsCheck(old.type, this::components)) {
+            messages.add(oldKey);
+            require(s, check(old.type, local(old)), oldKey);
+        }
+        if (old != null && !local(old).startsWith("_")) {
+            messages.add(oldKey);
+            force(s, decoder(old.type) + "(" + local(old) + ", @" + str(oldKey) + ")", local(old) + "__checked");
         }
         // M2c: each read state is a checked input too, after the arguments; its key counts the reads from 1.
         int readNo = 0;
@@ -1134,12 +1211,14 @@ final class AikenEmitter {
         stmts(m.body().stmts(), s, acc);
         String ret, returns, record = null;
         Ty result = null;
+        // M3a: an owned method's object (its subject and its result) is of its owned type.
+        Ty made = m.on() != null ? new Ty.Rec(m.on()) : Ty.STATE;
         switch (m.kind()) {
-            case INIT -> {
-                result = Ty.STATE;
+            case INIT, OWNED_INIT -> {
+                result = made;
                 record = Effects.record(p, m);
                 if (record == null) {
-                    ret = own("State");
+                    ret = ty(made);
                     returns = "state";
                     s.line(s.tail(ex(m.body().result(), s)));
                 } else {
@@ -1150,11 +1229,11 @@ final class AikenEmitter {
                     s.line(record + " { state: " + st + ", " + result(record, acc) + " }");
                 }
             }
-            case ACTION -> {
-                result = Ty.STATE;
-                record = Effects.actionRecord(p, m);
+            case ACTION, OWNED_ACTION -> {
+                result = made;
+                record = m.kind() == Ir.Kind.ACTION ? Effects.actionRecord(p, m) : Effects.record(p, m);
                 if (record == null) {
-                    ret = own("State");
+                    ret = ty(made);
                     returns = "state";
                     s.line(s.tail(ex(m.body().result(), s)));
                 } else {
@@ -1165,8 +1244,16 @@ final class AikenEmitter {
                     s.line(record + " { state: " + st + ", " + result(record, acc) + " }");
                 }
             }
-            case DESTROY -> {
-                if (Effects.settled(p)) {
+            case DESTROY, OWNED_DESTROY -> {
+                if (Effects.exchanges(m)) {
+                    // M3a: an owned destroy that takes native assets (examples/market's buy): its effects, then what it
+                    // accepted, checked last against what the caller offers (the Java lowering's Exchanged).
+                    record = "Exchanged";
+                    ret = own(record);
+                    returns = "record";
+                    fundsCheck(s, acc, m);
+                    s.line("Exchanged { " + result(record, acc) + " }");
+                } else if (Effects.settled(p)) {
                     record = "Settled";
                     ret = own(record);
                     returns = "record";
@@ -1177,6 +1264,26 @@ final class AikenEmitter {
                     s.line(finalList("pay", acc));
                 }
             }
+            case MIGRATE -> {
+                // M3c (ADR-0011 D4): the first state of the adopting instance.
+                result = Ty.STATE;
+                ret = own("State");
+                returns = "state";
+                s.line(s.tail(ex(m.body().result(), s)));
+            }
+            case WITHDRAW -> {
+                // M3c (ADR-0010 D1): the reward sends, in source order (the validator checks them against the amount).
+                ret = "List<" + lib("joust/funds", "Send") + ">";
+                returns = "sends";
+                s.line(acc.kinds.contains("send") ? finalList("send", acc) : NONE);
+            }
+            case CERTIFY, VOTE, PROPOSE -> {
+                // M3c: whether the handler allows the certificate, the vote, the proposal.
+                ret = "Bool";
+                returns = "bool";
+                result = Ty.BOOL;
+                s.line(s.tail(ex(m.body().result(), s)));
+            }
             case VIEW -> {
                 ret = ty(m.resultType());
                 returns = "value";
@@ -1185,13 +1292,25 @@ final class AikenEmitter {
             }
             default -> throw new IllegalStateException("not ported: " + m.kind());
         }
-        // The parameters, in the Java method's order: the state, the params, the read states, the arguments, ctx, funds.
+        // The parameters, in the Java method's order: the state (an owned method's object), the shared state and a move's
+        // destination (M3a), the params, the read states, the prior state (M3c), the arguments (an admits action's arriving
+        // object after its first; a handler's ledger arguments first), ctx, funds.
         var params = new ArrayList<Param>();
         var sig = new ArrayList<String>();
-        if (!m.kind().creates()) {
+        if (m.kind() == Ir.Kind.OWNED_ACTION || m.kind() == Ir.Kind.OWNED_DESTROY || !m.kind().creates() && !m.kind().purpose()) {
             String n = free.state ? "state" : "_state";
-            params.add(new Param("s__", Ty.STATE, n, "state", null));
-            sig.add(n + ": " + own("State"));
+            params.add(new Param("s__", made, n, "state", null));
+            sig.add(n + ": " + ty(made));
+        }
+        if (m.owned() != null && m.owned().shared() != null) {
+            Ir.Local l = m.owned().shared();
+            params.add(new Param(l.name, l.type, local(l), "shared", null));
+            sig.add(local(l) + ": " + ty(l.type));
+        }
+        if (m.owned() != null && m.owned().into() != null) {
+            Ir.Local l = m.owned().into();
+            params.add(new Param(l.name, l.type, local(l), "into", null));
+            sig.add(local(l) + ": " + ty(l.type));
         }
         if (Effects.takesParams(p, m)) {
             String n = paramsRead ? "params" : "_params";
@@ -1203,10 +1322,20 @@ final class AikenEmitter {
             params.add(new Param(r.local().name, r.local().type, n, "reads", r.field()));
             sig.add(n + ": " + ty(r.local().type));
         }
-        for (Ir.Local l : m.params()) {
+        if (old != null) {
+            params.add(new Param(old.name, old.type, local(old), "prior", m.migration().from()));
+            sig.add(local(old) + ": " + ty(old.type));
+        }
+        for (int i = 0; i < m.params().size(); i++) {
+            Ir.Local l = m.params().get(i);
             String n = local(l);
-            params.add(new Param(l.name, l.type, n, "arg", null));
+            params.add(new Param(l.name, l.type, n, ledgerRole(m.kind(), i), null));
             sig.add(n + ": " + ty(l.type));
+            if (i == 0 && m.owned() != null && m.owned().arriving() != null) {
+                Ir.Local a = m.owned().arriving();
+                params.add(new Param(a.name, a.type, local(a), "arriving", null));
+                sig.add(local(a) + ": " + ty(a.type));
+            }
         }
         if (m.usesCtx()) {
             String c = free.ctx ? "ctx" : "_ctx";
@@ -1222,7 +1351,26 @@ final class AikenEmitter {
         out.append("/// ").append(mark(m.pos())).append(" ").append(describe(m)).append("\n");
         out.append("pub fn ").append(fname).append("(").append(String.join(", ", sig)).append(") -> ").append(ret).append(" {\n")
                 .append(s.out).append("}\n\n");
+        kind = null;
         return new Function(m.name(), m.kind(), fname, List.copyOf(params), m.usesCtx(), returns, result, record);
+    }
+
+    /** The kind of the method being emitted (null in a fn or an invariant): a withdraw handler's sends take no Funds (M3c). */
+    private Ir.Kind kind;
+
+    /**
+     * The role of a method's {@code i}-th parameter in the binding (/3): a purpose handler's ledger arguments
+     * ({@code amount}, {@code cert}, {@code voter}, {@code action}, {@code vote}, {@code proposal}: the M3 interface note),
+     * else {@code arg}.
+     */
+    static String ledgerRole(Ir.Kind kind, int i) {
+        return switch (kind) {
+            case WITHDRAW -> i == 0 ? "amount" : "arg";
+            case CERTIFY -> i == 0 ? "cert" : "arg";
+            case VOTE -> i < 3 ? List.of("voter", "action", "vote").get(i) : "arg";
+            case PROPOSE -> i == 0 ? "proposal" : "arg";
+            default -> "arg";
+        };
     }
 
     /** The decoded deposits of a receiving action (the Java lowering's {@code deposits__}). */
@@ -1255,15 +1403,27 @@ final class AikenEmitter {
 
     private static String describe(Ir.Method m) {
         var ps = new ArrayList<String>();
+        // M3a: an owned method's shared state and a move's destination, as the source declares them.
+        if (m.owned() != null && m.owned().shared() != null) ps.add(m.owned().shared().name + ": shared");
+        if (m.owned() != null && m.owned().into() != null) ps.add(m.owned().into().name + ": into");
+        if (m.migration() != null) ps.add(m.migration().old().name + ": " + Ty.show(m.migration().old().type));
         for (Ir.Local l : m.params()) ps.add(l.name + ": " + Ty.show(l.type));
         String k = switch (m.kind()) {
             case INIT -> "init";
             case ACTION -> "action";
             case DESTROY -> "destroy";
             case VIEW -> "view";
-            default -> m.kind().name().toLowerCase(Locale.ROOT);
+            case OWNED_INIT -> "owned init";
+            case OWNED_ACTION -> "owned action";
+            case OWNED_DESTROY -> "owned destroy";
+            case WITHDRAW -> "withdraw";
+            case CERTIFY -> "certify";
+            case VOTE -> "vote";
+            case PROPOSE -> "propose";
+            case MIGRATE -> "init migrate from params." + m.migration().from();
         };
-        String head = "`" + (m.kind() == Ir.Kind.INIT ? "init" : k + " " + m.name()) + "(" + String.join(", ", ps) + ")";
+        String head = "`" + (m.kind() == Ir.Kind.INIT ? "init" : m.kind() == Ir.Kind.MIGRATE ? k
+                : k + " " + (m.on() != null ? m.on() + "." : "") + m.name()) + "(" + String.join(", ", ps) + ")";
         if (m.kind() == Ir.Kind.VIEW) head += ": " + Ty.show(m.resultType());
         var mods = new ArrayList<String>();
         for (Ir.Mod mod : m.mods()) mods.add(mod.field() == null ? mod.name() : mod.name() + " " + mod.field());
@@ -1283,8 +1443,10 @@ final class AikenEmitter {
         var params = new ArrayList<Param>();
         var sig = new ArrayList<String>();
         String st = u.state ? "state" : "_state";
-        params.add(new Param("s__", Ty.STATE, st, "state", null));
-        sig.add(st + ": " + own("State"));
+        // M3a: an owned type's invariant takes an object of that type (the validator checks every new or continuing one).
+        Ty on = inv.on() != null ? new Ty.Rec(inv.on()) : Ty.STATE;
+        params.add(new Param("s__", on, st, "state", null));
+        sig.add(st + ": " + ty(on));
         if (u.params) {
             params.add(new Param("params__", new Ty.Rec(Ir.PARAMS), "params", "params", null));
             sig.add("params: " + own(Ir.PARAMS));
@@ -1295,9 +1457,9 @@ final class AikenEmitter {
         if (u.params && p.params() != null) checkParams(inv.body(), s, MessageKeys.key("params", fname, 0));
         stmts(inv.body().stmts(), s, null);
         s.line(s.tail(ex(inv.body().result(), s)));
-        out.append("/// ").append(mark(inv.pos())).append(" `invariant ").append(inv.name()).append("`\n");
+        out.append("/// ").append(mark(inv.pos())).append(" `invariant ").append(inv.on() != null ? inv.on() + "." : "").append(inv.name()).append("`\n");
         out.append("pub fn ").append(fname).append("(").append(String.join(", ", sig)).append(") -> Bool {\n").append(s.out).append("}\n\n");
-        return new InvariantFn(inv.name(), fname, List.copyOf(params));
+        return new InvariantFn(inv.name(), fname, List.copyOf(params), inv.on() == null ? null : AikenNames.typeName(inv.on()));
     }
 
     private void fn(Ir.Fn f, StringBuilder out) {
@@ -1482,10 +1644,12 @@ final class AikenEmitter {
         String to = named(s, ex(y.to(), s), "to");
         String v = named(s, ex(y.value(), s), "value");
         var conds = new ArrayList<String>();
-        if (!(y.value() instanceof Ir.FundsRef held && held.field().equals("held"))) {
+        // M3c (ADR-0010 D1): a withdraw handler has no Funds (its purpose spends nothing of the contract): its sends are
+        // checked by its validator (lovelace only, totalling the amount, each claimed by RewardRef), as the Java lowering's.
+        if (kind != Ir.Kind.WITHDRAW && !(y.value() instanceof Ir.FundsRef held && held.field().equals("held"))) {
             conds.add(q("jvalue.sendable") + "(" + v + ", " + funds() + ".policy)");
         }
-        if (!(y.to() instanceof Ir.LedgerOp w && (w.op().equals("wallet") || w.op().equals("walletStaked")))) {
+        if (kind != Ir.Kind.WITHDRAW && !(y.to() instanceof Ir.LedgerOp w && (w.op().equals("wallet") || w.op().equals("walletStaked")))) {
             conds.add(q("jaddr.not_own_script") + "(" + to + ", " + funds() + ".policy)");
         }
         if (!conds.isEmpty()) require(s, String.join(" && ", conds), key("send", y.pos()));
@@ -1845,6 +2009,10 @@ final class AikenEmitter {
             };
             case Ir.NoneLit n -> "None";
             case Ir.SomeOf x -> "Some(" + ex(x.value(), s) + ")";
+            // M3: a ledger record's field (AikenGov): the stdlib's field, or the opaque Rational's accessor.
+            case Ir.GetField g when g.target().type() instanceof Ty.Gov gt -> gt.name().equals("Rational")
+                    ? q("j__rat." + AikenGov.RECORD_FIELDS.get("Rational").get(g.field())) + "(" + ex(g.target(), s) + ")"
+                    : operand(g.target(), s) + "." + AikenGov.RECORD_FIELDS.get(gt.name()).get(g.field());
             case Ir.GetField g -> wire(g.type(), operand(g.target(), s) + "." + AikenNames.field(g.field()), s, want);
             case Ir.New n -> construct(AikenNames.typeName(n.record()), p.record(n.record()), n.values(), s);
             case Ir.Variant v -> construct(AikenNames.typeName(v.variant()), p.record(v.variant()), v.values(), s);
@@ -2004,6 +2172,21 @@ final class AikenEmitter {
             case Ir.DepositField d -> operand(d.target(), s) + "." + d.field();
             case Ir.LedgerOp o -> twin(AikenStd.LEDGER.get(o.op()), o.args(), s, want);
             case Ir.MapEmpty m -> emptyMap(m.type());
+            // M3: a LedgerMap's reads (its entries in the ledger's order, duplicates kept, keys compared as data: JuLC's
+            // JulcMap on-chain, the first match).
+            case Ir.MapOp o when o.map().type() instanceof Ty.LedgerMapT -> {
+                String m = ex(o.map(), s);
+                var a = args(o.args(), s);
+                yield switch (o.op()) {
+                    case "get" -> q("pairs.get_first") + "(" + m + ", " + a.get(0) + ")";
+                    case "has" -> q("pairs.has_key") + "(" + m + ", " + a.get(0) + ")";
+                    case "size" -> q("list.length") + "(" + m + ")";
+                    case "isEmpty" -> q("list.is_empty") + "(" + m + ")";
+                    case "keys" -> q("pairs.keys") + "(" + m + ")";
+                    case "values" -> q("pairs.values") + "(" + m + ")";
+                    default -> throw new IllegalStateException("LedgerMap ." + o.op());
+                };
+            }
             case Ir.MapOp o -> {
                 String m = ex(o.map(), s);
                 var a = args(o.args(), s);
@@ -2154,6 +2337,7 @@ final class AikenEmitter {
             String ctor = lib("cardano/address", c.equals("KeyCred") ? "VerificationKey" : "Script");
             return ctor + "(" + (a.binds().isEmpty() ? "_" : local(a.binds().get(0))) + ")";
         }
+        if (scrutinee instanceof Ty.Gov g) return govPattern(a, g.name(), c);
         String an = own(AikenNames.typeName(c));
         Ir.RecordType v = p.record(c);
         if (v.fields().isEmpty()) return an;
@@ -2172,6 +2356,25 @@ final class AikenEmitter {
         if (a.fields().size() < v.fields().size()) parts.add("..");
         for (String[] w : wires) force(arm, q("jvalue.from_wire") + "(" + w[1] + ")", w[0]);
         return an + " { " + String.join(", ", parts) + " }";
+    }
+
+    /**
+     * M3: a ledger constructor's pattern ({@link AikenGov}), qualified by its module: {@code governance.DelegateRepresentative(c)}
+     * (a positional field), {@code j__ledger.DelegStaking { delegatee: d, .. }}. A certificate is {@code joust/ledger}'s
+     * TxCert, whose deposit and refund are {@code Option<Int>}, as JuLC's (review F19 on #226).
+     */
+    private String govPattern(Ir.Arm a, String type, String c) {
+        AikenGov.Ctor ctor = AikenGov.CTORS.get(type).get(c);
+        String name = q(AikenGov.alias(type) + "." + ctor.aiken());
+        if (ctor.positional()) return name + "(" + (a.binds().isEmpty() ? "_" : local(a.binds().get(0))) + ")";
+        if (ctor.fields().isEmpty()) return name;
+        var parts = new ArrayList<String>();
+        for (int i = 0; i < a.fields().size(); i++) {
+            String f = ctor.fields().get(a.fields().get(i)), l = local(a.binds().get(i));
+            parts.add(f.equals(l) ? f : f + ": " + l);
+        }
+        if (a.fields().size() < ctor.fields().size()) parts.add("..");
+        return name + " { " + String.join(", ", parts) + " }";
     }
 
     // ------------------------------------------------------------------ checked inputs (D5, J15)

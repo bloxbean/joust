@@ -2,14 +2,14 @@
 
 use aiken/collection/list
 use cardano/address.{Address, VerificationKey}
-use cardano/governance.{
-  Abstain, GovernanceActionId, ProposalProcedure, TreasuryWithdrawal, Vote,
-  Voter, Yes,
-}
+use cardano/governance.{Abstain, GovernanceActionId, Vote, Voter, Yes}
 use cardano/transaction.{NoDatum}
 use joust/context.{Ctx}
 use joust/funds.{Send}
-use joust/ledger.{DelegStaking, RegDRep, RegDeleg, RegStaking, Stake, TxCert, UpdateDRep}
+use joust/ledger.{
+  DelegStaking, ProposalProcedure, RegDRep, RegDeleg, RegStaking, Stake,
+  TreasuryWithdrawal, TxCert, UpdateDRep,
+}
 use joust/payout.{Payout}
 use joust/value
 use t/aiken/staked/types.{Config, State}

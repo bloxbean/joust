@@ -564,8 +564,9 @@ public final class AikenBindingReader {
             Map.entry("org.julclang.ledger.Voter", new LibraryType("Voter", "cardano/governance")),
             Map.entry("org.julclang.ledger.GovernanceActionId", new LibraryType("GovernanceActionId", "cardano/governance")),
             Map.entry("org.julclang.ledger.Vote", new LibraryType("Vote", "cardano/governance")),
-            Map.entry("org.julclang.ledger.ProposalProcedure", new LibraryType("ProposalProcedure", "cardano/governance")),
-            Map.entry("org.julclang.ledger.GovernanceAction", new LibraryType("GovernanceAction", "cardano/governance")));
+            // A proposal is JOUST's as well (review C3 on #243): the stdlib's ParameterChange walks the parameters JuLC keeps opaque.
+            Map.entry("org.julclang.ledger.ProposalProcedure", new LibraryType("ProposalProcedure", "joust/ledger")),
+            Map.entry("org.julclang.ledger.GovernanceAction", new LibraryType("GovernanceAction", "joust/ledger")));
 
     /**
      * The Aiken name the dsl gives a type, enum or variant {@code simple} declared in the contract itself (AikenNames: its
