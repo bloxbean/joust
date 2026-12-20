@@ -60,6 +60,18 @@ class AikenParityTest {
     /** The contracts with scenarios in this module (verdict equality here and the mutation run). */
     static final List<String> SCENARIOS = List.of(AikenLegs.prop("joust.aiken.scenarios").split(","));
     static final Path JULC_GEN = Path.of(AikenLegs.prop("joust.julc.generated"));
+    /** The probes' JuLC build (this module's probe source set; examples/dsl is the contracts' JuLC build). */
+    static final Path JULC_PROBE_GEN = Path.of(AikenLegs.prop("joust.julc.probe.generated"));
+    static final Path JULC_PROBE_JSC = Path.of(AikenLegs.prop("joust.julc.probe.jsc"));
+
+    /** Where {@code contract}'s JuLC build put its generated .jsc sources and message map. */
+    static Path julcJsc(String contract) {
+        return AikenLegs.PROBES.contains(contract) ? JULC_PROBE_JSC : JULC_JSC;
+    }
+
+    static Path julcGen(String contract) {
+        return AikenLegs.PROBES.contains(contract) ? JULC_PROBE_GEN : JULC_GEN;
+    }
     static final Path AIKEN_GEN = Path.of(AikenLegs.prop("joust.aiken.generated"));
     static final Path JULC_JSC = Path.of(AikenLegs.prop("joust.julc.jsc"));
     static final Path AIKEN_JSC = Path.of(AikenLegs.prop("joust.aiken.jsc"));
@@ -108,17 +120,18 @@ class AikenParityTest {
     @Test
     @Order(2)
     void i6_theClientsAreTheSameFiles_andTheGeneratedJavaDiffersOnlyByTheMarker() {
-        for (String c : CONTRACTS) {
+        // The probes too (#234 review r4, C20): their JuLC build is this module's probe source set.
+        for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
             String client = PKG_PATH + "/" + c + "Client.java";
-            assertEquals(read(JULC_GEN.resolve(client)), read(AIKEN_GEN.resolve(client)), c + "Client");
+            assertEquals(read(julcGen(c).resolve(client)), read(AIKEN_GEN.resolve(client)), c + "Client");
             String java = PKG_PATH + "/" + c + ".java";
-            String julc = read(JULC_JSC.resolve(java)), aiken = read(AIKEN_JSC.resolve(java));
+            String julc = read(julcJsc(c).resolve(java)), aiken = read(AIKEN_JSC.resolve(java));
             assertFalse(julc.contains(MARKER), c);
             assertTrue(aiken.contains(MARKER), c + ": generated without the Aiken marker");
             assertEquals(julc, withoutMarker(aiken), c + ".java differs beyond the Aiken marker");
             // The message maps: the same messages at the same .jsc sites; the Java lines move down by the marker's line.
             String map = PKG_PATH + "/" + c + ".jscmap.json";
-            JsonNode jm = json(read(JULC_JSC.resolve(map))), am = json(read(AIKEN_JSC.resolve(map)));
+            JsonNode jm = json(read(julcJsc(c).resolve(map))), am = json(read(AIKEN_JSC.resolve(map)));
             assertEquals(jm.get("messages"), am.get("messages"), c + ".jscmap.json messages");
             assertEquals(jm.get("source"), am.get("source"), c);
             int shift = (int) aiken.lines().filter(l -> l.contains(MARKER)).count();

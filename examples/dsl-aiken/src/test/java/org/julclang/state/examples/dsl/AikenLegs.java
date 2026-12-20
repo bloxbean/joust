@@ -211,6 +211,7 @@ public final class AikenLegs {
     static final java.util.concurrent.atomic.AtomicInteger SITES_RESOLVED = new java.util.concurrent.atomic.AtomicInteger();
     public static final java.util.Set<String> SITES_SHARED = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final Map<String, JsonNode> JSCMAPS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Map<String, JsonNode> JULC_JSCMAPS = new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
      * #234 review C4: a traced refusal naming a {@code require} or {@code pay} key is tied to its .jsc site through the
@@ -219,14 +220,27 @@ public final class AikenLegs {
      * method's own. A key repeated within one method is listed (it cannot be resolved further). Null, or the problem.
      */
     static String site(String contract, String call, String traceClass, boolean jvmKey) {
-        JsonNode messages = JSCMAPS.computeIfAbsent(contract, AikenLegs::jscmap).get("messages");
-        return site(contract, call, traceClass, jvmKey, messages, () -> checkNames(contract, call), true);
+        JsonNode messages = JSCMAPS.computeIfAbsent(contract, c -> jscmap(Path.of(prop("joust.aiken.jsc")), c)).get("messages");
+        JsonNode julc = JULC_JSCMAPS.computeIfAbsent(contract, c -> jscmap(AikenParityTest.julcJsc(c), c)).get("messages");
+        return site(contract, call, traceClass, jvmKey, messages, julc, () -> checkNames(contract, call), true);
     }
 
-    /** {@link #site} over a given message map and the called arm's check names (AikenSitesTest). */
-    static String site(String contract, String call, String traceClass, boolean jvmKey, JsonNode messages,
+    /**
+     * {@link #site} over the given message maps, the Aiken build's and the JuLC build's, and the called arm's check names
+     * (AikenSitesTest). #234 review r4 (C20): a key must be in both maps, at the same sites of the called method.
+     */
+    static String site(String contract, String call, String traceClass, boolean jvmKey, JsonNode messages, JsonNode julcMessages,
                        java.util.function.Supplier<java.util.Set<String>> checks, boolean count) {
         JsonNode sites = messages == null ? null : messages.get(traceClass);
+        JsonNode julcSites = julcMessages == null ? null : julcMessages.get(traceClass);
+        if ((sites == null) != (julcSites == null)) {
+            return contract + " " + call + ": the refusal \"" + traceClass + "\" is in the " + (sites == null ? "JuLC" : "Aiken")
+                    + " build's " + contract + ".jscmap.json only, not in the " + (sites == null ? "Aiken" : "JuLC") + " build's";
+        }
+        if (sites != null && !sites.equals(julcSites)) {
+            return contract + " " + call + ": the refusal \"" + traceClass + "\" has other sites in the two builds' maps: Aiken " + sites
+                    + ", JuLC " + julcSites;
+        }
         if (sites == null) {
             // #234 review C20: not in the message map. Only a check of the called arm's validator may be named so (its
             // names read from the traced validator, independently of the map); a key the JVM refused with never is.
@@ -260,8 +274,8 @@ public final class AikenLegs {
         return arms.getOrDefault(call, java.util.Set.of());
     }
 
-    private static JsonNode jscmap(String contract) {
-        try (var s = java.nio.file.Files.walk(Path.of(prop("joust.aiken.jsc")))) {
+    private static JsonNode jscmap(Path dir, String contract) {
+        try (var s = java.nio.file.Files.walk(dir)) {
             Path p = s.filter(f -> f.getFileName().toString().equals(contract + ".jscmap.json")).findFirst()
                     .orElseThrow(() -> new IllegalStateException("no " + contract + ".jscmap.json"));
             return JSON.readTree(p.toFile());
