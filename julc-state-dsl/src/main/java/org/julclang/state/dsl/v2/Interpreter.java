@@ -810,7 +810,11 @@ public final class Interpreter {
                 BigInteger total = BigInteger.ZERO;
                 boolean lovelace = true;
                 for (SendV sd : o.sends()) {
-                    for (var e : sd.value().entries().entrySet()) if (!e.getKey().isEmpty()) lovelace = false;
+                    // Only the entry (empty, empty) is lovelace (§1.3, #237): a token (empty, t) is not, as the
+                    // validator's value equality has it.
+                    for (var e : sd.value().entries().entrySet()) {
+                        if (!e.getKey().isEmpty() || e.getValue().keySet().stream().anyMatch(n -> !n.isEmpty())) lovelace = false;
+                    }
                     // Review C1: each send's own domain, as every send's (§5.1): no quantity zero or negative, so one send
                     // cannot cancel another's excess.
                     if (sd.value().quantities().stream().anyMatch(q -> q.signum() <= 0)) lovelace = false;
@@ -1945,8 +1949,15 @@ public final class Interpreter {
                 return ((ValueV) a.get(0)).entries().isEmpty();
             }
             case "withoutLovelace" -> {
+                // Only (empty, empty), as on-chain's insertCoin("", "", 0, v) (§3.12, #237): another token under the
+                // empty policy stays; the constructor drops the policy if nothing is left under it.
                 var m = new java.util.TreeMap<>(((ValueV) a.get(0)).entries());
-                m.remove("");
+                var ada = m.get("");
+                if (ada != null) {
+                    var rest = new java.util.TreeMap<>(ada);
+                    rest.remove("");
+                    m.put("", rest);
+                }
                 return new ValueV(m);
             }
             case "scale" -> {

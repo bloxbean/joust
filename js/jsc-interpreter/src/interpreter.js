@@ -227,7 +227,8 @@ class Program {
       let total = 0n;
       let lovelace = true;
       for (const x of out.sends) {
-        for (const [policy] of x.value.entries) if (policy !== '') lovelace = false;
+        // Only the entry (empty, empty) is lovelace (§1.3, #237): a token (empty, t) is not, as the validator's value equality has it.
+        for (const [policy, name] of x.value.entries) if (policy !== '' || name !== '') lovelace = false;
         // Review C1: each send's own domain, as every send's (§5.1): no quantity zero or negative, so one send cannot
         // cancel another's excess.
         for (const [, , q] of x.value.entries) if (q <= 0n) lovelace = false;
