@@ -33,12 +33,12 @@
     {"method": "peek", "kind": "action", "function": "peek",
      "params": [{"java": "s__", "javaType": "Reader.State", "aiken": "state", "type": "State", "role": "state"},
                 {"java": "params__", "javaType": "Reader.Config", "aiken": "_params", "type": "Config", "role": "params"},
-                {"java": "got", "javaType": "Feed.State", "aiken": "got", "type": "Feed_State", "role": "reads", "reads": "params.feed", "contract": "Feed"}],
+                {"java": "got", "javaType": "Feed.State", "aiken": "got", "type": "Feed_State", "role": "reads", "reads": "feed", "contract": "Feed"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Reader.State", "type": "State"}},
     {"method": "copy", "kind": "action", "function": "copy",
      "params": [{"java": "s__", "javaType": "Reader.State", "aiken": "state", "type": "State", "role": "state"},
                 {"java": "params__", "javaType": "Reader.Config", "aiken": "_params", "type": "Config", "role": "params"},
-                {"java": "got", "javaType": "Feed.State", "aiken": "got", "type": "Feed_State", "role": "reads", "reads": "params.feed", "contract": "Feed"},
+                {"java": "got", "javaType": "Feed.State", "aiken": "got", "type": "Feed_State", "role": "reads", "reads": "feed", "contract": "Feed"},
                 {"java": "bump", "javaType": "BigInteger", "aiken": "bump", "type": "Int", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Reader.State", "type": "State"}}
   ]
