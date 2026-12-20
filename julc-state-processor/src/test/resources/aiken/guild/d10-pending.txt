@@ -47,10 +47,10 @@ spend:Carry: ok__2
 spend:Retire: context.signed_by(self, current.owner)
 spend:Retire: context.verify(ctx, self, in_lovelace, False, max_validity_ms)
 spend:Retire: payout.total(payouts) == in_lovelace + ctx.received
-spend:Retire: assets.quantity_of(self.mint, policy, id) == -1
+spend:Retire: instance.ledger_quantity(self.mint, policy, id) == -1
 spend:Retire: payout.paid(self.outputs, own_ref, payouts)
 spend:Scrap: context.signed_by(self, current.owner)
 spend:Scrap: context.verify(ctx, self, in_lovelace, False, max_validity_ms)
 spend:Scrap: payout.total(payouts) == in_lovelace + ctx.received
-spend:Scrap: assets.quantity_of(self.mint, policy, id) == -1
+spend:Scrap: instance.ledger_quantity(self.mint, policy, id) == -1
 spend:Scrap: payout.paid(self.outputs, own_ref, payouts)

@@ -383,6 +383,15 @@ pub fn union_value_unchecked(a: Value, b: Value) -> Value {
   union_raw(a, b)
 }
 
+/// `value_contains` without the validity checks. The builtin's own sign checks stay: a negative quantity in either
+/// operand fails (`a` checked first), as `ValueContains` fails on one.
+///
+/// Precondition: `a` and `b` are canonical (ledger values decoded with `from_ledger`, or results of checked functions).
+/// On such values it equals `value_contains`. On any other value the result is unspecified.
+pub fn value_contains_unchecked(a: Value, b: Value) -> Bool {
+  contains_raw(a, b)
+}
+
 // ------------------------------------------------------------------------------------------------ ValueAdapter's twins
 
 /// `Value.none()`. JuLC twin: `Assets.none()` (an empty map, no builtin).

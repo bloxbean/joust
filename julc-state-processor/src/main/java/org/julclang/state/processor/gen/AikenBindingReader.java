@@ -531,8 +531,54 @@ public final class AikenBindingReader {
         if (!seen.add(pr.method())) fail(b, "names " + pr.method() + " twice");
     }
 
-    /** A Java record component: its name and its type, as ContractReader renders type text ({@code JulcList<byte[]>}). */
-    public record JavaComponent(String name, String type) {}
+    /**
+     * A Java record component: its name, its type as ContractReader renders type text ({@code JulcList<byte[]>}) and the
+     * Aiken type derived from javac's resolved type ({@code List<ByteArray>}; null: not derived).
+     */
+    public record JavaComponent(String name, String type, String aiken) {
+        public JavaComponent(String name, String type) {
+            this(name, type, null);
+        }
+    }
+
+    /**
+     * The JOUST and JuLC library classes a contract's types may name (review N3 on #238 r3), by fully qualified name: the
+     * Aiken type each one is and the module that defines it (the dsl's {@code AikenEmitter.LIB_TYPES}). Only these are
+     * library types; every other class a contract reaches is its own or an imported contract's, whatever its package.
+     */
+    public record LibraryType(String aiken, String module) {}
+
+    public static final Map<String, LibraryType> LIBRARY_TYPES = Map.ofEntries(
+            Map.entry("org.julclang.ledger.Value", new LibraryType("Value", "joust/value")),
+            Map.entry("org.julclang.ledger.Address", new LibraryType("Address", "cardano/address")),
+            Map.entry("org.julclang.ledger.Credential", new LibraryType("Credential", "cardano/address")),
+            Map.entry("org.julclang.state.api.Funds", new LibraryType("Funds", "joust/funds")),
+            Map.entry("org.julclang.state.api.Send", new LibraryType("Send", "joust/funds")),
+            Map.entry("org.julclang.state.api.Deposit", new LibraryType("Deposit", "joust/funds")),
+            Map.entry("org.julclang.state.api.DepositClaim", new LibraryType("DepositClaim", "joust/funds")),
+            Map.entry("org.julclang.state.api.ForeignInstance", new LibraryType("ForeignInstance", "joust/funds")),
+            Map.entry("org.julclang.state.api.Ctx", new LibraryType("Ctx", "joust/context")),
+            Map.entry("org.julclang.state.api.Payout", new LibraryType("Payout", "joust/payout")),
+            // M3: the ledger types of purpose handlers (certificates as JOUST's own TxCert, review F19 on #226).
+            Map.entry("org.julclang.ledger.TxCert", new LibraryType("TxCert", "joust/ledger")),
+            Map.entry("org.julclang.ledger.Voter", new LibraryType("Voter", "cardano/governance")),
+            Map.entry("org.julclang.ledger.GovernanceActionId", new LibraryType("GovernanceActionId", "cardano/governance")),
+            Map.entry("org.julclang.ledger.Vote", new LibraryType("Vote", "cardano/governance")),
+            Map.entry("org.julclang.ledger.ProposalProcedure", new LibraryType("ProposalProcedure", "cardano/governance")),
+            Map.entry("org.julclang.ledger.GovernanceAction", new LibraryType("GovernanceAction", "cardano/governance")));
+
+    /**
+     * The Aiken name the dsl gives a type, enum or variant {@code simple} declared in the contract itself (AikenNames: its
+     * own name; a decoded deposit {@code Deposit__M} is {@code Deposit_M}).
+     */
+    public static String ownTypeName(String simple) {
+        return simple.startsWith("Deposit__") ? "Deposit_" + simple.substring("Deposit__".length()) : simple;
+    }
+
+    /** The Aiken name the dsl gives a type, enum or variant {@code simple} of the imported contract {@code contract} ({@code Src_Inner}). */
+    public static String foreignTypeName(String contract, String simple) {
+        return contract + "_" + simple;
+    }
 
     /**
      * {@link #verifyFields(Binding, ContractIR, java.util.function.Function)} by names only: for tests whose records are not
@@ -579,32 +625,50 @@ public final class AikenBindingReader {
      * components, type arguments and permitted records): its type text as ContractReader renders it, its fully qualified
      * name, and its components (a record) or the texts of its permitted records in order (a sealed interface).
      */
-    public record JavaType(String text, String fqcn, List<JavaComponent> components, List<String> permits) {
+    public record JavaType(String text, String fqcn, String aiken, List<JavaComponent> components, List<String> permits) {
         public boolean sealed() {
             return permits != null;
         }
     }
 
     /**
-     * The structure of the types module, checked from the Java side (review F1-F5 on #238 r2): every record and sealed
-     * interface the contract reaches ({@code reached}, the State IR's state among them) is declared, and declared as the
-     * Java has it. A record: a record type of the Aiken name the binding's types map gives it, or (a permitted record) the
-     * constructor its variant names at its tag. A sealed interface: an enum whose constructors are its variants' in
-     * permitted order, each variant's tag its position. Each field: the Aiken name the dsl derives from the Java name
-     * (snake case, or {@code u_<hex>}), in the Java order, of the Aiken type the types map gives the component's Java type;
-     * the binding's {@code fields} entry says the same. Classes are told apart by fully qualified name: two that render to
-     * the same text are refused, since the binding names types by their text. Nothing the Java reaches may be missing.
+     * What the contract reaches, as javac resolved it: its records and sealed interfaces, and every type text met on the way
+     * (containers and library types included) with the Aiken type derived from javac's type.
      */
-    public static void verifyStructure(Binding b, ContractIR c, List<JavaType> reached, String typesAk) {
+    public record Reached(List<JavaType> types, Map<String, String> texts) {}
+
+    /**
+     * The structure of the types module, checked from the Java side (review F1-F5 on #238 r2, N1-N3 on r3): every record and
+     * sealed interface the contract reaches ({@code reached}, the State IR's state among them) is declared, and declared as
+     * the Java has it. Every Aiken name is derived from javac's types by the dsl's rules, never taken from the binding: a
+     * type, enum or variant of the contract keeps its name, an imported contract's is {@code C_T}, a container is the
+     * container of its argument's type, a library type is the one {@link #LIBRARY_TYPES} names for its class; the binding's
+     * types map, variants and {@code fields} must say the same. A record: a record type of its derived name, or (a
+     * permitted record) its enum's constructor of its derived name at its tag. A sealed interface: an enum whose
+     * constructors are its permitted records', in permitted order, each variant's tag its position. Each field: the Aiken
+     * name the dsl derives from the Java name (snake case, or {@code u_<hex>}), in the Java order, of the Aiken type derived
+     * from the component's type; the binding's {@code fields} entry says the same. Classes are told apart by fully qualified
+     * name: two that render to the same text are refused, since the binding names types by their text. Nothing the Java
+     * reaches may be missing.
+     */
+    public static void verifyStructure(Binding b, ContractIR c, Reached r, String typesAk) {
+        List<JavaType> reached = r.types();
         // A type the types module declares for the binding (a fields or results entry, an enum of variants) is never taken from
         // another module (review V6 on #238 r2): the declaration check reads only types.ak, the validator's imports would not.
         if (b.typeModules() != null) {
             var own = new java.util.HashSet<String>(b.fields().keySet());
             own.addAll(b.results().keySet());
             for (Variant v : b.variants()) own.add(v.type());
+            var library = new LinkedHashMap<String, String>();
+            for (LibraryType l : LIBRARY_TYPES.values()) library.put(l.aiken(), l.module());
             for (var e : b.typeModules().entrySet()) {
                 if (own.contains(e.getKey()) && !e.getValue().equals(b.typesModule())) {
                     fail(b, "places " + e.getKey() + " in " + e.getValue() + ", but its types module declares it");
+                }
+                // Only the library types are placed in other modules, each in its own (review N3 on #238 r3).
+                if (!e.getValue().equals(library.get(e.getKey()))) {
+                    fail(b, "places " + e.getKey() + " in " + e.getValue() + ", but " + (library.containsKey(e.getKey())
+                            ? "the library type " + e.getKey() + " is in " + library.get(e.getKey()) : e.getKey() + " is no library type"));
                 }
             }
         }
@@ -629,22 +693,33 @@ public final class AikenBindingReader {
         if (!irNames.equals(javaNames)) fail(b, "has the state " + c.stateType() + " with the fields " + javaNames + ", not the IR's " + irNames);
         // The sealed interfaces first: each permitted record's constructor and tag.
         var ctorOf = new LinkedHashMap<String, AikenDeclarations.Ctor>();
+        // The Aiken names are derived from javac's types by the dsl's rules (review N1, N2 on #238 r3), never taken from the
+        // binding's aliases; the binding must agree with them.
+        for (JavaType t : byText.values()) {
+            if (t.sealed()) continue;
+            boolean variant = false;
+            for (JavaType s : byText.values()) if (s.sealed() && s.permits().contains(t.text())) variant = true;
+            if (!variant) sameType(b, t.text(), t.aiken(), true);
+        }
         for (JavaType t : byText.values()) {
             if (!t.sealed()) continue;
-            String aiken = b.aikenType(t.text());
-            if (aiken == null) fail(b, "maps no Aiken type for " + t.text() + " (" + t.fqcn() + "), which the contract uses");
+            String aiken = t.aiken();
+            sameType(b, t.text(), aiken, true);
             var d = declared.get(aiken);
             if (d == null || d.record()) fail(b, "maps " + t.text() + " to " + aiken + ", which its types module does not declare as an enum");
             var want = new ArrayList<String>();
             for (int k = 0; k < t.permits().size(); k++) {
                 String permit = t.permits().get(k);
+                JavaType pt = byText.get(permit);
+                if (pt == null || pt.sealed()) fail(b, "reaches no record " + permit + " that " + t.text() + " permits");
+                String ctor = pt.aiken();
                 Variant v = null;
                 for (Variant x : b.variants()) if (x.java().equals(permit)) v = x;
-                if (v == null || !v.type().equals(aiken) || v.tag() != k) {
+                if (v == null || !v.type().equals(aiken) || !v.constructor().equals(ctor) || v.tag() != k) {
                     fail(b, "gives the variant " + permit + " of " + t.text() + " " + (v == null ? "no constructor" : v.type() + "." + v.constructor()
-                            + " at tag " + v.tag()) + ", not one of " + aiken + " at tag " + k);
+                            + " at tag " + v.tag()) + ", not " + aiken + "." + ctor + " at tag " + k);
                 }
-                want.add(v.constructor());
+                want.add(ctor);
             }
             var got = d.ctors().stream().map(AikenDeclarations.Ctor::name).toList();
             if (!got.equals(want)) fail(b, "has the enum " + aiken + " with the constructors " + got + ", but " + t.text() + " permits " + want);
@@ -654,8 +729,7 @@ public final class AikenBindingReader {
             if (t.sealed()) continue;
             AikenDeclarations.Ctor ctor = ctorOf.get(t.text());
             if (ctor == null) {
-                String aiken = b.aikenType(t.text());
-                if (aiken == null) fail(b, "maps no Aiken type for " + t.text() + " (" + t.fqcn() + "), which the contract uses");
+                String aiken = t.aiken();
                 var d = declared.get(aiken);
                 if (d == null || !d.record()) fail(b, "maps " + t.text() + " to " + aiken + ", which its types module does not declare as a record");
                 ctor = d.ctors().get(0);
@@ -672,7 +746,8 @@ public final class AikenBindingReader {
                     fail(b, "has " + ctor.name() + " declare " + decl + " where " + t.text() + " has " + jc.name() + " (one of "
                             + symbols("", jc.name()) + ")");
                 }
-                String at = jc.type() == null ? null : b.aikenType(jc.type());
+                // The component's Aiken type from javac's resolved type, containers and their arguments included (review N2).
+                String at = jc.aiken();
                 if (at == null || !at.replaceAll("\\s+", "").equals(decl.type())) {
                     fail(b, "has " + ctor.name() + " declare " + decl + " where " + t.text() + "." + jc.name() + " is " + jc.type() + " -> " + at);
                 }
@@ -689,6 +764,37 @@ public final class AikenBindingReader {
             var given = b.fields().get(ctor.name());
             var normal = given == null ? null : given.stream().map(f -> new Field(f.name(), f.aiken(), f.type().replaceAll("\\s+", ""))).toList();
             if (!entry.equals(normal)) fail(b, "gives " + ctor.name() + " (" + t.text() + ") the fields " + given + ", not " + entry);
+        }
+        // Every type text the contract reaches that the binding maps (parameters, results, components, containers): the Aiken
+        // type derived from javac's (review N2 on #238 r3), so no composite mapping redirects a read.
+        for (var e : r.texts().entrySet()) sameType(b, e.getKey(), e.getValue(), false);
+    }
+
+    /**
+     * The types module as a whole (review R1 on #238 r4): only {@code use} lines of the library types' modules (each with
+     * names that module offers, {@link #LIBRARY_TYPES}) and record or enum declarations, none of them an alias or a name
+     * the generated Aiken takes from the prelude, the stdlib or the support library ({@link AikenDeclarations#RESERVED}).
+     * A shadowed {@code List} would otherwise redirect a derived {@code List<Feed_Inner>}.
+     */
+    public static void verifyModule(Binding b, String typesAk) {
+        var uses = new LinkedHashMap<String, Set<String>>();
+        for (LibraryType l : LIBRARY_TYPES.values()) uses.computeIfAbsent(l.module(), k -> new java.util.TreeSet<>()).add(l.aiken());
+        try {
+            AikenDeclarations.verifyModule(typesAk, uses);
+        } catch (IllegalArgumentException e) {
+            fail(b, "has a types module the dsl does not write: " + e.getMessage());
+        }
+    }
+
+    /**
+     * The binding maps the Java type text {@code java} to {@code derived}, the Aiken type javac's type gives ({@code required}:
+     * it must map it; otherwise only when it does).
+     */
+    private static void sameType(Binding b, String java, String derived, boolean required) {
+        String given = b.aikenType(java);
+        if (given == null && required) fail(b, "maps no Aiken type for " + java + ", which the contract uses (" + derived + ")");
+        if (given != null && !given.replaceAll("\\s+", "").equals(derived.replaceAll("\\s+", ""))) {
+            fail(b, "maps " + java + " to " + given + ", but javac's type gives " + derived);
         }
     }
 
@@ -928,7 +1034,12 @@ public final class AikenBindingReader {
     }
 
     private static void fail(Binding b, String what) {
-        throw new IllegalStateException("JOUST internal error (ADR-0026 D3a): the binding of " + b.contract() + " " + what
+        throw bug(b, what);
+    }
+
+    /** A disagreement between the binding of {@code b} and the Java the dsl wrote with it: a JOUST bug. */
+    public static IllegalStateException bug(Binding b, String what) {
+        return new IllegalStateException("JOUST internal error (ADR-0026 D3a): the binding of " + b.contract() + " " + what
                 + "; generateJsc wrote both the binding and the Java, so this is a bug, please report it");
     }
 }

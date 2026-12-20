@@ -6,6 +6,7 @@ use aiken/primitive/bytearray
 use cardano/address.{Address, Script, VerificationKey}
 use cardano/assets
 use cardano/transaction.{Datum, DatumHash, InlineDatum, NoDatum, Output}
+use joust/instance
 
 /// `org.julclang.state.api.Payout`. On the wire: `Constr 0 [B to, I lovelace]`.
 pub type Payout {
@@ -60,7 +61,7 @@ pub fn paid(outputs: List<Output>, tag: Data, payouts: List<Payout>) -> Bool {
         0,
         fn(o, sum) {
           if pays_key(o, p.to) && o.datum == InlineDatum(tag) {
-            sum + assets.lovelace_of(o.value)
+            sum + instance.ledger_lovelace(o.value)
           } else {
             sum
           }

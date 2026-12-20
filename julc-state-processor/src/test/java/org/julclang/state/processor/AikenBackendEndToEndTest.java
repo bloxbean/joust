@@ -432,18 +432,21 @@ class AikenBackendEndToEndTest {
         Built b = build("ranged", false, s -> s.replace("\"constructor\": \"First\", \"tag\": 0", "\"constructor\": \"First\", \"tag\": 1")
                 .replace("\"constructor\": \"Second\", \"tag\": 1", "\"constructor\": \"Second\", \"tag\": 0"), s -> s, s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("gives the variant Ranged.First of Ranged.Pick Pick.First at tag 1, not one of Pick at tag 0"),
+        assertTrue(b.result().hasError("gives the variant Ranged.First of Ranged.Pick Pick.First at tag 1, not Pick.First at tag 0"),
                 b.result().errors().toString());
     }
 
     // ---- review C17/C18: the wire walk decides kinds from the Java side; tags are explicit and in range
 
     @Test
-    void anEnumWithVariantsNamedFalseAndTrue_buildsWithAiken() throws Exception {
-        // Review C17: Choice { False { n: Int }, True } is the contract's enum, not a Bool.
+    void anEnumWithVariantsNamedFalseAndTrue_isRefusedBeforeTheBuild() {
+        // Review C17 built Choice { False { n: Int }, True } as the contract's enum, not a Bool. Since review R1 on #238 r4
+        // a types module may not declare a prelude name (False and True shadow Bool's constructors), as the dsl never writes
+        // one (AikenNames refuses them, JSC1400); the wire walk's kind-by-shape rule stays covered by AikenWireCheckTest
+        // (aContractEnumTitledFalseTrue_takesTheContractPath).
         Built b = build("chooser", false);
-        assertTrue(b.result().success(), b.result().errors().toString());
-        assertCheckParity(b, "Chooser");
+        assertFalse(b.result().success());
+        assertTrue(b.result().hasError("has a types module the dsl does not write: it declares the constructor False"), b.result().errors().toString());
     }
 
     @Test
@@ -451,7 +454,7 @@ class AikenBackendEndToEndTest {
         Built b = build("ranged", false, s -> s.replace("\"constructor\": \"First\", \"tag\": 0", "\"constructor\": \"First\", \"tag\": 1"),
                 s -> s, s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("gives the variant Ranged.First of Ranged.Pick Pick.First at tag 1, not one of Pick at tag 0"),
+        assertTrue(b.result().hasError("gives the variant Ranged.First of Ranged.Pick Pick.First at tag 1, not Pick.First at tag 0"),
                 b.result().errors().toString());
     }
 

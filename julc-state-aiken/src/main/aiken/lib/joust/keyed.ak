@@ -8,7 +8,6 @@
 //// and answers False where its twin answers false.
 
 use aiken/builtin
-use aiken/collection/dict
 use aiken/collection/list
 use aiken/collection/pairs
 use aiken/crypto
@@ -170,13 +169,13 @@ pub fn relinked(
     builtin.fst_pair(parts),
     [first, builtin.b_data(next), builtin.i_data(upper), ..rest],
   )
-  let lovelace = assets.lovelace_of(out.value)
+  let lovelace = instance.ledger_lovelace(out.value)
   expect InlineDatum(actual) = out.datum
   and {
     out.address == x.address,
     actual == expected,
     out.reference_script == None,
-    lovelace >= assets.lovelace_of(x.value) && instance.exact_value(
+    lovelace >= instance.ledger_lovelace(x.value) && instance.exact_value(
       out.value,
       policy,
       tok,
@@ -241,7 +240,7 @@ pub fn mints_exactly(
   id: ByteArray,
   qty: Int,
 ) -> Bool {
-  dict.to_pairs(assets.tokens(mint, policy)) == [Pair(id, qty)]
+  instance.ledger_tokens(mint, policy) == [Pair(id, qty)]
 }
 
 /// No output holds `id` of this policy.
@@ -252,14 +251,26 @@ pub fn no_output_with(
   policy: PolicyId,
   id: ByteArray,
 ) -> Bool {
-  list.all(outputs, fn(o) { assets.quantity_of(o.value, policy, id) == 0 })
+  // Every output read, as JuLC's loop does (never stopping at the first holder: #238 review).
+  list.foldl(
+    outputs,
+    True,
+    fn(o, none) {
+      if instance.ledger_quantity(o.value, policy, id) != 0 {
+        False
+      } else {
+        none
+      }
+    },
+  )
 }
 
 /// The number of token names this policy mints, each exactly once; fails on any other quantity (I45).
 ///
 /// JuLC twin: ValidatorGenerator's `onesMinted(mint, policy)`.
 pub fn ones_minted(mint: Value, policy: PolicyId) -> Int {
-  let quantities = pairs.values(dict.to_pairs(assets.tokens(mint, policy)))
+  let quantities = pairs.values(instance.ledger_tokens(mint, policy))
+  // Stops at the first other quantity, as JuLC's `ok = ok && ...` stops reading them; both then fail.
   expect list.all(quantities, fn(q) { q == 1 })
   list.length(quantities)
 }
@@ -269,12 +280,18 @@ pub fn ones_minted(mint: Value, policy: PolicyId) -> Int {
 ///
 /// JuLC twin: ValidatorGenerator's `onlyBurns(mint, policy)` in a keyed contract.
 pub fn only_burns(mint: Value, policy: PolicyId) -> Bool {
-  let tokens = dict.to_pairs(assets.tokens(mint, policy))
-  tokens != [] && list.all(
+  let tokens = instance.ledger_tokens(mint, policy)
+  // Every token read, as JuLC's loop does (never stopping at the first offender: #238 review).
+  list.foldl(
     tokens,
-    fn(p) {
+    tokens != [],
+    fn(p, ok) {
       let Pair(name, q) = p
-      q == -1 && !is_key_token(name)
+      if q != -1 || is_key_token(name) {
+        False
+      } else {
+        ok
+      }
     },
   )
 }
@@ -294,14 +311,14 @@ pub fn head_created(
 ) -> Bool {
   let hid = key_id(of, type_id, #"")
   let out = instance.unique_output_with(self.outputs, policy, hid)
-  let lovelace = assets.lovelace_of(out.value)
+  let lovelace = instance.ledger_lovelace(out.value)
   let head = builtin.constr_data(
     tag,
     [builtin.b_data(of), builtin.b_data(#""), builtin.i_data(0)],
   )
   expect InlineDatum(actual) = out.datum
   and {
-    assets.quantity_of(self.mint, policy, hid) == 1,
+    instance.ledger_quantity(self.mint, policy, hid) == 1,
     instance.is_state_address_of(out.address, policy, staked) && out.reference_script == None,
     actual == head,
     lovelace >= min_ada && instance.exact_value(

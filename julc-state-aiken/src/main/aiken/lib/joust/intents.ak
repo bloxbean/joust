@@ -3,7 +3,6 @@
 //// `Intent { instance, owner, refund, deadline, received, call }`; its instance's Batch applies it, in ledger input order.
 
 use aiken/builtin
-use aiken/collection/dict
 use aiken/collection/list
 use aiken/collection/pairs
 use aiken/crypto
@@ -54,7 +53,7 @@ pub fn is_intent_token(id: ByteArray) -> Bool {
 /// JuLC twin: ValidatorGenerator's `intentTokenOf(v, policy)`.
 pub fn intent_token_of(v: Value, policy: PolicyId) -> ByteArray {
   list.foldl(
-    dict.to_pairs(assets.tokens(v, policy)),
+    instance.ledger_tokens(v, policy),
     #"",
     fn(p, found) {
       let Pair(name, _) = p
@@ -96,7 +95,7 @@ pub fn paid_to(outputs: List<Output>, to: Address, tag: Data) -> Int {
     0,
     fn(o, paid) {
       if o.address == to && o.datum == InlineDatum(tag) {
-        paid + assets.lovelace_of(o.value)
+        paid + instance.ledger_lovelace(o.value)
       } else {
         paid
       }
@@ -140,7 +139,9 @@ pub fn in_batch(
     self.inputs,
     False,
     fn(i, found) {
-      if !found && assets.quantity_of(i.output.value, policy, of) == 1 && instance.is_state_address_of(
+      // JuLC reads `in.resolved()` of every input, after the match too (#238 review).
+      expect builtin.choose_data(i.output, True, True, True, True, True)
+      if !found && instance.ledger_quantity(i.output.value, policy, of) == 1 && instance.is_state_address_of(
         i.output.address,
         policy,
         staked,

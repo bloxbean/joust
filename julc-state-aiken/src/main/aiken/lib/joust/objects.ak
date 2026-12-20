@@ -59,19 +59,28 @@ fn first_holding(
   of: ByteArray,
   staked: Bool,
 ) -> Option<Input> {
-  when inputs is {
-    [] -> None
-    [i, ..rest] ->
-      if assets.quantity_of(i.output.value, policy, of) == 1 && instance.is_state_address_of(
-        i.output.address,
-        policy,
-        staked,
-      ) {
-        Some(i)
-      } else {
-        first_holding(rest, policy, of, staked)
+  list.foldl(
+    inputs,
+    None,
+    fn(i, hit) {
+      expect read(i.output)
+      when hit is {
+        None ->
+          if holds_one(i, policy, of, staked) {
+            Some(i)
+          } else {
+            None
+          }
+        _ -> hit
       }
-  }
+    },
+  )
+}
+
+/// `x` evaluated, at a constant cost: JuLC's loops read `in.resolved()` of every element, the ones after a match too
+/// (review of #238: a malformed later element fails there, so it must fail here).
+fn read(x: Data) -> Bool {
+  builtin.choose_data(x, True, True, True, True, True)
 }
 
 /// Field 0 of a redeemer, as bytes: an @Admits action's object, or a move's destination (ADR-0012 D3).
@@ -83,7 +92,9 @@ fn first_bytes(rd: Data) -> ByteArray {
   )
 }
 
-/// The redeemer `input` is spent with; fails when the transaction has none for it.
+/// The redeemer `input` is spent with; fails when the transaction has none for it. Stops at the first entry of the key,
+/// as JuLC's `tx.redeemers().get(...)` does (julc-compiler TypeMethodRegistry, MapType.get: a search that returns at
+/// the first equal key).
 fn spent_with(self: Transaction, input: Input) -> Data {
   expect Some(rd) = pairs.get_first(
     self.redeemers,
@@ -105,14 +116,26 @@ pub fn admitted_by(
   tags: List<Int>,
   staked: Bool,
 ) -> Data {
-  expect Some(hit) = list.find(
+  expect Some(hit) = list.foldl(
     self.inputs,
-    fn(i) { holds_one(i, policy, into, staked) && {
-        let rd = spent_with(self, i)
-        list.has(tags, builtin.fst_pair(builtin.un_constr_data(rd))) && first_bytes(
-          rd,
-        ) == object
-      } },
+    None,
+    fn(i, hit) {
+      expect read(i.output)
+      when hit is {
+        None ->
+          if holds_one(i, policy, into, staked) && {
+            let rd = spent_with(self, i)
+            list.has(tags, builtin.fst_pair(builtin.un_constr_data(rd))) && first_bytes(
+              rd,
+            ) == object
+          } {
+            Some(i)
+          } else {
+            None
+          }
+        _ -> hit
+      }
+    },
   )
   instance.inline_datum(hit.output)
 }
@@ -129,16 +152,23 @@ pub fn arrives_here(
   tags: List<Int>,
   staked: Bool,
 ) -> Bool {
-  let found = list.any(
+  let found = list.foldl(
     self.inputs,
-    fn(i) { holds_one(i, policy, object, staked) && {
+    False,
+    fn(i, found) {
+      expect read(i.output)
+      if !found && holds_one(i, policy, object, staked) {
         let rd = spent_with(self, i)
         list.has(tags, builtin.fst_pair(builtin.un_constr_data(rd))) && first_bytes(
           rd,
         ) == of
-      } },
+      } else {
+        found
+      }
+    },
   )
-  is_object_token(object) && found
+  // The loop first, then the kind (JuLC: `return isObjectToken(object) && found;` after the loop).
+  found && is_object_token(object)
 }
 
 /// The arriving object's value as it was before the move: field 1 of the Holding of the first input holding `object` at
@@ -151,10 +181,7 @@ pub fn arriving_value(
   object: ByteArray,
   staked: Bool,
 ) -> Data {
-  expect Some(hit) = list.find(
-    self.inputs,
-    fn(i) { holds_one(i, policy, object, staked) },
-  )
+  expect Some(hit) = first_holding(self.inputs, policy, object, staked)
   builtin.head_list(
     builtin.tail_list(
       builtin.snd_pair(
@@ -170,7 +197,7 @@ fn holds_one(
   token: ByteArray,
   staked: Bool,
 ) -> Bool {
-  assets.quantity_of(i.output.value, policy, token) == 1 && instance.is_state_address_of(
+  instance.ledger_quantity(i.output.value, policy, token) == 1 && instance.is_state_address_of(
     i.output.address,
     policy,
     staked,

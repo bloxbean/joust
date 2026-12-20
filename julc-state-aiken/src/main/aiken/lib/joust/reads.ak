@@ -4,12 +4,12 @@
 //// Part of the JOUST Aiken support library (ADR-0026 D4): shared by every generated contract, never contract-specific.
 
 use aiken/builtin
-use aiken/collection/dict
 use aiken/collection/list
 use aiken/primitive/bytearray
 use cardano/address.{Address, Script}
 use cardano/assets
 use cardano/transaction.{InlineDatum, Output, Transaction}
+use joust/instance as joust_instance
 
 /// The state of the instance `instance` (32 bytes) of the contract `policy`, as data: the first reference input at that
 /// script's address (any stake credential) whose tokens under `policy` are exactly `instance` once, read from its
@@ -44,7 +44,7 @@ fn holds_instance(
 ) -> Bool {
   and {
     output.address.payment_credential == Script(policy),
-    dict.to_pairs(assets.tokens(output.value, policy)) == [Pair(instance, 1)],
+    joust_instance.ledger_tokens(output.value, policy) == [Pair(instance, 1)],
   }
 }
 

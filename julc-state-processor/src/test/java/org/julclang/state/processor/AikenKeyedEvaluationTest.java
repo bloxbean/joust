@@ -1035,6 +1035,147 @@ class AikenKeyedEvaluationTest {
         refused(spend(nodeTx(node, r).with(t -> t.signers.add(ADMIN)), node, r));
     }
 
+    // ------------------------------------------------------------------ ledger values out of order (#238 F20 / F9)
+
+    /** {@code ctx} with {@code element} inserted into the inputs ({@code field} 0) or reference inputs (1) at {@code at}. */
+    static PlutusData insertInput(PlutusData ctx, int field, int at, PlutusData element) {
+        var info = AikenLedgerValueParityTest.txInfo(ctx);
+        var ins = new ArrayList<>(((PlutusData.ListData) info.fields().get(field)).items());
+        ins.add(at < 0 ? ins.size() : at, element);
+        return AikenLedgerValueParityTest.withTxInfo(ctx, AikenLedgerValueParityTest.with(info, field, new PlutusData.ListData(ins)));
+    }
+
+    static int inputCount(PlutusData ctx, int field) {
+        return ((PlutusData.ListData) AikenLedgerValueParityTest.txInfo(ctx).fields().get(field)).items().size();
+    }
+
+    /** A list element no ledger writes: JuLC's loops that read every element fail on it. */
+    static final PlutusData MALFORMED = PlutusData.integer(0);
+
+    /**
+     * An input with its out-ref only (no resolved output), the out-ref another than any in {@code ctx}: it passes the reads
+     * of {@code outRef} (the own-input search) and fails JuLC's {@code in.resolved()}, so it probes the loops over
+     * outputs alone.
+     */
+    static PlutusData oneField(PlutusData ctx) {
+        var info = AikenLedgerValueParityTest.txInfo(ctx);
+        var in0 = AikenLedgerValueParityTest.constr(((PlutusData.ListData) info.fields().get(0)).items().get(0));
+        var ref = AikenLedgerValueParityTest.with(AikenLedgerValueParityTest.constr(in0.fields().get(0)), 1, PlutusData.integer(99));
+        return new PlutusData.ConstrData(0, List.of(ref));
+    }
+
+    /** An output whose value is not a map: JuLC's value reads fail on it. */
+    static PlutusData malformedValueOutput(PlutusData ctx) {
+        var outs = ((PlutusData.ListData) AikenLedgerValueParityTest.txInfo(ctx).fields().get(2)).items();
+        return AikenLedgerValueParityTest.with(AikenLedgerValueParityTest.constr(outs.get(0)), 1, PlutusData.integer(0));
+    }
+
+    /** {@code ctx} with {@code element} inserted into its outputs at {@code at} (-1: last). */
+    static PlutusData insertOutput(PlutusData ctx, int at, PlutusData element) {
+        var info = AikenLedgerValueParityTest.txInfo(ctx);
+        var outs = new ArrayList<>(((PlutusData.ListData) info.fields().get(2)).items());
+        outs.add(at < 0 ? outs.size() : at, element);
+        return AikenLedgerValueParityTest.withTxInfo(ctx, AikenLedgerValueParityTest.with(info, 2, new PlutusData.ListData(outs)));
+    }
+
+    /**
+     * #238 review r5: where JuLC's loop reads every element, the Aiken twin does too, so a malformed element after the
+     * match fails both (before, Aiken stopped at the match and accepted, or answered False where JuLC failed). Each probe
+     * puts the malformed element after the match and before it.
+     */
+    @Test
+    void malformedListElements_beforeAndAfterTheMatch_sameVerdicts() {
+        // The spend preamble's own-input search (JuLC: ContextsLib.findOwnInput, every outRef read, the last match kept).
+        TxOut bIn = ballotIn(minAda + 2);
+        PlutusData change = PlutusData.constr(CHANGE, i(7));
+        PlutusData chCtx = spend(nodeTx(bIn, change).with(t -> {
+            t.outputs.add(ballotOut(new byte[0], 0, ALICE, 7, minAda + 2));
+            t.signers.add(ALICE);
+        }), bIn, change);
+        accepted(chCtx);
+        same(insertInput(chCtx, 0, -1, MALFORMED), false);
+        same(insertInput(chCtx, 0, 0, MALFORMED), false);
+        // objects.shared_state over the reference inputs (JuLC: sharedState reads every ref.resolved()).
+        PlutusData castCtx = castTx().minting(castOk());
+        accepted(castCtx);
+        same(insertInput(castCtx, 1, -1, oneField(castCtx)), false);
+        same(insertInput(castCtx, 1, 0, oneField(castCtx)), false);
+        // keyed.no_output_with over the outputs (JuLC: noOutputWith reads every output's value).
+        Tx rm = removeTx();
+        PlutusData rmCtx = rm.minting(remove(ANCHOR, NODE));
+        accepted(rmCtx);
+        same(insertOutput(rmCtx, -1, malformedValueOutput(rmCtx)), false);
+        same(insertOutput(rmCtx, 0, malformedValueOutput(rmCtx)), false);
+        // keyed.only_burns over the policy's tokens (JuLC: onlyBurns reads every quantity): an offender (a mint) and a
+        // quantity that is no integer, in both orders.
+        PlutusData burnCtx = new Tx().with(t -> t.mint = mint(INSTANCE, -1)).minting(PlutusData.constr(BURN));
+        accepted(burnCtx);
+        var bad = new PlutusData.Pair(PlutusData.bytes(utf8("z")), PlutusData.bytes(utf8("q")));
+        var offender = AikenLedgerValueParityTest.token(INSTANCE, 1);
+        same(AikenLedgerValueParityTest.withMint(burnCtx, AikenLedgerValueParityTest.value(AikenLedgerValueParityTest.policy(POLICY, offender, bad))), false);
+        same(AikenLedgerValueParityTest.withMint(burnCtx, AikenLedgerValueParityTest.value(AikenLedgerValueParityTest.policy(POLICY, bad, offender))), false);
+    }
+
+
+    /** {@code ctx} with input (or reference input) {@code index}'s value replaced by raw {@code v}. */
+    static PlutusData withInputValue(PlutusData ctx, int field, int index, PlutusData v) {
+        var info = AikenLedgerValueParityTest.txInfo(ctx);
+        var ins = new ArrayList<>(((PlutusData.ListData) info.fields().get(field)).items());
+        var in = AikenLedgerValueParityTest.constr(ins.get(index));
+        var out = AikenLedgerValueParityTest.with(AikenLedgerValueParityTest.constr(in.fields().get(1)), 1, v);
+        ins.set(index, AikenLedgerValueParityTest.with(in, 1, out));
+        return AikenLedgerValueParityTest.withTxInfo(ctx, AikenLedgerValueParityTest.with(info, field, new PlutusData.ListData(ins)));
+    }
+
+    static PlutusData.Pair own(byte[] name, long q) {
+        return AikenLedgerValueParityTest.policy(POLICY, AikenLedgerValueParityTest.token(name, q));
+    }
+
+    static final PlutusData.Pair HIGH_TOKEN = AikenLedgerValueParityTest.policy(AikenLedgerValueParityTest.HIGH,
+            AikenLedgerValueParityTest.token(utf8("h"), 1));
+
+    /**
+     * Each M3 keyed and owned arm family reads ledger values by key, as JuLC does (never the stdlib's sorted lookups, which
+     * stop at the first key above the one they look for). Every probe gives both validators the same verdict and traces.
+     */
+    @Test
+    void ledgerValuesOutOfOrder_sameVerdicts() {
+        // Keyed (Remove_Entry's burned): a second output holding the removed token after a larger policy. A sorted lookup
+        // would miss it and accept; both refuse.
+        Tx rm = removeTx().with(t -> t.outputs.add(payout(BOB, minAda, NODE)));
+        PlutusData ctx = AikenLedgerValueParityTest.withOutputValue(rm.minting(remove(ANCHOR, NODE)), 2,
+                AikenLedgerValueParityTest.value(AikenLedgerValueParityTest.ada(minAda), HIGH_TOKEN, own(E_TOK, 1)));
+        refused(ctx, "remove_Entry: burned");
+        // Keyed spend (Release's burned through the mint, Change's in_lovelace): the mint and the input's lovelace placed
+        // after a larger policy; read by key, both accept.
+        Tx rel = removeTx();
+        PlutusData relCtx = AikenLedgerValueParityTest.withMint(spend(rel, rel.inputs.get(1).resolved(), release()),
+                AikenLedgerValueParityTest.value(HIGH_TOKEN, own(E_TOK, -1)));
+        accepted(relCtx);   // another policy's mint first: Release still sees its own burn
+        TxOut bIn = ballotIn(minAda + 2);
+        PlutusData change = PlutusData.constr(CHANGE, i(7));
+        PlutusData chCtx = spend(nodeTx(bIn, change).with(t -> {
+            t.outputs.add(ballotOut(new byte[0], 0, ALICE, 7, minAda + 2));
+            t.signers.add(ALICE);
+        }), bIn, change);
+        accepted(withInputValue(chCtx, 0, 0, AikenLedgerValueParityTest.value(own(keyId(INSTANCE, T_BALLOT, ALICE), 1),
+                AikenLedgerValueParityTest.ada(minAda + 2))));
+        // Keyed insert (the anchor's token after a larger policy, the anchor's lovelace after its policy): read by key.
+        PlutusData castCtx = castTx().minting(castOk());
+        accepted(withInputValue(castCtx, 0, 0, AikenLedgerValueParityTest.value(own(B_HEAD_TOK, 1),
+                AikenLedgerValueParityTest.ada(minAda))));
+        same(withInputValue(castCtx, 0, 0, AikenLedgerValueParityTest.value(AikenLedgerValueParityTest.ada(minAda), HIGH_TOKEN,
+                own(B_HEAD_TOK, 1))), true);
+        // Owned (the @Shared state in a reference input, objects.shared_state): its thread token after a larger policy.
+        same(withInputValue(castCtx, 1, 0, AikenLedgerValueParityTest.value(AikenLedgerValueParityTest.ada(minAda), HIGH_TOKEN,
+                own(INSTANCE, 1))), true);
+        // CreateInstance (onesMinted, the heads): the mint with a larger policy first.
+        PlutusData cr = createTx().minting(create());
+        same(AikenLedgerValueParityTest.withMint(cr, AikenLedgerValueParityTest.value(HIGH_TOKEN,
+                AikenLedgerValueParityTest.policy(POLICY, AikenLedgerValueParityTest.token(INSTANCE, 1),
+                        AikenLedgerValueParityTest.token(B_HEAD_TOK, 1), AikenLedgerValueParityTest.token(E_HEAD_TOK, 1)))), true);
+    }
+
     // ------------------------------------------------------------------ D10 and budgets
 
     /**

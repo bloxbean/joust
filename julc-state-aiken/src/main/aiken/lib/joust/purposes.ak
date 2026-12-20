@@ -3,7 +3,6 @@
 //// a withdrawal's sends. Also migration (ADR-0011 D4): the previous version's seed, its spent output, its successor.
 
 use aiken/builtin
-use aiken/collection/dict
 use aiken/collection/list
 use aiken/crypto
 use cardano/address.{Address, Credential, Script, VerificationKey}
@@ -92,10 +91,15 @@ pub fn seed_of_previous(
     False,
     fn(i, hit) {
       if i.output_reference == seed {
-        or {
-          i.output.address.payment_credential == Script(previous),
-          !dict.is_empty(assets.tokens(i.output.value, previous)),
+        // Both read, as JuLC's locals are (atPrevious, holdsPrevious), then the disjunction.
+        let at_previous = when i.output.address.payment_credential is {
+          Script(h) -> h == previous
+          _ -> False
         }
+        let holds_previous = instance.ledger_tokens(i.output.value, previous) != []
+        expect builtin.choose_data(at_previous, True, True, True, True, True)
+        expect builtin.choose_data(holds_previous, True, True, True, True, True)
+        at_previous || holds_previous
       } else {
         hit
       }
@@ -124,9 +128,9 @@ pub fn migrated(
   let successor_id = instance.token_name(own_ref)
   let next = instance.unique_output_with(self.outputs, successor, successor_id)
   and {
-    assets.quantity_of(self.mint, successor, successor_id) == 1,
+    instance.ledger_quantity(self.mint, successor, successor_id) == 1,
     next.address.payment_credential == Script(successor),
-    assets.lovelace_of(next.value) >= kept,
+    instance.ledger_lovelace(next.value) >= kept,
   }
 }
 

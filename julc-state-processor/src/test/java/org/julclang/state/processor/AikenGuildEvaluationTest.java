@@ -221,4 +221,26 @@ class AikenGuildEvaluationTest {
         // Guild B's side: the hero is moved elsewhere (its transfer names guild A).
         refused(move(false, transfer(GUILD_A), admit(heroId), heroIn, heroOut, bIn, bOut, true), "Admit: arrives");
     }
+
+    /**
+     * #238 review r5: the move lookups (objects.admitted_by on the hero's side; arrives_here and arriving_value on the
+     * destination's) and the @Shared state (objects.shared_state) read every input's resolved output, as JuLC's loops do: an
+     * input with no output after the match, or before it, fails both.
+     */
+    @Test
+    void moves_malformedInputs_beforeAndAfterTheMatch_sameVerdicts() {
+        PlutusData heroIn = hero(GUILD_A, ALICE, 3);
+        TxOut heroOut = at(heroId, hero(GUILD_B, ALICE, 3), minAda);
+        PlutusData bIn = guild(true, 0, 2);
+        TxOut bOut = at(GUILD_B, guild(true, 1, 2), minAda);
+        for (boolean heroSide : new boolean[] {true, false}) {
+            PlutusData ctx = move(heroSide, transfer(GUILD_B), admit(heroId), heroIn, heroOut, bIn, bOut, true);
+            PlutusData odd = AikenKeyedEvaluationTest.oneField(ctx);
+            for (int[] c : new int[][] {{0, -1}, {0, 0}, {1, -1}, {1, 0}}) {
+                PlutusData probe = AikenKeyedEvaluationTest.insertInput(ctx, c[0], c[1], odd);
+                // JuLC's verdict: guild B's side reads no reference input (no @Shared state there), so both accept that one.
+                same(probe, ValidatorTest.evaluate(julc, probe).isSuccess());
+            }
+        }
+    }
 }

@@ -1629,7 +1629,7 @@ public final class AikenValidatorGenerator {
                 case "onesMinted" -> {
                     // I1/I45: exactly the instance token and one head per keyed type, each once (fails on any other quantity).
                     if (!c.hasKeyed()) throw noTwin(CREATE, id);
-                    twin = "keyed.ones_minted(self.mint, policy) == " + (1 + c.keyedTypes().size()) + " && assets.quantity_of(self.mint, policy, id) == 1";
+                    twin = "keyed.ones_minted(self.mint, policy) == " + (1 + c.keyedTypes().size()) + " && instance.ledger_quantity(self.mint, policy, id) == 1";
                     strict = true;
                 }
                 case "uniqueOutput" -> {
@@ -1804,7 +1804,7 @@ public final class AikenValidatorGenerator {
         // As JuLC's Builtins.constrTag: data that is not a constructor fails rather than answering False.
         a.conj(recordedCheck(ADOPT, "check:shapeOk"), "builtin.fst_pair(builtin.un_constr_data(prior_data__)) == 0 && purposes.field_count("
                 + "prior_data__) == " + old.fields(), true);
-        a.conj(recordedCheck(ADOPT, "check:priorBurned"), "assets.quantity_of(self.mint, previous__, prior_id__) == -1", false);
+        a.conj(recordedCheck(ADOPT, "check:priorBurned"), "instance.ledger_quantity(self.mint, previous__, prior_id__) == -1", false);
         a.conj(recordedCheck(ADOPT, "check:mintOk"), "instance.mints_exactly_one(self.mint, policy, id)", false);
         a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
         a.conj(recordedCheck(ADOPT, "check:addressOk"), "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf())
@@ -1817,7 +1817,7 @@ public final class AikenValidatorGenerator {
         a.stmts.add("let initial_data: Data = initial");
         a.conj(recordedCheck(ADOPT, "check:datumOk"), "instance.inline_datum(output) == initial_data && instance.datum_fits(initial, "
                 + k("max_datum_bytes") + ")", true);
-        a.stmts.add("let lovelace__ = assets.lovelace_of(prior_out__.value)");
+        a.stmts.add("let lovelace__ = instance.ledger_lovelace(prior_out__.value)");
         a.conj(recordedCheck(ADOPT, "check:valueOk"), "lovelace__ >= " + k("min_ada") + " && instance.exact_value(output.value, policy, id,"
                 + " lovelace__)", false);
         for (String id : outputCore(c)) {
@@ -2051,7 +2051,7 @@ public final class AikenValidatorGenerator {
                 } else {
                     a.conj(recordedCheck(arm, "check:bound"), "keyed.key_bound(id, " + typeId(o) + ", held, " + k.keyIndex() + ")", false);
                     a.conj(recordedCheck(arm, "check:allocated"), "payout.total(payouts) == " + in + received, false);
-                    a.conj(recordedCheck(arm, "check:burned"), "assets.quantity_of(self.mint, policy, id) == -1", false);
+                    a.conj(recordedCheck(arm, "check:burned"), "instance.ledger_quantity(self.mint, policy, id) == -1", false);
                     a.conj(recordedCheck(arm, "check:paid"), "payout.paid(self.outputs, own_ref, payouts)", false);
                     // I49: only Remove_T naming this input burns it; fails when the transaction runs no mint of the policy.
                     a.conj(recordedCheck(arm, "check:viaRemove"), "keyed.removed_by(self, policy, " + lifecycleTag("Remove_" + o.simple())
@@ -2170,7 +2170,7 @@ public final class AikenValidatorGenerator {
                     + "let retired =\n  builtin.constr_data(\n    builtin.fst_pair(parts) + 1,\n    [\n      builtin.head_list(builtin.snd_pair(parts)),\n"
                     + "      keyed.field_at(held, 1),\n      keyed.field_at(held, 2),\n      keyed.field_at(keyed.field_at(held, 3), key_index),\n    ],\n  )\n"
                     + "let out = instance.unique_output_with(self.outputs, policy, id)\n" + force("out") + "\n"
-                    + "let lovelace = assets.lovelace_of(out.value)\n"
+                    + "let lovelace = instance.ledger_lovelace(out.value)\n"
                     + "let same_address = out.address == own.output.address\n"
                     + "let datum_ok = instance.inline_datum(out) == retired\n" + forceBool("datum_ok") + "\n"
                     + "let no_ref = out.reference_script == None\n"
@@ -2249,7 +2249,7 @@ public final class AikenValidatorGenerator {
         a.conj(ch, "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf()) + ") && output.reference_script == None", false);
         // As JuLC's OutputLib.getInlineDatum: an output without an inline datum fails rather than answering False.
         a.conj(ch, "instance.inline_datum(output) == intent_data && instance.datum_fits(intent_data, " + k("max_datum_bytes") + ")", true);
-        a.stmts.add("let lovelace__ = assets.lovelace_of(output.value)");
+        a.stmts.add("let lovelace__ = instance.ledger_lovelace(output.value)");
         a.conj(ch, "instance.exact_value(output.value, policy, id, lovelace__) && lovelace__ >= intent.received + intents.intent_deposit", false);
         a.conj(ch, "if j__payable(intent.call) {\n  intent.received >= 0\n} else {\n  intent.received == 0\n}", false);
         return "CreateIntent { seed, intent } -> {\n" + indent(a.body(), 2) + "}\n";
@@ -2280,7 +2280,7 @@ public final class AikenValidatorGenerator {
         for (var ch : recordedFor(CANCEL_INTENT)) {
             if (!ch.id().equals("cancelIntent")) throw noTwin(CANCEL_INTENT, ch.id());
             // I23: the owner signs and the intent token burns.
-            cancel.conj(ch, "context.signed_by(self, intents.owner_of(instance.inline_datum(own.output))) && assets.quantity_of(self.mint,"
+            cancel.conj(ch, "context.signed_by(self, intents.owner_of(instance.inline_datum(own.output))) && instance.ledger_quantity(self.mint,"
                     + " policy, id) == -1", false);
         }
         out.add(new BatchClause("CancelIntent", "intents.is_intent_token(id)", cancel.body()));
@@ -2344,7 +2344,7 @@ public final class AikenValidatorGenerator {
         String body = "let from_ok = context.starts_at(self.validity_range, from)\n"
                 + "let to_ok = context.ends_at(self.validity_range, to)\n"
                 + "let narrow = to - from <= max_validity_ms\n"
-                + "let start = assets.lovelace_of(own.output.value) - min_ada\n"
+                + "let start = instance.ledger_lovelace(own.output.value) - min_ada\n"
                 + "let (state, balance, applied, ok) =\n"
                 + "  list.foldl(\n"
                 + "    self.inputs,\n"
@@ -2364,8 +2364,8 @@ public final class AikenValidatorGenerator {
                 + "          let step_ok = and {\n"
                 + "              " + mutable(BATCH, "builtin.fst_pair(builtin.un_constr_data(rd)) == " + (batchTag() + 1) + "") + ",\n"
                 + "              " + mutable(BATCH, "to <= it.deadline") + ",\n"
-                + "              " + mutable(BATCH, "assets.quantity_of(self.mint, policy, tok) == -1") + ",\n"
-                + "              " + mutable(BATCH, "intents.refunded(self.outputs, it.refund, input.output_reference, assets.lovelace_of(input.output.value) - it.received)") + ",\n"
+                + "              " + mutable(BATCH, "instance.ledger_quantity(self.mint, policy, tok) == -1") + ",\n"
+                + "              " + mutable(BATCH, "intents.refunded(self.outputs, it.refund, input.output_reference, instance.ledger_lovelace(input.output.value) - it.received)") + ",\n"
                 + "              " + mutable(BATCH, "payout.paid(self.outputs, input.output_reference, payouts)") + ",\n"
                 + "              " + mutable(BATCH, "next_balance >= 0") + ",\n"
                 + "            }\n"
@@ -2432,12 +2432,14 @@ public final class AikenValidatorGenerator {
         sb.append("spend(\n  _datum: Option<State>,\n  ").append(redeemerUsed ? "redeemer" : "_redeemer")
                 .append(": Calls,\n  own_ref: OutputReference,\n  self: Transaction,\n) {\n");
         sb.append("  // The state is the own input's inline datum, read explicitly (F4): the datum argument is ignored.\n");
-        sb.append("  expect Some(own) = transaction.find_input(self.inputs, own_ref)\n");
+        // JuLC's ContextsLib.findOwnInput reads every input's outRef and keeps the last match (a malformed later input fails
+        // there): never the stdlib's find_input, which stops at the first (#238 review r5).
+        sb.append("  expect Some(own) =\n    list.foldl(self.inputs, None, fn(i, r) { if i.output_reference == own_ref { Some(i) } else { r } })\n");
         sb.append("  expect Script(policy) = own.output.address.payment_credential\n");
         sb.append("  // Only a UTxO holding an instance token can be spent; anything else is junk (I10).\n");
         sb.append("  let id = ").append(c.assetAware() ? "effects.lifecycle_token_of" : "instance.id_of").append("(own.output.value, policy)\n");
         sb.append("  ").append(force("id")).append("\n");
-        if (used.contains("in_lovelace")) sb.append("  let in_lovelace = assets.lovelace_of(own.output.value)\n");
+        if (used.contains("in_lovelace")) sb.append("  let in_lovelace = instance.ledger_lovelace(own.output.value)\n");
         // As JuLC's `isInstanceToken(id) && on<Call>(r, (State) (Object) OutputLib.getInlineDatum(ownOut), …)`: the kind
         // first (an answer of False, untraced), then the datum (none, or a hash, fails), then the arm (I8 order).
         var arm = new StringBuilder();
@@ -2572,7 +2574,7 @@ public final class AikenValidatorGenerator {
                 // `isInstanceToken(id) && on<Call>(…)` does (I8 order).
                 a.covered(id);
             } else if (id.equals("burned")) {
-                twin = "assets.quantity_of(self.mint, policy, id) == -1";
+                twin = "instance.ledger_quantity(self.mint, policy, id) == -1";
             } else if (id.equals("paid")) {
                 twin = "payout.paid(self.outputs, own_ref, payouts)";
             } else if (id.equals("migrated")) {
@@ -2721,7 +2723,7 @@ public final class AikenValidatorGenerator {
                 twin = migratedTwin(t, armName, id);
                 strict = true;
             } else if (id.equals("burned") && t.migrateTo() != null) {
-                twin = "assets.quantity_of(self.mint, policy, id) == -1";
+                twin = "instance.ledger_quantity(self.mint, policy, id) == -1";
             } else if (id.equals("paid") && t.migrateTo() != null) {
                 twin = "payout.paid(self.outputs, own_ref, payouts)";
             } else if (id.startsWith("settle:")) {
@@ -2836,7 +2838,7 @@ public final class AikenValidatorGenerator {
         String sum = terms.get(terms.size() - 1);
         for (int i = terms.size() - 2; i >= 0; i--) sum = "value.union_value_unchecked(" + terms.get(i) + ", " + sum + ")";
         body.add("let expected = value.union_value_unchecked(in_value, " + sum + ")");
-        body.add("let value_ok = if destroy {\n  value.data(expected) == value.data(value.asset(policy, id, 1)) && assets.quantity_of(\n"
+        body.add("let value_ok = if destroy {\n  value.data(expected) == value.data(value.asset(policy, id, 1)) && instance.ledger_quantity(\n"
                 + "    self.mint,\n    policy,\n    id,\n  ) == -1\n} else {\n  effects.continues_value(self, own, policy, id, next, expected, "
                 + k("min_ada") + ", " + k("max_datum_bytes") + ")\n}");
         body.add(forceBool("value_ok"));

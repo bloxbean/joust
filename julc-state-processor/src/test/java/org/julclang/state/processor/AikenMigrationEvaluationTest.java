@@ -308,6 +308,41 @@ class AikenMigrationEvaluationTest {
         refused(heirJulc, heirAiken, heirParams(3), create(prior(elderState(HEIR, 3)), ADMIN), "create: seedNotPrior");
     }
 
+    /**
+     * Migration reads ledger values by key, as JuLC does (#238 F20 / F9): out-of-order values give both validators the
+     * same verdict. A seed holding an Elder token after a larger policy (seedNotPrior), and the upgrade's and the
+     * adoption's mints with a larger policy first.
+     */
+    @Test
+    void migration_ledgerValuesOutOfOrder_sameVerdicts() {
+        var high = AikenLedgerValueParityTest.policy(AikenLedgerValueParityTest.HIGH, AikenLedgerValueParityTest.token(new byte[]{0x68}, 1));
+        TxOut funds = new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(20_000_000)), new OutputDatum.NoOutputDatum(), Optional.empty());
+        PlutusData seeded = AikenKeyedEvaluationTest.withInputValue(create(funds, ADMIN), 0, 0, AikenLedgerValueParityTest.value(AikenLedgerValueParityTest.ada(20_000_000), high,
+                AikenLedgerValueParityTest.policy(ELDER, AikenLedgerValueParityTest.token(PRIOR_ID, 1))));
+        refused(heirJulc, heirAiken, heirParams(1), seeded, "create: seedNotPrior");
+        PlutusData up = AikenLedgerValueParityTest.withMint(upgrade(HEIR, successorOut(HEIR, IN), 1, -1, ADMIN), AikenLedgerValueParityTest.value(high,
+                AikenLedgerValueParityTest.policy(HEIR, AikenLedgerValueParityTest.token(instanceId(OWN), 1)), AikenLedgerValueParityTest.policy(ELDER, AikenLedgerValueParityTest.token(PRIOR_ID, -1))));
+        same(elderJulc, elderAiken, null, up, true, true);
+        PlutusData ad = AikenLedgerValueParityTest.withMint(adopt(adoptRedeemer(5, ADMIN), prior(elderState(HEIR, 3)), 1, -1, adopted(heirState(ADMIN, 3, 5), IN),
+                ADMIN), AikenLedgerValueParityTest.value(high, AikenLedgerValueParityTest.policy(HEIR, AikenLedgerValueParityTest.token(NEW_ID, 1)), AikenLedgerValueParityTest.policy(ELDER, AikenLedgerValueParityTest.token(PRIOR_ID, -1))));
+        same(heirJulc, heirAiken, heirParams(1), ad, true, true);
+    }
+
+    /**
+     * #238 review r5: seed_of_previous reads the seed's address and value both (JuLC's atPrevious and holdsPrevious locals),
+     * never stopping at the address; and every input's out-ref, after the seed and before it.
+     */
+    @Test
+    void seedOfPrevious_readsAddressAndValue_andEveryInput() {
+        PlutusData atElder = create(prior(elderState(HEIR, 3)), ADMIN);
+        refused(heirJulc, heirAiken, heirParams(1), atElder, "create: seedNotPrior");
+        same(heirJulc, heirAiken, heirParams(1), AikenKeyedEvaluationTest.withInputValue(atElder, 0, 0, PlutusData.integer(0)), false, true);
+        TxOut funds = new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(20_000_000)), new OutputDatum.NoOutputDatum(), Optional.empty());
+        PlutusData ok = create(funds, ADMIN);
+        same(heirJulc, heirAiken, heirParams(1), AikenKeyedEvaluationTest.insertInput(ok, 0, -1, AikenKeyedEvaluationTest.MALFORMED), false, true);
+        same(heirJulc, heirAiken, heirParams(1), AikenKeyedEvaluationTest.insertInput(ok, 0, 0, AikenKeyedEvaluationTest.MALFORMED), false, true);
+    }
+
     // ------------------------------------------------------------------ asset-aware (a withdraw handler): Drifter and Settler
 
     static org.julclang.ledger.Address staked(byte[] script) {

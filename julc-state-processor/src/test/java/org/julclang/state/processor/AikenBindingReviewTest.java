@@ -154,8 +154,14 @@ class AikenBindingReviewTest {
         // F3 (#238 r2): other.Feed exists, with its state's fields reversed, but the read's parameter is t.aiken.Feed.State;
         // classes are told apart by their fully qualified names.
         String feed = AikenTestSupport.marked(AikenTestSupport.resource("aiken/feed/Feed.java.txt"), null);
-        String other = feed.replace("package t.aiken;", "package other;");
-        assertFalse(other.equals(feed), "the edit applies");
+        String other = feed.replace("package t.aiken;", "package other;")
+                .replace("public record State(byte[] publisher, BigInteger price) {}", "public record State(BigInteger price, byte[] publisher) {}")
+                .replace("return new State(publisher, price);", "return new State(price, publisher);")
+                .replace("return new State(s__.publisher(), newPrice);", "return new State(newPrice, s__.publisher());");
+        for (String edit : List.of("package other;", "State(BigInteger price, byte[] publisher)", "new State(price, publisher)",
+                "new State(newPrice, s__.publisher())")) {
+            assertTrue(other.contains(edit), "the edit applies: " + edit);
+        }
         var built = AikenBackendEndToEndTest.build("reader", false, s -> s.replace("\"fqcn\": \"t.aiken.Feed\"", "\"fqcn\": \"other.Feed\""),
                 s -> s, s -> s, null, List.of(AikenTestSupport.source("t/aiken/Feed.java", feed), AikenTestSupport.source("other/Feed.java", other)));
         assertFalse(built.result().success());
@@ -268,8 +274,6 @@ class AikenBindingReviewTest {
                   m: Pairs<ByteArray, List<Int>>,
                 }
 
-                pub type Alias = Int
-
                 pub type Event {
                   Spent { to: ByteArray, amount: Int }
                   Joined {
@@ -283,7 +287,31 @@ class AikenBindingReviewTest {
         assertEquals(List.of(new AikenDeclarations.Decl("to", "ByteArray"), new AikenDeclarations.Decl("amount", "Int")), d.get("Spent"));
         assertEquals(List.of(new AikenDeclarations.Decl("member", "ByteArray")), d.get("Joined"));
         assertEquals(List.of(), d.get("Closed"));
-        assertFalse(d.containsKey("Alias"));
+        // R1 (#238 r4): an alias is refused (a local one may shadow the prelude's List).
+        var e = assertThrows(IllegalArgumentException.class, () -> AikenDeclarations.parse("pub type Alias = Int\n"));
+        assertTrue(e.getMessage().contains("the type alias Alias"), e.getMessage());
+    }
+
+    @Test
+    void aTypesModuleBeyondTheDslsForm_isRefused() {
+        // R1 (#238 r4): only use lines of the library modules (names they offer, no `as`) and records or enums, none of a
+        // reserved name.
+        var uses = Map.<String, java.util.Set<String>>of("joust/funds", java.util.Set.of("ForeignInstance", "Send"), "joust/value", java.util.Set.of("Value"));
+        AikenDeclarations.verifyModule("//// doc\nuse joust/funds.{ForeignInstance, Send}\n\n/// x\npub type State {\n  v: List<Int>,\n}\n"
+                + "pub type Mode {\n  First\n  Second { n: Int }\n}\n", uses);
+        for (var c : List.of(
+                List.of("pub type List<a> = List<Int>\n", "the type alias List"),
+                List.of("pub type ByteArray { Wrong }\n", "declares the type ByteArray"),
+                List.of("pub type Mode { Some }\n", "declares the constructor Some"),
+                List.of("use t/feed/types.{Other as ByteArray}\n", "it imports t/feed/types"),
+                List.of("use joust/funds.{Send as ByteArray}\n", "it imports Send as ByteArray from joust/funds"),
+                List.of("use joust/funds.{Deposit}\n", "it imports Deposit from joust/funds"),
+                List.of("use joust/funds\n", "it imports joust/funds without a list of names"),
+                List.of("pub const x = 1\n", "an unexpected const"),
+                List.of("pub fn f() { 1 }\n", "an unexpected fn"))) {
+            var e = assertThrows(IllegalArgumentException.class, () -> AikenDeclarations.verifyModule(c.get(0), uses), c.get(0));
+            assertTrue(e.getMessage().contains(c.get(1)), c.get(0) + ": " + e.getMessage());
+        }
     }
 
     @Test

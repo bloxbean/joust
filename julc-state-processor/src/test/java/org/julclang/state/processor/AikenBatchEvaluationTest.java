@@ -355,6 +355,36 @@ class AikenBatchEvaluationTest {
         same(julc, aiken, null, cancel(it, BOB, -2), false, true);
     }
 
+    /**
+     * Batched intents read ledger values by key, as JuLC does (#238 F20 / F9): the instance's token after a larger policy
+     * (InBatch), a cancel's burn with a larger policy first, and a batch whose intent holds its token after a larger
+     * policy. Same verdicts and traces from both.
+     */
+    @Test
+    void intents_ledgerValuesOutOfOrder_sameVerdicts() {
+        var high = AikenLedgerValueParityTest.policy(AikenLedgerValueParityTest.HIGH, AikenLedgerValueParityTest.token(new byte[]{0x68}, 1));
+        Intent it = donation(0, 1_500_000);
+        PlutusData batch = PlutusData.constr(BATCH, PlutusData.integer(FROM), PlutusData.integer(TO));
+        same(julc, aiken, null, AikenKeyedEvaluationTest.withInputValue(inBatch(it, batch, true), 0, 0, AikenLedgerValueParityTest.value(AikenLedgerValueParityTest.ada(IN), high,
+                AikenLedgerValueParityTest.policy(POOL, AikenLedgerValueParityTest.token(ID, 1)))), true, true);
+        same(julc, aiken, null, AikenLedgerValueParityTest.withMint(cancel(it, BOB, -1), AikenLedgerValueParityTest.value(high, AikenLedgerValueParityTest.policy(POOL, AikenLedgerValueParityTest.token(it.id(), -1)))), true, true);
+        Batch one = new Batch(List.of(it));
+        PlutusData ctx = AikenKeyedEvaluationTest.withInputValue(one.build(), 0, 1, AikenLedgerValueParityTest.value(AikenLedgerValueParityTest.ada(it.lovelace()), high,
+                AikenLedgerValueParityTest.policy(POOL, AikenLedgerValueParityTest.token(it.id(), 1))));
+        same(julc, aiken, null, ctx, true, true);
+    }
+
+    /** #238 review r5: InBatch reads every input's resolved output, as JuLC's inBatch loop does (after the match too). */
+    @Test
+    void inBatch_malformedInputs_beforeAndAfterTheMatch_sameVerdicts() {
+        Intent it = donation(0, 1_500_000);
+        PlutusData batch = PlutusData.constr(BATCH, PlutusData.integer(FROM), PlutusData.integer(TO));
+        PlutusData ctx = inBatch(it, batch, true);
+        PlutusData odd = AikenKeyedEvaluationTest.oneField(ctx);
+        same(julc, aiken, null, AikenKeyedEvaluationTest.insertInput(ctx, 0, -1, odd), false, true);
+        same(julc, aiken, null, AikenKeyedEvaluationTest.insertInput(ctx, 0, 0, odd), false, true);
+    }
+
     // ------------------------------------------------------------------ MINT CreateIntent (Lifecycle 2)
 
     static PlutusData create(PlutusData intent, byte[] signer, long mint, TxOut out, boolean seedSpent) {
