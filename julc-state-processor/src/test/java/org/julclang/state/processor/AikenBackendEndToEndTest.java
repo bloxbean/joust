@@ -426,7 +426,7 @@ class AikenBackendEndToEndTest {
         Built b = build("ranged", false, s -> s.replace("\"constructor\": \"First\", \"tag\": 0", "\"constructor\": \"First\", \"tag\": 1")
                 .replace("\"constructor\": \"Second\", \"tag\": 1", "\"constructor\": \"Second\", \"tag\": 0"), s -> s, s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("gives the variant Ranged.First of Ranged.Pick Pick.First at tag 1, not one of Pick at tag 0"),
+        assertTrue(b.result().hasError("gives the variant Ranged.First of Ranged.Pick Pick.First at tag 1, not Pick.First at tag 0"),
                 b.result().errors().toString());
     }
 
@@ -445,7 +445,7 @@ class AikenBackendEndToEndTest {
         Built b = build("ranged", false, s -> s.replace("\"constructor\": \"First\", \"tag\": 0", "\"constructor\": \"First\", \"tag\": 1"),
                 s -> s, s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("gives the variant Ranged.First of Ranged.Pick Pick.First at tag 1, not one of Pick at tag 0"),
+        assertTrue(b.result().hasError("gives the variant Ranged.First of Ranged.Pick Pick.First at tag 1, not Pick.First at tag 0"),
                 b.result().errors().toString());
     }
 

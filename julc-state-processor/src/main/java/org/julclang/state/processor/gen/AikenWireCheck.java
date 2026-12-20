@@ -25,12 +25,14 @@ import java.util.Set;
  *   <li>the kind decided by the description (review C17): a named type through the mapping below, else the built-ins
  *       {@code Bool} and {@code Option} by their exact shape (never by constructor titles alone), lists, maps, integers,
  *       bytes and {@code Data}, with the blueprint's node of the same kind;</li>
- *   <li>for a contract record: the Aiken type the binding maps its Java type to, at the blueprint key of that type in the
+ *   <li>for a contract record: the Aiken type the dsl derives from its Java name (its own name; the state's is
+ *       {@code State}; review N1 on #238 r3), which the binding must map it to, at the blueprint key of that type in the
  *       contract's types module; a complete {@code fields} entry; the same arity; and at every position the Java component
  *       (the description's field title), the binding's Aiken field and the blueprint's field title in agreement, the
  *       binding's declared field type equal to the blueprint's, and the two field schemas checked in turn;</li>
  *   <li>for a contract enum: for every variant, Java's permits order (the description's index) = the binding's tag = the
- *       blueprint's constructor index, with the binding's constructor name there, no tag missing, duplicated or out of
+ *       blueprint's constructor index, with the constructor name derived from Java's variant there (the binding's must be
+ *       the same), no tag missing, duplicated or out of
  *       range, and each variant's fields checked as a record's;</li>
  *   <li>for the validator's own types ({@code Lifecycle}, {@code Calls}) and the library types ({@code Ctx},
  *       {@code TxOutRef}, {@code Payout}): their fixed Java-to-Aiken names, field by field.</li>
@@ -105,6 +107,8 @@ public final class AikenWireCheck {
     private final String javaPackage;
     private final Map<String, List<OwnedCtor>> owned = new LinkedHashMap<>();
     private final Map<Object, Map<Object, Set<String>>> visited = new IdentityHashMap<>();
+    /** The description key of the state record (the spend datum's), whose Aiken type is State whatever its Java name. */
+    private String stateJavaKey;
 
     private AikenWireCheck(AikenBindingReader.Binding binding, String validatorModule, Map<String, Object> descDefs,
                            Map<String, Object> bpDefs) {
@@ -142,6 +146,7 @@ public final class AikenWireCheck {
                 throw mismatch(h.title(), "is twice in the Aiken blueprint");
             }
         }
+        if (descHandlers.get("spend") != null) w.stateJavaKey = refKey(node("state", schema(descHandlers.get("spend"), "datum"), "description"));
         for (String handler : List.of("mint", "spend")) {
             var d = descHandlers.get(handler);
             var a = bpHandlers.get(handler);
@@ -269,8 +274,13 @@ public final class AikenWireCheck {
             throw mismatch(path, "has the type " + dKey + ", which is neither the contract's, the validator's nor a library type");
         }
         String java = dKey.substring(javaPackage.length());
-        String aikenType = binding.aikenType(java);
-        if (aikenType == null) throw binding(path, "maps no Aiken type to " + java);
+        // The Aiken names are derived from the Java names by the dsl's rules (review N1 on #238 r3: the contract's types and
+        // variants keep their names), never taken from the binding's aliases; the binding must say the same.
+        if (java.indexOf('.') != java.lastIndexOf('.')) throw mismatch(path, "has the type " + dKey + ", nested below the contract's types");
+        String aikenType = dKey.equals(stateJavaKey) ? "State" : AikenBindingReader.ownTypeName(simpleName(java));
+        String mapped = binding.aikenType(java);
+        if (mapped == null) throw binding(path, "maps no Aiken type to " + java);
+        if (!mapped.equals(aikenType)) throw mismatch(path, "maps " + java + " to " + mapped + ", but the dsl names it " + aikenType);
         requireKey(path, aKey, binding.typesModule() + "/" + aikenType);
         var variants = new ArrayList<AikenBindingReader.Variant>();
         for (var v : binding.variants()) if (v.type().equals(aikenType)) variants.add(v);
@@ -295,7 +305,12 @@ public final class AikenWireCheck {
             if (!v.java().equals(javaVariant)) {
                 throw binding(path, "gives the tag " + i + " to " + v.java() + ", but Java's variant " + i + " of " + java + " is " + javaVariant);
             }
-            record(path, dc.get(i), ac.get(i), dc.get(i).title(), v.constructor(), recordFields(path, v.constructor()));
+            String ctor = AikenBindingReader.ownTypeName(dc.get(i).title());
+            if (!v.constructor().equals(ctor)) {
+                throw mismatch(path, "gives Java's variant " + i + " of " + java + " (" + javaVariant + ") the constructor " + v.constructor()
+                        + ", but the dsl names it " + ctor);
+            }
+            record(path, dc.get(i), ac.get(i), dc.get(i).title(), ctor, recordFields(path, ctor));
         }
     }
 
@@ -403,14 +418,15 @@ public final class AikenWireCheck {
         return m;
     }
 
-    /** The blueprint key of the state's Aiken type, from the description's datum (a contract type) and the binding. */
+    /** The blueprint key of the state's Aiken type, {@code State} (the description's datum is a contract type the binding maps to it). */
     private String stateKey(Object descDatum) {
         String dKey = refKey(node("state", descDatum, "description"));
         if (dKey == null || !dKey.startsWith(javaPackage)) throw mismatch("state", "is not a contract type in the description");
         String java = dKey.substring(javaPackage.length());
         String aikenType = binding.aikenType(java);
         if (aikenType == null) throw binding("state", "maps no Aiken type to " + java);
-        return binding.typesModule() + "/" + aikenType;
+        if (!aikenType.equals("State")) throw mismatch("state", "maps " + java + " to " + aikenType + ", not State");
+        return binding.typesModule() + "/State";
     }
 
     private static Map<String, Object> resolve(String path, Map<String, Object> s, Map<String, Object> defs, String side) {

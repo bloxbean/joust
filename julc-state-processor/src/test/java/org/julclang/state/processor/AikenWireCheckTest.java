@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -318,6 +319,21 @@ class AikenWireCheckTest {
             ctor(p.desc(), D_PICK, "Second").put("title", "True");
         }), binding));
         assertTrue(e.getMessage().contains("but Java's variant 0 of Ranged.Pick is Ranged.False"), e.getMessage());
+    }
+
+    @Test
+    void enumConstructorAliasesSwappedInTheBindingAndTheBlueprint_areRefused() {
+        // N1 (#238 r3): First and Second swapped in the binding's variants and in the blueprint's constructor titles, Java
+        // names and tags kept; the expected constructor is derived from Java's variant, never from the binding's alias.
+        String swapped = binding.replace("\"constructor\": \"First\", \"tag\": 0", "\"constructor\": \"Second\", \"tag\": 0")
+                .replace("\"constructor\": \"Second\", \"tag\": 1", "\"constructor\": \"First\", \"tag\": 1");
+        assertFalse(swapped.equals(binding), "the edit applies");
+        refused(with(p -> {
+            var first = ctor(p.bp(), BP_PICK, "First");
+            var second = ctor(p.bp(), BP_PICK, "Second");
+            first.put("title", "Second");
+            second.put("title", "First");
+        }), swapped, "gives Java's variant 0 of Ranged.Pick (Ranged.First) the constructor Second, but the dsl names it First");
     }
 
     private static final String OPTION_INT = "{\"title\": \"Option\", \"anyOf\": [{\"title\": \"Some\", \"description\": \"An optional value.\","

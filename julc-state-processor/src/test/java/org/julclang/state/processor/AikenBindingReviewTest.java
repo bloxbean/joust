@@ -154,8 +154,14 @@ class AikenBindingReviewTest {
         // F3 (#238 r2): other.Feed exists, with its state's fields reversed, but the read's parameter is t.aiken.Feed.State;
         // classes are told apart by their fully qualified names.
         String feed = AikenTestSupport.marked(AikenTestSupport.resource("aiken/feed/Feed.java.txt"), null);
-        String other = feed.replace("package t.aiken;", "package other;");
-        assertFalse(other.equals(feed), "the edit applies");
+        String other = feed.replace("package t.aiken;", "package other;")
+                .replace("public record State(byte[] publisher, BigInteger price) {}", "public record State(BigInteger price, byte[] publisher) {}")
+                .replace("return new State(publisher, price);", "return new State(price, publisher);")
+                .replace("return new State(s__.publisher(), newPrice);", "return new State(newPrice, s__.publisher());");
+        for (String edit : List.of("package other;", "State(BigInteger price, byte[] publisher)", "new State(price, publisher)",
+                "new State(newPrice, s__.publisher())")) {
+            assertTrue(other.contains(edit), "the edit applies: " + edit);
+        }
         var built = AikenBackendEndToEndTest.build("reader", false, s -> s.replace("\"fqcn\": \"t.aiken.Feed\"", "\"fqcn\": \"other.Feed\""),
                 s -> s, s -> s, null, List.of(AikenTestSupport.source("t/aiken/Feed.java", feed), AikenTestSupport.source("other/Feed.java", other)));
         assertFalse(built.result().success());
