@@ -820,8 +820,7 @@ public final class AikenValidatorGenerator {
 
     private Output render() {
         String name = b.validatorName();
-        var spend = new ArrayList<TransitionIR>(c.spendTransitions());
-        spend.addAll(c.ownedSpendTransitions());
+        var spend = callsOrder();
         if (c.hasKeyed() && c.assetAware()) {
             // JuLC's isReserved counts 0x4B (keyed) tokens in a keyed contract; joust/value's reserved does not, so its
             // mintable, onlyBurns and lifecycle-token twins would differ (ADR-0016 with ADR-0007). Not built yet.
@@ -2679,7 +2678,9 @@ public final class AikenValidatorGenerator {
     private String byActionArm() {
         Arm a = new Arm(BY_ACTION);
         var tags = new ArrayList<String>();
-        for (TransitionIR t : c.spendTransitions()) if (t.resultMint()) tags.add(String.valueOf(spendTag(t)));
+        // Every Calls constructor whose method may mint, owned ones included, in spendTag's order (JuLC's byAction; review r3
+        // C12: an owned action that mints is named by ByAction too).
+        for (TransitionIR t : callsOrder()) if (t.resultMint()) tags.add(String.valueOf(spendTag(t)));
         for (var ch : recordedFor(BY_ACTION)) {
             if (ch.id().equals("byAction")) a.conj(ch, "effects.by_action(self, policy, by, [" + String.join(", ", tags) + "], "
                     + bool(c.stakeSelf()) + ")", false);
@@ -2699,7 +2700,8 @@ public final class AikenValidatorGenerator {
         var arms = new ArrayList<SpendArm>();
         for (TransitionIR t : spend) arms.add(t.keyed() ? keyedSpendArm(t) : c.assetAware() ? spendArmAssets(t) : spendArm(t));
         var batchClauses = c.hasBatched() ? batchClauses() : List.<BatchClause>of();
-        boolean single = arms.size() + batchClauses.size() == 1;
+        // Every constructor the dispatch emits counts, Link included (review r3 C16: a keyed type with one spend arm has two).
+        boolean single = arms.size() == 1 && batchClauses.isEmpty() && !c.hasKeyed();
         boolean redeemerUsed = !single || arms.get(0).pattern() != null;
         var sb = new StringBuilder();
         // The datum argument keeps the state's type (the blueprint's datum schema, I1) but is only ever read as data: Aiken
@@ -3304,10 +3306,16 @@ public final class AikenValidatorGenerator {
         return "rd__" + label(p);
     }
 
-    /** The redeemer constructor tag of a spend transition: its position in Calls (JuLC's spendTag). */
-    private long spendTag(TransitionIR t) {
+    /** The spend transitions in Calls order: the instance's, then the owned objects' (JuLC's spendTag and byAction). */
+    private List<TransitionIR> callsOrder() {
         var spend = new ArrayList<TransitionIR>(c.spendTransitions());
         spend.addAll(c.ownedSpendTransitions());
+        return spend;
+    }
+
+    /** The redeemer constructor tag of a spend transition: its position in Calls (JuLC's spendTag). */
+    private long spendTag(TransitionIR t) {
+        var spend = callsOrder();
         for (int i = 0; i < spend.size(); i++) if (spend.get(i).method().equals(t.method())) return i;
         throw new IllegalStateException("JOUST internal error: not a spend transition: " + t.method());
     }
