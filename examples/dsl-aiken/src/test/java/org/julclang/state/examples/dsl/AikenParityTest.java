@@ -79,7 +79,8 @@ class AikenParityTest {
     static final boolean TRACES = Boolean.getBoolean("joust.aiken.traces");
     /**
      * ADR-0026 D3a (r9): the Aiken mark is julc-state-dsl's {@code @OnchainBinding(backend = "aiken", sha256 = ...)} on the
-     * contract class; with its import and the Javadoc's line for readers, the only lines that name it.
+     * contract class, fully qualified with no import (#230 r5 D19); with the Javadoc's line for readers, the only lines
+     * that name it.
      */
     static final String MARKER = "OnchainBinding";
 
@@ -129,10 +130,10 @@ class AikenParityTest {
             String java = PKG_PATH + "/" + c + ".java";
             String julc = read(julcJsc(c).resolve(java)), aiken = read(AIKEN_JSC.resolve(java));
             assertFalse(julc.contains(MARKER), c);
-            assertTrue(aiken.contains("\n@OnchainBinding(backend = \"aiken\", sha256 = \""), c + ": generated without the Aiken mark");
-            assertEquals(3, aiken.lines().filter(l -> l.contains(MARKER)).count(), c + ": the annotation, its import, the note");
+            assertTrue(aiken.contains("\n@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \""), c + ": generated without the Aiken mark");
+            assertEquals(2, aiken.lines().filter(l -> l.contains(MARKER)).count(), c + ": the annotation and the note (no import)");
             assertEquals(julc, withoutMarker(aiken), c + ".java differs beyond the Aiken mark");
-            // The message maps: the same messages at the same .jsc sites; the Java lines move down by the mark's three lines.
+            // The message maps: the same messages at the same .jsc sites; the Java lines move down by the mark's two lines.
             String map = PKG_PATH + "/" + c + ".jscmap.json";
             JsonNode jm = json(read(julcJsc(c).resolve(map))), am = json(read(AIKEN_JSC.resolve(map)));
             assertEquals(jm.get("messages"), am.get("messages"), c + ".jscmap.json messages");
