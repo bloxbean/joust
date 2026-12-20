@@ -1,4 +1,5 @@
 description = 'JOUST toolchain: compiles .java and .jsc contracts without Gradle or a JDK (validators, descriptions, TS clients); the core of the Wasm toolchain engine (ADR-0015 D2)'
+apply from: rootProject.file('gradle/joust-aiken-required.gradle')   // ext.joustAikenRequired (#234 review C22)
 
 // ADR-0021 §15 (M5d): the formatter's layout generator (julc-state-dsl's, in the dsl package: it reads the lexer).
 sourceSets.test.java.srcDir rootProject.file('julc-state-dsl/src/testShared/java')
@@ -10,6 +11,8 @@ dependencies {
     implementation libs.julc.stdlib
     implementation libs.julc.cardano.client.lib            // JulcScriptAdapter: script CBOR and hash, as JuLC's processor
     implementation libs.cardano.client.lib                 // PlutusV3Script, JulcScriptAdapter's result
+    // ADR-0026 r13 I8 (#230 D40): AikenSpreadOrderTest compiles the emitted Aiken transitions with the pinned compiler.
+    testImplementation project(':julc-state-aiken')
     // JOUST's on-chain API sources, found on the class path as JuLC library sources (as on Gradle's processor path).
     runtimeOnly project(path: ':julc-state-api', configuration: 'onchainSources')
 
@@ -43,6 +46,7 @@ dependencies {
     testImplementation libs.jazzer.junit
     // The five-way fuzz test compiles each generated contract as Gradle does: javac with JOUST's and JuLC's processors.
     testImplementation libs.julc.annotation.processor
+    testImplementation libs.junit.platform.launcher   // AikenLegFourWayTest runs the M1 four-way tests with the Aiken leg on
 }
 
 // Mutation testing (gradle/pitest.gradle): the value and address adapters (julc-state-api's JVM bodies, against their
@@ -66,24 +70,64 @@ fuzzOnChainDecoders 'org.julclang.state.toolchain.ValueAdapterFuzzTest.decoders'
         'org.julclang.state.toolchain.MemoFuzzTest.decodersAgree'
 fuzzTargets 'org.julclang.state.toolchain.NodeOptionsFuzzTest.portAgreesWithNode'
 
+// The four-way tests' inputs beyond the classpath: the test task's and aikenLegTest's (#234 review C14).
+def fourWayInputs = { Test t ->
+    t.inputs.dir(rootProject.file('examples/compliance/src/main/java')).withPropertyName('javaLibrarySources').withPathSensitivity(PathSensitivity.RELATIVE)
+    // ADR-0018 D15 (M1b): the five-way tests run the JavaScript reference interpreter in Node (JsLeg).
+    t.inputs.dir(rootProject.file('js/jsc-interpreter/src')).withPropertyName('jscInterpreterSources').withPathSensitivity(PathSensitivity.RELATIVE)
+    t.inputs.dir(rootProject.file('js/jsc-interpreter/bin')).withPropertyName('jscInterpreterBin').withPathSensitivity(PathSensitivity.RELATIVE)
+    t.inputs.dir(rootProject.file('js/jsc-interpreter/test/fixtures')).withPropertyName('jscInterpreterFixtures').withPathSensitivity(PathSensitivity.RELATIVE)
+    // EngineFixtureScriptsTest (M2c review r2, F9): the recorded oracle, so a change to fixtures/ alone runs it again.
+    t.inputs.dir(rootProject.file('fixtures')).withPropertyName('fixtures').withPathSensitivity(PathSensitivity.RELATIVE)
+    // The .jsc sources the four-way tests build with the toolchain (read by path, not through the classpath).
+    t.inputs.dir(rootProject.file('examples/dsl/src/main/jsc')).withPropertyName('dslJscSources').withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 // I1 compares with what the Gradle build of the examples wrote.
 tasks.named('test') {
     systemProperty 'joust.s2.debug', System.getProperty('joust.s2.debug', 'false')
     // -Pjoust.writeIrFixtures: rewrite the JavaScript interpreter's java: fixture (js/jsc-interpreter/test/fixtures/java).
     if (project.hasProperty('joust.writeIrFixtures')) systemProperty 'joust.writeIrFixtures', 'true'
-    inputs.dir(rootProject.file('examples/compliance/src/main/java')).withPropertyName('javaLibrarySources').withPathSensitivity(PathSensitivity.RELATIVE)
-    // ADR-0018 D15 (M1b): the five-way tests run the JavaScript reference interpreter in Node (JsLeg).
-    inputs.dir(rootProject.file('js/jsc-interpreter/src')).withPropertyName('jscInterpreterSources').withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.dir(rootProject.file('js/jsc-interpreter/bin')).withPropertyName('jscInterpreterBin').withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.dir(rootProject.file('js/jsc-interpreter/test/fixtures')).withPropertyName('jscInterpreterFixtures').withPathSensitivity(PathSensitivity.RELATIVE)
-    // EngineFixtureScriptsTest (M2c review r2, F9): the recorded oracle, so a change to fixtures/ alone runs it again.
-    inputs.dir(rootProject.file('fixtures')).withPropertyName('fixtures').withPathSensitivity(PathSensitivity.RELATIVE)
+    fourWayInputs(it)
     dependsOn ':examples:counter:classes', ':examples:bank:classes', ':examples:vault:classes', ':examples:escrow:classes',
             ':examples:dsl:classes', ':examples:guild:classes', ':examples:token:classes', ':examples:treasury:classes',
             ':examples:market:classes', ':examples:fees:classes', ':examples:crowdfund:classes', ':examples:pool:classes',
             ':examples:rollup:classes', ':examples:dex:classes', ':examples:staking:classes', ':examples:oracle:classes',
             ':examples:upgrade:classes', ':examples:locker:classes', ':examples:registry:classes'
 }
+
+// ADR-0026 M1: the four-way tests of the M1 contracts with the Aiken leg on (AikenLegFourWayTest): examples:dsl-aiken's
+// validators, read from its classes by path, evaluated on every context the validator leg evaluates. Part of check.
+// Without the pinned compiler examples:dsl-aiken is skipped, and so is this task (-Pjoust.aiken.required=true fails).
+def aikenClasses = project(':examples:dsl-aiken').layout.buildDirectory.dir('classes/java/main')
+def aikenLegTest = tasks.register('aikenLegTest', Test) {
+    group = 'verification'
+    description = 'Runs the M1 contracts\' four-way tests with the Aiken validator as a further leg (ADR-0026 M1)'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    filter { includeTestsMatching 'org.julclang.state.toolchain.AikenLegFourWayTest' }
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+    systemProperty 'joust.mapStore', 'memory'
+    systemProperty 'joust.aiken.leg.classes', aikenClasses.get().asFile.absolutePath
+    inputs.dir(aikenClasses).withPropertyName('aikenClasses').withPathSensitivity(PathSensitivity.RELATIVE)
+    fourWayInputs(it)
+    dependsOn ':examples:dsl-aiken:classes'
+    dependsOn tasks.named('test').get().dependsOn
+    testLogging { showStandardStreams = true; events 'passed', 'failed', 'skipped' }
+    // examples:dsl-aiken disables its tasks without the compiler; under -Pjoust.aiken.required=true a missing build is a
+    // failure here too, never a skip (#234 review C13).
+    def records = new File(aikenClasses.get().asFile, 'META-INF/joust/onchain')
+    def required = joustAikenRequired   // the producer's own predicate (gradle/joust-aiken-required.gradle, #234 review C22)
+    systemProperty 'joust.aiken.required', required.toString()
+    onlyIf('examples:dsl-aiken built its Aiken validators') {
+        if (!records.isDirectory() && required) {
+            throw new GradleException("aikenLegTest: examples:dsl-aiken built no Aiken validators ($records), and -Pjoust.aiken.required is set")
+        }
+        records.isDirectory()
+    }
+}
+tasks.named('check') { dependsOn aikenLegTest }
 
 tasks.register('i1Dump', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath

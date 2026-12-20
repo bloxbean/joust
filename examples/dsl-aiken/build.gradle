@@ -1,0 +1,227 @@
+description = 'JOUST example: the .jsc contracts of examples/dsl built with the Aiken on-chain backend (ADR-0026 D10, M1)'
+
+// ADR-0026 D10: the twin of examples/dsl for the Aiken backend. The .jsc files are examples/dsl's own, synced from it
+// (never copied into this module), and lowered with --onchain aiken; the processor builds each contract's validator with
+// the pinned Aiken compiler. The module is never on a class path with examples/dsl (same simple names, same script
+// resources): its tests read examples/dsl's JuLC scripts, descriptions and generated sources by file path.
+//
+// Without the pinned compiler every task here is disabled with a notice (the default build stays green); under
+// -Pjoust.aiken.required=true the build fails instead. See gradle/joust-aiken.gradle.
+
+// The contracts of ADR-0026 M1, by their .jsc file in examples/dsl (StdMath is M1's too, but uses std/math expMod,
+// which the Aiken backend refuses until Aiken has the builtin: julc-state-aiken's README).
+def m1 = ['Counter2', 'Pledges', 'Vectors', 'Vault', 'Escrow', 'Oracle', 'Guards', 'Branches']
+ext.aikenContracts = m1
+// Test-only contracts of this module (src/probe/jsc, #234 review D1, D2): calls that decide the checks no M1 example
+// decides alone. Built with the Aiken backend in main (with the M1 contracts) and with JuLC in the probe source set below.
+def probes = ['Probe']
+def probeJsc = file('src/probe/jsc')
+
+configurations {
+    jsc
+}
+
+// The probes' JuLC build (their JuLC leg; examples/dsl is the M1 contracts' JuLC leg): the default backend, exactly as
+// examples/dsl compiles. Never on a class path with main (the same simple names): the tests read it by path.
+sourceSets {
+    probe
+}
+
+dependencies {
+    jsc project(':julc-state-dsl')
+
+    implementation project(':julc-state-runtime')
+    implementation project(':examples:devkit')
+
+    annotationProcessor project(':julc-state-processor')
+    annotationProcessor libs.julc.annotation.processor
+    annotationProcessor project(path: ':julc-state-api', configuration: 'onchainSources')
+
+    testImplementation project(':julc-state-testkit')
+    testImplementation project(':julc-state-aiken')   // the blueprint reader and the build record, for the I4/I5 checks
+    testImplementation project(':julc-state-processor')   // each arm's check identifiers, which name the mutants (AikenCheckIds)
+    testImplementation rootProject.libs.junit.platform.launcher   // the scenarios run once per mutant (AikenMutationTest)
+
+    probeImplementation project(':julc-state-runtime')
+    probeAnnotationProcessor project(':julc-state-processor')
+    probeAnnotationProcessor libs.julc.annotation.processor
+    probeAnnotationProcessor project(path: ':julc-state-api', configuration: 'onchainSources')
+}
+
+def dsl = project(':examples:dsl')
+def dslJsc = dsl.file('src/main/jsc')
+def pkg = 'org/julclang/state/examples/dsl'
+
+// The M1 .jsc files and their ABI manifests, synced from examples/dsl (a change there re-runs this module).
+def jscSrc = layout.buildDirectory.dir('jsc/src')
+def syncJsc = tasks.register('syncJsc', Sync) {
+    description = 'Syncs the ADR-0026 M1 .jsc contracts (and their ABI manifests) from examples/dsl'
+    from(dslJsc) {
+        m1.each { c -> include "${pkg}/${c}.jsc", "${pkg}/${c}.abi.json" }
+    }
+    from(probeJsc) {
+        probes.each { c -> include "${pkg}/${c}.jsc", "${pkg}/${c}.abi.json" }
+    }
+    into jscSrc
+    doLast {
+        m1.each { c ->
+            if (!new File(destinationDir, "${pkg}/${c}.jsc").isFile()) {
+                throw new GradleException("examples/dsl-aiken: examples/dsl has no ${pkg}/${c}.jsc (the M1 list in examples/dsl-aiken/build.gradle)")
+            }
+        }
+    }
+}
+
+def jscOut = layout.buildDirectory.dir('generated/sources/jsc/java/main')
+def generateJsc = tasks.register('generateJsc', JavaExec) {
+    description = 'Lowers the synced .jsc contracts to Java, and to Aiken (--onchain aiken)'
+    classpath = configurations.jsc
+    mainClass = 'org.julclang.state.dsl.JscMain'
+    dependsOn syncJsc
+    inputs.dir(jscSrc)
+    outputs.dir(jscOut)
+    args jscSrc.get().asFile.path, jscOut.get().asFile.path
+}
+sourceSets.main.java.srcDir(files(jscOut).builtBy(generateJsc))
+
+def probeJscOut = layout.buildDirectory.dir('generated/sources/jsc/java/probe')
+def generateProbeJsc = tasks.register('generateProbeJsc', JavaExec) {
+    description = 'Lowers the test-only probe contracts to Java for their JuLC build (the default backend)'
+    classpath = configurations.jsc
+    mainClass = 'org.julclang.state.dsl.JscMain'
+    inputs.dir(probeJsc)
+    outputs.dir(probeJscOut)
+    args probeJsc.path, probeJscOut.get().asFile.path
+}
+sourceSets.probe.java.srcDir(files(probeJscOut).builtBy(generateProbeJsc))
+// examples/dsl's processor options, so that the probes' JuLC scripts are built as the M1 contracts' are.
+tasks.named('compileProbeJava', JavaCompile) {
+    options.compilerArgs += ['-Ajulc.blueprint=false']
+    if (project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false') options.compilerArgs += ['-Ajoust.traces=true']
+}
+tasks.named('processResources') { from(files(jscOut).builtBy(generateJsc)) { include '**/*.jscmap.json' } }
+
+// After compileJava, every ABI manifest is checked against the processor's description, as in examples/dsl (I6: the
+// manifests are examples/dsl's, so the off-chain ABI is the same under both backends).
+def checkJscAbi = tasks.register('checkJscAbi', JavaExec) {
+    description = 'Checks the synced ABI manifests against the processor\'s descriptions'
+    classpath = configurations.jsc
+    mainClass = 'org.julclang.state.dsl.JscMain'
+    dependsOn 'compileJava'
+    def described = layout.buildDirectory.dir('classes/java/main/META-INF/joust')
+    inputs.dir(jscSrc)
+    inputs.dir(described)
+    args '--check-abi', jscSrc.get().asFile.path, described.get().asFile.path
+}
+tasks.named('check') { dependsOn checkJscAbi }
+
+apply from: rootProject.file('gradle/joust-aiken.gradle')
+
+// ADR-0026 D10: the existing scenario tests of the M1 contracts, run here against both scripts. Each is copied from where
+// it lives (never forked), with these textual changes only: the package becomes examples/dsl's, each class gets an Aiken
+// suffix (<X>Test -> <X>AikenTest), the Java examples' init is called by its .jsc name (Vault.open( -> Vault.init(, as
+// examples/dsl's copyPortTests does), and StateHarness.of( becomes AikenLegs.of( (the same harness on the Aiken script,
+// whose every evaluation also runs the JuLC script and requires the same verdict). DslTest's Guards section is cut out of
+// it (its other sections are M2/M3 contracts), between its section markers. Anything unexpected stops the build.
+//   examples/dsl Dsl2Test (Counter2, Pledges) and DslTest's Guards section; examples/vault and examples/escrow: their unit,
+//   description and DevKit tests (the DevKit ones deploy the Aiken script through the generated client).
+def scenariosOut = layout.buildDirectory.dir('generated/sources/scenarios/java')
+def scenarioSources = [
+        [dsl.file("src/test/java/${pkg}/Dsl2Test.java"), 'dsl', null],
+        [dsl.file("src/test/java/${pkg}/DslTest.java"), 'dsl', 'Guards'],
+        [rootProject.file('examples/vault/src/test/java/org/julclang/state/examples/vault/VaultTest.java'), 'vault', null],
+        [rootProject.file('examples/vault/src/test/java/org/julclang/state/examples/vault/DescriptionTest.java'), 'vault', null],
+        [rootProject.file('examples/vault/src/test/java/org/julclang/state/examples/vault/VaultDevnetTest.java'), 'vault', null],
+        [rootProject.file('examples/escrow/src/test/java/org/julclang/state/examples/escrow/EscrowTest.java'), 'escrow', null],
+        [rootProject.file('examples/escrow/src/test/java/org/julclang/state/examples/escrow/DescriptionTest.java'), 'escrow', null],
+        [rootProject.file('examples/escrow/src/test/java/org/julclang/state/examples/escrow/EscrowDevnetTest.java'), 'escrow', null]]
+def inits = [vault: ['Vault', 'open'], escrow: ['Escrow', 'open']]
+def copyScenarios = tasks.register('copyScenarios') {
+    description = 'Copies the M1 contracts\' scenario tests (examples/dsl, vault, escrow) to run against both scripts (ADR-0026 D10)'
+    scenarioSources.each { s -> inputs.file(s[0]) }
+    inputs.property('rules', 'package; <X>Test -> <X>AikenTest; DescriptionTest -> <Contract>DescriptionAikenTest; <C>.open( -> <C>.init(; StateHarness.of( -> AikenLegs.of(; DslTest: Guards section')
+    outputs.dir(scenariosOut)
+    def out = scenariosOut.get().asFile
+    def tree = joustAiken.tree
+    def root = projectDir
+    doLast {
+        tree.empty(out, root)   // never follows a link (#234 review C1)
+        def dir = new File(out, pkg)
+        dir.mkdirs()
+        scenarioSources.each { s ->
+            File f = s[0]
+            String example = s[1]
+            String section = s[2]
+            String text = f.getText('UTF-8')
+            String base = f.name - '.java'
+            if (section != null) {
+                // The class header (package, imports, the class line and its constants, up to the first section marker),
+                // the named section up to the next marker, and the closing brace.
+                def marker = ~/(?m)^    \/\/ -{20,} /
+                def m = marker.matcher(text)
+                def starts = []
+                while (m.find()) starts << m.start()
+                int at = starts.findIndexOf { text.startsWith("    // ", it) && text.substring(it, text.indexOf('\n', it)).replaceAll(/^ *\/\/ -+ /, '').startsWith(section) }
+                if (starts.isEmpty() || at < 0) throw new GradleException("copyScenarios: no section '${section}' in ${rootProject.relativePath(f)}")
+                int end = at + 1 < starts.size() ? starts[at + 1] : text.lastIndexOf('}')
+                text = text.substring(0, starts[0]) + text.substring(starts[at], end).stripTrailing() + '\n}\n'
+                base = section + 'Test'
+            }
+            String contract = inits[example]?.getAt(0)
+            String name = base == 'DescriptionTest' ? "${contract}DescriptionAikenTest" : base.replaceAll(/Test$/, 'AikenTest')
+            String classBefore = f.name - '.java'
+            if (!text.contains("class ${classBefore} ") && !text.contains("class ${classBefore}{")) {
+                throw new GradleException("copyScenarios: ${rootProject.relativePath(f)} does not declare class ${classBefore}")
+            }
+            text = text.replace("package org.julclang.state.examples.${example};", "package org.julclang.state.examples.dsl;")
+                    .replace("class ${classBefore} ", "class ${name} ")
+                    .replace('StateHarness.of(', 'AikenLegs.of(')
+            if (inits[example]) text = text.replace("${inits[example][0]}.${inits[example][1]}(", "${inits[example][0]}.init(")
+            new File(dir, "${name}.java").setText(text, 'UTF-8')
+        }
+    }
+}
+sourceSets.test.java.srcDir(files(scenariosOut).builtBy(copyScenarios))
+
+// The parity tests (AikenParityTest and the scenarios below) run each transaction against both scripts: the Aiken one
+// (this module's classes) and examples/dsl's JuLC one, read by path from its build output, as are its descriptions,
+// generated clients and generated Java (I6).
+tasks.named('test', Test) {
+    dependsOn ':examples:dsl:compileJava', 'probeClasses'
+    def dslBuild = dsl.layout.buildDirectory
+    // Every tree the tests read by path is an input (#234 review C9): examples/dsl's classes (I1 loads them; the JuLC
+    // scripts and descriptions), its generated clients, validators and lowered Java with the message maps; this module's
+    // lowering, generated sources, binding files and kept project; and the probes' JuLC build.
+    [julcClasses: dslBuild.dir('classes/java/main'), julcGenerated: dslBuild.dir('generated/sources/annotationProcessor/java/main'),
+     julcJsc: dslBuild.dir('generated/sources/jsc/java/main'), aikenJsc: jscOut,
+     aikenGenerated: layout.buildDirectory.dir('generated/sources/annotationProcessor/java/main'),
+     aikenEmitted: layout.buildDirectory.dir('generated/aiken'), aikenWork: layout.buildDirectory.dir('aiken'),
+     probeClasses: layout.buildDirectory.dir('classes/java/probe'), probeJsc: probeJscOut,
+     probeGenerated: layout.buildDirectory.dir('generated/sources/annotationProcessor/java/probe')].each { name, tree ->
+        inputs.files(tree).withPropertyName(name).withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+    // The measurements report (Measurements.java) is the test's output.
+    outputs.file(layout.buildDirectory.file('aiken-parity/measurements.md')).withPropertyName('measurements')
+    systemProperty 'joust.julc.probe.classes', layout.buildDirectory.dir('classes/java/probe').get().asFile.absolutePath
+    systemProperty 'joust.julc.probe.generated', layout.buildDirectory.dir('generated/sources/annotationProcessor/java/probe').get().asFile.absolutePath
+    systemProperty 'joust.julc.probe.jsc', probeJscOut.get().asFile.absolutePath
+    systemProperty 'joust.aiken.probes', probes.join(',')
+    systemProperty 'joust.julc.classes', dslBuild.dir('classes/java/main').get().asFile.absolutePath
+    systemProperty 'joust.julc.generated', dslBuild.dir('generated/sources/annotationProcessor/java/main').get().asFile.absolutePath
+    systemProperty 'joust.julc.jsc', dslBuild.dir('generated/sources/jsc/java/main').get().asFile.absolutePath
+    systemProperty 'joust.aiken.classes', layout.buildDirectory.dir('classes/java/main').get().asFile.absolutePath
+    systemProperty 'joust.aiken.generated', layout.buildDirectory.dir('generated/sources/annotationProcessor/java/main').get().asFile.absolutePath
+    systemProperty 'joust.aiken.jsc', jscOut.get().asFile.absolutePath
+    systemProperty 'joust.aiken.emitted', layout.buildDirectory.dir('generated/aiken').get().asFile.absolutePath
+    systemProperty 'joust.aiken.work', layout.buildDirectory.dir('aiken').get().asFile.absolutePath
+    systemProperty 'joust.aiken.contracts', m1.join(',')
+    // I4: the recorded script hashes (rewritten with -Djoust.aiken.writeFixtures=true).
+    systemProperty 'joust.aiken.fixture', rootProject.file('fixtures/aiken/m1.json').absolutePath
+    inputs.files(rootProject.file('fixtures/aiken/m1.json')).withPropertyName('aikenFixture').withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty 'joust.aiken.writeFixtures', System.getProperty('joust.aiken.writeFixtures', 'false')
+    if (joustAiken.path) systemProperty 'joust.aiken.compiler', joustAiken.path
+    systemProperty 'joust.aiken.traces', joustAiken.traces.toString()
+    // I7's mutants rebuild the generated project once per check (-PaikenMutants=false leaves them out of a quick run).
+    systemProperty 'joust.aiken.mutants', (findProperty('aikenMutants') ?: 'true').toString()
+    testLogging { showStandardStreams = true }
+}

@@ -20,3 +20,4 @@ export { governorParams, rewardAddressOf, approvalsData, verifyRegistration } fr
 export { verifyPurpose, purposeOf, rewardsData } from './purposes.js';
 export { parseTx, txHash, bech32Of, addressParts, rewardAddress, enterpriseAddress, baseAddress, poolKeyHash } from './ledger.js';
 export { Data, decodeData, encodeData, dataHex } from './pdata.js';
+export { onchainOf, checkScriptPairing, deploymentProblems } from './onchain.js';
