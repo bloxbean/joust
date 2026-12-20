@@ -85,65 +85,64 @@ Counter2.jsc through `joust { onchain = 'aiken' }` and checks its hash against `
 it in the `aiken` job (`.github/ci/check-aiken-parity.py` checks that it ran and prints the leg count), and the DevKit
 tests in a DevKit shard.
 
-## Results (2026-12-20, emitter #229 r5, processor #230 r4 with the evaluation-order fix, review r3 of #234; #238 r6 merged at #242 r2)
+## Results (2026-12-20, m2d at #245 with #242 r3 merged; every Aiken build `-t compact`, D7)
 
-- **Verdict equality: 4,796 evaluations, 0 mismatches.** Branches 713, Counter2 98, Escrow 112, Guards 408, Oracle 122,
-  Pledges 178, Probe 317, Vault 125, Vectors 2,723. Every contract has accepted and refused transactions. Transactions a
-  test built out of ledger order (267) were evaluated again in ledger order, with the same verdict. With
-  `-Pjoust.traces` (both validators traced, Aiken at `-t compact`): the same 4,796 evaluations, 0 mismatches. Of 3,917
-  refusals, 2,774 were compared by trace class, all equal, 196 of them against the key the JVM refused with, and 225
-  `require` or `pay` keys were tied to their one `.jsc` site in the called method (no key repeats within a method), and
-  every other traced name is a check of the called arm (read from the traced validator); the other 1,143 are untraced on both legs (a failing `expect` or builtin, which no check names). The mutants give the
-  same result on the traced validators.
-- **Four-way leg (`aikenLegTest`): 978 contexts, 0 mismatches.** Branches 48, Counter2 22, Escrow 270, Oracle 77,
-  Pledges 86, Vault 183, Vectors 292; 25 four-way tests (JscV2FourWayTest 7, JscV2M1cFourWayTest 6,
-  JscV2M2cFourWayTest 9, JscV2M1eR2BuildTest 3), none aborted or skipped.
-- **Mutants: 300 (181 validator checks, 67 support-library checks, 52 transition requires).** 260 were killed and 40
-  survived, all justified as equivalent in `AikenMutationTest.EQUIVALENT`. No run broke, none failed to compile. 17
-  adapter checks sit in functions no M1 contract calls (`bytes.take`, `drop`, `as_hash`, the comparisons, `crypto`,
-  `list.nth`, `drop`, the ranges, `math.div`, `mod`) and are listed, not run. The equivalent ones:
-  - The generated `#pay` requires (19 mutants). `payout.paid` refuses every payout that is not positive.
-  - Destroy arms of the M1 contracts, `allocated:in+received` (7 mutants). Each of them pays exactly `ctx.balance`, and
-    `context.verify` binds the balance to the input's lovelace and `received` to 0 on a destroy. The check is killed on
-    `Probe.split`, which can leave funds unallocated.
-  - `mint:CreateInstance datumFits` for the four inits without arguments (4 mutants). Their initial datum is under 50
-    bytes. The inits with unbounded arguments (and `Probe.init`) are killed, and so is `datum_fits` at its exact limit
-    (`Probe.store`: a 128-byte state accepted, 129 refused).
-  - `payout.paid`'s `p.lovelace > 0` and `bytearray.length(p.to) == 28` (2 mutants). The transitions never return a
-    payout that is not positive (`pay` skips 0, `#pay` refuses a negative amount). A key is checked to be 28 bytes
-    where it enters (`Key` in the redeemer and the datum), and no output on a ledger pays a key hash of another length.
-  - `instance.mints_exactly_one` for any quantity (1 mutant): the arm's `unique_output_with` and `exact_value` put
-    exactly 1 of the fresh id (blake2b of the spent seed) in one output, and the ledger's balance allows no other mint.
-  - Four weakening rewrites of ledger invariants: `instance.id_of` with a quantity `>= 1`, `instance.burns_one` with a
-    quantity `< 0`, `instance.unique_output_with` with `[output, ..]` and `instance.is_instance_token` with a length of 30 or
-    more. They would differ only on a transaction the ledger does not admit: a second instance token, a mint the policy
-    did not approve, or an instance name that is not 32 bytes (the policy mints no other).
-  - `bytes.byte_at`'s three guards (3 mutants). `builtin.index_bytearray` refuses the same indices; the guards only name
-    the refusal, which the traced runs compare.
+- **Verdict equality: 5,030 evaluations, 0 mismatches** (default build; the traced build gives the same 5,030, 0
+  mismatches). Transactions a test built out of ledger order (271) were evaluated again in ledger order, with the same
+  verdict, and 196 refusals were checked against the key the JVM refused with.
+- **I8 (traces in both builds, D13): 4,115 refusals, 232 compared by trace class, all equal and all 232 tied to their
+  one `.jsc` site** (no key repeats within a method); the other 3,883 are untraced on both legs (a failing `expect` or
+  builtin, which no check names).
+- **Rule 8 (raw contexts): 8,536 edited contexts over 54 arms of 9 contracts, 0 accepted by the Aiken validator
+  alone.** 36 are refused by it alone, all in D12 class 2 (the own state's datum under another constructor, which
+  Aiken's typed decode refuses and JuLC's field reads pass). The M2 contracts' edits run on the toolchain's four-way legs.
+- **Four-way leg (`aikenLegTest`): 23,804 contexts over 23 contracts, 0 mismatches**, from 50 four-way tests (none
+  failed, aborted or skipped). Its rule 8: 21,857 edited contexts over 129 arms, 0 accepted by the Aiken validator
+  alone, 76 refused by it alone, all in D12 class 2 (the own state's datum under another constructor).
+- **Mutants (tr22: traced, M1 and M2 scope, 25 contracts): 872 mutants, 729 killed, 143 survived, 136 of them listed as
+  equivalent in `D10Lists`** (19 group mutants, all killed by a verdict). The open D10 problems are the `settle-<C>`
+  groups' unconfirmed members, the value library's recursive walks and policy checks, and `stall-fee-zero`'s
+  confirmation; each needs a vector the corpus does not build yet (a test-only settle contract, a fee-0 sale).
+  The rule-4 recheck of the LEDGER exemptions (`context.forced`, `is_finite`'s guard, `credential_tag`'s guard, the
+  `effects.is_tag` guards) evaluated each mutant on rule 8's edits: none accepts what the original refuses.
 - **DevKit.** Counter2 (deploy, two increments, reset, close) and Oracle (deploy, post, close) ran through
   `AikenDevnetTest`. Vault and Escrow ran through their examples' own DevKit flows. The node evaluated the Aiken scripts.
 
-### Script sizes (bytes, flat-encoded)
+### Script sizes (bytes, flat-encoded, default build)
 
-| Contract | JuLC | Aiken | Change |
+| Contract | JuLC bytes | Aiken bytes | Change |
 |---|---:|---:|---:|
-| Counter2 | 4,319 | 3,067 | -29.0 % |
-| Pledges | 6,562 | 4,732 | -27.9 % |
-| Vectors | 6,188 | 4,615 | -25.4 % |
-| Vault | 4,936 | 3,580 | -27.5 % |
-| Escrow | 4,612 | 3,182 | -31.0 % |
-| Oracle | 4,398 | 3,067 | -30.3 % |
-| Guards | 3,323 | 2,432 | -26.8 % |
-| Branches | 4,993 | 3,977 | -20.3 % |
-| **total** | 39,331 | 28,652 | -27.2 % |
+| Counter2 | 4,319 | 3,487 | -19.3 % |
+| Pledges | 6,562 | 5,600 | -14.7 % |
+| Vectors | 6,188 | 5,195 | -16.0 % |
+| Vault | 4,936 | 4,161 | -15.7 % |
+| Escrow | 4,612 | 3,865 | -16.2 % |
+| Oracle | 4,398 | 3,528 | -19.8 % |
+| Guards | 3,323 | 2,858 | -14.0 % |
+| Branches | 4,993 | 4,490 | -10.1 % |
+| Crowdfund | 6,287 | 5,766 | -8.3 % |
+| StdBytes | 6,205 | 5,351 | -13.8 % |
+| Coins | 12,438 | 13,964 | +12.3 % |
+| Wards | 11,630 | 12,362 | +6.3 % |
+| Dex | 10,995 | 12,119 | +10.2 % |
+| Pot | 7,504 | 6,870 | -8.4 % |
+| Council | 8,187 | 7,239 | -11.6 % |
+| Ratio | 2,620 | 2,028 | -22.6 % |
+| Stash | 3,051 | 4,050 | +32.7 % |
+| StashReader | 3,280 | 3,932 | +19.9 % |
+| Tips | 9,457 | 10,434 | +10.3 % |
+| Tipper | 10,383 | 13,141 | +26.6 % |
+| Stall | 7,820 | 7,470 | -4.5 % |
+| Kiosk | 4,930 | 4,469 | -9.4 % |
+| Inbox | 12,345 | 12,636 | +2.4 % |
+| Treasury | 7,782 | 6,817 | -12.4 % |
+| **total** | 164,245 | 161,832 | -1.5 % |
 
-Since #230's evaluation-order fix a check is forced at JuLC's position (so that a traced refusal names the check JuLC
-names). Since #238 (m2b, f0e2dac8) only the checks that can fail are forced as bindings; the others stay in the arm's
-conjunction, which brought the total back near the 26,611 bytes it was before #230. Since da83b855 ledger values are
-read by key (`instance.ledger_lovelace`, `ledger_quantity`, `ledger_tokens`). Since #238 r5 and r6 (merged into #242
-at r2) the support library reads transaction lists as JuLC reads them: every input, output and payout is visited with
-no early exit (folds, not `list.any`/`list.all`), and credentials, datums and token maps are decoded only where JuLC's
-twins decode them, and always there. That took the total from 27,256 to 28,652 bytes.
+Coins, Wards, Dex, Tips, Tipper, Stash, StashReader and Inbox are larger on Aiken: their value and send checks read
+every token map whole, as JuLC's twins do, and decode each entry where JuLC decodes it. Every script is under the
+runtime's 15,000-byte reference-script bound (Coins, the largest, 13,964 bytes); a traced build is for evaluation only
+(`EvaluationScripts`). The require keys (D7) cost 3.9 % over `-t silent` in total (the measurements report has the
+per-contract table).
 
 ### Budgets
 
@@ -154,62 +153,62 @@ input where a call's paths cost very differently (`Walk(0)` and `Walk(40)`: `ste
 per step). The input column names the test and the first 6 bytes of the SHA-256 of the context's CBOR. The test-only
 Probe is left out here (it is in the measurements report).
 
-| Contract | Call | JuLC CPU | Aiken CPU | CPU | JuLC mem | Aiken mem | Mem |
-|---|---|---:|---:|---:|---:|---:|---:|
-| Branches | CreateInstance | 82,772,680 | 72,912,472 | -11.9 % | 247,995 | 168,999 | -31.9 % |
-| Branches | Grade | 72,392,897 | 67,107,099 | -7.3 % | 207,078 | 154,026 | -25.6 % |
-| Branches | Power | 96,724,032 | 72,372,125 | -25.2 % | 298,503 | 171,821 | -42.4 % |
-| Branches | Settle | 145,079,978 | 161,012,511 | +11.0 % | 445,471 | 423,984 | -4.8 % |
-| Branches | Walk | 126,365,596 | 161,524,162 | +27.8 % | 430,229 | 490,035 | +13.9 % |
-| Counter2 | BurnInstance | 17,409,960 | 12,020,726 | -31.0 % | 61,488 | 35,828 | -41.7 % |
-| Counter2 | Close | 89,890,835 | 96,208,850 | +7.0 % | 289,365 | 260,849 | -9.9 % |
-| Counter2 | CreateInstance | 82,788,680 | 73,248,472 | -11.5 % | 248,095 | 171,099 | -31.0 % |
-| Counter2 | Increment | 70,433,724 | 65,467,534 | -7.1 % | 195,229 | 147,969 | -24.2 % |
-| Counter2 | Reset | 71,102,726 | 67,636,496 | -4.9 % | 197,149 | 154,791 | -21.5 % |
-| Escrow | BurnInstance | 17,553,960 | 11,956,726 | -31.9 % | 62,388 | 35,428 | -43.2 % |
-| Escrow | CreateInstance | 99,561,161 | 84,492,244 | -15.1 % | 291,934 | 189,921 | -34.9 % |
-| Escrow | Refund | 90,998,833 | 98,075,826 | +7.8 % | 291,496 | 265,853 | -8.8 % |
-| Escrow | Release | 88,175,821 | 94,654,844 | +7.3 % | 283,621 | 256,748 | -9.5 % |
-| Guards | Check | 69,044,463 | 65,584,136 | -5.0 % | 189,335 | 148,544 | -21.5 % |
-| Guards | CreateInstance | 82,772,680 | 72,544,472 | -12.4 % | 247,995 | 166,699 | -32.8 % |
-| Guards | Set | 68,468,081 | 64,826,906 | -5.3 % | 186,533 | 145,971 | -21.7 % |
-| Oracle | BurnInstance | 17,457,960 | 12,020,726 | -31.1 % | 61,788 | 35,828 | -42.0 % |
-| Oracle | Close | 89,435,176 | 95,606,317 | +6.9 % | 287,800 | 258,577 | -10.2 % |
-| Oracle | CreateInstance | 88,088,236 | 76,562,309 | -13.1 % | 262,248 | 177,560 | -32.3 % |
-| Oracle | Post | 98,088,826 | 93,534,930 | -4.6 % | 286,174 | 222,003 | -22.4 % |
-| Pledges | BurnInstance | 18,321,960 | 12,276,726 | -33.0 % | 67,188 | 37,428 | -44.3 % |
-| Pledges | CreateInstance | 131,639,460 | 111,399,889 | -15.4 % | 386,770 | 257,066 | -33.5 % |
-| Pledges | Distribute | 165,536,307 | 220,200,188 | +33.0 % | 540,343 | 624,387 | +15.6 % |
-| Pledges | Pledge | 116,388,417 | 120,355,448 | +3.4 % | 298,695 | 260,965 | -12.6 % |
-| Pledges | Reassign | 108,261,650 | 109,902,212 | +1.5 % | 284,404 | 232,389 | -18.3 % |
-| Pledges | SetBacker | 97,830,717 | 100,593,918 | +2.8 % | 237,992 | 208,850 | -12.2 % |
-| Vault | BurnInstance | 17,505,960 | 12,084,726 | -31.0 % | 62,088 | 36,228 | -41.7 % |
-| Vault | Close | 93,416,214 | 100,556,599 | +7.6 % | 300,612 | 273,913 | -8.9 % |
-| Vault | CreateInstance | 88,848,087 | 77,322,160 | -13.0 % | 264,540 | 179,852 | -32.0 % |
-| Vault | Deposit | 94,761,620 | 91,744,341 | -3.2 % | 273,941 | 217,486 | -20.6 % |
-| Vault | Withdraw | 134,060,533 | 139,506,341 | +4.1 % | 403,679 | 355,060 | -12.0 % |
-| Vectors | BurnInstance | 17,409,960 | 11,988,726 | -31.1 % | 61,488 | 35,628 | -42.1 % |
-| Vectors | Close | 88,753,222 | 99,049,206 | +11.6 % | 289,199 | 273,926 | -5.3 % |
-| Vectors | CreateInstance | 90,758,969 | 80,755,192 | -11.0 % | 252,799 | 173,447 | -31.4 % |
-| Vectors | Cut | 88,951,859 | 85,440,679 | -3.9 % | 236,613 | 191,647 | -19.0 % |
-| Vectors | Divide | 85,282,766 | 83,924,837 | -1.6 % | 221,550 | 185,544 | -16.3 % |
-| Vectors | Flag | 93,804,318 | 92,495,018 | -1.4 % | 247,246 | 202,046 | -18.3 % |
-| Vectors | Give | 110,456,732 | 117,752,665 | +6.6 % | 308,796 | 285,793 | -7.4 % |
-| Vectors | Pick | 87,076,008 | 84,530,916 | -2.9 % | 228,317 | 186,481 | -18.3 % |
+| Contract | Call | JuLC CPU | Aiken CPU | CPU | JuLC mem | Aiken mem | Mem | Input |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| Branches | CreateInstance | 82,772,680 | 82,270,513 | -0.6 % | 247,995 | 211,429 | -14.7 % | M1VectorsAikenTest#branches_elseIfChains · fb7d1ab80a2d |
+| Branches | Grade | 70,888,996 | 69,008,101 | -2.7 % | 200,568 | 162,372 | -19.0 % | M1VectorsAikenTest#branches_elseIfChains · 6ed826bb32a9 |
+| Branches | Power | 73,774,852 | 71,220,691 | -3.5 % | 212,653 | 171,147 | -19.5 % | M1VectorsAikenTest#branches_elseIfChains · 08383bdc5822 |
+| Branches | Settle | 109,313,237 | 112,238,399 | +2.7 % | 328,521 | 292,944 | -10.8 % | M1VectorsAikenTest#branches_elseIfChains · ffe1a6034582 |
+| Branches | Walk(0) | 71,028,372 | 70,209,631 | -1.2 % | 201,069 | 167,141 | -16.9 % | M1VectorsAikenTest#branches_elseIfChains · 4a0327b13914 |
+| Branches | Walk(40) | 126,365,596 | 165,529,359 | +31.0 % | 430,229 | 505,797 | +17.6 % | M1VectorsAikenTest#branches_elseIfChains · 073be6299c3a |
+| Counter2 | BurnInstance | 17,409,960 | 12,340,726 | -29.1 % | 61,488 | 37,828 | -38.5 % | Dsl2AikenTest#counter_onTheJvmAndOnChain · 8117a7233ba4 |
+| Counter2 | Close | 89,890,835 | 103,676,109 | +15.3 % | 289,365 | 292,133 | +1.0 % | Dsl2AikenTest#counter_onTheJvmAndOnChain · c47a6434b6c3 |
+| Counter2 | CreateInstance | 82,788,680 | 82,590,513 | -0.2 % | 248,095 | 213,429 | -14.0 % | Dsl2AikenTest#counter_onTheJvmAndOnChain · 00636948176e |
+| Counter2 | Increment | 70,433,724 | 69,600,731 | -1.2 % | 195,229 | 164,531 | -15.7 % | Dsl2AikenTest#counter_onTheJvmAndOnChain · 53fc1ea4e9eb |
+| Counter2 | Reset | 71,102,726 | 72,241,791 | +1.6 % | 197,149 | 173,355 | -12.1 % | Dsl2AikenTest#counter_onTheJvmAndOnChain · a719644b0cb1 |
+| Escrow | BurnInstance | 17,553,960 | 12,244,726 | -30.2 % | 62,388 | 37,228 | -40.3 % | EscrowAikenTest#refund_bySeller_beforeDeadline · 50b0c62c83d7 |
+| Escrow | CreateInstance | 99,561,161 | 94,040,935 | -5.5 % | 291,934 | 233,279 | -20.1 % | EscrowAikenTest#open · 158dd075173a |
+| Escrow | Refund | 88,388,154 | 101,890,387 | +15.3 % | 284,622 | 286,732 | +0.7 % | EscrowAikenTest#refund_bySeller_beforeDeadline · daadf8e4e82c |
+| Escrow | Release | 88,175,821 | 101,618,005 | +15.2 % | 283,621 | 285,830 | +0.8 % | EscrowAikenTest#release_byBuyer_paysTheSeller · a193dd79f3b3 |
+| Guards | Check | 69,044,463 | 69,557,333 | +0.7 % | 189,335 | 164,106 | -13.3 % | GuardsAikenTest#untakenArmsAndShortCircuits_doNotRun_onTheJvmOrOnChain · 3675a1e95082 |
+| Guards | CreateInstance | 82,772,680 | 81,742,513 | -1.2 % | 247,995 | 208,129 | -16.1 % | M1VectorsAikenTest#guards_untakenArmsAndShortCircuits · 6c95b35c7c5d |
+| Guards | Set | 68,468,081 | 68,800,103 | +0.5 % | 186,533 | 161,533 | -13.4 % | GuardsAikenTest#untakenArmsAndShortCircuits_doNotRun_onTheJvmOrOnChain · c5220b7a35bb |
+| Oracle | BurnInstance | 17,457,960 | 12,340,726 | -29.3 % | 61,788 | 37,828 | -38.8 % | M1VectorsAikenTest#oracle_initPostClose · 60312b4dc984 |
+| Oracle | Close | 89,435,176 | 103,073,576 | +15.2 % | 287,800 | 289,861 | +0.7 % | M1VectorsAikenTest#oracle_initPostClose · e3a5bdfb9364 |
+| Oracle | CreateInstance | 88,088,236 | 85,904,350 | -2.5 % | 262,248 | 219,890 | -16.2 % | M1VectorsAikenTest#oracle_initPostClose · cf80791e5508 |
+| Oracle | Post | 98,088,826 | 102,022,713 | +4.0 % | 286,174 | 255,723 | -10.6 % | M1VectorsAikenTest#oracle_initPostClose · ea6bb1e084ff |
+| Pledges | BurnInstance | 18,321,960 | 12,596,726 | -31.2 % | 67,188 | 39,428 | -41.3 % | Dsl2AikenTest#pledges_distribute_paysSharesInSourceOrder_andTheRemainder · 28a76fe78493 |
+| Pledges | CreateInstance | 131,639,460 | 122,026,964 | -7.3 % | 386,770 | 303,180 | -21.6 % | Dsl2AikenTest#pledges_init_checksInputs_andHashes · df252d039ade |
+| Pledges | Distribute | 165,536,307 | 217,437,985 | +31.4 % | 540,343 | 636,457 | +17.8 % | Dsl2AikenTest#pledges_distribute_paysSharesInSourceOrder_andTheRemainder · 91ce742df2d8 |
+| Pledges | Pledge | 116,388,417 | 128,371,133 | +10.3 % | 298,695 | 292,683 | -2.0 % | Dsl2AikenTest#pledges_pledge_beforeTheDeadline_storesAnOption · 8a1a17863b61 |
+| Pledges | Reassign | 108,261,650 | 115,213,349 | +6.4 % | 284,404 | 253,109 | -11.0 % | Dsl2AikenTest#pledges_reassign_comparesRecordsByValue_onBothSides · 2e6294cf4386 |
+| Pledges | SetBacker | 97,830,717 | 105,869,886 | +8.2 % | 237,992 | 229,506 | -3.6 % | Dsl2AikenTest#pledges_setBacker_takesAnOptionInTheRedeemer · e9309e701e4e |
+| Vault | BurnInstance | 17,505,960 | 12,404,726 | -29.1 % | 62,088 | 38,228 | -38.4 % | VaultAikenTest#close_afterUnlock · d10b9c3c7ffa |
+| Vault | Close | 93,416,214 | 109,514,678 | +17.2 % | 300,612 | 310,992 | +3.5 % | VaultAikenTest#close_afterUnlock · b6ee0956d881 |
+| Vault | CreateInstance | 88,848,087 | 86,664,201 | -2.5 % | 264,540 | 222,182 | -16.0 % | VaultAikenTest#open_withFirstDeposit · 035f16f9a6d6 |
+| Vault | Deposit | 94,761,620 | 99,776,026 | +5.3 % | 273,941 | 249,304 | -9.0 % | VaultAikenTest#deposit_byAnyone · bb7895af688f |
+| Vault | Withdraw | 134,060,533 | 146,931,710 | +9.6 % | 403,679 | 390,252 | -3.3 % | VaultAikenTest#withdraw_afterUnlock · 79c6a23b8cbb |
+| Vectors | BurnInstance | 17,409,960 | 12,308,726 | -29.3 % | 61,488 | 37,628 | -38.8 % | M1VectorsAikenTest#vectors_booleanCollections_payments_andDestroy · c49df899bd97 |
+| Vectors | Close | 88,753,222 | 106,028,367 | +19.5 % | 289,199 | 303,108 | +4.8 % | M1VectorsAikenTest#vectors_booleanCollections_payments_andDestroy · 339933ea959d |
+| Vectors | CreateInstance | 90,758,969 | 90,097,233 | -0.7 % | 252,799 | 215,777 | -14.6 % | M1VectorsAikenTest#vectors_bytesAtTheirDomainEdges · 3079191c3078 |
+| Vectors | Cut | 88,951,859 | 89,557,876 | +0.7 % | 236,613 | 208,109 | -12.0 % | M1VectorsAikenTest#vectors_bytesAtTheirDomainEdges · 6082aff2cf43 |
+| Vectors | Divide | 85,282,766 | 88,042,034 | +3.2 % | 221,550 | 202,006 | -8.8 % | M1VectorsAikenTest#vectors_integerSigns · e9d6e6225f53 |
+| Vectors | Flag | 88,084,736 | 90,509,524 | +2.8 % | 230,287 | 206,720 | -10.2 % | M1VectorsAikenTest#vectors_booleanCollections_payments_andDestroy · ac6134c3c1a9 |
+| Vectors | Give | 84,143,887 | 87,775,129 | +4.3 % | 227,082 | 207,573 | -8.6 % | M1VectorsAikenTest#vectors_booleanCollections_payments_andDestroy · 4bcca58767db |
+| Vectors | Pick | 87,076,233 | 88,648,113 | +1.8 % | 228,317 | 202,943 | -11.1 % | M1VectorsAikenTest#vectors_anArgumentEqualToTheOwnPolicy_isNotRewritten · 72356e1a602b |
 
-Every call costs less memory on Aiken except two (`walk`, `distribute`); 14 of the 40 calls cost more CPU. Against the
-previous measurement (#242 r1) a spend costs about 10.6 million CPU units more on Aiken, a create about 5.5 million and
-a burn 0.2 million, from the strict list reads above (#238 r5, r6): the inputs, the outputs and the token maps are read whole, as JuLC reads them, where Aiken's
-`list.any` stopped at the first match. The calls that pay (`close`, `refund`, `release`, `withdraw`, `settle`, `give`,
-`distribute`) grew most (17 to 41 million): `payout.paid` reads every output for every payout and decodes each output's credential and
+Of the 41 calls, 23 cost more CPU on Aiken and 8 more memory (`Walk(40)`, `distribute`, and the six destroys and
+refunds that pay: `close`, `refund`, `release`). Every call carries its require keys (D7: about 48,000 CPU and 300
+memory units against `-t silent`). The rest of the growth since the previous table comes from the processor changes
+merged since (#238 r7 to r10: every check computed where JuLC computes it, the send freshness loop strict): the calls
+that pay grew most, as `payout.paid` reads every output for every payout and decodes each output's credential and
 datum, as JuLC's `paysKey` and `taggedWith` do. The JuLC figures did not move. Correctness comes first here: a cheaper
 read that skipped an output JuLC refuses would let Aiken accept a transaction JuLC refuses.
 
-- **Branches `walk`** (+27.8 % CPU, +13.9 % memory; +173 % CPU before #229 r4). `steps` is a recursive nine-branch `if`
-  chain. The emitter's evaluation-order forcing (#229 r1) binds and forces each level of the chain. Since #229 r4 a
-  forced binding that is its block's value is emitted as the value (budget parity), which removed most of the cost;
-  what is left is the forcing of the other levels, plus the strict reads.
-- **Pledges `distribute`** (+33.0 % CPU, +15.6 % memory). It loops over the shares and pays each one, so `payout.paid`
+- **Branches `walk`** (`Walk(40)`: +31.0 % CPU, +17.6 % memory). `steps` is a recursive nine-branch `if` chain, and the
+  emitter's evaluation-order forcing binds and forces each level of the chain (a forced binding that is its block's
+  value is emitted as the value since #229 r4), plus the strict reads.
+- **Pledges `distribute`** (+31.4 % CPU, +17.8 % memory). It loops over the shares and pays each one, so `payout.paid`
   reads every output once per share. The cause beyond that has not been investigated yet.
 
 The test writes the tables again on every run to `build/aiken-parity/measurements.md`.
