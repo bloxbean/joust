@@ -123,10 +123,11 @@ class AikenBackendEndToEndTest {
             assertEquals(v.hash(), java.util.HexFormat.of().formatHex(script.getScriptHash()));
         }
 
-        // The description says which backend built the script, and nothing about the script itself.
+        // The description says which backend built the script, and the hash of the unapplied script it built (#230 final
+        // pass D38): a runtime given the description and a script uses the script only when it has that hash.
         Map<String, Object> desc = Json.object(Files.readString(out.resolve("META-INF/joust/t.aiken.Counter2.json")));
         @SuppressWarnings("unchecked") var xj = (Map<String, Object>) desc.get("x-joust");
-        assertEquals(Map.of("backend", "aiken"), xj.get("onchain"));
+        assertEquals(Map.of("backend", "aiken", "scriptHash", v.hash()), xj.get("onchain"));
 
         // I3: the checks the Aiken validator emits equal, as sets, those the JuLC validator records, arm by arm.
         assertCheckParity(b, "Counter2");

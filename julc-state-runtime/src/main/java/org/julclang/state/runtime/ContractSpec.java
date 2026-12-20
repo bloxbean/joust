@@ -13,11 +13,15 @@ package org.julclang.state.runtime;
  * @param scriptCborHex  the compiled script itself, for a contract known only by its description (ADR-0015 D4): then
  *                       {@code validatorClass} is null and {@code stateClass} is {@code PlutusData}
  * @param keyed          its keyed types (ADR-0016), in declaration order; empty for most contracts
+ * @param onchain        the on-chain backend that built the script ({@link #AIKEN}), or null (JuLC)
+ * @param scriptHash     the hash its build gave the unapplied script (a described Aiken contract's
+ *                       {@code x-joust.onchain.scriptHash}), or null; when given, the script must have it (ADR-0026 D3a)
  * @param <S>            the state type
  */
 public record ContractSpec<S>(String name, Class<?> validatorClass, Class<S> stateClass, long minAda,
                               int maxDatumBytes, long maxValidityMs, boolean stakeSelf, String scriptCborHex,
-                              java.util.List<Integer> mapFields, java.util.List<KeyedType<?>> keyed, String onchain) {
+                              java.util.List<Integer> mapFields, java.util.List<KeyedType<?>> keyed, String onchain,
+                              String scriptHash) {
 
     /** The on-chain backend that built an Aiken contract's script ({@link #onchain}; null: JuLC). */
     public static final String AIKEN = "aiken";
@@ -28,6 +32,13 @@ public record ContractSpec<S>(String name, Class<?> validatorClass, Class<S> sta
         this(name, validatorClass, stateClass, minAda, maxDatumBytes, maxValidityMs, stakeSelf, scriptCborHex, mapFields, keyed, null);
     }
 
+    public ContractSpec(String name, Class<?> validatorClass, Class<S> stateClass, long minAda, int maxDatumBytes,
+                        long maxValidityMs, boolean stakeSelf, String scriptCborHex, java.util.List<Integer> mapFields,
+                        java.util.List<KeyedType<?>> keyed, String onchain) {
+        this(name, validatorClass, stateClass, minAda, maxDatumBytes, maxValidityMs, stakeSelf, scriptCborHex, mapFields, keyed,
+                onchain, null);
+    }
+
     /**
      * This contract with its script built by the on-chain backend {@code backend} (ADR-0026 D3a; the generated client of a
      * contract annotated {@code @OnchainBinding} says {@code "aiken"}): its script is then loaded only when the pin the
@@ -35,7 +46,17 @@ public record ContractSpec<S>(String name, Class<?> validatorClass, Class<S> sta
      */
     public ContractSpec<S> onchain(String backend) {
         return new ContractSpec<>(name, validatorClass, stateClass, minAda, maxDatumBytes, maxValidityMs, stakeSelf, scriptCborHex,
-                mapFields, keyed, backend);
+                mapFields, keyed, backend, scriptHash);
+    }
+
+    /**
+     * This contract with the hash its build gave the unapplied script (#230 final pass D38): a described Aiken contract's
+     * {@code x-joust.onchain.scriptHash}. The given script is then used only when it has this hash
+     * ({@link StateContractHandle#unappliedScript}).
+     */
+    public ContractSpec<S> scriptHash(String hash) {
+        return new ContractSpec<>(name, validatorClass, stateClass, minAda, maxDatumBytes, maxValidityMs, stakeSelf, scriptCborHex,
+                mapFields, keyed, onchain, hash);
     }
 
     /** Whether this contract's script was built by the Aiken backend. */

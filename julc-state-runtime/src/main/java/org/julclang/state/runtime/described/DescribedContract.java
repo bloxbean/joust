@@ -89,15 +89,47 @@ public final class DescribedContract {
         }
         // Absent in a description means the default limit, an hour (StateContract.maxValidityMs).
         long maxValidityMs = x.has("maxValidityMs") ? Long.parseLong(x.get("maxValidityMs").asText()) : 3_600_000L;
-        this.spec = keyed.isEmpty()
+        ContractSpec<PlutusData> described = keyed.isEmpty()
                 ? ContractSpec.described(x.get("contract").asText(), scriptCborHex, x.get("minAda").asLong(),
                         x.get("maxDatumBytes").asInt(), maxValidityMs, x.path("stakeSelf").asBoolean(),
                         mapFields(refKey(x.get("state"))))
                 : ContractSpec.described(x.get("contract").asText(), scriptCborHex, x.get("minAda").asLong(),
                         x.get("maxDatumBytes").asInt(), maxValidityMs, x.path("stakeSelf").asBoolean(),
                         mapFields(refKey(x.get("state"))), List.copyOf(keyed.values()));
+        this.spec = onchain(described, x, scriptCborHex);
         // Every evaluation's inputs are checked against the declared types first (ADR-0020 S15).
         this.fn = new TransitionInputs(description, fn);
+    }
+
+    /**
+     * ADR-0026 D3a (#230 final pass D38): {@code spec} with the on-chain backend the description names
+     * ({@code x-joust.onchain.backend}) and the hash its build gave the script ({@code x-joust.onchain.scriptHash}). A script
+     * built by Aiken is used only with that hash: the given script is checked against it here, before anything runs, and
+     * again wherever the runtime reads it ({@link StateContractHandle#unappliedScript}). An entry that names no backend, or
+     * one that is not text, is refused rather than read as JuLC.
+     */
+    private ContractSpec<PlutusData> onchain(ContractSpec<PlutusData> spec, JsonNode x, String scriptCborHex) {
+        if (!x.has("onchain")) return spec;
+        JsonNode onchain = x.get("onchain");
+        JsonNode backend = onchain.path("backend"), hash = onchain.path("scriptHash");
+        if (!onchain.isObject() || !backend.isTextual()) {
+            throw new BadCall(name + ": the description's x-joust.onchain names no backend");
+        }
+        if (!hash.isMissingNode() && !(hash.isTextual() && isScriptHash(hash.asText()))) {
+            throw new BadCall(name + ": the description's x-joust.onchain.scriptHash is not a script hash (56 lowercase hex digits)");
+        }
+        ContractSpec<PlutusData> s = spec.onchain(backend.asText()).scriptHash(hash.isTextual() ? hash.asText() : null);
+        StateContractHandle.unappliedScript(s);   // refuses a script its build does not vouch for, now
+        return s;
+    }
+
+    private static boolean isScriptHash(String s) {
+        if (s.length() != 56) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return false;
+        }
+        return true;
     }
 
     /** The contract's fully qualified name (the description's title). */

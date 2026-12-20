@@ -9,6 +9,7 @@ import org.julclang.state.aiken.ScriptHandOff;
 import org.julclang.state.processor.gen.AikenBindingReader;
 import org.julclang.state.processor.gen.AikenValidatorGenerator;
 import org.julclang.state.processor.gen.AikenWireCheck;
+import org.julclang.state.processor.gen.DescriptionWriter;
 import org.julclang.state.processor.gen.ValidatorGenerator;
 import org.julclang.state.processor.ir.ContractIR;
 
@@ -378,7 +379,7 @@ final class AikenBackend {
                 }
                 for (String p : handOff.resourcePaths()) resource(p, handOff.json(), q.origin());
                 resource(BuildRecord.resourcePath(q.ir().packageName(), q.ir().name()), record.json(), q.origin());
-                pin(q.holder(), v.hash(), q.origin());
+                if (pin(q.holder(), v.hash(), q.origin())) describe(q, v.hash());
             }
             ok = !failed;
         } catch (AikenException e) {
@@ -439,11 +440,11 @@ final class AikenBackend {
      * hash, written in the same step as the script. The runtime loads an Aiken contract's script only when the pin,
      * beside the holder, names the hash of the script it read.
      */
-    private void pin(String holder, String hash, Element origin) {
+    private boolean pin(String holder, String hash, Element origin) {
         if (hash == null || !hash.matches("[0-9a-f]{56}")) {
             failed = true;
             env.getMessager().printMessage(Diagnostic.Kind.ERROR, "JOUST: the Aiken build gave " + holder + " no script hash", origin);
-            return;
+            return false;
         }
         int dot = holder.lastIndexOf('.');
         String pkg = dot < 0 ? "" : holder.substring(0, dot), simple = holder.substring(dot + 1) + PIN_SUFFIX;
@@ -459,7 +460,27 @@ final class AikenBackend {
         } catch (IOException e) {
             failed = true;
             env.getMessager().printMessage(Diagnostic.Kind.ERROR, "JOUST could not write " + holder + PIN_SUFFIX + ": " + e, origin);
+            return false;
         }
+        return true;
+    }
+
+    /**
+     * {@code q}'s description, written with its script (#230 final pass D38): {@code x-joust.onchain.scriptHash} is the
+     * unapplied script's hash, which a runtime given the description and a script compares with that script's
+     * ({@code DescribedContract}), so a description built by Aiken never runs with another backend's script.
+     */
+    private void describe(Queued q, String hash) {
+        String json;
+        try {
+            json = DescriptionWriter.withScriptHash(q.description(), hash);
+        } catch (RuntimeException e) {
+            failed = true;
+            env.getMessager().printMessage(Diagnostic.Kind.ERROR, "JOUST could not describe " + q.ir().name() + ": " + e.getMessage(),
+                    q.origin());
+            return;
+        }
+        resource(JoustProcessor.descriptionPath(q.ir().packageName(), q.ir().name()), json, q.origin());
     }
 
     private void resource(String path, String text, Element origin) {
