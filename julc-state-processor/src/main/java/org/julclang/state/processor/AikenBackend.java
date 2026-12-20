@@ -472,7 +472,7 @@ final class AikenBackend {
                         rec.joustVersion(), rec.supportTreeHash(), rec.traceLevel(), v.hash());
                 try {
                     AikenWireCheck.check(r.blueprint(), q.validator().blueprintName(), q.description(), q.binding(),
-                            q.validator().lifecycle(), q.validator().calls());
+                            q.validator().lifecycle(), q.validator().calls(), q.validator().types());
                 } catch (AikenException e) {
                     error(q.origin(), e.code(), message(e) + " (project kept in " + dir + ")");
                     continue;

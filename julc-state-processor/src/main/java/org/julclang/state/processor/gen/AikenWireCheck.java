@@ -121,14 +121,21 @@ public final class AikenWireCheck {
      * {@code descriptionJson} (validators titled {@code <Name>Validator.mint} and {@code .spend}), the binding, and the
      * validator-owned constructors the generator declared ({@link AikenValidatorGenerator.Output}).
      */
-    @SuppressWarnings("unchecked")
     public static void check(Blueprint blueprint, String validator, String descriptionJson, AikenBindingReader.Binding binding,
                              List<OwnedCtor> lifecycle, List<OwnedCtor> calls) {
+        check(blueprint, validator, descriptionJson, binding, lifecycle, calls, Map.of());
+    }
+
+    /** As above, with the validator's other own types ({@code types}: ADR-0004's {@code Intent}, {@code IntentCall}). */
+    @SuppressWarnings("unchecked")
+    public static void check(Blueprint blueprint, String validator, String descriptionJson, AikenBindingReader.Binding binding,
+                             List<OwnedCtor> lifecycle, List<OwnedCtor> calls, Map<String, List<OwnedCtor>> types) {
         Map<String, Object> desc = Json.object(descriptionJson);
         var w = new AikenWireCheck(binding, validator.substring(0, validator.indexOf('.')),
                 (Map<String, Object>) desc.getOrDefault("definitions", Map.of()), blueprint.definitions());
         w.owned.put("Lifecycle", lifecycle);
         w.owned.put("Calls", calls);
+        types.forEach(w.owned::put);
         var descHandlers = new LinkedHashMap<String, Map<String, Object>>();
         for (Object o : (List<Object>) desc.get("validators")) {
             var v = (Map<String, Object>) o;

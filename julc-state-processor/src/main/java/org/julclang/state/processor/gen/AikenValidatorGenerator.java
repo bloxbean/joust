@@ -63,9 +63,11 @@ public final class AikenValidatorGenerator {
      * @param emitted   per arm, the identifiers of the checks it emitted (the recorded ones, as a set, I3)
      * @param lifecycle the constructors of {@code Lifecycle} it declared, by index (for the wire check, I1)
      * @param calls     the constructors of {@code Calls} it declared, by index
+     * @param types     the other validator-owned types it declared (ADR-0004: {@code Intent}, {@code IntentCall}), by name
      */
     public record Output(String name, String path, String source, Map<String, List<String>> emitted,
-                         List<AikenWireCheck.OwnedCtor> lifecycle, List<AikenWireCheck.OwnedCtor> calls, String validator) {
+                         List<AikenWireCheck.OwnedCtor> lifecycle, List<AikenWireCheck.OwnedCtor> calls, String validator,
+                         Map<String, List<AikenWireCheck.OwnedCtor>> types) {
         /** The blueprint name of the validator ({@code counter2.counter2}; {@code effects.effects_validator}, see {@link #validatorId}). */
         public String blueprintName() {
             return name + "." + validator;
@@ -80,7 +82,7 @@ public final class AikenValidatorGenerator {
      */
     static final Set<String> MODULE_NAMES = Set.of("builtin", "address", "assets", "transaction", "auth", "context", "debug", "effects",
             "funds", "instance", "payout", "reads", "value", "types", "transitions", "min_ada", "max_datum_bytes", "max_validity_ms",
-            "joust_verifiers", "output_verifier", "params", "self", "policy", "redeemer", "own_ref", "objects", "purposes");
+            "joust_verifiers", "output_verifier", "params", "self", "policy", "redeemer", "own_ref", "objects", "purposes", "intents");
 
     /** The validator's identifier in its module: the module's name, unless it is one of {@link #MODULE_NAMES} ({@code <name>_validator}). */
     static String validatorId(String name) {
@@ -208,8 +210,8 @@ public final class AikenValidatorGenerator {
         ti.put("validAfter", ok("after:<field>"));
         ti.put("validBefore", ok("before:<field>"));
         ti.put("shared", ok("sharedState (objects.shared_state), the transition's argument of role shared"));
-        ti.put("batched", refused("batched intents (@Batched)", FALSE));
-        ti.put("batchOnly", refused("batched intents (@Batched(only))", FALSE));
+        ti.put("batched", ok("the intent call (IntentCall), j__step and the batch fold (j__batch)"));
+        ti.put("batchOnly", ok("no direct-call constructor in Calls (ContractIR.spendTransitions)"));
         ti.put("hasFunds", ok("funds (ADR-0007): the Funds argument, the asset-aware arm (lifecycle token, settlement)"));
         ti.put("resultPayouts", ok("payouts:result"));
         ti.put("resultSends", ok("sends:result (the output registry's claims, effects.sends_claimed)"));
@@ -236,7 +238,7 @@ public final class AikenValidatorGenerator {
         var pi = new LinkedHashMap<String, Rule>();
         pi.put("name", ok("the redeemer field"));
         pi.put("type", ok("Java type text, never read: the Aiken type is the binding's"));
-        pi.put("kind", refused("MerkleMap (BigMap) state", v -> v == ParamIR.TypeKind.INTEGER || v == ParamIR.TypeKind.BYTES
+        pi.put("kind", refused("MerkleMap (BigMap) state, ADR-0026 M4,", v -> v == ParamIR.TypeKind.INTEGER || v == ParamIR.TypeKind.BYTES
                 || v == ParamIR.TypeKind.BOOLEAN || v == ParamIR.TypeKind.STRING || v == ParamIR.TypeKind.OTHER));
         m.put(ParamIR.class, pi);
 
@@ -342,6 +344,7 @@ public final class AikenValidatorGenerator {
         var out = new ArrayList<String>(List.of(CREATE, BURN));
         if (c.hasMints()) out.add(BY_ACTION);
         if (c.migrate() != null) out.add(ADOPT);
+        if (c.hasBatched()) out.addAll(List.of(CREATE_INTENT, BATCH, IN_BATCH, CANCEL_INTENT));
         for (TransitionIR t : c.ownedInits()) out.add("mint:" + t.variant());
         for (TransitionIR t : c.spendTransitions()) out.add("spend:" + t.variant());
         for (TransitionIR t : c.ownedSpendTransitions()) out.add("spend:" + t.variant());
@@ -358,6 +361,11 @@ public final class AikenValidatorGenerator {
         if (arm.equals(BURN)) return List.of("onlyBurns");
         if (arm.equals(BY_ACTION)) return List.of("byAction");
         if (arm.equals(ADOPT)) return adoptCore(c);
+        // ADR-0004: each batch arm is one JuLC function, recorded as one check (its conjuncts are untraced).
+        if (arm.equals(CREATE_INTENT)) return List.of("createIntent");
+        if (arm.equals(BATCH)) return List.of("batch");
+        if (arm.equals(IN_BATCH)) return List.of("inBatch");
+        if (arm.equals(CANCEL_INTENT)) return List.of("cancelIntent");
         if (arm.startsWith("purpose:")) return purposeCore(c, arm.substring(8));
         for (TransitionIR t : c.ownedInits()) {
             if (arm.equals("mint:" + t.variant())) {
@@ -578,7 +586,8 @@ public final class AikenValidatorGenerator {
             "check:amountOk", "check:ctxOk", "check:quorum", "check:allocated", "check:sent", "check:allowed", "check:any", "check:all",
             "ownedInit", "check:seedSpent", "check:mintOk", "check:underInstance", "check:shapeOk", "check:datumOk", "check:valueOk",
             "kind:object", "sharedState", "datum:holding", "datum:into", "into", "admittedBy", "arrivingValue", "arrives",
-            "adopt", "check:priorOk", "check:priorBurned", "check:addressOk", "seedNotPrior", "migrated");
+            "adopt", "check:priorOk", "check:priorBurned", "check:addressOk", "seedNotPrior", "migrated",
+            "createIntent", "batch", "inBatch", "cancelIntent");
     private static final List<String> ROLE_PREFIXES = List.of("ctxValid:", "exactValue:", "continues:", "allocated:", "run:", "signed:",
             "after:", "before:", "reads:", "quorum:", "authorized:", "invariant:", "quorumShape:", "paramsQuorum:", "valueExact:",
             "settle:", "sends:", "mint:", "accepted:", "deposits:", "receives:", "check:authorized_", "tag:");
@@ -597,6 +606,10 @@ public final class AikenValidatorGenerator {
     static final String BURN = "mint:BurnInstance";
     static final String BY_ACTION = "mint:ByAction";
     static final String ADOPT = "mint:Adopt";
+    static final String CREATE_INTENT = "mint:CreateIntent";
+    static final String BATCH = "spend:Batch";
+    static final String IN_BATCH = "spend:InBatch";
+    static final String CANCEL_INTENT = "spend:CancelIntent";
 
     /** Refuses a recorded list whose arms are not exactly the contract's, or that lacks a core check (internal errors). */
     private void checkRecorded() {
@@ -680,7 +693,7 @@ public final class AikenValidatorGenerator {
             throw new AikenException(UNSUPPORTED, "owned objects in an asset-aware contract (" + c.name() + ") are not supported by the"
                     + " Aiken backend yet; build with onchain = julc");
         }
-        if (spend.isEmpty()) {
+        if (spend.isEmpty() && !c.hasBatched()) {
             // Without a spend handler the state's type is not in the blueprint, and the wire check (I1) could not see it.
             throw new AikenException(UNSUPPORTED, "a contract without actions or destroys (" + c.name() + ") is not supported by the"
                     + " Aiken backend yet; build with onchain = julc");
@@ -697,6 +710,16 @@ public final class AikenValidatorGenerator {
             if (taken.contains(initCtor(t))) {
                 throw new AikenException(UNSUPPORTED, "the Aiken redeemer constructor " + initCtor(t) + " of " + t.method() + " collides"
                         + " with a type of " + c.name() + "; rename one, or build with onchain = julc");
+            }
+        }
+        if (c.hasBatched()) {
+            var names = new ArrayList<String>(List.of("CreateIntent", "Intent", "IntentCall", "Batch", "InBatch", "CancelIntent"));
+            for (TransitionIR t : c.batched()) names.add(t.intentVariant());
+            for (String n : names) {
+                if (taken.contains(n)) {
+                    throw new AikenException(UNSUPPORTED, "the Aiken intent type or constructor " + n + " collides with a type of " + c.name()
+                            + "; rename it, or build with onchain = julc");
+                }
             }
         }
         if (c.migrate() != null && taken.contains("Adopt")) {
@@ -727,6 +750,7 @@ public final class AikenValidatorGenerator {
             fs.addAll(fieldDecls(t));
             types.append("  ").append(initCtor(t)).append(" { ").append(String.join(", ", fs)).append(" }\n");
         }
+        if (c.hasBatched()) types.append("  CreateIntent { seed: OutputReference, intent: Intent }\n");
         if (c.hasMints()) types.append("  ByAction { by: OutputReference }\n");
         if (c.migrate() != null) {
             // ADR-0011 D4: adopts an instance of the previous version; the seed is its state UTxO, whose token burns.
@@ -759,7 +783,12 @@ public final class AikenValidatorGenerator {
             if (!fs.isEmpty()) types.append(" { ").append(String.join(", ", fs)).append(" }");
             types.append("\n");
         }
+        if (c.hasBatched()) {
+            // ADR-0004 D3: after every action and destroy, in ValidatorGenerator's order.
+            types.append("  Batch { valid_from: Int, valid_to: Int }\n  InBatch\n  CancelIntent\n");
+        }
         types.append("}\n\n");
+        if (c.hasBatched()) types.append(intentTypes());
         var withdraw = c.purpose("WITHDRAW").orElse(null);
         if (withdraw != null) {
             var fs = new ArrayList<String>(List.of("marker: Int", "amount: Int"));
@@ -780,6 +809,7 @@ public final class AikenValidatorGenerator {
         body.append(indent(createArm(init), 6));
         body.append("      BurnInstance -> {\n").append(indent(burnArm(), 8)).append("      }\n");
         for (TransitionIR t : c.ownedInits()) body.append(indent(createObjectArm(t), 6));
+        if (c.hasBatched()) body.append(indent(createIntentArm(), 6));
         if (c.hasMints()) body.append("      ByAction { by } -> {\n").append(indent(byActionArm(), 8)).append("      }\n");
         if (c.migrate() != null) body.append(indent(adoptArm(c.migrate()), 6));
         body.append("    }\n  }\n\n");
@@ -828,6 +858,7 @@ public final class AikenValidatorGenerator {
                     .append("const output_verifier: ByteArray =\n  #\"").append(MapVerifierInfo.hashHex("OutputVerifier")).append("\"\n\n");
         }
         if (used.contains("j__settle")) consts.append(settleFn());
+        if (used.contains("j__batch")) consts.append(batchFns());
         if (used.contains("j__bool")) {
             consts.append("/// True, after the Bool `b` is evaluated: a check expected with it is computed where it is written, at the cost of\n")
                     .append("/// one builtin, as the JuLC validator computes its locals (I8 order).\n")
@@ -872,14 +903,39 @@ public final class AikenValidatorGenerator {
             fs.addAll(owned(t, false));
             lifecycle.add(new AikenWireCheck.OwnedCtor(t.variant(), initCtor(t), List.copyOf(fs)));
         }
+        if (c.hasBatched()) {
+            lifecycle.add(new AikenWireCheck.OwnedCtor("CreateIntent", "CreateIntent", List.of(new AikenWireCheck.OwnedField("seed", "seed",
+                    "OutputReference"), new AikenWireCheck.OwnedField("intent", "intent", "Intent"))));
+        }
         if (c.hasMints()) {
             lifecycle.add(new AikenWireCheck.OwnedCtor("ByAction", "ByAction", List.of(new AikenWireCheck.OwnedField("by", "by", "OutputReference"))));
         }
         if (c.migrate() != null) lifecycle.add(new AikenWireCheck.OwnedCtor("Adopt", "Adopt", owned(c.migrate(), true)));
         var calls = new ArrayList<AikenWireCheck.OwnedCtor>();
         for (TransitionIR t : spend) calls.add(new AikenWireCheck.OwnedCtor(t.variant(), ctor(t), owned(t, false)));
+        var extra = new LinkedHashMap<String, List<AikenWireCheck.OwnedCtor>>();
+        if (c.hasBatched()) {
+            calls.add(new AikenWireCheck.OwnedCtor("Batch", "Batch", List.of(new AikenWireCheck.OwnedField("validFrom", "valid_from", "Int"),
+                    new AikenWireCheck.OwnedField("validTo", "valid_to", "Int"))));
+            calls.add(new AikenWireCheck.OwnedCtor("InBatch", "InBatch", List.of()));
+            calls.add(new AikenWireCheck.OwnedCtor("CancelIntent", "CancelIntent", List.of()));
+            extra.put("Intent", List.of(new AikenWireCheck.OwnedCtor("Intent", "Intent", List.of(
+                    new AikenWireCheck.OwnedField("instance", "instance", "ByteArray"), new AikenWireCheck.OwnedField("owner", "owner", "ByteArray"),
+                    new AikenWireCheck.OwnedField("refund", "refund", "Address"), new AikenWireCheck.OwnedField("deadline", "deadline", "Int"),
+                    new AikenWireCheck.OwnedField("received", "received", "Int"), new AikenWireCheck.OwnedField("call", "call", "IntentCall")))));
+            var ic = new ArrayList<AikenWireCheck.OwnedCtor>();
+            for (TransitionIR t : c.batched()) {
+                var fs = new ArrayList<AikenWireCheck.OwnedField>();
+                for (ParamIR p : t.params()) {
+                    var bp = param(t, p.name());
+                    fs.add(new AikenWireCheck.OwnedField(p.name(), label(bp), bp.type()));
+                }
+                ic.add(new AikenWireCheck.OwnedCtor(t.intentVariant(), t.intentVariant(), List.copyOf(fs)));
+            }
+            extra.put("IntentCall", List.copyOf(ic));
+        }
         return new Output(name, "validators/" + name + ".ak", out.toString(), Collections.unmodifiableMap(em), List.copyOf(lifecycle),
-                List.copyOf(calls), validatorId(name));
+                List.copyOf(calls), validatorId(name), Collections.unmodifiableMap(extra));
     }
 
     /** A redeemer constructor's fields as declared: {@code seed} (create), the arguments, then {@code ctx}. */
@@ -1588,6 +1644,199 @@ public final class AikenValidatorGenerator {
         return "purposes.migrated(self, own_ref, " + path(arm, id, t.migrateTo()) + ", " + kept + ")";
     }
 
+    // ---- batched intents (ADR-0004): ValidatorGenerator's batch()
+    //
+    // JuLC records each batch arm as one check (createIntent, batch, inBatch, cancelIntent): their conjunctions are plain
+    // `&&`, untraced, so only the verdict and the traces of the batched actions' requires are observable. Every local the
+    // JuLC function computes that can fail (an output, an inline datum, a field, a step, a redeemer lookup) is computed
+    // here too, in its order.
+
+    /** The batched actions' intent types (ADR-0004 D2): IntentCall (one constructor per batched action) and Intent. */
+    private String intentTypes() {
+        var sb = new StringBuilder();
+        sb.append("/// The batched action an intent asks for, with its arguments (").append(c.validatorName()).append(".IntentCall).\n");
+        sb.append("pub type IntentCall {\n");
+        for (TransitionIR t : c.batched()) {
+            var fs = new ArrayList<String>();
+            for (ParamIR p : t.params()) {
+                var bp = param(t, p.name());
+                fs.add(label(bp) + ": " + type(bp.type()));
+            }
+            sb.append("  ").append(t.intentVariant()).append(fs.isEmpty() ? "" : " { " + String.join(", ", fs) + " }").append("\n");
+        }
+        sb.append("}\n\n");
+        sb.append("/// An intent's datum (").append(c.validatorName()).append(".Intent, ADR-0004 D2).\n");
+        sb.append("pub type Intent {\n  instance: ByteArray,\n  owner: ByteArray,\n  refund: Address,\n  deadline: Int,\n  received: Int,\n")
+                .append("  call: IntentCall,\n}\n\n");
+        return sb.toString();
+    }
+
+    /** The constructor tag of Batch in Calls: after every action and destroy (ValidatorGenerator's batchTag). */
+    private long batchTag() {
+        return c.spendTransitions().size() + c.ownedSpendTransitions().size();
+    }
+
+    /**
+     * {@code CreateIntent { seed, intent } -> { … }} (ValidatorGenerator's createIntent, I22): signed by its owner, under a
+     * 32-byte instance id, its exact output and datum, at least its payment and the deposit; received is zero unless the
+     * action is payable.
+     */
+    private String createIntentArm() {
+        Arm a = new Arm(CREATE_INTENT);
+        ValidatorGenerator.Check ch = null;
+        for (var x : recordedFor(CREATE_INTENT)) {
+            if (!x.id().equals("createIntent")) throw noTwin(CREATE_INTENT, x.id());
+            ch = x;
+        }
+        if (ch == null) throw noTwin(CREATE_INTENT, "createIntent");
+        used.add("j__batch");
+        a.stmts.add("let id = intents.intent_id(seed)");
+        a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
+        a.stmts.add("let intent_data: Data = intent");
+        a.conj(ch, "instance.seed_consumed(self.inputs, seed)", false);
+        a.conj(ch, "instance.mints_exactly_one(self.mint, policy, id)", false);
+        a.conj(ch, "instance.is_instance_token(intent.instance)", false);
+        a.conj(ch, "builtin.length_of_bytearray(intent.owner) == 28 && context.signed_by(self, intent.owner)", false);
+        a.conj(ch, "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf()) + ") && output.reference_script == None", false);
+        // As JuLC's OutputLib.getInlineDatum: an output without an inline datum fails rather than answering False.
+        a.conj(ch, "instance.inline_datum(output) == intent_data && instance.datum_fits(intent_data, " + k("max_datum_bytes") + ")", true);
+        a.stmts.add("let lovelace__ = assets.lovelace_of(output.value)");
+        a.conj(ch, "instance.exact_value(output.value, policy, id, lovelace__) && lovelace__ >= intent.received + intents.intent_deposit", false);
+        a.conj(ch, "if j__payable(intent.call) {\n  intent.received >= 0\n} else {\n  intent.received == 0\n}", false);
+        return "CreateIntent { seed, intent } -> {\n" + indent(a.body(), 2) + "}\n";
+    }
+
+    /** The spend clause of a batch redeemer: its constructor pattern, guard and body (ADR-0004 D3). */
+    private record BatchClause(String head, String guard, String body) {}
+
+    private List<BatchClause> batchClauses() {
+        var out = new ArrayList<BatchClause>();
+        Arm batch = new Arm(BATCH);
+        for (var ch : recordedFor(BATCH)) {
+            if (!ch.id().equals("batch")) throw noTwin(BATCH, ch.id());
+            used.add("j__batch");
+            batch.conj(ch, "j__batch(self, own, policy, id, current, r__valid_from, r__valid_to)", false);
+        }
+        out.add(new BatchClause("Batch { valid_from: r__valid_from, valid_to: r__valid_to }", "instance.is_instance_token(id)",
+                "expect current: State = instance.inline_datum(own.output)\n" + batch.body()));
+        Arm in = new Arm(IN_BATCH);
+        for (var ch : recordedFor(IN_BATCH)) {
+            if (!ch.id().equals("inBatch")) throw noTwin(IN_BATCH, ch.id());
+            // I23: the intent's instance is spent here with Batch, which applies it.
+            in.conj(ch, "intents.in_batch(self, policy, intents.instance_of(instance.inline_datum(own.output)), " + batchTag() + ", "
+                    + bool(c.stakeSelf()) + ")", false);
+        }
+        out.add(new BatchClause("InBatch", "intents.is_intent_token(id)", in.body()));
+        Arm cancel = new Arm(CANCEL_INTENT);
+        for (var ch : recordedFor(CANCEL_INTENT)) {
+            if (!ch.id().equals("cancelIntent")) throw noTwin(CANCEL_INTENT, ch.id());
+            // I23: the owner signs and the intent token burns.
+            cancel.conj(ch, "context.signed_by(self, intents.owner_of(instance.inline_datum(own.output))) && assets.quantity_of(self.mint,"
+                    + " policy, id) == -1", false);
+        }
+        out.add(new BatchClause("CancelIntent", "intents.is_intent_token(id)", cancel.body()));
+        return out;
+    }
+
+    /**
+     * {@code j__payable}, {@code j__step} and {@code j__batch}: the batch fold of ValidatorGenerator's onBatch (I24, I25).
+     * Over every input in ledger order, an intent of this instance (its token, the state address, field 0) is decoded,
+     * stepped with Ctx from the intent and the batch's bounds, and checked: spent with InBatch, in time, burned, refunded,
+     * payouts tagged with its own input, the balance never negative. The continuing output holds the last state and
+     * exactly the last balance. The intent's datum is decoded with a typed {@code expect} where JuLC casts: this validator's
+     * CreateIntent wrote it from a typed redeemer, so it is never ill-typed on the ledger (the M3 notes' refuse-more list).
+     */
+    private String batchFns() {
+        k("min_ada");
+        k("max_datum_bytes");
+        k("max_validity_ms");
+        var sb = new StringBuilder();
+        sb.append("/// Whether the batched action an intent asks for is payable (ValidatorGenerator's intentPayable).\n");
+        sb.append("fn j__payable(call: IntentCall) -> Bool {\n  when call is {\n");
+        for (TransitionIR t : c.batched()) {
+            sb.append("    ").append(t.intentVariant()).append(t.params().isEmpty() ? "" : " { .. }").append(" -> ").append(bool(t.payable())).append("\n");
+        }
+        sb.append("  }\n}\n\n");
+        sb.append("/// One step of a batch: the batched action on `s`, with Ctx `cx`; its next state and payouts (ValidatorGenerator's step).\n");
+        sb.append("fn j__step(s: State, call: IntentCall, cx: Ctx) -> (State, List<Payout>) {\n  when call is {\n");
+        for (TransitionIR t : c.batched()) {
+            AikenBindingReader.Method m = method(t);
+            var args = new ArrayList<String>();
+            var pattern = new ArrayList<String>();
+            for (var p : m.params()) {
+                switch (p.role()) {
+                    case "state" -> args.add("s");
+                    case "ctx" -> args.add("cx");
+                    case "arg" -> {
+                        args.add("a__" + label(p));
+                        pattern.add(label(p) + ": a__" + label(p));
+                    }
+                    default -> throw noTwin(BATCH, "the role " + p.role() + " of the batched action " + t.method());
+                }
+            }
+            if (t.hasFunds() || t.resultEvents() || t.resultSends() || t.resultMint() || t.resultDeposits() || !t.hasCtx()) {
+                throw noTwin(BATCH, "run:" + t.method());
+            }
+            String call = "transitions." + m.function() + "(" + String.join(", ", args) + ")";
+            String head = t.intentVariant() + (pattern.isEmpty() ? "" : " { " + String.join(", ", pattern) + " }");
+            String body = switch (t.returns()) {
+                case STATE -> "{\n  let next: State = " + call + "\n  (next, [])\n}";
+                case RESULT -> "{\n  let r: " + resultType(t, null) + " = " + call + "\n  (r.state, " + (t.resultPayouts() ? "r.payouts" : "[]")
+                        + ")\n}";
+                default -> throw noTwin(BATCH, "run:" + t.method());
+            };
+            sb.append(indent(head + " -> " + body + "\n", 4));
+        }
+        sb.append("  }\n}\n\n");
+        sb.append("/// SPEND Batch (ValidatorGenerator's onBatch): folds the batched actions over this instance's intents, in ledger order.\n");
+        sb.append("fn j__batch(\n  self: Transaction,\n  own: Input,\n  policy: PolicyId,\n  id: ByteArray,\n  current: State,\n  from: Int,\n  to: Int,\n")
+                .append(") -> Bool {\n");
+        String staked = bool(c.stakeSelf());
+        String body = "let from_ok = context.starts_at(self.validity_range, from)\n"
+                + "let to_ok = context.ends_at(self.validity_range, to)\n"
+                + "let narrow = to - from <= max_validity_ms\n"
+                + "let start = assets.lovelace_of(own.output.value) - min_ada\n"
+                + "let (state, balance, applied, ok) =\n"
+                + "  list.foldl(\n"
+                + "    self.inputs,\n"
+                + "    (current, start, 0, True),\n"
+                + "    fn(input, acc) {\n"
+                + "      let tok = intents.intent_token_of(input.output.value, policy)\n"
+                + "      if intents.is_intent_token(tok) && instance.is_state_address_of(input.output.address, policy, " + staked + ") {\n"
+                + "        let d = instance.inline_datum(input.output)\n"
+                + "        if intents.instance_of(d) == id {\n"
+                + "          let (s, b, n, good) = acc\n"
+                + "          expect it: Intent = d\n"
+                + "          let cx = Ctx { caller: it.owner, received: it.received, balance: b, valid_from: from, valid_to: to }\n"
+                + "          let (next, payouts) = j__step(s, it.call, cx)\n"
+                + "          let next_balance = b + it.received - payout.total(payouts)\n"
+                + "          let rd = intents.redeemer_of(self, input)\n"
+                + "          expect j__seq(rd)\n"
+                + "          let step_ok = and {\n"
+                + "              builtin.fst_pair(builtin.un_constr_data(rd)) == " + (batchTag() + 1) + ",\n"
+                + "              to <= it.deadline,\n"
+                + "              assets.quantity_of(self.mint, policy, tok) == -1,\n"
+                + "              intents.refunded(self.outputs, it.refund, input.output_reference, assets.lovelace_of(input.output.value) - it.received),\n"
+                + "              payout.paid(self.outputs, input.output_reference, payouts),\n"
+                + "              next_balance >= 0,\n"
+                + "            }\n"
+                + "          (next, next_balance, n + 1, good && step_ok)\n"
+                + "        } else {\n"
+                + "          acc\n"
+                + "        }\n"
+                + "      } else {\n"
+                + "        acc\n"
+                + "      }\n"
+                + "    },\n"
+                + "  )\n"
+                + "let continues = instance.continues(self, own, policy, id, state, balance + min_ada, min_ada, max_datum_bytes)\n"
+                + forceBool("continues") + "\n"
+                + "and {\n  from_ok,\n  to_ok,\n  narrow,\n  ok,\n  applied > 0,\n  continues,\n}\n";
+        used.add("j__seq");
+        sb.append(indent(body, 2)).append("}\n\n");
+        return sb.toString();
+    }
+
     private String burnArm() {
         Arm a = new Arm(BURN);
         for (var ch : recordedFor(BURN)) {
@@ -1624,7 +1873,8 @@ public final class AikenValidatorGenerator {
         typeNames.add("State");
         var arms = new ArrayList<SpendArm>();
         for (TransitionIR t : spend) arms.add(c.assetAware() ? spendArmAssets(t) : spendArm(t));
-        boolean single = arms.size() == 1;
+        var batchClauses = c.hasBatched() ? batchClauses() : List.<BatchClause>of();
+        boolean single = arms.size() + batchClauses.size() == 1;
         boolean redeemerUsed = !single || arms.get(0).pattern() != null;
         var sb = new StringBuilder();
         sb.append("spend(\n  _datum: Option<State>,\n  ").append(redeemerUsed ? "redeemer" : "_redeemer")
@@ -1653,7 +1903,7 @@ public final class AikenValidatorGenerator {
             }
             arm.append("}\n");
         }
-        if (c.ownedSpendTransitions().isEmpty()) {
+        if (c.ownedSpendTransitions().isEmpty() && !c.hasBatched()) {
             sb.append("  if instance.is_instance_token(id) {\n").append(indent(arm.toString(), 4)).append("  } else {\n    False\n  }\n");
         } else {
             // Instances and objects (ADR-0003): each call checks its kind first, as JuLC's `case <Call> r -> isInstanceToken(id)
@@ -1685,6 +1935,11 @@ public final class AikenValidatorGenerator {
                     String head = a.ctor() + (a.pattern() == null ? "" : " { " + a.pattern() + " }");
                     when.append(indent(head + " -> {\n" + indent(clause, 2) + "}\n", 2));
                 }
+            }
+            for (BatchClause bc : batchClauses) {
+                // ADR-0004: Batch only on an instance; InBatch and CancelIntent only on intents (0x49 tokens).
+                String clause = "if " + bc.guard() + " {\n" + indent(bc.body(), 2) + "} else {\n  False\n}\n";
+                when.append(indent(bc.head() + " -> {\n" + indent(clause, 2) + "}\n", 2));
             }
             sb.append(indent(single ? when.toString() : "when redeemer is {\n" + when + "}\n", 2));
         }
@@ -2059,6 +2314,7 @@ public final class AikenValidatorGenerator {
     private long lifecycleTag(String name) {
         var names = new ArrayList<String>(List.of("CreateInstance", "BurnInstance"));
         for (TransitionIR t : c.ownedInits()) names.add(t.variant());
+        if (c.hasBatched()) names.add("CreateIntent");
         if (c.hasMints()) names.add("ByAction");
         if (c.migrate() != null) names.add("Adopt");
         int i = names.indexOf(name);
@@ -2236,7 +2492,7 @@ public final class AikenValidatorGenerator {
         std.put("aiken/collection/list", List.of());
         std.put("aiken/collection/pairs", List.of());
         std.put("aiken/crypto", List.of());
-        std.put("cardano/address", List.of("Credential", "Script"));
+        std.put("cardano/address", List.of("Address", "Credential", "Script"));
         std.put("cardano/assets", List.of("PolicyId"));
         std.put("cardano/certificate", List.of("Certificate"));
         std.put("cardano/governance", List.of("ProposalProcedure", "Voter"));
@@ -2248,6 +2504,7 @@ public final class AikenValidatorGenerator {
         std.put("joust/effects", List.of());
         std.put("joust/funds", List.of("Deposit", "DepositClaim", "Funds", "Send"));
         std.put("joust/instance", List.of());
+        std.put("joust/intents", List.of());
         std.put("joust/objects", List.of());
         std.put("joust/payout", List.of("Payout"));
         std.put("joust/purposes", List.of());
