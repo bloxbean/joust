@@ -175,6 +175,17 @@ public final class StateContractHandle<S> {
 
     /** The applied script of {@code spec} for {@code params} (null: none); refuses one too large to publish by reference. */
     public static PlutusV3Script scriptFor(ContractSpec<?> spec, Object params) {
+        return scriptFor(spec, params, false);
+    }
+
+    /**
+     * {@link #scriptFor(ContractSpec, Object)}, where {@code allowOversizeTracedScripts} lets a <em>traced</em> build (one
+     * that calls the Trace builtin: a debug build, never deployed) exceed the reference-script bound. For test harnesses
+     * only (ADR-0026 D10: the parity and mutation runs evaluate traced builds); off by default. Never a deploy setting: with
+     * the flag set, a script without a trace is refused outright, so an untraced (deployable) build is held to the bound
+     * whatever the flag.
+     */
+    public static PlutusV3Script scriptFor(ContractSpec<?> spec, Object params, boolean allowOversizeTracedScripts) {
         PlutusV3Script s = spec.scriptCborHex() != null && params != null
                 // A described contract (ADR-0015 D4): its compiled script with the params (Data) applied.
                 ? org.julclang.clientlib.JulcScriptAdapter.fromProgram(org.julclang.clientlib.JulcScriptAdapter
@@ -185,11 +196,42 @@ public final class StateContractHandle<S> {
                 : params == null ? ValidatorScripts.load(spec.validatorClass())
                 : ValidatorScripts.load(spec.validatorClass(), PlutusDataAdapter.convert(params));
         int size = HexUtil.decodeHexString(s.getCborHex()).length;
-        if (size > 15_000) {
+        if (allowOversizeTracedScripts && !traced(s.getCborHex())) {
+            throw new JoustException(spec.name() + ": allowOversizeTracedScripts is for traced (non-deployable) builds only, and this"
+                    + " script calls no trace: an untraced build is held to the reference-script bound");
+        }
+        if (size > 15_000 && !allowOversizeTracedScripts) {
             throw new JoustException(spec.name() + ": the applied script is " + size + " bytes; a reference script must fit a"
                     + " 16 KB transaction (ADR-0009 r2)");
         }
         return s;
+    }
+
+    /** Whether the script calls the Trace builtin (a traced build). */
+    static boolean traced(String cborHex) {
+        var todo = new java.util.ArrayDeque<org.julclang.core.Term>();
+        todo.push(org.julclang.clientlib.JulcScriptAdapter.toProgram(cborHex).term());
+        while (!todo.isEmpty()) {
+            switch (todo.pop()) {
+                case org.julclang.core.Term.Builtin b -> {
+                    if (b.fun() == org.julclang.core.DefaultFun.Trace) return true;
+                }
+                case org.julclang.core.Term.Apply a -> {
+                    todo.push(a.function());
+                    todo.push(a.argument());
+                }
+                case org.julclang.core.Term.Lam l -> todo.push(l.body());
+                case org.julclang.core.Term.Force f -> todo.push(f.term());
+                case org.julclang.core.Term.Delay d -> todo.push(d.term());
+                case org.julclang.core.Term.Constr c -> c.fields().forEach(todo::push);
+                case org.julclang.core.Term.Case c -> {
+                    todo.push(c.scrutinee());
+                    c.branches().forEach(todo::push);
+                }
+                default -> { }
+            }
+        }
+        return false;
     }
 
     /** The policy id (script hash) of {@code spec} with {@code params} applied: pin it to tell deployments apart. */

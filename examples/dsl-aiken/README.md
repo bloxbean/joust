@@ -58,6 +58,24 @@ traced on both, with the same check or `require` key, and with the key the JVM r
 (a builtin failure on the JVM, such as a zero divisor, must be untraced on both). A `require` or `pay` key is tied to
 its `.jsc` site through the message map: it must be a site of the method the redeemer calls.
 
+ADR-0026 D10 (r6) adds these:
+- **Rule 3.** A group is confirmed member by member. For each member, a build that keeps that member and removes the
+  others must refuse on a vector that the whole group accepts.
+- **Rule 8, the raw-context differential (`RawContexts`).** Every list and map a helper reads is edited in each arm's
+  first accepted context: malformed elements before and after the match, out-of-range constructor tags, value keys
+  reordered and repeated, and quantities replaced, negated or zeroed. If Aiken accepts an edited context, JuLC must
+  accept it too. Outside D12's refuse-more classes, the verdicts must be equal. The mutation run also uses these edits
+  as vectors.
+- **Rule 9, the static reader allow-list (`AikenReaderAllowListTest`).**
+
+Two harness opt-ins exist only for these runs. Both are off by default, and neither is a deploy setting:
+- `StateHarness.unpaidNegativePayouts`.
+- `StateContractHandle.scriptFor(spec, params, allowOversizeTracedScripts)`. This one lets a traced (debug) Aiken build,
+  one that calls the Trace builtin, exceed the 15,000-byte reference-script bound. The traced compact Coins script is
+  15,259 bytes after m2b r7. With the flag set, a script without a trace is refused outright, so an untraced
+  (deployable) build always stays under the bound. Only the Aiken legs set it, and only in traced runs.
+  `OversizeTracedScriptTest` covers it.
+
 Outside this module, `:julc-state-toolchain:aikenLegTest` runs the M1 contracts' four- and five-way tests with the Aiken
 validator evaluated on every context the JuLC validator evaluates, and the plugin's `AikenConsumerTest` builds
 Counter2.jsc through `joust { onchain = 'aiken' }` and checks its hash against `fixtures/aiken/m1.json`. CI runs all of

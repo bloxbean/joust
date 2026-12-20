@@ -468,12 +468,20 @@ public final class AikenLegs {
     /** examples/dsl's JuLC script for {@code spec}'s contract, with {@code params} applied. */
     private static Leg julcLeg(ContractSpec<?> spec, Object params) {
         String key = spec.name() + (params == null ? "" : "|" + StateHarness.data(params));
-        return JULC.computeIfAbsent(key, k -> leg(withScript(spec, julcCborHex(spec.name())), params));
+        return JULC.computeIfAbsent(key, k -> leg(withScript(spec, julcCborHex(spec.name())), params, false));
     }
 
     /** The program and hash of {@code spec}'s script with {@code params} applied. */
     private static Leg leg(ContractSpec<?> spec, Object params) {
-        var script = StateContractHandle.scriptFor(spec, params);
+        return leg(spec, params, TRACES);
+    }
+
+    /**
+     * {@code oversize}: the traced Aiken build may exceed the reference-script bound (the runtime's test-only opt-in, which
+     * refuses an untraced script); the JuLC leg never takes it.
+     */
+    private static Leg leg(ContractSpec<?> spec, Object params, boolean oversize) {
+        var script = StateContractHandle.scriptFor(spec, params, oversize);
         try {
             return new Leg(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(script.getCborHex()))), script.getScriptHash());
         } catch (Exception e) {

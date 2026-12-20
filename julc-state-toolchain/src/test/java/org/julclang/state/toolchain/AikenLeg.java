@@ -414,7 +414,7 @@ final class AikenLeg {
             try {
                 var aikenSpec = new ContractSpec<>(spec.name(), spec.validatorClass(), spec.stateClass(), spec.minAda(), spec.maxDatumBytes(),
                         spec.maxValidityMs(), spec.stakeSelf(), cborHex, spec.mapFields(), spec.keyed());
-                var s = StateContractHandle.scriptFor(aikenSpec, params);
+                var s = StateContractHandle.scriptFor(aikenSpec, params, TRACES);
                 return new Script(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(s.getCborHex()))), s.getScriptHash(), s.getCborHex());
             } catch (Exception e) {
                 throw new IllegalStateException(e);
