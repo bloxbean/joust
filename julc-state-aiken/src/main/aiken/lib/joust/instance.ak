@@ -3,6 +3,13 @@
 ////
 //// One script per contract type: policy id == script hash == address credential. An instance is identified by its
 //// thread-token name, `blake2b_256(seed.transaction_id ++ I2OSP(seed.output_index, 2))`.
+////
+//// Ledger values (an input's or output's value, the mint) are read by key here, as JuLC reads them (`ValuesLib.assetOf`,
+//// `_tokensOf`, `Value.lovelaceOf`): a linear search that takes the first entry of a key wherever it is. Never through
+//// the stdlib's `assets.tokens`, `quantity_of` or `lovelace_of`, whose lookups assume the canonical order and stop at the
+//// first key above the one they look for: on a value out of order (a hand-built context; the ledger never makes one)
+//// they miss an entry that JuLC finds, and a validator that counts carriers or reads "no mint" would accept what JuLC
+//// refuses (#238, the author follow-up on Fable's F20). Read by key, both validators see the same quantities on any value.
 
 use aiken/cbor
 use aiken/collection/dict
@@ -16,6 +23,60 @@ use cardano/transaction.{
   Datum, DatumHash, InlineDatum, Input, NoDatum, Output, OutputReference,
   Transaction,
 }
+
+// ------------------------------------------------------------------------------------------------ ledger values, by key
+
+/// The token map of `policy` in the ledger value `v` (an input's or output's value, or the mint): the first entry of
+/// `policy`, wherever it is, else empty. Any order.
+///
+/// JuLC twin: ValidatorGenerator's `ledgerTokensOf(v, policy)` (`ValuesLib._tokensOf(unMapData(v), bData(policy))`).
+pub fn ledger_tokens(v: Value, policy: ByteArray) -> Pairs<ByteArray, Int> {
+  tokens_in(dict.to_pairs(assets.to_dict(v)), policy)
+}
+
+fn tokens_in(
+  ps: Pairs<ByteArray, dict.Dict<ByteArray, Int>>,
+  policy: ByteArray,
+) -> Pairs<ByteArray, Int> {
+  when ps is {
+    [] -> []
+    [Pair(p, ts), ..rest] ->
+      if p == policy {
+        dict.to_pairs(ts)
+      } else {
+        tokens_in(rest, policy)
+      }
+  }
+}
+
+/// The quantity of `(policy, name)` in the ledger value `v`: in the first entry of `policy`, the first entry of `name`,
+/// else 0. Any order.
+///
+/// JuLC twin: `ValuesLib.assetOf(v, policy, name)` (and `_assetOf`, `Value.assetOf`).
+pub fn ledger_quantity(v: Value, policy: ByteArray, name: ByteArray) -> Int {
+  quantity_in(ledger_tokens(v, policy), name)
+}
+
+fn quantity_in(ts: Pairs<ByteArray, Int>, name: ByteArray) -> Int {
+  when ts is {
+    [] -> 0
+    [Pair(n, q), ..rest] ->
+      if n == name {
+        q
+      } else {
+        quantity_in(rest, name)
+      }
+  }
+}
+
+/// The lovelace of the ledger value `v`: the quantity under the empty policy and name, by key. Any order.
+///
+/// JuLC twin: `ValuesLib.lovelaceOf(v)` (`Value.lovelaceOf`: `assetOf` under the empty keys).
+pub fn ledger_lovelace(v: Value) -> Int {
+  ledger_quantity(v, #"", #"")
+}
+
+// ------------------------------------------------------------------------------------------------ instances
 
 /// The thread-token name of the instance created by spending `seed` (`ValuesLib.uniqueTokenName`).
 ///
@@ -47,14 +108,14 @@ pub fn seed_consumed(inputs: List<Input>, seed: OutputReference) -> Bool {
 ///
 /// JuLC twin: ValidatorGenerator's `mintsExactlyOne(mint, policy, id)`.
 pub fn mints_exactly_one(mint: Value, policy: PolicyId, id: ByteArray) -> Bool {
-  dict.to_pairs(assets.tokens(mint, policy)) == [Pair(id, 1)]
+  ledger_tokens(mint, policy) == [Pair(id, 1)]
 }
 
 /// Under `policy` the transaction only burns, one token per name (I9).
 ///
 /// JuLC twin: ValidatorGenerator's `onlyBurns(mint, policy)` (M1: no reserved or keyed tokens).
 pub fn only_burns(mint: Value, policy: PolicyId) -> Bool {
-  let quantities = pairs.values(dict.to_pairs(assets.tokens(mint, policy)))
+  let quantities = pairs.values(ledger_tokens(mint, policy))
   quantities != [] && list.all(quantities, fn(q) { q == -1 })
 }
 
@@ -63,7 +124,7 @@ pub fn only_burns(mint: Value, policy: PolicyId) -> Bool {
 ///
 /// JuLC twin: ValidatorGenerator's `instanceIdOf(value, policy)`.
 pub fn id_of(value: Value, policy: PolicyId) -> ByteArray {
-  expect [Pair(id, quantity)] = dict.to_pairs(assets.tokens(value, policy))
+  expect [Pair(id, quantity)] = ledger_tokens(value, policy)
   expect quantity == 1
   id
 }
@@ -78,7 +139,7 @@ pub fn unique_output_with(
 ) -> Output {
   expect [output] = list.filter(
     outputs,
-    fn(o) { assets.quantity_of(o.value, policy, id) > 0 },
+    fn(o) { ledger_quantity(o.value, policy, id) > 0 },
   )
   output
 }
@@ -464,4 +525,23 @@ test continues_fails_on_two_carriers() fail {
     2,
     2000000,
   ) || True
+}
+
+// The by-key lookups on values the stdlib can build (canonical). A value out of order exists only as data in a hand-built
+// context (an opaque Value cannot be cast to): AikenLedgerValueParityTest (julc-state-processor) runs those against JuLC.
+test ledger_reads_by_key() {
+  let v = holding(7)
+    |> assets.add(other_policy, #"01", 5)
+    |> assets.add(policy, #"01", -2)
+  and {
+    ledger_lovelace(v) == 7,
+    ledger_quantity(v, policy, thread) == 1,
+    ledger_quantity(v, policy, #"01") == -2,
+    ledger_quantity(v, other_policy, #"01") == 5,
+    ledger_quantity(v, other_policy, #"02") == 0,
+    ledger_quantity(v, key, #"01") == 0,
+    ledger_tokens(v, policy) == [Pair(#"01", -2), Pair(thread, 1)],
+    ledger_tokens(v, key) == [],
+    ledger_lovelace(assets.from_asset(policy, thread, 1)) == 0,
+  }
 }
