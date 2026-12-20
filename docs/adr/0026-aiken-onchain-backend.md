@@ -490,8 +490,10 @@ redeemer (reachable, F23; fixed).
   included, are decoded by the composed validator's typed `expect` before any transition runs, which is the class-2
   refusal; #243 removed the redundant transition-level decode, and a structural test pins the typed reads.) (the
   typed differentials assert zero entry-check refusals on well-typed inputs);
-- *(r7)* an ill-typed own state (class 2) on a transaction JuLC refuses later with a key: the validator's typed
-  decode refuses first, untraced (Codex D12 on #230; pinned by a crossed regression);
+- *(r7, widened in r8)* crossed cases of classes 1 and 2: an ill-typed own state, foreign read state or params
+  field on a transaction that JuLC refuses later with a key. The entry check or typed decode refuses first, with its
+  prefix or untraced (Codex D12 on #230; C25, C26 on #238). Each position is pinned by a crossed regression with a
+  well-typed control that traces the same key on both;
 - *(r7)* on a spend whose datum argument and redeemer are both malformed, both refuse untraced but in another order:
   Aiken's validator lowering casts the typed redeemer before the body, so the datum-option check cannot run first
   without making the redeemer's blueprint schema opaque (which I1 refuses);
@@ -740,3 +742,6 @@ original, check by check, in the PR that ports it.
   exception added to D12's I8 list.
   Also (r7): the crossed class-2 case (ill-typed own state on a transaction JuLC refuses later) listed among the I8
   exceptions.
+- **r8** (2026-12-20; from #238's r8 review, C25/C26): the crossed I8 exception covers classes 1 and 2 (params, read
+  states, own states), each pinned with a control; the alternative (a traced decode at every primitive leaf) cost
+  script size on contracts near the 15,000-byte bound for no verdict difference.
