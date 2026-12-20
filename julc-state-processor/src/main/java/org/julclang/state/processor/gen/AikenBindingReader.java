@@ -380,6 +380,11 @@ public final class AikenBindingReader {
             if (m == null || !m.kind().equals("view")) fail(b, "has no view " + v.method());
             var names = new ArrayList<String>(List.of(STATE_PARAM));
             var roles = new ArrayList<String>(List.of("state"));
+            // A view that reads the params takes them after the state, as the .jsc lowering writes it (M2c five-way leg).
+            if (v.takesParams()) {
+                names.add(PARAMS_PARAM);
+                roles.add("params");
+            }
             for (ParamIR p : v.params()) {
                 names.add(p.name());
                 roles.add("arg");
