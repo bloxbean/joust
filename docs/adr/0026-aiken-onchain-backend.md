@@ -1,6 +1,6 @@
 # ADR-0026: An optional Aiken on-chain backend for `.jsc` contracts
 
-**Status:** Proposed (r4: responds to review round 3, F19–F28; records the M2/M3 correctness rules).
+**Status:** Proposed (r5: responds to review round 4, F33–F37).
 **Date:** 2026-12-20
 **Requested by:** the maintainer (2026-12-20): "an adapter for Aiken, so instead of the JuLC validator, the Aiken
 validator will be generated", as an **optional** adapter, for `.jsc` contracts (option (b) of the discussion: `.jsc`
@@ -71,7 +71,9 @@ semantics though not in encoding (F16).
   transition program and the client all run the Java lowering (D2), so an Aiken validator that accepts more than the
   JuLC one would not be noticed by any off-chain check. The adversary is anyone who builds a transaction against the
   script (as in ADR-0001 §2), including with ill-typed redeemers and datums: every check the JuLC validator makes must
-  hold in the Aiken one, and the Aiken validator must never accept what the JuLC one refuses (I2).
+  hold in the Aiken one, and the Aiken validator must never accept what the JuLC one refuses (I2). *(r5)* This holds on any transaction data, hand-built contexts
+  included. An on-chain adversary cannot hand-build a context; the rule is a margin, adopted because "the ledger
+  cannot produce it" was wrong once already (F19).
 - **Trusted:** the Aiken compiler at the pinned version, the pinned Aiken stdlib, the JOUST Aiken support library
   (hand-written, reviewed, shipped with JOUST, D4), the developer's machine and toolchain (as for JuLC today), and, as
   JOUST already assumes, the chain provider and the wallet.
@@ -326,6 +328,8 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
   surviving mutant. This extends the JuLC side's per-guard mutants (`FourWay.mutants`) to the Aiken leg.
   *(r3)* "Surviving" means **unexplained**. A mutant may survive only if it is a listed **equivalent**. A listed
   equivalent is a mutant where the mutated check provably cannot change a verdict on any context the ledger can produce.
+  *(r5)* A check that D12 requires on any data is never an equivalent on the ground that the ledger cannot produce
+  its input: its mutant is killed by a raw-context vector (rule 8).
   Typical cases: a later typed decode repeats the check; a builtin fails on exactly the same inputs; the ledger rules
   make the condition false. Each equivalent is listed in the test code with its reason, and an independent reviewer
   must confirm it before the milestone exits. A list of pending, not-yet-killed mutants is allowed while work is in
@@ -341,23 +345,41 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
      after an unmutated baseline run (a *boundary kill*, reported apart).
   3. **No circular reasons.** A reason may cite only checks whose own mutant is killed alone in the same run, never a
      listed equivalent. Checks that mask one another form a **group**; the group mutant (all members removed together)
-     must be killed by a verdict difference. A trace or boundary kill of a member counts towards rule 1 only if its
-     group is verdict-killed.
+     must be killed by a verdict difference **on a vector that every lone member's mutant still refuses** (r5): the
+     checker records that vector and verifies both halves, since a vector that one member alone already lets through
+     says nothing about the others. A kind whose kills are all trace or boundary kills satisfies rule 1 only if each of
+     those mutants is in a group killed this way.
   4. **Exemptions**, each named and each with a boundary vector the checker verifies exists: **LEDGER** (a ledger rule
      makes the condition false on every contract; killed with a context the ledger would refuse where the harness
-     allows it), **BUILTIN** (a builtin fails on exactly the same inputs), **DEAD** (unreachable by construction:
-     masked by another check or statement, or a tautology such as `paid([])` where the payouts are the literal `[]`).
-     A DEAD entry also needs its group mutant (the dead check together with what masks it, a statement included)
-     killed by a verdict, where such a mutant exists. A check masked by the contract's own code (an invariant
+     allows it), **BUILTIN** (a builtin fails on exactly the same inputs), **DEAD** (r5: dead **on every contract by
+     construction of the generator or the support library**, for example masked by another generated check or
+     statement, or a tautology such as `paid([])` where the payouts are the literal `[]`). A DEAD entry also needs its
+     group mutant killed as in rule 3; where none can exist, the entry states why, and rule 7's reviewer confirms it.
+     A check that is dead only because the listed contracts' own code masks it is **not** exempt: it needs a test-only
+     contract without the mask, or the pair below, which then counts as the kind's rule-1 kill.
+     **REDECODE** (r5): a later generated decode refuses the same input with the same key (for example `#read`
+     followed by the read state's decoder); it needs a vector where both refuse with that key. A check masked by the contract's own code (an invariant
      that the transition always satisfies) is killed by a pair: a transition mutant that breaks the mask is refused
-     with the check and accepted without it.
+     with the check and accepted without it. The checker verifies both halves.
   5. **The list's form.** Entries name exact mutants (contract, arm, check) with their scope (contracts, milestone) and
-     reason; no pattern. An entry that matches no generated mutant in scope fails the run. Each milestone exit
+     reason; no pattern. An entry that matches no **surviving** mutant in scope fails the run, and so does an exemption whose kind is killed
+     (r5). Each milestone exit
      re-confirms every entry whose reason depends on the feature set.
-  6. **Pending lists.** The exit run (`--milestone-exit`) fails on any non-empty pending list. An addition to a pending
+  6. **Pending lists.** The exit run (`--milestone-exit`, a CI step on each milestone's exit PR, r5) fails on any non-empty pending
+     list. An addition to a pending
      list needs the same review as an equivalent.
   7. **Independence.** The reviewer who confirms an equivalent, an exemption or a group is not the author of the check,
      the mutant or the entry, and the confirmation is recorded in the milestone's exit PR.
+  8. **Raw-context differential** (r5; F34). For every arm's accepted fixture transaction, each element and field of
+     the lists the helpers read (inputs, reference inputs, outputs, signatories, mint, withdrawals, certificates,
+     redeemers) is replaced by malformed data before and after the match, constructor tags in credentials, datums and
+     addresses are put out of range, and value keys are reordered and repeated. Both validators evaluate each context.
+     The gate: Aiken accepts ⇒ JuLC accepts; equal verdicts outside D12's refuse-more classes; a non-zero count per
+     list and arm kind, reported per milestone.
+  9. **Static deny-list** (r5; F34). A test over the support library and the generated modules refuses
+     `list.any`/`all`/`find`/`has`/`count`, `transaction.find_input`, `assets.tokens`/`quantity_of`/`lovelace_of`/
+     `policies`, `dict.*`, and a decoded list compared with `[]` and not otherwise consumed, except through an
+     allow-list whose every entry cites the JuLC line that stops or decodes in the same way.
   The harness may change behaviour for the mutation run only through explicit, documented opt-ins (for example
   `StateHarness.unpaidNegativePayouts`), never by default.
 - **Check-list set equality** (I3) over every example and fuzzed contract (D3a).
@@ -385,9 +407,12 @@ engine itself is unaffected, since it never compiles validators.
 
 ### D12 (r3, rewritten in r4). Decisions made during implementation
 
-Scope: M1 and M2, settled in the reviews of #227–#242. Entries marked **(M3, provisional)** come from the M3 branches and
+Scope: M1 and M2, decided in the reviews of #227–#242 (see "Open at r5" for what is not yet settled). Entries marked **(M3, provisional)** come from the M3 branches and
 are confirmed or withdrawn by the M3 review. Each decision was settled correctness-first: where safety and cost pulled
 apart, the check stayed and the cost was measured.
+
+Provisional entries are outside the sentences "pinned by raw-data probes" and "pinned by a test that asserts the
+direction" until the M3 review confirms them (r5).
 
 **Equal on any data: how the Aiken validator reads.** I2 forbids the Aiken validator to accept what JuLC refuses, on
 any data, not only on contexts the ledger produces. The reviews found that the Aiken stdlib's reading habits break
@@ -395,9 +420,10 @@ this on hand-built data (F30, F32). The rules, each pinned by raw-data probes wi
 after the match:
 - **Kind checks.** Every Int/Bytes leaf is kind-checked on the data (`choose_data`) before it is unpacked; records,
   lists, maps and variants are rebuilt only from checked tags and arities (F30). Emptiness of a decoded list is tested
-  with `null_list(un_*_data(x))`, never `un_*_data(x) == []`. A regression test per class of forcing site feeds a
+  with `null_list(un_*_data(x))`; a decoded list compared with `[]` must also be consumed (folded or matched) by the
+  same code, so its decode cannot be dropped (F30; r5). A regression test per class of forcing site feeds a
   malformed, unused value and asserts the refusal.
-- **Ledger values by key.** Every read of a transaction's value searches by key as JuLC's `ValuesLib` does (keys
+- **Ledger values by key.** Every lookup in a transaction's value searches by key as JuLC's `ValuesLib` does (keys
   compared as data, first match, only the matching quantity decoded), never with the stdlib's ordered lookups. On
   out-of-order or repeated keys both validators give the same verdict and traces.
 - **No early exit where JuLC reads in full.** Loops over inputs, reference inputs, outputs, signatories, mint entries
@@ -412,11 +438,11 @@ after the match:
   governor's Approvals redeemer is read field by field in JuLC's order, with no constructor or arity check (this
   reverses r3's "Approvals" refusal, which a keeper script can reach: F23).
 - **Eager where JuLC is eager.** A value JuLC computes as a statement before the conjunction (the expected value of a
-  create, an owned create, a withdraw's `allocated`) is computed at the same position, so a failing builtin
+  create; **(M3, provisional)** an owned create's and a withdraw's `allocated`) is computed at the same position, so a failing builtin
   (`insertCoin` beyond 2^127) fails at the same point with the same trace.
-- **Certificates** are read through JOUST's own `joust/ledger.TxCert`, with `Option<Lovelace>` deposit and refund,
-  never through the stdlib's `Certificate` (F31). Other stdlib V3 governance types decoded were checked for the same
-  version-9 narrowing; none was found.
+- **Certificates (M3, provisional)** are read through JOUST's own `joust/ledger.TxCert`, with `Option<Lovelace>` deposit and refund,
+  never through the stdlib's `Certificate` (F31). The vendored stdlib v3.0.0 has no other `Never`
+  field; the other governance types are to be checked against the ledger by the M3 review.
 
 **Params and read states are checked at entry.** A transition checks every read state, and every params field the
 method reads, once at entry with the memo decoders; the body then reads and copies the **original** data, as JuLC
@@ -431,23 +457,23 @@ asserts the direction (Aiken refuses, JuLC accepts):
    outputs are deep-checked (ADR-0018 D5), and only `.jsc` contracts can be read (JSC0741).
 2. **Typed decodes of states a JOUST validator writes:** a foreign read state with a malformed unread field; the own
    state and the redeemer (D10's typed decode: an unused field of the wrong type, a trailing field); a Holding, shared
-   or arriving object state **(M3, provisional)**. *Reason:* as class 1 for states; for the redeemer, only a
+   or arriving object state, a move's destination, a migrate's prior state **(M3, provisional)**. *Reason:* as class 1 for states; for the redeemer, only a
    non-canonical builder reaches it and the canonical form is always available.
 3. **A deposit claim with a malformed `by`.** *Reason:* the OutputVerifier's own `spends(tx, d.by())` refuses the
    transaction anyway.
-4. **A state address with extra fields** in an output. *Reason:* the ledger encodes addresses canonically. (May become
-   "same verdict" once `is_state_address` mirrors `isStateAddress`.)
-5. **Malformed certificate shapes** (an extra field, an Int deposit, an Int delegatee) **(M3, provisional)**.
+4. **Malformed certificate shapes** (an extra field, an Int deposit, an Int delegatee) **(M3, provisional)**.
    *Reason:* the script info's certificate is built by the ledger (`transTxCert`, F31), always well-formed.
-6. **A Key params field of another length in a purpose handler**, which runs without an init **(M3, provisional)**.
+5. **A Key params field of another length in a purpose handler**, which runs without an init **(M3, provisional)**.
    *Reason:* only a mis-deployed contract meets it.
 
-Withdrawn in r4: negative output quantities (the sign checks were restored; the two validators now agree), unsorted
+Withdrawn in r5: a state address with extra fields (it existed only while `is_state_address` compared the whole
+address, which the tag-dispatch rule forbids). Withdrawn in r4: negative output quantities (the sign checks were restored; the two validators now agree), unsorted
 values (the by-key reads make the verdicts equal), a certificate deposit `Some` (reachable, F19; fixed), the Approvals
 redeemer (reachable, F23; fixed).
 
 **I8 exceptions.** On ill-typed data where both validators refuse, these trace differences are allowed and no others:
-- the entry check's single trace with a `#params:`, `#read:` or `#state:` prefix where JuLC raises a later key (the
+- the entry check's single trace with a `#params:` or `#read:` prefix, or **(M3, provisional)** `#state:` (own
+  object states) or `#old:` (a migrate's prior state), where JuLC raises a later key (the
   typed differentials assert zero entry-check refusals on well-typed inputs);
 - a failing typed `expect` is untraced: a deposit claim (JuLC traces `settle: valueOk`); malformed params at create
   (JuLC fails untraced, Aiken traces `create: paramsQuorum_<i>` or an earlier `create: invariant_<i>`).
@@ -471,6 +497,12 @@ Inbox and Treasury move to M2 (all their features are M2's). TwinReader stays in
 owned type (an M3 feature), and D9's recursive rule refuses a contract whose import is refused. Guild and Studio join
 M3.
 
+**Open at r5** (not yet settled; tracked in the PRs): #238 V12 (`by_action`'s address read: Aiken accepts six
+shapes JuLC refuses, until `is_state_address` dispatches on the tag; fixed on m1a `edeb78f4`, not yet on #238); #242
+C11, C12 (P1: the toolchain's JuLC path builds Aiken-marked Java; phase two accepts another build's blueprint) and C13
+(the binding is not compared with the attributed Java at the shared boundary); the M1 follow-up round 2 on #227/#230.
+D12 records decisions; a PR still in CHANGES REQUESTED has not settled its own.
+
 **Pre-existing bugs found:** #237 (`withoutLovelace` differed between the JVM/interpreters and the chain; fixed by
 #239, off-chain follows on-chain); #231, #232, #233 (filed during M1 review); #240 (AssetTx should refuse an entry with
 an empty policy and a non-empty name); #241 (the toolchain's transition program accepts an out-of-order Map memo that
@@ -481,7 +513,7 @@ the interpreter and both validators refuse).
 | # | Invariant | Decisions | Checked by |
 |---|---|---|---|
 | I1 | **Wire identity.** For every type of a contract, the Aiken validator decodes and produces exactly the Plutus data the Java lowering, the runtime and the JS codec use (ADR-0018 D5, the ABI manifest) | D2, D3 | the static blueprint-vs-description check over every type; every leg runs the generated client's data |
-| I2 | **Acceptance parity.** On well-typed data (every scenario, attack, differential and fuzz vector), the Aiken validator's verdict equals the JuLC validator's and the interpreters'. On arbitrary data, the Aiken validator accepts only what the JuLC validator accepts | D3, D10, D12 | verdict equality in `examples:dsl-aiken`, the Aiken leg of `FourWay`/`FiveWayFuzzTest`; ill-typed fuzz vectors |
+| I2 | **Acceptance parity.** On well-typed data (every scenario, attack, differential and fuzz vector), the Aiken validator's verdict equals the JuLC validator's and the interpreters'. On arbitrary data, the Aiken validator accepts only what the JuLC validator accepts | D3, D10, D12 | verdict equality in `examples:dsl-aiken`, the Aiken leg of `FourWay`/`FiveWayFuzzTest`; ill-typed fuzz vectors; the raw-context differential and the static deny-list (D10 rules 8, 9; r5) |
 | I3 | **Check-list parity.** The checks the Aiken validator emits per arm equal, as a set, the checks `ValidatorGenerator` records for that arm; an identifier with no Aiken twin fails the build (no silent drop) | D3a, D9 | set equality over every example and fuzzed contract; the component-classification test; no unexplained surviving mutant (D10) |
 | I4 | **Pinned and reproducible.** The build makes no network access; it runs only the pinned compiler with the vendored stdlib (tree-hash-checked), with `--deny` and the trace level recorded; equal inputs give equal script hashes on any machine | D5 | a clean-directory build twice compared; an offline build test; recorded fixture hashes |
 | I5 | **One script per contract.** Under `aiken`, the runtime class path and the toolchain output hold exactly one script per `.jsc` contract, the Aiken one, in JuLC's hand-off schema; JuLC's validator for it is neither compiled nor shipped | D3, D6 | `checkPlutusResources`; a test that loads the script through `ValidatorScripts` and compares with `plutus.json`, for a contract with and without `@Params` (loaded with and without params) |
@@ -531,8 +563,9 @@ the interpreter and both validators refuse).
   checked against the chain's" for Aiken-backed contracts, until Q2.
 - Scripts are smaller on almost every example measured (F15; the M1 and M2 tables: about 10–30 % in total, with
   exceptions such as Stash at 1.21×). CPU is lower on state, object and batch arms, but Value-heavy spends cost more:
-  Aiken has no Value builtins (F29), and matching JuLC's reads exactly (D12) adds work. At the M2 parity head, Dex
-  spends are about 38–50 % and Coins up to 135 % dearer in CPU. Aiken's entry checks add a per-spend cost that grows
+  Aiken has no Value builtins (F29), and matching JuLC's reads exactly (D12) adds work. At #238 `8c29c1d1`, Dex
+  close costs 286.45M CPU against JuLC's 179.51M (+60 %); the M2 parity measurements (to be cited by commit in its PR)
+  put some asset spends higher (Coins up to about 2.3×). Aiken's entry checks add a per-spend cost that grows
   with the redeemer (D7). *(r4)*
 
 ## 7. Compatibility
@@ -552,7 +585,8 @@ the interpreter and both validators refuse).
 
 Each milestone is one or more stacked PRs. **Common exit gates** (every milestone, for every contract it lists):
 the contract builds under `aiken`; verdict equality and equal attack and vector counts on both scripts (D10); no
-unexplained surviving mutant and no pending list (D10, r4); check-list set equality (I3); the static wire check (I1); no skipped Aiken leg under
+unexplained surviving mutant and no pending list (D10, r4); the raw-context differential and the static
+deny-list (D10 rules 8, 9; r5); check-list set equality (I3); the static wire check (I1); no skipped Aiken leg under
 `-Pjoust.aiken.required=true`; a DevKit run per feature family ported; the size and budget table on both backends;
 I4–I9 for the contracts listed; the reviews the project requires.
 
@@ -586,7 +620,7 @@ feature that forces it named in the PR, and every `examples/dsl` contract is ass
   (`library` files as Aiken modules), the npm path (D11) and `create-joust --onchain aiken`, the
   CLI, a reference page (`docs/reference/aiken-backend.md`: what is generated, how to audit it, the pins), the
   playground's refusal (Q5). *Contracts:* every remaining `examples/dsl` contract. *Exit, in addition:* refusals only
-  for JSC1402 (Guarded, which imports a `java:` library), for `expMod` (StdMath; no `ExpModInteger` builtin, #228; r3)
+  for JSC1402 (Guarded, which imports a `java:` library), for `expMod` (StdMath; refused for its budget, D4)
   and for a measured size limit, each listed with its numbers;
   an npm project created with `--onchain aiken` builds, tests offline and runs on DevKit.
 
@@ -660,3 +694,12 @@ original, check by check, in the PR that ports it.
   M3 entries marked provisional. F28 → TwinReader's reason; D9's import rule; issues described; F29–F30 facts. New:
   D12's "equal on any data" rules (kind checks and `null_list`, by-key value reads, no early exit, last-match own input,
   tag dispatch, lazy and eager positions) from the M1 follow-ups and #238 r5/r6; F32; Guild and Studio in M3; #241.
+- **r5** (2026-12-20; responds to the review of `cef603bf`): F33 → D10 rule 3 (a group kill counts only on a vector
+  every lone member still refuses; trace/boundary-only kinds need such a group), rule 4 (DEAD only by construction of
+  the generator or library, on every contract; contract-masked checks need a test-only contract or the verified pair;
+  "where such a mutant exists" replaced; new REDECODE). F34 → D10 rules 8 (raw-context differential) and 9 (static
+  deny-list), the equivalent definition amended, I2's "Checked by", §8's gate, §2's margin sentence. F35 → class 4
+  withdrawn; "Open at r5" list; "settled" reworded. F36 → `#state:`, `#old:`, the extra class-2 states, certificates and
+  the M3 eager positions marked provisional; the governance-type sentence narrowed. F37 → M4's `expMod` reason; rule 5
+  (no surviving mutant; a killed exemption is stale); rule 6 names the CI step; §6 cites `8c29c1d1`; "every lookup";
+  the `[]` rule stated on the value.
