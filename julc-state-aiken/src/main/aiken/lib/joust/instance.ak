@@ -135,9 +135,8 @@ pub fn seed_consumed(inputs: List<Input>, seed: OutputReference) -> Bool {
 /// JuLC twin: ValidatorGenerator's `mintsExactlyOne(mint, policy, id)`.
 pub fn mints_exactly_one(mint: Value, policy: PolicyId, id: ByteArray) -> Bool {
   // Compared as data, the token map not decoded (`EqualsData`, as JuLC compares it).
-  ledger_tokens_data(mint, policy) == builtin.map_data(
-    [Pair(builtin.b_data(id), builtin.i_data(1))],
-  )
+  let one = [Pair(builtin.b_data(id), builtin.i_data(1))]
+  ledger_tokens_data(mint, policy) == builtin.map_data(one)
 }
 
 /// Under `policy` the transaction only burns, one token per name (I9).
@@ -146,11 +145,23 @@ pub fn mints_exactly_one(mint: Value, policy: PolicyId, id: ByteArray) -> Bool {
 pub fn only_burns(mint: Value, policy: PolicyId) -> Bool {
   // Every quantity is decoded, as JuLC's loop decodes it: no early exit on the first one that is not -1.
   let tokens = builtin.un_map_data(ledger_tokens_data(mint, policy))
-  list.foldl(
+  let all_burn = list.foldl(
     tokens,
-    tokens != [],
-    fn(t, ok) { builtin.un_i_data(builtin.snd_pair(t)) == -1 && ok },
+    True,
+    fn(t, ok) {
+      if burns_one(t) {
+        ok
+      } else {
+        False
+      }
+    },
   )
+  tokens != [] && all_burn
+}
+
+/// One token of a mint burned once: its quantity decoded and -1.
+fn burns_one(t: Pair<Data, Data>) -> Bool {
+  builtin.un_i_data(builtin.snd_pair(t)) == -1
 }
 
 /// The name of the single thread token (quantity 1) under `policy` in a state UTxO; fails otherwise. Only a UTxO
