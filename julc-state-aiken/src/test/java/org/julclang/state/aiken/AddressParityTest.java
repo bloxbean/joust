@@ -38,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
  * the author's address helpers; ADR-0026 I2 and D12, "equal on any data"). {@code paymentKey}, {@code paymentScript},
  * {@code hashOf}, {@code notOwnScript}, {@code sameCredential}, {@code sameAddress} and a match on a credential (the
  * Java lowering's switch) are compiled by JuLC (PV11, its default target) and run on JuLC's VM; the support library's
- * twins are exported ({@code aiken export}, typed parameters applied as raw data; silent and compact traces) and run beside
+ * twins are exported ({@code aiken export}, typed parameters applied as raw data; silent, compact and verbose) and run beside
  * them.
  * Each case asserts the same result (or a failure on both sides) and the same traces.
  * <p>
@@ -125,7 +125,7 @@ class AddressParityTest {
     @AfterAll
     static void report() {
         System.out.println("[aiken] address parity: " + cases + " raw-data cases agree with AddressAdapter compiled by JuLC (" + failing
-                + " fail on both sides)");
+                + " fail on both sides), at silent, compact and verbose");
     }
 
     /** The support library's twin, exported at a trace level (the optimiser keeps or drops reads differently at each). */
@@ -147,11 +147,18 @@ class AddressParityTest {
     static PlutusData same(String julcName, String aikenName, PlutusData... args) {
         var j = julc(julcName, args);
         String what = aikenName + " " + Arrays.stream(args).map(TestAiken::show).toList();
-        // Silent, as a validator built without traces; compact, as one built with them (traces compared).
-        for (TraceLevel level : List.of(TraceLevel.SILENT, TraceLevel.COMPACT)) {
+        // Silent and compact, the levels a validator is built at (traces compared exactly); verbose too (review r7 on #238,
+        // C23: the optimiser keeps or drops reads differently at each level), its result compared, and its traces only
+        // as compiler-generated diagnostics (an `expect`'s source text) beside JuLC's, which are none here.
+        for (TraceLevel level : List.of(TraceLevel.SILENT, TraceLevel.COMPACT, TraceLevel.VERBOSE)) {
             var a = TestAiken.apply(aiken(aikenName, level), args);
             assertThat(TestAiken.show(a.value())).as(what + " " + level).isEqualTo(TestAiken.show(j.value()));
-            assertThat(a.traces()).as(what + " traces " + level).isEqualTo(j.traces());
+            if (level == TraceLevel.VERBOSE) {
+                assertThat(j.traces()).as(what + ": JuLC traces nothing here").isEmpty();
+                if (!j.failed()) assertThat(a.traces()).as(what + " traces " + level).isEmpty();
+            } else {
+                assertThat(a.traces()).as(what + " traces " + level).isEqualTo(j.traces());
+            }
         }
         cases++;
         if (j.failed()) failing++;
@@ -251,6 +258,16 @@ class AddressParityTest {
         assertThat(same("sameAddress", "same_address", c(5, c(0, h()), NONE), c(3, c(0, h()), NONE))).isEqualTo(PlutusData.constr(1));
         // A match on a credential with another tag fails, as the switch does.
         assertThat(same("credentialMatch", "credential_match", c(3, h()))).isNull();
+        // Review r7 on #238 (C23), each also at verbose: a hash the arm ignores is still decoded (a script's by paymentKey,
+        // a key's by a match whose arms read nothing); a malformed pointer against a staking hash; a malformed last pointer
+        // component after an earlier unequal one (all three are decoded before they are compared).
+        assertThat(same("paymentKey", "payment_key", address(c(1, i(5)), NONE))).isNull();
+        assertThat(same("credentialAny", "credential_any", c(0, i(5)))).isNull();
+        assertThat(same("credentialAny", "credential_any", c(1, b(new byte[]{1})))).isEqualTo(i(0));
+        assertThat(same("sameAddress", "same_address", address(c(0, h()), pointer(b(H), i(2), i(3))), address(c(0, h()), staked(c(0, h())))))
+                .isNull();
+        assertThat(same("sameAddress", "same_address", address(c(0, h()), pointer(i(9), i(2), b(H))), address(c(0, h()), pointer(i(1), i(2), i(3)))))
+                .isNull();
     }
 
     @Test
