@@ -1,5 +1,8 @@
 package org.julclang.state.examples.dsl;
 
+import org.julclang.state.aiken.AikenCompiler;
+import org.julclang.state.aiken.Blueprint;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -55,6 +58,7 @@ final class Measurements {
             sb.append("| %s | %s | %,d | %,d | %s | %,d | %,d | %s | %s · %s |%n".formatted(r.contract(), call, r.julcCpu(), r.aikenCpu(),
                     pct(r.julcCpu(), r.aikenCpu()), r.julcMem(), r.aikenMem(), pct(r.julcMem(), r.aikenMem()), r.source(), digest(r.context())));
         }
+        if (!AikenLegs.TRACES) sb.append(requireKeyCost(rows));
         Path out = AikenLegs.AIKEN_CLASSES.getParent().getParent().getParent().resolve("aiken-parity/measurements.md");
         try {
             Files.createDirectories(out.getParent());
@@ -63,6 +67,75 @@ final class Measurements {
             throw new UncheckedIOException(e);
         }
         System.out.println("[aiken parity] sizes and budgets (" + out + "):\n" + sb);
+    }
+
+    /**
+     * #230 review round 4 (D7): what keeping the transition {@code require} keys costs the deployable script. The default
+     * build ({@code -t compact}, no check names) against the same project built {@code -t silent} (every message dropped,
+     * as the default build was before): each contract's size, and each budget row's input evaluated on the silent script
+     * (the context retargeted to its hash; an accepted run takes no failing branch, so its budget differs only by how the
+     * messages change the compiled code).
+     */
+    static String requireKeyCost(TreeMap<String, AikenLegs.Run> rows) {
+        try {
+            var cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
+            var built = new java.util.HashMap<AikenCompiler.TraceLevel, Blueprint>();
+            for (var level : new AikenCompiler.TraceLevel[]{AikenCompiler.TraceLevel.COMPACT, AikenCompiler.TraceLevel.SILENT}) {
+                Path dir = Files.createTempDirectory("joust-aiken-cost-").resolve("project");
+                AikenParityTest.copyProject(AikenLegs.keptProject(), dir);
+                built.put(level, cc.build(dir, level));
+            }
+            var sb = new StringBuilder("The cost of the require keys: the default build (`-t compact`, no check names) against"
+                    + " `-t silent`.\n\n| Contract | Silent bytes | Default bytes | Change |\n|---|---:|---:|---:|\n");
+            var silent = new java.util.HashMap<String, org.julclang.core.Program>();
+            var silentHash = new java.util.HashMap<String, byte[]>();
+            var defaultHash = new java.util.HashMap<String, byte[]>();
+            long ts = 0, td = 0;
+            for (String c : AikenParityTest.CONTRACTS) {
+                String name = AikenParityTest.module(c) + "." + AikenParityTest.module(c);
+                Blueprint.Validator d = built.get(AikenCompiler.TraceLevel.COMPACT).validator(name);
+                Blueprint.Validator q = built.get(AikenCompiler.TraceLevel.SILENT).validator(name);
+                if (!d.hash().equals(scriptHash(c))) {
+                    throw new IllegalStateException(c + ": the default build of the kept project is not the recorded script");
+                }
+                int a = size(d.compiledCode()), b = size(q.compiledCode());
+                ts += b;
+                td += a;
+                sb.append("| %s | %,d | %,d | %s |%n".formatted(c, b, a, pct(b, a)));
+                silent.put(c, org.julclang.core.flat.UplcFlatDecoder.decodeProgram(AikenLegs.unwrap(HexFormat.of().parseHex(q.compiledCode()))));
+                silentHash.put(c, HexFormat.of().parseHex(q.hash()));
+                defaultHash.put(c, HexFormat.of().parseHex(d.hash()));
+            }
+            sb.append("| **total** | %,d | %,d | %s |%n%n".formatted(ts, td, pct(ts, td)));
+            sb.append("| Contract | Call | Silent CPU | Default CPU | CPU | Silent mem | Default mem | Mem |\n"
+                    + "|---|---|---:|---:|---:|---:|---:|---:|\n");
+            for (var e : rows.entrySet()) {
+                AikenLegs.Run r = e.getValue();
+                if (!silent.containsKey(r.contract())) continue;
+                var ctx = org.julclang.state.testkit.ScriptContexts.retarget(r.context(), defaultHash.get(r.contract()), silentHash.get(r.contract()));
+                var q = org.julclang.testkit.ValidatorTest.evaluate(silent.get(r.contract()), ctx);
+                if (!q.isSuccess()) throw new IllegalStateException(e.getKey() + ": the silent script refuses the input the default one accepts: " + q);
+                String call = e.getKey().substring(r.contract().length() + 1);
+                long cpu = q.budgetConsumed().cpuSteps(), mem = q.budgetConsumed().memoryUnits();
+                sb.append("| %s | %s | %,d | %,d | %s | %,d | %,d | %s |%n".formatted(r.contract(), call, cpu, r.aikenCpu(), pct(cpu, r.aikenCpu()),
+                        mem, r.aikenMem(), pct(mem, r.aikenMem())));
+            }
+            return sb.append("\n").toString();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The recorded (default build's) script hash of contract {@code c}. */
+    static String scriptHash(String c) {
+        try {
+            return com.bloxbean.cardano.client.util.HexUtil.encodeHexString(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder()
+                    .cborHex(AikenLegs.aikenCborHex(c)).build().getScriptHash());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** A named input of a call whose paths cost very differently: the accepted evaluation whose first argument is {@code argument}. */

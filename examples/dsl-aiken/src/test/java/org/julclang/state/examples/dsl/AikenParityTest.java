@@ -282,7 +282,8 @@ class AikenParityTest {
             assertEquals(AikenPins.STDLIB_TREE_HASH, rec.stdlibTreeHash(), c);
             assertEquals(AikenPins.joustVersion(), rec.joustVersion(), c);
             assertEquals(AikenResources.supportTreeHash(), rec.supportTreeHash(), c);
-            assertEquals(TRACES ? "compact" : "silent", rec.traceLevel(), c);
+            // #230 review round 4 (D7): both builds are `-t compact` (the require keys kept); the traced one names its checks.
+            assertEquals("compact", rec.traceLevel(), c);
         }
         // Description consumers scan META-INF/joust/ non-recursively (F18): the records are one level down.
         try (Stream<Path> s = Files.list(AikenLegs.AIKEN_CLASSES.resolve("META-INF/joust"))) {
@@ -303,7 +304,7 @@ class AikenParityTest {
     @Order(6)
     void i4_twoFreshOfflineBuildsGiveTheRecordedHashes_andTheFixture() throws Exception {
         AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
-        var level = TRACES ? AikenCompiler.TraceLevel.COMPACT : AikenCompiler.TraceLevel.SILENT;
+        var level = AikenCompiler.TraceLevel.COMPACT;
         var hashes = new ArrayList<Map<String, String>>();
         for (int i = 0; i < 2; i++) {
             Path dir = Files.createTempDirectory("joust-aiken-i4-").resolve("project");
@@ -320,11 +321,11 @@ class AikenParityTest {
             var rec = BuildRecord.parse(read(AikenLegs.AIKEN_CLASSES.resolve(BuildRecord.resourcePath(PKG, c))));
             assertEquals(rec.scriptHash(), hashes.get(0).get(c), c + ": a fresh build of the kept project");
         }
-        if (TRACES) return;   // the fixture records the deployable (silent) hashes
+        if (TRACES) return;   // the fixture records the deployable (default build) hashes
         var m = new LinkedHashMap<String, Object>();
         m.put("compiler", AikenPins.COMPILER_VERSION);
         m.put("stdlib", AikenPins.STDLIB_VERSION);
-        m.put("traceLevel", "silent");
+        m.put("traceLevel", "compact");
         m.put("scriptHashes", hashes.get(0));
         String json = AikenLegs.JSON.writerWithDefaultPrettyPrinter().writeValueAsString(m) + "\n";
         if (Boolean.getBoolean("joust.aiken.writeFixtures")) {
@@ -356,12 +357,18 @@ class AikenParityTest {
     @Order(7)
     void verdictEquality_everyContractRanOnBothLegs_andNoneDisagreed() throws Exception {
         // The scenarios normally ran before this class (junit-platform.properties orders it last); in a filtered run
-        // (--tests), the contracts whose scenarios did not run are run here, through the launcher.
-        var missing = new java.util.TreeSet<>(CONTRACTS);
-        missing.addAll(AikenLegs.PROBES);
-        AikenLegs.tally(List.copyOf(AikenLegs.RUNS)).keySet().forEach(missing::remove);
+        // (--tests), every scenario method that did not run is run here, through the launcher, so the verdicts, the
+        // traces and the measurements cover the same evaluations whatever the filter (#230 review round 4, Codex D11: a
+        // run of one Branches method left Walk(0)'s benchmark out). A method that ran is not run again.
+        var ran = new java.util.HashSet<String>();
+        for (AikenLegs.Run r : List.copyOf(AikenLegs.RUNS)) ran.add(r.source());
+        var all = new java.util.TreeSet<>(CONTRACTS);
+        all.addAll(AikenLegs.PROBES);
+        var missing = Scenarios.methods(all).stream().filter(m -> !ran.contains(Scenarios.source(m))).toList();
         if (!missing.isEmpty()) {
-            var r = Scenarios.run(missing, false);
+            System.out.println("[aiken parity] " + missing.size() + " scenario methods had evaluated nothing on the legs: running them"
+                    + " before the summary: " + missing.stream().map(Scenarios::source).toList());
+            var r = Scenarios.runMethods(missing, false);
             assertEquals(List.of(), r.failures(), "scenario failures");
         }
         List<AikenLegs.Run> runs = List.copyOf(AikenLegs.RUNS);
@@ -384,13 +391,14 @@ class AikenParityTest {
             assertNotNull(t, c + ": no transaction ran on both legs");
             assertTrue(t[1] > 0 && t[2] > 0, c + ": accepted and refused transactions on both legs");
         }
-        if (TRACES) {
-            // #234 review C4: a one-sided trace is a mismatch (above); the rest were compared, or untraced on both.
+        {
+            // #234 review C4: a one-sided trace is a mismatch (above); the rest were compared, or untraced on both. In both
+            // builds (#230 review round 4, D7): the default one traces the require keys.
             long refused = runs.stream().filter(r -> !r.aiken()).count();
             long compared = runs.stream().filter(AikenLegs.Run::tracesCompared).count();
             System.out.println("[aiken parity] I8: " + refused + " refusals, " + compared + " compared by trace class, " + (refused - compared)
                     + " untraced on both legs (a failing expect or builtin)");
-            assertTrue(compared > 0, "traced builds compare trace classes");
+            assertTrue(compared > 0, "both builds compare trace classes");
             assertTrue(AikenLegs.EXPECTED_CHECKED.get() > 0, "refusals checked against the JVM's require key");
             System.out.println("[aiken parity] I8 sites: " + AikenLegs.SITES_RESOLVED.get() + " traced refusals tied to their one .jsc site"
                     + " through the message map; " + AikenLegs.SITES_SHARED.size() + " keys repeat within one method");
