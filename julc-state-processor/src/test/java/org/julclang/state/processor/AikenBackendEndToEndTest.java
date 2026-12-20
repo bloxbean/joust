@@ -137,7 +137,8 @@ class AikenBackendEndToEndTest {
         Built b = build(true);
         assertTrue(b.result().success(), b.result().errors().toString());
         String ak = Files.readString(b.project().resolve("validators/counter2.ak"));
-        assertTrue(ak.contains("debug.check(instance.seed_consumed(self.inputs, seed), @\"create: seedSpent\")"), ak);
+        assertTrue(ak.contains("let ok__1 = instance.seed_consumed(self.inputs, seed)\n        expect j__seq(ok__1)\n"), ak);
+        assertTrue(ak.contains("debug.check(ok__1, @\"create: seedSpent\")"), ak);
         assertTrue(ak.contains("@\"Reset: signed_owner\""), ak);
         assertTrue(ak.contains("@\"Close: paid\""), ak);
         var record = BuildRecord.parse(Files.readString(b.result().out().resolve(BuildRecord.resourcePath("t.aiken", "Counter2"))));
