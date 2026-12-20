@@ -240,6 +240,27 @@ class AikenReaderAllowListTest {
             problems.add("rule 9: unbalanced brackets the scanner does not read: " + rel);
             return;
         }
+        // #234 D62: the names bound to the empty list (let/const name [: type] = [], or = another such name, to a fixed
+        // point), so that a comparison with one is an empty-list test too. File-wide, whatever the scope: more sites, never fewer.
+        var empties = new java.util.HashSet<String>();
+        for (boolean grew = true; grew; ) {
+            grew = false;
+            for (int i = 0; i + 1 < t.size(); i++) {
+                if (skip.get(i) || !(t.get(i).is("let") || t.get(i).is("const")) || t.get(i + 1).kind() != 'i') continue;
+                int j = i + 2;
+                if (j < t.size() && t.get(j).is(":")) {
+                    int d = 0;
+                    for (j++; j < t.size() && !(d == 0 && t.get(j).is("=")); j++) {
+                        if ("([{".contains(t.get(j).text()) && t.get(j).kind() == 'p') d++;
+                        if (")]}".contains(t.get(j).text()) && t.get(j).kind() == 'p') d--;
+                    }
+                }
+                if (j + 1 >= t.size() || !t.get(j).is("=")) continue;
+                boolean empty = j + 2 < t.size() && t.get(j + 1).is("[") && t.get(j + 2).is("]")
+                        || t.get(j + 1).kind() == 'i' && empties.contains(t.get(j + 1).text()) && !(j + 2 < t.size() && t.get(j + 2).is("."));
+                if (empty && empties.add(t.get(i + 1).text())) grew = true;
+            }
+        }
         // Pass 2: the references in every declaration kept.
         String fn = "?";
         depth = 0;
@@ -266,8 +287,11 @@ class AikenReaderAllowListTest {
                 }
             }
             boolean cmp = k.is("==") || k.is("!=");
-            boolean emptyAfter = cmp && i + 2 < t.size() && t.get(i + 1).is("[") && t.get(i + 2).is("]");
-            boolean emptyBefore = cmp && i >= 2 && t.get(i - 2).is("[") && t.get(i - 1).is("]");
+            boolean emptyAfter = cmp && i + 2 < t.size() && t.get(i + 1).is("[") && t.get(i + 2).is("]")
+                    || cmp && i + 1 < t.size() && t.get(i + 1).kind() == 'i' && empties.contains(t.get(i + 1).text())
+                    && !(i + 2 < t.size() && (t.get(i + 2).is(".") || t.get(i + 2).is("(")));
+            boolean emptyBefore = cmp && i >= 2 && t.get(i - 2).is("[") && t.get(i - 1).is("]")
+                    || cmp && i >= 1 && t.get(i - 1).kind() == 'i' && empties.contains(t.get(i - 1).text()) && !(i >= 2 && t.get(i - 2).is("."));
             if (emptyAfter || emptyBefore) {
                 String code = k.line() - 1 < lines.length ? lines[k.line() - 1] : "";
                 int comment = commentStart(code);
@@ -455,6 +479,37 @@ class AikenReaderAllowListTest {
                 """, problems);
         assertEquals(List.of(), problems);
         assertEquals(java.util.Set.of("lib/joust/instance.ak|left|[]:[] == xs", "lib/joust/instance.ak|right|[]:xs != []"), found.keySet());
+    }
+
+    @Test
+    void anEmptyListComparison_throughALocalBinding_isASite_inEitherOperandOrder() {
+        // #234 D62 (Codex): Aiken's formatter keeps these; each tests a list for emptiness as `xs == []` does.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                pub fn left(xs: List<Int>) -> Bool {
+                  let empty: List<Int> = []
+                  xs == empty
+                }
+
+                pub fn right(xs: List<Int>) -> Bool {
+                  let none = []
+                  none != xs
+                }
+
+                pub fn twice(xs: List<Int>) -> Bool {
+                  let e = []
+                  let f = e
+                  xs == f
+                }
+
+                pub fn other(xs: List<Int>, ys: List<Int>) -> Bool {
+                  let zs = [1]
+                  xs == ys && xs != zs
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|left|[]:xs == empty", "lib/joust/instance.ak|right|[]:none != xs",
+                "lib/joust/instance.ak|twice|[]:xs == f"), found.keySet());
     }
 
     @Test
