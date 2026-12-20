@@ -150,6 +150,42 @@ class AikenBindingReviewTest {
     }
 
     @Test
+    void anImportedContractOfTheSameSimpleNameInAnotherPackage_isRefused() {
+        // F3 (#238 r2): other.Feed exists, with its state's fields reversed, but the read's parameter is t.aiken.Feed.State;
+        // classes are told apart by their fully qualified names.
+        String feed = AikenTestSupport.marked(AikenTestSupport.resource("aiken/feed/Feed.java.txt"), null);
+        String other = feed.replace("package t.aiken;", "package other;");
+        assertFalse(other.equals(feed), "the edit applies");
+        var built = AikenBackendEndToEndTest.build("reader", false, s -> s.replace("\"fqcn\": \"t.aiken.Feed\"", "\"fqcn\": \"other.Feed\""),
+                s -> s, s -> s, null, List.of(AikenTestSupport.source("t/aiken/Feed.java", feed), AikenTestSupport.source("other/Feed.java", other)));
+        assertFalse(built.result().success());
+        assertTrue(built.result().hasError("gives the read got of peek the contract other.Feed, but its parameter's type is a member of t.aiken.Feed"),
+                built.result().errors().toString());
+    }
+
+    @Test
+    void anEnumDeclaredWithItsConstructorsInAnotherOrder_isRefused() {
+        // F5 (#238 r2): the constructors of an enum the contract reaches are its variants' in permitted order. The walk is the
+        // same for an imported contract's types (a read state, in no blueprint) as for the contract's own.
+        var built = AikenBackendEndToEndTest.build("board", false, s -> s,
+                t -> t.replace("  Spent { to: ByteArray, amount: Int }\n  Stamped { at: Int }\n", "  Stamped { at: Int }\n  Spent { to: ByteArray, amount: Int }\n"),
+                s -> s, null);
+        assertFalse(built.result().success());
+        assertTrue(built.result().hasError("has the enum Event with the constructors [Stamped, Spent], but Board.Event permits [Spent, Stamped]"),
+                built.result().errors().toString());
+    }
+
+    @Test
+    void aTypesModuleDeclaringATypeTwice_isRefused() {
+        // F4 (#238 r2): a second declaration never overrides the first.
+        var e = assertThrows(IllegalArgumentException.class, () -> AikenDeclarations.types("pub type A { x: Int }\ntype A { y: Int }\n"));
+        assertTrue(e.getMessage().contains("declared twice"), e.getMessage());
+        assertEquals(List.of(new AikenDeclarations.Decl("x", "Int")),
+                AikenDeclarations.parse("// type B { z: Int }\npub type A { x: Int }\nconst s = @\"type C { w: Int }\"\n").get("A"));
+        assertFalse(AikenDeclarations.parse("const s = @\"pub type C { w: Int }\"\n").containsKey("C"));
+    }
+
+    @Test
     void aReadStateDeclaredInAnotherOrder_isRefused() {
         // V2: Feed_State's two fields swapped in types.ak, the binding left alone (and rehashed): every other static check
         // passed this; the declaration check refuses it before the Aiken build.

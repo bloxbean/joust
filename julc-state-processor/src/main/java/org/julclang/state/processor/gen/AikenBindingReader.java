@@ -469,6 +469,112 @@ public final class AikenBindingReader {
         }
     }
 
+    /**
+     * A Java record or sealed interface the contract's methods reach (their parameters and results, through record
+     * components, type arguments and permitted records): its type text as ContractReader renders it, its fully qualified
+     * name, and its components (a record) or the texts of its permitted records in order (a sealed interface).
+     */
+    public record JavaType(String text, String fqcn, List<JavaComponent> components, List<String> permits) {
+        public boolean sealed() {
+            return permits != null;
+        }
+    }
+
+    /**
+     * The structure of the types module, checked from the Java side (review F1-F5 on #238 r2): every record and sealed
+     * interface the contract reaches ({@code reached}, the State IR's state among them) is declared, and declared as the
+     * Java has it. A record: a record type of the Aiken name the binding's types map gives it, or (a permitted record) the
+     * constructor its variant names at its tag. A sealed interface: an enum whose constructors are its variants' in
+     * permitted order, each variant's tag its position. Each field: the Aiken name the dsl derives from the Java name
+     * (snake case, or {@code u_<hex>}), in the Java order, of the Aiken type the types map gives the component's Java type;
+     * the binding's {@code fields} entry says the same. Classes are told apart by fully qualified name: two that render to
+     * the same text are refused, since the binding names types by their text. Nothing the Java reaches may be missing.
+     */
+    public static void verifyStructure(Binding b, ContractIR c, List<JavaType> reached, String typesAk) {
+        Map<String, AikenDeclarations.TypeDecl> declared;
+        try {
+            declared = AikenDeclarations.types(typesAk);
+        } catch (IllegalArgumentException e) {
+            fail(b, "has a types module that cannot be read: " + e.getMessage());
+            return;
+        }
+        var byText = new LinkedHashMap<String, JavaType>();
+        for (JavaType t : reached) {
+            JavaType other = byText.putIfAbsent(t.text(), t);
+            if (other != null && !other.fqcn().equals(t.fqcn())) {
+                fail(b, "names two classes " + other.fqcn() + " and " + t.fqcn() + " by the one text " + t.text());
+            }
+        }
+        JavaType state = byText.get(c.stateType());
+        if (state == null || state.sealed()) fail(b, "reaches no state record " + c.stateType());
+        var irNames = c.stateComponents().stream().map(ParamIR::name).toList();
+        var javaNames = state.components().stream().map(JavaComponent::name).toList();
+        if (!irNames.equals(javaNames)) fail(b, "has the state " + c.stateType() + " with the fields " + javaNames + ", not the IR's " + irNames);
+        // The sealed interfaces first: each permitted record's constructor and tag.
+        var ctorOf = new LinkedHashMap<String, AikenDeclarations.Ctor>();
+        for (JavaType t : byText.values()) {
+            if (!t.sealed()) continue;
+            String aiken = b.aikenType(t.text());
+            if (aiken == null) fail(b, "maps no Aiken type for " + t.text() + " (" + t.fqcn() + "), which the contract uses");
+            var d = declared.get(aiken);
+            if (d == null || d.record()) fail(b, "maps " + t.text() + " to " + aiken + ", which its types module does not declare as an enum");
+            var want = new ArrayList<String>();
+            for (int k = 0; k < t.permits().size(); k++) {
+                String permit = t.permits().get(k);
+                Variant v = null;
+                for (Variant x : b.variants()) if (x.java().equals(permit)) v = x;
+                if (v == null || !v.type().equals(aiken) || v.tag() != k) {
+                    fail(b, "gives the variant " + permit + " of " + t.text() + " " + (v == null ? "no constructor" : v.type() + "." + v.constructor()
+                            + " at tag " + v.tag()) + ", not one of " + aiken + " at tag " + k);
+                }
+                want.add(v.constructor());
+            }
+            var got = d.ctors().stream().map(AikenDeclarations.Ctor::name).toList();
+            if (!got.equals(want)) fail(b, "has the enum " + aiken + " with the constructors " + got + ", but " + t.text() + " permits " + want);
+            for (int k = 0; k < want.size(); k++) ctorOf.put(t.permits().get(k), d.ctors().get(k));
+        }
+        for (JavaType t : byText.values()) {
+            if (t.sealed()) continue;
+            AikenDeclarations.Ctor ctor = ctorOf.get(t.text());
+            if (ctor == null) {
+                String aiken = b.aikenType(t.text());
+                if (aiken == null) fail(b, "maps no Aiken type for " + t.text() + " (" + t.fqcn() + "), which the contract uses");
+                var d = declared.get(aiken);
+                if (d == null || !d.record()) fail(b, "maps " + t.text() + " to " + aiken + ", which its types module does not declare as a record");
+                ctor = d.ctors().get(0);
+            }
+            var fs = ctor.fields();
+            if (fs.size() != t.components().size()) {
+                fail(b, "has " + ctor.name() + " declared with " + fs + ", but " + t.text() + " has " + t.components().size() + " fields");
+            }
+            var entry = new ArrayList<Field>();
+            for (int i = 0; i < fs.size(); i++) {
+                JavaComponent jc = t.components().get(i);
+                var decl = fs.get(i);
+                if (!symbols("", jc.name()).contains(decl.name())) {
+                    fail(b, "has " + ctor.name() + " declare " + decl + " where " + t.text() + " has " + jc.name() + " (one of "
+                            + symbols("", jc.name()) + ")");
+                }
+                String at = jc.type() == null ? null : b.aikenType(jc.type());
+                if (at == null || !at.replaceAll("\\s+", "").equals(decl.type())) {
+                    fail(b, "has " + ctor.name() + " declare " + decl + " where " + t.text() + "." + jc.name() + " is " + jc.type() + " -> " + at);
+                }
+                entry.add(new Field(jc.name(), decl.name(), decl.type()));
+            }
+            // A result record is described by its results entry (component names and Aiken types), any other by its fields entry.
+            var result = ctorOf.containsKey(t.text()) ? null : b.results().get(ctor.name());
+            if (result != null) {
+                var want = entry.stream().map(f -> new Component(f.name(), f.type())).toList();
+                var normal = result.stream().map(x -> new Component(x.name(), x.type().replaceAll("\\s+", ""))).toList();
+                if (!want.equals(normal)) fail(b, "gives the result " + ctor.name() + " (" + t.text() + ") the components " + result + ", not " + want);
+                if (!b.fields().containsKey(ctor.name())) continue;   // its fields entry, when written, says the same
+            }
+            var given = b.fields().get(ctor.name());
+            var normal = given == null ? null : given.stream().map(f -> new Field(f.name(), f.aiken(), f.type().replaceAll("\\s+", ""))).toList();
+            if (!entry.equals(normal)) fail(b, "gives " + ctor.name() + " (" + t.text() + ") the fields " + given + ", not " + entry);
+        }
+    }
+
     public static void verifyFields(Binding b, ContractIR c, java.util.function.Function<String, List<JavaComponent>> components) {
         if (!"State".equals(b.aikenType(c.stateType()))) fail(b, "maps the state " + c.stateType() + " to " + b.aikenType(c.stateType()));
         var state = c.stateComponents().stream().map(p -> new JavaComponent(p.name(), p.type())).toList();

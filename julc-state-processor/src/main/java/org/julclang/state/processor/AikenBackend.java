@@ -198,6 +198,12 @@ final class AikenBackend {
             AikenBindingReader.verify(binding, ir);
             var foreign = new java.util.HashMap<String, TypeElement>();
             for (var f : binding.foreign()) {
+                // The binding names an imported contract by its simple name: two of one name (in different packages) would be
+                // told apart by nothing (review F3 on #238 r2), so they are refused.
+                if (foreign.containsKey(f.contract())) {
+                    throw new AikenException(AikenValidatorGenerator.UNSUPPORTED, "two imported contracts named " + f.contract()
+                            + " are not supported by the Aiken backend yet; rename one, or build with onchain = julc");
+                }
                 TypeElement fe = env.getElementUtils().getTypeElement(f.fqcn());
                 // An unresolved imported contract is an error, never skipped (review C4 on #238): its state's fields are checked
                 // against its record below.
@@ -207,6 +213,7 @@ final class AikenBackend {
                 }
                 foreign.put(f.contract(), fe);
             }
+            readsAreTheBindings(binding, ir, type);
             AikenBindingReader.verifyFields(binding, ir, java -> {
                 String head = java.contains(".") ? java.substring(0, java.indexOf('.')) : java;
                 return components(foreign.getOrDefault(head, type), java);
@@ -214,7 +221,9 @@ final class AikenBackend {
             // The binding's fields against the types module's declarations (review V2 on #238); a module that failed its hash
             // check above is already an error.
             if (libs != null) {
-                AikenBindingReader.verifyDeclarations(binding, new String(libs.get(binding.typesPath()), java.nio.charset.StandardCharsets.UTF_8));
+                String typesAk = new String(libs.get(binding.typesPath()), java.nio.charset.StandardCharsets.UTF_8);
+                AikenBindingReader.verifyDeclarations(binding, typesAk);
+                AikenBindingReader.verifyStructure(binding, ir, reached(binding, type), typesAk);
             }
             out = AikenValidatorGenerator.generate(ir, binding, ValidatorGenerator.recorded(ir), traces);
         } catch (AikenException e) {
@@ -234,6 +243,89 @@ final class AikenBackend {
         if (!ok) return false;
         queue.add(new Queued(ir, type, binding, libs, out, description));
         return true;
+    }
+
+    /**
+     * Each read's state is the class the binding imports (review F3 on #238 r2): the read parameter's own type, as javac
+     * resolved it, is a member of the foreign entry's fully qualified class, never merely of a class of the same name.
+     */
+    private static void readsAreTheBindings(AikenBindingReader.Binding binding, ContractIR ir, TypeElement type) {
+        for (var t : ir.allTransitions()) {
+            if (t.reads().isEmpty()) continue;
+            javax.lang.model.element.ExecutableElement method = null;
+            for (Element e : type.getEnclosedElements()) {
+                if (e instanceof javax.lang.model.element.ExecutableElement x && x.getSimpleName().contentEquals(t.method())) method = x;
+            }
+            var bm = binding.method(t.method());
+            for (var rd : t.reads()) {
+                TypeElement actual = null;
+                if (method != null) {
+                    for (var p : method.getParameters()) {
+                        if (p.getSimpleName().contentEquals(rd.name()) && p.asType() instanceof javax.lang.model.type.DeclaredType d
+                                && d.asElement().getEnclosingElement() instanceof TypeElement enclosing) {
+                            actual = enclosing;
+                        }
+                    }
+                }
+                String contract = null;
+                if (bm != null) for (var p : bm.params()) if ("reads".equals(p.role()) && p.java().equals(rd.name())) contract = p.contract();
+                String fqcn = null;
+                for (var f : binding.foreign()) if (f.contract().equals(contract)) fqcn = f.fqcn();
+                if (actual == null || fqcn == null || !actual.getQualifiedName().contentEquals(fqcn)) {
+                    throw new IllegalStateException("JOUST internal error (ADR-0026 D3a): the binding of " + binding.contract() + " gives the read "
+                            + rd.name() + " of " + t.method() + " the contract " + fqcn + ", but its parameter's type is a member of "
+                            + (actual == null ? "no class" : actual.getQualifiedName()));
+                }
+            }
+        }
+    }
+
+    /**
+     * The records and sealed interfaces the contract's methods reach (review F1 on #238 r2): every parameter and result type
+     * of the methods the binding names (transitions, views, invariants), through record components, type arguments and
+     * permitted records, as javac resolved them. Library types (the ledger, JuLC's core, the JOUST API, the JDK) are not
+     * the types module's; their type arguments are walked.
+     */
+    private static List<AikenBindingReader.JavaType> reached(AikenBindingReader.Binding binding, TypeElement type) {
+        var names = new java.util.HashSet<String>();
+        for (var m : binding.methods()) names.add(m.method());
+        for (var i : binding.invariants()) names.add(i.name());
+        var out = new java.util.LinkedHashMap<String, AikenBindingReader.JavaType>();
+        for (Element e : type.getEnclosedElements()) {
+            if (!(e instanceof javax.lang.model.element.ExecutableElement m) || !names.contains(m.getSimpleName().toString())) continue;
+            for (var p : m.getParameters()) walk(p.asType(), out);
+            walk(m.getReturnType(), out);
+        }
+        return List.copyOf(out.values());
+    }
+
+    private static final List<String> LIBRARY_PACKAGES = List.of("java.", "javax.", "org.julclang.ledger", "org.julclang.core",
+            "org.julclang.state.api", "org.julclang.stdlib");
+
+    private static void walk(javax.lang.model.type.TypeMirror t, Map<String, AikenBindingReader.JavaType> out) {
+        if (t instanceof javax.lang.model.type.ArrayType a) {
+            walk(a.getComponentType(), out);
+            return;
+        }
+        if (!(t instanceof javax.lang.model.type.DeclaredType d)) return;
+        for (var a : d.getTypeArguments()) walk(a, out);
+        TypeElement te = (TypeElement) d.asElement();
+        String fqcn = te.getQualifiedName().toString();
+        if (out.containsKey(fqcn)) return;
+        Element top = te;
+        while (top.getEnclosingElement() instanceof TypeElement outer) top = outer;
+        String pkg = top.getEnclosingElement().toString();
+        for (String lib : LIBRARY_PACKAGES) if (pkg.equals(lib) || pkg.startsWith(lib.endsWith(".") ? lib : lib + ".")) return;
+        if (te.getKind() == ElementKind.RECORD) {
+            var comps = Records.components(te).stream()
+                    .map(rc -> new AikenBindingReader.JavaComponent(rc.getSimpleName().toString(), render(rc.asType()))).toList();
+            out.put(fqcn, new AikenBindingReader.JavaType(render(te.asType()), fqcn, comps, null));
+            for (var rc : Records.components(te)) walk(rc.asType(), out);
+        } else if (te.getKind() == ElementKind.INTERFACE && te.getModifiers().contains(javax.lang.model.element.Modifier.SEALED)) {
+            var permits = te.getPermittedSubclasses().stream().map(AikenBackend::render).toList();
+            out.put(fqcn, new AikenBindingReader.JavaType(render(te.asType()), fqcn, null, permits));
+            for (var p : te.getPermittedSubclasses()) walk(p, out);
+        }
     }
 
     /**

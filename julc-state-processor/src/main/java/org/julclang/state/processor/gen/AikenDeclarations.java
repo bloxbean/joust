@@ -6,12 +6,16 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The record constructors an Aiken module declares, with their fields in declaration order: {@code pub type X { a: T, ... }}
- * (a record) and each {@code C { a: T, ... }} of a {@code pub type X { C { ... } D }} (an enum). It reads the dsl's
- * {@code types.ak} (ADR-0026 D3a) so that the binding's {@code fields} can be compared with what the module really
+ * The types an Aiken module declares, with their constructors and fields in declaration order: {@code type X { a: T, ... }}
+ * (a record: one constructor named {@code X}) and each {@code C { a: T, ... }}, {@code C(T)} or {@code C} of a
+ * {@code type X { C { ... } D }} (an enum), {@code pub} and {@code opaque} or not. It reads the dsl's {@code types.ak}
+ * (ADR-0026 D3a) so that the binding's {@code fields} and the Java records can be compared with what the module really
  * declares, field by field and in order (review V2 on #238: a swapped declaration passed every other static check, and
- * a read state is in no blueprint for the wire check to see). Comments and doc comments are skipped; a type's body is
- * matched by braces, generics by angle brackets.
+ * a read state is in no blueprint for the wire check to see).
+ *
+ * <p>The source is tokenized first (review F4 on #238 r2): comments and string literals ({@code "…"}, {@code @"…"},
+ * {@code #"…"}) are dropped, so text inside them never reads as a declaration; only declarations at the top level count;
+ * a type or constructor declared twice is refused. Type aliases ({@code type A = B}) declare no constructor.
  */
 public final class AikenDeclarations {
 
@@ -26,94 +30,174 @@ public final class AikenDeclarations {
         }
     }
 
+    /** A constructor: its name and its fields (none for {@code C}; those of a positional {@code C(T)} are named ""). */
+    public record Ctor(String name, List<Decl> fields) {}
+
+    /** A declared type: its name and its constructors in order (a record: one, named as the type). */
+    public record TypeDecl(String name, List<Ctor> ctors) {
+        /** Whether it is written as a record: one constructor of the type's own name. */
+        public boolean record() {
+            return ctors.size() == 1 && ctors.get(0).name().equals(name);
+        }
+    }
+
     /** Every record constructor of {@code source}: the record's name (or the enum constructor's) to its fields. */
     public static Map<String, List<Decl>> parse(String source) {
-        String s = stripComments(source);
         var out = new LinkedHashMap<String, List<Decl>>();
-        int at = 0;
-        while (true) {
-            int k = s.indexOf("pub type ", at);
-            if (k < 0) break;
-            int open = s.indexOf('{', k);
-            if (open < 0) break;
-            String head = s.substring(k + "pub type ".length(), open).trim();
-            if (head.contains("=")) {   // an alias: pub type A = B
-                at = k + "pub type ".length();
-                continue;
+        for (TypeDecl t : types(source).values()) {
+            for (Ctor c : t.ctors()) {
+                if (out.put(c.name(), c.fields()) != null) throw new IllegalArgumentException("the constructor " + c.name() + " is declared twice");
             }
-            int close = match(s, open);
-            String name = head.replaceAll("<.*", "").trim();
-            String body = s.substring(open + 1, close).trim();
-            if (!body.isEmpty() && Character.isLowerCase(body.charAt(0))) {
-                out.put(name, fields(body));
-            } else {
-                constructors(body, out);
-            }
-            at = close + 1;
         }
         return out;
     }
 
-    private static void constructors(String body, Map<String, List<Decl>> out) {
+    /** Every type {@code source} declares at its top level, by name, in declaration order. */
+    public static Map<String, TypeDecl> types(String source) {
+        String s = clean(source);
+        var out = new LinkedHashMap<String, TypeDecl>();
+        int depth = 0;
+        int i = 0;
+        while (i < s.length()) {
+            char ch = s.charAt(i);
+            if (ch == '{' || ch == '(' || ch == '[') {
+                depth++;
+                i++;
+                continue;
+            }
+            if (ch == '}' || ch == ')' || ch == ']') {
+                depth--;
+                if (depth < 0) throw new IllegalArgumentException("an unbalanced " + ch);
+                i++;
+                continue;
+            }
+            if (!Character.isLetter(ch) && ch != '_') {
+                i++;
+                continue;
+            }
+            int start = i;
+            while (i < s.length() && (Character.isLetterOrDigit(s.charAt(i)) || s.charAt(i) == '_')) i++;
+            String word = s.substring(start, i);
+            if (depth != 0 || !word.equals("type")) continue;
+            // `type Name<generics> {` or `type Name<generics> = …`
+            int j = skipSpace(s, i);
+            int nameStart = j;
+            while (j < s.length() && (Character.isLetterOrDigit(s.charAt(j)) || s.charAt(j) == '_')) j++;
+            String name = s.substring(nameStart, j);
+            if (name.isEmpty()) throw new IllegalArgumentException("a type without a name");
+            j = skipSpace(s, j);
+            if (j < s.length() && s.charAt(j) == '<') j = skipSpace(s, close(s, j, '<', '>') + 1);
+            if (j < s.length() && s.charAt(j) == '=') {
+                i = j + 1;   // an alias: no constructor
+                continue;
+            }
+            if (j >= s.length() || s.charAt(j) != '{') throw new IllegalArgumentException("the type " + name + " has no body");
+            int end = close(s, j, '{', '}');
+            String body = s.substring(j + 1, end).trim();
+            List<Ctor> ctors = !body.isEmpty() && Character.isLowerCase(body.charAt(0))
+                    ? List.of(new Ctor(name, fields(body)))
+                    : constructors(body);
+            if (out.put(name, new TypeDecl(name, ctors)) != null) throw new IllegalArgumentException("the type " + name + " is declared twice");
+            i = end + 1;
+        }
+        if (depth != 0) throw new IllegalArgumentException("an unclosed bracket");
+        return out;
+    }
+
+    private static List<Ctor> constructors(String body) {
+        var out = new ArrayList<Ctor>();
         int i = 0;
         while (i < body.length()) {
-            while (i < body.length() && !Character.isLetter(body.charAt(i))) i++;
+            while (i < body.length() && Character.isWhitespace(body.charAt(i))) i++;
+            if (i >= body.length()) break;
             int start = i;
             while (i < body.length() && (Character.isLetterOrDigit(body.charAt(i)) || body.charAt(i) == '_')) i++;
-            if (start == i) break;
+            if (start == i) throw new IllegalArgumentException("an unexpected " + body.charAt(i) + " among constructors");
             String ctor = body.substring(start, i);
-            int j = i;
-            while (j < body.length() && Character.isWhitespace(body.charAt(j))) j++;
+            if (!Character.isUpperCase(ctor.charAt(0))) throw new IllegalArgumentException("a constructor " + ctor + " not in PascalCase");
+            int j = skipSpace(body, i);
             if (j < body.length() && body.charAt(j) == '{') {
-                int close = match(body, j);
-                out.put(ctor, fields(body.substring(j + 1, close)));
-                i = close + 1;
+                int end = close(body, j, '{', '}');
+                out.add(new Ctor(ctor, fields(body.substring(j + 1, end))));
+                i = end + 1;
             } else if (j < body.length() && body.charAt(j) == '(') {
-                int depth = 0;
-                for (i = j; i < body.length(); i++) {
-                    if (body.charAt(i) == '(') depth++;
-                    if (body.charAt(i) == ')' && --depth == 0) break;
-                }
-                i++;
+                int end = close(body, j, '(', ')');
+                var fs = new ArrayList<Decl>();
+                for (String t : split(body.substring(j + 1, end))) fs.add(new Decl("", t.replaceAll("\\s+", "")));
+                out.add(new Ctor(ctor, fs));
+                i = end + 1;
             } else {
-                out.put(ctor, List.of());
+                out.add(new Ctor(ctor, List.of()));
+                i = j;
             }
         }
+        return out;
     }
 
     private static List<Decl> fields(String body) {
         var out = new ArrayList<Decl>();
+        for (String f : split(body)) {
+            int colon = f.indexOf(':');
+            if (colon < 0) throw new IllegalArgumentException("a field without a type: " + f);
+            out.add(new Decl(f.substring(0, colon).trim(), f.substring(colon + 1).replaceAll("\\s+", "")));
+        }
+        return out;
+    }
+
+    /** The comma-separated parts of {@code body} at its own level, trimmed, empty ones (a trailing comma) dropped. */
+    private static List<String> split(String body) {
+        var out = new ArrayList<String>();
         int depth = 0, start = 0;
         for (int i = 0; i <= body.length(); i++) {
             char ch = i < body.length() ? body.charAt(i) : ',';
-            if (ch == '<' || ch == '(' || ch == '{') depth++;
-            if (ch == '>' || ch == ')' || ch == '}') depth--;
+            if (ch == '<' || ch == '(' || ch == '{' || ch == '[') depth++;
+            if (ch == '>' || ch == ')' || ch == '}' || ch == ']') depth--;
             if (ch == ',' && depth == 0) {
                 String f = body.substring(start, i).trim();
                 start = i + 1;
-                if (f.isEmpty()) continue;
-                int colon = f.indexOf(':');
-                if (colon < 0) throw new IllegalArgumentException("a field without a type: " + f);
-                out.add(new Decl(f.substring(0, colon).trim(), f.substring(colon + 1).replaceAll("\\s+", "")));
+                if (!f.isEmpty()) out.add(f);
             }
         }
         return out;
     }
 
-    private static int match(String s, int open) {
-        int depth = 0;
-        for (int i = open; i < s.length(); i++) {
-            if (s.charAt(i) == '{') depth++;
-            if (s.charAt(i) == '}' && --depth == 0) return i;
-        }
-        throw new IllegalArgumentException("an unclosed brace");
+    private static int skipSpace(String s, int i) {
+        while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++;
+        return i;
     }
 
-    private static String stripComments(String s) {
-        var b = new StringBuilder();
-        for (String line : s.split("\n", -1)) {
-            int c = line.indexOf("//");
-            b.append(c < 0 ? line : line.substring(0, c)).append('\n');
+    private static int close(String s, int open, char o, char c) {
+        int depth = 0;
+        for (int i = open; i < s.length(); i++) {
+            if (s.charAt(i) == o) depth++;
+            if (s.charAt(i) == c && --depth == 0) return i;
+        }
+        throw new IllegalArgumentException("an unclosed " + o);
+    }
+
+    /** The source without comments, and with every string literal emptied ({@code ""}). */
+    static String clean(String s) {
+        var b = new StringBuilder(s.length());
+        int i = 0;
+        while (i < s.length()) {
+            char ch = s.charAt(i);
+            if (ch == '/' && i + 1 < s.length() && s.charAt(i + 1) == '/') {
+                while (i < s.length() && s.charAt(i) != '\n') i++;
+                continue;
+            }
+            if (ch == '"') {
+                i++;
+                while (i < s.length() && s.charAt(i) != '"') {
+                    if (s.charAt(i) == '\\') i++;
+                    i++;
+                }
+                if (i >= s.length()) throw new IllegalArgumentException("an unterminated string");
+                i++;
+                b.append("\"\"");
+                continue;
+            }
+            b.append(ch);
+            i++;
         }
         return b.toString();
     }
