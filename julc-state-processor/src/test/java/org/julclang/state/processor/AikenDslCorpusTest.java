@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -114,6 +115,9 @@ class AikenDslCorpusTest {
             s.filter(p -> p.toString().endsWith(".aiken.json")).sorted().forEach(bindings::add);
         }
         int purposes = 0;
+        var untyped = new ArrayList<String>();
+        int[] reads = {0};
+        boolean sanity = false;
         for (Path f : bindings) {
             var binding = AikenBindingReader.parse(Files.readAllBytes(f));
             String c = binding.contract().substring(binding.contract().lastIndexOf('.') + 1);
@@ -130,7 +134,21 @@ class AikenDslCorpusTest {
             // m2b's structural gates (#238 r7) on every M3 arm: typed state reads, JuLC's spend boundary, tag-only reads.
             statesAreBoundTypedFirst(c, binding, gen.source());
             spendPreambleIsJulcsBoundary(c, gen.source());
+            // R6 (#243 r2): every state, purpose argument and intent a transition receives was read with a typed expect.
+            for (String problem : AikenTypedReads.check(gen.source(), binding, reads)) untyped.add(c + ": " + problem);
+            // The check bites: the same source with its first typed state read made an unchecked binding is refused.
+            for (String typed : List.of("expect current: State = ", "expect held: Holding = ", "expect shared: State = ")) {
+                if (gen.source().contains(typed)) {
+                    String weakened = gen.source().replaceFirst(Pattern.quote(typed),
+                            typed.replace("expect", "let").replaceAll(": \\w+ = ", ": Data = "));
+                    assertTrue(!AikenTypedReads.check(weakened, binding, new int[1]).isEmpty(), c + ": the check misses a weakened " + typed);
+                    sanity = true;
+                }
+            }
         }
+        assertEquals(List.of(), untyped);
+        assertTrue(sanity && reads[0] > 100, "typed reads checked: " + reads[0]);
+        System.out.println("[aiken] typed reads: " + reads[0] + " transition arguments, each bound by its typed read");
         System.out.println("[aiken] every example: " + bindings.size() + " bindings, " + purposes + " with purpose handlers");
         assertEquals(all.size(), bindings.size(), "a binding per contract");
         assertTrue(purposes >= 11, purposes + " with purposes");
