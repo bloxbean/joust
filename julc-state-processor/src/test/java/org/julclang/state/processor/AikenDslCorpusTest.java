@@ -323,6 +323,8 @@ class AikenDslCorpusTest {
         var arrow = java.util.regex.Pattern.compile("->").matcher(code);
         while (arrow.find()) {
             int depth = 0, k = arrow.start() - 1;
+            // A clause's pattern may end a line before its arrow (Codex C36, r11): whitespace, newlines included, first.
+            while (k >= 0 && Character.isWhitespace(code.charAt(k))) k--;
             for (; k >= 0; k--) {
                 char ch = code.charAt(k);
                 if (ch == ')' || ch == ']' || ch == '}') depth++;
@@ -611,7 +613,11 @@ class AikenDslCorpusTest {
                 "let n =\n      when datum is {\n        Some(current) -> {\n          1\n        }\n        None -> 0\n      }",
                 "let f =\n      fn(current: State) {\n        current\n      }",
                 "let g =\n      if datum is Some(current): Option<State> {\n        1\n      } else {\n        0\n      }",
-                "let h =\n      fn(\n        x: Int,\n        next: State,\n      ) -> Int {\n        x\n      }")) {
+                "let h =\n      fn(\n        x: Int,\n        next: State,\n      ) -> Int {\n        x\n      }",
+                // Codex C36 (r11): the clause's arrow on a line of its own, the shadowed state routed into the transition.
+                "expect when datum is {\n      Some(current)\n        -> {\n          let next: State =\n            transitions.bump(current)\n"
+                        + "          expect j__seq(next)\n          True\n        }\n      None -> False\n    }",
+                "expect when datum is {\n      Some(\n        current,\n      )\n\n        ->\n          True\n      None -> False\n    }")) {
             org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
                     () -> protectedNamesAreBoundOnlyTheirWay("mutated", arms(typed + "\n    " + extra, "", "current")), extra);
         }
