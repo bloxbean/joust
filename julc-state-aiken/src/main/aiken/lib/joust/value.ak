@@ -347,6 +347,42 @@ pub fn value_contains(a: Value, b: Value) -> Bool {
   contains_raw(a, b)
 }
 
+// ------------------------------------------------------------------------------------------------ the builtins, unchecked
+
+// For callers that already hold canonical values, the checked twins' `valid` walk is pure cost (a fold over
+// `insert_coin` would repeat it at every step). These run the walk alone. They relax C6 deliberately (review r2 on
+// #236): the precondition moves to the caller, and nothing here detects a non-canonical value.
+
+/// `insert_coin` without the validity check.
+///
+/// Precondition: `v` is canonical, either a ledger value from the script context (the ledger's own, so canonical) or the
+/// result of a checked function of this module. On such a value it equals `insert_coin`. On any other value the result
+/// is unspecified, so never pass it a value decoded from a datum, a redeemer, a memo or a parameter.
+pub fn insert_coin_unchecked(
+  p: ByteArray,
+  n: ByteArray,
+  q: Int,
+  v: Value,
+) -> Value {
+  insert_raw(p, n, q, v)
+}
+
+/// `lookup_coin` without the validity check.
+///
+/// Precondition: `v` is canonical (a ledger value from the script context, or the result of a checked function). On
+/// such a value it equals `lookup_coin`. On any other value the result is unspecified.
+pub fn lookup_coin_unchecked(p: ByteArray, n: ByteArray, v: Value) -> Int {
+  lookup_raw(p, n, v)
+}
+
+/// `union_value` without the validity checks.
+///
+/// Precondition: `a` and `b` are canonical (ledger values from the script context, or results of checked functions). On
+/// such values it equals `union_value`. On any other value the result is unspecified.
+pub fn union_value_unchecked(a: Value, b: Value) -> Value {
+  union_raw(a, b)
+}
+
 // ------------------------------------------------------------------------------------------------ ValueAdapter's twins
 
 /// `Value.none()`. JuLC twin: `Assets.none()` (an empty map, no builtin).

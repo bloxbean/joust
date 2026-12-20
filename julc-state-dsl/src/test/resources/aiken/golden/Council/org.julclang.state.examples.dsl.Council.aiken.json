@@ -4,7 +4,7 @@
   "source": "Council.jsc",
   "module": "org/julclang/state/examples/dsl/council",
   "modules": {"types": "org/julclang/state/examples/dsl/council/types", "transitions": "org/julclang/state/examples/dsl/council/transitions"},
-  "files": {"types.ak": "32b2ce3c7e603e665e39577976d55ad436ba33ee4fb7365d6665d02d8a845fa4", "transitions.ak": "118d8d14124919dff21ef995e45f9b931ab5eedab4956e54ee0a103cbe3ae3df"},
+  "files": {"types.ak": "32b2ce3c7e603e665e39577976d55ad436ba33ee4fb7365d6665d02d8a845fa4", "transitions.ak": "e2adf4a50b55b640c00b506477ab10c927db3b620c31342b447555f8c6af6c8e"},
   "types": {
     "BigInteger": "Int",
     "Council.Config": "Config",

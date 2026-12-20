@@ -16,7 +16,7 @@ use org/julclang/state/examples/dsl/stall/types.{Config, Outcome, State}
 pub fn init(params: Config, ctx: Ctx) -> State {
   // Stall.jsc:14:5
   expect or {
-      (params.fee_bps > 0) && (params.fee_bps < 10000),
+      (j__int(builtin.i_data(params.fee_bps)) > 0) && (j__int(builtin.i_data(params.fee_bps)) < 10000),
       fail @"fee in (0, 100%)",
     }
   State { owner: ctx.caller, sales: 0 }
@@ -30,7 +30,7 @@ pub fn sell(state: State, params: Config, price: Int, ctx: Ctx) -> Outcome {
       fail @"pay exactly the price, at least 2 ADA",
     }
   // Stall.jsc:21:5
-  let fee = math.quot(price * params.fee_bps, 10000)
+  let fee = math.quot(price * j__int(builtin.i_data(params.fee_bps)), 10000)
   // Stall.jsc:22:5
   expect or {
       fee >= 1,
@@ -69,4 +69,14 @@ pub fn close(state: State, ctx: Ctx) -> List<Payout> {
 /// written, at a constant cost (the value is wrapped as Data, not walked), whatever reads it later.
 fn j__seq(x: Data) -> Bool {
   builtin.choose_data(x, True, True, True, True, True)
+}
+
+/// (generated) An Int leaf decoded from data: its kind checked on the data, so that the check survives
+/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
+fn j__int(d: Data) -> Int {
+  if builtin.choose_data(d, False, False, False, True, False) {
+    builtin.un_i_data(d)
+  } else {
+    fail
+  }
 }

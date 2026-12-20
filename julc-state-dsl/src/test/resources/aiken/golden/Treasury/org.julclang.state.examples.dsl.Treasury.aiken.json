@@ -4,7 +4,7 @@
   "source": "Treasury.jsc",
   "module": "org/julclang/state/examples/dsl/treasury",
   "modules": {"types": "org/julclang/state/examples/dsl/treasury/types", "transitions": "org/julclang/state/examples/dsl/treasury/transitions"},
-  "files": {"types.ak": "c8af89f5581ed89769f87a96596d93a580325b6d95980a331dde7587838c5785", "transitions.ak": "750b871dd945a44e55b6e247ff2f36a986583cd52ab32dbd45d898c16d009025"},
+  "files": {"types.ak": "c8af89f5581ed89769f87a96596d93a580325b6d95980a331dde7587838c5785", "transitions.ak": "f7fb446bd46831ac49962c10736c52c0293af6abc08178cb1d2b3ec4d5a748fe"},
   "types": {
     "BigInteger": "Int",
     "Credential": "Credential",

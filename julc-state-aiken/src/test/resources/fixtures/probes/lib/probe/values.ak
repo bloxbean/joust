@@ -78,7 +78,12 @@ pub fn acceptable(a: Data, p: ByteArray) -> Bool {
   value.acceptable(v(a), p)
 }
 
-pub fn acceptable_asset(p: ByteArray, n: ByteArray, q: Int, own: ByteArray) -> Bool {
+pub fn acceptable_asset(
+  p: ByteArray,
+  n: ByteArray,
+  q: Int,
+  own: ByteArray,
+) -> Bool {
   value.acceptable_asset(p, n, q, own)
 }
 
@@ -108,6 +113,23 @@ pub fn insert_coin(p: ByteArray, n: ByteArray, q: Int, a: Data) -> Data {
 
 pub fn union_value(a: Data, b: Data) -> Data {
   out(value.union_value(v(a), v(b)))
+}
+
+pub fn insert_coin_unchecked(
+  p: ByteArray,
+  n: ByteArray,
+  q: Int,
+  a: Data,
+) -> Data {
+  out(value.insert_coin_unchecked(p, n, q, v(a)))
+}
+
+pub fn union_value_unchecked(a: Data, b: Data) -> Data {
+  out(value.union_value_unchecked(v(a), v(b)))
+}
+
+pub fn lookup_coin_unchecked(p: ByteArray, n: ByteArray, a: Data) -> Int {
+  value.lookup_coin_unchecked(p, n, v(a))
 }
 
 pub fn value_contains(a: Data, b: Data) -> Bool {
