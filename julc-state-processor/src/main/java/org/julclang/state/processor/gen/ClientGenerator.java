@@ -118,7 +118,7 @@ public final class ClientGenerator {
         if (ValidatorGenerator.takesAssets(init)) deployParams.add("org.julclang.ledger.Value payAssets");
         w.line("/** Creates a new instance by running {@link " + X + "#" + init.method() + "}. */");
         w.open("public static " + C + " deploy(" + String.join(", ", deployParams) + ") {");
-        w.line("var result = contract(runtime" + (P != null ? ", params" : "") + ").deploy(new Deploy<" + S + ">(callerAccount, "
+        w.line("var j$result = contract(runtime" + (P != null ? ", params" : "") + ").deploy(new Deploy<" + S + ">(callerAccount, "
                 + (init.payable() ? "payLovelace" : "BigInteger.ZERO") + ", " + init.hasCtx() + ",");
         if (c.assetAware()) {
             w.line("        null,");
@@ -130,24 +130,24 @@ public final class ClientGenerator {
             w.line("        j$ctx -> " + st(X + "." + init.method() + "(" + callArgs(init, List.of()) + ")", null) + ",");
             w.line("        (j$seed, j$ctx) -> new " + V + ".CreateInstance(" + redeemerArgs(init, "j$seed") + ")));");
         }
-        w.line("return new " + C + "(result.instance()" + (P != null ? ", params" : "") + ");");
+        w.line("return new " + C + "(j$result.instance()" + (P != null ? ", params" : "") + ");");
         w.close("}").blank();
 
         c.purpose("WITHDRAW").filter(pr -> !pr.hasCtx()).ifPresent(pr -> {
             var ps = new ArrayList<String>(List.of("StateRuntime runtime", P + " params", "Account callerAccount"));
             for (ParamIR a : pr.args()) ps.add(a.type() + " " + a.name());
             ps.add("Account... cosigners");
-            var args = new ArrayList<String>(List.of("params", "amount"));
+            var args = new ArrayList<String>(List.of("params", "j$amount"));
             for (ParamIR a : pr.args()) args.add(a.name());
-            var red = new ArrayList<String>(List.of("BigInteger.valueOf(74)", "amount"));
+            var red = new ArrayList<String>(List.of("BigInteger.valueOf(74)", "j$amount"));
             for (ParamIR a : pr.args()) red.add(a.name());
             w.line("/** Withdraws all the rewards of this contract's stake credential through {@link " + X + "#" + pr.method()
                     + "} (ADR-0010). */");
             w.open("public static String " + pr.method() + "(" + String.join(", ", ps) + ") {");
-            w.line("var handle = contract(runtime, params);");
-            w.line("BigInteger amount = handle.rewardBalance();");
-            w.line("var sends = " + X + "." + pr.method() + "(" + String.join(", ", args) + ");");
-            w.line("return handle.withdrawRewards(new " + V + ".Rewards(" + String.join(", ", red) + "), amount, sends,"
+            w.line("var j$handle = contract(runtime, params);");
+            w.line("BigInteger j$amount = j$handle.rewardBalance();");
+            w.line("var j$sends = " + X + "." + pr.method() + "(" + String.join(", ", args) + ");");
+            w.line("return j$handle.withdrawRewards(new " + V + ".Rewards(" + String.join(", ", red) + "), j$amount, j$sends,"
                     + " callerAccount, cosigners);");
             w.close("}").blank();
         });
@@ -158,7 +158,7 @@ public final class ClientGenerator {
             var ps = new ArrayList<String>(List.of("StateRuntime runtime", P + " params", "Account callerAccount",
                     "StateInstance<" + old.type() + "> prior"));
             ps.addAll(decls(t.params()));
-            var run = new ArrayList<String>(List.of("params", "priorState"));
+            var run = new ArrayList<String>(List.of("params", "j$priorState"));
             t.params().forEach(p -> run.add(p.name()));
             if (t.hasCtx()) run.add("j$ctx");
             w.line("/**");
@@ -166,12 +166,12 @@ public final class ClientGenerator {
             w.line(" * the old instance's @MigrateTo destroy.");
             w.line(" */");
             w.open("public static " + C + " " + t.method() + "(" + String.join(", ", ps) + ") {");
-            w.line(old.type() + " priorState = prior.state();");
-            w.line("var result = contract(runtime, params).adopt(new Deploy<" + S + ">(callerAccount, BigInteger.ZERO, " + t.hasCtx()
+            w.line(old.type() + " j$priorState = prior.state();");
+            w.line("var j$result = contract(runtime, params).adopt(new Deploy<" + S + ">(callerAccount, BigInteger.ZERO, " + t.hasCtx()
                     + ",");
             w.line("        j$ctx -> " + X + "." + t.method() + "(" + String.join(", ", run) + "),");
             w.line("        (j$seed, j$ctx) -> new " + V + ".Adopt(" + redeemerArgs(t, "j$seed") + ")), prior.utxo());");
-            w.line("return new " + C + "(result.instance(), params);");
+            w.line("return new " + C + "(j$result.instance(), params);");
             w.close("}").blank();
         }
 
@@ -192,7 +192,7 @@ public final class ClientGenerator {
             for (ParamIR p : v.params()) args.add(p.name());
             w.line("/** {@link " + X + "#" + v.method() + "} on the current state (off-chain, no transaction). */");
             w.open("public " + v.returnType() + " " + v.method() + "(" + String.join(", ", decls(v.params())) + ") {");
-            w.line("return instance.view(j$s -> " + X + "." + v.method() + "(" + String.join(", ", args) + "));");
+            w.line("return this.instance.view(j$s -> " + X + "." + v.method() + "(" + String.join(", ", args) + "));");
             w.close("}").blank();
         }
 
@@ -234,7 +234,7 @@ public final class ClientGenerator {
 
         w.line("/** Calls {@link " + X + "#" + t.method() + "}" + (destroy ? "; ends the instance." : ".") + " */");
         w.open("public CallResult<" + S + "> " + t.method() + "(" + String.join(", ", params) + ") {");
-        fetchReads(t, "instance.contract().runtime()");
+        fetchReads(t, "this.instance.contract().runtime()");
         if (t.arriving() != null) {
             var at = c.ownedOf(t.admitsType());
             String lookup = Character.toLowerCase(at.simple().charAt(0)) + at.simple().substring(1);
@@ -245,7 +245,7 @@ public final class ClientGenerator {
         String start = destroy
                 ? "Call.<" + S + ">destroy(\"" + t.method() + "\", callerAccount, new " + V + ".BurnInstance())"
                 : "Call.<" + S + ">action(\"" + t.method() + "\", callerAccount)";
-        w.line("return instance.call(" + start);
+        w.line("return this.instance.call(" + start);
         w.indent();
         w.indent();
         w.line(".usesCtx(" + t.hasCtx() + ")");
@@ -395,13 +395,13 @@ public final class ClientGenerator {
             w.open("public CallResult<" + R + "> " + t.method() + "(" + String.join(", ", params) + ") {");
             // @Reads: read again for every attempt of the operation (ADR-0016 D7; F56).
             for (var rd : t.reads()) {
-                w.line("var read_" + rd.name() + " = new org.julclang.state.runtime.ForeignReads.Ref<>("
-                        + "object.list().instance().contract().runtime(), params." + rd.path().substring(7) + "(), " + rd.type() + ".class);");
+                w.line("var j$read_" + rd.name() + " = new org.julclang.state.runtime.ForeignReads.Ref<>("
+                        + "this.object.list().instance().contract().runtime(), params." + rd.path().substring(7) + "(), " + rd.type() + ".class);");
             }
             String start = destroy
                     ? "Call.<" + R + ">destroy(\"" + t.method() + "\", callerAccount, org.julclang.state.runtime.KeyedObject.RUNTIME_BURN)"
                     : "Call.<" + R + ">action(\"" + t.method() + "\", callerAccount)";
-            w.line("return object." + verb + "(" + start);
+            w.line("return this.object." + verb + "(" + start);
             w.indent();
             w.indent();
             w.line(".usesCtx(" + t.hasCtx() + ")");
@@ -412,7 +412,7 @@ public final class ClientGenerator {
             var callArgs = new ArrayList<String>(List.of("j$o"));
             if (t.shared()) callArgs.add("(" + S + ") j$sh");
             if (t.takesParams()) callArgs.add("params");
-            for (var rd : t.reads()) callArgs.add("read_" + rd.name() + ".state()");
+            for (var rd : t.reads()) callArgs.add("j$read_" + rd.name() + ".state()");
             t.params().forEach(p -> callArgs.add(p.name()));
             if (t.hasCtx()) callArgs.add("j$ctx");
             String invoke = X + "." + t.method() + "(" + String.join(", ", callArgs) + ")";
@@ -432,7 +432,7 @@ public final class ClientGenerator {
             }
             extraCalls(t);
             if (!t.reads().isEmpty()) {
-                w.line(".reads(" + String.join(", ", t.reads().stream().map(rd -> "read_" + rd.name()).toList()) + ")");
+                w.line(".reads(" + String.join(", ", t.reads().stream().map(rd -> "j$read_" + rd.name()).toList()) + ")");
             }
             redeemerLine(t, false);
             w.line(".build());");
@@ -524,12 +524,12 @@ public final class ClientGenerator {
                 w.line(" */");
             }
             w.open("public CallResult<" + R + "> " + t.method() + "(" + String.join(", ", params) + ") {");
-            fetchReads(t, "object.instance().contract().runtime()");
-            if (t.moves()) w.line(S + " destination_state = destination.state();");
+            fetchReads(t, "this.object.instance().contract().runtime()");
+            if (t.moves()) w.line(S + " j$destination_state = destination.state();");
             String start = destroy
                     ? "Call.<" + R + ">destroy(\"" + t.method() + "\", callerAccount, new " + V + ".BurnInstance())"
                     : "Call.<" + R + ">action(\"" + t.method() + "\", callerAccount)";
-            w.line("return object.call(" + start);
+            w.line("return this.object.call(" + start);
             w.indent();
             w.indent();
             w.line(".usesCtx(" + t.hasCtx() + ")");
@@ -541,9 +541,9 @@ public final class ClientGenerator {
             if (t.moves()) w.line(".movesTo(destination.instanceId())");
             var callArgs = new ArrayList<String>(List.of("j$o"));
             if (t.shared()) callArgs.add("(" + S + ") j$sh");
-            if (t.moves()) callArgs.add("destination_state");
+            if (t.moves()) callArgs.add("j$destination_state");
             if (t.takesParams()) callArgs.add("params");
-            for (var rd : t.reads()) callArgs.add("read_" + rd.name() + ".state()");
+            for (var rd : t.reads()) callArgs.add("j$read_" + rd.name() + ".state()");
             t.params().forEach(p -> callArgs.add(p.name()));
             if (t.hasCtx()) callArgs.add("j$ctx");
             if (t.hasFunds()) callArgs.add("j$funds");
@@ -597,10 +597,10 @@ public final class ClientGenerator {
                 + "}, in one transaction. The caller signs both calls. Returns the object's handle under the destination.");
         w.line(" */");
         w.open("public " + handle + " " + t.method() + "Admitted(" + String.join(", ", params) + ") {");
-        w.line("byte[] object_id = com.bloxbean.cardano.client.util.HexUtil.decodeHexString(objectId());");
-        w.line("org.julclang.state.runtime.Compose.of(object.instance().contract().runtime(), callerAccount).allowSharedSigners()");
+        w.line("byte[] j$object_id = com.bloxbean.cardano.client.util.HexUtil.decodeHexString(objectId());");
+        w.line("org.julclang.state.runtime.Compose.of(this.object.instance().contract().runtime(), callerAccount).allowSharedSigners()");
         w.line("        .add(() -> " + t.method() + "(" + String.join(", ", args) + "))");
-        w.line("        .add(() -> destination." + a.method() + "(callerAccount, object_id))");
+        w.line("        .add(() -> destination." + a.method() + "(callerAccount, j$object_id))");
         w.line("        .submit();");
         w.line("return destination." + lookup + "(objectId());");
         w.close("}").blank();
@@ -615,8 +615,8 @@ public final class ClientGenerator {
         w.open("public static final IntentCodec<" + S + "> INTENTS = new IntentCodec<>() {");
         w.line("@Override public Class<?> intentClass() { return " + V + ".Intent.class; }");
         w.open("@Override public IntentData read(Object j$o) {");
-        w.line("var i = (" + V + ".Intent) j$o;");
-        w.line("return new IntentData(i.instance(), i.owner(), i.refund(), i.deadline(), i.received(), i.call());");
+        w.line("var j$i = (" + V + ".Intent) j$o;");
+        w.line("return new IntentData(j$i.instance(), j$i.owner(), j$i.refund(), j$i.deadline(), j$i.received(), j$i.call());");
         w.close("}");
         w.line("@Override public Object intent(byte[] instance, byte[] owner, org.julclang.ledger.Address refund,"
                 + " BigInteger deadline, BigInteger received, Object call) {");
@@ -738,7 +738,7 @@ public final class ClientGenerator {
     /** Reads each {@code @Reads} instance before the call; its UTxO becomes a reference input (ADR-0011 D2). */
     private void fetchReads(TransitionIR t, String runtime) {
         for (var rd : t.reads()) {
-            w.line("var read_" + rd.name() + " = org.julclang.state.runtime.ForeignReads.read(" + runtime + ", params."
+            w.line("var j$read_" + rd.name() + " = org.julclang.state.runtime.ForeignReads.read(" + runtime + ", params."
                     + rd.path().substring(7) + "(), " + rd.type() + ".class);");
         }
     }
@@ -752,7 +752,7 @@ public final class ClientGenerator {
         String V = c.validatorName();
         if (readsAsInputs && !t.reads().isEmpty()) {
             var refs = new ArrayList<String>();
-            for (var rd : t.reads()) refs.add("read_" + rd.name() + ".utxo()");
+            for (var rd : t.reads()) refs.add("j$read_" + rd.name() + ".utxo()");
             w.line(".referenceInputs(" + String.join(", ", refs) + ")");
         }
         if (!t.authorizedBy().isEmpty()) w.line(".authorization(authorization)");
@@ -795,7 +795,7 @@ public final class ClientGenerator {
     private static String callArgs(TransitionIR t, List<String> leading) {
         var out = new ArrayList<>(leading);
         if (t.takesParams()) out.add("params");
-        for (var rd : t.reads()) out.add("read_" + rd.name() + ".state()");
+        for (var rd : t.reads()) out.add("j$read_" + rd.name() + ".state()");
         for (int i = 0; i < t.params().size(); i++) {
             out.add(t.params().get(i).name());
             if (i == 0 && t.arriving() != null) out.add(t.arriving());

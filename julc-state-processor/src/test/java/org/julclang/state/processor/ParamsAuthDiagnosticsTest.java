@@ -122,9 +122,9 @@ class ParamsAuthDiagnosticsTest {
         assertTrue(r.success(), r.errors().toString());
         String client = java.nio.file.Files.readString(r.out().toPath().resolve("t/CClient.java"));
         assertTrue(client.contains("public BigInteger cap() {"), client);
-        assertTrue(client.contains("return instance.view(j$s -> C.cap(j$s, this.params));"), client);
+        assertTrue(client.contains("return this.instance.view(j$s -> C.cap(j$s, this.params));"), client);
         assertTrue(client.contains("public BigInteger above(BigInteger x) {"), client);
-        assertTrue(client.contains("return instance.view(j$s -> C.above(j$s, this.params, x));"), client);
+        assertTrue(client.contains("return this.instance.view(j$s -> C.above(j$s, this.params, x));"), client);
         // C7: the description (which the JS client and pages read) lists only a caller's arguments.
         String desc = java.nio.file.Files.readString(r.out().toPath().resolve("META-INF/joust/t.C.json"));
         var views = new com.fasterxml.jackson.databind.ObjectMapper().readTree(desc).path("x-joust").path("views");
