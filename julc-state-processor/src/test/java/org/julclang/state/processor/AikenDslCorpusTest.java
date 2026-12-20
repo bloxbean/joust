@@ -256,7 +256,7 @@ class AikenDslCorpusTest {
                 List<String> args = arguments(code, m.end());
                 String where = contract + " " + e.getKey() + "(" + String.join(", ", args) + ")";
                 String arg = args.get(e.getValue());
-                // M3: a batch step's state is j__step's `s: State`, the fold's state from j__batch's `current: State`,
+                // M3: a batch step's state is j__step's `s: State`, the fold's state from j__batch's `batch_state: State`,
                 // which the Batch arm passes from OWN_STATE (AikenTypedReads checks the j__batch call).
                 int step = code.lastIndexOf("\nfn j__step(", m.start());
                 if (arg.equals("s") && step >= 0 && code.indexOf("\n}\n", step) > m.start() && code.startsWith("\nfn j__step(s: State,", step)) {
@@ -452,9 +452,35 @@ class AikenDslCorpusTest {
         for (Binding b : bindings(code)) {
             for (String name : List.of("current", "next", "initial")) {
                 if (!b.binders().contains(name)) continue;
+                // M3: an owned object's or a keyed node's own state, the value of the arm's Holding read by its typed expect
+                // (heldState, as m3StateBinding accepts it at each transition call).
+                if (name.equals("current") && b.text().matches(heldState(name))
+                        && "expect held: Holding = instance.inline_datum(own.output)".equals(visibleBinding(code, block, parent, "held", b.start()))) {
+                    continue;
+                }
                 assertTrue(acceptedStateBinding(code, block, parent, b.text(), name, b.start()),
                         contract + ": `" + b.text() + "` binds a state by its typed decode or a transition");
             }
+        }
+        // ADR-0004: the batch folds from the arm's own state, read by its typed expect (j__batch's batch_state parameter).
+        var batches = java.util.regex.Pattern.compile("\\bj__batch\\(").matcher(code);
+        while (batches.find()) {
+            List<String> args = arguments(code, batches.end());
+            if (args.get(0).equals("self: Transaction")) continue;   // j__batch's definition
+            String where = contract + " j__batch(" + String.join(", ", args) + ")";
+            assertEquals("current", args.get(4), where + ": the batch folds the arm's own state");
+            assertEquals(OWN_STATE, visibleBinding(code, block, parent, "current", batches.start()), where + ": the own state is its typed extraction");
+        }
+        // ADR-0016: a keyed node continues with the arm's next, bound by a transition (j__keyed_continues's next_value).
+        var keyed = java.util.regex.Pattern.compile("\\bj__keyed_continues\\(").matcher(code);
+        while (keyed.find()) {
+            List<String> args = arguments(code, keyed.end());
+            if (args.get(0).equals("self: Transaction")) continue;   // the definition
+            String where = contract + " j__keyed_continues(" + String.join(", ", args) + ")";
+            assertEquals("next", args.get(7), where + ": the node continues with the arm's next");
+            String binding = visibleBinding(code, block, parent, "next", keyed.start());
+            assertTrue(binding != null && acceptedStateBinding(code, block, parent, binding, "next", keyed.start()),
+                    where + ": next is bound by a transition, not `" + binding + "`");
         }
         var handed = java.util.regex.Pattern.compile("\\b(instance\\.continues|j__settle)\\(").matcher(code);
         while (handed.find()) {
@@ -466,11 +492,11 @@ class AikenDslCorpusTest {
             // M3: an object continues as its Holding built from the arm's next (the instance kept, or a move's destination).
             var holding = java.util.regex.Pattern.compile("[A-Z]\\w* \\{ instance: [a-z_]+, value: (\\w+) \\}").matcher(arg);
             if (holding.matches()) arg = holding.group(1);
-            // ADR-0004: a batch continues with its fold's state, typed by the fold (j__batch's `current: State`, each step's
+            // ADR-0004: a batch continues with its fold's state, typed by the fold (j__batch's `batch_state: State`, each step's
             // State result); the arm hands j__batch the state read by `expect current: State` (AikenTypedReads).
             int batch = code.lastIndexOf("\nfn j__batch(", handed.start());
             if (arg.equals("state") && batch >= 0 && code.indexOf("\n}\n", batch) > handed.start()
-                    && code.substring(batch, handed.start()).contains("  current: State,\n")
+                    && code.substring(batch, handed.start()).contains("  batch_state: State,\n")
                     && code.substring(batch, handed.start()).contains("let (state, balance, applied, ok) =\n")) continue;
             assertEquals("next", arg, where + ": the state handed on is the arm's next");
             String binding = visibleBinding(code, block, parent, arg, handed.start());

@@ -2329,22 +2329,23 @@ public final class AikenValidatorGenerator {
             k("min_ada");
             sb.append("/// I50/I51 (ValidatorGenerator's `keyedContinues`): the token is the node's own; the unique output holding it is at the\n")
                     .append("/// same address, without a reference script, with exactly `lovelace` and the token, and the node's datum with only the\n")
-                    .append("/// value replaced by `next`, which keeps the key; its envelope fits (I13 amended).\n");
+                    .append("/// value replaced by `next_value` (the arm's next: a protected name is bound only by let/expect), which keeps the key;\n")
+                    .append("/// its envelope fits (I13 amended).\n");
             String body = "let of = builtin.un_b_data(keyed.field_at(held, 0))\n"
                     + "let tag = builtin.fst_pair(builtin.un_constr_data(held))\n"
-                    + "let key_kept = keyed.field_at(next, key_index) == keyed.field_at(keyed.field_at(held, 3), key_index)\n" + forceBool("key_kept") + "\n"
-                    + "let datum = keyed.keyed_datum(tag, of, builtin.un_b_data(keyed.field_at(held, 1)), builtin.un_i_data(keyed.field_at(held, 2)), next)\n"
+                    + "let key_kept = keyed.field_at(next_value, key_index) == keyed.field_at(keyed.field_at(held, 3), key_index)\n" + forceBool("key_kept") + "\n"
+                    + "let datum = keyed.keyed_datum(tag, of, builtin.un_b_data(keyed.field_at(held, 1)), builtin.un_i_data(keyed.field_at(held, 2)), next_value)\n"
                     + "let out = instance.unique_output_with(self.outputs, policy, id)\n" + force("out") + "\n"
                     + "let same_address = out.address == own.output.address\n" + forceBool("same_address") + "\n"
                     + "let datum_ok = instance.inline_datum(out) == datum\n" + forceBool("datum_ok") + "\n"
                     + "let no_ref = instance.has_no_reference_script(out)\n" + forceBool("no_ref") + "\n"
-                    + "let fits = instance.datum_fits(keyed.keyed_datum(tag, of, zeros, keyed.time_placeholder, next), max_datum_bytes)\n" + forceBool("fits") + "\n"
+                    + "let fits = instance.datum_fits(keyed.keyed_datum(tag, of, zeros, keyed.time_placeholder, next_value), max_datum_bytes)\n" + forceBool("fits") + "\n"
                     + "let value_ok = lovelace >= min_ada && instance.exact_value(out.value, policy, id, lovelace)\n" + forceBool("value_ok") + "\n"
                     + "let bound = keyed.key_bound(id, type_id, held, key_index)\n"
                     + helperConj("keyedContinues", List.of("bound", "keyBound(id, typeId, held, keyIndex)", "key_kept", "keyKept", "same_address",
                     "sameAddress", "datum_ok", "datumOk", "no_ref", "noRefScript", "fits", "fits", "value_ok", "valueOk"));
             sb.append("fn j__keyed_continues(\n  self: Transaction,\n  own: Input,\n  policy: PolicyId,\n  id: ByteArray,\n  type_id: ByteArray,\n")
-                    .append("  held: Data,\n  key_index: Int,\n  next: Data,\n  zeros: ByteArray,\n  lovelace: Int,\n) -> Bool {\n")
+                    .append("  held: Data,\n  key_index: Int,\n  next_value: Data,\n  zeros: ByteArray,\n  lovelace: Int,\n) -> Bool {\n")
                     .append(indent(body, 2)).append("}\n\n");
         }
         if (used.contains("j__retires")) {
@@ -2541,7 +2542,9 @@ public final class AikenValidatorGenerator {
         }
         sb.append(one ? "}\n\n" : "  }\n}\n\n");
         sb.append("/// SPEND Batch (ValidatorGenerator's onBatch): folds the batched actions over this instance's intents, in ledger order.\n");
-        sb.append("fn j__batch(\n  self: Transaction,\n  own: Input,\n  policy: PolicyId,\n  id: ByteArray,\n  current: State,\n  from: Int,\n  to: Int,\n")
+        // The arm's typed own state (expect current: State) is handed in as batch_state: a protected name (current, next,
+        // initial, result) is bound only by let/expect (AikenDslCorpusTest, review r12 C38).
+        sb.append("fn j__batch(\n  self: Transaction,\n  own: Input,\n  policy: PolicyId,\n  id: ByteArray,\n  batch_state: State,\n  from: Int,\n  to: Int,\n")
                 .append(") -> Bool {\n");
         String staked = bool(c.stakeSelf());
         String body = "let from_ok = context.starts_at(self.validity_range, from)\n"
@@ -2551,7 +2554,7 @@ public final class AikenValidatorGenerator {
                 + "let (state, balance, applied, ok) =\n"
                 + "  list.foldl(\n"
                 + "    self.inputs,\n"
-                + "    (current, start, 0, True),\n"
+                + "    (batch_state, start, 0, True),\n"
                 + "    fn(input, acc) {\n"
                 + "      let tok = intents.intent_token_of(input.output.value, policy)\n"
                 + "      if intents.is_intent_token(tok) && instance.is_state_address_of(input.output.address, policy, " + staked + ") {\n"
