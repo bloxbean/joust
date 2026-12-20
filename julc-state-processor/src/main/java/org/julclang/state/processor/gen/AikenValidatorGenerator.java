@@ -1004,7 +1004,7 @@ public final class AikenValidatorGenerator {
                     a.covered(id);
                 }
                 case "stateAddress" -> twin = "instance.is_state_address(output.address, policy)";
-                case "noRefScript" -> twin = "output.reference_script == None";
+                case "noRefScript" -> twin = "instance.has_no_reference_script(output)";
                 case "true" -> {
                     if (init.hasCtx()) throw noTwin(CREATE, id);
                     a.covered(id);
@@ -1094,13 +1094,23 @@ public final class AikenValidatorGenerator {
         boolean single = arms.size() == 1;
         boolean redeemerUsed = !single || arms.get(0).pattern() != null;
         var sb = new StringBuilder();
-        sb.append("spend(\n  _datum: Option<State>,\n  ").append(redeemerUsed ? "redeemer" : "_redeemer")
+        // The datum argument keeps the state's type (the blueprint's datum schema, I1) but is only ever read as data: Aiken
+        // casts no argument it is not asked to read as its type, so no State decode happens at the boundary (m1c 30092353).
+        sb.append("spend(\n  datum: Option<State>,\n  ").append(redeemerUsed ? "redeemer" : "_redeemer")
                 .append(": Calls,\n  own_ref: OutputReference,\n  self: Transaction,\n) {\n");
-        sb.append("  // The state is the own input's inline datum, read explicitly (F4): the datum argument is ignored.\n");
+        // As JuLC's compiler, which checks the entrypoint's Optional<PlutusData> datum before the handler runs
+        // (StrictBoundaryGenerator.checkOptional): Some with exactly one field, or None with none; the field is never read.
+        // The check gates the body, so the compiler cannot drop it as it drops an unused argument's cast (F30).
+        sb.append("  // As JuLC's boundary: the datum argument has an Option's shape (its field unread), checked first.\n");
+        sb.append("  let datum_argument: Data = datum\n");
+        sb.append("  expect instance.datum_option_ok(datum_argument)\n");
+        sb.append("  // The state is the own input's inline datum, read explicitly (F4), never the datum argument.\n");
         // ContextsLib.findOwnInput: every input's reference read, the LAST match kept (a `find_input` stops at the first
         // and skips a malformed input after it, which JuLC refuses; a repeated reference picks the other input; #238 r5).
         sb.append("  expect Some(own) = list.foldl(self.inputs, None, fn(i, r) { if i.output_reference == own_ref { Some(i) } else { r } })\n");
-        sb.append("  expect Script(policy) = own.output.address.payment_credential\n");
+        // As JuLC's AddressLib.credentialHash(ownOut.address()): either credential kind's hash, decoded, the address read by
+        // position (its tag unread); any other constructor fails, as the switch does (m1c 331a1c71, V13 / Codex D3).
+        sb.append("  let policy = instance.credential_hash(own.output.address)\n");
         sb.append("  // Only a UTxO holding an instance token can be spent; anything else is junk (I10).\n");
         sb.append("  let id = ").append(c.assetAware() ? "effects.lifecycle_token_of" : "instance.id_of").append("(own.output.value, policy)\n");
         sb.append("  ").append(force("id")).append("\n");
