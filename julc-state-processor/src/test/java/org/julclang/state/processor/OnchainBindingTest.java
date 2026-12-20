@@ -227,16 +227,20 @@ class OnchainBindingTest {
             }
             """;
 
+    /** {@link #HELPER} without its mark: an ordinary on-chain library. */
+    static final String PLAIN_HELPER = HELPER.replace("import org.julclang.state.api.OnchainBinding;\n", "")
+            .replace("@OnchainBinding(backend = \"aiken\", sha256 = \"" + SHA + "\")\n", "");
+
     @Test
-    void julcsFrontEnd_resolvesTheAnnotation_onAnOnchainClass() throws Exception {
-        // The annotation ships as a JuLC library source (index.txt), so JuLC's frontend resolves it on a class it compiles:
-        // a JuLC contract calls an @OnchainLibrary class that carries it (JuLC reads a @StateContract exactly as an
-        // @OnchainLibrary), in one compilation with an annotated Aiken contract, both processors on the path.
+    void aMixedBuild_aJulcContractBesideAnAikenOne_buildsBoth() throws Exception {
+        // A JuLC contract calling an ordinary on-chain library, in one compilation with an annotated Aiken contract, both
+        // processors on the path: each contract gets its own backend's script.
         Path aiken = AikenTestSupport.aiken();
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-"), work = AikenTestSupport.tempDir("joust-aiken-work-");
         String java = AikenTestSupport.counter2(emitted);
+        assertFalse(PLAIN_HELPER.contains("OnchainBinding"), PLAIN_HELPER);
         var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Counter2.java", java),
-                        AikenTestSupport.source("t/C.java", JULC_CONTRACT), AikenTestSupport.source("t/Helper.java", HELPER)),
+                        AikenTestSupport.source("t/C.java", JULC_CONTRACT), AikenTestSupport.source("t/Helper.java", PLAIN_HELPER)),
                 List.of("-Ajoust.aiken.emitted=" + emitted, "-Ajoust.aiken.compiler=" + aiken, "-Ajoust.aiken.work=" + work),
                 List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
         assertTrue(r.success(), r.errors().toString());
@@ -244,6 +248,16 @@ class OnchainBindingTest {
         try (var s = Files.walk(r.out())) {
             assertTrue(s.anyMatch(f -> f.getFileName().toString().endsWith("CValidator.plutus.json")), "C's JuLC script");
         }
+    }
+
+    @Test
+    void aMarkOnALibrary_isJsc1405_andSoIsTheContractUsingIt() {
+        // #230 r6 D23: only a @StateContract may carry the mark; a marked library is still a class JuLC compiles.
+        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/C.java", JULC_CONTRACT), AikenTestSupport.source("t/Helper.java", HELPER)),
+                List.of(NO_COMPILER), List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
+        assertFalse(r.success());
+        assertTrue(r.hasError("error[JSC1405]: t.Helper carries @OnchainBinding, which only a @StateContract"), r.errors().toString());
+        assertTrue(r.hasError("error[JSC1405]: t.C would be compiled by JuLC, but it uses [t.Helper]"), r.errors().toString());
     }
 
     // ------------------------------------------------------------------ #230 r5 D16: no JuLC class refers to a marked contract
@@ -267,7 +281,7 @@ class OnchainBindingTest {
                     AikenTestSupport.source("t/aiken/Counter2Validator.java", stale)),
                     List.of("-Ajoust.aiken.emitted=" + emitted, NO_COMPILER), processors);
             assertFalse(r.success(), "the build fails");
-            assertTrue(r.hasError("error[JSC1405]: t.aiken.Counter2Validator would be compiled by JuLC, but it refers to [t.aiken.Counter2]"),
+            assertTrue(r.hasError("error[JSC1405]: t.aiken.Counter2Validator would be compiled by JuLC, but it uses [t.aiken.Counter2]"),
                     (joustFirst ? "JOUST, JuLC: " : "JuLC, JOUST: ") + r.errors());
         }
     }
@@ -360,6 +374,50 @@ class OnchainBindingTest {
         assertTrue(Files.exists(r.out().resolve("META-INF/plutus/OnchainBindingValidator.plutus.json")), "its Aiken script");
     }
 
+    // ------------------------------------------------------------------ #230 r6 D28: names that would shadow the mark
+
+    static final Path COUNTER2_JSC = Path.of("../examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Counter2.jsc");
+
+    static String counter2As(String pkg, String name) throws Exception {
+        return Files.readString(COUNTER2_JSC).replace("package org.julclang.state.examples.dsl", "package " + pkg).replace("Counter2", name);
+    }
+
+    /** javac without annotation processing over {@code java} (at {@code path}): its errors. */
+    static List<String> javacErrors(String path, String java) {
+        var diags = new javax.tools.DiagnosticCollector<javax.tools.JavaFileObject>();
+        Path out = AikenTestSupport.tempDir("joust-shadow-out-");
+        javax.tools.ToolProvider.getSystemJavaCompiler().getTask(null, null, diags, List.of("-proc:none", "-d", out.toString(),
+                "-classpath", System.getProperty("java.class.path")), null, List.of(AikenTestSupport.source(path, java))).call();
+        return diags.getDiagnostics().stream().filter(d -> d.getKind() == javax.tools.Diagnostic.Kind.ERROR).map(d -> d.getMessage(null)).toList();
+    }
+
+    @Test
+    void aContractThatWouldShadowTheMark_isRefusedByTheGate_becauseItsMarkedJavaCannotCompile() throws Exception {
+        // The Aiken lowering of an accepted name compiles with its mark; the same Java renamed to a shadowing name does not
+        // (javac resolves `org` in `@org.julclang...` to the class), which is why the gate refuses those names (D28).
+        for (String[] ok : new String[][] {{"ex", "orgs"}, {"org.foo", "Counter2"}, {"org.julclang", "Api"}, {"x.org", "state"}}) {
+            var lowered = org.julclang.state.dsl.v2.JscV2.lowerAiken(counter2As(ok[0], ok[1]), ok[1] + ".jsc");
+            String java = lowered.lowered().java();
+            assertTrue(java.contains("@org.julclang.state.api.OnchainBinding("), java);
+            assertEquals(List.of(), javacErrors(lowered.lowered().javaPath(), java), ok[0] + "." + ok[1]);
+        }
+        var accepted = org.julclang.state.dsl.v2.JscV2.lowerAiken(counter2As("x", "Counter2"), "Counter2.jsc").lowered().java();
+        for (String[] bad : new String[][] {{"x", "org"}, {"org", "julclang"}, {"org.julclang", "state"}, {"org.julclang.state", "api"},
+                {"org.julclang.state.api", "OnchainBinding"}}) {
+            String marked = accepted.replace("package x;", "package " + bad[0] + ";").replace("Counter2", bad[1]);
+            String path = bad[0].replace('.', '/') + "/" + bad[1] + ".java";
+            assertFalse(javacErrors(path, marked).isEmpty(), "the marked Java of " + bad[0] + "." + bad[1] + " does not compile");
+            var e = org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class,
+                    () -> org.julclang.state.dsl.v2.JscV2.lowerAiken(counter2As(bad[0], bad[1]), bad[1] + ".jsc"));
+            assertTrue(String.valueOf(e.getMessage()).contains("cannot be built by the Aiken backend"), String.valueOf(e.getMessage()));
+            var julc = org.julclang.state.dsl.v2.JscV2.lower(counter2As(bad[0], bad[1]), bad[1] + ".jsc");
+            // A class named like one of the API's packages clashes with it under JuLC too (the gate then offers only renaming).
+            boolean apiPackage = List.of("org.julclang", "org.julclang.state", "org.julclang.state.api").contains(bad[0] + "." + bad[1]);
+            assertEquals(apiPackage, !javacErrors(julc.javaPath(), julc.java()).isEmpty(), "the JuLC lowering of " + bad[0] + "." + bad[1]);
+            assertEquals(apiPackage, e.getMessage().contains("would also clash with the package"), e.getMessage());
+        }
+    }
+
     // ------------------------------------------------------------------ #230 r5 D21: repeatable containers
 
     @Test
@@ -380,7 +438,7 @@ class OnchainBindingTest {
                 AikenTestSupport.source("x/Marks.java", container));
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
         var r = AikenTestSupport.compile(sources, List.of("-Ajoust.aiken.emitted=" + emitted, NO_COMPILER));
-        assertTrue(r.hasError("error[JSC1405]") && r.hasError("appears 2 times"), r.errors().toString());
+        assertTrue(r.hasError("error[JSC1405]") && r.hasError("is inside the repeatable container @\"x.Marks\""), r.errors().toString());
         var gen = new PublicGeneration();
         var p = AikenTestSupport.compile(sources, List.of(), List.of(gen));
         assertTrue(p.hasError("error[JSC1405]") && p.hasError("is annotated @OnchainBinding"), p.errors().toString());
