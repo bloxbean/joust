@@ -267,11 +267,17 @@ dsl nor the processor.
 ### D6. The script hand-off and the order of products
 
 **Order of products, on both paths:** the generated Java and the Aiken sources (D3), then the Aiken script, then the
-script hand-off file and the build record, then (toolchain) the ADR-0020 manifest over that script. The description
-does not depend on the script: its `x-joust.onchain` field holds only `{"backend": "aiken"}`, written from the
-contract's marker, so the processor keeps writing it in round 1 (F17). The script hash lives in the build record and
-the hand-off file, never in the description (for a parameterized contract the unapplied hash is neither the policy id
-nor an address).
+script hand-off file, the build record and the `<Holder>Aiken` pin, then the description, then (toolchain) the
+ADR-0020 manifest over that script. *(r13, replacing r2–r12's "the description does not depend on the script"; #230
+D38, D51)* The description's `x-joust.onchain` holds `{"backend": "aiken", "scriptHash": "<56 hex>"}`, the hash of
+the **unapplied** script (for a parameterized contract it is neither the policy id nor an address; consumers keep
+the two apart). So the description is written after the Aiken build: in the processor's build round, and in the
+toolchain by `attachScripts` (phase one's description has no hash and is never final). **Every consumer that pairs a
+description with a script it resolved separately** (`DescribedContract`, the prepare service's `ServedContract`, the
+dev host's `Contracts`, the Wasm engine's catalogue, the JS playground's snapshot and anchors) refuses an Aiken
+description whose `scriptHash` is missing, malformed or unequal to the hash of the unapplied script it holds, and a
+description whose backend disagrees with the generated client's spec. Description consumers that take no script
+ignore the field (I6).
 
 - **Gradle (the processor builds the script).** The processor builds the Aiken project in its last round
   (`processingOver`), after every round has written its holders and Aiken sources: it assembles the project
@@ -528,6 +534,12 @@ redeemer (reachable, F23; fixed).
   field on a transaction that JuLC refuses later with a key. The entry check or typed decode refuses first, with its
   prefix or untraced (Codex D12 on #230; C25, C26 on #238). Each position is pinned by a crossed regression with a
   well-typed control that traces the same key on both;
+- *(r13)* **spread lists, against the JVM only** (#231): for a list literal with a spread whose items can fail,
+  the JVM's run of the generated Java (receiver-first `prepend`) may report another `require` key than the two
+  validators, which agree with each other (JuLC and Aiken both run the items in source order). This is I8's JVM leg
+  only; Aiken is not reordered to match a pre-existing JVM/JuLC disagreement. Pinned by a three-way regression that
+  asserts JuLC = Aiken and records the JVM key; withdrawn when #231 is fixed (a change to the JuLC lowering, outside
+  this ADR, since it changes JuLC script hashes);
 - *(r12, M3, provisional)* crossed cases of class 4: a malformed ledger-built purpose value on a transaction JuLC
   refuses later with a key (e.g. `certify: allowed`); Aiken's typed decode refuses first, untraced. Pinned by the five
   certificate shapes in #244's `certify_certificatesOfEveryShape`, each with a well-typed control;
@@ -792,3 +804,6 @@ original, check by check, in the PR that ports it.
 - **r12** (2026-12-21; from #244's r3 reviews, V105, C19, C24): class 4 names its positions; class 5 covers any
   malformed purpose-handler params field; crossed class-4 cases join the I8 list. `#old:` is kept, pinned through an
   emitted migrate (V107).
+- **r13** (2026-12-21; from #230's final re-check, D40, D48–D51): D6's description carries the unapplied script hash
+  and is written after the build; every consumer that pairs a description with a separately resolved script checks
+  it. I8 gains the spread-list exception on its JVM leg until #231.
