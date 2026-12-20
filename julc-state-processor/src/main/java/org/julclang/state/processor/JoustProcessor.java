@@ -20,7 +20,7 @@ import java.util.Set;
  * Runs in round 1. JuLC's annotation processor then compiles the generated {@code @MultiValidator} in round 2,
  * together with the contract class it calls (an on-chain library through @StateContract; JuLC ADR-071).
  * <p>
- * A contract generated for the Aiken backend (its Javadoc carries {@link AikenBackend#AIKEN_MARKER}) gets a holder
+ * A contract generated for the Aiken backend (annotated {@code @OnchainBinding}, read by {@link OnchainBindings}) gets a holder
  * instead of the {@code @MultiValidator}, so JuLC compiles no validator for it; its Aiken validator is built in the last
  * round ({@link AikenBackend}, ADR-0026 D6).
  */
@@ -101,7 +101,7 @@ public class JoustProcessor extends AbstractProcessor {
 
     private void generate(ContractIR ir, TypeElement origin) {
         var options = JoustGenerators.Options.of(processingEnv);
-        // ADR-0026 D3a: a contract whose generated source carries the Aiken marker gets the holder and an Aiken validator.
+        // ADR-0026 D3a: a contract annotated @OnchainBinding gets the holder and an Aiken validator.
         boolean marked = aiken.marked(origin);
         JoustGenerators.Generated g;
         try {

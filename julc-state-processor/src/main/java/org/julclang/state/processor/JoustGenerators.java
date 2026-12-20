@@ -8,6 +8,7 @@ import org.julclang.state.processor.ir.ContractIR;
 
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.TypeElement;
+import javax.tools.Diagnostic;
 import java.util.Optional;
 
 /**
@@ -39,22 +40,34 @@ public final class JoustGenerators {
     }
 
     /**
-     * Reads {@code type} and generates its sources with JuLC's validator; empty when the reader reported errors (through
-     * the environment's messager). Descriptions are generated here; a host that cannot produce one reports the exception.
-     * A contract lowered for the Aiken backend (its Javadoc carries the marker, well-formed or not) is refused here, at the
-     * public boundary, whichever host calls it (ADR-0026 I7; review C29 on #242): {@code error[JSC1405]} at the type, and
-     * nothing generated.
+     * Reads {@code type} and generates its JuLC sources; empty when the reader reported errors (through the
+     * environment's messager). Descriptions are generated here; a host that cannot produce one reports the exception.
+     * <p>
+     * ADR-0026 D3a (r9; #242 C29): a contract annotated {@code @OnchainBinding} was lowered for the Aiken backend, and
+     * JuLC never builds it: it is refused here (JSC1405, through the messager), whatever the host.
      */
     public static Optional<Generated> generate(ProcessingEnvironment env, TypeElement type, Options options) {
-        String refusal = OnchainMarker.julcRefusal(OnchainMarker.docComment(env, type), type.getQualifiedName().toString());
-        if (refusal != null) {
-            env.getMessager().printMessage(javax.tools.Diagnostic.Kind.ERROR, "error[" + OnchainMarker.BINDING + "]: " + refusal, type);
-            return Optional.empty();
-        }
+        if (refuseMarked(env, type)) return Optional.empty();
         return new ContractReader(env).read(type).map(ir -> generate(ir, type, env, options));
     }
 
+    /**
+     * Reports JSC1405 at {@code type} when it carries {@code @OnchainBinding} (well formed or not); returns whether it
+     * did. A JuLC build never builds such a contract.
+     */
+    static boolean refuseMarked(ProcessingEnvironment env, TypeElement type) {
+        OnchainBindings.Mark mark = OnchainBindings.read(type);
+        if (!mark.present()) return false;
+        env.getMessager().printMessage(Diagnostic.Kind.ERROR, "error[" + AikenBackend.BINDING + "]: " + type.getQualifiedName()
+                + " is annotated @OnchainBinding: it was lowered for the Aiken backend (ADR-0026 D3a), and JuLC never builds it;"
+                + " build it with the Aiken backend, or regenerate its Java with onchain = julc", type);
+        return true;
+    }
+
     static Generated generate(ContractIR ir, TypeElement type, ProcessingEnvironment env, Options options) {
+        if (OnchainBindings.read(type).present()) {
+            throw new IllegalStateException(type.getQualifiedName() + " is annotated @OnchainBinding: JuLC never builds it");
+        }
         return new Generated(ir.packageName(), ir.name(), ir.validatorName(),
                 ValidatorGenerator.generate(ir, options.traces()),
                 ir.clientName(), options.javaClient() ? ClientGenerator.generate(ir) : null,

@@ -155,7 +155,7 @@ public final class Toolchain {
     /**
      * Reports every class declared in {@code unit} that is not top-level (a member at any depth, a local class, record or
      * interface in a method or initializer) and carries {@code @StateContract}: the processor's rule, "@StateContract must
-     * be on a top-level class" ({@code ContractReader}), with the Aiken marker's refusal named too when its Javadoc carries
+     * be on a top-level class" ({@code ContractReader}), with the Aiken mark's refusal named too when it carries
      * one (reviews C23, C30 on #242). Walks the attributed trees, so local declarations are found as members are.
      */
     static void refuseNonTopLevelContracts(AttributedEnvironment env, com.sun.source.util.Trees trees, CompilationUnitTree unit) {
@@ -165,15 +165,31 @@ public final class Toolchain {
                 if (trees.getElement(getCurrentPath()) instanceof TypeElement t && t.getNestingKind() != javax.lang.model.element.NestingKind.TOP_LEVEL
                         && isStateContract(t)) {
                     String name = t.getQualifiedName().isEmpty() ? t.getSimpleName().toString() : t.getQualifiedName().toString();
-                    String refusal = org.julclang.state.processor.OnchainMarker.julcRefusal(env.docComment(t), name);
+                    String refusal = julcRefusal(t);
                     env.report(env.diagnostic(Severity.ERROR, "@StateContract must be on a top-level class: " + name + " is "
                             + (t.getNestingKind() == javax.lang.model.element.NestingKind.MEMBER ? "a member" : "a local class") + " of "
                             + t.getEnclosingElement() + (refusal == null ? "" : " (and " + refusal + ")"), t, "joust",
-                            refusal == null ? null : org.julclang.state.processor.OnchainMarker.BINDING));
+                            refusal == null ? null : BINDING));
                 }
                 return super.visitClass(node, unused);
             }
         }.scan(new TreePath(unit), null);
+    }
+
+    /** A refused contract lowered for Aiken, or one marked where nothing builds a mark (ADR-0026 D3a). */
+    static final String BINDING = "JSC1405";
+
+    /**
+     * Why a JuLC build refuses {@code type}, or null: it is annotated {@code @OnchainBinding} (well formed or not), so it was
+     * lowered for the Aiken backend (ADR-0026 r9 D3a: the mark is read through javac's model, never from the Javadoc).
+     */
+    static String julcRefusal(TypeElement type) {
+        var mark = org.julclang.state.processor.OnchainBindings.read(type);
+        if (!mark.present()) return null;
+        return type.getQualifiedName() + " is annotated @OnchainBinding (it was lowered for the Aiken backend"
+                + (mark.problem() == null ? "" : "; the annotation " + mark.problem()) + "), but this build compiles validators with"
+                + " JuLC: its Java is output of generateJsc with onchain = aiken; build it with onchain = aiken, or regenerate it"
+                + " with onchain = julc";
     }
 
     /** JuLC's backend: every validator compiled by JuLC; a build that asks for another backend is refused at each file. */
@@ -186,12 +202,13 @@ public final class Toolchain {
 
         @Override
         public java.util.Optional<JoustGenerators.Generated> generate(AttributedEnvironment env, TypeElement type, JoustGenerators.Options options) {
-            // ADR-0026 I7 (reviews C11/R14 on #242): a contract lowered for Aiken (its Java carries the marker) never builds
-            // with JuLC, under the default as under onchain = julc: the processor's rule, read through the backend-neutral
-            // OnchainMarker so that the Web Image reaches no Aiken class.
-            String refusal = org.julclang.state.processor.OnchainMarker.julcRefusal(env.docComment(type), type.getQualifiedName().toString());
+            // ADR-0026 I7 (reviews C11/R14 on #242; r9 D3a): a contract annotated @OnchainBinding was lowered for Aiken and
+            // never builds with JuLC, under the default as under onchain = julc: the processor's rule, read through the
+            // backend-neutral OnchainBindings (javac's model, inside the attribute query) so that the Web Image reaches no
+            // Aiken class. JoustGenerators.generate refuses it too; this reports it with its code.
+            String refusal = julcRefusal(type);
             if (refusal != null) {
-                env.report(env.diagnostic(Severity.ERROR, refusal, type, "joust", org.julclang.state.processor.OnchainMarker.BINDING));
+                env.report(env.diagnostic(Severity.ERROR, refusal, type, "joust", BINDING));
                 return java.util.Optional.empty();
             }
             return JoustGenerators.generate(env, type, options);
@@ -687,6 +704,17 @@ public final class Toolchain {
                 for (Tree decl : unit.getTypeDecls()) {
                     if (!(decl instanceof ClassTree)) continue;
                     var element = attribution.trees().getElement(new TreePath(new TreePath(unit), decl));
+                    // ADR-0026 D3a (M1 round 6, D18): a class annotated @OnchainBinding is checked before the plain
+                    // validators are dispatched: only a @StateContract, built by the chosen backend, may carry the mark; a
+                    // plain validator (or any other class) that carries it is refused, never compiled by JuLC.
+                    if (element instanceof TypeElement marked && org.julclang.state.processor.OnchainBindings.read(marked).present()
+                            && (validatorPurpose(marked) != null || !isStateContract(marked))) {
+                        env.report(env.diagnostic(Severity.ERROR, marked.getQualifiedName() + " is annotated @OnchainBinding, but it is "
+                                + (validatorPurpose(marked) != null ? "a plain validator (@" + validatorAnnotation(marked) + ")" : "not a @StateContract")
+                                + ": the mark belongs only on a contract generateJsc lowered for the Aiken backend, and JuLC never builds"
+                                + " a marked class", marked, "joust", BINDING));
+                        continue;
+                    }
                     if (element instanceof TypeElement type && validatorPurpose(type) != null) {
                         String qualified = type.getQualifiedName().toString();
                         try {
@@ -861,6 +889,17 @@ public final class Toolchain {
             String n = ((TypeElement) a.getAnnotationType().asElement()).getQualifiedName().toString();
             if (n.startsWith(VALIDATOR_PACKAGE) && VALIDATORS.containsKey(n.substring(VALIDATOR_PACKAGE.length()))) {
                 return VALIDATORS.get(n.substring(VALIDATOR_PACKAGE.length()));
+            }
+        }
+        return null;
+    }
+
+    /** The simple name of {@code type}'s plain-validator annotation, or null. */
+    private static String validatorAnnotation(TypeElement type) {
+        for (var a : type.getAnnotationMirrors()) {
+            String n = ((TypeElement) a.getAnnotationType().asElement()).getQualifiedName().toString();
+            if (n.startsWith(VALIDATOR_PACKAGE) && VALIDATORS.containsKey(n.substring(VALIDATOR_PACKAGE.length()))) {
+                return n.substring(VALIDATOR_PACKAGE.length());
             }
         }
         return null;

@@ -490,10 +490,10 @@ public final class AikenToolchain {
             JscV2.AikenLowered a = lowered.get(fqcn);
             if (a == null) {
                 // A contract this build did not lower for Aiken: the processor's rule (AikenContracts.refuseUnlowered), so
-                // that dsl-generated Java given as a .java file, marked or not, is refused (JSC1405) and never built with
+                // that dsl-generated Java given as a .java file, annotated @OnchainBinding or not, is refused (JSC1405) and never built with
                 // JuLC (I7; review C1/R3 on #242). Only hand-written Java keeps JuLC's validator.
                 try {
-                    AikenContracts.refuseUnlowered(env.docComment(type), fqcn);
+                    AikenContracts.refuseUnlowered(type, env.docComment(type));
                 } catch (AikenException e) {
                     diagnostics.add(env.diagnostic(Toolchain.Severity.ERROR, e.getMessage(), type, "aiken", e.code()));
                     return Optional.empty();
@@ -501,7 +501,7 @@ public final class AikenToolchain {
                 return JoustGenerators.generate(env, type, options);
             }
             try {
-                // The binding verified against the attributed contract's own marker (review C13 on #242), not the lowering's
+                // The binding verified against the attributed contract's own @OnchainBinding (review C13 on #242), not the lowering's
                 // word for it.
                 var verified = AikenContracts.verifyBinding(env, type, a.bindingJson().getBytes(StandardCharsets.UTF_8), a.bindingPath());
                 var binding = verified.binding();

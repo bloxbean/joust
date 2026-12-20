@@ -29,15 +29,16 @@ import java.util.stream.Stream;
 
 /**
  * The processor's side of the Aiken on-chain backend (ADR-0026 D3a, D6). A contract is built with Aiken exactly when its
- * generated source is <b>marked</b>: julc-state-dsl's {@code generateJsc} under {@code onchain = aiken} writes
- * {@link #AIKEN_MARKER} and the SHA-256 of the contract's binding file into its Javadoc. For a marked contract the
+ * class is <b>marked</b>: julc-state-dsl's {@code generateJsc} under {@code onchain = aiken} writes
+ * {@code @OnchainBinding(backend = "aiken", sha256 = "<the binding file's SHA-256>")} on it, which is read through
+ * javac's model ({@link OnchainBindings}, r9: never from the Javadoc). For a marked contract the
  * processor writes the holder instead of the JuLC validator, generates the Aiken validator from the State IR
  * ({@link AikenValidatorGenerator}, consuming {@link ValidatorGenerator}'s recorded check list), and in its last round
  * ({@code processingOver}) assembles one Aiken project for every marked contract, runs the pinned compiler, and writes
  * each script's hand-off file ({@code META-INF/plutus/…plutus.json}) and build record
  * ({@code META-INF/joust/onchain/<pkg>.<Name>.json}) through the {@code Filer} into {@code CLASS_OUTPUT}.
  * <p>
- * Options ({@code -A}): {@code joust.onchain} ({@code julc} or {@code aiken}; informational: the marker selects, but a
+ * Options ({@code -A}): {@code joust.onchain} ({@code julc} or {@code aiken}; informational: the mark selects, but a
  * marked contract in a build that says {@code julc} is refused), {@code joust.aiken.emitted} (the dsl's Aiken output
  * directory: {@code bindings/<fqcn>.aiken.json} and {@code lib/<module>/*.ak}), {@code joust.aiken.compiler} (the
  * compiler's path; else {@code JOUST_AIKEN}, else {@code aiken} on {@code PATH}), {@code joust.aiken.work} (where the
@@ -45,19 +46,18 @@ import java.util.stream.Stream;
  * removed after a successful build) and {@code joust.traces} (the validator names each failing check through
  * {@code debug.check}; every build is {@code -t compact}, so the transition {@code require} keys are traced in both, as
  * JuLC traces them). Under
- * {@code -Ajoust.onchain=aiken} a contract generated from a {@code .jsc} file must carry the marker.
+ * {@code -Ajoust.onchain=aiken} a contract generated from a {@code .jsc} file must carry the mark (a refuse-only check of
+ * the dsl's provenance line, defence in depth: {@link #checkUnmarked}).
  * <p>
  * Refusals are errors at the contract, {@code error[JSC14xx]: …}: JSC1400 (a feature or check with no Aiken twin), JSC1401
  * (no compiler, or not the pinned one), JSC1402 ({@code java:} library), JSC1403 (stdlib hash), JSC1404 (the Aiken build
- * failed), JSC1405 (a missing or stale binding, a binding without a marker, or a marked contract in a {@code julc} build).
+ * failed), JSC1405 (a missing or stale binding, a binding without a mark, a malformed or repeated mark, or a marked contract
+ * in a {@code julc} build).
  * Process execution lives here and in julc-state-aiken, never in {@link JoustGenerators} (the toolchain's Web Image).
  */
 final class AikenBackend {
 
-    /** The marker ({@link OnchainMarker#AIKEN_MARKER}: the rules on it are shared by every host). */
-    static final String AIKEN_MARKER = OnchainMarker.AIKEN_MARKER;
-
-    /** A missing or stale binding file, a binding without a marker, a marked contract in a julc build. */
+    /** A missing or stale binding file, a binding without a mark, a malformed mark, a marked contract in a julc build. */
     static final String BINDING = "JSC1405";
 
     static final String OPT_ONCHAIN = "joust.onchain";
@@ -106,9 +106,9 @@ final class AikenBackend {
         return v == null ? null : Path.of(v).toAbsolutePath().normalize();
     }
 
-    /** Whether {@code type}'s Javadoc carries the marker (its value may still be malformed: {@link #marker}). */
+    /** Whether {@code type} carries {@code @OnchainBinding} (well formed or not: {@link #binding} refuses a malformed one). */
     boolean marked(TypeElement type) {
-        return OnchainMarker.marked(env.getElementUtils().getDocComment(type));
+        return OnchainBindings.read(type).present();
     }
 
     /**
@@ -120,7 +120,7 @@ final class AikenBackend {
     void checkUnmarked(ContractIR ir, TypeElement type) {
         if ("aiken".equals(onchain)) {
             try {
-                AikenContracts.refuseUnlowered(env.getElementUtils().getDocComment(type), fqcn(ir));
+                AikenContracts.refuseUnlowered(type, env.getElementUtils().getDocComment(type));
             } catch (AikenException e) {
                 error(type, e.code(), message(e));
                 return;
@@ -129,8 +129,9 @@ final class AikenBackend {
         if (emitted == null) return;
         Path binding = emitted.resolve(AikenBindingReader.path(fqcn(ir)));
         if (Files.exists(binding)) {
-            error(type, BINDING, "there is a binding file for " + fqcn(ir) + " (" + binding + "), but its generated Java has no Aiken"
-                    + " marker: the binding is stale, or the Java was not generated by generateJsc with onchain = aiken; regenerate both");
+            error(type, BINDING, "there is a binding file for " + fqcn(ir) + " (" + binding + "), but its generated Java is not"
+                    + " annotated @OnchainBinding: the binding is stale, or the Java was not generated by generateJsc with onchain = aiken;"
+                    + " regenerate both");
         }
     }
 
@@ -141,7 +142,7 @@ final class AikenBackend {
     boolean prepare(ContractIR ir, TypeElement type, JoustGenerators.Generated generated) {
         boolean ok = true;
         if ("julc".equals(onchain)) {
-            error(type, BINDING, fqcn(ir) + " was generated for the Aiken backend (its Javadoc has the Aiken marker), but this build"
+            error(type, BINDING, fqcn(ir) + " was generated for the Aiken backend (it is annotated @OnchainBinding), but this build"
                     + " chose -A" + OPT_ONCHAIN + "=julc: regenerate it with onchain = julc");
             ok = false;
         }
@@ -201,10 +202,8 @@ final class AikenBackend {
     }
 
     private AikenContracts.VerifiedBinding binding(ContractIR ir, TypeElement type) {
-        OnchainMarker.Marker m = OnchainMarker.parse(env.getElementUtils().getDocComment(type));
-        if (m.state() != OnchainMarker.Marker.State.WELL_FORMED) {
-            throw new AikenException(BINDING, "the Aiken marker of " + fqcn(ir) + " is malformed: " + m.problem() + "; regenerate it");
-        }
+        String problem = OnchainBindings.read(type).problem();
+        if (problem != null) throw new AikenException(BINDING, "the @OnchainBinding of " + fqcn(ir) + " " + problem);
         if (emitted == null) {
             throw new AikenException(BINDING, fqcn(ir) + " is marked for the Aiken backend, but the processor has no binding directory"
                     + " (-A" + OPT_EMITTED + "=<generateJsc's Aiken output>)");
@@ -216,7 +215,7 @@ final class AikenBackend {
         } catch (IOException e) {
             throw new AikenException(BINDING, "no binding file for " + fqcn(ir) + " (" + file + "); run generateJsc with onchain = aiken");
         }
-        // The shared check (review C13 on #242): the bytes are the ones the contract's own marker names.
+        // The shared check (review C13 on #242): the bytes are the ones the contract's own @OnchainBinding names.
         return AikenContracts.verifyBinding(env, type, bytes, file.toString());
     }
 

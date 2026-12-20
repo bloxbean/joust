@@ -19,7 +19,6 @@ import org.julclang.state.api.StateContract;
  * Test fixture (ADR-0026 M2, the wire walk): an address in the params, the state and a redeemer, and an inline map in
  * the state (Wards' and Tips' shapes). Built to check the blueprint's Address, StakeCredential and Pairs against JuLC's
  * description.
- * @MARKER@
  */
 @StateContract(maxDatumBytes = 512)
 public class Payee {

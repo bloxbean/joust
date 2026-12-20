@@ -168,30 +168,42 @@ class AikenContractsModulesTest {
         assertTrue(stale.startsWith("JSC1405 ") && stale.contains("is not the one the generated Java of t.aiken.Counter2 was written with"), stale);
         String newerJava = generate(old.java(), edited.bindingBytes(), edited.modules(), Map.of("newer", same)).get("newer");
         assertTrue(newerJava.startsWith("JSC1405 "), newerJava);
-        // Review C21: the edited Java's Javadoc with the original's marker too (before or after its own), or the original's
-        // digest with something glued to it: malformed, refused whatever the order (JSC1405), with the original's binding
-        // and modules as with the edited one's.
-        String oldMarker = AikenBackend.AIKEN_MARKER + " " + AikenTestSupport.sha(new String(old.bindingBytes(), StandardCharsets.UTF_8));
-        String newMarker = AikenBackend.AIKEN_MARKER + " " + AikenTestSupport.sha(new String(edited.bindingBytes(), StandardCharsets.UTF_8));
-        assertTrue(edited.java().contains(newMarker), "the edited Java's own marker");
-        for (String doc : List.of(oldMarker + "\n * " + newMarker, newMarker + "\n * " + oldMarker, oldMarker + "x")) {
-            String java = edited.java().replace(newMarker, doc);
+        // Reviews C26/C27 (ADR-0026 r9): the mark is @OnchainBinding, read through javac's model. A digest that is not
+        // exactly 64 lower-case hex characters (the original's with something glued to it, upper case, an invisible
+        // character, a second backend) is refused (JSC1405) with either binding.
+        String oldSha = AikenTestSupport.sha(new String(old.bindingBytes(), StandardCharsets.UTF_8));
+        String newSha = AikenTestSupport.sha(new String(edited.bindingBytes(), StandardCharsets.UTF_8));
+        String newMark = "@OnchainBinding(backend = \"aiken\", sha256 = \"" + newSha + "\")";
+        assertTrue(edited.java().contains(newMark), "the edited Java's own mark");
+        for (String mark : List.of(
+                "@OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "x\")",
+                "@OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "\u00e9\")",
+                "@OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "\u200bx\")",
+                "@OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "-extra\")",
+                "@OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha.toUpperCase(java.util.Locale.ROOT) + "\")",
+                "@OnchainBinding(backend = \"julc\", sha256 = \"" + oldSha + "\")")) {
+            String java = edited.java().replace(newMark, mark);
             for (Fixture f : List.of(old, edited)) {
-                String r = generate(java, f.bindingBytes(), f.modules(), Map.of("ambiguous", same)).get("ambiguous");
-                assertTrue(r.startsWith("JSC1405 ") && r.contains("is malformed"), doc + ": " + r);
+                String r = generate(java, f.bindingBytes(), f.modules(), Map.of("malformed", same)).get("malformed");
+                assertTrue(r.startsWith("JSC1405 ") && r.contains("@OnchainBinding of t.aiken.Counter2"), mark + ": " + r);
             }
         }
-        // Review C19: the marker wrapped across lines is the same marker: the edited pair still prepares, the stale one
-        // is still refused.
-        String wrapped = edited.java().replace(newMarker, newMarker.replace("on-chain backend ", "on-chain\n * backend ")
-                .replace("sha256: ", "sha256:\n *   "));
-        assertNotEquals(edited.java(), wrapped);
-        assertEquals("ok", generate(wrapped, edited.bindingBytes(), edited.modules(), Map.of("wrapped", same)).get("wrapped"));
-        assertTrue(generate(wrapped, old.bindingBytes(), old.modules(), Map.of("stale", same)).get("stale").startsWith("JSC1405 "));
+        // The Javadoc no longer counts: the old text marker naming the original's binding, formatted in any way (HTML
+        // entities, inline tags, a zero-width space; Codex's C26 cases) or plain, changes nothing. The edited pair still
+        // prepares, and the original's binding is still refused.
+        String oldText = "Built with the Aiken on-chain backend (ADR-0026 D3a), binding sha256: " + oldSha;
+        int doc = edited.java().indexOf("/**");
+        for (String text : List.of(oldText, oldText.replace("Built with", "Built&#32;with").replace("binding sha256", "binding&#32;sha256"),
+                oldText.replace("Built with", "{@code Built} with").replace("binding sha256", "{@code binding} sha256"),
+                oldText.replace("Built with", "Built\u200b with").replace("binding sha256", "binding\u200b sha256"))) {
+            String java = edited.java().substring(0, doc + 3) + "\n * " + text + "\n *" + edited.java().substring(doc + 3);
+            assertEquals("ok", generate(java, edited.bindingBytes(), edited.modules(), Map.of("doc", same)).get("doc"), text);
+            assertTrue(generate(java, old.bindingBytes(), old.modules(), Map.of("stale", same)).get("stale").startsWith("JSC1405 "), text);
+        }
         // Unmarked Java has no binding at all.
         String unmarked = generate(AikenTestSupport.marked(AikenTestSupport.resource("aiken/counter2/Counter2.java.txt"), null),
                 old.bindingBytes(), old.modules(), Map.of("unmarked", same)).get("unmarked");
-        assertTrue(unmarked.startsWith("JSC1405 ") && unmarked.contains("carries no Aiken marker"), unmarked);
+        assertTrue(unmarked.startsWith("JSC1405 ") && unmarked.contains("is not annotated @OnchainBinding"), unmarked);
     }
 
     @Test

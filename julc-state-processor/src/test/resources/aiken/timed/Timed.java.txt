@@ -7,7 +7,6 @@ import org.julclang.state.api.*;
 /**
  * Test fixture (ADR-0026 M1): payable creation and actions, a time window (after/before), an action that pays (an
  * Outcome), a signed destroy.
- * @MARKER@
  */
 @StateContract
 public class Timed {

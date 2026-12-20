@@ -1159,7 +1159,11 @@ public final class AikenValidatorGenerator {
         sb.append("  // Only a UTxO holding an instance token can be spent; anything else is junk (I10).\n");
         sb.append("  let id = ").append(c.assetAware() ? "effects.lifecycle_token_of" : "instance.id_of").append("(own.output.value, policy)\n");
         sb.append("  ").append(force("id")).append("\n");
-        if (used.contains("in_lovelace")) sb.append("  let in_lovelace = instance.ledger_lovelace(own.output.value)\n");
+        // As JuLC's preamble statement `BigInteger inLovelace = ValuesLib.lovelaceOf(ownOut.value())`, run on every spend
+        // before the arm: read here and forced, whether or not an arm reads it, so a malformed lovelace fails before a
+        // transition's require can trace (#238 r8 V21).
+        sb.append("  let in_lovelace = instance.ledger_lovelace(own.output.value)\n");
+        sb.append("  ").append(force("in_lovelace")).append("\n");
         // As JuLC's `isInstanceToken(id) && on<Call>(r, (State) (Object) OutputLib.getInlineDatum(ownOut), …)`: the kind
         // first (an answer of False, untraced), then the datum (none, or a hash, fails), then the arm (I8 order).
         var arm = new StringBuilder();

@@ -391,6 +391,8 @@ pub fn continues(
   // Fails (as JuLC's getInlineDatum does) when the continuing output has no inline datum, whatever else is wrong with it:
   // an `expect` is evaluated where it stands, before any check below.
   expect InlineDatum(actual) = output.datum
+  // The datum's field is read here, as JuLC's strict datumOk reads it (an `expect` checks only the tag; #238 r8 V20).
+  expect builtin.choose_data(actual, True, True, True, True, True)
   // JuLC's continues computes each conjunct as a local, strictly, then joins them: the reference script's constructor is
   // read (and fails when it is not one) whatever the address. No other conjunct can fail or trace, so reading it first,
   // ahead of the lazy `and`, gives JuLC's verdict on every context.

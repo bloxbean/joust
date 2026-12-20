@@ -6,7 +6,6 @@ import org.julclang.state.api.*;
 /**
  * Test fixture (ADR-0026 M1, reviews C11, C12): a record and an enum on the wire (redeemer fields), each read by a
  * transition, so a field or variant swapped between Java and Aiken would change a verdict.
- * @MARKER@
  */
 @StateContract
 public class Ranged {

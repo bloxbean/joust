@@ -199,7 +199,7 @@ class AikenContractsCompileTest {
                 List.of(julcGeneration(results)));
         assertEquals(List.of(java.util.Optional.empty()), results);
         assertFalse(r.success());
-        assertTrue(r.hasError("error[JSC1405]") && r.hasError("carries the Aiken marker"), r.errors().toString());
+        assertTrue(r.hasError("error[JSC1405]") && r.hasError("is annotated @OnchainBinding"), r.errors().toString());
 
         // The same Java without the marker generates JuLC's validator.
         results.clear();

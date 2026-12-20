@@ -42,37 +42,37 @@ public final class AikenContracts {
     private AikenContracts() {
     }
 
-    /** The marker ({@link OnchainMarker#AIKEN_MARKER}, backend-neutral so that the engine's JuLC build reads it too). */
-    public static final String AIKEN_MARKER = OnchainMarker.AIKEN_MARKER;
+    /**
+     * The provenance line julc-state-dsl writes into a generated contract's Javadoc ({@code GENERATED from X.jsc by
+     * julc-state-dsl}). Defence in depth only (ADR-0026 r9): it can only refuse, never select or authorise a backend;
+     * {@code @OnchainBinding} alone does that ({@link OnchainBindings}).
+     */
+    private static final java.util.regex.Pattern DSL_PROVENANCE = java.util.regex.Pattern.compile("GENERATED from \\S+\\.jsc by julc-state-dsl");
 
-    /** Whether the Javadoc {@code doc} carries the Aiken marker ({@link OnchainMarker#marked}). */
-    public static boolean marked(String doc) {
-        return OnchainMarker.marked(doc);
-    }
-
-    /** Whether julc-state-dsl generated the contract from a {@code .jsc} file ({@link OnchainMarker#dslGenerated}). */
+    /** Whether the Javadoc {@code doc} carries the dsl's provenance line (exact text; refuse-only). */
     public static boolean dslGenerated(String doc) {
-        return OnchainMarker.dslGenerated(doc);
+        return doc != null && DSL_PROVENANCE.matcher(doc).find();
     }
 
     /**
      * The rule both hosts apply, under {@code onchain = aiken}, to a contract whose Aiken lowering is not part of the
-     * build (ADR-0026 I7: nothing falls back to JuLC; reviews C5/V8 on #238, C1/R3 on #242): a contract whose Javadoc
-     * carries the Aiken marker, or that julc-state-dsl generated from a {@code .jsc} file, is refused (JSC1405). Only
-     * hand-written Java builds with JuLC. The processor finds a marked contract's binding in its emitted directory and
-     * prepares it instead; the toolchain has no such directory, so there a marked {@code .java} file is refused too.
+     * build (ADR-0026 I7: nothing falls back to JuLC; reviews C5/V8 on #238, C1/R3 on #242): a contract annotated
+     * {@code @OnchainBinding} (well formed or not), or whose Javadoc carries the dsl's provenance line, is refused
+     * (JSC1405). Only hand-written Java builds with JuLC. The processor finds a marked contract's binding in its emitted
+     * directory and prepares it instead; the toolchain has no such directory, so there a marked {@code .java} file is
+     * refused too.
      *
-     * @param doc  the contract's Javadoc ({@code Elements.getDocComment}), or its source's text when the model keeps no
-     *             comments
-     * @param fqcn the contract, for the message
+     * @param type the contract (its mark is read through javac's model)
+     * @param doc  the contract's Javadoc ({@code Elements.getDocComment}), for the provenance line
      */
-    public static void refuseUnlowered(String doc, String fqcn) {
-        if (marked(doc)) {
-            throw new AikenException(AikenBackend.BINDING, fqcn + " carries the Aiken marker, but its binding and modules are not part of"
-                    + " this build: give its .jsc file (the build lowers it for Aiken), never the generated Java");
+    public static void refuseUnlowered(TypeElement type, String doc) {
+        String fqcn = type.getQualifiedName().toString();
+        if (OnchainBindings.read(type).present()) {
+            throw new AikenException(AikenBackend.BINDING, fqcn + " is annotated @OnchainBinding, but its binding and modules are not part"
+                    + " of this build: give its .jsc file (the build lowers it for Aiken), never the generated Java");
         }
         if (dslGenerated(doc)) {
-            throw new AikenException(AikenBackend.BINDING, fqcn + " was generated from a .jsc file without the Aiken marker, but this build"
+            throw new AikenException(AikenBackend.BINDING, fqcn + " was generated from a .jsc file without @OnchainBinding, but this build"
                     + " chose onchain = aiken: its Java is stale output of generateJsc with onchain = julc; give its .jsc file, or"
                     + " regenerate it with onchain = aiken");
         }
@@ -159,7 +159,7 @@ public final class AikenContracts {
 
     /**
      * A binding proven to belong to one attributed contract (review C13 on #242): its bytes are the ones whose SHA-256 the
-     * contract's own Aiken marker carries, and it names that contract. Only {@link #verifyBinding} makes one, so the
+     * contract's own @OnchainBinding carries, and it names that contract. Only {@link #verifyBinding} makes one, so the
      * shared steps ({@link #generate}, {@link #prepare}) cannot be given a binding (and its matching modules) of another
      * version of the contract's Java.
      */
@@ -183,15 +183,15 @@ public final class AikenContracts {
             return fqcn;
         }
 
-        /** The SHA-256 of its bytes, which the contract's marker carries. */
+        /** The SHA-256 of its bytes, which the contract's @OnchainBinding carries. */
         public String sha256() {
             return sha256;
         }
     }
 
     /**
-     * Verifies {@code bytes} (a binding file, read from {@code where}) against {@code type}'s own Javadoc (the comment
-     * javac associates with the declaration): the contract carries exactly one well-formed Aiken marker, its SHA-256 is that
+     * Verifies {@code bytes} (a binding file, read from {@code where}) against {@code type}'s own {@code @OnchainBinding}
+     * (read through javac's model, {@link OnchainBindings}): the contract carries exactly one well-formed mark, its SHA-256 is that
      * of {@code bytes}, and the binding names the contract (the processor's check, now in the shared steps; review C13 on
      * #242). JSC1405 otherwise.
      */
@@ -199,15 +199,15 @@ public final class AikenContracts {
         String fqcn = type.getQualifiedName().toString();
         // One snapshot of the caller's bytes, hashed and parsed (review C21 on #242): a caller cannot change them in between.
         byte[] own = bytes == null ? null : bytes.clone();
-        OnchainMarker.Marker marker = OnchainMarker.parse(OnchainMarker.docComment(env, type));
-        if (!marker.marked()) {
-            throw new AikenException(AikenBackend.BINDING, fqcn + " carries no Aiken marker: a binding (" + where + ") is for a contract"
-                    + " lowered for the Aiken backend only");
+        OnchainBindings.Mark mark = OnchainBindings.read(type);
+        if (!mark.present()) {
+            throw new AikenException(AikenBackend.BINDING, fqcn + " is not annotated @OnchainBinding: a binding (" + where + ") is for a"
+                    + " contract lowered for the Aiken backend only");
         }
-        if (marker.state() != OnchainMarker.Marker.State.WELL_FORMED) {
-            throw new AikenException(AikenBackend.BINDING, "the Aiken marker of " + fqcn + " is malformed: " + marker.problem() + "; regenerate it");
+        if (mark.problem() != null) {
+            throw new AikenException(AikenBackend.BINDING, "the @OnchainBinding of " + fqcn + " " + mark.problem() + "; regenerate it");
         }
-        String sha = marker.sha256();
+        String sha = mark.sha256();
         if (own == null) {
             throw new AikenException(AikenBackend.BINDING, "no binding file for " + fqcn + " (" + where + "); run generateJsc with onchain = aiken");
         }
@@ -218,21 +218,22 @@ public final class AikenContracts {
         return new VerifiedBinding(b, fqcn, sha);
     }
 
-    /** Refuses (JSC1405) a verified binding that is not {@code type}'s as its Javadoc is now. */
+    /** Refuses (JSC1405) a verified binding that is not {@code type}'s as it is annotated now. */
     private static void checkVerified(VerifiedBinding vb, ProcessingEnvironment env, TypeElement type) {
         String fqcn = type.getQualifiedName().toString();
         if (vb == null) throw new AikenException(AikenBackend.BINDING, "no binding for " + fqcn + "; run generateJsc with onchain = aiken");
-        if (!vb.fqcn().equals(fqcn) || !vb.sha256().equals(OnchainMarker.markerSha256(OnchainMarker.docComment(env, type)))) {
+        OnchainBindings.Mark mark = OnchainBindings.read(type);
+        if (!vb.fqcn().equals(fqcn) || mark.problem() != null || !vb.sha256().equals(mark.sha256())) {
             throw new AikenException(AikenBackend.BINDING, "the binding of " + vb.fqcn() + " (sha256 " + vb.sha256() + ") is not the one " + fqcn
-                    + "'s Aiken marker names; regenerate");
+                    + "'s @OnchainBinding names; regenerate");
         }
     }
 
     /**
-     * Reads {@code type} (a contract whose generated Java carries the Aiken marker) and prepares it: the holder, client and
+     * Reads {@code type} (a contract annotated {@code @OnchainBinding}) and prepares it: the holder, client and
      * description ({@link JoustGenerators#generateAiken}), then {@link #prepare}. Empty when the reader reported errors.
      * Refusals are {@link AikenException}s (JSC1400, JSC1402, JSC1405); an {@link IllegalStateException} is an internal
-     * error. {@code binding} must be {@code type}'s ({@link #verifyBinding}), as its Javadoc is now.
+     * error. {@code binding} must be {@code type}'s ({@link #verifyBinding}), as it is annotated now.
      */
     public static Optional<Prepared> generate(ProcessingEnvironment env, TypeElement type, JoustGenerators.Options options,
                                               VerifiedBinding binding, Map<String, byte[]> libFiles) {

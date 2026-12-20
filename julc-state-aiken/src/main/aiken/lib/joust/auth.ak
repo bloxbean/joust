@@ -99,21 +99,21 @@ pub fn authorized(
     // `ContextsLib.signedBy`: every signatory read, as there (#238 r5).
     VerificationKey(key) -> context.signed_by(self, key)
     Script(hash) -> {
+      // JuLC's scriptApproves computes the three as statements, in this order, before its `&&`: each can fail (the
+      // hash read as bytes, the withdrawals read as a map, a malformed redeemer), so each is forced where JuLC computes
+      // it and a failure wins over an earlier answer of False (I8 order; #238 r10, C32).
       let forbidden = hash == policy || list.has(verifiers, hash)
+      expect builtin.if_then_else(forbidden, True, True)
       let withdrawn = pairs.has_key(self.withdrawals, credential)
+      expect builtin.if_then_else(withdrawn, True, True)
       let bound = when
         pairs.get_first(self.redeemers, Withdraw(credential))
       is {
         None -> True
         Some(redeemer) -> approves(redeemer, policy, target, action)
       }
-      // `bound` first: JuLC computes all three before its `&&`, and only `bound` can fail (a malformed redeemer), so a
-      // failure wins over an answer of False as there (I8 order); the other two cannot fail, so the answer is the same.
-      and {
-        bound,
-        !forbidden,
-        withdrawn,
-      }
+      expect builtin.if_then_else(bound, True, True)
+      !forbidden && withdrawn && bound
     }
   }
 }

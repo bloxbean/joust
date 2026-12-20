@@ -21,7 +21,6 @@ import org.julclang.state.api.StateContract;
  * Test fixture (ADR-0026 M2, the plain path of ADR-0009): Council's shape. Params with a quorum and a credential, a
  * quorum kept in the state, @AuthorizedBy of a state and of a params credential, events, two invariants (one reading
  * the params), and a destroy settling payouts with events.
- * @MARKER@
  */
 @StateContract(maxDatumBytes = 512)
 public class Board {

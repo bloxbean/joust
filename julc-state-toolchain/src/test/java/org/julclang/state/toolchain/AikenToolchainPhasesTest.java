@@ -84,21 +84,24 @@ class AikenToolchainPhasesTest {
         return r.generated().stream().filter(x -> x.javaFile().endsWith("Counter2.java")).findFirst().orElseThrow();
     }
 
-    // ------------------------------------------------------------------ the marker rules (C1/R3, C11/R14, C15)
+    // ------------------------------------------------------------------ the mark (C1/R3, C11/R14, C15; r9: @OnchainBinding)
+
+    static final String MARK = "@OnchainBinding(";
+    static final String ANNOTATED = "is annotated @OnchainBinding";
 
     @Test
     void markedDslJava_givenAsJava_isJsc1405() throws Exception {
         Toolchain.Generated g = lowered(true);
-        assertTrue(org.julclang.state.processor.OnchainMarker.marked(g.java()), "the lowered Java carries the marker");
-        assertRefused(AikenToolchain.build(Map.of(g.javaFile(), g.java()), Map.of()), "carries the Aiken marker");
+        assertTrue(g.java().contains(MARK), "the lowered Java carries @OnchainBinding");
+        assertRefused(AikenToolchain.build(Map.of(g.javaFile(), g.java()), Map.of()), ANNOTATED);
     }
 
     @Test
     void markedJava_inTheJulcBuild_isJsc1405_byDefaultAndUnderOnchainJulc() throws Exception {
         Toolchain.Generated g = lowered(true);
-        assertRefused(Toolchain.build(Map.of(g.javaFile(), g.java()), Map.of()), "carries the Aiken marker");
-        assertRefused(Toolchain.build(Map.of(g.javaFile(), g.java()), Map.of(Toolchain.ONCHAIN, "julc")), "carries the Aiken marker");
-        // The JuLC lowering's Java (no marker) builds there.
+        assertRefused(Toolchain.build(Map.of(g.javaFile(), g.java()), Map.of()), ANNOTATED);
+        assertRefused(Toolchain.build(Map.of(g.javaFile(), g.java()), Map.of(Toolchain.ONCHAIN, "julc")), ANNOTATED);
+        // The JuLC lowering's Java (no mark) builds there.
         Toolchain.Generated julc = lowered(false);
         Toolchain.Result r = Toolchain.build(Map.of(julc.javaFile(), julc.java()), Map.of(Toolchain.ONCHAIN, "julc"));
         assertTrue(r.ok(), r.diagnostics().toString());
@@ -108,19 +111,19 @@ class AikenToolchainPhasesTest {
     @Test
     void unmarkedDslJava_givenAsJava_isJsc1405() throws Exception {
         Toolchain.Generated g = lowered(false);
-        assertFalse(org.julclang.state.processor.OnchainMarker.marked(g.java()));
+        assertFalse(g.java().contains("OnchainBinding"));
         assertTrue(g.java().contains("GENERATED from Counter2.jsc by julc-state-dsl"), "the provenance line");
-        assertRefused(AikenToolchain.build(Map.of(g.javaFile(), g.java()), Map.of()), "without the Aiken marker");
+        assertRefused(AikenToolchain.build(Map.of(g.javaFile(), g.java()), Map.of()), "without @OnchainBinding");
         // The same Java with its provenance line edited away is hand-written Java: JuLC's validator, as in the processor.
         String handWritten = g.java().replace("GENERATED from Counter2.jsc by julc-state-dsl", "Written by hand");
         assertHandWrittenBuilds(g.javaFile(), handWritten);
     }
 
     /**
-     * Review C15: only the contract's own documentation counts. Counter2's Java without its class Javadoc (hand-written)
-     * builds with JuLC, under {@code aiken} and {@code julc}, with the provenance line or the marker in a comment after
-     * the class, in a string literal, in a nested declaration's Javadoc, or in a line comment before the class; in the
-     * class's own Javadoc it is refused.
+     * Review C15 and ADR-0026 r9: the provenance line counts only in the contract's own Javadoc (refuse-only, under
+     * {@code aiken}); the old text marker counts nowhere. Counter2's Java without its class Javadoc (hand-written) builds
+     * with JuLC, with the provenance line or the text marker in a comment after the class, in a string literal, in a
+     * nested declaration's Javadoc, in a line comment before the class, and the text marker in its own Javadoc.
      */
     @Test
     void onlyTheContractsOwnJavadocDecides() throws Exception {
@@ -132,7 +135,7 @@ class AikenToolchainPhasesTest {
         String bare = java.substring(0, doc) + java.substring(end);
         assertFalse(bare.contains("GENERATED from"), "the class Javadoc removed");
         String provenance = "GENERATED from Other.jsc by julc-state-dsl";
-        String marker = org.julclang.state.processor.OnchainMarker.AIKEN_MARKER + " " + "ab".repeat(32);
+        String marker = OLD_MARKER + " " + "ab".repeat(32);
         int close = bare.lastIndexOf('}');
         int classStart = bare.indexOf("@StateContract");
         assertTrue(classStart > 0, "the contract's annotation");
@@ -142,12 +145,14 @@ class AikenToolchainPhasesTest {
         assertHandWrittenBuilds(g.javaFile(), bare.substring(0, close) + "    static final String NOTE = \"" + provenance + "\";\n"
                 + "    /** " + provenance + " " + marker + " */\n    public record Note(java.math.BigInteger n) {}\n}\n");
         assertHandWrittenBuilds(g.javaFile(), bare.substring(0, classStart) + "// " + provenance + "\n" + bare.substring(classStart));
-        // In the contract's own Javadoc it decides.
+        // In the contract's own Javadoc the provenance line refuses; the text marker is just text.
         String own = bare.substring(0, classStart) + "/** " + provenance + " */\n" + bare.substring(classStart);
-        assertRefused(AikenToolchain.build(Map.of(g.javaFile(), own), Map.of()), "without the Aiken marker");
-        String ownMarked = bare.substring(0, classStart) + "/**\n * " + marker + "\n */\n" + bare.substring(classStart);
-        assertRefused(Toolchain.build(Map.of(g.javaFile(), ownMarked), Map.of()), "carries the Aiken marker");
+        assertRefused(AikenToolchain.build(Map.of(g.javaFile(), own), Map.of()), "without @OnchainBinding");
+        assertHandWrittenBuilds(g.javaFile(), bare.substring(0, classStart) + "/**\n * " + marker + "\n */\n" + bare.substring(classStart));
     }
+
+    /** The text marker of ADR-0026 before r9 (no longer read anywhere). */
+    static final String OLD_MARKER = "Built with the Aiken on-chain backend (ADR-0026 D3a), binding sha256:";
 
     static void assertHandWrittenBuilds(String file, String java) {
         AikenToolchain.Built hand = AikenToolchain.build(Map.of(file, java), Map.of());
@@ -166,73 +171,98 @@ class AikenToolchainPhasesTest {
         return java.substring(0, doc) + java.substring(end);
     }
 
-    /**
-     * Review C24: what javac associates with the declaration decides, never text that looks like a Javadoc inside another
-     * comment. A line comment holding a whole Javadoc with the real marker, and a block comment holding "/**" and the
-     * marker, directly before the class: hand-written Java, which builds.
-     */
+    /** Review C24: a Javadoc inside another comment is not the contract's (the provenance line there refuses nothing). */
     @Test
     void aJavadocInsideAnotherComment_isNotTheContracts() throws Exception {
         String file = lowered(false).javaFile();
         String bare = bareJava();
         int classStart = bare.indexOf("@StateContract");
-        String marker = org.julclang.state.processor.OnchainMarker.AIKEN_MARKER + " " + "ab".repeat(32);
-        assertHandWrittenBuilds(file, bare.substring(0, classStart) + "// /** " + marker + " */\n" + bare.substring(classStart));
-        assertHandWrittenBuilds(file, bare.substring(0, classStart) + "/* note: /** " + marker + " */\n" + bare.substring(classStart));
+        assertHandWrittenBuilds(file, bare.substring(0, classStart) + "// /** GENERATED from Other.jsc by julc-state-dsl */\n" + bare.substring(classStart));
         assertHandWrittenBuilds(file, bare.substring(0, classStart) + "/* GENERATED from Other.jsc by julc-state-dsl */\n"
                 + bare.substring(classStart));
     }
 
     /**
-     * Review C19: the marker and the provenance line read as words. The generated Javadoc reflowed (each line wrapped, as
-     * an editor or formatter wraps it), as a block comment and as a Markdown comment: still marked, so refused by the JuLC
-     * build (default and onchain = julc) and by the Aiken build given the Java (JSC1405); never a silent JuLC build.
+     * Review C26 (ADR-0026 r9): the mark is the annotation, so Javadoc formatting has no effect either way. The lowered
+     * Java with its Javadoc's text marker spelled with HTML entities, inline tags or a zero-width space, or removed, is
+     * still marked (refused by both JuLC entry points and by the Aiken build given the Java); hand-written Java with any
+     * of those texts in its own Javadoc is not marked, and builds with JuLC.
      */
     @Test
-    void aReflowedMarker_isStillTheMarker() throws Exception {
+    void javadocFormatting_hasNoEffect_theAnnotationDecides() throws Exception {
         Toolchain.Generated g = lowered(true);
         String java = g.java();
         int doc = java.indexOf("/**\n * GENERATED from");
         int end = java.indexOf("*/", doc) + 2;
         String head = java.substring(0, doc), tail = java.substring(end);
-        String javadoc = java.substring(doc, end);
-        String sha = javadoc.substring(javadoc.indexOf("sha256: ") + 8, javadoc.indexOf("sha256: ") + 8 + 64);
-        String block = "/**\n * GENERATED from Counter2.jsc\n *   by julc-state-dsl (ADR-0018, .jsc). Do not edit: change the .jsc file.\n"
-                + " * Built with the Aiken on-chain\n * backend (ADR-0026\n * D3a), binding sha256:\n *   " + sha + "\n */";
-        String markdown = "/// GENERATED from Counter2.jsc\n/// by julc-state-dsl (ADR-0018, .jsc). Do not edit: change the .jsc file.\n"
-                + "/// Built with the Aiken on-chain backend\n/// (ADR-0026 D3a), binding sha256: " + sha + "\n";
-        for (String reflowed : new String[]{head + block + tail, head + markdown + tail}) {
-            assertEquals(sha, org.julclang.state.processor.OnchainMarker.markerSha256(reflowed.substring(head.length(),
-                    reflowed.length() - tail.length())), "one well-formed marker");
-            assertRefused(Toolchain.build(Map.of(g.javaFile(), reflowed), Map.of()), "carries the Aiken marker");
-            assertRefused(Toolchain.build(Map.of(g.javaFile(), reflowed), Map.of(Toolchain.ONCHAIN, "julc")), "carries the Aiken marker");
-            assertRefused(AikenToolchain.build(Map.of(g.javaFile(), reflowed), Map.of()), "carries the Aiken marker");
+        String sha = "ab".repeat(32);
+        var texts = List.of(OLD_MARKER + " " + sha,
+                OLD_MARKER.replace("Built with", "Built&#32;with").replace("binding sha256", "binding&#32;sha256") + " " + sha,
+                OLD_MARKER.replace("Built with", "{@code Built} with").replace("binding sha256", "{@code binding} sha256") + " " + sha,
+                OLD_MARKER.replace("Built with", "Built\u200b with").replace("binding sha256", "binding\u200b sha256") + " " + sha,
+                "GENERATED&#32;from Counter2.jsc by julc-state-dsl");
+        for (String text : texts) {
+            String annotated = head + "/**\n * " + text + "\n */" + tail;
+            assertTrue(annotated.contains(MARK));
+            assertRefused(Toolchain.build(Map.of(g.javaFile(), annotated), Map.of()), ANNOTATED);
+            assertRefused(Toolchain.build(Map.of(g.javaFile(), annotated), Map.of(Toolchain.ONCHAIN, "julc")), ANNOTATED);
+            assertRefused(AikenToolchain.build(Map.of(g.javaFile(), annotated), Map.of()), ANNOTATED);
+            String bare = bareJava();
+            int classStart = bare.indexOf("@StateContract");
+            assertHandWrittenBuilds(g.javaFile(), bare.substring(0, classStart) + "/**\n * " + text + "\n */\n" + bare.substring(classStart));
         }
-        // The provenance line alone, wrapped, on the julc lowering's Java: still dsl output, refused by the Aiken build.
-        String julc = lowered(false).java().replace("GENERATED from Counter2.jsc by julc-state-dsl", "GENERATED from Counter2.jsc\n * by\n * julc-state-dsl");
-        assertRefused(AikenToolchain.build(Map.of(g.javaFile(), julc), Map.of()), "without the Aiken marker");
+        assertRefused(Toolchain.build(Map.of(g.javaFile(), head + tail), Map.of()), ANNOTATED);
     }
 
     /**
-     * Review C21 (fail closed): in the contract's own Javadoc, two markers, a digest with something glued to it, a short
-     * digest, an upper-case one, or the marker's words without a digest: marked but malformed, so refused everywhere
-     * (JSC1405), never built with JuLC.
+     * Reviews C21/C27 (fail closed): an @OnchainBinding whose digest is not exactly 64 lower-case hex characters (something
+     * glued to it, short, upper case, an accented or invisible character), or that names another backend, is still a
+     * mark: refused everywhere (JSC1405), never built with JuLC.
      */
     @Test
-    void anAmbiguousOrMalformedMarker_isRefused() throws Exception {
+    void aMalformedMark_isRefused() throws Exception {
         String file = lowered(false).javaFile();
         String bare = bareJava();
         int classStart = bare.indexOf("@StateContract");
-        String m = org.julclang.state.processor.OnchainMarker.AIKEN_MARKER;
-        String a = "ab".repeat(32), b = "cd".repeat(32);
-        for (String body : new String[]{m + " " + a + "\n * " + m + " " + b, m + " " + a + "x", m + " " + a.substring(1),
-                m + " " + a.toUpperCase(java.util.Locale.ROOT), "Built with the Aiken on-chain backend", "binding sha256: " + a}) {
-            var parsed = org.julclang.state.processor.OnchainMarker.parse(body);
-            assertEquals(org.julclang.state.processor.OnchainMarker.Marker.State.MALFORMED, parsed.state(), body);
-            assertEquals("", parsed.sha256(), body);
-            String java = bare.substring(0, classStart) + "/**\n * " + body + "\n */\n" + bare.substring(classStart);
-            assertRefused(Toolchain.build(Map.of(file, java), Map.of()), "carries the Aiken marker");
-            assertRefused(AikenToolchain.build(Map.of(file, java), Map.of()), "carries the Aiken marker");
+        String a = "ab".repeat(32);
+        for (String value : new String[]{"backend = \"aiken\", sha256 = \"" + a + "x\"", "backend = \"aiken\", sha256 = \"" + a.substring(1) + "\"",
+                "backend = \"aiken\", sha256 = \"" + a.toUpperCase(java.util.Locale.ROOT) + "\"",
+                "backend = \"aiken\", sha256 = \"" + a + "\u00e9\"", "backend = \"aiken\", sha256 = \"" + a + "\u200bx\"",
+                "backend = \"aiken\", sha256 = \"" + a + "-extra\"", "backend = \"julc\", sha256 = \"" + a + "\""}) {
+            String java = bare.substring(0, classStart) + "@org.julclang.state.api.OnchainBinding(" + value + ")\n" + bare.substring(classStart);
+            assertRefused(Toolchain.build(Map.of(file, java), Map.of()), ANNOTATED);
+            assertRefused(AikenToolchain.build(Map.of(file, java), Map.of()), ANNOTATED);
+        }
+    }
+
+    /**
+     * M1 round 6, D18: a class annotated @OnchainBinding is checked before the plain validators are dispatched. A plain
+     * validator (a withdraw-zero governor) or a class that is not a contract carrying the mark is refused (JSC1405) by
+     * both toolchain hosts, never compiled by JuLC; the same validator unmarked compiles.
+     */
+    @Test
+    void aMarkedPlainValidator_isRefused_beforeDispatch() throws Exception {
+        String guardian = Files.readString(Path.of("../examples/dsl/src/main/java/" + PKG + "TreasuryGuardian.java"));
+        String file = PKG + "TreasuryGuardian.java";
+        Toolchain.Result plain = Toolchain.build(Map.of(file, guardian), Map.of());
+        assertTrue(plain.ok(), plain.diagnostics().toString());
+        assertEquals(1, plain.validators().size());
+        String marked = guardian.replace("@WithdrawValidator\n", "@WithdrawValidator\n@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \""
+                + "ab".repeat(32) + "\")\n");
+        assertNotEquals(guardian, marked);
+        for (Toolchain.Result r : new Toolchain.Result[]{Toolchain.build(Map.of(file, marked), Map.of()), AikenToolchain.build(Map.of(file, marked), Map.of()).result()}) {
+            assertFalse(r.ok(), r.diagnostics().toString());
+            assertTrue(r.validators().isEmpty(), r.validators().toString());
+            assertTrue(r.diagnostics().stream().anyMatch(d -> "JSC1405".equals(d.code()) && d.message().contains("a plain validator (@WithdrawValidator)")),
+                    r.diagnostics().toString());
+        }
+        String note = "package org.julclang.state.examples.dsl;\n\n@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \""
+                + "ab".repeat(32) + "\")\npublic class Note {\n}\n";
+        for (Toolchain.Result r : new Toolchain.Result[]{Toolchain.build(Map.of(PKG + "Note.java", note), Map.of()),
+                AikenToolchain.build(Map.of(PKG + "Note.java", note), Map.of()).result()}) {
+            assertFalse(r.ok(), r.diagnostics().toString());
+            assertTrue(r.diagnostics().stream().anyMatch(d -> "JSC1405".equals(d.code()) && d.message().contains("not a @StateContract")),
+                    r.diagnostics().toString());
         }
     }
 
