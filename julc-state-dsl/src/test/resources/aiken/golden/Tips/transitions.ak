@@ -16,7 +16,7 @@ use org/julclang/state/examples/dsl/tips/types.{Deposit_Note, Last, Note, Outcom
 
 /// Tips.jsc:15:3 `init()`
 pub fn init(ctx: Ctx) -> State {
-  State { owner: ctx.caller, credits: [], taken: jvalue.to_wire(jvalue.none()), last: None }
+  State { owner: ctx.caller, credits: j__empty__map__key__int(), taken: jvalue.to_wire(jvalue.none()), last: None }
 }
 
 /// Tips.jsc:20:3 `action credit() receives`
@@ -129,6 +129,11 @@ fn j__seq(x: Data) -> Bool {
   builtin.choose_data(x, True, True, True, True, True)
 }
 
+/// (generated) An empty Map<Key, Int>, typed as a map (as data: map data, ADR-0018 D5).
+fn j__empty__map__key__int() -> Pairs<ByteArray, Int> {
+  []
+}
+
 /// (generated) A receiving action's deposits, each memo decoded as Note (ADR-0011 D3).
 fn deposits_in__note(ds: List<DepositClaim>, k: String) -> List<Deposit_Note> {
   when ds is {
@@ -137,6 +142,7 @@ fn deposits_in__note(ds: List<DepositClaim>, k: String) -> List<Deposit_Note> {
       let tail = deposits_in__note(rest, k)
       expect j__seq(tail)
       let memo = dec__note(d.memo, k)
+      expect j__seq(memo)
       [Deposit_Note { value: d.value, memo }, ..tail]
     }
   }
@@ -160,7 +166,7 @@ fn dec__note(d: Data, k: String) -> Note {
     !builtin.null_list(f1),
     fail k,
   }
-  let v1 = builtin.un_b_data(builtin.head_list(f1))
+  let v1 = j__bytes(builtin.head_list(f1))
   expect j__seq(v1)
   let f2 = builtin.tail_list(f1)
   expect or {
@@ -178,4 +184,14 @@ fn dec__key(d: Data, k: String) -> ByteArray {
     fail k,
   }
   b
+}
+
+/// (generated) An ByteArray leaf decoded from data: its kind checked on the data, so that the check survives
+/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
+fn j__bytes(d: Data) -> ByteArray {
+  if builtin.choose_data(d, False, False, False, False, True) {
+    builtin.un_b_data(d)
+  } else {
+    fail
+  }
 }

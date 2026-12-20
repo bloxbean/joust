@@ -85,9 +85,10 @@ fn check_tokens(ts: Pairs<ByteArray, Int>, prev: ByteArray, first: Bool) -> Bool
   }
 }
 
-/// `InsertCoin` on a canonical value: the entry `(p, n)` set to `q`; a zero `q` removes it and skips the key-length and
+/// `InsertCoin` on a canonical value, unchecked (`insert_coin` checks): the entry `(p, n)` set to `q`; a zero `q` removes
+/// it and skips the key-length and
 /// range checks.
-pub fn insert_coin(p: ByteArray, n: ByteArray, q: Int, v: Value) -> Value {
+fn insert_raw(p: ByteArray, n: ByteArray, q: Int, v: Value) -> Value {
   if q == 0 {
     remove_policy_token(v, p, n)
   } else if builtin.length_of_bytearray(p) > 32 || builtin.length_of_bytearray(
@@ -161,15 +162,16 @@ fn remove_token(
   }
 }
 
-/// `LookupCoin` on a canonical value: the quantity of `(p, n)`, zero when absent. Total.
-pub fn lookup_coin(p: ByteArray, n: ByteArray, v: Value) -> Int {
+/// `LookupCoin` on a canonical value, unchecked (`lookup_coin` checks): the quantity of `(p, n)`, zero when absent.
+/// Total.
+fn lookup_raw(p: ByteArray, n: ByteArray, v: Value) -> Int {
   when v is {
     [] -> 0
     [Pair(h, ts), ..rest] ->
       if h == p {
         lookup_token(ts, n)
       } else {
-        lookup_coin(p, n, rest)
+        lookup_raw(p, n, rest)
       }
   }
 }
@@ -186,9 +188,10 @@ fn lookup_token(ts: Pairs<ByteArray, Int>, n: ByteArray) -> Int {
   }
 }
 
-/// `UnionValue` on canonical values: quantities added entry by entry; a zero sum vanishes; a non-zero sum out of range
+/// `UnionValue` on canonical values, unchecked (`union_value` checks): quantities added entry by entry; a zero sum
+/// vanishes; a non-zero sum out of range
 /// fails.
-pub fn union_value(a: Value, b: Value) -> Value {
+fn union_raw(a: Value, b: Value) -> Value {
   when a is {
     [] -> b
     [Pair(pa, ta), ..ra] ->
@@ -197,13 +200,13 @@ pub fn union_value(a: Value, b: Value) -> Value {
         [Pair(pb, tb), ..rb] ->
           if pa == pb {
             when union_tokens(ta, tb) is {
-              [] -> union_value(ra, rb)
-              ts -> [Pair(pa, ts), ..union_value(ra, rb)]
+              [] -> union_raw(ra, rb)
+              ts -> [Pair(pa, ts), ..union_raw(ra, rb)]
             }
           } else if builtin.less_than_bytearray(pa, pb) {
-            [Pair(pa, ta), ..union_value(ra, b)]
+            [Pair(pa, ta), ..union_raw(ra, b)]
           } else {
-            [Pair(pb, tb), ..union_value(a, rb)]
+            [Pair(pb, tb), ..union_raw(a, rb)]
           }
       }
   }
@@ -235,9 +238,10 @@ fn union_tokens(
   }
 }
 
-/// `ScaleValue` on a canonical value: every quantity times `k`; `k == 0` is the empty value before any check; a product
+/// `ScaleValue` on a canonical value, unchecked (`scale_value` checks): every quantity times `k`; `k == 0` is the empty
+/// value before any check; a product
 /// out of range fails.
-pub fn scale_value(k: Int, v: Value) -> Value {
+fn scale_raw(k: Int, v: Value) -> Value {
   if k == 0 {
     []
   } else {
@@ -260,9 +264,10 @@ fn scale_tokens(k: Int, ts: Pairs<ByteArray, Int>) -> Pairs<ByteArray, Int> {
   }
 }
 
-/// `ValueContains` on canonical values: whether `a` holds at least `b`, entry by entry. Fails when either holds a
+/// `ValueContains` on canonical values, unchecked (`value_contains` checks): whether `a` holds at least `b`, entry by
+/// entry. Fails when either holds a
 /// negative quantity (`a` checked first).
-pub fn value_contains(a: Value, b: Value) -> Bool {
+fn contains_raw(a: Value, b: Value) -> Bool {
   expect non_negative(a)
   expect non_negative(b)
   contains_policies(a, b)
@@ -299,8 +304,47 @@ fn contains_tokens(a: Value, p: ByteArray, ts: Pairs<ByteArray, Int>) -> Bool {
   when ts is {
     [] -> True
     [Pair(n, q), ..rest] ->
-      lookup_coin(p, n, a) >= q && contains_tokens(a, p, rest)
+      lookup_raw(p, n, a) >= q && contains_tokens(a, p, rest)
   }
+}
+
+// ------------------------------------------------------------------------------------------------ the builtins, checked
+
+// The native builtins take a decoded value (a `ValueConst`, which only `UnValueData` or a literal makes, so canonical);
+// over data, each public twin below is the builtin applied to `UnValueData` of its value arguments: it fails on any
+// value that builtin refuses (a zero quantity, an empty token map, keys out of order or repeated, a key over 32 bytes, a
+// quantity out of range), then runs the unchecked walk (review r1 on #236, C6). Each argument is decoded once.
+
+/// `InsertCoin(p, n, q, UnValueData(v))`.
+pub fn insert_coin(p: ByteArray, n: ByteArray, q: Int, v: Value) -> Value {
+  expect valid(v)
+  insert_raw(p, n, q, v)
+}
+
+/// `LookupCoin(p, n, UnValueData(v))`.
+pub fn lookup_coin(p: ByteArray, n: ByteArray, v: Value) -> Int {
+  expect valid(v)
+  lookup_raw(p, n, v)
+}
+
+/// `UnionValue(UnValueData(a), UnValueData(b))`.
+pub fn union_value(a: Value, b: Value) -> Value {
+  expect valid(a)
+  expect valid(b)
+  union_raw(a, b)
+}
+
+/// `ScaleValue(k, UnValueData(v))`.
+pub fn scale_value(k: Int, v: Value) -> Value {
+  expect valid(v)
+  scale_raw(k, v)
+}
+
+/// `ValueContains(UnValueData(a), UnValueData(b))`.
+pub fn value_contains(a: Value, b: Value) -> Bool {
+  expect valid(a)
+  expect valid(b)
+  contains_raw(a, b)
 }
 
 // ------------------------------------------------------------------------------------------------ ValueAdapter's twins
@@ -312,51 +356,51 @@ pub fn none() -> Value {
 
 /// `Value.lovelace(q)`. JuLC twin: `insertCoin("", "", q, empty)`.
 pub fn lovelace(q: Int) -> Value {
-  insert_coin(#"", #"", q, [])
+  insert_raw(#"", #"", q, [])
 }
 
 /// `Value.asset(policy, name, q)`. JuLC twin: `insertCoin(policy, name, q, empty)`.
 pub fn asset(policy: ByteArray, name: ByteArray, q: Int) -> Value {
-  insert_coin(policy, name, q, [])
+  insert_raw(policy, name, q, [])
 }
 
 /// `a + b`. JuLC twin: `unionValue(unValueData(a), unValueData(b))`.
 pub fn add(a: Value, b: Value) -> Value {
   expect valid(a)
   expect valid(b)
-  union_value(a, b)
+  union_raw(a, b)
 }
 
 /// `a - b`. JuLC twin: `unionValue(unValueData(a), scaleValue(-1, unValueData(b)))`.
 pub fn subtract(a: Value, b: Value) -> Value {
   expect valid(b)
   expect valid(a)
-  union_value(a, scale_value(-1, b))
+  union_raw(a, scale_raw(-1, b))
 }
 
 /// `std/value` `scale(k, v)`. JuLC twin: `scaleValue(k, unValueData(v))`.
 pub fn scale(k: Int, v: Value) -> Value {
   expect valid(v)
-  scale_value(k, v)
+  scale_raw(k, v)
 }
 
 /// `v.of(policy, name)`. JuLC twin: `lookupCoin(policy, name, unValueData(v))`.
 pub fn quantity(v: Value, policy: ByteArray, name: ByteArray) -> Int {
   expect valid(v)
-  lookup_coin(policy, name, v)
+  lookup_raw(policy, name, v)
 }
 
 /// `v.lovelace`. JuLC twin: `lookupCoin("", "", unValueData(v))`.
 pub fn lovelace_of(v: Value) -> Int {
   expect valid(v)
-  lookup_coin(#"", #"", v)
+  lookup_raw(#"", #"", v)
 }
 
 /// `a.covers(b)`. JuLC twin: `valueContains(unValueData(a), unValueData(b))`.
 pub fn covers(a: Value, b: Value) -> Bool {
   expect valid(a)
   expect valid(b)
-  value_contains(a, b)
+  contains_raw(a, b)
 }
 
 /// `a == b` on values. JuLC twin: `equalsData(a, b)` (the data, as it is).
@@ -377,7 +421,7 @@ pub fn is_empty(v: Value) -> Bool {
 /// `std/value` `withoutLovelace(v)`. JuLC twin: `insertCoin("", "", 0, unValueData(v))`.
 pub fn without_lovelace(v: Value) -> Value {
   expect valid(v)
-  insert_coin(#"", #"", 0, v)
+  insert_raw(#"", #"", 0, v)
 }
 
 /// The value as data. JuLC twin: `ValueAdapter.data(v)` (the identity on-chain).
@@ -404,7 +448,7 @@ pub fn mintable(name: ByteArray) -> Bool {
 /// with `a = unValueData(acc)`.
 pub fn mint_add(acc: Value, policy: ByteArray, name: ByteArray, q: Int) -> Value {
   expect valid(acc)
-  insert_coin(policy, name, lookup_coin(policy, name, acc) + q, acc)
+  insert_raw(policy, name, lookup_raw(policy, name, acc) + q, acc)
 }
 
 /// Whether `v` may be sent: no non-positive quantity, no reserved name under the own `policy`. JuLC twin:
@@ -507,8 +551,8 @@ fn wire_tokens(ts: Pairs<ByteArray, Int>, p: ByteArray, acc: Value) -> Value {
   when ts is {
     [] -> acc
     [Pair(n, q), ..rest] ->
-      if q != 0 && lookup_coin(p, n, acc) == 0 {
-        wire_tokens(rest, p, insert_coin(p, n, q, acc))
+      if q != 0 && lookup_raw(p, n, acc) == 0 {
+        wire_tokens(rest, p, insert_raw(p, n, q, acc))
       } else {
         fail
       }
@@ -577,10 +621,14 @@ fn ledger_policies(ps: Pairs<Data, Data>) -> Bool {
   }
 }
 
-/// The stdlib's `Value` (a transaction's, the ledger's canonical one) as this module's. For the validator.
+/// The stdlib's `Value` (a transaction's, the ledger's canonical one) as this module's, checked as `UnValueData`
+/// checks (fails on a value it refuses). For the validator.
 pub fn from_ledger(v: assets.Value) -> Value {
   let d: Data = v
   expect r: Value = d
+  // The cast checks the shape only: a value made with the stdlib's functions may hold a quantity out of the 128-bit
+  // range, a zero or an empty token map (review r1 on #236, C6), which UnValueData refuses.
+  expect valid(r)
   r
 }
 
@@ -691,4 +739,38 @@ test effects_checks() {
     !depositable(none()),
     mint_add(asset(own, #"01", 2), own, #"01", -2) == [],
   }
+}
+
+// Review r1 on #236 (C6): the builtin twins decode their data as UnValueData does, so a zero quantity, an empty token map
+// or a quantity out of range fails, as the native builtin applied to UnValueData fails.
+test union_value_refuses_a_zero_quantity() fail {
+  union_value([], [Pair(p1, [Pair(#"aa", 0)])]) == [] || True
+}
+
+test scale_value_refuses_a_zero_quantity() fail {
+  scale_value(1, [Pair(p1, [Pair(#"aa", 0)])]) == [] || True
+}
+
+test insert_coin_refuses_an_empty_token_map() fail {
+  insert_coin(p1, #"01", 1, [Pair(p2, [])]) == [] || True
+}
+
+test from_ledger_refuses_a_quantity_out_of_range() fail {
+  from_ledger(
+    assets.from_asset(p1, #"01", 170141183460469231731687303715884105728),
+  ) == [] || True
+}
+
+test from_ledger_keeps_a_canonical_value() {
+  from_ledger(assets.from_asset(p1, #"01", 5)) == [Pair(p1, [Pair(#"01", 5)])]
+}
+
+// Issue #237: on-chain JuLC (julc-state-api's on-chain Assets, InsertCoin("", "", 0, v)) removes only the lovelace entry
+// of the empty policy, so a value with another token name under the empty policy (memo data only: no ledger value has
+// one) keeps it; the JVM adapter and the interpreter remove the whole empty policy. This twin follows on-chain JuLC, the
+// validator whose verdict the Aiken validator must equal (review r1 on #236, C2).
+test without_lovelace_keeps_another_name_under_the_empty_policy() {
+  without_lovelace([Pair(#"", [Pair(#"", 7), Pair(#"01", 1)])]) == [
+    Pair(#"", [Pair(#"01", 1)]),
+  ]
 }

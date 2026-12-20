@@ -185,12 +185,12 @@ pub fn credential_from_data(d: Data) -> Data {
   r
 }
 
-pub fn address_ok(d: Data) -> Bool {
-  expect a: Address = d
+// Typed parameters, applied as raw data (aiken export checks no argument), as a params value or a read state reaches a
+// transition: whatever constructor it holds (review r1 on #236, M1).
+pub fn address_ok(a: Address) -> Bool {
   addr.address_ok(a)
 }
 
-pub fn credential_ok(d: Data) -> Bool {
-  expect c: Credential = d
+pub fn credential_ok(c: Credential) -> Bool {
   addr.credential_ok(c)
 }

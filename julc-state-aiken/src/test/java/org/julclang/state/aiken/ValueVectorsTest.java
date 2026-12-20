@@ -348,12 +348,13 @@ class ValueVectorsTest {
     }
 
     @Test
-    void theRawBuiltinTwinsAgreeOnCanonicalValues() {
-        // insert_coin, union_value, scale_value, value_contains, lookup_coin take canonical values (no decoding): the
-        // processor's exact-value and mint checks call them on values it has decoded.
+    void theBuiltinTwinsAgreeOnDecodedValues() {
+        // insert_coin, union_value, scale_value, value_contains, lookup_coin are the native builtins applied to UnValueData
+        // of their data (review r1 on #236, C6): canonical values, and non-canonical ones (a zero quantity, an empty token
+        // map, keys out of order or repeated, a key over 32 bytes, a quantity out of range), on which both fail.
         var r = new Random(7L);
         for (int k = 0; k < N; k++) {
-            PlutusData a = canonicalData(r), bb = canonicalData(r);
+            PlutusData a = r.nextInt(2) == 0 ? canonicalData(r) : any(r), bb = r.nextInt(2) == 0 ? canonicalData(r) : any(r);
             BigInteger q = r.nextInt(6) == 0 ? BigInteger.ZERO : QTYS.get(r.nextInt(QTYS.size()));
             byte[] p = POLICIES.get(r.nextInt(POLICIES.size())), n = NAMES.get(r.nextInt(NAMES.size()));
             same("insert_coin", builtins(vd(b(DefaultFun.InsertCoin, cb(p), cb(n), ci(q), dec(a)))), "insert_coin", by(p), by(n), i(q), a);
@@ -362,6 +363,19 @@ class ValueVectorsTest {
             same("scale_value", builtins(vd(b(DefaultFun.ScaleValue, ci(q), dec(a)))), "scale_value", i(q), a);
             same("lookup_coin", builtins(b(DefaultFun.LookupCoin, cb(p), cb(n), dec(a))), "lookup_coin", by(p), by(n), a);
         }
+    }
+
+    @Test
+    void withoutLovelaceFollowsOnchainJulcUnderTheEmptyPolicy() {
+        // Issue #237: a token name other than "" under the empty policy (memo data only: no ledger value has one). On-chain
+        // JuLC (Assets.withoutLovelace: insertCoin("", "", 0, unValueData(v))) removes only the lovelace entry; the JVM
+        // adapter and the interpreter remove the whole policy. The Aiken twin must equal on-chain JuLC, whose verdict the
+        // Aiken validator must equal (review r1 on #236, C2).
+        byte[] none = new byte[0];
+        PlutusData v = valueData(List.of(new Entry(none, none, BigInteger.valueOf(7)), new Entry(none, HEX.parseHex("01"), BigInteger.ONE)));
+        same("without_lovelace", builtins(vd(b(DefaultFun.InsertCoin, cb(none), cb(none), ci(BigInteger.ZERO), dec(v)))), "without_lovelace", v);
+        PlutusData only = valueData(List.of(new Entry(none, HEX.parseHex("01"), BigInteger.ONE)));
+        same("without_lovelace", builtins(vd(b(DefaultFun.InsertCoin, cb(none), cb(none), ci(BigInteger.ZERO), dec(only)))), "without_lovelace", only);
     }
 
     @Test

@@ -71,7 +71,7 @@ pub fn count(state: State, x: ByteArray) -> State {
 
 /// StdBytes.jsc:45:3 `action bit(x: Bytes, i: Int)`
 pub fn bit(state: State, x: ByteArray, i: Int) -> State {
-  let j__v5 = jbits.read_bit(x, i)
+  let j__v5 = jbits.read_bit(x, j__opaque(i))
   expect j__seq(j__v5)
   State { owner: state.owner, b: state.b, n: state.n, r: state.r, flag: j__v5 }
 }
@@ -79,9 +79,9 @@ pub fn bit(state: State, x: ByteArray, i: Int) -> State {
 /// StdBytes.jsc:49:3 `action move(x: Bytes, k: Int, rot: Bool)`
 pub fn move(state: State, x: ByteArray, k: Int, rot: Bool) -> State {
   let j__v8 = if rot {
-    jbits.rotate(x, k)
+    jbits.rotate(x, j__opaque(k))
   } else {
-    jbits.shift(x, k)
+    jbits.shift(x, j__opaque(k))
   }
   expect j__seq(j__v8)
   State { owner: state.owner, b: j__v8, n: state.n, r: state.r, flag: state.flag }
