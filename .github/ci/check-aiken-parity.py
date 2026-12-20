@@ -1,54 +1,131 @@
 #!/usr/bin/env python3
-"""ADR-0026 D10, no silent skip (#234 review D3, D7): after `:examples:dsl-aiken:test` in the aiken job, every parity
-class ran, none failed or was skipped (but the mutants in a run that leaves them out), and the Aiken legs evaluated a
-non-zero number of transactions with no mismatch. With --traced, refusals were compared by trace class too.
+"""ADR-0026 D10, no silent skip (#234 review D3, D7, C13, C18): the checks after the aiken job's test runs.
 
-    check-aiken-parity.py [--traced] [--no-mutants]
+After `:examples:dsl-aiken:test`: every parity class ran at least one test, none failed or was skipped (but the mutants
+in a run that leaves them out), and the Aiken legs evaluated a non-zero number of transactions with no mismatch. The
+mutation summary must be consistent (killed + survived + did not compile = mutants, every survivor equivalent, none that
+did not compile, no broken run). With --traced, refusals were compared by trace class and tied to their .jsc sites.
+
+With --leg: `:julc-state-toolchain:aikenLegTest` ran its test with no failure or skip, and the four-way tests ran with
+the Aiken leg on (none aborted or skipped), reaching it with a non-zero number of contexts.
+
+    check-aiken-parity.py [--traced] [--no-mutants] [--root DIR]
+    check-aiken-parity.py --leg [--root DIR]
+
+Its tests: scripts/test/aiken_parity_test.py.
 """
 import glob
+import os
 import re
 import sys
 import xml.etree.ElementTree as ET
 
-traced = '--traced' in sys.argv
-mutants = '--no-mutants' not in sys.argv
 NEED = {'AikenParityTest', 'AikenMutationTest', 'M1VectorsAikenTest', 'M1RefusalsAikenTest', 'ProbeAikenTest', 'Dsl2AikenTest',
         'GuardsAikenTest', 'VaultAikenTest', 'EscrowAikenTest', 'VaultDescriptionAikenTest', 'EscrowDescriptionAikenTest'}
+MUTATION = re.compile(r'\[aiken mutants\] (\d+) mutants, (\d+) killed, (\d+) survived \((\d+) equivalent\), (\d+) did not compile'
+                      r'(?:, (\d+) broken runs)?')
 
-tests = failed = 0
-classes, skipped, out = set(), [], ''
-for f in glob.glob('examples/dsl-aiken/build/test-results/test/*.xml'):
-    root = ET.parse(f).getroot()
-    name = root.get('name').rsplit('.', 1)[-1]
-    classes.add(name)
-    tests += int(root.get('tests'))
-    failed += int(root.get('failures')) + int(root.get('errors'))
-    for case in root.iter('testcase'):
-        if case.find('skipped') is not None and not (name == 'AikenMutationTest' and not mutants):
-            skipped.append(f"{name}.{case.get('name')}")
-    out += ''.join(e.text or '' for e in root.iter('system-out'))
 
-total = re.search(r'total\s+(\d+), mismatches (\d+)', out)
-legs, mismatches = (int(total.group(1)), int(total.group(2))) if total else (0, -1)
-compared = sum(int(n) for n in re.findall(r'(\d+) trace classes compared', out))
-mutation = re.search(r'\[aiken mutants\] (\d+) mutants, (\d+) killed, (\d+) survived \((\d+) equivalent\)', out)
-print(f"examples:dsl-aiken: {tests} tests, {failed} failed, {len(skipped)} skipped; Aiken legs: {legs} evaluations on both"
-      f" validators, {mismatches} mismatches; {compared} trace classes compared"
-      + (f"; mutants: {mutation.group(1)}, {mutation.group(2)} killed, {mutation.group(3)} survived ({mutation.group(4)} equivalent)"
-         if mutation else ''))
-problems = []
-if tests == 0 or failed:
-    problems.append(f"{failed} failed of {tests}")
-if skipped:
-    problems.append(f"skipped: {skipped}")
-if not NEED <= classes:
-    problems.append(f"did not run: {sorted(NEED - classes)}")
-if legs == 0 or mismatches != 0:
-    problems.append(f"Aiken legs: {legs} evaluations, {mismatches} mismatches")
-if traced and compared == 0:
-    problems.append("no trace class compared (-Pjoust.traces)")
-if mutants and not mutation:
-    problems.append("the mutation summary is missing")
-if problems:
-    print("::error::examples:dsl-aiken: " + "; ".join(problems))
-    sys.exit(1)
+def suites(directory):
+    """Per class: (tests, failed, skipped test names, system-out)."""
+    out = {}
+    for f in sorted(glob.glob(os.path.join(directory, '*.xml'))):
+        root = ET.parse(f).getroot()
+        name = root.get('name').rsplit('.', 1)[-1]
+        skipped = [case.get('name') for case in root.iter('testcase') if case.find('skipped') is not None]
+        out[name] = (int(root.get('tests')), int(root.get('failures')) + int(root.get('errors')), skipped,
+                     ''.join(e.text or '' for e in root.iter('system-out')))
+    return out
+
+
+def check_parity(root, traced=False, mutants=True):
+    """The problems of examples:dsl-aiken's run, and a one-line summary."""
+    s = suites(os.path.join(root, 'examples/dsl-aiken/build/test-results/test'))
+    problems = []
+    tests = sum(t for t, _, _, _ in s.values())
+    failed = sum(f for _, f, _, _ in s.values())
+    out = ''.join(o for _, _, _, o in s.values())
+    skipped = [f"{c}.{n}" for c, (_, _, sk, _) in s.items() for n in sk if not (c == 'AikenMutationTest' and not mutants)]
+    if tests == 0 or failed:
+        problems.append(f"{failed} failed of {tests}")
+    if skipped:
+        problems.append(f"skipped: {skipped}")
+    missing = sorted(NEED - s.keys())
+    if missing:
+        problems.append(f"did not run: {missing}")
+    empty = sorted(c for c in NEED & s.keys() if s[c][0] == 0)
+    if empty:
+        problems.append(f"no test in: {empty}")
+
+    total = re.search(r'total\s+(\d+), mismatches (\d+)', out)
+    legs, mismatches = (int(total.group(1)), int(total.group(2))) if total else (0, -1)
+    if legs == 0 or mismatches != 0:
+        problems.append(f"Aiken legs: {legs} evaluations, {mismatches} mismatches")
+    compared = sum(int(n) for n in re.findall(r'(\d+) trace classes compared', out))
+    sites = re.search(r'I8 sites: (\d+) traced refusals', out)
+    if traced and compared == 0:
+        problems.append("no trace class compared (-Pjoust.traces)")
+    if traced and not (sites and int(sites.group(1)) > 0):
+        problems.append("no traced refusal tied to its .jsc site")
+
+    summary = (f"examples:dsl-aiken: {tests} tests, {failed} failed, {len(skipped)} skipped; Aiken legs: {legs} evaluations on"
+               f" both validators, {mismatches} mismatches; {compared} trace classes compared")
+    if mutants:
+        m = MUTATION.search(out)
+        if not m:
+            problems.append("the mutation summary is missing")
+        else:
+            n, killed, survived, equivalent, stillborn = (int(m.group(i)) for i in range(1, 6))
+            broken = int(m.group(6) or 0)
+            summary += f"; mutants: {n}, {killed} killed, {survived} survived ({equivalent} equivalent), {stillborn} did not compile"
+            if n == 0:
+                problems.append("no mutant")
+            if killed + survived + stillborn != n:
+                problems.append(f"mutants: {killed} killed + {survived} survived + {stillborn} did not compile != {n}")
+            if survived != equivalent:
+                problems.append(f"mutants: {survived - equivalent} survivors not listed as equivalent")
+            if stillborn:
+                problems.append(f"mutants: {stillborn} did not compile")
+            if broken:
+                problems.append(f"mutants: {broken} broken runs")
+    return problems, summary
+
+
+def check_leg(root):
+    """The problems of julc-state-toolchain's aikenLegTest run, and a one-line summary."""
+    s = suites(os.path.join(root, 'julc-state-toolchain/build/test-results/aikenLegTest'))
+    t = s.get('AikenLegFourWayTest')
+    if t is None:
+        return ["aikenLegTest did not run (no AikenLegFourWayTest results)"], "aikenLegTest: no results"
+    problems = []
+    tests, failed, skipped, out = t
+    if tests == 0 or failed or skipped:
+        problems.append(f"AikenLegFourWayTest: {tests} tests, {failed} failed, {len(skipped)} skipped")
+    ran = re.search(r'\[aiken leg\] (\d+) four-way tests passed, (\d+) failed, (\d+) aborted, (\d+) skipped', out)
+    if not ran:
+        problems.append("the four-way summary is missing")
+    else:
+        passed, f, aborted, sk = (int(ran.group(i)) for i in range(1, 5))
+        if passed == 0 or f or aborted or sk:
+            problems.append(f"four-way tests: {passed} passed, {f} failed, {aborted} aborted, {sk} skipped")
+    contexts = sum(int(n) for n in re.findall(r'\[aiken leg\]\s+\w+: (\d+) contexts', out))
+    if contexts == 0:
+        problems.append("no context reached the Aiken leg")
+    return problems, f"aikenLegTest: {tests} tests, {failed} failed, {len(skipped)} skipped; {contexts} contexts on the Aiken leg"
+
+
+def main(argv):
+    root = argv[argv.index('--root') + 1] if '--root' in argv else '.'
+    if '--leg' in argv:
+        problems, summary = check_leg(root)
+    else:
+        problems, summary = check_parity(root, traced='--traced' in argv, mutants='--no-mutants' not in argv)
+    print(summary)
+    if problems:
+        print("::error::" + "; ".join(problems))
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

@@ -177,6 +177,7 @@ jobs:
       - name: Four-way vectors on the Aiken validators, and the plugin's Aiken consumer
         run: |
           ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegTest -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --leg
           ./gradlew --no-watch-fs :julc-state-gradle-plugin:test --tests '*AikenConsumerTest*' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
       - name: Upload the test results
@@ -287,7 +288,7 @@ jobs:
           node --test .github/scripts/npm-dist-tag-test.mjs
 
       # The mutation gates' own tests (scripts/test: review r3, design F19, Codex C12 and C13): the summaries and selectors
-      # on synthetic reports, baselines and repositories.
+      # on synthetic reports, baselines and repositories; and check-aiken-parity.py's (#234 review C18).
       - name: Test the mutation gates
         run: python3 -m unittest discover -s scripts/test -p '*_test.py' -v
 
