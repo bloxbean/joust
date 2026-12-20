@@ -1,0 +1,75 @@
+package org.julclang.state.toolchain;
+
+import org.julclang.state.dsl.v2.JscV2;
+import org.junit.jupiter.api.Test;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * ADR-0026 D3a (r9) in the toolchain, which builds with JuLC only (#230 r5 D18, D16): a contract marked
+ * {@code @OnchainBinding} is refused before any dispatch, plain validators included, and so is every class JuLC would
+ * compile that refers to one; each refusal is a JSC1405 diagnostic, never an exception.
+ */
+class OnchainBindingToolchainTest {
+
+    static final String PATH = "org/julclang/state/examples/dsl/Counter2.java";
+
+    static String markedCounter2() throws Exception {
+        String jsc = Files.readString(Path.of("../examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Counter2.jsc"));
+        String java = JscV2.lowerAiken(jsc, "Counter2.jsc").lowered().java();
+        assertTrue(java.contains("@org.julclang.state.api.OnchainBinding("), java);
+        return java;
+    }
+
+    static boolean jsc1405(Toolchain.Diagnostic d, String fragment) {
+        return d.severity() == Toolchain.Severity.ERROR && "JSC1405".equals(d.code()) && d.message().contains(fragment);
+    }
+
+    @Test
+    void aMarkedContract_isAJsc1405Diagnostic() throws Exception {
+        var built = Toolchain.build(Map.of(PATH, markedCounter2()), Map.of());
+        assertFalse(built.ok());
+        assertTrue(built.diagnostics().stream().anyMatch(d -> jsc1405(d, "org.julclang.state.examples.dsl.Counter2 is annotated @OnchainBinding")),
+                built.diagnostics().toString());
+        assertTrue(built.contracts().isEmpty() && built.validators().isEmpty());
+    }
+
+    @Test
+    void aPlainValidator_referringToAMarkedContract_isAJsc1405Diagnostic_notAnException() throws Exception {
+        String plain = """
+                package org.julclang.state.examples.dsl;
+                import java.math.BigInteger;
+                import org.julclang.stdlib.annotation.SpendingValidator;
+                import org.julclang.stdlib.annotation.Entrypoint;
+                @SpendingValidator
+                public class Spender {
+                    @Entrypoint public static boolean validate(BigInteger r, BigInteger c) { return r.signum() >= 0; }
+                    static BigInteger count(Counter2.State s) { return s.count(); }
+                }
+                """;
+        var built = Toolchain.build(Map.of(PATH, markedCounter2(), "org/julclang/state/examples/dsl/Spender.java", plain), Map.of());
+        assertFalse(built.ok());
+        assertTrue(built.diagnostics().stream().anyMatch(d -> jsc1405(d, "org.julclang.state.examples.dsl.Spender would be compiled by JuLC")),
+                built.diagnostics().toString());
+        assertTrue(built.validators().isEmpty(), "no plain validator built");
+    }
+
+    @Test
+    void aMarkedContract_thatIsAlsoAPlainValidator_isAJsc1405Diagnostic_notACompilerException() throws Exception {
+        // Codex's case (#230 r5 D18): plain-validator dispatch came first and JuLC threw (JULC0134) out of Toolchain.build.
+        String java = markedCounter2()
+                .replace("\n@StateContract", "\n@org.julclang.stdlib.annotation.SpendingValidator\n@StateContract")
+                .replace("public class Counter2 {\n", "public class Counter2 {\n    @org.julclang.stdlib.annotation.Entrypoint public static boolean validate("
+                        + "java.math.BigInteger r, java.math.BigInteger c) { return true; }\n");
+        assertTrue(java.contains("annotation.Entrypoint public static boolean validate("), java);
+        var built = Toolchain.build(Map.of(PATH, java), Map.of());
+        assertFalse(built.ok());
+        assertTrue(built.diagnostics().stream().anyMatch(d -> jsc1405(d, "org.julclang.state.examples.dsl.Counter2 is annotated @OnchainBinding")),
+                built.diagnostics().toString());
+        assertTrue(built.validators().isEmpty() && built.contracts().isEmpty());
+    }
+}
