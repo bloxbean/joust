@@ -163,7 +163,8 @@ public final class AikenWireCheck {
                 // description's: each constructor at its tag, an instance (bytes) and the owned record named by the binding.
                 var alts = w.datumAlternatives(schema(d, "datum"));
                 w.walk("state", alts.get(0), w.unwrapOption(alts.get(0), schema(a, "datum")));
-                w.holding(alts.subList(1, alts.size()));
+                if (w.owned.containsKey("Holding")) w.keyedHolding(alts.subList(1, alts.size()));
+                else w.holding(alts.subList(1, alts.size()));
             } else if (handler.equals("spend")) {
                 w.walk("state", schema(d, "datum"), w.unwrapOption(schema(d, "datum"), schema(a, "datum")));
             }
@@ -425,7 +426,8 @@ public final class AikenWireCheck {
      */
     private List<Object> datumAlternatives(Object datum) {
         Map<String, Object> n = node("state", datum, "description");
-        int want = 1 + (binding.owned().size() == 1 ? 1 : binding.owned().size());
+        // ADR-0016 D2: in a keyed contract, one datum per Holding constructor (a keyed type's head, node and retired node).
+        int want = 1 + (owned.containsKey("Holding") ? owned.get("Holding").size() : binding.owned().size() == 1 ? 1 : binding.owned().size());
         if (!(n.get("anyOf") instanceof List<?> l) || l.size() != want) throw mismatch("state", "is not the state or a Holding in the description");
         for (Object o : l) if (refKey(o) == null) throw mismatch("state", "is not the state or a Holding in the description");
         allow("state", n, SUM, "description");
@@ -467,6 +469,51 @@ public final class AikenWireCheck {
             }
         }
         if (ctorsSeen != binding.owned().size()) throw mismatch("Holding", "has " + ctorsSeen + " constructors, not " + binding.owned().size());
+    }
+
+    /**
+     * A keyed contract's datums in the description (ADR-0016 D2, DescriptionWriter): each plain owned type's Holding_T,
+     * then each keyed type's Head_T, Keyed_T and Retired_T, each a type of one constructor at its tag in the generator's
+     * Holding ({@code owned.get("Holding")}, tag order), with its fields: bytes, integers, or the owned record.
+     */
+    @SuppressWarnings("unchecked")
+    private void keyedHolding(List<Object> alternatives) {
+        var spec = owned.get("Holding");
+        var seen = new HashSet<Integer>();
+        for (Object desc : alternatives) {
+            String key = refKey(desc);
+            int tag = -1;
+            for (int i = 0; i < spec.size(); i++) {
+                if (key != null && key.startsWith(javaPackage) && key.endsWith("Validator." + spec.get(i).java())) tag = i;
+            }
+            if (tag < 0 || !seen.add(tag)) throw mismatch("Holding", "is " + key + ", not one of the validator's Holding constructors");
+            var want = spec.get(tag);
+            String path = "Holding." + tag;
+            Map<String, Object> s = resolve(path, node(path, desc, "description"), descDefs, "description");
+            if (!form(path, s, "description").equals("sum")) throw mismatch(path, "is not a constructor type in the description");
+            var cs = ctors(path, s, "description", spec.size());
+            if (cs.size() != 1 || cs.get(0).index() != tag || cs.get(0).fields().size() != want.fields().size()) {
+                throw mismatch(path, "is not constructor " + tag + " with " + want.fields().size() + " fields");
+            }
+            for (int f = 0; f < want.fields().size(); f++) {
+                var wf = want.fields().get(f);
+                Object df = cs.get(0).fields().get(f);
+                String fp = path + "." + wf.java();
+                if (!fieldTitle(df).equals(wf.java())) throw mismatch(fp, "is " + fieldTitle(df) + " in the description");
+                switch (wf.type()) {
+                    case "ByteArray", "Int" -> {
+                        Map<String, Object> n = resolve(fp, node(fp, df, "description"), descDefs, "description");
+                        String expected = wf.type().equals("Int") ? "integer" : "bytes";
+                        if (!form(fp, n, "description").equals(expected)) throw mismatch(fp, "is not " + expected);
+                    }
+                    default -> {
+                        String v = refKey(df);
+                        if (!(javaPackage + wf.type()).equals(v)) throw mismatch(fp, "is " + v + ", not the owned record " + javaPackage + wf.type());
+                    }
+                }
+            }
+        }
+        if (seen.size() != spec.size()) throw mismatch("Holding", "has " + seen.size() + " constructors, not " + spec.size());
     }
 
     /** The blueprint key of the state's Aiken type, from the description's datum (a contract type) and the binding. */

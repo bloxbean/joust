@@ -74,13 +74,12 @@ class AikenClassificationTest {
     }
 
     @Test
-    void componentsUnderARefusedOne_areNeverReachedSupported() {
-        // KeyedIR occurs only under a component still refused (OwnedIR.keyed); InvariantIR and ReadIR are M2's, PurposeIR and
-        // OwnedIR M3's.
-        for (var r : List.of(ContractIR.KeyedIR.class)) {
-            for (var rule : AikenValidatorGenerator.COMPONENTS.get(r).values()) {
-                assertTrue(rule instanceof AikenValidatorGenerator.Refused f && f.underRefused(), r.getSimpleName() + ": " + rule);
-            }
+    void keyedComponents_areSupported_sinceM3() {
+        // KeyedIR used to occur only under a refused component (OwnedIR.keyed); M3 supports keyed objects (ADR-0016), so
+        // OwnedIR.keyed is classified in turn and every KeyedIR component is supported.
+        assertTrue(AikenValidatorGenerator.COMPONENTS.get(ContractIR.OwnedIR.class).get("keyed") instanceof AikenValidatorGenerator.Nested);
+        for (var rule : AikenValidatorGenerator.COMPONENTS.get(ContractIR.KeyedIR.class).values()) {
+            assertTrue(rule instanceof AikenValidatorGenerator.Supported, "KeyedIR: " + rule);
         }
     }
 }
