@@ -94,7 +94,9 @@ pub fn ends_at_or_before(range: Interval, t: Int) -> Bool {
 ///
 /// JuLC twin: `ContextsLib.signedBy(tx, key)`.
 pub fn signed_by(self: Transaction, key: ByteArray) -> Bool {
-  list.has(self.extra_signatories, key)
+  // Every signatory is read, as JuLC's loop reads it (`EqualsByteString` on each): no early exit at the first match, so a
+  // signatory after it that is not a byte string fails here too.
+  list.foldl(self.extra_signatories, False, fn(s, found) { s == key || found })
 }
 
 // ---- tests ---------------------------------------------------------------------------------------------------------
