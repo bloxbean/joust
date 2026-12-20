@@ -322,6 +322,11 @@ class AikenAssetsEvaluationTest {
         same(burn.mint(token(POLICY, ID, -1)).buildPlutusData(), true);
         var user = ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(PlutusData.constr(1));
         same(user.mint(token(POLICY, LP, -1)).buildPlutusData(), false);
+        // V5 (#238 r2): a reserved name moves by exactly -1; minting one (+1), or burning two, is refused.
+        var plus = ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(PlutusData.constr(1));
+        same(plus.mint(token(POLICY, ID, 1)).buildPlutusData(), false);
+        var two = ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(PlutusData.constr(1));
+        same(two.mint(token(POLICY, ID, -2)).buildPlutusData(), false);
     }
 
     static PlutusData mintFor(PlutusData spendCall) {

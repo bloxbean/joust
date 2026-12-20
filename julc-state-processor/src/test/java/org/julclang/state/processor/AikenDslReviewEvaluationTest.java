@@ -91,6 +91,8 @@ class AikenDslReviewEvaluationTest {
 
             type Ref = { id: Bytes, index: Int }
 
+            type Wrapped = { ref: Ref }
+
             contract Effects(maxDatumBytes = 512, assetSlots = 4) {
               state { owner: Key, m: Map<Bytes, Int>, label: Bytes }
 
@@ -121,6 +123,11 @@ class AikenDslReviewEvaluationTest {
               destroy close(n: Int) only owner {
                 burn(label, n)
                 pay(owner, balance)
+              }
+
+              action payWrapped(to: Address, x: Int, tag: Wrapped) open {
+                send(to, Value.lovelace(x), tag)
+                return state
               }
             }
             """;
@@ -429,9 +436,11 @@ class AikenDslReviewEvaluationTest {
     }
 
     @Test
-    void anUnreadFieldOfTheWrongKind_isRefusedByAiken() {
-        // The accepted strict-Aiken direction (I2: Aiken accepts => JuLC accepts): a field the transition never reads,
-        // top level or nested, of the wrong kind. Aiken's typed expect refuses; JuLC decodes only what it reads.
+    void anUnreadFieldOfTheWrongKind_isRefusedByAikenAndAcceptedByJulc() {
+        // The accepted strict-Aiken direction (coordinator decision on #238 r1 and r2, F6: the strict read-state decode; m2a
+        // r3 moves the read to a full decode at entry): a field the transition never reads, top level or nested, of the
+        // wrong kind. Aiken's typed expect refuses; JuLC decodes only what it reads and accepts. Exactly this direction,
+        // never the reverse (I2: Aiken accepts => JuLC accepts).
         PlutusData bs = b(new byte[]{5}), in = i(7);
         var cases = new LinkedHashMap<String, List<Object>>();
         cases.put("look: extra (Int) holds bytes", List.of(0, src(b(new byte[]{7}), i(5), bs, i(9), b(new byte[]{8})), LOOKED));
@@ -440,16 +449,13 @@ class AikenDslReviewEvaluationTest {
         cases.put("peek: tag (Bytes) holds an Int", List.of(1, src(in, i(5), i(0), i(9), b(new byte[]{8})), PEEKED));
         cases.put("peek: inner.k (Int, nested) holds bytes", List.of(1, src(b(new byte[]{7}), i(5), i(0), bs, b(new byte[]{8})), PEEKED));
         cases.put("peek: inner.b (Bytes, nested) holds an Int", List.of(1, src(b(new byte[]{7}), i(5), i(0), i(9), in), PEEKED));
-        var julcAccepts = new ArrayList<String>();
         for (var e : cases.entrySet()) {
             PlutusData ctx = read((Integer) e.getValue().get(0), (PlutusData) e.getValue().get(1), (PlutusData) e.getValue().get(2));
             EvalResult j = ValidatorTest.evaluate(built.julc("Rdr"), RDR_PARAMS, ctx);
             EvalResult a = ValidatorTest.evaluate(built.aiken("Rdr"), RDR_PARAMS, ctx);
             assertFalse(a.isSuccess(), e.getKey() + ": Aiken accepts " + a);
-            if (j.isSuccess()) julcAccepts.add(e.getKey());
-            else assertEquals(j.traces(), a.traces(), e.getKey() + ": both refuse, in the same trace class");
+            assertTrue(j.isSuccess(), e.getKey() + ": JuLC refuses " + j);
         }
-        System.out.println("read states: JuLC accepts (unread fields) " + julcAccepts);
     }
 
     // ------------------------------------------------------------------ C2: a malformed params credential at create
@@ -500,6 +506,22 @@ class AikenDslReviewEvaluationTest {
 
     static final byte[] A = {0x01}, B = {0x02}, AB = {0x02, 0x03}, C = {0x03};
 
+    /** put on a state UTxO holding {@code held} lovelace, continued with the same. */
+    static PlutusData putHolding(long held) {
+        PlutusData before = effects(map()), after = effects(map(A, 1L));
+        return ScriptContextTestBuilder.spending(OWN, before).redeemer(PlutusData.constr(0, b(A), i(1)))
+                .input(new TxInInfo(OWN, stateOut(before, lovelace(held), ID)))
+                .output(stateOut(after, lovelace(held), ID)).buildPlutusData();
+    }
+
+    @Test
+    void put_onAStateBelowTheMinAdaFloor_isRefused() {
+        // V5 (#238 r2): the continuing output keeps at least min-ADA (continues_value), even when its value is otherwise
+        // exactly what the settlement expects.
+        same("Effects", null, putHolding(minAda("Effects")), true);
+        refused("Effects", null, putHolding(minAda("Effects") - 1), "settle: valueOk");
+    }
+
     @Test
     void put_replacesInPlace_andRefusesAnotherOrder() {
         same("Effects", null, put(map(A, 1L, AB, 2L), A, 9, map(A, 9L, AB, 2L)), true);
@@ -536,13 +558,14 @@ class AikenDslReviewEvaluationTest {
         return PlutusData.constr(0, PlutusData.list(cs.toArray(PlutusData[]::new)), PlutusData.list());
     }
 
-    static PlutusData pay2(PlutusData registry, long keptBack) {
+    /** pay2(PA 3 ADA, PB 4 ADA); the second send's output holds {@code short} less (the continuing output stays exact). */
+    static PlutusData pay2(PlutusData registry, long paidShort) {
         PlutusData s = effects(map());
         var sb = ScriptContextTestBuilder.spending(OWN, s).redeemer(PlutusData.constr(1, b(PA), b(PB), i(3_000_000), i(4_000_000)))
                 .input(new TxInInfo(OWN, stateOut(s, lovelace(IN), ID)))
-                .output(stateOut(s, lovelace(IN - 7_000_000 + keptBack), ID))
+                .output(stateOut(s, lovelace(IN - 7_000_000), ID))
                 .output(new TxOut(wallet(PA), lovelace(3_000_000), new OutputDatum.NoOutputDatum(), Optional.empty()))
-                .output(new TxOut(wallet(PB), lovelace(4_000_000 - keptBack), new OutputDatum.NoOutputDatum(), Optional.empty()));
+                .output(new TxOut(wallet(PB), lovelace(4_000_000 - paidShort), new OutputDatum.NoOutputDatum(), Optional.empty()));
         if (registry != null) sb.redeemerEntry(new ScriptPurpose.Rewarding(new Credential.ScriptCredential(new ScriptHash(outputVerifier))), registry);
         return sb.buildPlutusData();
     }
@@ -560,7 +583,8 @@ class AikenDslReviewEvaluationTest {
         refused("Effects", null, pay2(registry(1, 0), 0), "settle: sent");
         refused("Effects", null, pay2(registry(), 0), "settle: sent");
         refused("Effects", null, pay2(null, 0), null);
-        refused("Effects", null, pay2(registry(1, 2), 1), null);
+        // F8 (#238 r2): only the send's output varies, so the refusal is the delivery check's.
+        refused("Effects", null, pay2(registry(1, 2), 1), "settle: sent");
     }
 
     // ------------------------------------------------------------------ V3: a send to a spent script's credential
@@ -614,6 +638,25 @@ class AikenDslReviewEvaluationTest {
         refused("Effects", null, payTag(ref(OWN)), "settle: sent");
     }
 
+    /** payWrapped(wallet(PA), 3 ADA, w): a send whose datum is {@code Wrapped { ref }}, the output carrying exactly that datum. */
+    static PlutusData payWrapped(PlutusData w) {
+        PlutusData s = effects(map());
+        return ScriptContextTestBuilder.spending(OWN, s).redeemer(PlutusData.constr(4, wallet(PA).toPlutusData(), i(3_000_000), w))
+                .input(new TxInInfo(OWN, stateOut(s, lovelace(IN), ID)))
+                .output(stateOut(s, lovelace(IN - 3_000_000), ID))
+                .output(new TxOut(wallet(PA), lovelace(3_000_000), new OutputDatum.OutputDatumInline(w), Optional.empty()))
+                .redeemerEntry(new ScriptPurpose.Rewarding(new Credential.ScriptCredential(new ScriptHash(outputVerifier))), registry(1))
+                .buildPlutusData();
+    }
+
+    @Test
+    void payWrapped_aDatumThatIsAWrappedJoustTag_isRefused() {
+        // R, F7 (#238 r2): the refund tag's shape, constr 0 [own input reference], asked for by the method and carried by the
+        // output (the datum shape matches), is refused as a JOUST tag; the same wrapper around another reference is accepted.
+        same("Effects", null, payWrapped(PlutusData.constr(0, PlutusData.constr(0, b(AikenEvaluationOrderTest.fill(32, 0x77)), i(0)))), true);
+        refused("Effects", null, payWrapped(PlutusData.constr(0, ref(OWN))), "settle: sent");
+    }
+
     // ------------------------------------------------------------------ V3: two deposits into one instance
 
     static final byte[] POT = AikenEvaluationOrderTest.fill(28, 0x50), POT_ID = AikenEvaluationOrderTest.fill(32, 0x2D);
@@ -661,14 +704,14 @@ class AikenDslReviewEvaluationTest {
         sb.input(new TxInInfo(OWN, new TxOut(script(), held, new OutputDatum.OutputDatumInline(s), Optional.empty())))
                 .output(new TxOut(wallet(OWNER), lovelace(IN), new OutputDatum.OutputDatumInline(tag), Optional.empty()))
                 .mint(mint).signer(new PubKeyHash(OWNER)).validRange(window())
-                .redeemerEntry(new ScriptPurpose.Spending(OWN), PlutusData.constr(4, i(n), ctx(OWNER, 0, IN)));
+                .redeemerEntry(new ScriptPurpose.Spending(OWN), PlutusData.constr(5, i(n), ctx(OWNER, 0, IN)));
         if (mintRedeemer != null) sb.redeemerEntry(new ScriptPurpose.Minting(new PolicyId(POLICY)), mintRedeemer);
         return sb;
     }
 
     static PlutusData closeSpend(long n, Value mint, PlutusData mintRedeemer) {
         PlutusData s = effects(map());
-        return close(n, mint, mintRedeemer, ScriptContextTestBuilder.spending(OWN, s).redeemer(PlutusData.constr(4, i(n), ctx(OWNER, 0, IN))))
+        return close(n, mint, mintRedeemer, ScriptContextTestBuilder.spending(OWN, s).redeemer(PlutusData.constr(5, i(n), ctx(OWNER, 0, IN))))
                 .buildPlutusData();
     }
 
@@ -686,10 +729,12 @@ class AikenDslReviewEvaluationTest {
     @Test
     void close_withAWrongUserBurnOrRedeemer_isRefusedAlike() {
         Value both = token(POLICY, LABEL, -3).merge(token(POLICY, ID, -1));   // ledger order: the id, then the label
-        refused("Effects", null, closeSpend(3, token(POLICY, ID, -1), byAction()), null);                       // the user burn missing
-        refused("Effects", null, closeSpend(2, both, byAction()), null);                                        // burns more than it says
-        refused("Effects", null, closeSpend(3, token(POLICY, LABEL, -2).merge(token(POLICY, ID, -1)), byAction()), null);
-        refused("Effects", null, closeSpend(3, both, PlutusData.constr(1)), null);                              // BurnInstance
+        // F8 (#238 r2): the declared burn stays 3 while the actual mint varies, so the refusal is the mint check's.
+        refused("Effects", null, closeSpend(3, token(POLICY, ID, -1), byAction()), "settle: minted");           // the user burn missing
+        refused("Effects", null, closeSpend(3, token(POLICY, LABEL, -2).merge(token(POLICY, ID, -1)), byAction()), "settle: minted");
+        refused("Effects", null, closeSpend(3, both, PlutusData.constr(1)), "settle: minted");                  // BurnInstance
+        // Declaring 2 while holding 3 leaves one label in the settlement: the value check's.
+        refused("Effects", null, closeSpend(2, both, byAction()), "settle: valueOk");
         same("Effects", null, closeMint(3, both, PlutusData.constr(1)), false);                                 // a user burn is not reserved
         assertFalse(agree("Effects", null, closeMint(3, both, PlutusData.constr(2, ref(SEED)))).isSuccess());   // another input
     }

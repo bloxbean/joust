@@ -123,11 +123,13 @@ class AikenEffectsChecksEvaluationTest {
 
     @Test
     void aSendOutputCarryingAJoustTag_isRefused() {
-        // R: the own input's reference as the inline datum (a payout tag), bare or wrapped.
+        // R: the own input's reference as the inline datum (a payout tag), bare or wrapped. Dex asks for no datum, so these fail
+        // on the datum shape first (F7 on #238 r2); the tag check itself, with the datum the method asks for, is isolated by
+        // AikenDslReviewEvaluationTest's payTag (bare) and payWrapped (wrapped).
         refused(add(reg(claim(1, ref(OWN))), lp(2_000_000), sendWith(wallet(USER), lp(2_000_000),
-                new OutputDatum.OutputDatumInline(ref(OWN)), Optional.empty())), null);
+                new OutputDatum.OutputDatumInline(ref(OWN)), Optional.empty())), "settle: sent");
         refused(add(reg(claim(1, ref(OWN))), lp(2_000_000), sendWith(wallet(USER), lp(2_000_000),
-                new OutputDatum.OutputDatumInline(PlutusData.constr(0, ref(OWN))), Optional.empty())), null);
+                new OutputDatum.OutputDatumInline(PlutusData.constr(0, ref(OWN))), Optional.empty())), "settle: sent");
     }
 
     @Test
