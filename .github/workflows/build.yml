@@ -153,26 +153,28 @@ jobs:
           EOF
 
       # ADR-0026 D10 (#234 review D3): the parity evidence. Every transaction of the M1 contracts' scenarios on both
-      # validators, I1 and I4-I8, with the compiler required; the mutants of the M1 and (M2, -Pjoust.aiken.mutantsM2) the
-      # M2 contracts and support modules, the M2 ones run on the toolchain's four-way tests in separate JVMs; then the
-      # check that it all ran, every survivor explained, and every M2 contract reached.
-      - name: Test the M1 and M2 contracts on the Aiken and the JuLC validators, with their mutants (examples:dsl-aiken)
-        timeout-minutes: 100
-        run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -PnoDevnet -Pjoust.aiken.mutantsM2 -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+      # validators, I1 and I4-I8, with the compiler required, untraced (the deployed scripts' verdicts); then traced, with
+      # the mutants of the M1 and M2 contracts and support modules (#226 F21: a mutant is killed by a verdict, or by the
+      # trace class of a refusal, I8; each group of checks that mask one another is also removed together and must be
+      # killed by a verdict), the M2 ones run on the toolchain's four-way tests in separate JVMs; then the checks that it all
+      # ran, every kind killed, every survivor explained by an exact entry, no stale entry and every M2 contract reached.
+      - name: Test the M1 contracts on the Aiken and the JuLC validators (examples:dsl-aiken)
+        run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -PaikenMutants=false -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
       - name: Check that the parity tests ran
-        run: python3 .github/ci/check-aiken-parity.py --m2
+        run: python3 .github/ci/check-aiken-parity.py --no-mutants
 
       - name: Keep the untraced results
         if: always()
         run: mkdir -p "$RUNNER_TEMP/dsl-aiken" && cp -r examples/dsl-aiken/build/test-results/test "$RUNNER_TEMP/dsl-aiken/untraced" || true
 
       # I8 (#234 review D7): both modules traced, so that every refusal is compared by its check or require key.
-      - name: Test the M1 contracts traced (refusals compared by trace class)
-        run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -Pjoust.traces -PaikenMutants=false -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+      - name: Test the M1 and M2 contracts traced, with their mutants (refusals compared by trace class)
+        timeout-minutes: 100
+        run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -Pjoust.traces -Pjoust.aiken.mutantsM2 -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
-      - name: Check that the traced parity tests ran
-        run: python3 .github/ci/check-aiken-parity.py --traced --no-mutants
+      - name: Check that the traced parity tests ran, and D10
+        run: python3 .github/ci/check-aiken-parity.py --traced --m2
 
       # The four- and five-way vectors of the M1 contracts with the Aiken validator as a further leg (#234 review C8),
       # and a consumer building a .jsc contract through the plugin under onchain = 'aiken' (#234 review C10, D4).

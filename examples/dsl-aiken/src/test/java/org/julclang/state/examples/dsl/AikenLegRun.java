@@ -44,6 +44,7 @@ final class AikenLegRun {
             String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
             var pb = new ProcessBuilder(java, "-Xmx2g", "--enable-native-access=ALL-UNNAMED",
                     "-Djoust.aiken.leg.classes=" + AikenLegs.prop("joust.aiken.classes"), "-Djoust.mapStore=memory",
+                    "-Djoust.aiken.leg.traces=" + AikenLegs.TRACES,
                     "-cp", AikenLegs.prop("joust.aiken.leg.classpath"), "org.julclang.state.toolchain.AikenLegMutants",
                     in.toString(), out.toString(), "1")
                     .directory(Path.of(AikenLegs.prop("joust.aiken.leg.dir")).toFile())
@@ -75,7 +76,8 @@ final class AikenLegRun {
                     }
                     continue;
                 }
-                results.put(r.get("id").asText(), new Object[]{r.get("by").isNull() ? null : r.get("by").asText(), b});
+                results.put(r.get("id").asText(), new Object[]{r.get("by").isNull() ? null : r.get("by").asText(), b,
+                        r.path("trace").isTextual() ? r.get("trace").asText() : null});
             }
         }
         AikenMutationTest.deleteTree(work);

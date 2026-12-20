@@ -64,11 +64,21 @@ final class AikenLeg {
      * examples:dsl-aiken's AikenLegs compares for the scenarios. Both untraced is a refusal no check names on either side.
      */
     static final boolean TRACES = Boolean.getBoolean("joust.aiken.leg.traces");
+
+    /** The call FourWay is evaluating ({@code Contract.method}), for the budgets (null: an attack or a fixture). */
+    static final ThreadLocal<String> CALL = new ThreadLocal<>();
+    /**
+     * ADR-0026 D7 for the M2 contracts: per call, its first evaluation both validators accept (each script's own spend or
+     * mint, on the same context): {JuLC CPU, Aiken CPU, JuLC mem, Aiken mem}.
+     */
+    static final Map<String, long[]> BUDGETS = new ConcurrentHashMap<>();
+    /** Per contract: {JuLC bytes, Aiken bytes} as deployed (params applied, the first params a test uses). */
+    static final Map<String, long[]> SIZES = new ConcurrentHashMap<>();
     /** Refusals compared by trace class (both traced, the same class), per contract. */
     static final Map<String, int[]> TRACED = new ConcurrentHashMap<>();
     static final List<String> MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
 
-    record Script(Program program, byte[] policy) {}
+    record Script(Program program, byte[] policy, String cborHex) {}
 
     /**
      * A mutation run (examples:dsl-aiken's AikenMutationTest, through {@link AikenLegMutants}): the mutated scripts by
@@ -81,13 +91,14 @@ final class AikenLeg {
      * skips when FourWay builds a refused call's would-be transaction ({@code Interpreter.SKIP}; null: the first alone).
      */
     record Mutant(Map<String, String> scripts, List<String> mismatches, Map<String, int[]> evaluated, Map<String, Script> built,
-                  java.util.function.Predicate<String> skip) {
+                  java.util.function.Predicate<String> skip, List<String> traces) {
         Mutant(Map<String, String> scripts) {
             this(scripts, null);
         }
 
         Mutant(Map<String, String> scripts, java.util.function.Predicate<String> skip) {
-            this(scripts, java.util.Collections.synchronizedList(new ArrayList<>()), new ConcurrentHashMap<>(), new ConcurrentHashMap<>(), skip);
+            this(scripts, java.util.Collections.synchronizedList(new ArrayList<>()), new ConcurrentHashMap<>(), new ConcurrentHashMap<>(), skip,
+                    java.util.Collections.synchronizedList(new ArrayList<>()));
         }
     }
 
@@ -135,13 +146,14 @@ final class AikenLeg {
             throw new IllegalStateException("ADR-0026 Aiken leg: no Aiken script for " + f.name + " at " + scriptFile(f.name)
                     + " (examples:dsl-aiken was not built)");
         }
-        Object params = f.params == null ? null : f.java(f.params);
+        Object params = f.rawParams != null ? f.rawParams : f.params == null ? null : f.java(f.params);
         Script built = script(f.spec, params);
         byte[] julcPolicy = f.harness.policy();
         if (Arrays.equals(julcPolicy, built.policy())) {
             throw new IllegalStateException(f.name + ": the Aiken and the JuLC script have the same hash: the leg is not the Aiken build");
         }
         String contract = f.name;
+        if (f.rawParams == null) SIZES.computeIfAbsent(contract, k -> new long[]{deployed(f.spec.scriptCborHex(), params, f.spec), deployed(built)});
         f.harness.observer((key, context, result) -> {
             Set<String> attached = ATTACHED.get();
             if (attached != null) attached.add(contract);
@@ -166,8 +178,19 @@ final class AikenLeg {
                 if (a.isSuccess() != j.isSuccess()) {
                     mutant.mismatches().add(contract + " " + key + ": Aiken " + (a.isSuccess() ? "accepts" : "refuses") + ", JuLC "
                             + (j.isSuccess() ? "accepts" : "refuses"));
+                } else if (TRACES && !a.isSuccess()) {
+                    // A trace kill (I8): both refuse, naming different checks, or only one names its check.
+                    String at = lastTrace(a), jt = lastTrace(j);
+                    if ((at == null) != (jt == null) || at != null && !traceClass(at).equals(traceClass(jt))) {
+                        mutant.traces().add(contract + " " + key + ": Aiken traces " + at + ", JuLC " + jt);
+                    }
                 }
                 return;
+            }
+            String call = CALL.get();
+            if (call != null && a.isSuccess() && j.isSuccess() && (key.startsWith("SPEND") || key.startsWith("MINT"))) {
+                BUDGETS.putIfAbsent(call + " (" + key.replaceAll(" .*", "") + ")", new long[]{j.budgetConsumed().cpuSteps(),
+                        a.budgetConsumed().cpuSteps(), j.budgetConsumed().memoryUnits(), a.budgetConsumed().memoryUnits()});
             }
             int[] t = TALLY.computeIfAbsent(contract, k -> new int[4]);
             synchronized (t) {
@@ -223,10 +246,27 @@ final class AikenLeg {
                 var aikenSpec = new ContractSpec<>(spec.name(), spec.validatorClass(), spec.stateClass(), spec.minAda(), spec.maxDatumBytes(),
                         spec.maxValidityMs(), spec.stakeSelf(), cborHex, spec.mapFields(), spec.keyed());
                 var s = StateContractHandle.scriptFor(aikenSpec, params);
-                return new Script(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(s.getCborHex()))), s.getScriptHash());
+                return new Script(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(s.getCborHex()))), s.getScriptHash(), s.getCborHex());
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
+        }
+    }
+
+    /** The deployed size of a script (its flat program in one CBOR byte string, as a reference script holds it). */
+    static long deployed(Script s) {
+        byte[] flat = unwrap(HexFormat.of().parseHex(s.cborHex()));
+        return flat.length + (flat.length < 24 ? 1 : flat.length < 256 ? 2 : flat.length < 65536 ? 3 : 5);
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    static long deployed(String cborHex, Object params, ContractSpec spec) {
+        try {
+            var s = StateContractHandle.scriptFor(spec, params);
+            byte[] flat = unwrap(HexFormat.of().parseHex(s.getCborHex()));
+            return flat.length + (flat.length < 24 ? 1 : flat.length < 256 ? 2 : flat.length < 65536 ? 3 : 5);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
         }
     }
 

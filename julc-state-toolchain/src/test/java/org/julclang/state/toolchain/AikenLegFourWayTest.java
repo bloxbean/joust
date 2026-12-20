@@ -32,7 +32,7 @@ class AikenLegFourWayTest {
     /** The four-way test classes that build M1 contracts of examples/dsl. */
     static final List<Class<?>> CLASSES = List.of(JscV2FourWayTest.class, JscV2M1cFourWayTest.class, JscV2M2cFourWayTest.class,
             JscV2M1eR2BuildTest.class, JscV2M1aFourWayTest.class, JscV2M2FourWayTest.class, JscV2M2bFourWayTest.class,
-            JscV2M2HostileInputTest.class, JscV2M2cHostileInputTest.class);
+            JscV2M2HostileInputTest.class, JscV2M2cHostileInputTest.class, JscV2M2ForcingGuardTest.class);
     /**
      * #234 review C21: the test methods that must pass, named here independently of discovery (a method that loses its
      * {@code @Test} is missing, not silently absent).
@@ -44,7 +44,11 @@ class AikenLegFourWayTest {
             "JscV2M2cFourWayTest", Set.of("oracle", "kiosk", "pot", "stall", "tips", "tipper", "aReceiverOfEveryMemoTypeBuilds", "inbox",
                     "stashParams_areCheckedAtInit_andEveryStateItMakesIsReadable"),
             "JscV2M1eR2BuildTest", Set.of("everyStringALinkedScriptTraces_isInItsMessageMap", "actualRefusalTraces_areExplainedAtTheirSites",
-                    "elseIfChains_onAllFourLegs"));
+                    "elseIfChains_onAllFourLegs"),
+            // ADR-0026 M2: the forcing guards (a checked input decoded only to be refused, malformed, on both validators).
+            "JscV2M2ForcingGuardTest", Set.of("anIntParamsField_decodedOnlyToBeChecked_refusesItsCall",
+                    "anInstanceHashOrValueParamsField_decodedOnlyToBeChecked_refusesItsCall",
+                    "aReadStateOfAnotherShape_whoseDecodedValueIsUnused_refusesItsCall"));
     /** The least contexts each contract's Aiken leg evaluates (the vectors at this revision; more is fine, fewer is not). */
     static final java.util.Map<String, Integer> MIN_CONTEXTS = java.util.Map.of("Branches", 48, "Counter2", 22, "Escrow", 264, "Oracle", 75,
             "Pledges", 86, "Vault", 180, "Vectors", 292);
@@ -110,6 +114,7 @@ class AikenLegFourWayTest {
                     + new TreeMap<>(AikenLeg.TRACED.entrySet().stream().collect(java.util.stream.Collectors.toMap(Map.Entry::getKey, e -> e.getValue()[0]))));
             assertTrue(compared > 0, "a traced leg compared no trace class (-Pjoust.traces)");
         }
+        measurements();
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
         assertEquals(List.of(), failures, "four-way tests with the Aiken leg on");
         assertTrue(s.getTestsSucceededCount() > 0, "no four-way test ran");
@@ -131,5 +136,39 @@ class AikenLegFourWayTest {
             assertTrue(t[1] > 0 && t[2] > 0, c + ": accepted and refused contexts on the Aiken leg");
             assertTrue(t[0] >= MIN_CONTEXTS.getOrDefault(c, 1), c + ": " + t[0] + " contexts, fewer than " + MIN_CONTEXTS.get(c));
         }
+    }
+
+    /**
+     * ADR-0026 D7 for the contracts with an Aiken leg: each contract's two scripts as deployed (params applied), and each
+     * call's first evaluation both accept (the same context; the script's own spend or mint), JuLC beside Aiken. Written
+     * to build/aiken-leg/measurements.md.
+     */
+    static void measurements() {
+        var sb = new StringBuilder("| Contract | JuLC bytes | Aiken bytes | Change |\n|---|---:|---:|---:|\n");
+        long tj = 0, ta = 0;
+        for (var e : new TreeMap<>(AikenLeg.SIZES).entrySet()) {
+            long j = e.getValue()[0], a = e.getValue()[1];
+            tj += j;
+            ta += a;
+            sb.append("| %s | %,d | %,d | %s |%n".formatted(e.getKey(), j, a, pct(j, a)));
+        }
+        sb.append("| **total** | %,d | %,d | %s |%n%n".formatted(tj, ta, pct(tj, ta)));
+        sb.append("| Call | JuLC CPU | Aiken CPU | CPU | JuLC mem | Aiken mem | Mem |\n|---|---:|---:|---:|---:|---:|---:|\n");
+        for (var e : new TreeMap<>(AikenLeg.BUDGETS).entrySet()) {
+            long[] b = e.getValue();
+            sb.append("| %s | %,d | %,d | %s | %,d | %,d | %s |%n".formatted(e.getKey(), b[0], b[1], pct(b[0], b[1]), b[2], b[3], pct(b[2], b[3])));
+        }
+        var out = java.nio.file.Path.of("build/aiken-leg/measurements.md");
+        try {
+            java.nio.file.Files.createDirectories(out.getParent());
+            java.nio.file.Files.writeString(out, sb.toString());
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+        System.out.println("[aiken leg] sizes and budgets (" + out.toAbsolutePath() + "):\n" + sb);
+    }
+
+    static String pct(long julc, long aiken) {
+        return julc == 0 ? "n/a" : "%+.1f%%".formatted(100.0 * (aiken - julc) / julc);
     }
 }

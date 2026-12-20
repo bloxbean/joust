@@ -16,7 +16,8 @@ spec.loader.exec_module(check)
 
 LEGS = '  total       4644, mismatches 0; 12 transactions built out of ledger order were evaluated in ledger order\n' \
        '  Counter2      120  (60 accepted, 60 refused, 60 trace classes compared)\n'
-MUTANTS = '[aiken mutants] 300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile, 0 broken runs\n'
+MUTANTS = '[aiken mutants] 300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile, 0 broken runs\n' \
+          '[aiken mutants] D10: 200 killed by a verdict, 60 by a trace class alone (I8), 4 by a support-library unit test alone (F21 boundary); 3 group mutants, 3 killed by a verdict\n'
 SITES = '[aiken parity] I8 sites: 900 traced refusals tied to their one .jsc site through the message map; 0 keys repeat\n'
 
 
@@ -113,6 +114,30 @@ class ParityTest(unittest.TestCase):
         self.assertEqual([], self.run_with(traced=True, out=LEGS + MUTANTS + SITES))
         self.assertTrue(any('.jsc site' in p for p in self.run_with(traced=True)))
         self.assertTrue(any('trace class' in p for p in self.run_with(traced=True, out=LEGS.replace('60 trace', '0 trace') + MUTANTS + SITES)))
+
+
+    def test_d10_needsItsLine_everyGroupKilledByAVerdict_andNoProblem(self):
+        self.assertTrue(any('D10 line' in p for p in self.run_with(out=LEGS + MUTANTS.splitlines(True)[0])))
+        self.assertTrue(any('group mutants not killed' in p for p in self.run_with(out=LEGS + MUTANTS.replace('3 killed by a verdict',
+                                                                                                          '2 killed by a verdict'))))
+        problem = '[aiken mutants]   D10 PROBLEM: F21: the kind #funds has no kill (12 mutants)\n'
+        self.assertTrue(any('#funds has no kill' in p for p in self.run_with(out=LEGS + MUTANTS + problem)))
+        self.assertEqual([], self.run_with(out=LEGS + MUTANTS, mutants=True))
+
+
+class MilestoneExitTest(unittest.TestCase):
+    def exit_with(self, files):
+        with tempfile.TemporaryDirectory() as root:
+            for name, text in files.items():
+                (Path(root) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(root) / name).write_text(text)
+            return check.check_milestone_exit(root)[0]
+
+    def test_emptyOrCommentedPendingLists_pass_anEntry_fails(self):
+        self.assertEqual([], self.exit_with({}))
+        self.assertEqual([], self.exit_with({'a/d10-pending.txt': '# none\n\n'}))
+        self.assertEqual([], self.exit_with({'a/build/d10-pending.txt': 'Foo spend:Bar paid\n'}))
+        self.assertTrue(self.exit_with({'a/src/d10-pending-m3.txt': 'Foo spend:Bar paid\n'}))
 
 
 class LegTest(unittest.TestCase):

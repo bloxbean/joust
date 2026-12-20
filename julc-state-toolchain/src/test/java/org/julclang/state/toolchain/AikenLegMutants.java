@@ -60,8 +60,10 @@ public final class AikenLegMutants {
      * validator refuses, however it was built.
      */
     static java.util.function.Predicate<String> skip(String id) {
-        // An arm's invariant or quorum-shape check: the interpreter's invariant refusal of that name.
-        var inv = java.util.regex.Pattern.compile("^\\w+ \\S+ (invariant|quorumShape):(\\w+) \\[.*").matcher(id);
+        // A group mutant (D10): every check removed together, so every refusal is skipped (sound, as above).
+        if (id.startsWith("group ")) return r -> true;
+        // An arm's invariant or quorum-shape check: the interpreter's invariant refusal of that name (the id has no text).
+        var inv = java.util.regex.Pattern.compile("^\\w+ \\S+ (invariant|quorumShape):(\\S+)$").matcher(id);
         if (inv.matches()) {
             String name = inv.group(2);
             return inv.group(1).equals("invariant") ? r -> r.equals("invariant:" + name) : r -> r.startsWith("invariant:quorum " + name + " ");
@@ -84,6 +86,9 @@ public final class AikenLegMutants {
         Path in = Path.of(args[0]), out = Path.of(args[1]);
         int threads = Integer.parseInt(args[2]);
         if (!AikenLeg.on()) throw new IllegalStateException("joust.aiken.leg.classes is not set");
+        // The mutation run's one harness option (FourWay.MUTATION_RUN): a negative payout gets no output, so the validators,
+        // not the ledger rule, decide a mutant's would-be transaction that pays one; the baseline runs with it too.
+        FourWay.MUTATION_RUN = true;
         PrintStream stdout = System.out;
         System.setOut(new PrintStream(OutputStream.nullOutputStream()));   // the tests' own output
         var lines = new ArrayList<String>();
@@ -101,6 +106,7 @@ public final class AikenLegMutants {
             var broken = b.putArray("broken");
             failures.forEach(broken::add);
             baseline.mismatches().forEach(m -> broken.add("an unmutated disagreement: " + m));
+            baseline.traces().forEach(m -> broken.add("an unmutated trace difference (I8): " + m));
             lines.add(JSON.writeValueAsString(b));
 
             ExecutorService pool = Executors.newFixedThreadPool(threads);   // 1: the four-way classes share their legs (not thread-safe)
@@ -124,7 +130,7 @@ public final class AikenLegMutants {
     /** The mutant's result line: the contract whose tests killed it (or null), and its broken runs. */
     static String kill(JsonNode m, Map<String, Set<String>> byContract) throws Exception {
         var broken = new ArrayList<String>();
-        String by = null;
+        String by = null, traceBy = null;
         for (JsonNode cn : m.get("contracts")) {
             String c = cn.asText();
             var ids = byContract.get(c);
@@ -142,6 +148,7 @@ public final class AikenLegMutants {
                 by = c;
                 break;
             }
+            if (traceBy == null && mutant.traces().stream().anyMatch(x -> x.startsWith(c + " "))) traceBy = c;
             if (!failures.isEmpty()) {
                 broken.add(m.get("id").asText() + " on " + c + ": " + failures.size() + " test failures without a verdict difference, first: "
                         + failures.get(0));
@@ -150,6 +157,8 @@ public final class AikenLegMutants {
         ObjectNode r = JSON.createObjectNode().put("id", m.get("id").asText());
         if (by == null) r.putNull("by");
         else r.put("by", by);
+        if (traceBy == null) r.putNull("trace");
+        else r.put("trace", traceBy);
         var b = r.putArray("broken");
         broken.forEach(b::add);
         return JSON.writeValueAsString(r);

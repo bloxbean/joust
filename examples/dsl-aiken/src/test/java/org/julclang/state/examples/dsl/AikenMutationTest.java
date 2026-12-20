@@ -52,9 +52,12 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * and, for the test-only {@code Probe}, {@link ProbeAikenTest}) then run with the mutant as the Aiken leg. The mutant is
  * killed only by a verdict that differs from the JuLC validator's on that contract (#234 review C6). A scenario that
  * fails without one, or a contract none of whose transactions reached the legs, fails this test separately: it is a
- * broken run, not a kill. A mutant that survives fails this test unless it is listed in {@link #EQUIVALENT} with the
- * reason it cannot change a verdict on a ledger. In a traced run (-Pjoust.traces) the mutants are the traced validators
- * built at the traced level ({@code -t compact}), as the legs they replace (#234 review C3).
+ * broken run, not a kill. In a traced run (-Pjoust.traces) the mutants are the traced validators built at the traced
+ * level ({@code -t compact}), as the legs they replace (#234 review C3), and a mutant whose only difference is a
+ * refusal's trace class is killed by its trace (I8). A support-library mutant no scenario kills is run against the
+ * support library's unit tests (a boundary kill). A mutant that survives all of these fails this test unless {@link D10}
+ * lists its exact id with the reason it cannot change a verdict on a ledger; D10 also checks every check kind is killed,
+ * the citations, stale entries and the group mutants (#226 F21, F22). D10 is decided on the traced run (CI's).
  * {@code -PaikenMutants=false} leaves this test out of a quick run.
  */
 @Order(Integer.MAX_VALUE)
@@ -63,190 +66,24 @@ class AikenMutationTest {
     static final Path PROJECT = AikenLegs.keptProject();
     static final String PKG = "org.julclang.state.examples.dsl";
 
-    /**
-     * Mutants that cannot change a verdict on any transaction a ledger can hold, by the pattern of their id, with the
-     * reason. Each was found by this test and checked by hand against the validator and the JuLC one.
-     */
-    static final List<Map.Entry<Pattern, String>> EQUIVALENT = List.of(
-            Map.entry(Pattern.compile("(Counter2|Vectors|Guards|Branches) mint:CreateInstance datumFits"),
-                    "the init takes no argument: its state is fixed but for the caller, which context.verify binds to a required"
-                            + " signer (a 28-byte key hash on any ledger), so the initial datum is under 50 bytes, far under the limit"
-                            + " (128 or 512); the inits with unbounded arguments are killed (M1RefusalsAikenTest), and on actions"
-                            + " datum_fits is (ProbeAikenTest)"),
-            Map.entry(Pattern.compile("\\w+ require \"#pay:[^\"]*\"( #\\d+)?"),
-                    "a generated #pay check refuses a negative amount, which the call then adds as a payout (only 0 is skipped);"
-                            + " the arm's payout.paid refuses every payout that is not positive (as the JuLC validator's"
-                            + " payoutsTagged does), so whatever the #pay check refuses, paid refuses too"),
-            Map.entry(Pattern.compile("(Counter2|Pledges|Vectors|Vault|Escrow|Oracle) spend:(Close|Distribute|Release|Refund) "
-                            + Pattern.quote("allocated:in+received")),
-                    "implied on this arm by the arm's own context.verify (ctx.balance == in_lovelace, and ctx.received == 0: a"
-                            + " destroy is not payable), since every M1 destroy pays exactly ctx.balance in total (one pay(_, balance);"
-                            + " Pledges: the shares' parts and the remainder, or balance): no transaction separates the mutant from"
-                            + " the validator. The emitted check is decided on Probe spend:Split (1 lovelace unallocated), and each"
-                            + " of those two verify conjuncts alone on Probe (ProbeAikenTest)"),
-            Map.entry(Pattern.compile(Pattern.quote("payout.paid: p.lovelace > 0")),
-                    "the transitions never return a payout that is not positive: pay skips 0 and #pay refuses a negative amount"),
-            Map.entry(Pattern.compile(Pattern.quote("payout.paid: bytearray.length(p.to) == 28")),
-                    "a payout's key is checked to be 28 bytes where it enters (Key at the redeemer and datum boundary, asKey), and"
-                            + " on a ledger no output pays a key hash of another length, so received is 0 < owed for such a key"),
-            Map.entry(Pattern.compile(Pattern.quote("instance.id_of: quantity == 1 -> quantity >= 1")),
-                    "the thread token is minted once, with quantity 1 (mints_exactly_one): no UTxO holds 2 of it on a ledger"),
-            Map.entry(Pattern.compile(Pattern.quote("instance.only_burns: q == -1 -> q < 0")),
-                    "every token under the policy has a supply of 1 (mints_exactly_one), so the ledger lets a transaction burn"
-                            + " -1 of it at most"),
-            Map.entry(Pattern.compile(Pattern.quote("instance.unique_output_with: [output] -> [output, ..]")),
-                    "two outputs carrying the thread token would hold 2 of a token whose supply is 1"),
-            Map.entry(Pattern.compile("bytes\\.byte_at: guard .*"),
-                    "builtin.index_bytearray refuses the same indices: i < 0 or i >= the length (and a byte string on a ledger is"
-                            + " far under 2^31 bytes, so i >= 2^31 is past its end); the guard only names the refusal, which the traced"
-                            + " runs compare (I8), and Vectors' at() vectors take each refused index (-1, the length, 2^31)"),
-            Map.entry(Pattern.compile(Pattern.quote("instance.mints_exactly_one: dict.to_pairs(assets.tokens(mint, policy)) == [Pair(id, 1)]"
-                    + " -> dict.keys(assets.tokens(mint, policy)) == [id]")),
-                    "the mint arm's unique_output_with and exact_value put exactly 1 of the id in the outputs, in one output; the id is"
-                            + " blake2b of the seed the create spends, so no input holds it, and the ledger's balance (mint = outputs -"
-                            + " inputs) leaves a quantity of 1 the only one a transaction can carry"),
-            Map.entry(Pattern.compile(Pattern.quote("instance.is_instance_token: bytearray.length(id) == 32 -> bytearray.length(id) >= 30")),
-                    "the policy mints only 32-byte instance names (the mint arm), and an M1 contract has no other kind: no token of"
-                            + " 30 or 31 bytes can exist under the policy on a ledger"),
-
-            // ---- ADR-0026 M2: the toolchain contracts (AikenLegRun) and the M2 support modules
-            Map.entry(Pattern.compile("(StdBytes|Pot|Ratio|StashReader|Tipper|Stall|Kiosk|Inbox|Tips) mint:CreateInstance datumFits .*"),
-                    "the init takes no argument and reads no params into its state: the state is fixed but for the caller (a"
-                            + " 28-byte required signer), so the initial datum is under 100 bytes, far under the limit (128 to 1024)"),
-            Map.entry(Pattern.compile("(Coins|Wards) mint:CreateInstance datumFits .*"),
-                    "the init's arguments are bounded: an Address is a checked input (28-byte hashes, no pointer: address_ok), a"
-                            + " Credential too, the caller a 28-byte signer and Coins' label blake2b_224: the datum is under 200 bytes,"
-                            + " under 512. Stash, whose initial state holds its params' Value, is killed (a 24-policy params vector)"),
-            Map.entry(Pattern.compile(Pattern.quote("Ratio mint:CreateInstance invariant:ratio [transitions.invariant__ratio(initial)]")),
-                    "the initial state is fixed, {total: 0, count: 1}, and 0 / 1 >= 0"),
-            Map.entry(Pattern.compile("\\w+ require \"#funds:[^\"]*\" .*"),
-                    "a #funds check (accepted == received) duplicates the settle's accepted_ok, which every arm of an asset-aware"
-                            + " contract runs on the same two values (the method's accepted total and the transaction's assets in)"),
-            Map.entry(Pattern.compile("(Coins|Dex|Tipper|Wards) require \"#accept:[^\"]*\" .*"),
-                    "an #accept check (no lovelace, positive quantities, no reserved own name) is the settle's"
-                            + " method_value(accepted, policy, 1) on the sum of the accepts, which every arm runs; each of these"
-                            + " actions accepts one value, or (Coins.lodge) two parts of one asset that are non-negative once n > 0"
-                            + " (\"lodge something\"), so no part the sum hides can be refused alone"),
-            Map.entry(Pattern.compile("(Coins|Dex|Tipper|Tips|Wards) require \"#send:[^\"]*\" \\[jvalue\\.sendable\\(j__v\\d+, funds\\.policy\\)\\]"),
-                    "a #send's sendable (positive quantities, no reserved own name) is the settle's per-send"
-                            + " method_value(s.value, policy, 0) in sends_total, which refuses a negative quantity and a reserved own"
-                            + " name; a canonical value holds no zero quantity, so the two agree on every value"),
-            Map.entry(Pattern.compile("(Coins|Wards) require \"#send:[^\"]*\" \\[(jvalue\\.sendable\\(j__v\\d+, funds\\.policy\\) && )?"
-                            + "jaddr\\.not_own_script\\(j__to\\d+, funds\\.policy\\)\\]"),
-                    "sendable as above; not_own_script duplicates send_matches' fresh, which refuses a send to a script an input"
-                            + " of the transaction sits at, and the own state input sits at the own script"),
-            Map.entry(Pattern.compile("Coins require \"#mint:spend1\\.2\" .*"),
-                    "redeem's mint(label, 1): the quantity is the constant 1 and label is 28 bytes (blake2b_224), so mintable"),
-            Map.entry(Pattern.compile("(Coins require \"#mint:spend0\\.1\"|Coins require \"lodge something\"|Dex require \"#mint:spend0\\.1\""
-                            + "|Dex require \"deposit too small\") .*"),
-                    "mutual masks: lodge's \"lodge something\" (n > 0) and its mint(label, n)'s n > 0 refuse the same calls, as"
-                            + " addLiquidity's \"deposit too small\" (minted > 0) and its mint(lpName, minted); the names are 28 bytes"
-                            + " (blake2b_224), so mintable. Removing either check leaves the other to refuse"),
-            Map.entry(Pattern.compile("(Coins require \"#mint:spend1\\.1\"|Dex require \"#mint:spend1\\.1\") .*"),
-                    "redeem's burn(label, n + 1) and removeLiquidity's burn(lpName, lp): the quantity is positive once \"bad"
-                            + " amount\" (n > 0) or \"bad LP amount\" (lp > 0) holds, and the names are 28 bytes"),
-            Map.entry(Pattern.compile(Pattern.quote("Dex require \"bad LP amount\" [(lp > 0) && (lp <= state.lp_supply)]")),
-                    "lp <= 0 is refused by the burn's lp > 0 (#mint), and lp > lp_supply cannot be supplied: LP tokens are minted"
-                            + " only by addLiquidity, which adds them to lp_supply (the burn and the accept need lp of them); with"
-                            + " lp_supply 0 the division by lp_supply fails"),
-            Map.entry(Pattern.compile(Pattern.quote("Dex require \"add both ADA and tokens\" [(ctx.received > 0) && (token_in > 0)]")),
-                    "received is never negative; with received 0 or token_in 0 the LP minted is 0 (received when the pool is"
-                            + " empty, else a min with a zero term) and \"deposit too small\" refuses; a negative token_in is refused"
-                            + " by the accept's positive quantity (the settle's method_value mode 1)"),
-            Map.entry(Pattern.compile(Pattern.quote("Coins require \"not enough held\" [j__v13]")),
-                    "redeem sends tokens(policy, name, n) from the state's held assets: with n > 0 (\"bad amount\") a held"
-                            + " quantity under n makes the continuing value negative, which holds_exactly never matches (a ledger"
-                            + " value has no negative quantity)"),
-            Map.entry(Pattern.compile("Coins require \"(scale|withoutLovelace|isEmpty|covers)\" .*"),
-                    "identities of the value library on a 28-byte policy (probe's check__key runs first, and is killed): scale,"
-                            + " withoutLovelace and isEmpty of tokens(policy, name, n) + lovelace(n) hold for every n, and v covers"
-                            + " none for every v; a name over 32 bytes or a quantity out of range fails in the value builtins on"
-                            + " both validators before the requires"),
-            Map.entry(Pattern.compile("(Coins require \"#input:spend[01]\\.0\"|Wards require \"#input:spend3\\.0\") \\[check__key\\(policy\\)\\]"),
-                    "lodge's, redeem's and pair's policy is used only in a value the transaction must hold (lodge and pair: the"
-                            + " accepted value equals the assets in; redeem: the held assets cover it): a ledger value's policies are"
-                            + " lovelace's or 28 bytes, so another length is refused there (probe's, read back into the state, is"
-                            + " killed)"),
-            Map.entry(Pattern.compile("(Tipper require \"#input:spend1\\.0\" \\[check__key\\(to\\)\\]"
-                            + "|Treasury require \"#input:spend1\\.0\" \\[check__key\\(to\\)\\])"),
-                    "refund sends to wallet(to) and pay pays to, both a positive amount (\"refund out of range\", \"amount out of"
-                            + " range\"): no output on a ledger is at a key hash of another length than 28, so the send or payout is"
-                            + " unmatched (as payout.paid's length check, M1). Treasury.close's to, paid 0 when the balance is 0, is"
-                            + " killed"),
-            Map.entry(Pattern.compile(Pattern.quote("Tipper require \"#send:spend1.1\" [jvalue.sendable(j__v9, funds.policy)]")
-                    + "|" + Pattern.quote("Tipper require \"#send:spend1.2\" [jvalue.sendable(j__v12, funds.policy)]")),
-                    "lovelace only, positive (amount > 0, or 2 ADA): sendable holds"),
-            Map.entry(Pattern.compile("(Tipper|Stall) require \"#deposit:spend0\\.1\" .*"),
-                    "the deposited value is positive lovelace (Tipper: amount > 0, plus the received assets, positive on a"
-                            + " ledger; Stall: fee >= 200, as below), so depositable holds"),
-            Map.entry(Pattern.compile(Pattern.quote("Stall require \"the fee rounds to zero\" [fee >= 1]")),
-                    "the init refuses feeBps outside (0, 10000) (killed), and the price is at least 2 ADA: fee = price * feeBps /"
-                            + " 10000 >= 200"),
-            Map.entry(Pattern.compile(Pattern.quote("Treasury require \"not enough funds\" [amount <= ctx.balance]")),
-                    "balance is the state UTxO's lovelace (pay is not payable): paying more leaves the continuing output under"
-                            + " min ADA (continues_value), so the arm refuses it anyway"),
-            Map.entry(Pattern.compile("(Crowdfund spend:(Claim|Close)|Kiosk spend:Close|Treasury spend:Close|Council spend:Close) "
-                            + Pattern.quote("allocated:in+received") + " .*"),
-                    "as M1's destroys: context.verify binds ctx.balance to in_lovelace and ctx.received to 0, and each of these"
-                            + " destroys pays exactly balance (one pay(_, balance))"),
-            Map.entry(Pattern.compile("(Council spend:(SetMembers|Stamp)|Treasury spend:(Rotate|Freeze)) paid .*"),
-                    "the action pays nothing: its payouts are always [], and paid of [] is True"),
-            Map.entry(Pattern.compile("(Treasury mint:CreateInstance invariant:reachable|Treasury spend:Rotate invariant:reachable"
-                            + "|Council mint:CreateInstance invariant:someone|Council spend:SetMembers invariant:someone) .*"),
-                    "implied by the quorum shape checked on the same state (auth.quorum_well_formed: 1 <= threshold <= the"
-                            + " number of keys), which is killed on these arms"),
-            Map.entry(Pattern.compile("(Treasury spend:(Fund|Pay|Freeze) (invariant:reachable|quorumShape:council)"
-                            + "|Council spend:(Spend|Stamp|Audit) (invariant:someone|quorumShape:members)) .*"),
-                    "the action leaves the quorum's keys and threshold unchanged, so the shape and the invariant hold by"
-                            + " induction: checked where they are made (the init, Rotate, SetMembers: killed)"),
-            Map.entry(Pattern.compile("Council spend:(Stamp|SetMembers|Audit) invariant:withinCap .*"),
-                    "stamp and setMembers leave spent unchanged (it held on the input, by induction from the init, killed); audit"
-                            + " sets spent to 0, and 0 <= cap held at the init (spent 0 there) and the params never change"),
-            Map.entry(Pattern.compile("(Council require \"#input:mint0\\.1\" \\[check__list__key\\(members\\)\\]"
-                            + "|Council require \"#input:spend1\\.0\" \\[check__list__key\\(new_members\\)\\]"
-                            + "|Treasury require \"#input:mint0\\.1\" \\[check__list__key\\(council\\)\\]"
-                            + "|Treasury require \"#input:spend2\\.0\" \\[check__list__key\\(new_council\\)\\])"),
-                    "the keys become the next state's quorum keys, whose shape the arm checks (quorum_well_formed: each key 28"
-                            + " bytes, strictly ascending): a malformed key list is refused there"),
-            Map.entry(Pattern.compile(Pattern.quote("auth.quorum_of: threshold >= 1")),
-                    "every threshold quorum_of sees is a params' or a state's whose shape (threshold >= 1) is checked where it is"
-                            + " made: the params' at the init, the state's on every output"),
-            Map.entry(Pattern.compile("crypto\\.verify_ed25519: guard .*"),
-                    "builtin.verify_ed25519_signature refuses a key that is not 32 bytes and a signature that is not 64 bytes; the"
-                            + " guard only names the refusal (as bytes.byte_at's)"),
-            Map.entry(Pattern.compile("bits\\.read_bit: guard .*"),
-                    "builtin.read_bit refuses an index past the end; the guard only names the refusal"),
-            Map.entry(Pattern.compile("bytes\\.as_hash: guard .*"),
-                    "every call is asHash(paymentScript(a) ?? #00) behind paymentScript(a) == None ||, so it sees only a checked"
-                            + " address's script hash, 28 bytes"),
-            Map.entry(Pattern.compile("effects\\.seq(_bool)?: .*"),
-                    "seq only keeps a binding from being dropped; its argument is evaluated before the call (strict), and every"
-                            + " binding it forces is used later in the same branch, so a failure in it refuses either way"),
-            Map.entry(Pattern.compile(Pattern.quote("effects.mint_matches: fail")),
-                    "the ledger runs the policy (with its Mint redeemer) whenever the transaction mints under it, so the redeemer"
-                            + " is always there when any is true"),
-            Map.entry(Pattern.compile(Pattern.quote("effects.by_action: builtin.length_of_bytearray(tok) > 0")),
-                    "lifecycle_token_of fails unless the input holds exactly one reserved name (29 or 32 bytes), so tok is never"
-                            + " empty"),
-            Map.entry(Pattern.compile("value\\.(acceptable|sendable): policies_ok\\(.*"),
-                    "acceptable and sendable back the #accept and #send checks, which the settle duplicates (above)"),
-            Map.entry(Pattern.compile(Pattern.quote("value.same: da == db")),
-                    "same backs only the #funds checks, which the settle's accepted_ok duplicates (above)"),
-            Map.entry(Pattern.compile(Pattern.quote("value.mintable: builtin.length_of_bytearray(name) <= 32")),
-                    "a name over 32 bytes fails in the settle's mint value (insert_coin refuses a key over 32 bytes), and no ledger"
-                            + " mints one"));
-
     static String equivalent(String id) {
-        for (var e : EQUIVALENT) if (e.getKey().matcher(id).matches()) return e.getValue();
-        return null;
+        var e = D10.equivalent(id, M2);
+        return e == null ? null : e.reason();
     }
 
-    enum Kind { CONJUNCT, SUPPORT, REQUIRE }
+    /** The repository (the test runs in examples/dsl-aiken). */
+    static final Path ROOT = Path.of(System.getProperty("user.dir")).toAbsolutePath().getParent().getParent();
+
+    enum Kind { CONJUNCT, SUPPORT, REQUIRE, GROUP }
 
     /** One mutant: what it switches off, the file it rewrites, and the contracts whose validator it can change. */
-    record Mutant(Kind kind, String id, String file, String source, List<String> contracts, String text) {
+    record Mutant(Kind kind, String id, String file, String source, List<String> contracts, String text, Map<String, String> sources) {
+        Mutant(Kind kind, String id, String file, String source, List<String> contracts, String text) {
+            this(kind, id, file, source, contracts, text, Map.of(file, source));
+        }
+
         Mutant withContracts(List<String> cs) {
-            return new Mutant(kind, id, file, source, cs, text);
+            return new Mutant(kind, id, file, source, cs, text, sources);
         }
 
         Mutant(Kind kind, String id, String file, String source, List<String> contracts) {
@@ -419,6 +256,8 @@ class AikenMutationTest {
         var all = new ArrayList<>(contracts);
         all.addAll(legContracts);
         var mutants = enumerate(all);
+        var singles = mutants.stream().map(Mutant::id).toList();
+        mutants.addAll(groups(mutants));
         // The scope, for .github/ci/check-aiken-parity.py --m2 (the M2 run must not pass as an M1 one).
         System.out.println("[aiken mutants] scope: " + (M2 ? "M1+M2" : "M1") + ", " + all.size() + " contracts ("
                 + legContracts.size() + " on the toolchain's four-way tests), " + SUPPORT_MODULES.size() + " support modules");
@@ -450,9 +289,11 @@ class AikenMutationTest {
                     var notes = new ArrayList<String>();
                     var here = m.contracts().stream().filter(contracts::contains).toList();
                     String by = here.isEmpty() ? null : kill(m.withContracts(here), scripts, broken, notes);
-                    // Not killed here: the four-way tests try its other contracts (deferred, in AikenLegMutants).
+                    // Not killed here by a verdict: the four-way tests try its other contracts (deferred, in AikenLegMutants); a
+                    // verdict there outranks a trace kill here (a group mutant needs one; a citation names verdict kills).
                     var later = m.contracts().stream().filter(legContracts::contains).toList();
-                    return new Object[]{by, broken, notes, by == null && !later.isEmpty() ? deferred(m, later, scripts) : null};
+                    boolean verdictHere = by != null && !by.endsWith(TRACE);
+                    return new Object[]{by, broken, notes, !verdictHere && !later.isEmpty() ? deferred(m, later, scripts) : null};
                 }));
             }
             var survivors = new ArrayList<String>();
@@ -461,6 +302,10 @@ class AikenMutationTest {
             var texts = new java.util.HashMap<String, String>();
             var killedBy = new TreeMap<String, Integer>();
             int killed = 0;
+            var verdictKilled = new java.util.HashSet<String>();
+            var traceKilled = new java.util.HashSet<String>();
+            var groupVerdicts = new TreeMap<String, Boolean>();
+            var outcomes = new ArrayList<String>();
             var batch = new ArrayList<String>();
             var rows = new ArrayList<Object[]>();
             for (int i = 0; i < mutants.size(); i++) {
@@ -485,12 +330,27 @@ class AikenMutationTest {
                     stillborn.add(m.id() + ": " + r[1]);
                     continue;
                 }
-                if (r[0] == null && r[3] != null) {
+                if (r[3] != null) {
                     Object[] leg = legResults.get(m.id());
                     assertNotNull(leg, m.id() + ": no result from the four-way tests");
-                    r = new Object[]{leg[0], concat((List<?>) r[1], (List<?>) leg[1]), r[2], null};
+                    // A verdict on the four-way tests; else the trace kill here (r[0]); else a trace kill there.
+                    r = new Object[]{leg[0] != null ? leg[0] : r[0] != null ? r[0] : leg[2] != null ? leg[2] + TRACE : null,
+                            concat((List<?>) r[1], (List<?>) leg[1]), r[2], null};
                 }
                 String by = (String) r[0];
+                // A trace kill counts for a single mutant; a group mutant needs a verdict (D10 groups).
+                if (m.kind() == Kind.GROUP) {
+                    groupVerdicts.put(m.id().substring("group ".length()), by != null && !by.endsWith(TRACE));
+                    outcomes.add("[aiken mutants]   outcome " + (by == null ? "survived" : by.endsWith(TRACE) ? "trace only" : "verdict")
+                            + ": " + m.id() + (by == null ? "" : " on " + by));   // printed with the others (System.out is off here)
+                    @SuppressWarnings("unchecked") var gb = (List<String>) r[1];
+                    broken.addAll(gb);
+                    continue;
+                }
+                if (by != null && by.endsWith(TRACE)) traceKilled.add(m.id());
+                else if (by != null) verdictKilled.add(m.id());
+                outcomes.add("[aiken mutants]   outcome " + (by == null ? "survived" : by.endsWith(TRACE) ? "trace" : "verdict") + ": " + m.id()
+                        + (by == null ? "" : " on " + by));
                 @SuppressWarnings("unchecked") var b = (List<String>) r[1];
                 @SuppressWarnings("unchecked") var n = (List<String>) r[2];
                 broken.addAll(b);
@@ -504,7 +364,38 @@ class AikenMutationTest {
                 }
             }
             System.setOut(out);
+            // Boundary kills (#226 F21: "a check redundant on every arm needs a boundary vector"): a support-library mutant
+            // no scenario kills is run against the support library's own unit tests; one failing is a kill, reported apart.
+            var boundaryKilled = new java.util.HashSet<String>();
+            var supportSurvivors = mutants.stream().filter(m -> m.kind() == Kind.SUPPORT && survivors.contains(m.id())).toList();
+            if (!supportSurvivors.isEmpty()) {
+                var baselineCheck = unitTests(cc, Map.of(), null);
+                assertNull(baselineCheck, "the support library's unit tests fail unmutated: " + baselineCheck);
+                var checks = new ArrayList<Future<String>>();
+                for (Mutant m : supportSurvivors) checks.add(pool.submit(() -> unitTests(cc, m.sources(), m.file())));
+                for (int i = 0; i < supportSurvivors.size(); i++) {
+                    String failed = checks.get(i).get();
+                    Mutant m = supportSurvivors.get(i);
+                    if (failed == null) continue;
+                    boundaryKilled.add(m.id());
+                    survivors.remove(m.id());
+                    killed++;
+                    killedBy.merge(m.kind() + " " + m.file() + " (boundary)", 1, Integer::sum);
+                    outcomes.replaceAll(o -> o.equals("[aiken mutants]   outcome survived: " + m.id()) ? "[aiken mutants]   outcome boundary: " + m.id()
+                            + " by " + failed : o);
+                }
+            }
             var unexplained = survivors.stream().filter(s -> equivalent(s) == null).toList();
+            System.out.println("[aiken mutants] D10: " + verdictKilled.size() + " killed by a verdict, " + traceKilled.size()
+                    + " by a trace class alone (I8), " + boundaryKilled.size() + " by a support-library unit test alone (F21 boundary); "
+                    + groupVerdicts.size() + " group mutants, "
+                    + groupVerdicts.values().stream().filter(x -> x).count() + " killed by a verdict");
+            outcomes.forEach(System.out::println);
+            var d10report = new ArrayList<String>();
+            var d10 = D10.problems(singles, verdictKilled, traceKilled, boundaryKilled, groupVerdicts, M2, ROOT, d10report);
+            MISSING_GROUPS.forEach(g -> d10.add("group not generated: " + g));
+            d10report.forEach(x -> System.out.println("[aiken mutants]   kind " + x));
+            d10.forEach(x -> System.out.println("[aiken mutants]   D10 PROBLEM: " + x));
             System.out.println("[aiken mutants] " + mutants.size() + " mutants, " + killed + " killed, " + survivors.size() + " survived ("
                     + (survivors.size() - unexplained.size()) + " equivalent), " + stillborn.size() + " did not compile, " + broken.size()
                     + " broken runs");
@@ -525,6 +416,7 @@ class AikenMutationTest {
             assertEquals(List.of(), stillborn, "every mutant compiles");
             assertEquals(List.of(), broken, "mutant runs that failed without a verdict difference, or evaluated nothing");
             assertEquals(List.of(), unexplained, "surviving mutants (no scenario refuses what the mutant accepts)");
+            assertEquals(List.of(), d10, "ADR-0026 D10 (#226 F21, F22): kinds, citations, stale entries, groups");
         } finally {
             System.setOut(out);
             pool.shutdownNow();
@@ -563,7 +455,7 @@ class AikenMutationTest {
                 // r3 D14.
                 "context.verify: ctx.received >= 0 -> ctx.received >= -1",
                 "instance.seed_consumed: input.output_reference == seed -> input.output_reference.transaction_id == seed.transaction_id",
-                "instance.mints_exactly_one: dict.to_pairs(assets.tokens(mint, policy)) == [Pair(id, 1)] -> dict.keys(assets.tokens(mint, policy)) == [id]")) {
+                "instance.mints_exactly_one: ledger_tokens(mint, policy) == [Pair(id, 1)] -> pairs.keys(ledger_tokens(mint, policy)) == [id]")) {
             assertTrue(ids.contains(id), "no support mutant " + id);
         }
     }
@@ -594,7 +486,12 @@ class AikenMutationTest {
         return out;
     }
 
+    /**
+     * The first contract on which {@code m} makes a verdict differ ({@code c}); failing that, the first on which only a
+     * refusal's trace class differs ({@code c + TRACE}, traced runs; I8); null if neither.
+     */
     static String kill(Mutant m, Map<String, String> scripts, List<String> broken, List<String> orderNoted) {
+        String traced = null;
         for (String c : m.contracts()) {
             // The mutant's evaluations and mismatches are its own (a sink on this thread; the summary reads the unmutated ones).
             var sink = new AikenLegs.Sink();
@@ -620,13 +517,17 @@ class AikenMutationTest {
                 else broken.add(note);
             }
             if (verdict) return c;
+            if (traced == null && order.isEmpty() && sink.traces().stream().anyMatch(x -> x.startsWith(c + " "))) traced = c + TRACE;
             if (!r.failures().isEmpty()) {
                 broken.add(m.id() + " on " + c + ": " + r.failures().size() + " scenario failures without a verdict difference, first: "
                         + r.failures().get(0));
             }
         }
-        return null;
+        return traced;
     }
+
+    /** The suffix of a trace kill's contract ({@link #kill}). */
+    static final String TRACE = " (trace)";
 
     // ------------------------------------------------------------------ enumeration
 
@@ -636,6 +537,72 @@ class AikenMutationTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /**
+     * D10's group mutants in scope ({@link D10#GROUPS}): every member's rewrite applied together, per file. A member's
+     * rewrite is one contiguous region of its file (a line, a require's condition, a support conjunct); regions of one
+     * file are applied from the end. A group whose member is not generated is reported (not run).
+     */
+    static List<Mutant> groups(List<Mutant> mutants) {
+        var byId = new LinkedHashMap<String, Mutant>();
+        for (Mutant m : mutants) byId.put(m.id(), m);
+        var out = new ArrayList<Mutant>();
+        for (var g : D10.GROUPS) {
+            if (!D10.inScope(g.scope(), M2)) continue;
+            // A member "rewrite:<file>|<old>|<new>" is a rewrite of its own (a check no single mutant names, such as a
+            // construct over several lines); <old> occurs once in <file>.
+            var members = g.members().stream().map(x -> x.startsWith("rewrite:") ? rewrite(x) : byId.get(x)).toList();
+            if (members.contains(null)) {
+                MISSING_GROUPS.add(g.name() + ": " + g.members().stream().filter(x -> x.startsWith("rewrite:") ? rewrite(x) == null
+                        : !byId.containsKey(x)).toList());
+                continue;
+            }
+            var regions = new LinkedHashMap<String, List<int[]>>();   // file -> {start, end in the original, index of the member}
+            var texts = new LinkedHashMap<String, List<String>>();
+            for (int i = 0; i < members.size(); i++) {
+                Mutant m = members.get(i);
+                String original = read(PROJECT.resolve(m.file())), mutated = m.source();
+                int a = 0;
+                while (a < original.length() && a < mutated.length() && original.charAt(a) == mutated.charAt(a)) a++;
+                int b = 0;
+                while (b < original.length() - a && b < mutated.length() - a
+                        && original.charAt(original.length() - 1 - b) == mutated.charAt(mutated.length() - 1 - b)) b++;
+                regions.computeIfAbsent(m.file(), k -> new ArrayList<>()).add(new int[]{a, original.length() - b});
+                texts.computeIfAbsent(m.file(), k -> new ArrayList<>()).add(mutated.substring(a, mutated.length() - b));
+            }
+            var sources = new LinkedHashMap<String, String>();
+            for (var f : regions.entrySet()) {
+                var rs = f.getValue();
+                var ts = texts.get(f.getKey());
+                var order = new ArrayList<Integer>();
+                for (int i = 0; i < rs.size(); i++) order.add(i);
+                order.sort((x, y) -> Integer.compare(rs.get(y)[0], rs.get(x)[0]));
+                var sb = new StringBuilder(read(PROJECT.resolve(f.getKey())));
+                int last = Integer.MAX_VALUE;
+                for (int i : order) {
+                    assertTrue(rs.get(i)[1] <= last, g.name() + ": two members rewrite overlapping text of " + f.getKey());
+                    sb.replace(rs.get(i)[0], rs.get(i)[1], ts.get(i));
+                    last = rs.get(i)[0];
+                }
+                sources.put(f.getKey(), sb.toString());
+            }
+            var contracts = new java.util.LinkedHashSet<String>();
+            members.forEach(m -> contracts.addAll(m.contracts()));
+            String first = sources.keySet().iterator().next();
+            out.add(new Mutant(Kind.GROUP, "group " + g.name(), first, sources.get(first), List.copyOf(contracts), null, sources));
+        }
+        return out;
+    }
+
+    static final List<String> MISSING_GROUPS = new ArrayList<>();
+
+    static Mutant rewrite(String member) {
+        String[] p = member.substring("rewrite:".length()).split("\\|", 3);
+        String text = read(PROJECT.resolve(p[0]));
+        int at = text.indexOf(p[1]);
+        if (at < 0 || text.indexOf(p[1], at + 1) >= 0) return null;
+        return new Mutant(Kind.SUPPORT, member, p[0], text.substring(0, at) + p[2] + text.substring(at + p[1].length()), List.of(), null);
     }
 
     static List<Mutant> enumerate(List<String> contracts) {
@@ -804,8 +771,8 @@ class AikenMutationTest {
             new String[]{"context", "verify", "ctx.received >= 0", "ctx.received >= -1"},
             new String[]{"instance", "seed_consumed", "input.output_reference == seed",
                     "input.output_reference.transaction_id == seed.transaction_id"},
-            new String[]{"instance", "mints_exactly_one", "dict.to_pairs(assets.tokens(mint, policy)) == [Pair(id, 1)]",
-                    "dict.keys(assets.tokens(mint, policy)) == [id]"},
+            new String[]{"instance", "mints_exactly_one", "ledger_tokens(mint, policy) == [Pair(id, 1)]",
+                    "pairs.keys(ledger_tokens(mint, policy)) == [id]"},
             new String[]{"context", "starts_at_or_after", "from >= t", "from > t"},
             new String[]{"context", "ends_at_or_before", "to <= t", "to < t"},
             new String[]{"time", "after", "ctx.valid_from >= t", "ctx.valid_from > t"},
@@ -1044,7 +1011,7 @@ class AikenMutationTest {
                 if (m.contracts().stream().noneMatch(c -> AikenParityTest.module(c).equals(name))) Files.delete(p);
             }
         }
-        Files.writeString(dir.resolve(m.file()), m.source());
+        for (var f : m.sources().entrySet()) Files.writeString(dir.resolve(f.getKey()), f.getValue());
         // Without -D: a mutant may leave an argument unused (a warning), which is not what is being tested. At the legs'
         // trace level: a traced run's mutants trace as the validator they replace (#234 review C3).
         var run = cc.run(dir, List.of("build", "-t", AikenLegs.TRACES ? "compact" : "silent"));
@@ -1057,6 +1024,31 @@ class AikenMutationTest {
         }
         deleteTree(dir.getParent());
         return out;
+    }
+
+    /**
+     * Runs the support library's unit tests of {@code file}'s module ({@code lib/joust/x.ak}: {@code -m joust/x}) with
+     * {@code sources} written over a copy of the project (the validators left out); all modules when {@code file} is null.
+     * Null if they pass, else the first failing test's name.
+     */
+    static String unitTests(AikenCompiler cc, Map<String, String> sources, String file) throws IOException {
+        Path dir = Files.createTempDirectory("joust-aiken-unit-").resolve("project");
+        AikenParityTest.copyProject(PROJECT, dir);
+        try (Stream<Path> s = Files.list(dir.resolve("validators"))) {
+            for (Path p : s.toList()) Files.delete(p);
+        }
+        for (var f : sources.entrySet()) Files.writeString(dir.resolve(f.getKey()), f.getValue());
+        var args = new ArrayList<>(List.of("check", "--seed", "1"));
+        if (file != null) args.addAll(List.of("-m", file.replaceFirst("^lib/", "").replaceFirst("\\.ak$", "")));
+        var run = cc.run(dir, args);
+        deleteTree(dir.getParent());
+        if (run.exitCode() == 0) return null;
+        String all = run.stdout() + "\n" + run.stderr();
+        // Without a terminal, aiken check reports in JSON: {"title": <test>, "status": "fail", ...}.
+        Matcher m = Pattern.compile("\"title\"\\s*:\\s*\"(\\w+)\",\\s*\"status\"\\s*:\\s*\"fail\"").matcher(all);
+        if (m.find()) return m.group(1);
+        // Not a failing test: a build error is not a kill.
+        throw new IllegalStateException("aiken check failed without a failing test (exit " + run.exitCode() + ")\n" + all);
     }
 
     static void deleteTree(Path root) throws IOException {

@@ -193,6 +193,7 @@ final class FourWay {
         var spec = (org.julclang.state.runtime.ContractSpec) load(pkg + "." + name + "Client").getField("SPEC").get(null);
         this.spec = spec;
         this.harness = (StateHarness<Object>) (params == null ? StateHarness.of(spec) : StateHarness.of(spec, java(params)));
+        harness.unpaidNegativePayouts(MUTATION_RUN);
         this.events = interp.methods().keySet().stream().anyMatch(interp::carriesEvents);
         this.bigMaps = interp.bigMaps();
         contents.put(HEX.formatHex(Mpf.emptyRoot()), Map.of());
@@ -236,10 +237,56 @@ final class FourWay {
         }
         var mutant = (org.julclang.state.runtime.ContractSpec) org.julclang.state.runtime.ContractSpec.class.getDeclaredConstructor(types).newInstance(vals);
         harness = (StateHarness<Object>) (params == null ? StateHarness.of(mutant) : StateHarness.of(mutant, java(params)));
+        harness.unpaidNegativePayouts(MUTATION_RUN);
     }
+
+    /**
+     * Set by {@link AikenLegMutants} alone (ADR-0026 D10): every harness made here then leaves a negative payout unpaid
+     * ({@link StateHarness#unpaidNegativePayouts}), so a mutant's would-be transaction that pays a negative amount reaches the
+     * validators instead of the ledger rule. Every other run keeps the harness's default.
+     */
+    static volatile boolean MUTATION_RUN = false;
 
     /** The deploy-time params (M2b), or null. */
     final Rec params;
+
+    /**
+     * Raw params data both validators are applied to instead of {@link #params}' (null: those), while
+     * {@link #withRawParams} runs: data the interpreters cannot hold (a field of another kind or shape).
+     */
+    org.julclang.core.PlutusData rawParams;
+
+    /**
+     * ADR-0026 M2 (the forcing guards): runs {@code body} with the validator leg, and the Aiken leg when it is on, applied to
+     * {@code raw} as the params; the interpreters, the JVM method and the transition program keep {@link #params}, so a
+     * call they accept builds the transaction the validators then decide on malformed params. Every transaction is built
+     * for the raw params' policy. The harness is restored afterwards.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    <T> T withRawParams(org.julclang.core.PlutusData raw, java.util.concurrent.Callable<T> body) throws Exception {
+        var saved = harness;
+        var savedRaw = rawParams;
+        try {
+            // The JuLC validator's unapplied script (beside its class), applied to the raw data as a described contract's.
+            String julc = org.julclang.state.runtime.ValidatorScripts.output(spec.validatorClass()).cborHex();
+            var comps = org.julclang.state.runtime.ContractSpec.class.getRecordComponents();
+            var types = new Class<?>[comps.length];
+            var vals = new Object[comps.length];
+            for (int i = 0; i < comps.length; i++) {
+                types[i] = comps[i].getType();
+                vals[i] = comps[i].getName().equals("scriptCborHex") ? julc : comps[i].getAccessor().invoke(spec);
+            }
+            var applied = (org.julclang.state.runtime.ContractSpec) org.julclang.state.runtime.ContractSpec.class.getDeclaredConstructor(types).newInstance(vals);
+            harness = (StateHarness<Object>) StateHarness.of(applied, raw);
+            harness.unpaidNegativePayouts(MUTATION_RUN);
+            rawParams = raw;
+            AikenLeg.attach(this);
+            return body.call();
+        } finally {
+            harness = saved;
+            rawParams = savedRaw;
+        }
+    }
 
     /** Whether a result record of the contract has events (M2b): every step then carries them, and those redeemers too. */
     final boolean events;
@@ -2944,6 +2991,17 @@ final class FourWay {
         }
     }
 
+    /** Set by the forcing guards: {@link #rawCall} expects the validators to refuse what the interpreters accept. */
+    boolean rawExpectRefusal;
+
+    /**
+     * A call on the raw params path ({@link #withRawParams}): {@link #check} for the honest data, {@link #transactionLevel}
+     * (the interpreters accept, the validators refuse) for malformed data, as {@link #rawExpectRefusal} says.
+     */
+    String rawCall(String method, Rec state, List<Object> args, Tx t, byte[] signer) throws Exception {
+        return rawExpectRefusal ? transactionLevel(method, state, args, t, signer) : check(method, state, args, t, signer);
+    }
+
     /** Calls that fail only at the transaction ({@link #transactionLevel}). */
     int transactionLevelRefusals;
 
@@ -2971,7 +3029,13 @@ final class FourWay {
             tx.signers.add(ti.caller().bytes());
         }
         if (txTweak != null) txTweak.accept(tx);
-        var verdict = harness.evaluate(tx);
+        AikenLeg.CALL.set(name + "." + method);
+        StateHarness.Verdict verdict;
+        try {
+            verdict = harness.evaluate(tx);
+        } finally {
+            AikenLeg.CALL.remove();
+        }
         // ADR-0026 M2: with the Aiken leg on, an accepted transaction (keyed and owned calls do not come here) also meets
         // the attack suite, so the instance checks (create, continue, burn) are decided on
         // both validators for every contract with an Aiken leg, as examples:dsl-aiken's harness tests decide them for M1.
@@ -3007,6 +3071,11 @@ final class FourWay {
                 assertFalse(v.accepted(), name + "." + method + ": " + what + " accepted\n" + v);
                 attacksRejected++;
             }
+            for (var e : ledgerImpossible(tx).entrySet()) {
+                var v = harness.evaluate(e.getValue());
+                assertFalse(v.accepted(), name + "." + method + ": " + e.getKey() + " accepted\n" + v);
+                attacksRejected++;
+            }
             for (var e : effectAttacks(tx).entrySet()) {
                 var v = harness.evaluate(e.getValue());
                 assertFalse(v.accepted(), name + "." + method + ": " + e.getKey() + " accepted\n" + v);
@@ -3019,7 +3088,7 @@ final class FourWay {
     /** {@code d} with its first Map of 28-byte keys and integer values made non-canonical, by how (none: no such map). */
     static Map<String, org.julclang.core.PlutusData> nonCanonicalMaps(org.julclang.core.PlutusData d) {
         var out = new LinkedHashMap<String, org.julclang.core.PlutusData>();
-        for (String how : List.of("a repeated key", "two keys swapped", "a 29-byte key last")) {
+        for (String how : List.of("a repeated key", "two keys swapped", "a 29-byte key last", "a 27-byte key first")) {
             var state = new int[1];   // 0: no map yet, 1: tampered, 2: the first map cannot be tampered this way
             var t = tamperFirstMap(d, how, state);
             if (state[0] == 1) out.put(how, t);
@@ -3045,6 +3114,9 @@ final class FourWay {
                         es.set(0, es.get(1));
                         es.set(1, first);
                     }
+                    // Still strictly ascending (shorter first): only the first key's own length check refuses it.
+                    case "a 27-byte key first" -> es.set(0, new org.julclang.core.PlutusData.Pair(
+                            new org.julclang.core.PlutusData.BytesData(StateHarness.fill(27, 0x2A)), es.get(0).value()));
                     default -> es.add(new org.julclang.core.PlutusData.Pair(new org.julclang.core.PlutusData.BytesData(StateHarness.fill(29, 0x2A)),
                             es.get(0).value()));
                 }
@@ -3087,7 +3159,8 @@ final class FourWay {
             extra.depositClaims.add(tx.depositClaims.get(0));
             out.put("a deposit claimed twice", extra);
             // A memo's Map<Key|Hash, Int> made non-canonical (map.keys_ok, SortedMaps.before): a key repeated, two keys swapped,
-            // a 29-byte key after a 28-byte one (canonical order: shorter first); the action reads the memo, and refuses it. The
+            // a 29-byte key after a 28-byte one (canonical order: shorter first), a 27-byte first key (in order: only the first
+            // key's own check, map.keys_ok's key_ok(k), refuses it); the action reads the memo, and refuses it. The
             // output verifier's redeemer is written as data here: StateHarness.data's canonical CBOR would sort and merge keys.
             try {
                 var claimsData = StateHarness.class.getDeclaredMethod("outputClaimsData", org.julclang.state.testkit.TxModel.class);
@@ -3180,6 +3253,80 @@ final class FourWay {
     static final byte[] OTHER_KIND = StateHarness.fill(29, 0x4F);
 
     /** {@code tx} with the instance token replaced by {@link #OTHER_KIND} wherever it is: inputs, outputs and the mint. */
+    /**
+     * ADR-0026 D10 (#226 F21, ledger-rule conjuncts): transactions a ledger never admits, each deciding one instance-token
+     * rule at its boundary; both validators refuse them. In the inputs, outputs or mint of {@code tx}: the instance token
+     * renamed to 30 bytes (is_instance_token), its quantity 2 in the state input (id_of), the create minting 2
+     * (mints_exactly_one), the destroy burning 2 (only_burns), a second continuing output holding it (unique_output_with).
+     */
+    private Map<String, org.julclang.state.testkit.TxModel> ledgerImpossible(org.julclang.state.testkit.TxModel tx) {
+        var out = new LinkedHashMap<String, org.julclang.state.testkit.TxModel>();
+        byte[] p = harness.policy(), id = tx.token != null ? tx.token : harness.instanceId();
+        if (id == null || id.length != 32) return out;
+        byte[] thirty = Arrays.copyOf(id, 30);
+        java.util.function.BiFunction<org.julclang.state.testkit.TxModel, java.util.function.UnaryOperator<org.julclang.ledger.Value>,
+                org.julclang.state.testkit.TxModel> everywhere = (t0, f) -> {
+            var t = t0.copy();
+            for (int i = 0; i < t.inputs.size(); i++) {
+                var in = t.inputs.get(i);
+                var o = in.resolved();
+                t.inputs.set(i, new org.julclang.ledger.TxInInfo(in.outRef(), new org.julclang.ledger.TxOut(o.address(), f.apply(o.value()), o.datum(), o.referenceScript())));
+            }
+            for (int i = 0; i < t.outputs.size(); i++) {
+                var o = t.outputs.get(i);
+                t.outputs.set(i, new org.julclang.ledger.TxOut(o.address(), f.apply(o.value()), o.datum(), o.referenceScript()));
+            }
+            t.mint = f.apply(t.mint);
+            return t;
+        };
+        out.put("the instance token renamed to 30 bytes", everywhere.apply(tx, v -> {
+            BigInteger q = Assets.quantity(v, p, id);
+            return q.signum() == 0 ? v : Assets.add(Assets.subtract(v, Assets.of(p, id, q)), Assets.of(p, thirty, q));
+        }));
+        if (tx.kind == org.julclang.state.testkit.TxModel.Kind.CREATE) {
+            var t = tx.copy();
+            t.mint = Assets.add(t.mint, Assets.of(p, id, BigInteger.ONE));
+            out.put("the create minting 2 of the instance token", t);
+            // A second output at the state address holding the token too (the mint of 2 pays both).
+            for (int i = 0; i < tx.outputs.size(); i++) {
+                var o = tx.outputs.get(i);
+                if (Assets.quantity(o.value(), p, id).signum() > 0) {
+                    var u = t.copy();
+                    u.outputs.add(o);
+                    out.put("two outputs holding the instance token", u);
+                    break;
+                }
+            }
+        } else if (!tx.inputs.isEmpty()) {
+            var t = tx.copy();
+            for (int i = 0; i < t.inputs.size(); i++) {
+                var in = t.inputs.get(i);
+                var o = in.resolved();
+                if (Assets.quantity(o.value(), p, id).signum() > 0) {
+                    t.inputs.set(i, new org.julclang.ledger.TxInInfo(in.outRef(), new org.julclang.ledger.TxOut(o.address(),
+                            Assets.add(o.value(), Assets.of(p, id, BigInteger.ONE)), o.datum(), o.referenceScript())));
+                }
+            }
+            out.put("the state input holding 2 of the instance token", t);
+            if (tx.kind == org.julclang.state.testkit.TxModel.Kind.DESTROY) {
+                var u = t.copy();
+                u.mint = Assets.add(u.mint, Assets.of(p, id, BigInteger.ONE.negate()));
+                out.put("the destroy burning 2 of the instance token", u);
+            } else {
+                for (int i = 0; i < tx.outputs.size(); i++) {
+                    var o = tx.outputs.get(i);
+                    if (Assets.quantity(o.value(), p, id).signum() > 0) {
+                        var u = tx.copy();
+                        u.outputs.add(o);
+                        out.put("two continuing outputs holding the instance token", u);
+                        break;
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     private org.julclang.state.testkit.TxModel otherKind(org.julclang.state.testkit.TxModel tx) {
         byte[] p = harness.policy(), id = tx.token != null ? tx.token : harness.instanceId();
         java.util.function.UnaryOperator<org.julclang.ledger.Value> swap = v -> {

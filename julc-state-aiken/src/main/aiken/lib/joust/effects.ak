@@ -779,3 +779,48 @@ test ledger_covers_refuses_a_negative_send() fail {
   let o = assets.from_lovelace(2) |> assets.add(pol, #"01", 5)
   ledger_covers(o, [Pair(pol, [Pair(#"01", -1)])]) || True
 }
+
+// ADR-0026 D10 (#226 F21) boundary vectors: mint_matches' missing Mint redeemer (a context no ledger builds: the ledger
+// runs a policy only with its redeemer), and lifecycle_token_of on a value with no reserved name, which makes by_action's
+// non-empty token test dead by construction.
+test mint_matches_fails_without_its_mint_redeemer() fail {
+  let tx = Transaction {
+    ..transaction.placeholder,
+    mint: assets.from_asset(pol, thread, -1),
+  }
+  let own = OutputReference { transaction_id: #"00", output_index: 0 }
+  mint_matches(tx, pol, own, value.none(), True, thread, 2) || True
+}
+
+test lifecycle_token_refuses_a_value_without_a_reserved_name() fail {
+  let v = assets.from_lovelace(5) |> assets.add(pol, #"01", 1)
+  builtin.length_of_bytearray(lifecycle_token_of(v, pol)) == 0 || True
+}
+
+// ADR-0026 D10 (#226 F21) boundary vectors for seq and seq_bool: Aiken applies an argument before the body, so a value
+// that fails refuses where seq stands whether or not seq inspects it (their mutants are BUILTIN exemptions). The value
+// carries its own constructor test, as the dsl's decoders do: a bare cast round trip (i_data(un_i_data(d))) is removed
+// by Aiken's optimiser and checks nothing.
+test seq_keeps_a_failing_value_evaluated() fail {
+  let must_int = fn(d: Data) -> Int {
+    if builtin.choose_data(d, False, False, False, True, False) {
+      builtin.un_i_data(d)
+    } else {
+      fail
+    }
+  }
+  expect seq(builtin.i_data(must_int(builtin.b_data(#"01"))))
+  True
+}
+
+test seq_bool_keeps_a_failing_value_evaluated() fail {
+  let must_int = fn(d: Data) -> Int {
+    if builtin.choose_data(d, False, False, False, True, False) {
+      builtin.un_i_data(d)
+    } else {
+      fail
+    }
+  }
+  expect seq_bool(must_int(builtin.b_data(#"01")) == 0)
+  True
+}

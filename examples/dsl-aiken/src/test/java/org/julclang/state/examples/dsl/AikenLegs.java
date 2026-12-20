@@ -90,9 +90,14 @@ public final class AikenLegs {
     public static final List<String> MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
 
     /** A mutation run's evaluations and mismatches (its own, whatever runs beside it). */
-    record Sink(List<Run> runs, List<String> verdicts, List<String> orders, List<String> all) {
+    /**
+     * A mutation run's own record. {@code traces}: refusals on which the two legs trace different checks, or only one traces
+     * (traced builds; ADR-0026 I8): a trace kill, reported apart from the verdict kills (#226 F21, the coordinator's
+     * decision on the D10 rule).
+     */
+    record Sink(List<Run> runs, List<String> verdicts, List<String> orders, List<String> all, List<String> traces) {
         Sink() {
-            this(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+            this(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
         }
     }
 
@@ -138,7 +143,7 @@ public final class AikenLegs {
             else sink.runs().add(run);
             // #234 review C23: the ordering problem and the verdict problem are recorded independently (a kill must not
             // hide an ordering failure of the same run); the trace comparison applies when the verdicts agree.
-            String order = null, verdict = null, problem = null;
+            String order = null, verdict = null, problem = null, traceDiff = null;
             if (!ordered && a.isSuccess() != result.isSuccess()) {
                 order = contract + " " + key + ": the test's transaction is not in ledger order, and in ledger order the Aiken validator "
                         + (a.isSuccess() ? "accepts" : "refuses") + " it (as built: " + describe(result) + ")";
@@ -152,6 +157,7 @@ public final class AikenLegs {
                 // Both untraced is a refusal no check names on either side (a failing expect or builtin, as in JuLC).
                 if ((run.aikenTrace() == null) != (run.julcTrace() == null)) {
                     problem = contract + " " + key + ": a one-sided refusal trace (Aiken: " + describe(a) + "; JuLC: " + describe(j) + ")";
+                    traceDiff = problem;
                 } else if (run.aikenTrace() == null) {
                     if (expected != null && !expected.equals(NO_KEY)) {
                         problem = contract + " " + key + ": both refuse untraced, but the JVM refused with \"" + expected + "\"";
@@ -161,6 +167,7 @@ public final class AikenLegs {
                 } else if (!traceClass(run.aikenTrace()).equals(traceClass(run.julcTrace()))) {
                     problem = contract + " " + key + ": both refuse, with different checks: Aiken traces \"" + run.aikenTrace()
                             + "\", JuLC \"" + run.julcTrace() + "\"";
+                    traceDiff = problem;
                 } else if (expected != null && !traceClass(run.aikenTrace()).equals(expected)) {
                     problem = contract + " " + key + ": both refuse with \"" + traceClass(run.aikenTrace()) + "\", but the JVM refused with \""
                             + expected + "\"";
@@ -174,6 +181,7 @@ public final class AikenLegs {
             if (sink != null) {   // a mutation run: recorded in its own sink, never thrown
                 if (order != null) sink.orders().add(order);
                 if (verdict != null) sink.verdicts().add(verdict);
+                if (traceDiff != null && order == null) sink.traces().add(traceDiff);
                 for (String x : new String[]{order, verdict, problem}) if (x != null) sink.all().add(x);
                 return;
             }

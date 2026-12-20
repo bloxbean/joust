@@ -9,11 +9,18 @@ did not compile, no broken run). With --traced, refusals were compared by trace 
 With --m2 (a run with -Pjoust.aiken.mutantsM2, ADR-0026 M2): the mutants cover the M2 contracts and support modules too,
 and the four-way tests the M2 contracts' mutants run on reached every M2 contract (tests and evaluations, unmutated).
 
+With mutants, ADR-0026 D10 as tightened by #226 F21/F22: the D10 line is there (kills by a verdict, by a trace class and by a
+support-library unit test reported apart; every group mutant killed by a verdict) and no D10 problem was printed (a kind with no kill, a citation
+of a check not killed by a verdict, a stale entry or exemption, a group not killed).
+
+With --milestone-exit (F22): no pending list (`d10-pending*.txt`, anywhere but build and node_modules) has an entry.
+
 With --leg: `:julc-state-toolchain:aikenLegTest` ran its test with no failure or skip, and the four-way tests ran with
 the Aiken leg on (none aborted or skipped), reaching it with a non-zero number of contexts.
 
     check-aiken-parity.py [--traced] [--no-mutants] [--m2] [--root DIR]
     check-aiken-parity.py --leg [--root DIR]
+    check-aiken-parity.py --milestone-exit [--root DIR]
 
 Its tests: scripts/test/aiken_parity_test.py.
 """
@@ -34,6 +41,9 @@ LEG_CONTRACTS = {'Branches', 'Counter2', 'Escrow', 'Oracle', 'Pledges', 'Vault',
 # ADR-0026 M2: the contracts whose mutants run on the toolchain's four-way tests (-Pjoust.aiken.mutantsM2), each reached.
 M2_CONTRACTS = {'Crowdfund', 'StdBytes', 'Coins', 'Wards', 'Dex', 'Pot', 'Council', 'Ratio', 'Stash', 'StashReader', 'Tips',
                 'Tipper', 'Stall', 'Kiosk', 'Inbox', 'Treasury'}
+D10 = re.compile(r'\[aiken mutants\] D10: (\d+) killed by a verdict, (\d+) by a trace class alone \(I8\), (\d+) by a support-library'
+                 r' unit test alone \(F21 boundary\); (\d+) group mutants, (\d+) killed by a verdict')
+D10_PROBLEM = re.compile(r'D10 PROBLEM: (.*)')
 SCOPE = re.compile(r'\[aiken mutants\] scope: (M1\+M2|M1)\b')
 BASELINE = re.compile(r'\[aiken mutants\] four-way scenarios \(toolchain\), unmutated: (.*)$', re.M)
 BASELINE_ROW = re.compile(r'(\w+) (\d+) tests/(\d+) evaluations')
@@ -115,6 +125,17 @@ def check_parity(root, traced=False, mutants=True, m2=False):
                 problems.append(f"mutants: {stillborn} did not compile")
             if broken:
                 problems.append(f"mutants: {broken} broken runs")
+        d10 = D10.search(out)
+        if not d10:
+            problems.append("the D10 line is missing (kills by verdict and by trace, group mutants)")
+        else:
+            verdicts, traces, boundary, groups, groups_killed = (int(d10.group(i)) for i in range(1, 6))
+            summary += (f"; D10: {verdicts} verdict kills, {traces} trace kills, {boundary} unit-test kills, {groups_killed} of {groups}"
+                        " group mutants killed by a verdict")
+            if groups_killed != groups:
+                problems.append(f"D10: {groups - groups_killed} group mutants not killed by a verdict")
+        for p in D10_PROBLEM.finditer(out):
+            problems.append("D10: " + p.group(1).strip())
         scope = SCOPE.search(out)
         if m2:
             if not scope or scope.group(1) != 'M1+M2':
@@ -163,9 +184,25 @@ def check_leg(root):
     return problems, f"aikenLegTest: {tests} tests, {failed} failed, {len(skipped)} skipped; {contexts} contexts on the Aiken leg"
 
 
+def check_milestone_exit(root):
+    """#226 F22: at a milestone's exit every pending list is empty."""
+    problems, lists = [], 0
+    for f in sorted(glob.glob(os.path.join(root, '**/d10-pending*.txt'), recursive=True)):
+        rel = os.path.relpath(f, root)
+        if '/build/' in '/' + rel or 'node_modules' in rel:
+            continue
+        lists += 1
+        entries = [line for line in open(f, encoding='utf-8').read().splitlines() if line.strip() and not line.lstrip().startswith('#')]
+        if entries:
+            problems.append(f"{rel}: {len(entries)} pending entries (a milestone exits with none)")
+    return problems, f"milestone exit: {lists} pending lists, {len(problems)} not empty"
+
+
 def main(argv):
     root = argv[argv.index('--root') + 1] if '--root' in argv else '.'
-    if '--leg' in argv:
+    if '--milestone-exit' in argv:
+        problems, summary = check_milestone_exit(root)
+    elif '--leg' in argv:
         problems, summary = check_leg(root)
     else:
         problems, summary = check_parity(root, traced='--traced' in argv, mutants='--no-mutants' not in argv, m2='--m2' in argv)
