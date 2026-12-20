@@ -42,6 +42,17 @@ final class AikenLeg {
 
     /** The M1 contracts examples:dsl-aiken builds. */
     static final Set<String> M1 = Set.of("Counter2", "Pledges", "Vectors", "Vault", "Escrow", "Oracle", "Guards", "Branches");
+    /** The M2 contracts examples:dsl-aiken builds (ADR-0026 §8; Shop is M4's, TwinReader M3's; Inbox and Treasury use only M2 features). */
+    static final Set<String> M2 = Set.of("Crowdfund", "StdBytes", "Coins", "Wards", "Dex", "Pot", "Council", "Ratio", "Stash",
+            "StashReader", "Tips", "Tipper", "Stall", "Kiosk", "Inbox", "Treasury");
+    /** Every contract with an Aiken leg. */
+    static final Set<String> BUILT = union(M1, M2);
+
+    private static Set<String> union(Set<String> a, Set<String> b) {
+        var u = new java.util.HashSet<>(a);
+        u.addAll(b);
+        return Set.copyOf(u);
+    }
     static final String CLASSES = System.getProperty("joust.aiken.leg.classes");
 
     /** Per contract: evaluations, Aiken accepted, Aiken refused. */
@@ -63,7 +74,7 @@ final class AikenLeg {
 
     /** Attaches the leg to {@code f}'s validator harness, when it is on and {@code f} is an M1 contract of examples/dsl. */
     static void attach(FourWay f) {
-        if (!on() || !FourWay.PKG.equals(f.pkg) || !M1.contains(f.name)) return;
+        if (!on() || !FourWay.PKG.equals(f.pkg) || !BUILT.contains(f.name)) return;
         if (!Files.exists(scriptFile(f.name))) {
             throw new IllegalStateException("ADR-0026 Aiken leg: no Aiken script for " + f.name + " at " + scriptFile(f.name)
                     + " (examples:dsl-aiken was not built)");
@@ -80,7 +91,7 @@ final class AikenLeg {
             PlutusData julcContext = ScriptContexts.ledgerOrdered(context);
             boolean ordered = julcContext.equals(context);
             EvalResult j = ordered ? result : ValidatorTest.evaluate(f.harness.program(), julcContext);
-            EvalResult a = ValidatorTest.evaluate(aiken.program(), ScriptContexts.retarget(julcContext, julcPolicy, aiken.policy()));
+            EvalResult a = ValidatorTest.evaluate(aiken.program(), ScriptContexts.retargetWithRuntime(julcContext, julcPolicy, aiken.policy()));
             int[] t = TALLY.computeIfAbsent(contract, k -> new int[4]);
             synchronized (t) {
                 t[0]++;

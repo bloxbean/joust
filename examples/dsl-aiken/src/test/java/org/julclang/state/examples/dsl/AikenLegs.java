@@ -129,7 +129,7 @@ public final class AikenLegs {
             PlutusData aikenContext = ScriptContexts.ledgerOrdered(context);
             boolean ordered = aikenContext.equals(context);
             EvalResult a = ordered ? result : ValidatorTest.evaluate(aiken.program(), aikenContext);
-            EvalResult j = ValidatorTest.evaluate(julc.program(), ScriptContexts.retarget(aikenContext, aikenPolicy, julc.policy()));
+            EvalResult j = ValidatorTest.evaluate(julc.program(), ScriptContexts.retargetWithRuntime(aikenContext, aikenPolicy, julc.policy()));
             if (!ordered) REORDERED.incrementAndGet();
             String expected = EXPECTED.get();
             Run run = new Run(contract, key, call(spec.validatorClass(), key, context), a.isSuccess(), j.isSuccess(), lastTrace(a), lastTrace(j),

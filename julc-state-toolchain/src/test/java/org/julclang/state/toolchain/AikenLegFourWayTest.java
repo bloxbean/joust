@@ -30,7 +30,8 @@ class AikenLegFourWayTest {
 
     /** The four-way test classes that build M1 contracts of examples/dsl. */
     static final List<Class<?>> CLASSES = List.of(JscV2FourWayTest.class, JscV2M1cFourWayTest.class, JscV2M2cFourWayTest.class,
-            JscV2M1eR2BuildTest.class);
+            JscV2M1eR2BuildTest.class, JscV2M1aFourWayTest.class, JscV2M2FourWayTest.class, JscV2M2bFourWayTest.class,
+            JscV2M2HostileInputTest.class, JscV2M2cHostileInputTest.class);
     /**
      * #234 review C21: the test methods that must pass, named here independently of discovery (a method that loses its
      * {@code @Test} is missing, not silently absent).
@@ -47,7 +48,9 @@ class AikenLegFourWayTest {
     static final java.util.Map<String, Integer> MIN_CONTEXTS = java.util.Map.of("Branches", 48, "Counter2", 22, "Escrow", 264, "Oracle", 75,
             "Pledges", 86, "Vault", 180, "Vectors", 292);
     /** The M1 contracts those classes cover (each must reach the Aiken leg). */
-    static final Set<String> COVERED = Set.of("Counter2", "Pledges", "Vectors", "Vault", "Escrow", "Oracle", "Branches");
+    static final Set<String> COVERED = Set.of("Counter2", "Pledges", "Vectors", "Vault", "Escrow", "Oracle", "Branches",
+            "Crowdfund", "StdBytes", "Coins", "Wards", "Dex", "Pot", "Council", "Ratio", "Stash", "StashReader", "Tips", "Tipper",
+            "Stall", "Kiosk", "Inbox", "Treasury");
 
     @Test
     void theFourWayVectorsOfTheM1ContractsAgreeWithTheAikenValidators() {
@@ -86,7 +89,13 @@ class AikenLegFourWayTest {
         LauncherFactory.create().execute(request.build(), summary, counts);
         var s = summary.getSummary();
         var failures = new ArrayList<String>();
-        s.getFailures().forEach(f -> failures.add(f.getTestIdentifier().getDisplayName() + ": " + f.getException()));
+        s.getFailures().forEach(f -> {
+            failures.add(f.getTestIdentifier().getDisplayName() + ": " + f.getException());
+            // Where it failed: the test's own frames (the nested launcher's report is otherwise only the message).
+            System.out.println("[aiken leg] FAILED " + f.getTestIdentifier().getUniqueId() + ": " + f.getException());
+            java.util.Arrays.stream(f.getException().getStackTrace()).filter(e -> e.getClassName().startsWith("org.julclang.state.toolchain"))
+                    .limit(8).forEach(e -> System.out.println("[aiken leg]     at " + e));
+        });
         System.out.println("[aiken leg] " + s.getTestsSucceededCount() + " four-way tests passed, " + s.getTestsFailedCount() + " failed, "
                 + s.getTestsAbortedCount() + " aborted, " + s.getTestsSkippedCount() + " skipped");
         perClass.forEach((c, t) -> System.out.println("[aiken leg]   " + c + ": " + t[0] + " passed, " + t[1] + " failed, " + t[2] + " aborted, "

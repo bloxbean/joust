@@ -133,6 +133,31 @@ class ScriptContextsTest {
         assertEquals(datums, info.fields().get(10));
     }
 
+    /**
+     * ADR-0026 M2: the runtime fills the own policy into a call redeemer's wire values (assetsIn) and into a withdrawal
+     * redeemer's Approvals; those are renamed (and the value put in ledger order), a bytes argument is not.
+     */
+    @Test
+    void retargetWithRuntime_renamesWireValuesAndApprovals_notBytesArguments() {
+        PlutusData wire = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(A),
+                new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(3)))))));
+        PlutusData call = PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(3), wire);
+        PlutusData approvals = PlutusData.constr(0, new PlutusData.ListData(List.of(
+                PlutusData.constr(0, PlutusData.bytes(A), PlutusData.bytes(new byte[32]), PlutusData.integer(3)))));
+        PlutusData ctx = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(call).buildPlutusData();
+        var sc = (PlutusData.ConstrData) ScriptContexts.retargetWithRuntime(ctx, A, B);
+        var r = (PlutusData.ConstrData) sc.fields().get(1);
+        assertEquals(PlutusData.bytes(A), r.fields().get(0), "a bytes argument holding the same bytes is user data");
+        assertEquals(0, count(r.fields().get(2), A));
+        assertEquals(1, count(r.fields().get(2), B));
+        var renamed = (PlutusData.ConstrData) ScriptContexts.runtimeRedeemer(approvals, A, B);
+        assertEquals(0, count(renamed, A));
+        assertEquals(1, count(renamed, B));
+        // A redeemer that is neither is carried unchanged; to itself is the identity.
+        assertSame(call, ScriptContexts.runtimeRedeemer(call, OTHER, B));
+        assertEquals(ScriptContexts.ledgerOrdered(ctx), ScriptContexts.retargetWithRuntime(ctx, A, A.clone()));
+    }
+
     /** #234 review C24: retargeting to the same hash is the identity (no collision with itself). */
     @Test
     void retarget_toItself_isTheIdentity() {
