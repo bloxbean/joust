@@ -13,6 +13,7 @@ use cardano/transaction.{
   InlineDatum, Input, Output, OutputReference, Spend, Transaction,
 }
 use joust/instance
+use joust/payout
 
 /// The datum of an intent's refund output: names the intent, distinct from payout tags (ADR-0004 r2).
 ///
@@ -108,13 +109,16 @@ pub fn owner_of(d: Data) -> ByteArray {
 
 /// Lovelace paid to exactly `to` in outputs whose inline datum is `tag`.
 ///
-/// JuLC twin: ValidatorGenerator's `paidTo(outputs, to, tag)`.
+/// JuLC twin: ValidatorGenerator's `paidTo(outputs, to, tag)`: `equalsData(o.address(), to) && taggedWith(o, tag)`. The
+/// datum is read only at an output to `to`, as JuLC's `&&` reads it, and there by its constructor (`payout.datum_tagged`): a
+/// constructor no ledger writes fails, as JuLC's switch fails, rather than being passed over (D10 rule 8, m2d's
+/// RawContexts: an output to `to` copied with datum `Constr 3`).
 pub fn paid_to(outputs: List<Output>, to: Address, tag: Data) -> Int {
   list.foldl(
     outputs,
     0,
     fn(o, paid) {
-      if o.address == to && o.datum == InlineDatum(tag) {
+      if o.address == to && payout.datum_tagged(o.datum, tag) {
         paid + instance.ledger_lovelace(o.value)
       } else {
         paid
@@ -209,4 +213,46 @@ test fields_of_an_intent_datum() {
 
 test instance_of_fails_on_other_data() fail {
   instance_of(builtin.i_data(1)) == #"" || True
+}
+
+// D10 rule 8 (m2d's RawContexts): paid_to reads the datum of an output to `to` as JuLC's taggedWith switch does.
+fn refund_to() -> Address {
+  Address {
+    payment_credential: address.VerificationKey(
+      #"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+    ),
+    stake_credential: None,
+  }
+}
+
+fn refund_out(datum: transaction.Datum) -> Output {
+  Output {
+    address: refund_to(),
+    value: assets.from_lovelace(5),
+    datum,
+    reference_script: None,
+  }
+}
+
+test paid_to_reads_the_ledger_datums() {
+  let tag = builtin.i_data(7)
+  and {
+    paid_to([refund_out(InlineDatum(tag))], refund_to(), tag) == 5,
+    paid_to([refund_out(InlineDatum(builtin.i_data(8)))], refund_to(), tag) == 0,
+    paid_to([refund_out(transaction.NoDatum)], refund_to(), tag) == 0,
+    paid_to([refund_out(transaction.DatumHash(#"00"))], refund_to(), tag) == 0,
+  }
+}
+
+test paid_to_passes_over_other_ledger_datums_around_the_refund() {
+  let tag = builtin.i_data(7)
+  paid_to(
+    [
+      refund_out(transaction.DatumHash(#"00")),
+      refund_out(InlineDatum(tag)),
+      refund_out(transaction.NoDatum),
+    ],
+    refund_to(),
+    tag,
+  ) == 5
 }

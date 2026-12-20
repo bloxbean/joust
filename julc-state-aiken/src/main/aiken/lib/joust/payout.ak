@@ -95,8 +95,9 @@ fn tagged_with(output: Output, tag: Data) -> Bool {
 }
 
 /// `tagged_with` on the output's datum as data: constructor 2 (inline) compares its field with `tag`; 0 (none) is not
-/// tagged; 1 (hash) decodes its hash as a byte string and is not tagged; any other constructor fails.
-fn datum_tagged(datum: Data, tag: Data) -> Bool {
+/// tagged; 1 (hash) decodes its hash as a byte string and is not tagged; any other constructor fails. Shared with
+/// `intents.paid_to` (JuLC's one `taggedWith`).
+pub fn datum_tagged(datum: Data, tag: Data) -> Bool {
   let c = builtin.un_constr_data(datum)
   let t = builtin.fst_pair(c)
   if t == 2 {
