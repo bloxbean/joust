@@ -362,8 +362,35 @@ final class AikenBinding {
             case Ty.OptT o -> ledgerTypes(o.elem(), inside, into);
             default -> false;
         };
-        if (holds || inside && !(t instanceof Ty.Prim)) into.add(t);
+        // The opaque PlutusData field (ParameterChange.parameters) is no binding type: no body binds it (JSC1320), review R7.
+        if (holds || inside && !(t instanceof Ty.Prim) && !t.equals(Gov.DATA)) into.add(t);
         return holds;
+    }
+
+    /** The schema of {@link #libraryTypesJson}. */
+    static final String LIBRARY_TYPES_SCHEMA = "joust.aiken.library-types/1";
+
+    /**
+     * Every type a binding may place outside the contract's types module, each with its Java class, its Aiken name and
+     * its module (review C8/R7 on #243): {@link AikenEmitter#LIB_TYPES} and {@link AikenGov}'s ledger types, the single
+     * source. Written to julc-state-aiken's {@code META-INF/joust/aiken/library-types.json}, which the processor's reader
+     * consumes ({@code org.julclang.state.aiken.LibraryTypes}); JscV2AikenLibraryTypesTest fails when that file is stale.
+     */
+    static String libraryTypesJson() {
+        var rows = new TreeMap<String, String[]>();
+        AikenEmitter.LIB_TYPES.forEach((aiken, module) -> rows.put(JavaEmitter.TYPES.get(aiken), new String[]{aiken, module}));
+        for (String julc : AikenGov.TYPES.keySet()) {
+            rows.put("org.julclang.ledger." + julc, new String[]{AikenGov.name(julc), AikenGov.module(julc)});
+        }
+        var out = new StringBuilder("{\n");
+        out.append("  \"schema\": ").append(q(LIBRARY_TYPES_SCHEMA)).append(",\n");
+        out.append("  \"source\": \"julc-state-dsl: AikenEmitter.LIB_TYPES and AikenGov.TYPES (AikenBinding.libraryTypesJson). Generated: run ")
+                .append("JscV2AikenLibraryTypesTest with -Djsc.writeAikenGolden=true\",\n");
+        out.append("  \"types\": [\n");
+        var lines = new ArrayList<String>();
+        rows.forEach((java, r) -> lines.add("    {\"java\": " + q(java) + ", \"aiken\": " + q(r[0]) + ", \"module\": " + q(r[1]) + "}"));
+        out.append(String.join(",\n", lines)).append("\n  ]\n}\n");
+        return out.toString();
     }
 
     /** The stdlib modules of the purposes' ledger types in {@code t} (M3). */
@@ -400,7 +427,7 @@ final class AikenBinding {
             case Ty.Instance i -> "ForeignInstance";
             case Ty.DepositT d -> d.memo() == null ? "DepositClaim" : contract + ".Deposit__" + Ty.mangle(d.memo());
             // M3: JuLC's ledger types by simple name (org.julclang.ledger), a LedgerMap as JuLC's JulcMap.
-            case Ty.Gov g -> g.name();
+            case Ty.Gov g -> g.equals(Gov.DATA) ? "PlutusData" : g.name();
             case Ty.LedgerMapT m -> "JulcMap<" + javaType(contract, m.key(), true) + ", " + javaType(contract, m.val(), true) + ">";
             default -> throw new IllegalStateException("not ported: " + Ty.show(t));
         };
