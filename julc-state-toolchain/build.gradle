@@ -106,7 +106,11 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
-    filter { includeTestsMatching 'org.julclang.state.toolchain.AikenLegFourWayTest' }
+    filter {
+        includeTestsMatching 'org.julclang.state.toolchain.AikenLegFourWayTest'
+        // #234 D61: I8's spread pin (r14's exception until #231), compiled by the pinned compiler, here where it is required.
+        includeTestsMatching 'org.julclang.state.toolchain.AikenSpreadOrderTest'
+    }
     jvmArgs '--enable-native-access=ALL-UNNAMED'
     systemProperty 'joust.mapStore', 'memory'
     systemProperty 'joust.aiken.leg.classes', aikenClasses.get().asFile.absolutePath
@@ -120,6 +124,9 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
     def records = new File(aikenClasses.get().asFile, 'META-INF/joust/onchain')
     def required = joustAikenRequired   // the producer's own predicate (gradle/joust-aiken-required.gradle, #234 review C22)
     systemProperty 'joust.aiken.required', required.toString()
+    // The compiler AikenSpreadOrderTest uses: -Pjoust.aiken=<path> as the build's (gradle/joust-aiken.gradle), else as it finds it.
+    def explicitAiken = providers.gradleProperty('joust.aiken').orNull
+    if (explicitAiken != null && !explicitAiken.isBlank()) systemProperty 'joust.aiken', explicitAiken.strip()
     onlyIf('examples:dsl-aiken built its Aiken validators') {
         if (!records.isDirectory() && required) {
             throw new GradleException("aikenLegTest: examples:dsl-aiken built no Aiken validators ($records), and -Pjoust.aiken.required is set")
