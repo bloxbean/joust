@@ -20,8 +20,8 @@ pub fn peek(_state: State, _params: Config, got: Stash_State) -> State {
       check__stash__state(got),
       fail @"#read:spend0.1",
     }
-  let got = dec__stash__state(got, @"#read:spend0.1")
-  expect j__seq(got)
+  let got__checked = dec__stash__state(got, @"#read:spend0.1")
+  expect j__seq(got__checked)
   State { n: got.n }
 }
 

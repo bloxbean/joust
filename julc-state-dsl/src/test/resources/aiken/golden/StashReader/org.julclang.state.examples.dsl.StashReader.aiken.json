@@ -4,7 +4,7 @@
   "source": "StashReader.jsc",
   "module": "org/julclang/state/examples/dsl/stash_reader",
   "modules": {"types": "org/julclang/state/examples/dsl/stash_reader/types", "transitions": "org/julclang/state/examples/dsl/stash_reader/transitions"},
-  "files": {"types.ak": "9f1604c5ebb52e89e9d478afa7032f26ced2988a8812875a9526a30321dac088", "transitions.ak": "24570a9b63043bdb5062bd5f11fa0fbaa8166b12ac123c88b40cbd799b289bca"},
+  "files": {"types.ak": "9f1604c5ebb52e89e9d478afa7032f26ced2988a8812875a9526a30321dac088", "transitions.ak": "edcb0798fc9d8c2f7ecfd2e61a14bcfd5305c1836449781b226669fe16a45599"},
   "types": {
     "BigInteger": "Int",
     "ForeignInstance": "ForeignInstance",

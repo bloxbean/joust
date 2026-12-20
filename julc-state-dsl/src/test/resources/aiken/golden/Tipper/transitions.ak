@@ -33,11 +33,11 @@ pub fn tip(state: State, params: Config, jar: Tips_State, to: ByteArray, tag: By
   expect j__seq(params__jar)
   let params__cap = j__int(params.cap)
   expect j__seq(params__cap)
-  let jar = dec__tips__state(jar, @"#read:spend0.1")
-  expect j__seq(jar)
+  let jar__checked = dec__tips__state(jar, @"#read:spend0.1")
+  expect j__seq(jar__checked)
   // Tipper.jsc:24:5
   expect or {
-      (amount > 0) && (amount <= params__cap),
+      (amount > 0) && (amount <= params.cap),
       fail @"tip out of range",
     }
   // Tipper.jsc:25:5
@@ -58,23 +58,24 @@ pub fn tip(state: State, params: Config, jar: Tips_State, to: ByteArray, tag: By
       fail @"#accept:spend0.1",
     }
   // Tipper.jsc:28:5
-  let j__v2 = jvalue.lovelace(amount)
-  expect j__seq(j__v2)
-  let j__v3 = jvalue.without_lovelace(funds.received)
+  let j__target2 = params.jar
+  let j__v3 = jvalue.lovelace(amount)
   expect j__seq(j__v3)
-  let j__v4 = jvalue.add(j__v2, j__v3)
+  let j__v4 = jvalue.without_lovelace(funds.received)
   expect j__seq(j__v4)
-  let j__memo5 = Note { to: to, tag: tag }
+  let j__v5 = jvalue.add(j__v3, j__v4)
+  expect j__seq(j__v5)
+  let j__memo6 = Note { to: to, tag: tag }
   expect or {
-      jvalue.depositable(j__v4),
+      jvalue.depositable(j__v5),
       fail @"#deposit:spend0.1",
     }
-  let j__deposits6 = jfunds.add_deposit([], params__jar, j__v4, j__memo5)
+  let j__deposits7 = jfunds.add_deposit([], j__target2, j__v5, j__memo6)
   expect or {
       jvalue.same(j__v1, funds.received),
       fail @"#funds:spend0.1",
     }
-  Received { state: State { owner: state.owner, tipped: state.tipped + amount, last_tag: tag }, accepted: j__v1, deposits: j__deposits6 }
+  Received { state: State { owner: state.owner, tipped: state.tipped + amount, last_tag: tag }, accepted: j__v1, deposits: j__deposits7 }
 }
 
 /// Tipper.jsc:33:3 `action refund(to: Key, amount: Int, bonus: Bool) only owner`
@@ -89,47 +90,47 @@ pub fn refund(state: State, to: ByteArray, amount: Int, bonus: Bool, funds: Fund
       fail @"refund out of range",
     }
   // Tipper.jsc:35:5
-  let j__to7 = jaddr.wallet(to)
-  let j__v8 = jvalue.lovelace(amount)
-  expect j__seq(j__v8)
+  let j__to8 = jaddr.wallet(to)
+  let j__v9 = jvalue.lovelace(amount)
+  expect j__seq(j__v9)
   expect or {
-      jvalue.sendable(j__v8, funds.policy),
+      jvalue.sendable(j__v9, funds.policy),
       fail @"#send:spend1.1",
     }
-  let j__sends9 = jfunds.add_send([], j__to7, j__v8, jfunds.inline(Receipt { to: to, amount: amount }))
+  let j__sends10 = jfunds.add_send([], j__to8, j__v9, jfunds.inline(Receipt { to: to, amount: amount }))
   // Tipper.jsc:36:5
-  let j__sends13 = if bonus {
+  let j__sends14 = if bonus {
     // Tipper.jsc:37:7
-    let j__to10 = jaddr.wallet(to)
-    let j__v11 = jvalue.lovelace(2000000)
-    expect j__seq(j__v11)
+    let j__to11 = jaddr.wallet(to)
+    let j__v12 = jvalue.lovelace(2000000)
+    expect j__seq(j__v12)
     expect or {
-        jvalue.sendable(j__v11, funds.policy),
+        jvalue.sendable(j__v12, funds.policy),
         fail @"#send:spend1.2",
       }
-    let j__sends12 = jfunds.add_send(j__sends9, j__to10, j__v11, jfunds.inline(Bonus { factor: 2 }))
-    j__sends12
+    let j__sends13 = jfunds.add_send(j__sends10, j__to11, j__v12, jfunds.inline(Bonus { factor: 2 }))
+    j__sends13
   } else {
-    j__sends9
+    j__sends10
   }
-  expect j__seq(j__sends13)
-  Outcome { state: State { owner: state.owner, tipped: state.tipped - amount, last_tag: state.last_tag }, sends: list.reverse(j__sends13) }
+  expect j__seq(j__sends14)
+  Outcome { state: State { owner: state.owner, tipped: state.tipped - amount, last_tag: state.last_tag }, sends: list.reverse(j__sends14) }
 }
 
 /// Tipper.jsc:42:3 `destroy close() only owner`
 pub fn close(state: State, ctx: Ctx) -> List<Payout> {
   // Tipper.jsc:43:5
-  let j__amount14 = ctx.balance
+  let j__amount15 = ctx.balance
   expect or {
-      j__amount14 >= 0,
+      j__amount15 >= 0,
       fail @"#pay:spend2.1",
     }
-  let j__payouts15 = if j__amount14 == 0 {
+  let j__payouts16 = if j__amount15 == 0 {
       []
     } else {
-      payout.add([], state.owner, j__amount14)
+      payout.add([], state.owner, j__amount15)
     }
-  j__payouts15
+  j__payouts16
 }
 
 /// (generated) True, after `x` is evaluated: binding a value and expecting this keeps it computed where it is
