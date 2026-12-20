@@ -137,7 +137,7 @@ final class AikenMutants {
         var index = new java.util.HashMap<String, Integer>();
         for (String g : new TreeSet<>(points)) {
             int i = base.points().indexOf(g);
-            assertTrue(i >= 0 && base.points().lastIndexOf(g) == i, contract + ": no single mutation point " + g);
+            assertTrue(i >= 0 && base.points().lastIndexOf(g) == i, contract + ": no single mutation point " + g + " in " + base.points());
             index.put(g, i);
             members.add(g);
         }
@@ -226,7 +226,7 @@ final class AikenMutants {
         var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken." + contract))));
         var base = AikenValidatorGenerator.mutant(ir, binding, traces, -1);
         int i = base.points().indexOf(point);
-        assertTrue(i >= 0 && base.points().lastIndexOf(point) == i, contract + ": no single mutation point " + point);
+        assertTrue(i >= 0 && base.points().lastIndexOf(point) == i, contract + ": no single mutation point " + point + " in " + base.points());
         Path copy = AikenTestSupport.tempDir("joust-aiken-pair-");
         AikenEvaluationOrderTest.copyTree(b.project(), copy);
         Path lib = copy.resolve(libPath);
@@ -262,7 +262,7 @@ final class AikenMutants {
         var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken." + contract))));
         var base = AikenValidatorGenerator.mutant(ir, binding, traces, -1);
         int i = base.points().indexOf(point);
-        assertTrue(i >= 0 && base.points().lastIndexOf(point) == i, contract + ": no single mutation point " + point);
+        assertTrue(i >= 0 && base.points().lastIndexOf(point) == i, contract + ": no single mutation point " + point + " in " + base.points());
         Path copy = AikenTestSupport.tempDir("joust-aiken-redecode-");
         AikenEvaluationOrderTest.copyTree(b.project(), copy);
         Program original = build(copy);

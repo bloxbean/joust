@@ -50,7 +50,9 @@ import java.util.stream.Stream;
  * directory: {@code bindings/<fqcn>.aiken.json} and {@code lib/<module>/*.ak}), {@code joust.aiken.compiler} (the
  * compiler's path; else {@code JOUST_AIKEN}, else {@code aiken} on {@code PATH}), {@code joust.aiken.work} (where the
  * project is assembled and kept, in a fresh {@code <work>/project-<random>} per build; else a temporary directory,
- * removed after a successful build) and {@code joust.traces} (build {@code -t compact}). Under
+ * removed after a successful build) and {@code joust.traces} (the validator names each failing check through
+ * {@code debug.check}; every build is {@code -t compact}, so the transition {@code require} keys are traced in both, as
+ * JuLC traces them). Under
  * {@code -Ajoust.onchain=aiken} a contract generated from a {@code .jsc} file must carry the marker.
  * <p>
  * Refusals are errors at the contract, {@code error[JSC14xx]: …}: JSC1400 (a feature or check with no Aiken twin), JSC1401
@@ -563,7 +565,10 @@ final class AikenBackend {
             AikenProject project = builder.build();
             dir = projectDir();
             if (dir == null) return;
-            var level = traces ? AikenCompiler.TraceLevel.COMPACT : AikenCompiler.TraceLevel.SILENT;
+            // #230 review round 4 (D7): every build is `-t compact`, which keeps the `fail @"key"` messages of the
+            // transitions' requires (JuLC keeps them in every build) and traces nothing for a failing expect; only the
+            // traced build's validator names its checks (debug.check), as only JuLC's traced validator does.
+            var level = AikenCompiler.TraceLevel.COMPACT;
             Queued first = queue.get(0);
             AikenBuild.Result r = AikenBuild.build(compiler, project, dir, first.validator().blueprintName(), first.holder(), level);
             for (Queued q : queue) {

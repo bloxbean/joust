@@ -1255,7 +1255,7 @@ public final class AikenValidatorGenerator {
                 }
                 case "check:ctxOk" -> {
                     if (!pr.hasCtx()) throw noTwin(arm, id);
-                    a.conj(ch, "context.verify(r.ctx, self, r.amount, False, " + k("max_validity_ms") + ")", false);
+                    a.conj(ch, "context.verify(r.ctx, self, r.amount, False, " + k("max_validity_ms") + ")", true);
                 }
                 case "check:allocated" -> {
                     a.bind("sends", type("List<Send>"), purposeCall(pr, byRole));
@@ -1689,9 +1689,19 @@ public final class AikenValidatorGenerator {
                     a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
                     a.covered(id);
                 }
-                case "stateAddress" -> twin = (c.stakeSelf() ? "instance.is_staked_state_address" : "instance.is_state_address")
-                        + "(output.address, policy)";
-                case "noRefScript" -> twin = "instance.has_no_reference_script(output)";
+                // JuLC's create computes one local, `shapeOk = isStateAddress(out.address(), policy) &&
+                // out.referenceScript().isEmpty()`, recorded under both ids: the reference script is read only when the
+                // address is the state address (#230 review round 4, Codex D8). One forced conjunct, both ids. A stakeSelf
+                // contract's state address is staked to the script (ADR-0010 I36).
+                case "stateAddress" -> {
+                    String address = (c.stakeSelf() ? "instance.is_staked_state_address" : "instance.is_state_address") + "(output.address, policy)";
+                    twin = createShapeHasRefScript() ? address + " && instance.has_no_reference_script(output)" : address;
+                    strict = true;
+                }
+                case "noRefScript" -> {
+                    if (createShapeHasAddress()) a.covered(id);
+                    else twin = "instance.has_no_reference_script(output)";
+                }
                 case "true" -> {
                     if (init.hasCtx()) throw noTwin(CREATE, id);
                     a.covered(id);
@@ -1723,6 +1733,7 @@ public final class AikenValidatorGenerator {
                     } else if (id.startsWith("ctxValid:0:")) {
                         twin = ctxValid(id, init.hasCtx());
                         if (twin == null) throw noTwin(CREATE, id);
+                        strict = true;
                     } else if (id.startsWith("exactValue:")) {
                         String l = lovelace(id.substring("exactValue:".length()), init.hasCtx());
                         if (l == null || !l.startsWith("min_ada")) throw noTwin(CREATE, id);
@@ -1808,7 +1819,10 @@ public final class AikenValidatorGenerator {
                             + ") && instance.has_no_reference_script(output)";
                     strict = true;
                 }
-                case "check:ctxOk" -> twin = t.hasCtx() ? "context.verify(ctx, self, 0, " + bool(t.payable()) + ", " + k("max_validity_ms") + ")" : "True";
+                case "check:ctxOk" -> {
+                    twin = t.hasCtx() ? "context.verify(ctx, self, 0, " + bool(t.payable()) + ", " + k("max_validity_ms") + ")" : "True";
+                    strict = t.hasCtx();
+                }
                 // As JuLC's OutputLib.getInlineDatum: an output without an inline datum fails rather than answering False.
                 case "check:datumOk" -> {
                     twin = "instance.inline_datum(output) == held && instance.datum_fits(held, " + k("max_datum_bytes") + ")";
@@ -1876,7 +1890,7 @@ public final class AikenValidatorGenerator {
         a.conj(take.apply("check:shapeOk"), "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf())
                 + ") && instance.has_no_reference_script(output)", true);
         if (t.hasCtx()) {
-            a.conj(take.apply("check:ctxOk"), "context.verify(ctx, self, 0, " + bool(t.payable()) + ", " + k("max_validity_ms") + ")", false);
+            a.conj(take.apply("check:ctxOk"), "context.verify(ctx, self, 0, " + bool(t.payable()) + ", " + k("max_validity_ms") + ")", true);
         }
         if (offers) {
             // ValueAdapter.fromWire: the redeemer's encoding may order a policy's token names otherwise than the ledger.
@@ -1973,7 +1987,7 @@ public final class AikenValidatorGenerator {
         a.conj(recordedCheck(ADOPT, "check:addressOk"), "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf())
                 + ") && instance.has_no_reference_script(output)", true);
         if (t.hasCtx()) {
-            a.conj(recordedCheck(ADOPT, "check:ctxOk"), "context.verify(ctx, self, 0, False, " + k("max_validity_ms") + ")", false);
+            a.conj(recordedCheck(ADOPT, "check:ctxOk"), "context.verify(ctx, self, 0, False, " + k("max_validity_ms") + ")", true);
         }
         a.stmts.add("expect prior__: " + type(prior.type()) + " = prior_data__");
         a.bind("initial", resultType(t, "State"), call(t, null));
@@ -2061,7 +2075,7 @@ public final class AikenValidatorGenerator {
                 + lovelace + ")", true);
         if (t.hasCtx()) {
             a.conj(recordedCheck(arm, "check:ctxOk"), "context.verify(ctx, self, 0, " + bool(t.payable()) + ", " + k("max_validity_ms") + ")",
-                    false);
+                    true);
         }
         if (k.signedKey()) {
             // I53: the key is a 28-byte key hash that signed the insert.
@@ -2163,7 +2177,7 @@ public final class AikenValidatorGenerator {
         String received = t.hasCtx() ? " + ctx.received" : "";
         if (t.hasCtx()) {
             String id = "ctxValid:" + (t.destroys() && !t.retire() ? "in" : "in-minAda") + ":" + pay(t);
-            a.conj(recordedCheck(arm, id), ctxValid(id, true), false);
+            a.conj(recordedCheck(arm, id), ctxValid(id, true), true);
         }
         if (t.quorumKeys() != null) {
             String id = "quorum:" + t.quorumKeys();
@@ -2564,6 +2578,20 @@ public final class AikenValidatorGenerator {
         return sb.toString();
     }
 
+    /** The create arm records both halves of JuLC's {@code shapeOk} (stateAddress, then noRefScript). */
+    private boolean createShapeHasRefScript() {
+        return recordedFor(CREATE).stream().anyMatch(ch -> ch.id().equals("noRefScript"));
+    }
+
+    private boolean createShapeHasAddress() {
+        var ids = recordedFor(CREATE).stream().map(ValidatorGenerator.Check::id).toList();
+        int a = ids.indexOf("stateAddress"), r = ids.indexOf("noRefScript");
+        if (a >= 0 && r >= 0 && a > r) {
+            throw new IllegalStateException("JOUST internal error (ADR-0026 I3): the create arm records noRefScript before stateAddress");
+        }
+        return a >= 0;
+    }
+
     private String burnArm() {
         Arm a = new Arm(BURN);
         for (var ch : recordedFor(BURN)) {
@@ -2774,6 +2802,8 @@ public final class AikenValidatorGenerator {
             } else if (id.startsWith("ctxValid:")) {
                 twin = ctxValid(id, t.hasCtx());
                 if (twin == null) throw noTwin(armName, id);
+                // JuLC computes ctxOk as a local before the method runs: forced here, at its recorded position (M1 round 4).
+                strict = true;
             } else if (id.startsWith("continues:")) {
                 String l = lovelace(id.substring("continues:".length()), t.hasCtx());
                 if (l == null || !l.startsWith("in_lovelace")) throw noTwin(armName, id);
@@ -2893,6 +2923,8 @@ public final class AikenValidatorGenerator {
             } else if (id.startsWith("ctxValid:")) {
                 twin = ctxValid(id, t.hasCtx());
                 if (twin == null) throw noTwin(armName, id);
+                // JuLC computes ctxOk as a local before the method runs: forced here, at its recorded position (M1 round 4).
+                strict = true;
             } else if (id.equals("run:" + t.method())) {
                 if (t.migrateTo() != null) {
                     // A migration settles nothing: the value is still decoded (and refused when malformed), as JuLC's inValue.

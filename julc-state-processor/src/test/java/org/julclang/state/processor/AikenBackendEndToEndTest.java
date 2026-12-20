@@ -218,7 +218,7 @@ class AikenBackendEndToEndTest {
         assertTrue(Files.exists(simple) && Files.exists(qualified));
         assertEquals(Files.readString(simple), Files.readString(qualified));
         var record = BuildRecord.parse(Files.readString(out.resolve(BuildRecord.resourcePath("t.aiken", "Counter2"))));
-        assertEquals("silent", record.traceLevel());
+        assertEquals("compact", record.traceLevel());
 
         // The script loads through ValidatorScripts, and its hash is the blueprint's.
         var blueprint = Blueprint.parse(Files.readString(b.project().resolve("plutus.json")));
@@ -246,8 +246,8 @@ class AikenBackendEndToEndTest {
         String ak = Files.readString(b.project().resolve("validators/counter2.ak"));
         // A check that cannot fail sits in the conjunction as it is; one that can (an inline datum read) is forced first.
         assertTrue(ak.contains("debug.check(instance.seed_consumed(self.inputs, seed), @\"create: seedSpent\")"), ak);
-        assertTrue(ak.contains("let ok__1 = instance.inline_datum(output) == initial_data\n        expect j__bool(ok__1)\n"), ak);
-        assertTrue(ak.contains("debug.check(ok__1, @\"create: datumOk\")"), ak);
+        assertTrue(ak.contains("let ok__3 = instance.inline_datum(output) == initial_data\n        expect j__bool(ok__3)\n"), ak);
+        assertTrue(ak.contains("debug.check(ok__3, @\"create: datumOk\")"), ak);
         assertTrue(ak.contains("@\"Reset: signed_owner\""), ak);
         assertTrue(ak.contains("@\"Close: paid\""), ak);
         var record = BuildRecord.parse(Files.readString(b.result().out().resolve(BuildRecord.resourcePath("t.aiken", "Counter2"))));
