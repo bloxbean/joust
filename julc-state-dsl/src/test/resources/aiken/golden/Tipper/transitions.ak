@@ -31,7 +31,7 @@ pub fn tip(state: State, params: Config, jar: Tips_State, to: ByteArray, tag: By
     }
   // Tipper.jsc:24:5
   expect or {
-      (amount > 0) && (amount <= params.cap),
+      (amount > 0) && (amount <= j__int(builtin.i_data(params.cap))),
       fail @"tip out of range",
     }
   // Tipper.jsc:25:5
@@ -164,4 +164,14 @@ fn check__opt__tips__last(v: Option<Tips_Last>) -> Bool {
 /// (generated) A Tips.Last input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
 fn check__tips__last(v: Tips_Last) -> Bool {
   check__key(v.by) && check__value(v.value)
+}
+
+/// (generated) An Int leaf decoded from data: its kind checked on the data, so that the check survives
+/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
+fn j__int(d: Data) -> Int {
+  if builtin.choose_data(d, False, False, False, True, False) {
+    builtin.un_i_data(d)
+  } else {
+    fail
+  }
 }

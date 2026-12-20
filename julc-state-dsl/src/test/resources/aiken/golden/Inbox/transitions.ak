@@ -106,7 +106,6 @@ fn deposits_in__slip(ds: List<DepositClaim>, k: String) -> List<Deposit_Slip> {
       let tail = deposits_in__slip(rest, k)
       expect j__seq(tail)
       let memo = dec__slip(d.memo, k)
-      expect j__seq(memo)
       [Deposit_Slip { value: d.value, memo }, ..tail]
     }
   }
@@ -301,7 +300,6 @@ fn deposits_in__key(ds: List<DepositClaim>, k: String) -> List<Deposit_Bytes> {
       let tail = deposits_in__key(rest, k)
       expect j__seq(tail)
       let memo = dec__key(d.memo, k)
-      expect j__seq(memo)
       [Deposit_Bytes { value: d.value, memo }, ..tail]
     }
   }
@@ -325,7 +323,6 @@ fn deposits_in__bytes(ds: List<DepositClaim>, k: String) -> List<Deposit_Bytes> 
       let tail = deposits_in__bytes(rest, k)
       expect j__seq(tail)
       let memo = j__bytes(d.memo)
-      expect j__seq(memo)
       [Deposit_Bytes { value: d.value, memo }, ..tail]
     }
   }
@@ -339,7 +336,6 @@ fn deposits_in__value(ds: List<DepositClaim>, k: String) -> List<Deposit_Value> 
       let tail = deposits_in__value(rest, k)
       expect j__seq(tail)
       let memo = jvalue.from_data(d.memo)
-      expect j__seq(memo)
       [Deposit_Value { value: d.value, memo }, ..tail]
     }
   }

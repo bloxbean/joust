@@ -142,7 +142,6 @@ fn deposits_in__note(ds: List<DepositClaim>, k: String) -> List<Deposit_Note> {
       let tail = deposits_in__note(rest, k)
       expect j__seq(tail)
       let memo = dec__note(d.memo, k)
-      expect j__seq(memo)
       [Deposit_Note { value: d.value, memo }, ..tail]
     }
   }

@@ -28,12 +28,12 @@ pub fn buy(state: State, params: Config, price: Oracle_State, qty: Int, ctx: Ctx
     }
   // Kiosk.jsc:21:5
   expect or {
-      time.before(ctx, price.updated_at + params.max_age_ms),
+      time.before(ctx, j__int(builtin.i_data(price.updated_at)) + j__int(builtin.i_data(params.max_age_ms))),
       fail @"stale price",
     }
   // Kiosk.jsc:22:5
   expect or {
-      ctx.received == (qty * price.price),
+      ctx.received == (qty * j__int(builtin.i_data(price.price))),
       fail @"pay exactly qty * price",
     }
   State { owner: state.owner, sold: state.sold + qty }
@@ -63,4 +63,14 @@ fn check__oracle__state(v: Oracle_State) -> Bool {
 /// (generated) A Key input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
 fn check__key(v: ByteArray) -> Bool {
   builtin.length_of_bytearray(v) == 28
+}
+
+/// (generated) An Int leaf decoded from data: its kind checked on the data, so that the check survives
+/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
+fn j__int(d: Data) -> Int {
+  if builtin.choose_data(d, False, False, False, True, False) {
+    builtin.un_i_data(d)
+  } else {
+    fail
+  }
 }

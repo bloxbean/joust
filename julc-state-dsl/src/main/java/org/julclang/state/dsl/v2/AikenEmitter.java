@@ -1001,10 +1001,43 @@ final class AikenEmitter {
         return "params";
     }
 
+    /**
+     * The locals of the current method holding data nothing decoded: its read states (ADR-0011 D2), and consts bound to
+     * the params, a read state or a record within them (review r2 on #236, M5).
+     */
+    private final Set<Ir.Local> undecoded = new HashSet<>();
+
+    /** Whether {@code e} is the params, a read state, or a record field within them: data nothing decoded (M5). */
+    private boolean undecoded(Ir.Expr e) {
+        return switch (e) {
+            case Ir.ParamsRef r -> true;
+            case Ir.LocalRef l -> undecoded.contains(l.local());
+            case Ir.GetField g -> undecoded(g.target());
+            default -> false;
+        };
+    }
+
+    /**
+     * {@code v}, an Int or Bytes (Key, Hash) field read out of data nothing decoded (the params, a read state): its kind
+     * checked at the read, as the Java lowering's accessor ({@code unIData}/{@code unBData}) fails on another kind. Review
+     * r2 on #236 (M5): typed field access alone is {@code un_i_data(field)}, which Aiken's optimiser cancels when the read
+     * flows back into data ({@code i_data(un_i_data(x))} is {@code x}), so a leaf of another kind would pass into the
+     * state. Here the round trip, if cancelled, leaves the kind check on the field's own data; if not, it fails itself.
+     * Other fields are left as they are (a Value is made canonical by {@code wire}; records are checked at their leaves).
+     */
+    private String unread(Ty t, String v) {
+        if (!(t instanceof Ty.Prim pr) || pr.equals(Ty.BOOL)) return v;
+        return pr.equals(Ty.INT)
+                ? leaf("j__int", "False, False, False, True, False", "builtin.un_i_data", "Int") + "(" + q("builtin.i_data") + "(" + v + "))"
+                : leaf("j__bytes", "False, False, False, False, True", "builtin.un_b_data", "ByteArray") + "(" + q("builtin.b_data") + "(" + v + "))";
+    }
+
     private Function method(Ir.Method m, StringBuilder out) {
         branchesSoFar = 0;
         fundsRead = false;
         paramsRead = false;
+        undecoded.clear();
+        for (Ir.Read r : m.reads()) undecoded.add(r.local());
         var counts = new HashMap<String, Integer>();
         countEffects(m.body().stmts(), counts, false);
         var single = new HashSet<String>();
@@ -1319,6 +1352,7 @@ final class AikenEmitter {
             s.line("// " + mark(st.pos()));
             switch (st) {
                 case Ir.Let l -> {
+                    if (undecoded(l.value())) undecoded.add(l.local());
                     String n = local(l.local());
                     boolean read = !n.startsWith("_");
                     String v = ex(l.value(), s, read ? n : null);
@@ -1595,7 +1629,12 @@ final class AikenEmitter {
             // statements run here.
             Ir.Arm a = m.arms().get(0);
             destructure(s, a, m.scrutinee().type(), scrutinee);
+            // Java runs the arm in its match helper, which takes the accumulation as a parameter: its first accept adds
+            // (range-checked), as any arm's (review r2 on #236, C7).
+            boolean was = acc != null && acc.nested;
+            if (acc != null) acc.nested = true;
             stmts(a.body().stmts(), s, acc);
+            if (acc != null) acc.nested = was;
             return;
         }
         var blocks = new ArrayList<Ir.Block>();
@@ -1758,7 +1797,10 @@ final class AikenEmitter {
             };
             case Ir.NoneLit n -> "None";
             case Ir.SomeOf x -> "Some(" + ex(x.value(), s) + ")";
-            case Ir.GetField g -> wire(g.type(), operand(g.target(), s) + "." + AikenNames.field(g.field()), s, want);
+            case Ir.GetField g -> {
+                String v = wire(g.type(), operand(g.target(), s) + "." + AikenNames.field(g.field()), s, want);
+                yield undecoded(g.target()) ? unread(g.type(), v) : v;
+            }
             case Ir.New n -> construct(AikenNames.typeName(n.record()), p.record(n.record()), n.values(), s);
             case Ir.Variant v -> construct(AikenNames.typeName(v.variant()), p.record(v.variant()), v.values(), s);
             case Ir.CallFn c -> force(s, names.fn(c.fn()) + "(" + String.join(", ", args(c.args(), s)) + ")", want);
@@ -1913,7 +1955,7 @@ final class AikenEmitter {
             // ---- M2
             case Ir.FundsRef f -> f.field().equals("deposits") && ((Ty.DepositT) ((Ty.ListT) f.type()).elem()).memo() != null ? DEPOSITS
                     : funds() + "." + f.field();   // the support library's Funds fields (policy, self, received, held, deposits)
-            case Ir.ParamsRef r -> wire(r.type(), params() + "." + AikenNames.field(r.field()), s, want);
+            case Ir.ParamsRef r -> unread(r.type(), wire(r.type(), params() + "." + AikenNames.field(r.field()), s, want));
             case Ir.DepositField d -> operand(d.target(), s) + "." + d.field();
             case Ir.LedgerOp o -> twin(AikenStd.LEDGER.get(o.op()), o.args(), s, want);
             case Ir.MapEmpty m -> emptyMap(m.type());
@@ -2292,7 +2334,7 @@ final class AikenEmitter {
         String body = "when ds is {\n    [] -> []\n    [d, ..rest] -> {\n      let tail = " + h + "(rest, k)\n      expect j__seq(tail)\n"
                 // Forced (review r1 on #236, M4): a memo the action never reads is still decoded; else Aiken folds
                 // b_data(un_b_data(m)) in the record it builds back to m, and a Bytes or Int memo of another kind passes.
-                + "      let memo = " + decode(memo, "d.memo") + "\n      expect j__seq(memo)\n      [" + rec + " { value: d.value, memo }, ..tail]\n    }\n  }";
+                + "      let memo = " + decode(memo, "d.memo") + "\n      [" + rec + " { value: d.value, memo }, ..tail]\n    }\n  }";
         helpers.put(h, "/// (generated) A receiving action's deposits, each memo decoded as " + Ty.show(memo) + " (ADR-0011 D3).\nfn " + h
                 + "(ds: List<" + claim + ">, k: String) -> List<" + rec + "> {\n  " + body + "\n}\n\n");
         return h;
