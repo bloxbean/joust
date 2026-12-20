@@ -480,7 +480,8 @@ class AikenMutationTest {
                 "instance.only_burns: tokens != []", "payout.paid: received >= owed",
                 "payout.paid: owed = the sum of the key's payouts -> this payout", "payout.paid: tagged_with(o, tag)",
                 "time.after: ctx.valid_from >= t", "time.before: ctx.valid_to <= t", "instance.exact_value: actual == wanted",
-                "instance.is_state_address: address == Address { payment_credential: Script(policy), stake_credential: None, }",
+                "instance.is_state_address_data: credential_is(builtin.head_list(fields), 1, policy)",
+                "instance.is_state_address_data: is_none_data(builtin.head_list(builtin.tail_list(fields)))",
                 // #234 review C12: the adapters' refusal guards.
                 "bytes.as_key: guard builtin.length_of_bytearray(b) == 28", "bytes.slice: guard start < 0", "bytes.slice: guard start >= two_31",
                 "bytes.slice: guard n < 0", "bytes.slice: guard n >= two_31", "math.pow: guard e < 0", "math.pow: guard e > 1024",
