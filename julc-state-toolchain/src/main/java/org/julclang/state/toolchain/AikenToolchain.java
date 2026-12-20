@@ -4,6 +4,7 @@ import org.julclang.state.aiken.AikenBuild;
 import org.julclang.state.aiken.AikenCompiler;
 import org.julclang.state.aiken.AikenException;
 import org.julclang.state.aiken.AikenProject;
+import org.julclang.state.aiken.AikenResources;
 import org.julclang.state.aiken.Blueprint;
 import org.julclang.state.aiken.BuildRecord;
 import org.julclang.state.dsl.JscMain;
@@ -63,6 +64,15 @@ public final class AikenToolchain {
         public AikenCompiler.TraceLevel traceLevel() {
             return traces ? AikenCompiler.TraceLevel.COMPACT : AikenCompiler.TraceLevel.SILENT;
         }
+
+        /**
+         * The tree hash of the project's own sources ({@link AikenProject#sources}: {@code aiken.toml}, the support library,
+         * the dsl's modules, the validators), which phase two requires of the project its blueprint was built from (review
+         * C8/R9 on #242); null without a project.
+         */
+        public String projectTreeHash() {
+            return project == null ? null : AikenResources.treeHash(project.sources());
+        }
     }
 
     /**
@@ -90,7 +100,13 @@ public final class AikenToolchain {
         var result = new Toolchain.Result(ok, r.contracts(), r.validators(), diagnostics, r.generated(), r.libraries());
         var pending = new ArrayList<Pending>();
         for (var e : aiken.prepared.entrySet()) {
-            Function<String, String> manifest = aiken.manifests.getOrDefault(e.getKey(), script -> null);
+            // A contract prepared for Aiken always gets its manifest writer from the toolchain (Toolchain.Onchain.pending):
+            // a missing one is a bug, never a contract without a manifest (review R5 on #242).
+            Function<String, String> manifest = aiken.manifests.get(e.getKey());
+            if (manifest == null && ok) {
+                throw new IllegalStateException("JOUST internal error (ADR-0026 D6): the toolchain registered no manifest writer for "
+                        + e.getKey() + ", prepared for the Aiken backend");
+            }
             pending.add(new Pending(e.getKey(), aiken.files.get(e.getKey()), e.getValue(), manifest));
         }
         AikenProject project = ok && !pending.isEmpty() ? AikenContracts.project(pending.stream().map(Pending::prepared).toList()) : null;
@@ -102,10 +118,32 @@ public final class AikenToolchain {
      * and the build's record ({@code build}: compiler, stdlib, support library, trace level), as the processor does after
      * its build. A contract whose blueprint entry fails the static wire check (I1) is an error (JSC1404) and keeps no
      * script.
+     * <p>
+     * The blueprint must be {@code built}'s project's (review C8/R9 on #242): the caller states the tree hash of the
+     * project it compiled ({@code projectTreeHash}, {@link Built#projectTreeHash} of what it wrote), and the record's trace
+     * level must be the one {@code built} asked for. A mismatch is an error (JSC1404) and no script is attached: a
+     * blueprint of another project (an older build, another trace level, another set of contracts) could carry another
+     * validator under the same name and pass the wire check, which compares the wire types only.
      */
-    public static Attached attachScripts(Built built, Blueprint blueprint, BuildRecord build) {
+    public static Attached attachScripts(Built built, String projectTreeHash, Blueprint blueprint, BuildRecord build) {
         Toolchain.Result r = built.result();
         if (!r.ok()) return new Attached(r, Map.of());
+        if (built.pending().isEmpty()) return new Attached(r, Map.of());
+        String mismatch = null;
+        if (built.project() == null || !built.projectTreeHash().equals(projectTreeHash)) {
+            mismatch = "the blueprint was built from another Aiken project (tree hash " + projectTreeHash + ") than phase one's ("
+                    + built.projectTreeHash() + ")";
+        } else if (!built.traceLevel().flag().equals(build.traceLevel())) {
+            mismatch = "the blueprint was built at the trace level " + build.traceLevel() + ", but phase one asked for "
+                    + built.traceLevel().flag() + " (joust.traces)";
+        }
+        if (mismatch != null) {
+            var diagnostics = new ArrayList<>(r.diagnostics());
+            diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, AikenException.BUILD + ": " + mismatch
+                    + "; build phase one's project (AikenToolchain.compileAndAttach does)", built.pending().get(0).jscFile(), 1, 1, "aiken",
+                    AikenException.BUILD));
+            return new Attached(new Toolchain.Result(false, r.contracts(), r.validators(), diagnostics, r.generated(), r.libraries()), Map.of());
+        }
         var byFqcn = new HashMap<String, Pending>();
         for (Pending p : built.pending()) byFqcn.put(p.fqcn(), p);
         var contracts = new ArrayList<Toolchain.Contract>();
@@ -142,9 +180,38 @@ public final class AikenToolchain {
         return new Attached(new Toolchain.Result(ok, contracts, r.validators(), diagnostics, r.generated(), r.libraries()), resources);
     }
 
-    /** {@link #attachScripts(Built, Blueprint, BuildRecord)} with what {@link AikenBuild} returned. */
+    /**
+     * {@link #attachScripts(Built, String, Blueprint, BuildRecord)} with what {@link AikenBuild} returned: the project it
+     * compiled is read back from its directory ({@link AikenBuild.Result#projectDir}), and its tree hash is the one
+     * compared (review C8/R9 on #242).
+     */
     public static Attached attachScripts(Built built, AikenBuild.Result build) {
-        return attachScripts(built, build.blueprint(), build.record());
+        return attachScripts(built, compiledTreeHash(built, build.projectDir()), build.blueprint(), build.record());
+    }
+
+    /**
+     * The tree hash of the sources in {@code dir} at the paths of {@code built}'s project, after its build: every source
+     * file of the project as it is there now, and any other source file under {@code lib/} and {@code validators/}
+     * (which the compiler would have built too) included, so that a directory that differs in any of them gives another
+     * hash. Null when {@code dir} cannot be read.
+     */
+    private static String compiledTreeHash(Built built, Path dir) {
+        if (built.project() == null || dir == null) return null;
+        var files = new TreeMap<String, byte[]>();
+        try {
+            for (String p : built.project().sources().keySet()) {
+                Path f = dir.resolve(p);
+                if (java.nio.file.Files.isRegularFile(f, java.nio.file.LinkOption.NOFOLLOW_LINKS)) files.put(p, java.nio.file.Files.readAllBytes(f));
+            }
+            for (String sub : List.of("lib", "validators")) {
+                Path d = dir.resolve(sub);
+                if (!java.nio.file.Files.isDirectory(d, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                AikenResources.readDir(d).forEach((p, b) -> files.putIfAbsent(sub + "/" + p, b));
+            }
+        } catch (java.io.IOException | RuntimeException e) {
+            return null;
+        }
+        return AikenResources.treeHash(files);
     }
 
     /**
@@ -157,7 +224,8 @@ public final class AikenToolchain {
         Pending first = built.pending().get(0);
         AikenBuild.Result r = AikenBuild.build(compiler, built.project(), dir, first.prepared().validator().blueprintName(),
                 first.prepared().holder(), built.traceLevel());
-        return attachScripts(built, r);
+        // The project just written and compiled is phase one's, at its trace level: the checks of attachScripts hold.
+        return attachScripts(built, compiledTreeHash(built, r.projectDir()), r.blueprint(), r.record());
     }
 
     /** The Aiken backend of {@link Toolchain}'s build: what the dsl's generateJsc and the processor do under {@code aiken}. */
@@ -183,8 +251,18 @@ public final class AikenToolchain {
         public Optional<JoustGenerators.Generated> generate(AttributedEnvironment env, TypeElement type, JoustGenerators.Options options) {
             String fqcn = type.getQualifiedName().toString();
             JscV2.AikenLowered a = lowered.get(fqcn);
-            // A hand-written Java contract of the build keeps JuLC's validator (the processor builds only marked contracts).
-            if (a == null) return JoustGenerators.generate(env, type, options);
+            if (a == null) {
+                // A contract this build did not lower for Aiken: the processor's rule (AikenContracts.refuseUnlowered), so
+                // that dsl-generated Java given as a .java file, marked or not, is refused (JSC1405) and never built with
+                // JuLC (I7; review C1/R3 on #242). Only hand-written Java keeps JuLC's validator.
+                try {
+                    AikenContracts.refuseUnlowered(env.docComment(type), fqcn);
+                } catch (AikenException e) {
+                    diagnostics.add(env.diagnostic(Toolchain.Severity.ERROR, e.getMessage(), type, "aiken", e.code()));
+                    return Optional.empty();
+                }
+                return JoustGenerators.generate(env, type, options);
+            }
             try {
                 var binding = AikenContracts.binding(a.bindingJson().getBytes(StandardCharsets.UTF_8), a.bindingSha256(), fqcn, a.bindingPath());
                 var libs = new TreeMap<String, byte[]>();

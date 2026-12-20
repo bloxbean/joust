@@ -76,6 +76,38 @@ final class AttributedEnvironment implements ProcessingEnvironment {
         };
     }
 
+    /**
+     * The Javadoc of {@code e} as javac read it; when the model kept no comment, the text of the unit that declares it
+     * (whose comments the Javadoc is one of), so that a rule on a contract's Javadoc never passes because a comment was not
+     * kept (review C1/R3 on #242: AikenContracts.refuseUnlowered). Null when neither is available.
+     */
+    String docComment(Element e) {
+        String doc = elements.getDocComment(e);
+        if (doc != null) return doc;
+        TreePath path = trees.getPath(e);
+        if (path == null) return null;
+        try {
+            CharSequence text = path.getCompilationUnit().getSourceFile().getCharContent(true);
+            return text == null ? null : text.toString();
+        } catch (java.io.IOException ex) {
+            return null;
+        }
+    }
+
+    /** A diagnostic at {@code e} (its file and line), with its source and code. */
+    Toolchain.Diagnostic diagnostic(Toolchain.Severity severity, String message, Element e, String source, String code) {
+        String file = null;
+        long line = -1;
+        TreePath path = e == null ? null : trees.getPath(e);
+        if (path != null) {
+            CompilationUnitTree unit = path.getCompilationUnit();
+            file = unit.getSourceFile().getName();
+            long pos = trees.getSourcePositions().getStartPosition(unit, path.getLeaf());
+            if (pos >= 0) line = unit.getLineMap().getLineNumber(pos);
+        }
+        return new Toolchain.Diagnostic(severity, message, file, line, -1, source, code);
+    }
+
     private void add(Diagnostic.Kind kind, CharSequence msg, Element e) {
         String file = null;
         long line = -1;

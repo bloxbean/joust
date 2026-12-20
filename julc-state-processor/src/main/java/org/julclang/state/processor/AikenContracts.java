@@ -38,6 +38,51 @@ public final class AikenContracts {
     }
 
     /**
+     * The words before the binding's SHA-256 in a marked contract's Javadoc: julc-state-dsl's {@code JscV2.AIKEN_MARKER}
+     * (the processor does not depend on the dsl; {@code AikenBackendTest} keeps the two equal).
+     */
+    public static final String AIKEN_MARKER = "Built with the Aiken on-chain backend (ADR-0026 D3a), binding sha256:";
+
+    /**
+     * The provenance line julc-state-dsl writes into a generated contract's Javadoc ({@code GENERATED from X.jsc by
+     * julc-state-dsl}): a contract generated from a {@code .jsc} file.
+     */
+    private static final java.util.regex.Pattern DSL_PROVENANCE = java.util.regex.Pattern.compile("GENERATED from \\S+\\.jsc by julc-state-dsl");
+
+    /** Whether the Javadoc {@code doc} carries the Aiken marker (its value may still be malformed). */
+    public static boolean marked(String doc) {
+        return doc != null && doc.contains(AIKEN_MARKER);
+    }
+
+    /** Whether the Javadoc {@code doc} says julc-state-dsl generated the contract from a {@code .jsc} file. */
+    public static boolean dslGenerated(String doc) {
+        return doc != null && DSL_PROVENANCE.matcher(doc).find();
+    }
+
+    /**
+     * The rule both hosts apply, under {@code onchain = aiken}, to a contract whose Aiken lowering is not part of the
+     * build (ADR-0026 I7: nothing falls back to JuLC; reviews C5/V8 on #238, C1/R3 on #242): a contract whose Javadoc
+     * carries the Aiken marker, or that julc-state-dsl generated from a {@code .jsc} file, is refused (JSC1405). Only
+     * hand-written Java builds with JuLC. The processor finds a marked contract's binding in its emitted directory and
+     * prepares it instead; the toolchain has no such directory, so there a marked {@code .java} file is refused too.
+     *
+     * @param doc  the contract's Javadoc ({@code Elements.getDocComment}), or its source's text when the model keeps no
+     *             comments
+     * @param fqcn the contract, for the message
+     */
+    public static void refuseUnlowered(String doc, String fqcn) {
+        if (marked(doc)) {
+            throw new AikenException(AikenBackend.BINDING, fqcn + " carries the Aiken marker, but its binding and modules are not part of"
+                    + " this build: give its .jsc file (the build lowers it for Aiken), never the generated Java");
+        }
+        if (dslGenerated(doc)) {
+            throw new AikenException(AikenBackend.BINDING, fqcn + " was generated from a .jsc file without the Aiken marker, but this build"
+                    + " chose onchain = aiken: its Java is stale output of generateJsc with onchain = julc; give its .jsc file, or"
+                    + " regenerate it with onchain = aiken");
+        }
+    }
+
+    /**
      * A marked contract ready for the Aiken build: its generated sources (the holder, the client, the description), the
      * binding and the dsl's modules, and the Aiken validator generated from the State IR.
      *
@@ -79,15 +124,19 @@ public final class AikenContracts {
 
     /**
      * Classifies {@code ir} (JSC1400 for a feature or check with no Aiken twin), checks the binding against the State IR,
-     * the contract's record components (the imported contracts' types too), the reads' imported classes and, when the
-     * dsl's modules are given ({@code libFiles} non-null), the types module's declarations and the types the contract
-     * reaches; then generates the Aiken validator with the check list {@link ValidatorGenerator} records.
+     * the contract's record components (the imported contracts' types too), the reads' imported classes, the dsl's
+     * modules against the binding's hashes ({@link #checkModules}: both present, nothing else, each the one the binding
+     * was written with), the types module's declarations and the types the contract reaches; then generates the Aiken
+     * validator with the check list {@link ValidatorGenerator} records. Every check runs here, whatever the host: none can
+     * be skipped by what a host passes (review C4/R4 on #242); a host that could not read the modules reports why and
+     * never calls this.
      */
     static Prepared prepare(ContractIR ir, TypeElement type, Elements elements, JoustGenerators.Generated g,
                             AikenBindingReader.Binding binding, Map<String, byte[]> libFiles, boolean traces) {
         // An unsupported feature is the user's diagnostic (JSC1400), before the binding is compared with the State IR.
         AikenValidatorGenerator.classify(ir);
         AikenBindingReader.verify(binding, ir);
+        Map<String, byte[]> modules = checkModules(binding, libFiles);
         var foreign = new HashMap<String, TypeElement>();
         for (var f : binding.foreign()) {
             // The binding names an imported contract by its simple name: two of one name (in different packages) would be
@@ -110,22 +159,54 @@ public final class AikenContracts {
             String head = java.contains(".") ? java.substring(0, java.indexOf('.')) : java;
             return components(foreign.getOrDefault(head, type), java);
         });
-        // The binding's fields against the types module's declarations (review V2 on #238); null modules failed their hash
-        // check (or were not found), which the host has already reported.
-        if (libFiles != null) {
-            byte[] types = libFiles.get(binding.typesPath());
-            if (types == null) {
-                throw new AikenException(AikenBackend.BINDING, "no Aiken module " + binding.typesPath() + " for " + binding.contract()
-                        + "; run generateJsc with onchain = aiken");
-            }
-            String typesAk = new String(types, java.nio.charset.StandardCharsets.UTF_8);
-            AikenBindingReader.verifyDeclarations(binding, typesAk);
-            AikenBindingReader.verifyStructure(binding, ir, reached(binding, ir, type, foreign.values()), typesAk);
-            AikenBindingReader.verifyModule(binding, typesAk);
-        }
+        // The binding's fields against the types module's declarations (review V2 on #238), always (review C4/R4 on #242).
+        String typesAk = new String(modules.get(binding.typesPath()), java.nio.charset.StandardCharsets.UTF_8);
+        AikenBindingReader.verifyDeclarations(binding, typesAk);
+        AikenBindingReader.verifyStructure(binding, ir, reached(binding, ir, type, foreign.values()), typesAk);
+        AikenBindingReader.verifyModule(binding, typesAk);
         var out = AikenValidatorGenerator.generate(ir, binding, ValidatorGenerator.recorded(ir), traces);
         String holder = ir.packageName().isEmpty() ? ir.validatorName() : ir.packageName() + "." + ir.validatorName();
-        return new Prepared(ir.packageName(), ir.name(), holder, g, binding, libFiles == null ? Map.of() : Map.copyOf(libFiles), out);
+        return new Prepared(ir.packageName(), ir.name(), holder, g, binding, modules, out);
+    }
+
+    /**
+     * The dsl's modules of {@code binding}, refused (JSC1405) unless {@code libFiles} holds exactly its types and
+     * transitions modules ({@link AikenBindingReader#MODULE_FILES}, at the binding's paths), each with the SHA-256 the
+     * binding records ({@link #checkModule}). A null map, a missing module, another file (which the project would
+     * otherwise take, beside or over the support library) or a stale module is refused: fail closed (review C4/R4 on
+     * #242). Returns an immutable copy, the bytes that were checked.
+     */
+    public static Map<String, byte[]> checkModules(AikenBindingReader.Binding binding, Map<String, byte[]> libFiles) {
+        if (libFiles == null) {
+            throw new AikenException(AikenBackend.BINDING, "no Aiken modules for " + binding.contract() + "; run generateJsc with onchain = aiken");
+        }
+        var want = new java.util.TreeSet<>(List.of(binding.typesPath(), binding.transitionsPath()));
+        if (want.size() != AikenBindingReader.MODULE_FILES.size()) {
+            throw new IllegalStateException("JOUST internal error (ADR-0026 D3a): the binding of " + binding.contract() + " names one path"
+                    + " for both of its modules");
+        }
+        if (!new java.util.TreeSet<>(libFiles.keySet()).equals(want)) {
+            var missing = new java.util.TreeSet<>(want);
+            missing.removeAll(libFiles.keySet());
+            var extra = new java.util.TreeSet<>(libFiles.keySet());
+            extra.removeAll(want);
+            throw new AikenException(AikenBackend.BINDING, "the Aiken modules of " + binding.contract() + " are not the binding's"
+                    + (missing.isEmpty() ? "" : ": no " + String.join(", ", missing))
+                    + (extra.isEmpty() ? "" : ": other files " + String.join(", ", extra))
+                    + "; run generateJsc with onchain = aiken");
+        }
+        var out = new TreeMap<String, byte[]>();
+        for (String p : want) {
+            byte[] bytes = libFiles.get(p);
+            if (bytes == null) {
+                throw new AikenException(AikenBackend.BINDING, "no Aiken module " + p + " for " + binding.contract() + "; run generateJsc"
+                        + " with onchain = aiken");
+            }
+            bytes = bytes.clone();
+            checkModule(binding, p, bytes, p);
+            out.put(p, bytes);
+        }
+        return java.util.Collections.unmodifiableMap(out);
     }
 
     /**
@@ -390,11 +471,15 @@ public final class AikenContracts {
         }
     }
 
-    /** One Aiken project for {@code contracts}: their dsl modules and validators, with the support library and stdlib. */
+    /**
+     * One Aiken project for {@code contracts}: their dsl modules and validators, with the support library and stdlib.
+     * Each contract's modules are checked again against its binding ({@link #checkModules}): a {@link Prepared} built by
+     * hand, not by {@link #prepare}, cannot bring a stale module, or a file of its own, into the project.
+     */
     public static AikenProject project(List<Prepared> contracts) {
         var builder = AikenProject.builder("joust/contracts");
         for (Prepared p : contracts) {
-            builder.files(p.libFiles());
+            builder.files(checkModules(p.binding(), p.libFiles()));
             builder.file(p.validator().path(), p.validator().source());
         }
         return builder.build();

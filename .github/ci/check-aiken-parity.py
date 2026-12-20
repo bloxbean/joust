@@ -6,11 +6,18 @@ in a run that leaves them out), and the Aiken legs evaluated a non-zero number o
 mutation summary must be consistent (killed + survived + did not compile = mutants, every survivor equivalent, none that
 did not compile, no broken run). With --traced, refusals were compared by trace class and tied to their .jsc sites.
 
-With --leg: `:julc-state-toolchain:aikenLegTest` ran its test with no failure or skip, and the four-way tests ran with
-the Aiken leg on (none aborted or skipped), reaching it with a non-zero number of contexts.
+With --leg: `:julc-state-toolchain:aikenLegTest` ran its tests with no failure or skip (the four-way tests and the
+toolchain's parity with examples:dsl-aiken), and the four-way tests ran with the Aiken leg on (none aborted or skipped),
+reaching it with a non-zero number of contexts.
+
+With --five-way (#242 review C2/C3/R2): `:julc-state-toolchain:test` ran FiveWayFuzzTest with the compiler required and
+the Aiken leg on: generated programs reached the Aiken validator (contexts on both validators, some accepted), ill-typed
+vectors ran, with no mismatch and no I2 violation; and the toolchain's corpus parity (M1 and M2, both trace levels) and
+its phase tests ran with no failure or skip.
 
     check-aiken-parity.py [--traced] [--no-mutants] [--root DIR]
     check-aiken-parity.py --leg [--root DIR]
+    check-aiken-parity.py --five-way [--root DIR]
 
 Its tests: scripts/test/aiken_parity_test.py.
 """
@@ -109,6 +116,66 @@ def check_parity(root, traced=False, mutants=True):
     return problems, summary
 
 
+# The line FiveWayFuzzTest prints after its run, every count present (a truncated line is no evidence).
+FIVE_WAY = re.compile(r'^\s*\[five-way aiken\] required=(true|false) off=(true|false); (\d+) programs with the Aiken leg, (\d+) refused'
+                      r' by the gate, (\d+) refused by the backend; (\d+) contexts on both validators \((\d+) accepted, (\d+) refused by'
+                      r' the Aiken validator\); ill-typed vectors (\d+), I2 violations (\d+); mismatches (\d+)\s*$', re.M)
+FIVE_WAY_START = re.compile(r'\[five-way aiken\] required=')
+# The toolchain tests the --five-way run needs, each run with no failure or skip.
+FIVE_WAY_NEED = {'FiveWayFuzzTest', 'AikenToolchainCorpusParityTest', 'AikenToolchainPhasesTest'}
+CORPUS_ROW = re.compile(r'\[M2c toolchain corpus traces=(true|false)\] (\d+) contracts')
+
+
+def check_five_way(root):
+    """The problems of julc-state-toolchain's test run of the five-way target and the toolchain's Aiken tests."""
+    try:
+        s = suites(os.path.join(root, 'julc-state-toolchain/build/test-results/test'))
+    except ValueError as e:
+        return [str(e)], "five-way: ambiguous reports"
+    by_simple = {}
+    for name, r in s.items():
+        if simple(name) in FIVE_WAY_NEED:
+            by_simple[simple(name)] = r
+    problems = []
+    for c in sorted(FIVE_WAY_NEED):
+        r = by_simple.get(c)
+        if r is None:
+            problems.append(f"{c} did not run")
+            continue
+        tests, failed, skipped, _ = r
+        if tests == 0 or failed or skipped:
+            problems.append(f"{c}: {tests} tests, {failed} failed, {len(skipped)} skipped")
+    out = by_simple.get('FiveWayFuzzTest', (0, 0, [], ''))[3]
+    lines = FIVE_WAY.findall(out)
+    if len(lines) != 1:
+        problems.append("the five-way Aiken summary is " + ("malformed or truncated" if FIVE_WAY_START.search(out) else "missing")
+                        + ("" if len(lines) <= 1 else f" ({len(lines)} summaries)"))
+        return problems, "five-way: no summary"
+    required, off, programs, gate, backend, contexts, accepted, refused, vectors, violations, mismatches = lines[0]
+    programs, gate, backend, contexts, accepted, refused, vectors, violations, mismatches = (
+        int(x) for x in (programs, gate, backend, contexts, accepted, refused, vectors, violations, mismatches))
+    if required != 'true':
+        problems.append("FiveWayFuzzTest ran without joust.aiken.required (the property never reached the test JVM)")
+    if off != 'false':
+        problems.append("the five-way Aiken leg was off")
+    if programs == 0 or contexts == 0:
+        problems.append(f"the five-way Aiken leg ran on {programs} programs, {contexts} contexts")
+    if accepted == 0 or refused == 0:
+        problems.append(f"the Aiken validator accepted {accepted} and refused {refused} contexts (both are needed)")
+    if accepted + refused != contexts:
+        problems.append(f"{accepted} accepted + {refused} refused is not {contexts} contexts")
+    if vectors == 0:
+        problems.append("no ill-typed vector ran")
+    if backend or violations or mismatches:
+        problems.append(f"{backend} backend refusals, {violations} I2 violations, {mismatches} mismatches")
+    corpus = by_simple.get('AikenToolchainCorpusParityTest', (0, 0, [], ''))[3]
+    levels = {m.group(1) for m in CORPUS_ROW.finditer(corpus) if int(m.group(2)) >= 24}
+    if levels != {'true', 'false'}:
+        problems.append(f"the toolchain's corpus parity ran at the trace levels {sorted(levels)} (both are needed, 24 contracts each)")
+    return problems, (f"five-way: {programs} programs with the Aiken leg ({gate} refused by the gate), {contexts} contexts"
+                      f" ({accepted} accepted, {refused} refused), {vectors} ill-typed vectors; corpus parity {sorted(levels)}")
+
+
 def check_leg(root):
     """The problems of julc-state-toolchain's aikenLegTest run, and a one-line summary."""
     try:
@@ -122,6 +189,12 @@ def check_leg(root):
     tests, failed, skipped, out = t
     if tests == 0 or failed or skipped:
         problems.append(f"AikenLegFourWayTest: {tests} tests, {failed} failed, {len(skipped)} skipped")
+    # ADR-0026 M2c (#242 review R2): the toolchain's two phases against examples:dsl-aiken's build ran too.
+    parity = s.get('org.julclang.state.toolchain.AikenToolchainParityTest')
+    if parity is None:
+        problems.append("AikenToolchainParityTest did not run")
+    elif parity[0] == 0 or parity[1] or parity[2]:
+        problems.append(f"AikenToolchainParityTest: {parity[0]} tests, {parity[1]} failed, {len(parity[2])} skipped")
     ran = re.search(r'\[aiken leg\] (\d+) four-way tests passed, (\d+) failed, (\d+) aborted, (\d+) skipped', out)
     if not ran:
         problems.append("the four-way summary is missing")
@@ -146,6 +219,8 @@ def main(argv):
     root = argv[argv.index('--root') + 1] if '--root' in argv else '.'
     if '--leg' in argv:
         problems, summary = check_leg(root)
+    elif '--five-way' in argv:
+        problems, summary = check_five_way(root)
     else:
         problems, summary = check_parity(root, traced='--traced' in argv, mutants='--no-mutants' not in argv)
     print(summary)

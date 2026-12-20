@@ -99,8 +99,8 @@ class AikenMutationTest {
                     "builtin.index_bytearray refuses the same indices: i < 0 or i >= the length (and a byte string on a ledger is"
                             + " far under 2^31 bytes, so i >= 2^31 is past its end); the guard only names the refusal, which the traced"
                             + " runs compare (I8), and Vectors' at() vectors take each refused index (-1, the length, 2^31)"),
-            Map.entry(Pattern.compile(Pattern.quote("instance.mints_exactly_one: dict.to_pairs(assets.tokens(mint, policy)) == [Pair(id, 1)]"
-                    + " -> dict.keys(assets.tokens(mint, policy)) == [id]")),
+            Map.entry(Pattern.compile(Pattern.quote("instance.mints_exactly_one: ledger_tokens(mint, policy) == [Pair(id, 1)]"
+                    + " -> pairs.keys(ledger_tokens(mint, policy)) == [id]")),
                     "the mint arm's unique_output_with and exact_value put exactly 1 of the id in the outputs, in one output; the id is"
                             + " blake2b of the seed the create spends, so no input holds it, and the ledger's balance (mint = outputs -"
                             + " inputs) leaves a quantity of 1 the only one a transaction can carry"),
@@ -130,17 +130,145 @@ class AikenMutationTest {
     /** The dispatch's kind test, once for every spend arm, before the datum is read. */
     static final Pattern KIND = Pattern.compile("^(\\s*if )instance\\.is_instance_token\\(id\\)( \\{)$");
 
-    /** Per arm (as {@link #armOf} names them), each forced check's binding name and its trace name in a traced source. */
+    /**
+     * Per arm (as {@link #armOf} names them), the trace name of each check its conjunction traces in a traced source
+     * ({@code debug.check(<check>, @"<name>")}), by the check's binding ({@code ok__N}, a forced check) or, for a check
+     * written in the conjunction itself, by its position there ({@code #k}).
+     */
     static Map<String, Map<String, String>> traceNames(String traced) {
         var out = new LinkedHashMap<String, Map<String, String>>();
-        Pattern name = Pattern.compile("debug\\.check\\((ok__\\d+), @\"([^\"]*)\"\\)");
+        points(traced).forEach((arm, ps) -> {
+            var names = new LinkedHashMap<String, String>();
+            for (int k = 0; k < ps.size(); k++) {
+                Point p = ps.get(k);
+                if (p.trace() != null) names.put(p.binding() != null ? p.binding() : "#" + k, p.trace());
+            }
+            out.put(arm, names);
+        });
+        return out;
+    }
+
+    /**
+     * One mutation point of an arm: the k-th conjunct of its conjunction ({@code and { … }}, or the arm's one-expression
+     * result), as written ({@code text}, without a trace wrapper), its trace name in a traced source (else null), the
+     * forced check it reads ({@code ok__N}, else null) and the validator with that check switched off ({@code source}):
+     * a forced check where it is computed ({@code let ok__N = True}), any other conjunct where it is written
+     * ({@code True}).
+     */
+    record Point(String text, String trace, String binding, String source) {}
+
+    /** An arm's header: its constructor (and the pattern of its fields), then the arrow and the opening brace. */
+    static final Pattern ARM_HEAD = Pattern.compile("^(\\s*)\\w+(?: \\{.*\\})? -> \\{$");
+    /** A traced conjunct: {@code debug.check(<check>, @"<name>")}. */
+    static final Pattern TRACED_CONJUNCT = Pattern.compile("^debug\\.check\\((.*), @\"((?:[^\"\\\\]|\\\\.)*)\"\\)$");
+
+    /**
+     * Every arm's mutation points ({@link Point}), in the order of its conjunction, which is the order of the arm's
+     * emitted check identifiers less its bindings, the dispatch's kind test and the empty conjunct. An arm is the block of
+     * an arm header ({@link #ARM_HEAD}) inside {@code mint} or {@code spend}: statements ({@code let}, {@code expect}),
+     * then its conjunction, the last statement. A conjunct that is the literal {@code True} (the empty conjunct) is no
+     * point. Anything else in an arm fails the test (the generator's shape changed: update this parser, never skip).
+     */
+    static Map<String, List<Point>> points(String source) {
+        String[] lines = source.split("\n", -1);
+        var out = new LinkedHashMap<String, List<Point>>();
         String[] where = {"?", "?"};
-        for (String l : traced.split("\n", -1)) {
-            armOf(l, where);
-            Matcher m = name.matcher(l);
-            if (m.find()) out.computeIfAbsent(where[1], k -> new LinkedHashMap<>()).put(m.group(1), m.group(2));
+        for (int i = 0; i < lines.length; i++) {
+            armOf(lines[i], where);
+            Matcher h = ARM_HEAD.matcher(lines[i]);
+            if (!h.matches() || where[0].equals("?")) continue;
+            String arm = where[1];
+            int indent = h.group(1).length(), inner = indent + 2;
+            int end = i + 1;
+            while (end < lines.length && !(indentOf(lines[end]) == indent && lines[end].strip().equals("}"))) end++;
+            assertTrue(end < lines.length, arm + ": the arm at line " + (i + 1) + " has no closing brace");
+            var lets = new java.util.HashMap<String, Integer>();
+            var spans = new ArrayList<int[]>();   // each conjunct's first and last line
+            boolean block = false, done = false;
+            int k = i + 1;
+            while (k < end) {
+                String l = lines[k], st = l.strip();
+                if (st.isEmpty() || st.startsWith("//")) {
+                    k++;
+                    continue;
+                }
+                assertEquals(inner, indentOf(l), arm + ": line " + (k + 1) + " (" + st + ") is not at the arm's indentation");
+                assertFalse(done, arm + ": line " + (k + 1) + " (" + st + ") follows the arm's conjunction");
+                if (st.equals("and {")) {
+                    int close = k + 1;
+                    while (close < end && !(indentOf(lines[close]) == inner && lines[close].strip().equals("}"))) close++;
+                    assertTrue(close < end, arm + ": the conjunction at line " + (k + 1) + " is not closed");
+                    int c = k + 1;
+                    while (c < close) {
+                        if (lines[c].isBlank()) {
+                            c++;
+                            continue;
+                        }
+                        assertEquals(inner + 2, indentOf(lines[c]), arm + ": conjunct line " + (c + 1));
+                        int last = c;
+                        while (last + 1 < close && (indentOf(lines[last + 1]) > inner + 2 || lines[last + 1].strip().matches("^[)\\]}].*"))) last++;
+                        spans.add(new int[]{c, last});
+                        c = last + 1;
+                    }
+                    block = done = true;
+                    k = close + 1;
+                    continue;
+                }
+                int last = k;
+                while (last + 1 < end && (indentOf(lines[last + 1]) > inner || lines[last + 1].strip().matches("^[)\\]].*"))) last++;
+                if (st.startsWith("let ") || st.startsWith("expect ")) {
+                    Matcher m = CHECK.matcher(l);
+                    if (m.matches() && last == k) lets.put(m.group(2), k);
+                } else {
+                    spans.add(new int[]{k, last});
+                    done = true;
+                }
+                k = last + 1;
+            }
+            assertTrue(done, arm + ": no conjunction");
+            var ps = new ArrayList<Point>();
+            for (int[] sp : spans) {
+                var text = new StringBuilder();
+                for (int x = sp[0]; x <= sp[1]; x++) text.append(text.length() == 0 ? "" : " ").append(lines[x].strip());
+                String conj = text.toString();
+                if (block) {
+                    assertTrue(conj.endsWith(","), arm + ": conjunct " + conj + " without its comma");
+                    conj = conj.substring(0, conj.length() - 1);
+                }
+                String trace = null;
+                Matcher t = TRACED_CONJUNCT.matcher(conj);
+                if (t.matches()) {
+                    conj = t.group(1);
+                    trace = t.group(2);
+                }
+                if (conj.equals("True")) continue;   // the empty conjunct: no check to switch off
+                String[] copy = lines.clone();
+                String binding = null;
+                if (conj.matches("ok__\\d+")) {
+                    // A forced check, switched off where it is computed (its let), as before the conjunction reads it.
+                    binding = conj;
+                    Integer at = lets.get(conj);
+                    assertNotNull(at, arm + ": the conjunction reads " + conj + ", which no one-line let of the arm computes");
+                    Matcher m = CHECK.matcher(lines[at]);
+                    assertTrue(m.matches());
+                    copy[at] = m.group(1) + "True";
+                    conj = m.group(3);
+                } else {
+                    copy[sp[0]] = lines[sp[0]].substring(0, indentOf(lines[sp[0]])) + "True" + (block ? "," : "");
+                    for (int x = sp[0] + 1; x <= sp[1]; x++) copy[x] = "";
+                }
+                ps.add(new Point(conj, trace, binding, String.join("\n", copy)));
+            }
+            assertNull(out.put(arm, ps), arm + ": two arms of one name");
+            i = end;
         }
         return out;
+    }
+
+    static int indentOf(String l) {
+        int n = 0;
+        while (n < l.length() && l.charAt(n) == ' ') n++;
+        return n;
     }
 
     static final Pattern ARM = Pattern.compile("^\\s*(?:(mint|spend)\\(|(?:let )?(\\w+)(?: \\{.*\\})?(?: -> \\{| = redeemer)$)");
@@ -283,7 +411,8 @@ class AikenMutationTest {
                 // r3 D14.
                 "context.verify: ctx.received >= 0 -> ctx.received >= -1",
                 "instance.seed_consumed: input.output_reference == seed -> input.output_reference.transaction_id == seed.transaction_id",
-                "instance.mints_exactly_one: dict.to_pairs(assets.tokens(mint, policy)) == [Pair(id, 1)] -> dict.keys(assets.tokens(mint, policy)) == [id]")) {
+                // da83b855 (#238 follow-up): the mint is read by key (ledger_tokens), as JuLC reads it.
+                "instance.mints_exactly_one: ledger_tokens(mint, policy) == [Pair(id, 1)] -> pairs.keys(ledger_tokens(mint, policy)) == [id]")) {
             assertTrue(ids.contains(id), "no support mutant " + id);
         }
     }
@@ -357,7 +486,11 @@ class AikenMutationTest {
             var g = generated.get(c);
             assertNotNull(g, c + ": AikenCheckIds found no contract");
             assertEquals(e.getValue(), AikenLegs.TRACES ? g.traced() : g.source(), c + ": the regenerated validator is the kept one");
-            var checks = new LinkedHashMap<String, List<Integer>>();   // arm -> the lines of its forced checks, in order
+            // Every arm's mutation points: its conjunction's checks (a forced check switched off where it is computed, any
+            // other where the conjunction holds it), in the order of the arm's emitted identifiers less its bindings, the
+            // dispatch's kind test and the empty conjunct (the generator emits them in that order: Arm.conj). Every arm
+            // must carry a point for every check it emits (the m2 generator writes the checks that cannot fail in the
+            // conjunction itself, the others as forced lets: both are points; #242 review R1).
             String[] lines = e.getValue().split("\n", -1);
             String[] where = {"?", "?"};
             int kindLine = -1;
@@ -366,31 +499,37 @@ class AikenMutationTest {
                 if (KIND.matcher(lines[i]).matches()) {
                     assertEquals(-1, kindLine, c + ": one kind test");
                     kindLine = i;
-                } else if (CHECK.matcher(lines[i]).matches()) {
-                    checks.computeIfAbsent(where[1], k -> new ArrayList<>()).add(i);
                 }
             }
-            assertEquals(g.emitted().keySet(), checks.keySet(), c + ": the arms");
-            var traced = traceNames(g.traced());
+            var points = points(e.getValue());
+            assertEquals(g.emitted().keySet(), points.keySet(), c + ": the arms");
+            var traced = points(g.traced());
+            assertEquals(points.keySet(), traced.keySet(), c + ": the traced build's arms");
             boolean spends = false;
-            for (var armLines : checks.entrySet()) {
-                String arm = armLines.getKey();
+            for (var armPoints : points.entrySet()) {
+                String arm = armPoints.getKey();
                 spends |= arm.startsWith("spend:");
                 // The recorded checks emitted as checks: less the bindings, the dispatch's kind test and the empty conjunct.
                 List<String> ids = g.emitted().get(arm).stream()
                         .filter(id -> !BINDINGS.matcher(id).matches() && !id.equals("kind:instance") && !id.equals("true")).toList();
-                assertEquals(ids.size(), armLines.getValue().size(), c + " " + arm + ": forced checks " + armLines.getValue()
+                var ps = armPoints.getValue();
+                assertEquals(ids.size(), ps.size(), c + " " + arm + ": mutation points " + ps.stream().map(Point::text).toList()
                         + " for the checks " + ids);
+                assertFalse(ids.isEmpty(), c + " " + arm + ": an arm without a check to switch off");
+                var tps = traced.get(arm);
+                assertEquals(ps.size(), tps.size(), c + " " + arm + ": the traced build's mutation points");
                 for (int k = 0; k < ids.size(); k++) {
-                    int i = armLines.getValue().get(k);
-                    Matcher m = CHECK.matcher(lines[i]);
-                    assertTrue(m.matches());
                     String id = c + " " + arm + " " + ids.get(k);
-                    // The traced build names the same check (traces are per JuLC local, which may cover several checks).
-                    String byName = traced.getOrDefault(arm, Map.of()).get(m.group(2));
-                    if (byName != null) assertNotNull(g.idByTrace().get(arm).get(byName),
-                            id + ": the traced build's name " + byName + " is not recorded for the arm");
-                    out.add(new Mutant(Kind.CONJUNCT, id, file, replaceLine(lines, i, m.group(1) + "True"), List.of(c), m.group(3)));
+                    // The traced build names the check at this position by JuLC's name, which the arm records for this
+                    // identifier (the pairing of points and identifiers, by position, is checked here).
+                    String byName = tps.get(k).trace();
+                    if (byName != null) {
+                        var named = g.idsByTrace().getOrDefault(arm, Map.of()).getOrDefault(byName, java.util.Set.of());
+                        assertTrue(named.contains(ids.get(k)), id + ": the traced build names it " + byName + ", which the arm records for "
+                                + named);
+                    }
+                    Point p = ps.get(k);
+                    out.add(new Mutant(Kind.CONJUNCT, id, file, p.source(), List.of(c), p.text()));
                 }
             }
             if (spends) {
@@ -495,8 +634,8 @@ class AikenMutationTest {
             new String[]{"context", "verify", "ctx.received >= 0", "ctx.received >= -1"},
             new String[]{"instance", "seed_consumed", "input.output_reference == seed",
                     "input.output_reference.transaction_id == seed.transaction_id"},
-            new String[]{"instance", "mints_exactly_one", "dict.to_pairs(assets.tokens(mint, policy)) == [Pair(id, 1)]",
-                    "dict.keys(assets.tokens(mint, policy)) == [id]"},
+            new String[]{"instance", "mints_exactly_one", "ledger_tokens(mint, policy) == [Pair(id, 1)]",
+                    "pairs.keys(ledger_tokens(mint, policy)) == [id]"},
             new String[]{"context", "starts_at_or_after", "from >= t", "from > t"},
             new String[]{"context", "ends_at_or_before", "to <= t", "to < t"},
             new String[]{"time", "after", "ctx.valid_from >= t", "ctx.valid_from > t"},

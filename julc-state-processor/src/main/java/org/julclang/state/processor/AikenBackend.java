@@ -56,11 +56,8 @@ import java.util.stream.Stream;
  */
 final class AikenBackend {
 
-    /**
-     * The words before the binding's SHA-256 in a marked contract's Javadoc: julc-state-dsl's {@code JscV2.AIKEN_MARKER}
-     * (the processor does not depend on the dsl; {@code AikenBackendTest} keeps the two equal).
-     */
-    static final String AIKEN_MARKER = "Built with the Aiken on-chain backend (ADR-0026 D3a), binding sha256:";
+    /** The marker ({@link AikenContracts#AIKEN_MARKER}: the rules on it are shared by both hosts). */
+    static final String AIKEN_MARKER = AikenContracts.AIKEN_MARKER;
 
     /** A missing or stale binding file, a binding without a marker, a marked contract in a julc build. */
     static final String BINDING = "JSC1405";
@@ -114,8 +111,7 @@ final class AikenBackend {
 
     /** Whether {@code type}'s Javadoc carries the marker (its value may still be malformed: {@link #marker}). */
     boolean marked(TypeElement type) {
-        String doc = env.getElementUtils().getDocComment(type);
-        return doc != null && doc.contains(AIKEN_MARKER);
+        return AikenContracts.marked(env.getElementUtils().getDocComment(type));
     }
 
     /** The binding hash the marker of {@code type} carries ("" when it carries none). */
@@ -126,23 +122,17 @@ final class AikenBackend {
     }
 
     /**
-     * The provenance line julc-state-dsl writes into a generated contract's Javadoc ({@code GENERATED from X.jsc by
-     * julc-state-dsl}): a contract generated from a {@code .jsc} file.
-     */
-    private static final Pattern DSL_PROVENANCE = Pattern.compile("GENERATED from \\S+\\.jsc by julc-state-dsl");
-
-    /**
      * An unmarked contract is refused (JSC1405) when a binding file for it is in the emitted directory (a stale binding),
      * or when the build chose {@code -Ajoust.onchain=aiken} and the contract was generated from a {@code .jsc} file (stale
      * Java of a julc generateJsc: nothing falls back to JuLC, I7; review C5/V8). Handwritten contracts build with JuLC.
+     * The provenance rule is {@link AikenContracts#refuseUnlowered}, which the toolchain applies too.
      */
     void checkUnmarked(ContractIR ir, TypeElement type) {
         if ("aiken".equals(onchain)) {
-            String doc = env.getElementUtils().getDocComment(type);
-            if (doc != null && DSL_PROVENANCE.matcher(doc).find()) {
-                error(type, BINDING, fqcn(ir) + " was generated from a .jsc file without the Aiken marker, but this build chose -A"
-                        + OPT_ONCHAIN + "=aiken: its Java is stale output of generateJsc with onchain = julc; regenerate it with"
-                        + " onchain = aiken");
+            try {
+                AikenContracts.refuseUnlowered(env.getElementUtils().getDocComment(type), fqcn(ir));
+            } catch (AikenException e) {
+                error(type, e.code(), message(e));
                 return;
             }
         }
@@ -181,7 +171,9 @@ final class AikenBackend {
             error(type, e.code(), message(e));
             ok = false;
         }
-        if (binding == null) return false;
+        // Nothing to prepare without the binding and both checked modules: the refusal is reported above (review C4/R4 on
+        // #242: AikenContracts.prepare never runs on a partial input).
+        if (binding == null || libs == null) return false;
         AikenContracts.Prepared prepared;
         try {
             prepared = AikenContracts.prepare(ir, type, env.getElementUtils(), generated, binding, libs, traces);
@@ -251,7 +243,7 @@ final class AikenBackend {
             AikenContracts.checkModule(b, p, bytes, file.toString());
             out.put(p, bytes);
         }
-        return out;
+        return AikenContracts.checkModules(b, out);
     }
 
     /**

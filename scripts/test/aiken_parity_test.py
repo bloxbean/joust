@@ -104,12 +104,14 @@ class LegTest(unittest.TestCase):
         f'[aiken leg]   {c}: 50 contexts, each on both validators (20 accepted, 30 refused; 0 built out of ledger order, evaluated'
         f' ordered), mismatches 0\n' for c in sorted(check.LEG_CONTRACTS))
 
-    def leg(self, out=OUT, **kw):
+    def leg(self, out=OUT, parity={}, **kw):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'julc-state-toolchain/build/test-results/aikenLegTest'
             d.mkdir(parents=True)
             if out is not None:
                 suite(d, 'state.toolchain.AikenLegFourWayTest', out=out, **kw)
+            if parity is not None:
+                suite(d, 'state.toolchain.AikenToolchainParityTest', **parity)
             return check.check_leg(root)[0]
 
     def test_aRun_passes(self):
@@ -128,6 +130,62 @@ class LegTest(unittest.TestCase):
         self.assertTrue(self.leg(out=self.OUT.replace(vectors, vectors.replace('mismatches 0', 'mismatches 1'))))
         self.assertTrue(self.leg(out=self.OUT.replace(vectors, vectors.replace('(20 accepted', '(0 accepted'))))
         self.assertTrue(self.leg(out=self.OUT.replace(vectors, vectors.replace('30 refused', '0 refused'))))
+
+
+    def test_theToolchainParity_isRequired(self):
+        self.assertTrue(any('AikenToolchainParityTest did not run' in p for p in self.leg(parity=None)))
+        self.assertTrue(any('AikenToolchainParityTest' in p for p in self.leg(parity={'skipped': 1})))
+        self.assertTrue(any('AikenToolchainParityTest' in p for p in self.leg(parity={'failures': 1})))
+
+
+class FiveWayTest(unittest.TestCase):
+    LINE = ('[five-way aiken] required=true off=false; 10 programs with the Aiken leg, 7 refused by the gate, 0 refused by the'
+            ' backend; 360 contexts on both validators (123 accepted, 237 refused by the Aiken validator); ill-typed vectors 2856,'
+            ' I2 violations 0; mismatches 0\n')
+    CORPUS = ('[M2c toolchain corpus traces=false] 24 contracts, hand-off files, build records and descriptions byte-identical\n'
+              '[M2c toolchain corpus traces=true] 24 contracts, hand-off files, build records and descriptions byte-identical\n')
+
+    def five(self, line=LINE, corpus=CORPUS, drop=(), **kw):
+        with tempfile.TemporaryDirectory() as root:
+            d = Path(root) / 'julc-state-toolchain/build/test-results/test'
+            d.mkdir(parents=True)
+            for name in check.FIVE_WAY_NEED:
+                if name in drop:
+                    continue
+                out = line if name == 'FiveWayFuzzTest' else corpus if name == 'AikenToolchainCorpusParityTest' else ''
+                suite(d, 'state.toolchain.' + name, out=out, **(kw.get(name) or {}))
+            return check.check_five_way(root)[0]
+
+    def test_aRun_passes(self):
+        self.assertEqual([], self.five())
+
+    def test_aMissingSkippedOrFailedSuite_fails(self):
+        for name in check.FIVE_WAY_NEED:
+            self.assertTrue(any('did not run' in p for p in self.five(drop=(name,))), name)
+            self.assertTrue(self.five(**{name: {'skipped': 1}}), name)
+            self.assertTrue(self.five(**{name: {'failures': 1}}), name)
+
+    def test_notRequired_off_orNoLeg_fails(self):
+        self.assertTrue(any('joust.aiken.required' in p for p in self.five(line=self.LINE.replace('required=true', 'required=false'))))
+        self.assertTrue(any('off' in p for p in self.five(line=self.LINE.replace('off=false', 'off=true'))))
+        self.assertTrue(self.five(line=self.LINE.replace('10 programs', '0 programs')))
+        self.assertTrue(self.five(line=self.LINE.replace('360 contexts', '0 contexts')))
+        self.assertTrue(self.five(line=self.LINE.replace('(123 accepted, 237', '(0 accepted, 360')))
+        self.assertTrue(self.five(line=self.LINE.replace('vectors 2856', 'vectors 0')))
+
+    def test_aMismatchAViolationOrABackendRefusal_fails(self):
+        self.assertTrue(self.five(line=self.LINE.replace('mismatches 0', 'mismatches 1')))
+        self.assertTrue(self.five(line=self.LINE.replace('I2 violations 0', 'I2 violations 1')))
+        self.assertTrue(self.five(line=self.LINE.replace('0 refused by the backend', '1 refused by the backend')))
+
+    def test_aMissingOrTruncatedSummary_fails(self):
+        self.assertTrue(any('missing' in p for p in self.five(line='')))
+        self.assertTrue(any('truncated' in p for p in self.five(line=self.LINE.split('; ill-typed')[0] + '\n')))
+        self.assertTrue(any('2 summaries' in p for p in self.five(line=self.LINE + self.LINE)))
+
+    def test_bothCorpusTraceLevels_areRequired(self):
+        self.assertTrue(any('trace levels' in p for p in self.five(corpus=self.CORPUS.splitlines(True)[0])))
+        self.assertTrue(any('trace levels' in p for p in self.five(corpus=self.CORPUS.replace('24 contracts', '8 contracts'))))
 
 
 if __name__ == '__main__':

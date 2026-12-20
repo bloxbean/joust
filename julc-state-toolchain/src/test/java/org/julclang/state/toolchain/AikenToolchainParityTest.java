@@ -69,8 +69,22 @@ class AikenToolchainParityTest {
         }
         assertTrue(files.size() >= 9, files.keySet().toString());
 
+        // The producer's trace level (review C6 on #242): every build record of examples:dsl-aiken names the one it was
+        // built at, which must be the one aikenLegTest forwards (-Pjoust.traces), and phase one is asked for it.
+        var levels = new TreeSet<String>();
+        try (Stream<Path> s = Files.list(gradle.resolve("META-INF/joust/onchain"))) {
+            for (Path p : s.filter(f -> f.toString().endsWith(".json")).toList()) levels.add(BuildRecord.parse(Files.readString(p)).traceLevel());
+        }
+        assertEquals(1, levels.size(), "examples:dsl-aiken's build records name one trace level: " + levels);
+        boolean traces = !levels.first().equals(org.julclang.state.aiken.AikenCompiler.TraceLevel.SILENT.flag());
+        String forwarded = System.getProperty("joust.aiken.traces");
+        assertNotNull(forwarded, "aikenLegTest forwards the producer's trace level (joust.aiken.traces)");
+        assertEquals(Boolean.parseBoolean(forwarded), traces, "the build records' trace level " + levels.first() + " and the forwarded"
+                + " joust.aiken.traces=" + forwarded);
+
         // Phase one: everything but the scripts.
-        AikenToolchain.Built built = AikenToolchain.build(files, Map.of());
+        AikenToolchain.Built built = AikenToolchain.build(files, traces ? Map.of("joust.traces", "true") : Map.of());
+        assertEquals(levels.first(), built.traceLevel().flag());
         assertTrue(built.ok(), built.result().diagnostics().toString());
         assertEquals(files.size(), built.pending().size(), "every .jsc contract waits for its Aiken script");
         for (Toolchain.Contract c : built.result().contracts()) {
@@ -105,10 +119,37 @@ class AikenToolchainParityTest {
             if (c.scriptCborHex().isEmpty()) problems.add(fq + ": no script after phase two");
             String description = Files.readString(gradle.resolve("META-INF/joust/" + fq + ".json"));
             if (!description.equals(c.descriptionJson())) problems.add(fq + ": the description differs");
+            if (!r.traceLevel().equals(built.traceLevel().flag())) problems.add(fq + ": the record's trace level " + r.traceLevel());
+            problems.addAll(manifestProblems(c));
             System.out.println("[M2c toolchain] " + c.name() + ": " + c.scriptSizeBytes() + " bytes, " + c.scriptHash());
         }
         assertEquals(List.of(), problems);
-        System.out.println("[M2c toolchain] " + attached.result().contracts().size() + " contracts: " + attached.resources().size()
-                + " hand-off files and build records byte-identical to examples:dsl-aiken's");
+        System.out.println("[M2c toolchain] " + attached.result().contracts().size() + " contracts (trace level " + levels.first() + "): "
+                + attached.resources().size() + " hand-off files and build records byte-identical to examples:dsl-aiken's");
+    }
+
+    /**
+     * Review R5 on #242: a contract built with the Aiken backend carries its program manifest (ADR-0020 D8), and the
+     * manifest names that contract, its own script (the blake2b-256 of the Aiken script's CBOR, never JuLC's) and its
+     * description. Empty when it does.
+     */
+    static List<String> manifestProblems(Toolchain.Contract c) {
+        String fq = c.packageName() + "." + c.name();
+        var problems = new ArrayList<String>();
+        if (c.transitions() == null || c.transitions().isEmpty()) return problems;   // no transition programs, no manifest
+        String m = c.manifestJson();
+        if (m == null || m.isBlank()) {
+            problems.add(fq + ": no program manifest");
+            return problems;
+        }
+        String script = AikenToolchainCorpusParityTest.field(m, "script");
+        if (!Manifests.hashHex(c.scriptCborHex()).equals(script)) {
+            problems.add(fq + ": the manifest's script " + script + " is not the blake2b-256 of the Aiken script (" + Manifests.hashHex(c.scriptCborHex()) + ")");
+        }
+        String contract = AikenToolchainCorpusParityTest.field(m, "contract");
+        if (!fq.equals(contract) && !c.name().equals(contract)) problems.add(fq + ": the manifest names the contract " + contract);
+        String description = AikenToolchainCorpusParityTest.field(m, "description");
+        if (!Manifests.hash(CanonicalJson.utf8(c.descriptionJson())).equals(description)) problems.add(fq + ": the manifest's description hash");
+        return problems;
     }
 }
