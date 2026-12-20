@@ -246,6 +246,12 @@ class JscV2M2FourWayTest {
             assertEquals("refused", f.check("give", s0, bad, with(f, ANN, 0, 3_000_000, none, ownHeld), ANN), bad.toString());
             assertEquals("domain:send", f.lastRefusal, bad.toString());
         }
+        // ADR-0026 M2: a refused call whose would-be transaction only its own check refuses (the Aiken leg's mutants of
+        // that check accept it): probe's policy is a checked Hash, and forge's mint of 0 with a burn of what is held.
+        assertEquals("refused", f.check("probe", s0, List.of(Bytes.of(bytes(27, 0x70)), TOKEN, n(0), n(1)), with(f, ANN, 0, 0, none, none), ANN));
+        assertEquals("input:policy", f.lastRefusal);
+        assertEquals("refused", f.check("forge", s0, List.of(coin, n(0), n(1)), with(f, ANN, 0, 3_000_000, none, ownHeld), ANN));
+        assertEquals("domain:mint", f.lastRefusal);
         // Transaction-level failures (semantics §2, the transaction-level rules; review F1, S2): every leg but the validator accepts, and the ledger
         // refuses the transaction: a burn of what the instance does not hold, a send of more than it holds, a net mint
         // outside Int64, an accepted quantity no output can hold.
@@ -313,6 +319,9 @@ class JscV2M2FourWayTest {
 
         // tip: a match on the guard; a key is paid (0 skipped, negative refused), a script is sent lovelace.
         for (long amount : List.of(-1L, 0L, 5_000_000L)) f.check("tip", s0, List.of(n(amount)), f.funds(at(OWNER, 0, 10_000_000), none, none), OWNER);
+        // ADR-0026 M2: tip checks no balance: paying one lovelace more than it leaves the instance under min ADA, refused at
+        // the transaction (the continuing output's min-ADA check).
+        f.transactionLevel("tip", s0, List.of(n(10_000_001)), f.funds(at(OWNER, 0, 10_000_000), none, none), OWNER);
         Rec scripted = wards(ben, scriptCred(fill(0x5C)));
         for (long amount : List.of(0L, 5_000_000L)) ok(f.check("tip", scripted, List.of(n(amount)), f.funds(at(OWNER, 0, 10_000_000), none, none), OWNER));
         assertEquals("refused", f.check("tip", scripted, List.of(n(-1)), f.funds(at(OWNER, 0, 10_000_000), none, none), OWNER));
@@ -328,6 +337,9 @@ class JscV2M2FourWayTest {
         ok(f.check("spread", s0, List.of(List.of(share1, share0, share2), Bytes.of(TOKEN_POLICY), TOKEN), f.funds(at(OWNER, 0, 10_000_000), none, tokens(9)), OWNER));
         ok(f.check("spread", s0, List.of(List.of(share1), Bytes.of(TOKEN_POLICY), TOKEN), f.funds(at(OWNER, 0, 10_000_000), none, tokens(9)), OWNER));
         ok(f.check("spread", s0, List.of(List.of(), Bytes.of(TOKEN_POLICY), TOKEN), f.funds(at(OWNER, 0, 10_000_000), none, tokens(9)), OWNER));
+        // ADR-0026 M2: the policy is a checked Hash even when nothing is sent with it.
+        assertEquals("refused", f.check("spread", s0, List.of(List.of(), Bytes.of(bytes(27, 0x70)), TOKEN), f.funds(at(OWNER, 0, 10_000_000), none, tokens(9)), OWNER));
+        assertEquals("input:policy", f.lastRefusal);
         // A negative weight is skipped by the branch, as 0 is.
         ok(f.check("spread", s0, List.of(List.of(rec("Share", wallet(ANN), n(-1))), Bytes.of(TOKEN_POLICY), TOKEN),
                 f.funds(at(OWNER, 0, 10_000_000), none, tokens(9)), OWNER));
@@ -421,6 +433,8 @@ class JscV2M2FourWayTest {
         assertEquals(ok(f.check("init", null, List.of(Bytes.of(TOKEN_POLICY), TOKEN), f.funds(at(OWNER, 0, 0), none, none), OWNER)),
                 f.encode("init", f.interp.call("init", null, List.of(Bytes.of(TOKEN_POLICY), TOKEN), f.funds(at(OWNER, 0, 0), none, none))));
         assertEquals("refused", f.check("init", null, List.of(Bytes.of(bytes(27, 0x70)), TOKEN), f.funds(at(OWNER, 0, 0), none, none), OWNER, pool(f, n(0))));
+        // ADR-0026 M2: a token name of 200 bytes makes the initial state over maxDatumBytes (256), refused by the datum limit alone.
+        f.transactionLevel("init", null, List.of(Bytes.of(TOKEN_POLICY), Bytes.of(bytes(200, 0x54))), f.funds(at(OWNER, 0, 0), none, none), OWNER);
         Rec empty = pool(f, n(0)), funded = pool(f, ada(100));
 
         // addLiquidity: the first provider sets the supply; a later one gets the smaller share; both ADA and tokens.

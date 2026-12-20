@@ -697,9 +697,10 @@ test method_value_never_a_reserved_name_of_the_policy() fail {
 }
 
 test held_of_drops_lovelace_and_the_thread_token() {
+  // Canonical, as a ledger value is (other, 0x01…, before pol, 0xaa…): insert_coin checks it (value.valid).
   let v: Value = [
-    Pair(#"", [Pair(#"", 5)]), Pair(pol, [Pair(thread, 1)]),
-    Pair(other, [Pair(#"01", 2)]),
+    Pair(#"", [Pair(#"", 5)]), Pair(other, [Pair(#"01", 2)]),
+    Pair(pol, [Pair(thread, 1)]),
   ]
   held_of(v, pol, thread) == [Pair(other, [Pair(#"01", 2)])]
 }

@@ -39,6 +39,8 @@ class JscV2M2bFourWayTest {
     static final Map<String, FourWay> LEGS = new LinkedHashMap<>();
     /** Council deployed with a malformed board quorum (#84 review F3), by what is wrong with it. */
     static final Map<String, FourWay> BAD_PARAMS = new LinkedHashMap<>();
+    /** ADR-0026 M2: Council deployments with params its board's quorum does not cover, each refused at creation. */
+    static final Map<String, FourWay> OTHER_PARAMS = new LinkedHashMap<>();
     static final BigInteger ADA = BigInteger.valueOf(1_000_000);
     static final byte[] A = fill(0x11), B = fill(0x22), C = fill(0x33), BOB = fill(0xB0), GUARDIAN = fill(0x6A), STRANGER = fill(0x77),
             K1 = fill(0x41), K2 = fill(0x42), K3 = fill(0x43), AUDITOR = fill(0xAD), KEEPER = fill(0x4E), KEEPER_SCRIPT = fill(0x5C);
@@ -96,6 +98,9 @@ class JscV2M2bFourWayTest {
             BAD_PARAMS.put(e.getKey(), new FourWay("Council", council, transitions,
                     rec("Config", e.getValue().get(0), e.getValue().get(1), keyCred(AUDITOR), ada(50))));
         }
+        OTHER_PARAMS.put("a 27-byte auditor key", new FourWay("Council", council, transitions,
+                rec("Config", keys(K1, K2, K3), n(2), keyCred(new byte[27]), ada(50))));
+        OTHER_PARAMS.put("a negative cap", new FourWay("Council", council, transitions, rec("Config", keys(K1, K2, K3), n(2), keyCred(AUDITOR), n(-1))));
     }
 
     static void report(FourWay f) {
@@ -127,6 +132,11 @@ class JscV2M2bFourWayTest {
         f.invariantRefused("invariant:quorum council quorum", "init", null, List.of(keys(B, A), n(1)), at(A, 500_000_000, 0), A);
         assertEquals("refused", f.check("init", null, List.of(List.of(Bytes.of(new byte[27])), n(1)), at(A, 500_000_000, 0), A,
                 treasury(List.of(Bytes.of(new byte[27])), 1, false)));
+
+        // ADR-0026 M2: a council of 22 keys makes the initial state over maxDatumBytes (640), refused by the datum limit alone.
+        var many = new java.util.ArrayList<byte[]>();
+        for (int i = 1; i <= 22; i++) many.add(org.julclang.state.testkit.StateHarness.fill(28, i));
+        f.transactionLevel("init", null, List.of(keys(many.toArray(byte[][]::new)), n(2)), at(A, 500_000_000, 0), A);
 
         // fund: anyone adds ADA.
         ok(f.check("fund", council, List.of(), at(BOB, 5_000_000, 500_000_000), BOB));
@@ -163,6 +173,9 @@ class JscV2M2bFourWayTest {
         // close: a quorum pays everything out.
         ok(f.as(List.of(B, C), null).check("close", council, List.of(Bytes.of(BOB)), at(B, 0, minAda + 500_000_000), B));
         f.as(List.of(B), null).modifierRefused("close", council, List.of(Bytes.of(BOB)), at(B, 0, minAda + 500_000_000), B);
+        // ADR-0026 M2: the payee is a checked Key even when the balance is 0 (pay skips 0).
+        assertEquals("refused", f.as(List.of(B, C), null).check("close", council, List.of(Bytes.of(new byte[27])), at(B, 0, 0), B));
+        assertEquals("input:to", f.lastRefusal);
 
         f.mutants("init", null, List.of(keys(A, B, C), n(2)), at(A, 500_000_000, 0), A);
         f.mutants("fund", council, List.of(), at(BOB, 5_000_000, 500_000_000), BOB);
@@ -176,7 +189,8 @@ class JscV2M2bFourWayTest {
         // council key of 27 bytes), which the Java method leaves to its validator's quorum check.
         f.javaDiffs.forEach(d -> System.out.println("[M2b vs Java] " + d));
         assertEquals(List.of(), f.javaDiffs.stream().filter(d -> !d.contains("the Java example accepts, the port refuses")).toList());
-        assertEquals(1, f.javaDiffs.size(), f.javaDiffs.toString());
+        // The init's 27-byte council key and (ADR-0026 M2) close's 27-byte payee: examples/treasury checks neither key.
+        assertEquals(2, f.javaDiffs.size(), f.javaDiffs.toString());
         report(f);
     }
 
@@ -199,6 +213,11 @@ class JscV2M2bFourWayTest {
         assertEquals("refused", f.check("init", null, List.of(keys(A, B), n(1), keyCred(new byte[27])), at(OWNER, 0, 0), OWNER,
                 council(keyCred(new byte[27]), keys(A, B), 1, n(0))));
 
+        // ADR-0026 M2: members enough to make the initial state over maxDatumBytes (512), refused by the datum limit alone.
+        var many = new java.util.ArrayList<byte[]>();
+        for (int i = 1; i <= 18; i++) many.add(org.julclang.state.testkit.StateHarness.fill(28, i));
+        f.transactionLevel("init", null, List.of(keys(many.toArray(byte[][]::new)), n(1), keyCred(KEEPER)), at(OWNER, 0, 0), OWNER);
+
         // spend: a quorum of the params' board; an event per payment, in the loop's order; the invariant over the params.
         String spent = ok(f.as(List.of(K1, K3), null).check("spend", s, List.of(keys(BOB, C), ada(10)), at(K1, 0, 100_000_000), K1));
         assertEquals(spent, f.encode("spend", f.interp.call("spend", s, List.of(keys(BOB, C), ada(10)),
@@ -206,6 +225,9 @@ class JscV2M2bFourWayTest {
         ok(f.as(List.of(K1, K2), null).check("spend", s, List.of(List.of(), ada(10)), at(K1, 0, 100_000_000), K1));
         f.as(List.of(K2), null).modifierRefused("spend", s, List.of(keys(BOB), ada(10)), at(K2, 0, 100_000_000), K2);
         assertEquals("modifier:quorum params.board params.boardQuorum", f.lastRefusal);
+        // ADR-0026 M2: a payee is a checked Key even when nothing is paid (pay skips 0).
+        assertEquals("refused", f.as(List.of(K1, K3), null).check("spend", s, List.of(List.of(Bytes.of(new byte[27])), n(0)), at(K1, 0, 100_000_000), K1));
+        assertEquals("input:tos", f.lastRefusal);
         f.as(List.of(K1, K2), null).invariantRefused("invariant:withinCap", "spend", s, List.of(keys(BOB, C), ada(30)), at(K1, 0, 100_000_000), K1);
 
         // setMembers: a quorum of the members; a Joined event for each new one (an emit in an if, in a loop).
@@ -220,6 +242,10 @@ class JscV2M2bFourWayTest {
         assertEquals("modifier:authorized keeper", f.lastRefusal);
         ok(f.as(List.of(A), List.of(KEEPER_SCRIPT)).check("stamp", scripted, List.of(), at(A, 0, 0), A));
         f.as(List.of(KEEPER_SCRIPT), null).modifierRefused("stamp", scripted, List.of(), at(KEEPER_SCRIPT, 0, 0), KEEPER_SCRIPT);
+        // ADR-0026 M2: the contract's own script never authorizes (it would approve itself): a keeper that is the own script,
+        // withdrawn from, is refused by the validator (the interpreters know no script hash: a transaction-level rule).
+        byte[] own = f.harness.policy();
+        f.as(List.of(A), List.of(own)).transactionLevel("stamp", council(scriptCred(own), keys(A, B), 1, n(0)), List.of(), at(A, 0, 0), A);
 
         // audit: authorized by a params key credential.
         ok(f.check("audit", council(keyCred(KEEPER), keys(A, B), 1, ada(20)), List.of(), null, AUDITOR));
@@ -257,6 +283,13 @@ class JscV2M2bFourWayTest {
             System.out.println("[M2b five-way] Council deployed with a board quorum of " + e.getKey() + ": init refused on all legs ("
                     + f.validatorRuns + " validator run)");
         }
+        // ADR-0026 M2: a malformed credential the quorum does not cover (the params' own check), and a cap the initial
+        // state (spent 0) is over (the withinCap invariant).
+        var auditor = OTHER_PARAMS.get("a 27-byte auditor key");
+        assertEquals("refused", auditor.check("init", null, List.of(keys(A, B), n(1), keyCred(KEEPER)), at(OWNER, 0, 0), OWNER));
+        assertEquals("input:params", auditor.lastRefusal);
+        OTHER_PARAMS.get("a negative cap").invariantRefused("invariant:withinCap", "init", null, List.of(keys(A, B), n(1), keyCred(KEEPER)),
+                at(OWNER, 0, 0), OWNER);
     }
 
     /** #84 review S2: an invariant that fails (here a division by zero) refuses the call as the invariant's. */
@@ -279,6 +312,7 @@ class JscV2M2bFourWayTest {
         int total = 0;
         var all = new java.util.ArrayList<>(LEGS.values());
         all.addAll(BAD_PARAMS.values());
+        all.addAll(OTHER_PARAMS.values());
         for (FourWay f : all) {
             int n = JsLeg.check(f);
             System.out.println("[M2b five-way] " + f.name + ": " + n + " calls, JavaScript interpreter = Java interpreter = JVM = transition"

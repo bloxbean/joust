@@ -28,7 +28,7 @@ def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None):
 
 
 class ParityTest(unittest.TestCase):
-    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS):
+    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS, m2=False):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'examples/dsl-aiken/build/test-results/test'
             d.mkdir(parents=True)
@@ -37,7 +37,7 @@ class ParityTest(unittest.TestCase):
                 if kw is None:
                     continue
                 suite(d, name, out=out if name == 'AikenParityTest' else '', **kw)
-            return check.check_parity(root, traced=traced, mutants=mutants)[0]
+            return check.check_parity(root, traced=traced, mutants=mutants, m2=m2)[0]
 
     def test_aCompleteRun_passes(self):
         self.assertEqual([], self.run_with())
@@ -92,6 +92,22 @@ class ParityTest(unittest.TestCase):
                 suite(d, name, out=LEGS + MUTANTS if name == 'AikenParityTest' else '')
             suite(d, 'ProbeAikenTest', file='TEST-again.xml')
             self.assertTrue(any('twice' in p for p in check.check_parity(root)[0]))
+
+    def test_anM2Run_needsItsScopeAndEveryM2ContractReached(self):
+        rows = '; '.join(f"{c} 1 tests/10 evaluations" for c in sorted(check.M2_CONTRACTS))
+        scope = '[aiken mutants] scope: M1+M2, 39 contracts, 16 support modules\n'
+        base = f'[aiken mutants] four-way scenarios (toolchain), unmutated: {rows}\n'
+        self.assertEqual([], self.run_with(out=LEGS + MUTANTS + scope + base, m2=True))
+        self.assertEqual([], self.run_with(out=LEGS + MUTANTS + scope + base))
+        self.assertTrue(any('did not run' in p for p in self.run_with(out=LEGS + MUTANTS + base, m2=True)))
+        self.assertTrue(any('did not run' in p for p in self.run_with(out=LEGS + MUTANTS + '[aiken mutants] scope: M1\n' + base, m2=True)))
+        self.assertTrue(any('baseline' in p for p in self.run_with(out=LEGS + MUTANTS + scope, m2=True)))
+        for bad in ('Coins 0 tests/10 evaluations', 'Coins 1 tests/0 evaluations', ''):
+            b = base.replace('Coins 1 tests/10 evaluations', bad)
+            self.assertTrue(any("['Coins']" in p for p in self.run_with(out=LEGS + MUTANTS + scope + b, m2=True)), bad)
+        # An M2 run's survivors are held to the M1 rule: every one listed as equivalent.
+        self.assertTrue(any('not listed' in p for p in self.run_with(out=LEGS + MUTANTS.replace('(40 equivalent)', '(39 equivalent)')
+                                                                    + scope + base, m2=True)))
 
     def test_tracedRuns_needComparedClassesAndSites(self):
         self.assertEqual([], self.run_with(traced=True, out=LEGS + MUTANTS + SITES))

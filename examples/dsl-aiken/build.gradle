@@ -8,6 +8,9 @@ description = 'JOUST example: the .jsc contracts of examples/dsl built with the 
 // Without the pinned compiler every task here is disabled with a notice (the default build stays green); under
 // -Pjoust.aiken.required=true the build fails instead. See gradle/joust-aiken.gradle.
 
+// The M2 contracts' mutants run on the toolchain's four-way tests (its test class path, below).
+evaluationDependsOn(':julc-state-toolchain')
+
 // The contracts of ADR-0026 M1, by their .jsc file in examples/dsl (StdMath is M1's too, but uses std/math expMod,
 // which the Aiken backend refuses until Aiken has the builtin: julc-state-aiken's README).
 def m1 = ['Counter2', 'Pledges', 'Vectors', 'Vault', 'Escrow', 'Oracle', 'Guards', 'Branches']
@@ -223,6 +226,14 @@ tasks.named('test', Test) {
     // The contracts with scenarios here (verdict equality, the mutation run): M1 so far. The M2 contracts' scenarios are
     // the toolchain's four-way tests, run on both scripts by :julc-state-toolchain:aikenLegTest.
     systemProperty 'joust.aiken.scenarios', m1.join(',')
+    // ADR-0026 M2: the other contracts' mutants run on the toolchain's four-way tests (AikenLegMutants, on its test class
+    // path, in JVMs of their own): the class path and the directory the tests read their sources from.
+    def toolchainTest = project(':julc-state-toolchain').extensions.getByType(SourceSetContainer).named('test').get().runtimeClasspath
+    inputs.files(toolchainTest).withPropertyName('toolchainTestClasspath').withNormalizer(ClasspathNormalizer)
+    jvmArgumentProviders.add({ ["-Djoust.aiken.leg.classpath=${toolchainTest.asPath}".toString()] } as CommandLineArgumentProvider)
+    systemProperty 'joust.aiken.leg.dir', project(':julc-state-toolchain').projectDir.absolutePath
+    systemProperty 'joust.aiken.mutants.m2', project.hasProperty('joust.aiken.mutantsM2').toString()
+    dependsOn project(':julc-state-toolchain').tasks.named('test').get().dependsOn
     // I4: the recorded script hashes (rewritten with -Djoust.aiken.writeFixtures=true).
     systemProperty 'joust.aiken.fixture', rootProject.file('fixtures/aiken/m1.json').absolutePath
     inputs.files(rootProject.file('fixtures/aiken/m1.json')).withPropertyName('aikenFixture').withPathSensitivity(PathSensitivity.RELATIVE)

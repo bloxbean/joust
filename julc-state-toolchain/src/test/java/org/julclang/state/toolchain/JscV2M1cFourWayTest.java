@@ -220,6 +220,9 @@ class JscV2M1cFourWayTest {
                 }
             }
         }
+        // ADR-0026 M2: a goal of 2^8200 makes the initial state over maxDatumBytes (1024): every leg but the validators
+        // accepts it, and both validators refuse it by their datum limit (the Aiken leg's datumFits mutant accepts).
+        f.transactionLevel("init", null, List.of(BigInteger.TWO.pow(8200), T0.add(WINDOW), n(2_000_000)), at(OWNER, 0, 0), OWNER);
         MapV one = map(b(ANN_CF), ada(10));
         MapV two = map(b(ANN_CF), ada(10), b(BEN_CF), ada(5));
         assertEquals(List.of(b(BEN_CF), b(ANN_CF)), two.keys(), "canonical: BEN (0x21…) before ANN (0xF1…)");

@@ -452,6 +452,19 @@ public final class Interpreter {
      * parameter's name, or {@code domain} with the operation ({@code /}, {@code slice}, {@code Map.set}, …). The
      * differential tests compare the class with the JavaScript interpreter's.
      */
+    /**
+     * ADR-0026 M2 (the Aiken leg's mutation run, julc-state-toolchain's tests): per thread, a failing require, effect
+     * check (accept, accepted, pay, send, deposit, mint), checked input or invariant whose refusal ({@code kind:detail}) the predicate
+     * takes passes, so a test can compute what a refused call would produce without that check. Null (the default):
+     * every check refuses.
+     */
+    public static final ThreadLocal<java.util.function.Predicate<String>> SKIP = new ThreadLocal<>();
+
+    private static boolean skip(String refusal) {
+        var p = SKIP.get();
+        return p != null && p.test(refusal);
+    }
+
     public static final class Refused extends RuntimeException {
         private final String kind, detail;
 
@@ -901,7 +914,7 @@ public final class Interpreter {
         }
         for (String pair : pairs) {
             String[] kt = pair.split(" ");
-            if (!wellFormed(modField(next, kt[0]), modField(next, kt[1]))) {
+            if (!wellFormed(modField(next, kt[0]), modField(next, kt[1])) && !skip("invariant:quorum " + pair)) {
                 throw new Refused("the quorum " + pair + " is not well formed", "invariant", "quorum " + pair);
             }
         }
@@ -913,9 +926,10 @@ public final class Interpreter {
             } catch (Refused e) {
                 // #84 review S2: an invariant that fails (a division by zero, a std row's domain) does not hold; the
                 // refusal is the validator's, as one that evaluates to false (semantics §2.7).
+                if (skip("invariant:" + inv.name())) continue;
                 throw new Refused("the invariant " + inv.name() + " fails: " + e.getMessage(), "invariant", inv.name());
             }
-            if (!holds) throw new Refused("the invariant " + inv.name() + " does not hold", "invariant", inv.name());
+            if (!holds && !skip("invariant:" + inv.name())) throw new Refused("the invariant " + inv.name() + " does not hold", "invariant", inv.name());
         }
     }
 
@@ -1072,7 +1086,9 @@ public final class Interpreter {
     private static <T> T deep(java.util.function.Supplier<T> eval) {
         Object[] out = new Object[1];
         Throwable[] err = new Throwable[1];
+        var skip = SKIP.get();   // the caller's (a test's), on the evaluator's thread too
         Thread t = new Thread(null, () -> {
+            SKIP.set(skip);
             try {
                 out[0] = eval.get();
             } catch (StackOverflowError e) {
@@ -1142,10 +1158,10 @@ public final class Interpreter {
         }
         // Checked inputs (D5): every nested key is 28 bytes, before the body runs.
         for (Ir.Local l : m.checked()) {
-            if (!checked(lookup(env, l), l.type)) throw new Refused(l.name + " is not a well-formed input", "input", l.name);
+            if (!checked(lookup(env, l), l.type) && !skip("input:" + l.name)) throw new Refused(l.name + " is not a well-formed input", "input", l.name);
         }
         // M2c (review r3, C7): an init checks the params it is made under (the deployment's), as the generated code does.
-        if (m.kind().createsInstance() && params != null && !fieldsChecked(params, Ir.PARAMS)) {   // the instance's creation
+        if (m.kind().createsInstance() && params != null && !fieldsChecked(params, Ir.PARAMS) && !skip("input:params")) {   // the instance's creation
             throw new Refused("the params are not well formed", "input", "params");
         }
         // M3c (§4, review A44): the adopted state is a checked input, as a read state is.
@@ -1153,7 +1169,7 @@ public final class Interpreter {
             throw new Refused(m.migration().old().name + " is not a well-formed state of the previous version", "input", m.migration().old().name);
         }
         for (Ir.Read r : m.reads()) {
-            if (!checked(lookup(env, r.local()), r.local().type)) {
+            if (!checked(lookup(env, r.local()), r.local().type) && !skip("input:" + r.local().name)) {
                 throw new Refused(r.local().name + " is not a well-formed state of " + r.field(), "input", r.local().name);
             }
         }
@@ -1167,7 +1183,7 @@ public final class Interpreter {
         env = exec(m.body().stmts(), env, f);
         Object value = m.body().result() == null ? null : eval(m.body().result(), env, f);
         // Semantics §5.4: a method that accepts takes in exactly what the caller offers (ADR-0007 r2), checked last.
-        if (accepts(m.body()) && !f.accepted.equals(funds(f).received())) {
+        if (accepts(m.body()) && !f.accepted.equals(funds(f).received()) && !skip("domain:accepted")) {
             throw Refused.domain("accepted", "the method accepts other native assets than the caller offers");
         }
         return new Outcome(value, List.copyOf(f.payouts), List.copyOf(f.sends), f.mint, f.accepted, List.copyOf(f.events),
@@ -1233,14 +1249,14 @@ public final class Interpreter {
             switch (s) {
                 case Ir.Let l -> env = new Env(l.local(), eval(l.value(), env, f), env);
                 case Ir.Require r -> {
-                    if (!bool(eval(r.cond(), env, f))) throw new Refused(r.message(), "require", r.pos().line() + ":" + r.pos().col() + ":" + r.message());
+                    if (!bool(eval(r.cond(), env, f)) && !skip("require:" + r.pos().line() + ":" + r.pos().col() + ":" + r.message())) throw new Refused(r.message(), "require", r.pos().line() + ":" + r.pos().col() + ":" + r.message());
                 }
                 case Ir.Pay y -> {
                     // pay(to, amount) evaluates both arguments, left to right, like any call: pay is not one of D6's lazy
                     // positions. Then a negative amount fails and a zero amount is skipped (C12).
                     Bytes to = (Bytes) eval(y.to(), env, f);
                     BigInteger amount = integer(eval(y.amount(), env, f));
-                    if (amount.signum() < 0) throw Refused.domain("pay", "a payout cannot be negative");
+                    if (amount.signum() < 0 && !skip("domain:pay")) throw Refused.domain("pay", "a payout cannot be negative");
                     if (amount.signum() > 0) f.payouts.add(new Payment(to, amount));
                 }
                 case Ir.Send sd -> {
@@ -1249,8 +1265,8 @@ public final class Interpreter {
                     AddrV to = (AddrV) eval(sd.to(), env, f);
                     ValueV v = (ValueV) eval(sd.value(), env, f);
                     // M3c (§2.10): a withdraw handler's sends are checked as its transaction's (purpose:withdraw), after the body.
-                    if (!f.rewards && !sendable(v, funds(f).policy(), false)) throw Refused.domain("send", "this value cannot be sent");
-                    if (!f.rewards && to.payment().script() && Arrays.equals(to.payment().hash().value, funds(f).policy().value)) {
+                    if (!f.rewards && !sendable(v, funds(f).policy(), false) && !skip("domain:send")) throw Refused.domain("send", "this value cannot be sent");
+                    if (!f.rewards && to.payment().script() && Arrays.equals(to.payment().hash().value, funds(f).policy().value) && !skip("domain:send")) {
                         throw Refused.domain("send", "a send cannot go to the contract's own script");
                     }
                     // M2c: the datum, evaluated after the value (§5.1).
@@ -1263,7 +1279,7 @@ public final class Interpreter {
                     InstV target = (InstV) eval(dp.target(), env, f);
                     ValueV v = (ValueV) eval(dp.value(), env, f);
                     Object memo = eval(dp.memo(), env, f);
-                    if (!depositable(v)) throw Refused.domain("deposit", "this value cannot be deposited");
+                    if (!depositable(v) && !skip("domain:deposit")) throw Refused.domain("deposit", "this value cannot be deposited");
                     f.deposits.add(new DepositOut(target, v, memo, dp.memo().type()));
                 }
                 case Ir.Mint mt -> {
@@ -1271,7 +1287,7 @@ public final class Interpreter {
                     // net mint stays within the quantity range.
                     Bytes name = (Bytes) eval(mt.name(), env, f);
                     BigInteger q = integer(eval(mt.qty(), env, f));
-                    if (q.signum() <= 0 || name.value.length > 32 || reserved(name.value)) {
+                    if ((q.signum() <= 0 || name.value.length > 32 || reserved(name.value)) && !skip("domain:mint")) {
                         throw Refused.domain("mint", (mt.burn() ? "burn" : "mint") + ": a positive quantity of a user token name");
                     }
                     Bytes policy = funds(f).policy();
@@ -1282,7 +1298,7 @@ public final class Interpreter {
                 case Ir.Accept ac -> {
                     // §5.3: native assets only, every quantity positive, no reserved name of the own policy; summed.
                     ValueV v = (ValueV) eval(ac.value(), env, f);
-                    if (!sendable(v, funds(f).policy(), true)) throw Refused.domain("accept", "this value cannot be accepted");
+                    if (!sendable(v, funds(f).policy(), true) && !skip("domain:accept")) throw Refused.domain("accept", "this value cannot be accepted");
                     ValueV sum = f.accepted.plus(v, BigInteger.ONE);
                     if (!sum.quantities().stream().allMatch(Interpreter::inRange)) throw Refused.domain("accept", "accept: a quantity out of the 128-bit range");
                     f.accepted = sum;

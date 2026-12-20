@@ -1,0 +1,205 @@
+package org.julclang.state.toolchain;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.platform.engine.DiscoverySelector;
+import org.junit.platform.engine.TestExecutionResult;
+import org.junit.platform.engine.discovery.DiscoverySelectors;
+import org.junit.platform.launcher.LauncherDiscoveryRequest;
+import org.junit.platform.launcher.TestExecutionListener;
+import org.junit.platform.launcher.TestIdentifier;
+import org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder;
+import org.junit.platform.launcher.core.LauncherFactory;
+import org.junit.platform.launcher.listeners.SummaryGeneratingListener;
+
+import java.io.OutputStream;
+import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+/**
+ * ADR-0026 M2: the four-way tests as the scenarios of examples:dsl-aiken's mutation run, for the contracts whose scenarios
+ * are those tests (the M2 contracts). examples:dsl-aiken builds each mutant and starts this program once, on the
+ * toolchain's test class path (which holds examples/dsl's JuLC build, so it cannot be dsl-aiken's own).
+ * <p>
+ * First the four-way classes run unmutated: each test's contracts are recorded (the tests that are a contract's
+ * scenarios), and no evaluation may disagree. Then, per mutant and per contract in its order, the contract's tests run
+ * with the mutated script as that contract's Aiken leg ({@link AikenLeg#MUTANT}): killed when an evaluation of that
+ * contract disagrees with the JuLC validator. A test that fails, or a contract that reaches no evaluation, is a broken
+ * run.
+ * <p>
+ * Arguments: the mutants (JSON lines: {@code {"id", "contracts": [...], "scripts": {contract: cborHex}}}), the result
+ * file (JSON lines: {@code {"id", "by", "broken": [...]}}), the threads. The first result line is the baseline's
+ * ({@code "id": "#baseline"}, with each contract's tests and evaluations, and its failures as broken).
+ */
+public final class AikenLegMutants {
+    private AikenLegMutants() {}
+
+    static final ObjectMapper JSON = new ObjectMapper();
+
+    /** A transition require's mutant id: {@code C require "message"( #n)? [condition]}. */
+    static final java.util.regex.Pattern REQUIRE = java.util.regex.Pattern.compile("^\\w+ require \"([^\"]*)\"( #\\d+)? \\[.*");
+
+    /**
+     * The refusals a refused call's would-be transaction skips for the mutant {@code id} (null: not a require's mutant):
+     * every refusal of the check it removes, by message for a require and by kind for a generated check (#accept,
+     * #mint, ...). Skipping more than the one removed is sound: a kill is a transaction the mutant accepts and the
+     * validator refuses, however it was built.
+     */
+    static java.util.function.Predicate<String> skip(String id) {
+        // An arm's invariant or quorum-shape check: the interpreter's invariant refusal of that name.
+        var inv = java.util.regex.Pattern.compile("^\\w+ \\S+ (invariant|quorumShape):(\\w+) \\[.*").matcher(id);
+        if (inv.matches()) {
+            String name = inv.group(2);
+            return inv.group(1).equals("invariant") ? r -> r.equals("invariant:" + name) : r -> r.startsWith("invariant:quorum " + name + " ");
+        }
+        var m = REQUIRE.matcher(id);
+        if (!m.matches()) return null;
+        String msg = m.group(1);
+        if (!msg.startsWith("#")) return r -> r.startsWith("require:") && r.endsWith(":" + msg);
+        String kind = msg.substring(1, msg.indexOf(':') < 0 ? msg.length() : msg.indexOf(':'));
+        return switch (kind) {
+            case "accept", "mint", "send", "pay", "deposit" -> r -> r.equals("domain:" + kind);
+            case "funds" -> r -> r.equals("domain:accepted");
+            case "input", "read" -> r -> r.startsWith("input:");
+            case "params" -> r -> r.equals("input:params");
+            default -> null;
+        };
+    }
+
+    public static void main(String[] args) throws Exception {
+        Path in = Path.of(args[0]), out = Path.of(args[1]);
+        int threads = Integer.parseInt(args[2]);
+        if (!AikenLeg.on()) throw new IllegalStateException("joust.aiken.leg.classes is not set");
+        PrintStream stdout = System.out;
+        System.setOut(new PrintStream(OutputStream.nullOutputStream()));   // the tests' own output
+        var lines = new ArrayList<String>();
+        try {
+            // The baseline: each test's contracts, and no disagreement.
+            var byContract = new TreeMap<String, Set<String>>();
+            var baseline = new AikenLeg.Mutant(Map.of());
+            var failures = run(AikenLegFourWayTest.CLASSES.stream().map(DiscoverySelectors::selectClass).map(s -> (DiscoverySelector) s).toList(),
+                    baseline, byContract);
+            ObjectNode b = JSON.createObjectNode().put("id", "#baseline");
+            var tests = b.putObject("tests");
+            byContract.forEach((c, ids) -> tests.put(c, ids.size()));
+            var evaluated = b.putObject("evaluated");
+            baseline.evaluated().forEach((c, n) -> evaluated.put(c, n[0]));
+            var broken = b.putArray("broken");
+            failures.forEach(broken::add);
+            baseline.mismatches().forEach(m -> broken.add("an unmutated disagreement: " + m));
+            lines.add(JSON.writeValueAsString(b));
+
+            ExecutorService pool = Executors.newFixedThreadPool(threads);   // 1: the four-way classes share their legs (not thread-safe)
+            try {
+                var results = new ArrayList<Future<String>>();
+                for (String line : Files.readAllLines(in)) {
+                    if (line.isBlank()) continue;
+                    JsonNode m = JSON.readTree(line);
+                    results.add(pool.submit(() -> kill(m, byContract)));
+                }
+                for (var r : results) lines.add(r.get());
+            } finally {
+                pool.shutdownNow();
+            }
+        } finally {
+            System.setOut(stdout);
+        }
+        Files.write(out, lines);
+    }
+
+    /** The mutant's result line: the contract whose tests killed it (or null), and its broken runs. */
+    static String kill(JsonNode m, Map<String, Set<String>> byContract) throws Exception {
+        var broken = new ArrayList<String>();
+        String by = null;
+        for (JsonNode cn : m.get("contracts")) {
+            String c = cn.asText();
+            var ids = byContract.get(c);
+            if (ids == null || ids.isEmpty()) {
+                broken.add(m.get("id").asText() + " on " + c + ": no four-way test reaches its Aiken leg");
+                continue;
+            }
+            JsonNode script = m.get("scripts").get(c);
+            var mutant = new AikenLeg.Mutant(script == null ? Map.of() : Map.of(c, script.asText()), skip(m.get("id").asText()));
+            var failures = run(ids.stream().map(DiscoverySelectors::selectUniqueId).map(s -> (DiscoverySelector) s).toList(), mutant, null);
+            int[] evaluated = mutant.evaluated().get(c);
+            boolean verdict = mutant.mismatches().stream().anyMatch(x -> x.startsWith(c + " "));
+            if (evaluated == null || evaluated[0] == 0) broken.add(m.get("id").asText() + " on " + c + ": no evaluation reached the leg");
+            if (verdict) {
+                by = c;
+                break;
+            }
+            if (!failures.isEmpty()) {
+                broken.add(m.get("id").asText() + " on " + c + ": " + failures.size() + " test failures without a verdict difference, first: "
+                        + failures.get(0));
+            }
+        }
+        ObjectNode r = JSON.createObjectNode().put("id", m.get("id").asText());
+        if (by == null) r.putNull("by");
+        else r.put("by", by);
+        var b = r.putArray("broken");
+        broken.forEach(b::add);
+        return JSON.writeValueAsString(r);
+    }
+
+    /**
+     * Runs {@code selectors} on this thread (timeouts off) with {@code mutant} as the Aiken leg's; records each test's
+     * contracts in {@code byContract} when given; returns the failures.
+     */
+    static List<String> run(List<DiscoverySelector> selectors, AikenLeg.Mutant mutant, Map<String, Set<String>> byContract) {
+        // The tests that need the JavaScript leg (skipped in a mutation run) are not the Aiken leg's scenarios here.
+        LauncherDiscoveryRequest request = LauncherDiscoveryRequestBuilder.request().selectors(selectors)
+                .filters((org.junit.platform.launcher.PostDiscoveryFilter) d -> org.junit.platform.engine.FilterResult.includedIf(
+                        !(d.getSource().orElse(null) instanceof org.junit.platform.engine.support.descriptor.MethodSource ms
+                                && (ms.getMethodName().startsWith("fiveWay_") || ms.getMethodName().equals("elseIfChains_onAllFourLegs")))))
+                .configurationParameter("junit.jupiter.execution.timeout.mode", "disabled").build();
+        var summary = new SummaryGeneratingListener();
+        Map<String, Set<String>> seen = new ConcurrentHashMap<>();
+        TestExecutionListener record = new TestExecutionListener() {
+            @Override
+            public void executionStarted(TestIdentifier t) {
+                if (t.isTest()) AikenLeg.ATTACHED.set(new HashSet<>());
+            }
+
+            @Override
+            public void executionFinished(TestIdentifier t, TestExecutionResult result) {
+                if (!t.isTest()) return;
+                Set<String> attached = AikenLeg.ATTACHED.get();
+                AikenLeg.ATTACHED.remove();
+                if (byContract != null && attached != null && result.getStatus() == TestExecutionResult.Status.SUCCESSFUL) {
+                    for (String c : attached) seen.computeIfAbsent(c, k -> new TreeSet<>()).add(t.getUniqueId());
+                }
+            }
+        };
+        AikenLeg.MUTANT.set(mutant);
+        try {
+            LauncherFactory.create().execute(request, summary, record);
+        } finally {
+            AikenLeg.MUTANT.remove();
+        }
+        if (byContract != null) byContract.putAll(seen);
+        var failures = new ArrayList<String>();
+        for (var f : summary.getSummary().getFailures()) failures.add(f.getTestIdentifier().getDisplayName() + ": " + f.getException());
+        return failures;
+    }
+
+    /** For a report: each contract's tests. */
+    static Map<String, Integer> counts(Map<String, Set<String>> byContract) {
+        var out = new LinkedHashMap<String, Integer>();
+        byContract.forEach((c, s) -> out.put(c, s.size()));
+        return out;
+    }
+}

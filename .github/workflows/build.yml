@@ -104,7 +104,7 @@ jobs:
   aiken:
     if: ${{ !inputs.fuzz_minutes }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -152,14 +152,16 @@ jobs:
               sys.exit(1)
           EOF
 
-      # ADR-0026 D10 (#234 review D3): the M1 contracts' parity evidence. Every transaction of their scenarios on both
-      # validators, the mutants, I1 and I4-I8, with the compiler required, then the check that it all ran (and how many
-      # evaluations the Aiken legs made).
-      - name: Test the M1 contracts on the Aiken and the JuLC validators (examples:dsl-aiken)
-        run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+      # ADR-0026 D10 (#234 review D3): the parity evidence. Every transaction of the M1 contracts' scenarios on both
+      # validators, I1 and I4-I8, with the compiler required; the mutants of the M1 and (M2, -Pjoust.aiken.mutantsM2) the
+      # M2 contracts and support modules, the M2 ones run on the toolchain's four-way tests in separate JVMs; then the
+      # check that it all ran, every survivor explained, and every M2 contract reached.
+      - name: Test the M1 and M2 contracts on the Aiken and the JuLC validators, with their mutants (examples:dsl-aiken)
+        timeout-minutes: 100
+        run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -PnoDevnet -Pjoust.aiken.mutantsM2 -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
       - name: Check that the parity tests ran
-        run: python3 .github/ci/check-aiken-parity.py
+        run: python3 .github/ci/check-aiken-parity.py --m2
 
       - name: Keep the untraced results
         if: always()

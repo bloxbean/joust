@@ -59,12 +59,59 @@ final class AikenLeg {
     static final Map<String, int[]> TALLY = new ConcurrentHashMap<>();
     static final List<String> MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
 
-    private record Script(Program program, byte[] policy) {}
+    record Script(Program program, byte[] policy) {}
+
+    /**
+     * A mutation run (examples:dsl-aiken's AikenMutationTest, through {@link AikenLegMutants}): the mutated scripts by
+     * contract, and where the run's evaluations go. Per thread, read at each evaluation (the four-way classes share their
+     * legs across tests). The verdicts of a mutation run are its own: they never reach the tally or the mismatches, and a
+     * disagreement does not throw.
+     */
+    /**
+     * A mutant on the leg: its scripts, what it saw, and (a transition require's mutant) the refusals the interpreter
+     * skips when FourWay builds a refused call's would-be transaction ({@code Interpreter.SKIP}; null: the first alone).
+     */
+    record Mutant(Map<String, String> scripts, List<String> mismatches, Map<String, int[]> evaluated, Map<String, Script> built,
+                  java.util.function.Predicate<String> skip) {
+        Mutant(Map<String, String> scripts) {
+            this(scripts, null);
+        }
+
+        Mutant(Map<String, String> scripts, java.util.function.Predicate<String> skip) {
+            this(scripts, java.util.Collections.synchronizedList(new ArrayList<>()), new ConcurrentHashMap<>(), new ConcurrentHashMap<>(), skip);
+        }
+    }
+
+    static final ThreadLocal<Mutant> MUTANT = new ThreadLocal<>();
+
+    /**
+     * {@code context} (already retargeted) with every remaining mention of the JuLC build's hash renamed to the Aiken
+     * build's: an argument or a datum naming this contract's own script (Coins' beneficiary: "the beneficiary cannot be
+     * this contract's own script"), which a user of the Aiken build would name by its hash. Other contracts' hashes and
+     * every other byte string stay; a 28-byte hash matching another byte string by chance is not a concern.
+     */
+    static PlutusData ownScript(PlutusData context, byte[] from, byte[] to) {
+        return switch (context) {
+            case PlutusData.BytesData b when java.util.Arrays.equals(b.value(), from) -> new PlutusData.BytesData(to.clone());
+            case PlutusData.ConstrData c -> new PlutusData.ConstrData(c.tag(), c.fields().stream().map(x -> ownScript(x, from, to)).toList());
+            case PlutusData.ListData l -> new PlutusData.ListData(l.items().stream().map(x -> ownScript(x, from, to)).toList());
+            case PlutusData.MapData m -> new PlutusData.MapData(m.entries().stream()
+                    .map(e -> new PlutusData.Pair(ownScript(e.key(), from, to), ownScript(e.value(), from, to))).toList());
+            default -> context;
+        };
+    }
+    /** The contracts the current test attached (for {@link AikenLegMutants}' map of each contract's tests). */
+    static final ThreadLocal<Set<String>> ATTACHED = new ThreadLocal<>();
 
     private static final Map<String, Script> SCRIPTS = new ConcurrentHashMap<>();
 
     static boolean on() {
         return CLASSES != null && !CLASSES.isBlank();
+    }
+
+    /** Whether {@code f}'s accepted transactions meet the attack suite too: the leg is on and {@code f} has an Aiken leg. */
+    static boolean attacks(FourWay f) {
+        return on() && FourWay.PKG.equals(f.pkg) && BUILT.contains(f.name);
     }
 
     /** The contract's Aiken script ({@code .plutus.json} beside its holder in dsl-aiken's classes), or null without one. */
@@ -79,19 +126,40 @@ final class AikenLeg {
             throw new IllegalStateException("ADR-0026 Aiken leg: no Aiken script for " + f.name + " at " + scriptFile(f.name)
                     + " (examples:dsl-aiken was not built)");
         }
-        Script aiken = script(f.spec, f.params == null ? null : f.java(f.params));
+        Object params = f.params == null ? null : f.java(f.params);
+        Script built = script(f.spec, params);
         byte[] julcPolicy = f.harness.policy();
-        if (Arrays.equals(julcPolicy, aiken.policy())) {
+        if (Arrays.equals(julcPolicy, built.policy())) {
             throw new IllegalStateException(f.name + ": the Aiken and the JuLC script have the same hash: the leg is not the Aiken build");
         }
         String contract = f.name;
         f.harness.observer((key, context, result) -> {
+            Set<String> attached = ATTACHED.get();
+            if (attached != null) attached.add(contract);
+            Mutant mutant = MUTANT.get();
+            Script aiken = mutant == null || !mutant.scripts().containsKey(contract) ? built
+                    // Keyed by the params too (the unmutated build's hash): a test makes instances under other params.
+                    : mutant.built().computeIfAbsent(contract + "@" + java.util.HexFormat.of().formatHex(built.policy()),
+                            k -> build(f.spec, params, mutant.scripts().get(contract)));
             // The same transaction for both scripts (#234 review C4, C5): values in ledger order, and only the typed
             // script-hash positions retargeted ({@link ScriptContexts}), never a redeemer or a datum.
             PlutusData julcContext = ScriptContexts.ledgerOrdered(context);
             boolean ordered = julcContext.equals(context);
             EvalResult j = ordered ? result : ValidatorTest.evaluate(f.harness.program(), julcContext);
-            EvalResult a = ValidatorTest.evaluate(aiken.program(), ScriptContexts.retargetWithRuntime(julcContext, julcPolicy, aiken.policy()));
+            EvalResult a = ValidatorTest.evaluate(aiken.program(), ownScript(ScriptContexts.retargetWithRuntime(julcContext, julcPolicy, aiken.policy()),
+                    julcPolicy, aiken.policy()));
+            if (mutant != null) {
+                // A mutation run: the kill is a disagreement on the ledger-ordered context (the JuLC verdict is the baseline's).
+                int[] e = mutant.evaluated().computeIfAbsent(contract, k -> new int[1]);
+                synchronized (e) {
+                    e[0]++;
+                }
+                if (a.isSuccess() != j.isSuccess()) {
+                    mutant.mismatches().add(contract + " " + key + ": Aiken " + (a.isSuccess() ? "accepts" : "refuses") + ", JuLC "
+                            + (j.isSuccess() ? "accepts" : "refuses"));
+                }
+                return;
+            }
             int[] t = TALLY.computeIfAbsent(contract, k -> new int[4]);
             synchronized (t) {
                 t[0]++;
@@ -119,17 +187,26 @@ final class AikenLeg {
         String key = spec.name() + (params == null ? "" : "|" + StateHarness.data(params));
         return SCRIPTS.computeIfAbsent(key, k -> {
             try {
-                String cborHex = new ObjectMapper().readTree(Files.readString(scriptFile(spec.name()))).get("cborHex").asText();
+                return build(spec, params, new ObjectMapper().readTree(Files.readString(scriptFile(spec.name()))).get("cborHex").asText());
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+    }
+
+    /** The script of {@code cborHex} (a {@code .plutus.json}'s), its params applied. */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static Script build(ContractSpec spec, Object params, String cborHex) {
+        {
+            try {
                 var aikenSpec = new ContractSpec<>(spec.name(), spec.validatorClass(), spec.stateClass(), spec.minAda(), spec.maxDatumBytes(),
                         spec.maxValidityMs(), spec.stakeSelf(), cborHex, spec.mapFields(), spec.keyed());
                 var s = StateContractHandle.scriptFor(aikenSpec, params);
                 return new Script(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(s.getCborHex()))), s.getScriptHash());
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
-        });
+        }
     }
 
     /** The per-contract tally, for the report. */

@@ -6,10 +6,13 @@ in a run that leaves them out), and the Aiken legs evaluated a non-zero number o
 mutation summary must be consistent (killed + survived + did not compile = mutants, every survivor equivalent, none that
 did not compile, no broken run). With --traced, refusals were compared by trace class and tied to their .jsc sites.
 
+With --m2 (a run with -Pjoust.aiken.mutantsM2, ADR-0026 M2): the mutants cover the M2 contracts and support modules too,
+and the four-way tests the M2 contracts' mutants run on reached every M2 contract (tests and evaluations, unmutated).
+
 With --leg: `:julc-state-toolchain:aikenLegTest` ran its test with no failure or skip, and the four-way tests ran with
 the Aiken leg on (none aborted or skipped), reaching it with a non-zero number of contexts.
 
-    check-aiken-parity.py [--traced] [--no-mutants] [--root DIR]
+    check-aiken-parity.py [--traced] [--no-mutants] [--m2] [--root DIR]
     check-aiken-parity.py --leg [--root DIR]
 
 Its tests: scripts/test/aiken_parity_test.py.
@@ -28,6 +31,12 @@ MUTATION = re.compile(r'^\s*\[aiken mutants\] (\d+) mutants, (\d+) killed, (\d+)
 MUTATION_START = re.compile(r'\[aiken mutants\] \d+ mutants, ')
 # The contracts the four-way Aiken leg must reach, each with accepted and refused contexts and no mismatch (C21).
 LEG_CONTRACTS = {'Branches', 'Counter2', 'Escrow', 'Oracle', 'Pledges', 'Vault', 'Vectors'}
+# ADR-0026 M2: the contracts whose mutants run on the toolchain's four-way tests (-Pjoust.aiken.mutantsM2), each reached.
+M2_CONTRACTS = {'Crowdfund', 'StdBytes', 'Coins', 'Wards', 'Dex', 'Pot', 'Council', 'Ratio', 'Stash', 'StashReader', 'Tips',
+                'Tipper', 'Stall', 'Kiosk', 'Inbox', 'Treasury'}
+SCOPE = re.compile(r'\[aiken mutants\] scope: (M1\+M2|M1)\b')
+BASELINE = re.compile(r'\[aiken mutants\] four-way scenarios \(toolchain\), unmutated: (.*)$', re.M)
+BASELINE_ROW = re.compile(r'(\w+) (\d+) tests/(\d+) evaluations')
 LEG_ROW = re.compile(r'\[aiken leg\]\s+(\w+): (\d+) contexts, each on both validators \((\d+) accepted, (\d+) refused;[^)]*\), mismatches (\d+)')
 
 
@@ -50,7 +59,7 @@ def simple(fqcn):
     return fqcn.rsplit('.', 1)[-1]
 
 
-def check_parity(root, traced=False, mutants=True):
+def check_parity(root, traced=False, mutants=True, m2=False):
     """The problems of examples:dsl-aiken's run, and a one-line summary."""
     try:
         s = suites(os.path.join(root, 'examples/dsl-aiken/build/test-results/test'))
@@ -106,6 +115,18 @@ def check_parity(root, traced=False, mutants=True):
                 problems.append(f"mutants: {stillborn} did not compile")
             if broken:
                 problems.append(f"mutants: {broken} broken runs")
+        scope = SCOPE.search(out)
+        if m2:
+            if not scope or scope.group(1) != 'M1+M2':
+                problems.append("the M2 mutants did not run (-Pjoust.aiken.mutantsM2: no 'scope: M1+M2' line)")
+            base = BASELINE.search(out)
+            rows = {r.group(1): (int(r.group(2)), int(r.group(3))) for r in BASELINE_ROW.finditer(base.group(1))} if base else {}
+            if not base:
+                problems.append("the four-way baseline of the M2 mutants is missing")
+            unreached = sorted(c for c in M2_CONTRACTS if rows.get(c, (0, 0))[0] == 0 or rows.get(c, (0, 0))[1] == 0)
+            if base and unreached:
+                problems.append(f"M2 contracts with no four-way test or evaluation for their mutants: {unreached}")
+            summary += f"; M2: {len(M2_CONTRACTS) - len(unreached) if base else 0} of {len(M2_CONTRACTS)} contracts reached"
     return problems, summary
 
 
@@ -147,7 +168,7 @@ def main(argv):
     if '--leg' in argv:
         problems, summary = check_leg(root)
     else:
-        problems, summary = check_parity(root, traced='--traced' in argv, mutants='--no-mutants' not in argv)
+        problems, summary = check_parity(root, traced='--traced' in argv, mutants='--no-mutants' not in argv, m2='--m2' in argv)
     print(summary)
     if problems:
         print("::error::" + "; ".join(problems))

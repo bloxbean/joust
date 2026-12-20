@@ -214,6 +214,11 @@ class JscV2M2cFourWayTest {
         assertEquals("refused", f.check("collect", pot, List.of(), deposits(f, at(BUYER, 0, 0)), BUYER));
         ok(f.check("handOver", pot, List.of(Bytes.of(BUYER)), null, fill(0x0A)));
         f.modifierRefused("handOver", pot, List.of(Bytes.of(BUYER)), null, STRANGER);
+        // ADR-0026 M2: the new owner is a checked Key (an owner no one can sign for is refused where it enters).
+        assertEquals("refused", f.check("handOver", pot, List.of(Bytes.of(new byte[27])), null, fill(0x0A)));
+        assertEquals("input:newOwner", f.lastRefusal);
+        // examples/fees' Java Pot does not check the key (the port checks every Key where it enters, D5): the one known difference.
+        assertTrue(f.javaDiffs.remove("Pot.handOver [#" + "00".repeat(27) + "] : the Java example accepts, the port refuses"), f.javaDiffs.toString());
         ok(f.check("close", pot, List.of(), at(fill(0x0A), 0, 10_000_000), fill(0x0A)));
         f.mutants("collect", pot, List.of(), two, BUYER);
         f.mutants("handOver", pot, List.of(Bytes.of(BUYER)), null, fill(0x0A));
@@ -235,6 +240,13 @@ class JscV2M2cFourWayTest {
         assertEquals("refused", f.check("sell", stall, List.of(n(1_999_999)), at(BUYER, 1_999_999, 0), BUYER));
         ok(f.check("close", stall, List.of(), at(fill(0x0A), 0, 10_000_000), fill(0x0A)));
         f.modifierRefused("close", stall, List.of(), at(STRANGER, 0, 10_000_000), STRANGER);
+        // ADR-0026 M2: a deployment whose fee is outside (0, 100%) creates no instance (its init's require, on every leg).
+        for (long bad : List.of(0L, 10_000L, -1L)) {
+            var w = new FourWay("Stall", SOURCES.get("Stall.jsc"), TRANSITIONS.get("Stall"), rec("Config", inst(POT_POLICY, POT_ID), n(bad)), MODULES);
+            assertEquals("refused", w.check("init", null, List.of(), at(fill(0x0A), 0, 0), fill(0x0A)), "feeBps " + bad);
+            assertTrue(w.lastRefusal.endsWith(":fee in (0, 100%)"), w.lastRefusal);
+            JsLeg.check(w);
+        }
         f.mutants("sell", stall, List.of(ada(10)), at(BUYER, 10_000_000, 0), BUYER);
         assertEquals(List.of(), f.javaDiffs, "the port and examples/fees' Stall agree on every vector");
         JsLeg.check(f);
@@ -278,6 +290,21 @@ class JscV2M2cFourWayTest {
         ok(f.check("close", empty, List.of(), funds(f, at(fill(0x0A), 0, 2_000_000), ValueV.NONE, ValueV.NONE), fill(0x0A)));
         f.modifierRefused("close", credited, List.of(), funds(f, at(STRANGER, 0, 8_000_000), ValueV.NONE, taken), STRANGER);
         ok(f.check("lastValue", credited, List.of(), null, null));
+        // ADR-0026 M2: a credit that grows the state past maxDatumBytes (1024) is refused by the datum limit alone (every
+        // leg but the validators accepts it): the largest credits map that fits, then one key more and the last deposit.
+        Rec full = null;
+        for (int k = 1; k < 64; k++) {
+            var kv = new java.util.ArrayList<Object>();
+            for (int i = 1; i <= k; i++) {
+                kv.add(Bytes.of(fill(i)));
+                kv.add(ada(1));
+            }
+            Rec r = tips(JscV2M1aFourWayTest.map(kv.toArray()), ValueV.NONE, Opt.NONE);
+            if (TransitionParityTest.data(f.java(r)).serializeToHex().length() / 2 > 1024) break;
+            full = r;
+        }
+        f.transactionLevel("credit", full, List.of(), deposits(f, at(BUYER, 0, 0), new DepositV(vv(new byte[0], new byte[0], ada(1)),
+                note(fill(0xF0), "05"))), BUYER);
         f.mutants("credit", empty, List.of(), three, BUYER);
         f.mutants("claim", credited, List.of(), funds(f, at(A, 0, 6_000_000), ValueV.NONE, taken), A);
         f.mutants("close", credited, List.of(), funds(f, at(fill(0x0A), 0, 8_000_000), ValueV.NONE, taken), fill(0x0A));
@@ -304,6 +331,10 @@ class JscV2M2cFourWayTest {
         assertTrue(tipped.contains(java.util.HexFormat.of().formatHex(JAR_ID)), "the deposit names the params' jar");
         ok(f.check("tip", s, List.of(Bytes.of(B), Bytes.hex(""), ada(2)), jar(funds(f, at(BUYER, 2_000_000, 5_000_000), ValueV.NONE, ValueV.NONE),
                 rec("Tips.State", Bytes.of(fill(0x0A)), MapV.EMPTY, ValueV.NONE, Opt.NONE)), BUYER));
+        // ADR-0026 M2: the memo's key is checked where it enters (a deposit the jar could never collect is refused here).
+        assertEquals("refused", f.check("tip", s, List.of(Bytes.of(new byte[27]), Bytes.hex(""), ada(2)), jar(funds(f, at(BUYER, 2_000_000, 5_000_000),
+                ValueV.NONE, ValueV.NONE), rec("Tips.State", Bytes.of(fill(0x0A)), MapV.EMPTY, ValueV.NONE, Opt.NONE)), BUYER));
+        assertEquals("input:to", f.lastRefusal);
         assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("01"), ada(51)),
                 jar(funds(f, at(BUYER, 51_000_000, 5_000_000), ValueV.NONE, ValueV.NONE), jarState), BUYER));
         assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("01"), ada(3)),

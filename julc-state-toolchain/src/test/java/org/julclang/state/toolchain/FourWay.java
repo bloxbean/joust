@@ -1565,6 +1565,26 @@ final class FourWay {
                 paysJ = outcomePayouts(r) == null ? JulcList.empty() : outcomePayouts(r);
             }
         }
+        // ADR-0026 M2: with the Aiken leg on, a refused call proposes what it would produce without its first failing
+        // require or effect check (Interpreter.SKIP), when that is all that refuses it: the validators must refuse that
+        // outcome by the check itself (on the Aiken leg, a mutant without the check accepts it).
+        if (!ok && o == null && unguardedNext == null && !hasMaps() && List.of("init", "action", "destroy").contains(kind)
+                && AikenLeg.attacks(this)) {
+            // The mutant's own check, every time (a mutation run, AikenLegMutants), else the first failing check alone.
+            var mutant = AikenLeg.MUTANT.get();
+            int[] once = {1};
+            Interpreter.SKIP.set(mutant != null && mutant.skip() != null ? mutant.skip() : refusal -> once[0]-- > 0);
+            try {
+                o = interp.transition(method, state, args, t);
+                ok = true;
+                nextJ = o.value() == null || kind.equals("destroy") ? null : java(o.value());
+                paysJ = payouts(o.payouts());
+            } catch (RuntimeException notOne) {   // refused again (more than one check fails) or not computable
+                o = null;
+            } finally {
+                Interpreter.SKIP.remove();
+            }
+        }
         // M3 final pass (MD2): an init migrate's transaction is the test's adoption on either path (its Adopt carries no Funds).
         if (assets && !kind.equals("migrate")) return validatorAssets(method, state, args, t, signer, candidate, o);
         if (keyedType(method) != null) {
@@ -2741,6 +2761,7 @@ final class FourWay {
 
     /** Also runs every vector on the Java example {@code pkg.<name>}, whose init is {@code init}, and records differences. */
     FourWay reference(String pkg, String init) throws Exception {
+        javaDiffs.clear();   // a test sets its reference first: its comparisons are its own (a repeated run, AikenLegMutants)
         this.reference = load(pkg + "." + name);
         this.referenceInit = init;
         return this;
@@ -2748,6 +2769,7 @@ final class FourWay {
 
     /** M2c: as {@link #reference(String, String)}, the Java example's contract named {@code javaName} (oracle's Shop for Kiosk). */
     FourWay referenceNamed(String pkg, String javaName, String init) throws Exception {
+        javaDiffs.clear();   // a test sets its reference first: its comparisons are its own (a repeated run, AikenLegMutants)
         this.reference = load(pkg + "." + javaName);
         this.referenceInit = init;
         return this;
@@ -2949,7 +2971,155 @@ final class FourWay {
             tx.signers.add(ti.caller().bytes());
         }
         if (txTweak != null) txTweak.accept(tx);
-        return harness.evaluate(tx);
+        var verdict = harness.evaluate(tx);
+        // ADR-0026 M2: with the Aiken leg on, an accepted transaction (keyed and owned calls do not come here) also meets
+        // the attack suite, so the instance checks (create, continue, burn) are decided on
+        // both validators for every contract with an Aiken leg, as examples:dsl-aiken's harness tests decide them for M1.
+        if (verdict.accepted() && AikenLeg.attacks(this)) {
+            for (var a : org.julclang.state.testkit.Attacks.applicable(harness, tx)) {
+                // The validator leg signs with the caller whether or not the method checks it (the four-way vectors decide
+                // the signature checks, with and without the signer): the attack that drops it does not apply here.
+                if (a.name().equals("required signer missing")) continue;
+                var v = harness.evaluate(a.mutate().apply(tx));
+                assertFalse(v.accepted(), name + "." + method + ": attack '" + a.name() + "' accepted\n" + v);
+                attacksRejected++;
+            }
+            // The two attacks examples:dsl-aiken's M1RefusalsAikenTest makes per contract, made here for every one: the state
+            // UTxO holding a token of the policy that is not an instance token (each spend arm's kind check), and the create
+            // minted under the burn redeemer (the burn arm's only-burns check).
+            org.julclang.state.testkit.TxModel hostile = null;
+            String what = null;
+            try {
+                if (tx.kind == org.julclang.state.testkit.TxModel.Kind.CREATE) {
+                    hostile = tx.copy();
+                    hostile.mintRedeemer = StateHarness.data(construct("BurnInstance", List.of()));
+                    what = "the create minted under the burn redeemer";
+                } else if (!tx.inputs.isEmpty() && (tx.kind == org.julclang.state.testkit.TxModel.Kind.ACTION
+                        || tx.kind == org.julclang.state.testkit.TxModel.Kind.DESTROY)) {
+                    hostile = otherKind(tx);
+                    what = "a state UTxO holding a token of the policy that is not an instance token";
+                }
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            if (hostile != null) {
+                var v = harness.evaluate(hostile);
+                assertFalse(v.accepted(), name + "." + method + ": " + what + " accepted\n" + v);
+                attacksRejected++;
+            }
+            for (var e : effectAttacks(tx).entrySet()) {
+                var v = harness.evaluate(e.getValue());
+                assertFalse(v.accepted(), name + "." + method + ": " + e.getKey() + " accepted\n" + v);
+                attacksRejected++;
+            }
+        }
+        return verdict;
+    }
+
+    /**
+     * ADR-0026 M2: attacks on what an accepted transaction's effects need (the asset path's support checks, the M2
+     * mutation run's support-module mutants): each must be refused.
+     */
+    private Map<String, org.julclang.state.testkit.TxModel> effectAttacks(org.julclang.state.testkit.TxModel tx) {
+        var out = new LinkedHashMap<String, org.julclang.state.testkit.TxModel>();
+        byte[] p = harness.policy();
+        var wallet = new org.julclang.ledger.Address(new org.julclang.ledger.Credential.PubKeyCredential(
+                new org.julclang.ledger.PubKeyHash(StateHarness.fill(28, 0xE7))), java.util.Optional.empty());
+        java.util.function.IntFunction<org.julclang.ledger.TxOutRef> ref = i -> new org.julclang.ledger.TxOutRef(
+                new org.julclang.ledger.TxId(StateHarness.fill(32, 0xE0 + i)), BigInteger.ZERO);
+        // Deposits made with no output registry at all (effects.deposits_made: none to verify them), or with one claim more.
+        if (tx.depositClaims != null && !tx.depositClaims.isEmpty()) {
+            var t = tx.copy();
+            t.depositClaims = null;
+            if (t.outputClaims != null && t.outputClaims.isEmpty()) t.outputClaims = null;
+            if (t.outputClaims == null) out.put("deposits with no output registry", t);
+            var extra = tx.copy();
+            extra.depositClaims = new ArrayList<>(tx.depositClaims);
+            extra.depositClaims.add(tx.depositClaims.get(0));
+            out.put("a deposit claimed twice", extra);
+        }
+        for (int i : tx.sendOutputs) {
+            var o = tx.outputs.get(i);
+            // A send output carrying a reference script (effects.send_matches).
+            var t = tx.copy();
+            t.outputs.set(i, new org.julclang.ledger.TxOut(o.address(), o.value(), o.datum(),
+                    java.util.Optional.of(new org.julclang.ledger.ScriptHash(StateHarness.fill(28, 0xE5)))));
+            out.put("a send output with a reference script", t);
+            // A send to a script that one of the transaction's inputs sits at (effects.send_matches: fresh).
+            if (o.address().credential() instanceof org.julclang.ledger.Credential.ScriptCredential) {
+                var u = tx.copy();
+                u.inputs.add(new org.julclang.ledger.TxInInfo(ref.apply(1), new org.julclang.ledger.TxOut(o.address(),
+                        Assets.lovelace(BigInteger.valueOf(2_000_000)), new org.julclang.ledger.OutputDatum.NoOutputDatum(), java.util.Optional.empty())));
+                out.put("a send to a script an input of the transaction sits at", u);
+            }
+        }
+        // A read whose reference input is at a wallet, or holds no instance token (reads.holds_instance).
+        for (int i = 0; i < tx.referenceInputs.size(); i++) {
+            var r = tx.referenceInputs.get(i);
+            if (!(r.resolved().address().credential() instanceof org.julclang.ledger.Credential.ScriptCredential)) continue;
+            var moved = tx.copy();
+            moved.referenceInputs.set(i, new org.julclang.ledger.TxInInfo(r.outRef(), new org.julclang.ledger.TxOut(wallet,
+                    r.resolved().value(), r.resolved().datum(), r.resolved().referenceScript())));
+            out.put("a read state at a wallet", moved);
+            var bare = tx.copy();
+            bare.referenceInputs.set(i, new org.julclang.ledger.TxInInfo(r.outRef(), new org.julclang.ledger.TxOut(r.resolved().address(),
+                    Assets.lovelace(Assets.lovelaceOf(r.resolved().value())), r.resolved().datum(), r.resolved().referenceScript())));
+            out.put("a read state holding no instance token", bare);
+        }
+        // A script's approval (Approvals, its zero withdrawal's redeemer) naming another target, or none (auth.authorized).
+        for (var w : tx.withdrawals.entrySet()) {
+            if (!(w.getValue() instanceof org.julclang.core.PlutusData.ConstrData c) || c.tag() != 0 || c.fields().size() != 1
+                    || !(c.fields().get(0) instanceof org.julclang.core.PlutusData.ListData l) || l.items().isEmpty()) continue;
+            var other = new ArrayList<org.julclang.core.PlutusData>();
+            for (var a : l.items()) {
+                var x = (org.julclang.core.PlutusData.ConstrData) a;
+                byte[] target = ((org.julclang.core.PlutusData.BytesData) x.fields().get(1)).value().clone();
+                target[0] ^= 1;
+                other.add(new org.julclang.core.PlutusData.ConstrData(0, List.of(x.fields().get(0), new org.julclang.core.PlutusData.BytesData(target), x.fields().get(2))));
+            }
+            var t = tx.copy();
+            t.withdrawals.put(w.getKey(), new org.julclang.core.PlutusData.ConstrData(0, List.of(new org.julclang.core.PlutusData.ListData(other))));
+            out.put("an approval of another target", t);
+            var u = tx.copy();
+            u.withdrawals.put(w.getKey(), new org.julclang.core.PlutusData.ConstrData(0, List.of(new org.julclang.core.PlutusData.ListData(List.of()))));
+            out.put("an approval naming no call", u);
+        }
+        // A destroy that also burns a user token of the policy, held by the caller (the burn arm's only-burns check). An
+        // asset-aware contract's policy mints user tokens; a plain one's mints instance tokens only (no such token exists).
+        if (tx.kind == org.julclang.state.testkit.TxModel.Kind.DESTROY && assets) {
+            byte[] name = "j".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            var t = tx.copy();
+            t.mint = Assets.add(t.mint, Assets.of(p, name, BigInteger.ONE.negate()));
+            t.inputs.add(new org.julclang.ledger.TxInInfo(ref.apply(2), new org.julclang.ledger.TxOut(wallet,
+                    Assets.add(Assets.lovelace(BigInteger.valueOf(2_000_000)), Assets.of(p, name, BigInteger.ONE)),
+                    new org.julclang.ledger.OutputDatum.NoOutputDatum(), java.util.Optional.empty())));
+            out.put("a destroy that also burns a user token", t);
+        }
+        return out;
+    }
+
+    /** A token name of the policy that is not an instance's (29 bytes, as an owned object's). */
+    static final byte[] OTHER_KIND = StateHarness.fill(29, 0x4F);
+
+    /** {@code tx} with the instance token replaced by {@link #OTHER_KIND} wherever it is: inputs, outputs and the mint. */
+    private org.julclang.state.testkit.TxModel otherKind(org.julclang.state.testkit.TxModel tx) {
+        byte[] p = harness.policy(), id = tx.token != null ? tx.token : harness.instanceId();
+        java.util.function.UnaryOperator<org.julclang.ledger.Value> swap = v -> {
+            BigInteger q = Assets.quantity(v, p, id);
+            return q.signum() == 0 ? v : Assets.add(Assets.subtract(v, Assets.of(p, id, q)), Assets.of(p, OTHER_KIND, q));
+        };
+        var t = tx.copy();
+        for (int i = 0; i < t.inputs.size(); i++) {
+            var in = t.inputs.get(i);
+            var o = in.resolved();
+            t.inputs.set(i, new org.julclang.ledger.TxInInfo(in.outRef(), new org.julclang.ledger.TxOut(o.address(), swap.apply(o.value()), o.datum(), o.referenceScript())));
+        }
+        for (int i = 0; i < t.outputs.size(); i++) {
+            var o = t.outputs.get(i);
+            t.outputs.set(i, new org.julclang.ledger.TxOut(o.address(), swap.apply(o.value()), o.datum(), o.referenceScript()));
+        }
+        t.mint = swap.apply(t.mint);
+        return t;
     }
 
     /**
