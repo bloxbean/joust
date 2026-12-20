@@ -192,6 +192,16 @@ final class D10 {
                         problems.add("DEAD " + e.getKey() + ": its group " + g.name() + " is not killed by a verdict with every member confirmed");
                     }
                 }
+                // ADR-0026 r14 (#234 V208): a DEAD exemption of a kind relieves no instance; each of its mutants, killed by a
+                // trace, a unit test or nothing, is a confirmed member of a group killed by a verdict (unless no group can
+                // exist, as the entry states).
+                if (!x.reason().contains("no group can exist")) {
+                    var alone = inventory.stream().filter(id -> !confirmedMembers.contains(id)).toList();
+                    if (!alone.isEmpty()) {
+                        problems.add("DEAD " + e.getKey() + ": these of its mutants are not confirmed members of a group killed by a verdict"
+                                + " (r14): " + alone);
+                    }
+                }
             }
         }
         for (var x : exempt.values()) {

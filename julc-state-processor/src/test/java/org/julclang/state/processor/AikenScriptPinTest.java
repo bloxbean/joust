@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AikenScriptPinTest {
 
-    static Path aikenOut, julcOut;
+    static Path aikenOut, julcOut, tracedOut;
 
     @BeforeAll
     static void build() {
@@ -48,6 +48,13 @@ class AikenScriptPinTest {
                 List.of(), List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
         assertTrue(j.success(), j.errors().toString());
         julcOut = j.out();
+        // A second Aiken build of the same contract with another script (traced): D48's two builds of one backend.
+        Path emitted2 = AikenTestSupport.tempDir("joust-aiken-emitted-"), work2 = AikenTestSupport.tempDir("joust-aiken-work-");
+        var t = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Counter2.java", AikenTestSupport.counter2(emitted2))),
+                List.of("-Ajoust.aiken.emitted=" + emitted2, "-Ajoust.aiken.compiler=" + aiken, "-Ajoust.aiken.work=" + work2,
+                        "-Ajoust.traces=true"));
+        assertTrue(t.success(), t.errors().toString());
+        tracedOut = t.out();
     }
 
     static URLClassLoader loader(Path... dirs) {
@@ -248,11 +255,11 @@ class AikenScriptPinTest {
         // An entry that is not a backend, or a hash that is not one, is refused rather than read as JuLC.
         var nameless = aikenDesc.deepCopy();
         ((com.fasterxml.jackson.databind.node.ObjectNode) nameless.at("/x-joust/onchain")).remove("backend");
-        var b = assertThrows(IllegalArgumentException.class, () -> new DescribedContract(nameless, julcCbor, null));
+        var b = assertThrows(JoustException.class, () -> new DescribedContract(nameless, julcCbor, null));
         assertTrue(b.getMessage().contains("names no backend"), b.getMessage());
         var odd = aikenDesc.deepCopy();
         ((com.fasterxml.jackson.databind.node.ObjectNode) odd.at("/x-joust/onchain")).put("scriptHash", hash.toUpperCase());
-        b = assertThrows(IllegalArgumentException.class, () -> new DescribedContract(odd, aikenCbor, null));
+        b = assertThrows(JoustException.class, () -> new DescribedContract(odd, aikenCbor, null));
         assertTrue(b.getMessage().contains("is not a script hash"), b.getMessage());
         var other = aikenDesc.deepCopy();
         ((com.fasterxml.jackson.databind.node.ObjectNode) other.at("/x-joust/onchain")).put("backend", "plutarch");
@@ -263,5 +270,68 @@ class AikenScriptPinTest {
         var julc = new DescribedContract(description(julcOut), julcCbor, null);
         assertEquals(null, julc.spec().onchain());
         assertEquals(StateContractHandle.policyIdFor(julc.spec(), null), julc.handle(runtime()).policyId());
+    }
+
+    /** A loader whose description resources come from {@code descriptions} and everything else from {@code classes}. */
+    static URLClassLoader paired(Path descriptions, Path classes) throws IOException {
+        Path only = AikenTestSupport.tempDir("joust-aiken-desc-");
+        Path d = only.resolve("META-INF/joust/t.aiken.Counter2.json");
+        Files.createDirectories(d.getParent());
+        Files.copy(descriptions.resolve("META-INF/joust/t.aiken.Counter2.json"), d);
+        return loader(only, classes);
+    }
+
+    /**
+     * #230 D48 (ADR-0026 r13 D6): a description resolved separately from the generated client is checked against it by the
+     * runtime's one pairing check, which the prepare service's {@code ServedContract} (and the dev host's catalogue, the
+     * Wasm catalogue and {@code DescribedContract}) call before serving: an Aiken description with a JuLC client is refused
+     * (the backends differ), and so are two Aiken builds of the same contract with different scripts (the hashes differ).
+     * Each genuine build is served.
+     */
+    @Test
+    void aDescriptionAndAClientFromDifferentBuilds_areRefused() throws Exception {
+        String aikenHash, tracedHash;
+        try (var l = loader(aikenOut)) {
+            aikenHash = pin(l);
+        }
+        try (var l = loader(tracedOut)) {
+            tracedHash = pin(l);
+        }
+        assertFalse(aikenHash.equals(tracedHash), "the traced build has another script");
+        assertEquals(tracedHash, description(tracedOut).at("/x-joust/onchain/scriptHash").asText());
+
+        // Each build with its own description: served.
+        for (Path out : List.of(aikenOut, tracedOut, julcOut)) {
+            try (var l = loader(out)) {
+                var served = org.julclang.state.serve.ServedContract.of(Class.forName("t.aiken.Counter2Client", true, l));
+                assertEquals("t.aiken.Counter2", served.name());
+            }
+        }
+        // An Aiken description with the JuLC client: refused, the backends differ.
+        try (var l = paired(aikenOut, julcOut)) {
+            Class<?> client = Class.forName("t.aiken.Counter2Client", true, l);
+            var e = assertThrows(JoustException.class, () -> org.julclang.state.serve.ServedContract.of(client));
+            assertTrue(e.getMessage().contains("the description says the backend aiken, but the client's spec says JuLC"), e.getMessage());
+        }
+        // A JuLC description with an Aiken client: refused too.
+        try (var l = paired(julcOut, aikenOut)) {
+            Class<?> client = Class.forName("t.aiken.Counter2Client", true, l);
+            var e = assertThrows(JoustException.class, () -> org.julclang.state.serve.ServedContract.of(client));
+            assertTrue(e.getMessage().contains("the description says JuLC, but the client's spec says the backend aiken"), e.getMessage());
+        }
+        // Two Aiken builds: the traced build's description with the default build's client (its pin is its own, so the
+        // script loads), refused on the hash; and the other way round.
+        for (Path[] pair : List.of(new Path[]{tracedOut, aikenOut}, new Path[]{aikenOut, tracedOut})) {
+            try (var l = paired(pair[0], pair[1])) {
+                Class<?> client = Class.forName("t.aiken.Counter2Client", true, l);
+                var e = assertThrows(JoustException.class, () -> org.julclang.state.serve.ServedContract.of(client));
+                assertTrue(e.getMessage().contains("but the description's build gave " + (pair[0] == tracedOut ? tracedHash : aikenHash)),
+                        e.getMessage());
+                var spec = spec(l);
+                e = assertThrows(JoustException.class, () -> org.julclang.state.runtime.ScriptPairing.check("t.aiken.Counter2",
+                        description(pair[0]).get("x-joust"), spec));
+                assertTrue(e.getMessage().contains("they are not one build"), e.getMessage());
+            }
+        }
     }
 }

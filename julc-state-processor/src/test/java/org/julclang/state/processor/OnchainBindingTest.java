@@ -137,48 +137,44 @@ class OnchainBindingTest {
         assertFalse(Files.exists(r.out().resolve("META-INF/plutus/Counter2Validator.plutus.json")));
     }
 
-    @Test
-    void anotherAnnotationNamedOnchainBinding_isRefused_notIgnored() {
-        String own = """
-                package t.x;
-                public @interface OnchainBinding { String backend(); String sha256(); }
-                """;
-        String java = AikenTestSupport.counter2Java(null).replace("\n@StateContract",
-                "\n@t.x.OnchainBinding(backend = \"aiken\", sha256 = \"" + SHA + "\")\n@StateContract");
-        Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
-        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Counter2.java", java),
-                AikenTestSupport.source("t/x/OnchainBinding.java", own)), List.of("-Ajoust.aiken.emitted=" + emitted, NO_COMPILER));
-        assertTrue(r.hasError("error[JSC1405]") && r.hasError("not org.julclang.state.api.OnchainBinding"), r.errors().toString());
-    }
-
     /**
-     * #230 final pass V203: a look-alike annotation simple-named {@code OnchainBinding} counts only on a
-     * {@code @StateContract}, where it would read as selecting the backend (refused, as above, in a build without the Aiken
-     * backend too). On any other class (a plain class, its nested record, a class beside the contract) it is not JOUST's,
-     * and a build without the Aiken backend sees no new diagnostic. (On a class JuLC compiles, JuLC itself refuses an
-     * annotation it cannot see, as it does any.)
+     * #230 D52 (reversing V203's look-alike rule): a resolved annotation of another type that happens to be simple-named
+     * {@code OnchainBinding} is not JOUST's, on a {@code @StateContract} as on any other class: the contract is generated
+     * for JuLC as if it were absent, with no JSC14xx, in a build without the Aiken backend and with its options given.
+     * (JOUST's processor alone here: JuLC itself refuses an annotation it cannot see on a class it compiles, as any.)
      */
     @Test
-    void aLookAlikeOnchainBinding_countsOnlyOnAStateContract() {
+    void aLookAlikeOnchainBinding_isNotJousts_evenOnAStateContract() throws Exception {
         String own = """
                 package t.x;
                 public @interface OnchainBinding { String backend(); String sha256(); }
                 """;
         String look = "@t.x.OnchainBinding(backend = \"aiken\", sha256 = \"" + SHA + "\")\n";
+        String contract = JULC_CONTRACT.replace("@StateContract\n", look + "@StateContract\n")
+                .replace("    public record S(", "    " + look + "    public record S(");
+        assertTrue(contract.contains(look + "@StateContract"), contract);
         String plain = "package t;\n" + look + "public class Plain {\n    " + look + "    public record N(int n) {}\n}\n"
                 + look + "class Beside {}\n";
-        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/C.java", JULC_CONTRACT), AikenTestSupport.source("t/Helper.java", PLAIN_HELPER),
-                AikenTestSupport.source("t/Plain.java", plain), AikenTestSupport.source("t/x/OnchainBinding.java", own)),
-                List.of(), List.of(new JoustProcessor(), new org.julclang.processor.JulcAnnotationProcessor()));
-        assertTrue(r.success(), r.errors().toString());
-        assertFalse(r.errors().stream().anyMatch(e -> e.contains("JSC14")) || r.warnings().stream().anyMatch(w -> w.contains("JSC14")),
-                r.errors() + " " + r.warnings());
-        // On the @StateContract itself it is refused, with no Aiken option given.
-        var onContract = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/C.java", JULC_CONTRACT.replace("@StateContract\n", look + "@StateContract\n")),
-                AikenTestSupport.source("t/Helper.java", PLAIN_HELPER), AikenTestSupport.source("t/x/OnchainBinding.java", own)),
-                List.of(), List.of(new JoustProcessor(), new org.julclang.processor.JulcAnnotationProcessor()));
-        assertTrue(onContract.hasError("error[JSC1405]") && onContract.hasError("of t.C is \"t.x.OnchainBinding\", not org.julclang.state.api.OnchainBinding"),
-                onContract.errors().toString());
+        Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
+        for (List<String> options : List.of(List.<String>of(), List.of("-Ajoust.aiken.emitted=" + emitted, NO_COMPILER))) {
+            var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/C.java", contract), AikenTestSupport.source("t/Helper.java", PLAIN_HELPER),
+                    AikenTestSupport.source("t/Plain.java", plain), AikenTestSupport.source("t/x/OnchainBinding.java", own)),
+                    options, List.of(new JoustProcessor()));
+            assertTrue(r.success(), options + " " + r.errors());
+            assertFalse(r.errors().stream().anyMatch(e -> e.contains("JSC14")) || r.warnings().stream().anyMatch(w -> w.contains("JSC14")),
+                    options + " " + r.errors() + " " + r.warnings());
+            assertTrue(Files.readString(r.out().resolve("t/CValidator.java")).contains("@MultiValidator"), "the JuLC validator");
+        }
+    }
+
+    /** #230 D52: an annotation simple-named {@code OnchainBinding} whose type does not resolve stays a mark (fail closed). */
+    @Test
+    void anUnresolvedOnchainBinding_isStillAMark() {
+        String contract = JULC_CONTRACT.replace("@StateContract\n", "@OnchainBinding(backend = \"aiken\", sha256 = \"" + SHA + "\")\n@StateContract\n");
+        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/C.java", contract), AikenTestSupport.source("t/Helper.java", PLAIN_HELPER)),
+                List.of(), List.of(new JoustProcessor()));
+        assertFalse(r.success(), r.errors().toString());
+        assertTrue(r.hasError("JSC1405"), r.errors().toString());
     }
 
     @Test
@@ -463,8 +459,13 @@ class OnchainBindingTest {
 
     // ------------------------------------------------------------------ #230 r5 D21: repeatable containers
 
+    /**
+     * #230 D52: julc-state-api's annotation is not repeatable, so a genuine mark is never inside a container; a repeatable
+     * container of another type's {@code OnchainBinding} annotations is not JOUST's (it was counted under r5 D21, while
+     * look-alikes were), and the contract is generated for JuLC with no JSC14xx.
+     */
     @Test
-    void marksInsideARepeatableContainer_areCounted() {
+    void aRepeatableContainerOfLookAlikes_isNotJousts() {
         String own = """
                 package x;
                 @java.lang.annotation.Repeatable(Marks.class)
@@ -480,11 +481,8 @@ class OnchainBindingTest {
         var sources = List.of(AikenTestSupport.source("t/aiken/Counter2.java", java), AikenTestSupport.source("x/OnchainBinding.java", own),
                 AikenTestSupport.source("x/Marks.java", container));
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
-        var r = AikenTestSupport.compile(sources, List.of("-Ajoust.aiken.emitted=" + emitted, NO_COMPILER));
-        assertTrue(r.hasError("error[JSC1405]") && r.hasError("is inside the repeatable container @\"x.Marks\""), r.errors().toString());
-        var gen = new PublicGeneration();
-        var p = AikenTestSupport.compile(sources, List.of(), List.of(gen));
-        assertTrue(p.hasError("error[JSC1405]") && p.hasError("is annotated @OnchainBinding"), p.errors().toString());
-        assertTrue(gen.generated.isEmpty());
+        var r = AikenTestSupport.compile(sources, List.of("-Ajoust.aiken.emitted=" + emitted, NO_COMPILER), List.of(new JoustProcessor()));
+        assertTrue(r.success(), r.errors().toString());
+        assertFalse(r.errors().stream().anyMatch(e -> e.contains("JSC14")), r.errors().toString());
     }
 }

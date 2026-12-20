@@ -25,6 +25,8 @@ import {
   launchGradleHost, readHostSpec, shellQuote, snapshotContracts, snapshotLaunch, sweepSnapshots, windowsCommandProblem,
 } from '../src/playground/gradle.js';
 import { manifestOf, readJar } from '../src/playground/jar.js';
+import { plutusScriptHash } from '@julclang/state-client';
+import { anchorsOf, unwrapScript } from '../playground/check.js';
 import { install, repo } from './host/client.js';
 import { COUNTER, chromiumOrNull, walkthrough } from './playground/walkthrough.js';
 
@@ -279,6 +281,48 @@ describe('ADR-0024 M2: the Gradle launch, client side', () => {
     snap = snapshotLaunch(readHostSpec(p.root), { base: base() });
     assert.throws(() => snapshotContracts(snap.entries), /title differs from its resource/);
     snap.dispose();
+  });
+
+  test('an Aiken description is used only with the script its build hashed (ADR-0026 D6, #230 D49)', () => {
+    const p = project();
+    const hash = plutusScriptHash(unwrapScript(JSON.parse(PLUTUS).cborHex), 3);
+    const aiken = (onchain) => JSON.stringify({ preamble: { title: 'app.Counter' }, 'x-joust': { package: 'app', validator: 'CounterValidator', onchain } });
+    const cases = [
+      [{ backend: 'aiken', scriptHash: hash }, null],
+      [{ backend: 'aiken', scriptHash: 'ab'.repeat(28) }, /they are not one build/],
+      [{ backend: 'aiken' }, /gives no script hash/],
+      [{ backend: 'aiken', scriptHash: hash.toUpperCase() }, /is not a script hash/],
+      [{ backend: 'aiken', scriptHash: 42 }, /is not a script hash/],
+      [{ scriptHash: hash }, /names no backend/],
+      [{ backend: 'plutarch', scriptHash: hash }, /unknown on-chain backend plutarch/],
+    ];
+    for (const [onchain, refused] of cases) {
+      writeFileSync(join(p.classes, 'META-INF/joust/app.Counter.json'), aiken(onchain));
+      p.writeSpec();
+      const snap = snapshotLaunch(readHostSpec(p.root), { base: base() });
+      try {
+        if (refused) assert.throws(() => snapshotContracts(snap.entries), refused, JSON.stringify(onchain));
+        else assert.deepEqual(snapshotContracts(snap.entries).map((c) => JSON.parse(c.description)['x-joust'].onchain ?? null), [onchain, null]);
+      } finally {
+        snap.dispose();
+      }
+    }
+    // A JuLC description (no onchain entry) is unchanged.
+    writeFileSync(join(p.classes, 'META-INF/joust/app.Counter.json'), description('app.Counter', 'app', 'CounterValidator'));
+    p.writeSpec();
+    const snap = snapshotLaunch(readHostSpec(p.root), { base: base() });
+    assert.equal(snapshotContracts(snap.entries).length, 2);
+    snap.dispose();
+  });
+
+  test('anchors are derived only from the script an Aiken description names (ADR-0026 D6, #230 D49)', () => {
+    const script = JSON.parse(PLUTUS).cborHex;
+    const hash = plutusScriptHash(unwrapScript(script), 3);
+    const d = (onchain) => ({ preamble: { title: 'app.Counter' }, 'x-joust': { package: 'app', validator: 'CounterValidator', ...(onchain ? { onchain } : {}) } });
+    assert.equal(anchorsOf({ description: d({ backend: 'aiken', scriptHash: hash }), script }).policy, hash);
+    assert.equal(anchorsOf({ description: d(null), script }).policy, hash);
+    assert.throws(() => anchorsOf({ description: d({ backend: 'aiken', scriptHash: 'cd'.repeat(28) }), script }), /they are not one build/);
+    assert.throws(() => anchorsOf({ description: d({ backend: 'aiken' }), script }), /gives no script hash/);
   });
 
   test('a jar entry twice is refused (which copy a class loader takes is not defined)', () => {
