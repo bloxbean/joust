@@ -195,7 +195,7 @@ class AikenBackendTest {
     @Test
     void droppingAnyRecordedCheck_orArm_isRefused() throws Exception {
         // Review V1/C8 (I3's "no surviving mutant"): the core checks of every arm come from the State IR, not the recorder.
-        for (String name : List.of("counter2", "timed", "single", "closing", "bump", "ranged")) {
+        for (String name : List.of("counter2", "timed", "single", "closing", "bump", "ranged", "board", "feed")) {
             Fixture f = fixture(name);
             var full = ValidatorGenerator.recorded(f.ir());
             AikenValidatorGenerator.generate(f.ir(), f.binding(), full, false);
@@ -249,6 +249,39 @@ class AikenBackendTest {
             var e = assertThrows(IllegalStateException.class, () -> AikenValidatorGenerator.generate(f.ir(), f.binding(), recorded, false), extra);
             assertTrue(e.getMessage().contains(extra) && e.getMessage().contains("does not call for"), e.getMessage());
         }
+    }
+
+    @Test
+    void aConflictingExtraM2Check_isRefused() throws Exception {
+        // ADR-0026 M2: the plain-path checks of ADR-0009 come from the State IR too; one it does not call for is refused.
+        Fixture f = fixture("board");
+        for (String[] extra : List.of(new String[]{"spend:Audit", "quorum:members"}, new String[]{"spend:Audit", "authorized:keeper"},
+                new String[]{"spend:Close", "invariant:someone"}, new String[]{"spend:Close", "quorumShape:members"},
+                new String[]{"spend:Audit", "events"}, new String[]{"mint:CreateInstance", "paramsQuorum:params.auditor"},
+                new String[]{"spend:Audit", "reads:got"})) {
+            var recorded = new LinkedHashMap<>(ValidatorGenerator.recorded(f.ir()));
+            var cs = new ArrayList<>(recorded.get(extra[0]));
+            cs.add(new ValidatorGenerator.Check(extra[1], null));
+            recorded.put(extra[0], cs);
+            var e = assertThrows(IllegalStateException.class, () -> AikenValidatorGenerator.generate(f.ir(), f.binding(), recorded, false),
+                    extra[1]);
+            assertTrue(e.getMessage().contains(extra[1]) && e.getMessage().contains("does not call for"), e.getMessage());
+        }
+    }
+
+    @Test
+    void m2PlainPathChecks_areRecordedAsTheStateIrCallsForThem() throws Exception {
+        Fixture f = fixture("board");
+        var checks = ValidatorGenerator.checks(f.ir());
+        assertTrue(checks.get("mint:CreateInstance").containsAll(List.of("invariant:withinCap", "invariant:someone",
+                "quorumShape:members", "paramsQuorum:params.board")), checks.toString());
+        assertTrue(checks.get("spend:Spend").containsAll(List.of("quorum:params.board", "invariant:withinCap", "quorumShape:members",
+                "events")), checks.toString());
+        assertTrue(checks.get("spend:Stamp").contains("authorized:keeper"), checks.toString());
+        assertTrue(checks.get("spend:Audit").contains("authorized:params.auditor"), checks.toString());
+        assertTrue(checks.get("spend:Close").containsAll(List.of("payouts:result", "allocated:in+received", "burned", "paid", "events")),
+                checks.toString());
+        assertTrue(checks.values().stream().flatMap(List::stream).noneMatch(s -> s.startsWith("check:")), checks.toString());
     }
 
     @Test
@@ -317,18 +350,12 @@ class AikenBackendTest {
 
     @Test
     void aRefusedComponent_isJsc1400NamingIt() {
-        String src = COUNTER.replace("@View public static BigInteger n(S s)",
-                "@Invariant public static boolean nonNegative(S s) { return s.n().compareTo(BigInteger.ZERO) >= 0; }\n"
-                        + "    @View public static BigInteger n(S s)");
-        var e = assertThrows(AikenException.class, () -> AikenValidatorGenerator.classify(AikenTestSupport.ir("t/C.java", src)));
-        assertEquals("JSC1400", e.code());
-        assertTrue(e.getMessage().contains("ContractIR.invariants") && e.getMessage().contains("not supported by the Aiken backend yet"),
-                e.getMessage());
-
         String timeless = COUNTER.replace("@Action public static S bump(S s, BigInteger by)",
                 "@Action public static S bump(S s, BigInteger by, Ctx ctx, Funds funds)");
         var e2 = assertThrows(AikenException.class, () -> AikenValidatorGenerator.classify(AikenTestSupport.ir("t/C.java", timeless)));
-        assertTrue(e2.getMessage().contains("TransitionIR.hasFunds of C.bump"), e2.getMessage());
+        assertEquals("JSC1400", e2.code());
+        assertTrue(e2.getMessage().contains("TransitionIR.hasFunds of C.bump") && e2.getMessage().contains("not supported by the Aiken backend yet"),
+                e2.getMessage());
     }
 
     @Test
@@ -411,12 +438,10 @@ class AikenBackendTest {
     @Test
     void markedContract_withAnUnsupportedFeature_isJsc1400() {
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
-        String java = AikenTestSupport.counter2(emitted).replace("    // Counter2.jsc:25:3",
-                "    @Invariant public static boolean nonNegative(State s) { return s.count().compareTo(BigInteger.ZERO) >= 0; }\n\n"
-                        + "    // Counter2.jsc:25:3").replace("import org.julclang.state.api.Init;",
-                "import org.julclang.state.api.Init;\nimport org.julclang.state.api.Invariant;");
+        String java = AikenTestSupport.counter2(emitted).replace("public static State reset(State s__) {",
+                "public static State reset(State s__, Ctx ctx, org.julclang.state.api.Funds funds) {");
         var r = compileCounter2(java, "-Ajoust.aiken.emitted=" + emitted, NO_COMPILER);
-        assertTrue(r.hasError("error[JSC1400]") && r.hasError("invariants"), r.errors().toString());
+        assertTrue(r.hasError("error[JSC1400]") && r.hasError("hasFunds"), r.errors().toString());
     }
 
     @Test

@@ -304,7 +304,7 @@ public final class AikenBindingReader {
     }
 
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
-    private static final Pattern UPNAME = Pattern.compile("[A-Z][A-Za-z0-9]*");
+    private static final Pattern UPNAME = Pattern.compile("[A-Z][A-Za-z0-9_]*");   // foreign types: <Contract>_<Name>
     private static final Pattern LOWNAME = Pattern.compile("[a-z][a-z0-9_]*");
 
     @SuppressWarnings("unchecked")

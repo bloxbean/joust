@@ -169,8 +169,8 @@ public final class AikenValidatorGenerator {
         ci.put("ownedInits", refused("owned objects (@OwnedInit)", EMPTY));
         ci.put("ownedActions", refused("owned objects (@OwnedAction)", EMPTY));
         ci.put("ownedDestroys", refused("owned objects (@OwnedDestroy)", EMPTY));
-        ci.put("paramsType", refused("contract params (@Params)", NULL));
-        ci.put("invariants", refused("invariants (@Invariant)", EMPTY));
+        ci.put("paramsType", ok("the validator parameter `params` (the binding's params type)"));
+        ci.put("invariants", nested());
         ci.put("purposes", refused("purpose handlers (withdraw, certify, vote, propose)", EMPTY));
         ci.put("stakeSelf", refused("stakeSelf", FALSE));
         ci.put("migrate", refused("migration (@Migrate)", NULL));
@@ -185,8 +185,8 @@ public final class AikenValidatorGenerator {
         ti.put("params", nested());
         ti.put("hasCtx", ok("the ctx field and ctxValid"));
         ti.put("payable", ok("ctxValid's payable flag, received"));
-        ti.put("returns", refused("a destroy that returns a record (sends, mints)", v -> v == TransitionIR.Returns.STATE
-                || v == TransitionIR.Returns.RESULT || v == TransitionIR.Returns.PAYOUTS));
+        // SETTLE: a destroy returning a record (payouts, events); its sends, mints and deposits are refused by their own rules.
+        ti.put("returns", ok("the result: the state, a record with it, payouts, or a destroy's record"));
         ti.put("resultType", ok("Outcome, from the binding"));
         ti.put("signedBy", ok("signed:<field>"));
         ti.put("validAfter", ok("after:<field>"));
@@ -199,13 +199,13 @@ public final class AikenValidatorGenerator {
         ti.put("resultSends", refused("sends", FALSE));
         ti.put("resultMint", refused("mints", FALSE));
         ti.put("resultAccepted", refused("accepted assets", FALSE));
-        ti.put("takesParams", refused("contract params (@Params)", FALSE));
-        ti.put("quorumKeys", refused("quorum (@Quorum)", NULL));
-        ti.put("quorumThreshold", refused("quorum (@Quorum)", NULL));
-        ti.put("authorizedBy", refused("authorized (@AuthorizedBy)", EMPTY));
-        ti.put("resultEvents", refused("events", FALSE));
-        ti.put("eventsType", refused("events", NULL));
-        ti.put("reads", refused("reads (@Reads)", EMPTY));
+        ti.put("takesParams", ok("the transition's params argument (role params)"));
+        ti.put("quorumKeys", ok("quorum:<keys>, quorumShape:<keys>, paramsQuorum:<keys>"));
+        ti.put("quorumThreshold", ok("the threshold of the quorum checks"));
+        ti.put("authorizedBy", ok("authorized:<field>"));
+        ti.put("resultEvents", ok("events (the redeemer's events field)"));
+        ti.put("eventsType", ok("the events field's type, from the binding"));
+        ti.put("reads", nested());
         ti.put("migrateTo", refused("migration (@MigrateTo)", NULL));
         ti.put("ownedType", refused("owned objects", NULL));
         ti.put("into", refused("moves (@Into)", NULL));
@@ -250,10 +250,15 @@ public final class AikenValidatorGenerator {
         }
         m.put(ContractIR.PurposeIR.class, pu);
         var iv = new LinkedHashMap<String, Rule>();
-        for (String k : List.of("method", "ownedType", "takesParams")) iv.put(k, under("ContractIR.invariants"));
+        iv.put("method", ok("invariant:<method>, the binding's invariant function"));
+        iv.put("ownedType", refused("invariants of owned objects", NULL));
+        iv.put("takesParams", ok("the invariant's params argument"));
         m.put(ContractIR.InvariantIR.class, iv);
         var ri = new LinkedHashMap<String, Rule>();
-        for (String k : List.of("name", "path", "type", "fields")) ri.put(k, under("TransitionIR.reads"));
+        ri.put("name", ok("reads:<name>, the transition's argument of role reads"));
+        ri.put("path", ok("the ForeignInstance field (state or params)"));
+        ri.put("type", ok("the foreign state, whose Aiken type is the binding's (foreign)"));
+        ri.put("fields", ok("foreign_state's field count"));
         m.put(TransitionIR.ReadIR.class, ri);
 
         var frozen = new LinkedHashMap<Class<?>, Map<String, Rule>>();
@@ -323,13 +328,21 @@ public final class AikenValidatorGenerator {
         if (arm.equals(BURN)) return List.of("onlyBurns");
         if (arm.equals(CREATE)) {
             TransitionIR i = c.init();
-            return List.of("seedSpent", "mintsExactlyOne", "uniqueOutput", "stateAddress", "noRefScript",
+            var out = new ArrayList<String>(List.of("seedSpent", "mintsExactlyOne", "uniqueOutput", "stateAddress", "noRefScript",
                     i.hasCtx() ? "ctxValid:0:" + pay(i) : "true", "run:" + i.method(), "datum", "datumFits",
-                    "exactValue:" + (i.hasCtx() ? "minAda+received" : "minAda"));
+                    "exactValue:" + (i.hasCtx() ? "minAda+received" : "minAda")));
+            out.addAll(outputCore(c));
+            for (String keys : paramsQuorums(c).keySet()) out.add("paramsQuorum:" + keys);
+            return out;
         }
         for (TransitionIR t : c.spendTransitions()) {
             if (!arm.equals("spend:" + t.variant())) continue;
             var out = new ArrayList<String>(List.of("ownInput", "instanceId", "kind:instance", "inlineDatum"));
+            for (var rd : t.reads()) out.add("reads:" + rd.name());
+            if (t.quorumKeys() != null) out.add("quorum:" + t.quorumKeys());
+            for (String f : t.authorizedBy()) out.add("authorized:" + f);
+            if (t.returns() == TransitionIR.Returns.STATE || t.returns() == TransitionIR.Returns.RESULT) out.addAll(outputCore(c));
+            if ((t.returns() == TransitionIR.Returns.RESULT || t.returns() == TransitionIR.Returns.SETTLE) && t.resultEvents()) out.add("events");
             for (String f : t.signedBy()) out.add("signed:" + f);
             for (String f : t.validAfter()) out.add("after:" + f);
             for (String f : t.validBefore()) out.add("before:" + f);
@@ -340,19 +353,50 @@ public final class AikenValidatorGenerator {
                 case STATE -> out.add("continues:" + in);
                 case RESULT -> out.addAll(List.of(t.resultPayouts() ? "payouts:result" : "payouts:none", "continues:" + in + "-payouts", "paid"));
                 case PAYOUTS -> out.addAll(List.of("allocated:" + in, "burned", "paid"));
-                case SETTLE -> throw new IllegalStateException("JOUST internal error: SETTLE reached the Aiken generator");
+                case SETTLE -> out.addAll(List.of(t.resultPayouts() ? "payouts:result" : "payouts:none", "allocated:" + in, "burned", "paid"));
             }
             return out;
         }
         throw new IllegalStateException("JOUST internal error: no arm " + arm);
     }
 
-    /** The roles the M1 twins cover: an identifier of one of them is checked against the core exactly. */
+    /**
+     * The checks of a state the validator accepts as an output (ADR-0009 I32, I34; ValidatorGenerator's outputChecks):
+     * each invariant of the state, and each quorum shape kept in the state.
+     */
+    static List<String> outputCore(ContractIR c) {
+        var out = new ArrayList<String>();
+        for (var inv : c.invariants()) if (inv.ownedType() == null) out.add("invariant:" + inv.method());
+        for (String keys : stateQuorums(c).keySet()) out.add("quorumShape:" + keys);
+        return out;
+    }
+
+    /** The quorums kept in the state: keys field to threshold field (the first pair per keys). */
+    static Map<String, String> stateQuorums(ContractIR c) {
+        var out = new LinkedHashMap<String, String>();
+        for (var t : c.allTransitions()) {
+            if (t.quorumKeys() != null && t.ownedType() == null && !t.quorumKeys().startsWith("params.")) {
+                out.putIfAbsent(t.quorumKeys(), t.quorumThreshold());
+            }
+        }
+        return out;
+    }
+
+    /** The quorums of the params (checked at create): keys path to threshold path. */
+    static Map<String, String> paramsQuorums(ContractIR c) {
+        var out = new LinkedHashMap<String, String>();
+        for (var t : c.allTransitions()) {
+            if (t.quorumKeys() != null && t.quorumKeys().startsWith("params.")) out.putIfAbsent(t.quorumKeys(), t.quorumThreshold());
+        }
+        return out;
+    }
+
+    /** The roles the twins cover: an identifier of one of them is checked against the core exactly. */
     private static final List<String> ROLES = List.of("seedSpent", "mintsExactlyOne", "uniqueOutput", "stateAddress", "noRefScript",
             "true", "datum", "datumFits", "onlyBurns", "ownInput", "instanceId", "kind:instance", "inlineDatum", "burned", "paid",
-            "payouts:result", "payouts:none");
+            "payouts:result", "payouts:none", "events");
     private static final List<String> ROLE_PREFIXES = List.of("ctxValid:", "exactValue:", "continues:", "allocated:", "run:", "signed:",
-            "after:", "before:");
+            "after:", "before:", "reads:", "quorum:", "authorized:", "invariant:", "quorumShape:", "paramsQuorum:");
 
     private static boolean knownRole(String id) {
         if (ROLES.contains(id)) return true;
@@ -463,7 +507,7 @@ public final class AikenValidatorGenerator {
         types.append("}\n\n");
 
         // ---- arms
-        body.append("validator ").append(name).append(" {\n");
+        int header = body.length();
         body.append("  mint(redeemer: Lifecycle, policy: PolicyId, self: Transaction) {\n");
         body.append("    when redeemer is {\n");
         body.append(indent(createArm(init), 6));
@@ -471,6 +515,15 @@ public final class AikenValidatorGenerator {
         body.append("    }\n  }\n\n");
         body.append(indent(spendHandler(spend), 2));
         body.append("\n  else(_) {\n    fail\n  }\n}\n");
+        // With @Params (ADR-0009 D1): the validator's one parameter, applied at deployment as JuLC's PARAMS is; unused, it is
+        // still applied (the script hash depends on it), named `_params` (aiken build -D denies an unused variable).
+        String validatorParams = "";
+        if (c.hasParams()) {
+            if (b.params() == null) throw new IllegalStateException("JOUST internal error (ADR-0026 D3a): the binding of " + b.contract()
+                    + " has no params type");
+            validatorParams = "(" + (used.contains("params") ? "" : "_") + "params: " + type(b.params().type()) + ")";
+        }
+        body.insert(header, "validator " + name + validatorParams + " {\n");
 
         // ---- constants: those the arms emitted (aiken build -D denies an unused one; review V6)
         var consts = new StringBuilder();
@@ -485,6 +538,11 @@ public final class AikenValidatorGenerator {
         if (used.contains("max_validity_ms")) {
             consts.append("/// The widest validity interval a Ctx-reading call may use (MAX_VALIDITY_MS).\nconst max_validity_ms = ")
                     .append(c.maxValidityMs()).append("\n\n");
+        }
+        if (used.contains("joust_verifiers")) {
+            consts.append("/// JOUST's shared verifiers (MapVerifier, OutputVerifier), which approve anything, so never an authorization.\n")
+                    .append("const joust_verifiers: List<ByteArray> =\n  [\n    #\"").append(MapVerifierInfo.hashHex()).append("\",\n    #\"")
+                    .append(MapVerifierInfo.hashHex("OutputVerifier")).append("\",\n  ]\n\n");
         }
         if (used.contains("j__bool")) {
             consts.append("/// True, after the Bool `b` is evaluated: a check expected with it is computed where it is written, at the cost of\n")
@@ -538,6 +596,7 @@ public final class AikenValidatorGenerator {
             fs.add(new AikenWireCheck.OwnedField(p.name(), label(bp), bp.type()));
         }
         if (t.hasCtx()) fs.add(new AikenWireCheck.OwnedField("ctx", "ctx", "Ctx"));
+        if (t.resultEvents()) fs.add(new AikenWireCheck.OwnedField("events", "events", eventsType()));
         return List.copyOf(fs);
     }
 
@@ -570,6 +629,7 @@ public final class AikenValidatorGenerator {
             fs.add(label(bp) + ": " + type(bp.type()));
         }
         if (t.hasCtx()) fs.add("ctx: " + type("Ctx"));
+        if (t.resultEvents()) fs.add("events: " + type(eventsType()));
         return fs;
     }
 
@@ -757,6 +817,7 @@ public final class AikenValidatorGenerator {
             pattern.add(label(bp) + ": " + local(bp));
         }
         if (init.hasCtx()) pattern.add("ctx");
+        if (init.resultEvents()) throw noTwin(CREATE, "events");
         a.bind("id", null, "instance.token_name(seed)");
         for (var ch : recordedFor(CREATE)) {
             String id = ch.id();
@@ -793,6 +854,16 @@ public final class AikenValidatorGenerator {
                         String l = lovelace(id.substring("exactValue:".length()), init.hasCtx());
                         if (l == null || !l.startsWith("min_ada")) throw noTwin(CREATE, id);
                         twin = "instance.exact_value(output.value, policy, id, " + l + ")";
+                    } else if (id.startsWith("invariant:")) {
+                        twin = invariant(CREATE, id, "initial");
+                        strict = true;   // contract code
+                    } else if (id.startsWith("quorumShape:")) {
+                        twin = quorumShape(CREATE, id, "initial");
+                    } else if (id.startsWith("paramsQuorum:")) {
+                        String keys = id.substring("paramsQuorum:".length());
+                        String threshold = paramsQuorums(c).get(keys);
+                        if (threshold == null) throw noTwin(CREATE, id);
+                        twin = "auth.quorum_well_formed(" + path(CREATE, id, keys) + ", " + path(CREATE, id, threshold) + ")";
                     } else {
                         throw noTwin(CREATE, id);
                     }
@@ -865,6 +936,7 @@ public final class AikenValidatorGenerator {
             pattern.add(label(bp) + ": " + local(bp));
         }
         if (t.hasCtx()) pattern.add("ctx");
+        if (t.resultEvents()) pattern.add("events: r__events");
         for (var ch : recordedFor(armName)) {
             String id = ch.id();
             if (PRELUDE.contains(id)) {
@@ -881,7 +953,9 @@ public final class AikenValidatorGenerator {
                 twin = "assets.quantity_of(self.mint, policy, id) == -1";
             } else if (id.equals("paid")) {
                 twin = "payout.paid(self.outputs, own_ref, payouts)";
-            } else if (id.equals("payouts:result") && t.returns() == TransitionIR.Returns.RESULT) {
+            } else if (id.equals("payouts:none") && settles(t) && !t.resultPayouts()) {
+                a.stmt(id, "let payouts: List<Payout> = []");
+            } else if (id.equals("payouts:result") && settles(t) && t.resultPayouts()) {
                 a.stmt(id, "let payouts: List<Payout> = result.payouts");
             } else if (id.startsWith("ctxValid:")) {
                 twin = ctxValid(id, t.hasCtx());
@@ -905,9 +979,25 @@ public final class AikenValidatorGenerator {
                         a.bind("result", resultType(t, null), call);
                         a.stmts.add("let next: State = result.state");
                     }
-                    case SETTLE -> throw noTwin(armName, id);
+                    case SETTLE -> a.bind("result", resultType(t, null), call);
                 }
                 a.covered(id);
+            } else if (id.startsWith("reads:")) {
+                a.stmt(id, readStmt(t, armName, id));
+            } else if (id.startsWith("quorum:") && id.substring(7).equals(t.quorumKeys())) {
+                twin = "auth.quorum_of(self, " + path(armName, id, t.quorumKeys()) + ", " + path(armName, id, t.quorumThreshold()) + ")";
+            } else if (id.startsWith("authorized:") && t.authorizedBy().contains(id.substring(11))) {
+                twin = "auth.authorized(self, " + path(armName, id, id.substring(11)) + ", policy, id, " + spendTag(t) + ", "
+                        + k("joust_verifiers") + ")";
+                strict = true;   // a governor's malformed redeemer fails
+            } else if (id.startsWith("invariant:") && continuing(t)) {
+                twin = invariant(armName, id, "next");
+                strict = true;   // contract code
+            } else if (id.startsWith("quorumShape:") && continuing(t)) {
+                twin = quorumShape(armName, id, "next");
+            } else if (id.equals("events") && settles(t) && t.resultEvents()) {
+                // As JuLC's equalsData(listData(r.events()), listData(result.events())): the lists' data, compared whole.
+                twin = "r__events == result.events";
             } else if (id.startsWith("signed:") && t.signedBy().contains(id.substring(7))) {
                 twin = "context.signed_by(self, current." + stateField(id.substring(7)) + ")";
             } else if (id.startsWith("after:") && t.validAfter().contains(id.substring(6))) {
@@ -922,6 +1012,93 @@ public final class AikenValidatorGenerator {
         return new SpendArm(ctor(t), pattern.isEmpty() ? null : String.join(", ", pattern), a.body());
     }
 
+    /** A transition returning a record: an action's (with the next state) or a destroy's (SETTLE). */
+    private static boolean settles(TransitionIR t) {
+        return t.returns() == TransitionIR.Returns.RESULT || t.returns() == TransitionIR.Returns.SETTLE;
+    }
+
+    /** A transition whose arm has a {@code next} state (an action returning the state or a record with it). */
+    private static boolean continuing(TransitionIR t) {
+        return t.returns() == TransitionIR.Returns.STATE || t.returns() == TransitionIR.Returns.RESULT;
+    }
+
+    /**
+     * ValidatorGenerator's {@code field(path)}: {@code params.<f>} (the validator parameter) or a field of the current
+     * state ({@code current.<f>}); one level only.
+     */
+    private String path(String arm, String id, String path) {
+        boolean ofParams = path.startsWith("params.");
+        String f = ofParams ? path.substring(7) : path;
+        if (f.isEmpty() || f.contains(".")) throw noTwin(arm, id);
+        if (ofParams) {
+            if (b.params() == null) throw noTwin(arm, id);
+            return k("params") + "." + b.field(b.params().type(), f);
+        }
+        if (arm.equals(CREATE)) throw noTwin(arm, id);   // no current state at create
+        return "current." + stateField(f);
+    }
+
+    /** {@code invariant:<method>}: the binding's invariant function on {@code subject} (and the params). */
+    private String invariant(String arm, String id, String subject) {
+        String method = id.substring("invariant:".length());
+        var inv = c.invariants().stream().filter(i -> i.ownedType() == null && i.method().equals(method)).findFirst().orElse(null);
+        var bi = b.invariants().stream().filter(i -> i.name().equals(method)).findFirst().orElse(null);
+        if (inv == null || bi == null) throw noTwin(arm, id);
+        var args = new ArrayList<String>(List.of(subject));
+        if (inv.takesParams()) args.add(k("params"));
+        if (bi.params().size() != args.size()) {
+            throw new IllegalStateException("JOUST internal error (ADR-0026 D3a): the binding gives the invariant " + method + " "
+                    + bi.params().size() + " parameters, not " + args.size());
+        }
+        return "transitions." + bi.function() + "(" + String.join(", ", args) + ")";
+    }
+
+    /** {@code quorumShape:<keys>}: the quorum kept in {@code subject} is well formed (keys ascending, threshold in range). */
+    private String quorumShape(String arm, String id, String subject) {
+        String keys = id.substring("quorumShape:".length());
+        String threshold = stateQuorums(c).get(keys);
+        if (threshold == null || keys.contains(".") || threshold.contains(".")) throw noTwin(arm, id);
+        return "auth.quorum_well_formed(" + subject + "." + stateField(keys) + ", " + subject + "." + stateField(threshold) + ")";
+    }
+
+    /**
+     * {@code reads:<name>}: the state of another contract's instance from a reference input, as JuLC's {@code
+     * foreignState} (I39): its token, its address, an inline datum of constructor 0 with the declared field count; then
+     * decoded as the foreign state (Aiken checks the whole shape where JuLC reads the fields it needs: Aiken refuses more,
+     * never less, I2). Fails rather than answering False, at its place (the arm's first).
+     */
+    private String readStmt(TransitionIR t, String arm, String id) {
+        String name = id.substring("reads:".length());
+        var rd = t.reads().stream().filter(r -> r.name().equals(name)).findFirst().orElse(null);
+        if (rd == null) throw noTwin(arm, id);
+        AikenBindingReader.Param bp = null;
+        for (var p : method(t).params()) if (p.role().equals("reads") && p.java().equals(name)) bp = p;
+        if (bp == null) throw new IllegalStateException("JOUST internal error: the binding of " + b.contract() + " has no read " + name
+                + " of " + t.method());
+        String fi = path(arm, id, rd.path());
+        return "expect " + readLocal(bp) + ": " + type(bp.type()) + " = reads.foreign_state(self, " + fi + ".policy, " + fi
+                + ".instance, " + rd.fields() + ")";
+    }
+
+    /** The local a read is bound to: {@code rd__<label>}. */
+    private static String readLocal(AikenBindingReader.Param p) {
+        return "rd__" + label(p);
+    }
+
+    /** The redeemer constructor tag of a spend transition: its position in Calls (JuLC's spendTag). */
+    private long spendTag(TransitionIR t) {
+        var spend = c.spendTransitions();
+        for (int i = 0; i < spend.size(); i++) if (spend.get(i).method().equals(t.method())) return i;
+        throw new IllegalStateException("JOUST internal error: not a spend transition: " + t.method());
+    }
+
+    /** The events field's type: {@code List<E>}, E the binding's events type. */
+    private String eventsType() {
+        if (b.events() == null) throw new IllegalStateException("JOUST internal error (ADR-0026 D3a): the binding of " + b.contract()
+                + " has no events type");
+        return "List<" + b.events().type() + ">";
+    }
+
     /** The Aiken name of state field {@code javaField}, from the binding's {@code fields} (review C1). */
     private String stateField(String javaField) {
         return b.field("State", javaField);
@@ -932,13 +1109,19 @@ public final class AikenValidatorGenerator {
         AikenBindingReader.Method m = method(t);
         var args = new ArrayList<String>();
         for (var p : m.params()) {
-            if (p.java().equals(AikenBindingReader.STATE_PARAM)) {
-                if (state == null) throw new IllegalStateException("JOUST internal error: " + t.method() + " takes no state");
-                args.add(state);
-            } else if (p.java().equals(AikenBindingReader.CTX_PARAM) && t.hasCtx()) {
-                args.add("ctx");
-            } else {
-                args.add(local(param(t, p.java())));
+            switch (p.role()) {
+                case "state" -> {
+                    if (state == null) throw new IllegalStateException("JOUST internal error: " + t.method() + " takes no state");
+                    args.add(state);
+                }
+                case "params" -> args.add(k("params"));
+                case "reads" -> {
+                    if (state == null) throw noTwin(CREATE, "reads:" + p.java());
+                    args.add(readLocal(p));
+                }
+                case "ctx" -> args.add("ctx");
+                case "arg" -> args.add(local(param(t, p.java())));
+                default -> throw noTwin(state == null ? CREATE : "spend:" + t.variant(), "funds");
             }
         }
         return "transitions." + m.function() + "(" + String.join(", ", args) + ")";
@@ -951,18 +1134,36 @@ public final class AikenValidatorGenerator {
     // ---- imports: exactly what the code uses (aiken build -D denies an unused import)
 
     private String imports(String code) {
-        var lines = new ArrayList<String>();
-        lines.add(use("aiken/builtin", code, List.of()));
-        lines.add(use("cardano/address", code, List.of("Script")));
-        lines.add(use("cardano/assets", code, List.of("PolicyId")));
-        lines.add(use("cardano/transaction", code, List.of("InlineDatum", "OutputReference", "Transaction")));
-        lines.add(use("joust/context", code, List.of("Ctx")));
-        lines.add(use("joust/debug", code, List.of()));
-        lines.add(use("joust/instance", code, List.of()));
-        lines.add(use("joust/payout", code, List.of("Payout")));
-        lines.add(use(b.transitionsModule(), code, List.of()));
+        // A library type the binding places in another module (typeModules: Credential in cardano/address, ForeignInstance
+        // in joust/funds, …) is imported from there, merged with that module's other names; the contract's own types from
+        // its types module.
         var names = new ArrayList<String>();
-        for (String n : typeNames) if (Pattern.compile("\\b" + n + "\\b").matcher(code).find()) names.add(n);
+        var elsewhere = new java.util.TreeMap<String, List<String>>();
+        for (String n : typeNames) {
+            if (!Pattern.compile("\\b" + n + "\\b").matcher(code).find()) continue;
+            String module = b.typeModules() == null ? null : b.typeModules().get(n);
+            if (module != null && !module.equals(b.typesModule())) elsewhere.computeIfAbsent(module, x -> new ArrayList<>()).add(n);
+            else names.add(n);
+        }
+        var std = new LinkedHashMap<String, List<String>>();
+        std.put("aiken/builtin", List.of());
+        std.put("cardano/address", List.of("Script"));
+        std.put("cardano/assets", List.of("PolicyId"));
+        std.put("cardano/transaction", List.of("InlineDatum", "OutputReference", "Transaction"));
+        std.put("joust/auth", List.of());
+        std.put("joust/context", List.of("Ctx"));
+        std.put("joust/debug", List.of());
+        std.put("joust/instance", List.of());
+        std.put("joust/payout", List.of("Payout"));
+        std.put("joust/reads", List.of());
+        std.put(b.transitionsModule(), List.of());
+        for (var e : elsewhere.entrySet()) std.putIfAbsent(e.getKey(), List.of());
+        var lines = new ArrayList<String>();
+        for (var e : std.entrySet()) {
+            var candidates = new ArrayList<String>(e.getValue());
+            for (String n : elsewhere.getOrDefault(e.getKey(), List.of())) if (!candidates.contains(n)) candidates.add(n);
+            lines.add(use(e.getKey(), code, candidates));
+        }
         String alias = b.typesModule().substring(b.typesModule().lastIndexOf('/') + 1);
         boolean aliasUsed = Pattern.compile("\\b" + alias + "\\.").matcher(code).find();
         if (!names.isEmpty() || aliasUsed) {

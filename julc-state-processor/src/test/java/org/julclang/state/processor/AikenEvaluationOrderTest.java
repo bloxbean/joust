@@ -84,9 +84,14 @@ class AikenEvaluationOrderTest {
     }
 
     static Program load(Path out) throws Exception {
+        return load(out, "t.aiken.FeedValidator");
+    }
+
+    static Program load(Path out, String validator) throws Exception {
         try (var loader = new URLClassLoader(new java.net.URL[]{out.toUri().toURL()}, AikenEvaluationOrderTest.class.getClassLoader())) {
-            var script = ValidatorScripts.load(loader.loadClass("t.aiken.FeedValidator"));
-            return UplcFlatDecoder.decodeProgram(unwrapCbor(HexFormat.of().parseHex(script.getCborHex())));
+            // Unapplied: a parameterized validator's params are applied at evaluation (ValidatorTest.evaluate(p, params, ctx)).
+            String hex = ValidatorScripts.output(loader.loadClass(validator)).cborHex();
+            return UplcFlatDecoder.decodeProgram(unwrapCbor(HexFormat.of().parseHex(hex)));
         }
     }
 
