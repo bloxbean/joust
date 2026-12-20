@@ -72,6 +72,17 @@ final class D10 {
     private static final Pattern CONJUNCT = Pattern.compile("\\w+ (mint|spend|withdraw|publish|vote|propose)(:\\w+)? (.+)");
 
     /** The kind of a mutant id (F21.1). */
+    /**
+     * Whether {@code id} is named individually as a check no group can exist for (#234 D63): a listed equivalent of exactly
+     * this check, or {@code x}, its kind's exemption, when the kind is this one check (a support conjunct), with the entry's
+     * reason saying "no group can exist". An exemption of a kind with other instances (a #pay, a #send) relieves none.
+     */
+    static boolean noGroupCanExist(List<Equivalent> equivalents, String id, Exemption x, boolean m2) {
+        Equivalent q = equivalentIn(equivalents, id, m2);
+        if (q != null && q.reason().contains("no group can exist")) return true;
+        return x != null && x.kind().equals(id) && x.reason().contains("no group can exist");
+    }
+
     static String kind(String id) {
         Matcher r = REQUIRE.matcher(id);
         if (r.matches()) return r.group(1);
@@ -164,15 +175,21 @@ final class D10 {
             // (listed equivalents) included, not only the ones a trace or a unit test killed (#234 final pass D53).
             boolean weak = n[1] == 0 && n[2] + n[3] > 0;
             var inventory = all.stream().filter(id -> kind(id).equals(e.getKey())).toList();
+            // The instances that need a group (ADR-0026 r14/r15, #234 D63): every one but a check named individually, with its
+            // entry stating that no group can exist (a check that holds by construction, or one no validator calls: no
+            // vector refuses it, so none confirms it; rule 7's review). Named individually: a listed equivalent of exactly
+            // that check, or the exemption of a kind that is that one check (a support conjunct is its own kind). A kind's
+            // exemption never relieves another instance, whatever its reason says.
+            var needs = inventory.stream().filter(id -> !noGroupCanExist(EQUIVALENT, id, x, m2)).toList();
             // A kind is also killed by rule 4's pair (a transition mutant breaking the contract-code mask, refused with the
             // check and accepted without it, both halves confirmed): the pair is the kind's rule-1 kill. Membership of an
             // ordinary group is not: it confirms that mutant alone (#234 final pass D42).
             boolean paired = inventory.stream().anyMatch(pairKilled::contains);
-            boolean killed = n[1] > 0 || paired || (weak && confirmedMembers.containsAll(inventory));
+            boolean killed = n[1] > 0 || paired || (weak && !needs.isEmpty() && confirmedMembers.containsAll(needs));
             if (!killed && x == null) {
                 if (n[2] + n[3] == 0) problems.add("F21: the kind " + e.getKey() + " has no kill (" + n[0] + " mutants)");
                 else problems.add("rule 3: the kind " + e.getKey() + " is killed only by trace or boundary kills, and these of its mutants are"
-                        + " not confirmed members of a group killed by a verdict: " + inventory.stream().filter(id -> !confirmedMembers.contains(id)).toList());
+                        + " not confirmed members of a group killed by a verdict: " + needs.stream().filter(id -> !confirmedMembers.contains(id)).toList());
             }
             if (x != null && killed) problems.add("F22: the exemption of " + e.getKey() + " is stale: the kind is killed");
             if (x != null && x.why() == Exempt.REDECODE) {
@@ -186,21 +203,19 @@ final class D10 {
             if (x != null && x.why() == Exempt.DEAD) {
                 // A DEAD entry's group: one holding a mutant of the kind, killed by a verdict, every member confirmed.
                 var gs = GROUPS.stream().filter(g -> inScope(g.scope(), m2) && g.members().stream().anyMatch(mm -> kind(mm).equals(e.getKey()))).toList();
-                if (gs.isEmpty() && !x.reason().contains("no group can exist")) problems.add("DEAD " + e.getKey() + ": no group (rule 3)");
+                if (gs.isEmpty() && !needs.isEmpty()) problems.add("DEAD " + e.getKey() + ": no group (rule 3)");
                 for (var g : gs) {
                     if (!Boolean.TRUE.equals(groups.get(g.name())) || !confirmed.getOrDefault(g.name(), Set.of()).containsAll(g.members())) {
                         problems.add("DEAD " + e.getKey() + ": its group " + g.name() + " is not killed by a verdict with every member confirmed");
                     }
                 }
-                // ADR-0026 r14 (#234 V208): a DEAD exemption of a kind relieves no instance; each of its mutants, killed by a
-                // trace, a unit test or nothing, is a confirmed member of a group killed by a verdict (unless no group can
-                // exist, as the entry states).
-                if (!x.reason().contains("no group can exist")) {
-                    var alone = inventory.stream().filter(id -> !confirmedMembers.contains(id)).toList();
-                    if (!alone.isEmpty()) {
-                        problems.add("DEAD " + e.getKey() + ": these of its mutants are not confirmed members of a group killed by a verdict"
-                                + " (r14): " + alone);
-                    }
+                // ADR-0026 r14 (#234 V208, D63): a DEAD exemption of a kind relieves no instance; each of its mutants, killed by
+                // a trace, a unit test or nothing, is a confirmed member of a group killed by a verdict, unless that check is
+                // named individually as one no group can exist for ({@code needs}).
+                var alone = needs.stream().filter(id -> !confirmedMembers.contains(id)).toList();
+                if (!alone.isEmpty()) {
+                    problems.add("DEAD " + e.getKey() + ": these of its mutants are not confirmed members of a group killed by a verdict"
+                            + " (r14): " + alone);
                 }
             }
         }

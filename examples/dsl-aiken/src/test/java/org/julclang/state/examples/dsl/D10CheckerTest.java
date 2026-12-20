@@ -15,6 +15,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * to be confirmed one by one; one confirmed group member does not stand for the others. Only rule 4's pair (a check and
  * a transition mutant breaking its contract-code mask) counts as its kind's kill. D53: rule 3 covers every mutant of such a
  * kind, the surviving (listed-equivalent) ones included; V208 (ADR-0026 r14): a DEAD exemption of a kind relieves no instance.
+ * D63: only a check named individually (its own equivalent entry, or the exemption of a support conjunct, its own kind) whose
+ * entry states that no group can exist needs none.
  */
 class D10CheckerTest {
 
@@ -143,5 +145,54 @@ class D10CheckerTest {
         var half = runWithSurvivor(DEAD, groups, Map.of("pay-Alpha", true, "pay-Beta", true, "pay-Gamma", true),
                 Map.of("pay-Alpha", Set.of(A, LIB), "pay-Beta", Set.of(B), "pay-Gamma", Set.of(C, LIB)));
         assertTrue(half.stream().anyMatch(p -> p.startsWith("DEAD #pay: its group pay-Beta")), half.toString());
+    }
+
+    @Test
+    void aDeadKind_whoseReasonSaysNoGroupCanExistForOneInstance_stillNeedsThatInstanceConfirmed() {
+        // #234 D63, Codex's fixture: Alpha and Beta confirmed, Gamma surviving in no group, and the kind's exemption claims
+        // "no group can exist for Gamma". A kind's exemption names no instance: Gamma is reported.
+        var dead = List.of(new D10.Exemption("#pay", "M1", D10.Exempt.DEAD,
+                "masked by payout.paid on Alpha and Beta, no group can exist for Gamma", "ak:none#none"));
+        var problems = runWithSurvivor(dead, PAIRS, KILLED, CONFIRMED);
+        assertTrue(problems.stream().anyMatch(p -> p.startsWith("DEAD #pay: these of its mutants") && p.contains(C) && !p.contains(A) && !p.contains(B)),
+                problems.toString());
+        // Without groups at all the kind is not relieved either.
+        var none = runWithSurvivor(dead, List.of(), Map.of(), Map.of());
+        assertTrue(none.contains("DEAD #pay: no group (rule 3)"), none.toString());
+    }
+
+    @Test
+    void aSurvivorWhoseEntryStatesNoGroupCanExist_needsNoGroup_andOnlyThatOne() {
+        // A check named individually (its own equivalent entry) that holds by construction, the entry stating that no group
+        // can exist (rule 7's review): only that instance is relieved; the kind's other instances still need their groups.
+        var eq = List.of(new D10.Equivalent(C, "M1", "the amount is the literal 1 ADA, positive by construction: no group can exist",
+                List.of("ak:none#none")));
+        var all = List.of(A, B, C, LIB);
+        var ok = D10.problems(eq, List.of(), PAIRS, all, Set.of(), Set.of(A, B), Set.of(LIB), KILLED, CONFIRMED, Map.of(), false,
+                Path.of("."), new ArrayList<>());
+        assertTrue(ok.stream().noneMatch(p -> p.startsWith("rule 3:")), ok.toString());
+        var missing = D10.problems(eq, List.of(), List.of(PAIRS.get(0)), all, Set.of(), Set.of(A, B), Set.of(LIB), Map.of("pay-Alpha", true),
+                Map.of("pay-Alpha", Set.of(A, LIB)), Map.of(), false, Path.of("."), new ArrayList<>());
+        assertTrue(missing.stream().anyMatch(p -> p.startsWith("rule 3:") && p.contains(B) && !p.contains(C)), missing.toString());
+        var dead = D10.problems(eq, DEAD, List.of(PAIRS.get(0)), all, Set.of(), Set.of(A, B), Set.of(LIB), Map.of("pay-Alpha", true),
+                Map.of("pay-Alpha", Set.of(A, LIB)), Map.of(), false, Path.of("."), new ArrayList<>());
+        assertTrue(dead.stream().anyMatch(p -> p.startsWith("DEAD #pay: these of its mutants") && p.contains(B) && !p.contains(C)), dead.toString());
+    }
+
+    @Test
+    void aSupportConjunctsOwnExemption_namesThatOneCheck() {
+        // A support-library conjunct is its own kind: its DEAD exemption names exactly that check, so a reason stating that no
+        // group can exist (a function no validator calls) relieves it; the same reason without that statement does not.
+        String helper = "instance.is_key_credential: credential_tag(credential) == 0";
+        var all = List.of(helper);
+        var named = List.of(new D10.Exemption(helper, "M1", D10.Exempt.DEAD, "no validator calls the function, so no group can exist",
+                "ak:none#none"));
+        var ok = D10.problems(List.of(), named, List.of(), all, Set.of(), Set.of(), Set.of(helper), Map.of(), Map.of(), Map.of(), false,
+                Path.of("."), new ArrayList<>());
+        assertTrue(ok.stream().noneMatch(p -> p.startsWith("DEAD") || p.startsWith("rule 3:")), ok.toString());
+        var unnamed = List.of(new D10.Exemption(helper, "M1", D10.Exempt.DEAD, "no validator calls the function", "ak:none#none"));
+        var bad = D10.problems(List.of(), unnamed, List.of(), all, Set.of(), Set.of(), Set.of(helper), Map.of(), Map.of(), Map.of(), false,
+                Path.of("."), new ArrayList<>());
+        assertTrue(bad.contains("DEAD " + helper + ": no group (rule 3)"), bad.toString());
     }
 }

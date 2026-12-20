@@ -5,6 +5,7 @@ import org.julclang.core.PlutusData;
 import org.julclang.core.Program;
 import org.julclang.core.flat.UplcFlatDecoder;
 import org.julclang.state.runtime.ContractSpec;
+import org.julclang.state.runtime.ScriptPairing;
 import org.julclang.state.runtime.StateContractHandle;
 import org.julclang.state.testkit.RawContexts;
 import org.julclang.state.testkit.ScriptContexts;
@@ -129,6 +130,22 @@ final class AikenLeg {
 
     private static final Map<String, Script> SCRIPTS = new ConcurrentHashMap<>();
 
+    /**
+     * #234 D65 (ADR-0026 D6): the Aiken description {@code descriptionJson} of {@code contract} paired with the unapplied
+     * script {@code cborHex} the leg loads ({@link ScriptPairing#check}): the description names the Aiken backend and the
+     * script's hash. Returns that hash; a JuLC description, a missing or malformed hash, or another script's is refused.
+     */
+    static String pairedHash(String contract, String descriptionJson, String cborHex) throws IOException {
+        var x = new ObjectMapper().readTree(descriptionJson).path("x-joust");
+        var o = ScriptPairing.onchain(contract, x.isMissingNode() ? null : x);
+        if (!ContractSpec.AIKEN.equals(o.backend())) {
+            throw new IllegalStateException(contract + ": the leg's description is not the Aiken build's (no x-joust.onchain): "
+                    + descriptionFile(contract));
+        }
+        ScriptPairing.check(contract, x, cborHex);
+        return o.scriptHash();
+    }
+
     static boolean on() {
         return CLASSES != null && !CLASSES.isBlank();
     }
@@ -190,8 +207,11 @@ final class AikenLeg {
         return SCRIPTS.computeIfAbsent(key, k -> {
             try {
                 String cborHex = new ObjectMapper().readTree(Files.readString(scriptFile(spec.name()))).get("cborHex").asText();
+                // #234 D65: the hand-off's script paired with the Aiken description the leg's coverage reads, before any
+                // params or caching; the spec then carries the description's hash (StateContractHandle checks it again).
+                String hash = pairedHash(spec.name(), Files.readString(descriptionFile(spec.name())), cborHex);
                 var aikenSpec = new ContractSpec<>(spec.name(), spec.validatorClass(), spec.stateClass(), spec.minAda(), spec.maxDatumBytes(),
-                        spec.maxValidityMs(), spec.stakeSelf(), cborHex, spec.mapFields(), spec.keyed());
+                        spec.maxValidityMs(), spec.stakeSelf(), cborHex, spec.mapFields(), spec.keyed()).scriptHash(hash);
                 var s = StateContractHandle.scriptFor(aikenSpec, params);
                 return new Script(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(s.getCborHex()))), s.getScriptHash());
             } catch (IOException e) {
