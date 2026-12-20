@@ -99,6 +99,112 @@ class AikenEmittedMigrateTest {
         }
     }
 
+    /**
+     * #244 r4 C45 and V111 (ADR-0026 r15): the successor held canonical (CounterV2's state of ADMIN, count 4), the prior
+     * alone varied, one position per row, in both builds. Each row is one of:
+     * <ul>
+     *   <li>the same verdict and traces from both (an {@code #old:} key on both sides counted);</li>
+     *   <li>crossed class 2 on a migrate's prior state (D12's I8, r15): JuLC refuses with a key (its {@code #old:} entry
+     *   check, or shapeOk), Aiken's typed {@code expect prior__} refuses first, untraced;</li>
+     *   <li>refuse-more item 6: an ill-typed field the migrate never reads (the successor an integer), accepted by JuLC,
+     *   refused by Aiken untraced.</li>
+     * </ul>
+     * Any other difference fails, and so does any {@code #old:} trace from Aiken that JuLC does not give (r15 withdrew the
+     * {@code #old:} exception).
+     */
+    @Test
+    void thePriorAloneVaried_theSuccessorCanonical_sameVerdictsAndTraces() {
+        var rows = new LinkedHashMap<String, PlutusData>();
+        PlutusData empty = b(new byte[0]);
+        rows.put("admin 27 bytes", PlutusData.constr(0, b(AikenEvaluationOrderTest.fill(27, 0x0A)), empty, i(4)));
+        rows.put("admin 29 bytes", PlutusData.constr(0, b(AikenEvaluationOrderTest.fill(29, 0x0A)), empty, i(4)));
+        rows.put("admin empty", PlutusData.constr(0, empty, empty, i(4)));
+        rows.put("admin an integer", PlutusData.constr(0, i(1), empty, i(4)));
+        rows.put("admin a list", PlutusData.constr(0, PlutusData.list(b(ADMIN)), empty, i(4)));
+        rows.put("successor 27 bytes", PlutusData.constr(0, b(ADMIN), b(AikenEvaluationOrderTest.fill(27, 0x0B)), i(4)));
+        rows.put("successor 28 bytes", PlutusData.constr(0, b(ADMIN), b(AikenEvaluationOrderTest.fill(28, 0x0B)), i(4)));
+        rows.put("successor an integer", PlutusData.constr(0, b(ADMIN), i(0), i(4)));
+        rows.put("count bytes", PlutusData.constr(0, b(ADMIN), empty, b(new byte[]{4})));
+        rows.put("count another", PlutusData.constr(0, b(ADMIN), empty, i(5)));
+        rows.put("the first field dropped", PlutusData.constr(0, empty, i(4)));
+        rows.put("the last field dropped", PlutusData.constr(0, b(ADMIN), empty));
+        rows.put("a field more", PlutusData.constr(0, b(ADMIN), empty, i(4), i(0)));
+        rows.put("constructor 1", PlutusData.constr(1, b(ADMIN), empty, i(4)));
+        rows.put("not a constructor", i(0));
+        var refuseMore = java.util.Set.of("successor an integer");
+        int old = 0, crossed = 0;
+        for (var built : List.of(traced, quiet)) {
+            String build = built == traced ? "traced" : "default";
+            for (var e : rows.entrySet()) {
+                TxOut p = prior(e.getValue());
+                PlutusData ctx = adopt(PlutusData.constr(2, ref(SEED)), p, 1, -1, adopted(v2(b(ADMIN), 4), IN), ADMIN);
+                Pair r = run(built, ctx);
+                String both = e.getKey() + " (" + build + "): JuLC " + r.julc() + " / Aiken " + r.aiken();
+                assertFalse(r.aiken().traces().stream().anyMatch(t -> t.startsWith("#old:")) && !r.aiken().traces().equals(r.julc().traces()),
+                        "an #old: trace from Aiken alone: " + both);
+                if (refuseMore.contains(e.getKey())) {
+                    assertTrue(r.julc().isSuccess(), both);
+                    assertTrue(!r.aiken().isSuccess() && r.aiken().traces().isEmpty(), both);
+                    System.out.println("[C45] " + build + ", prior " + e.getKey() + ": JuLC accepts, Aiken refuses untraced (refuse-more 6)");
+                    continue;
+                }
+                assertEquals(r.julc().isSuccess(), r.aiken().isSuccess(), both);
+                if (!r.julc().traces().equals(r.aiken().traces())) {
+                    assertTrue(!r.julc().isSuccess() && !r.julc().traces().isEmpty() && r.aiken().traces().isEmpty(), "not crossed class 2: " + both);
+                    crossed++;
+                    System.out.println("[C45] " + build + ", prior " + e.getKey() + ": crossed class 2, JuLC " + r.julc().traces() + " / Aiken []");
+                    continue;
+                }
+                if (r.julc().traces().stream().anyMatch(t -> t.startsWith("#old:"))) old++;
+                System.out.println("[C45] " + build + ", prior " + e.getKey() + ": " + r.julc().isSuccess() + r.julc().traces());
+            }
+        }
+        System.out.println("[C45] rows tracing an #old: key (the same on both sides): " + old + "; crossed class 2: " + crossed);
+    }
+
+    /**
+     * #244 r4 V111 (ADR-0026 r15, the crossed class-2 case named for a migrate's prior state): the prior with its first
+     * field dropped ({@code [B "", I 4]}): JuLC refuses with its entry check's {@code #old:mint2.1}, in both builds; Aiken's
+     * typed {@code expect prior__} refuses first, untraced. The control: the well-typed prior, accepted by both.
+     */
+    @Test
+    void aPriorWithItsFirstFieldDropped_julcOldKey_aikenUntraced() {
+        PlutusData dropped = adopt(PlutusData.constr(2, ref(SEED)), prior(PlutusData.constr(0, b(new byte[0]), i(4))), 1, -1,
+                adopted(v2(b(ADMIN), 4), IN), ADMIN);
+        for (var built : List.of(traced, quiet)) {
+            Pair control = run(built, adopting(b(ADMIN)));
+            assertTrue(control.julc().isSuccess() && control.aiken().isSuccess(), "the control: JuLC " + control.julc() + " / Aiken " + control.aiken());
+            assertEquals(control.julc().traces(), control.aiken().traces());
+            Pair p = run(built, dropped);
+            assertFalse(p.julc().isSuccess(), "JuLC: " + p.julc());
+            assertFalse(p.aiken().isSuccess(), "Aiken: " + p.aiken());
+            assertEquals(List.of("#old:mint2.1"), p.julc().traces(), "JuLC: " + p.julc());
+            assertEquals(List.of(), p.aiken().traces(), "Aiken: " + p.aiken());
+            System.out.println("[V111] the first field dropped (" + (built == traced ? "traced" : "default") + "): JuLC " + p.julc().traces() + " / Aiken []");
+        }
+    }
+
+    /**
+     * #244 r4 V109: CounterV2's adopt, the prior holding no 32-byte token of the previous policy at an address that is not a
+     * constructor: JuLC answers priorOk False before reading the address, and so does the Aiken arm now. Both builds.
+     */
+    @Test
+    void aPriorWithoutAnInstanceToken_atNoAddress_failsPriorOkFirst() {
+        for (var built : List.of(traced, quiet)) {
+            for (byte[] name : AikenMigrationEvaluationTest.SHORT_NAMES) {
+                PlutusData ctx = adopt(PlutusData.constr(2, ref(SEED)), AikenOwnedEvaluationTest.at(ELDER, name, v1(b(ADMIN), 4), IN), 1, -1,
+                        adopted(v2(b(ADMIN), 4), IN), ADMIN);
+                for (PlutusData address : AikenMigrationEvaluationTest.NOT_ADDRESSES) {
+                    Pair p = run(built, AikenMigrationEvaluationTest.withInputAddress(ctx, 0, address));
+                    assertFalse(p.julc().isSuccess(), "JuLC: " + p.julc());
+                    assertFalse(p.aiken().isSuccess(), "Aiken: " + p.aiken());
+                    assertEquals(built == traced ? List.of("adopt: priorOk") : List.of(), p.julc().traces(), "JuLC: " + p.julc());
+                    assertEquals(p.julc().traces(), p.aiken().traces(), "Aiken: " + p.aiken());
+                }
+            }
+        }
+    }
+
     @Test
     void anIllTypedPrior_isRefusedByBoth_withTheSameTraces() {
         PlutusData ctx = adopting(i(1));

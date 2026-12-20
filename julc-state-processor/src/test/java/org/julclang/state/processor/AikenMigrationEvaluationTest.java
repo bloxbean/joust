@@ -62,6 +62,7 @@ class AikenMigrationEvaluationTest {
 
     static Program elderJulc, elderAiken, heirJulc, heirAiken, drifterJulc, drifterAiken, settlerJulc, settlerAiken;
     static long elderMinAda, heirMinAda;
+    static Program heirJulcQuiet, heirAikenQuiet;
 
     @BeforeAll
     static void build() throws Exception {
@@ -83,6 +84,14 @@ class AikenMigrationEvaluationTest {
         assertTrue(r.success(), r.errors().toString());
         elderJulc = AikenEvaluationOrderTest.load(r.out(), "t.aiken.ElderValidator");
         heirJulc = AikenEvaluationOrderTest.load(r.out(), "t.aiken.HeirValidator");
+        // The default builds of Heir (#244 r4 V109: the adopt arm's order pinned with traces off too).
+        var heirQuiet = AikenBackendEndToEndTest.buildWith("heir", false, "elder");
+        assertTrue(heirQuiet.result().success(), heirQuiet.result().errors().toString());
+        AikenBackendEndToEndTest.assertCheckParity(heirQuiet, "Heir", false, "elder");
+        heirAikenQuiet = AikenEvaluationOrderTest.loadAiken(heirQuiet.result().out(), "t.aiken.HeirValidator");
+        var rq = AikenTestSupport.compile(sources, List.of("-Ajulc.blueprint=false"), List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
+        assertTrue(rq.success(), rq.errors().toString());
+        heirJulcQuiet = AikenEvaluationOrderTest.load(rq.out(), "t.aiken.HeirValidator");
 
         drifter = AikenBackendEndToEndTest.build("drifter", true);
         assertTrue(drifter.result().success(), drifter.result().errors().toString());
@@ -114,12 +123,10 @@ class AikenMigrationEvaluationTest {
         var scope = AikenMutants.arms("mint:Adopt", "spend:Upgrade").or(p -> p.equals("mint:CreateInstance: seedNotPrior"));
         // ADR r12: each spend's instance-kind guard, killed by a spend whose state token is 29 bytes (an object's length):
         // Elder's upgrade, Heir's bump, Drifter's upgrade, Settler's increment.
-        AikenMutants.assertKinds(elder, "Elder", true, AikenMutants.vectors(elderAiken), java.util.Set.of("kind:spend: kind.instance"), java.util.Set.of(), List.of());
-        AikenMutants.assertKinds(heir, "Heir", true, AikenMutants.vectors(heirAiken), java.util.Set.of("kind:spend: kind.instance"),
-                java.util.Set.of(), List.of(), "elder");
-        AikenMutants.assertKinds(drifter, "Drifter", true, AikenMutants.vectors(drifterAiken), java.util.Set.of("kind:spend: kind.instance"), java.util.Set.of(), List.of());
-        AikenMutants.assertKinds(settler, "Settler", true, AikenMutants.vectors(settlerAiken), java.util.Set.of("kind:spend: kind.instance"),
-                java.util.Set.of(), List.of(), "drifter");
+        AikenMutants.assertKinds(elder, "Elder", true, AikenMutants.vectors(elderAiken), java.util.Map.of(), List.of());
+        AikenMutants.assertKinds(heir, "Heir", true, AikenMutants.vectors(heirAiken), java.util.Map.of(), List.of(), "elder");
+        AikenMutants.assertKinds(drifter, "Drifter", true, AikenMutants.vectors(drifterAiken), java.util.Map.of(), List.of());
+        AikenMutants.assertKinds(settler, "Settler", true, AikenMutants.vectors(settlerAiken), java.util.Map.of(), List.of(), "drifter");
         AikenMutants.assertKilled(heir, "Heir", true, AikenMutants.vectors(heirAiken), java.util.Set.of("mint:CreateInstance: seedNotPrior"), "elder");
         AikenMutants.assertKilled(settler, "Settler", true, AikenMutants.vectors(settlerAiken), java.util.Set.of("mint:CreateInstance: seedNotPrior"),
                 "drifter");
@@ -275,36 +282,103 @@ class AikenMigrationEvaluationTest {
         else refused(heirJulc, heirAiken, heirParams(needed), adopt(redeemer, prior, mint, burn, out, signer), trace);
     }
 
+    /** Quorum params of {@code previous}, malformed at one position per row (#244 r3 V105, r4 C41 and V105). */
+    static java.util.LinkedHashMap<String, PlutusData> malformedQuorums(byte[] previous) {
+        byte[] short27 = AikenEvaluationOrderTest.fill(27, 0x12);
+        var rows = new java.util.LinkedHashMap<String, PlutusData>();
+        rows.put("a key an integer", PlutusData.constr(0, b(previous), PlutusData.list(b(K1), i(0)), i(1)));
+        rows.put("a key of 27 bytes", PlutusData.constr(0, b(previous), PlutusData.list(b(K1), b(short27)), i(1)));
+        rows.put("a key of 27 bytes, then an integer", PlutusData.constr(0, b(previous), PlutusData.list(b(short27), i(0)), i(1)));
+        rows.put("a key of 33 bytes, then Constr 0 []", PlutusData.constr(0, b(previous),
+                PlutusData.list(b(AikenEvaluationOrderTest.fill(33, 0x12)), PlutusData.constr(0)), i(1)));
+        rows.put("the keys descending, then an integer", PlutusData.constr(0, b(previous), PlutusData.list(b(K2), b(K1), i(0)), i(1)));
+        rows.put("the keys descending", PlutusData.constr(0, b(previous), PlutusData.list(b(K2), b(K1)), i(1)));
+        rows.put("a key twice", PlutusData.constr(0, b(previous), PlutusData.list(b(K1), b(K1)), i(1)));
+        rows.put("the quorum zero", PlutusData.constr(0, b(previous), PlutusData.list(b(K1), b(K2)), i(0)));
+        rows.put("the quorum above the keys", PlutusData.constr(0, b(previous), PlutusData.list(b(K1), b(K2)), i(3)));
+        rows.put("the keys not a list", PlutusData.constr(0, b(previous), i(0), i(1)));
+        return rows;
+    }
+
     /**
-     * #244 r3 V105 (Fable): the params-at-create I8 entry, at an adoption. Heir's params with a malformed quorum, one position
-     * per row: both refuse; where the traces differ, JuLC fails untraced (its paramsQuorum reads the keys) and Aiken answers
-     * with the adopt arm's key (the I8 entry, to be named for adopt as for create). The rows and their traces are printed.
+     * #244 r3 V105, r4 C41 and V105: Heir's and Settler's params with a malformed quorum, one position per row, at an
+     * adoption and at a creation: both refuse with the same traces. A short key then an ill-typed one ({@code [B(27), I(0)]},
+     * {@code [B(33), Constr 0 []]}): JuLC's quorumWellFormed reads every key and fails on the ill-typed one, untraced;
+     * Aiken's quorum_well_formed (joust/auth, shared by every create and adopt arm) reads every key too (before r5 it stopped
+     * at the short key and answered {@code adopt: paramsQuorum_0}).
      */
     @Test
-    void adopt_paramsWithAMalformedQuorum_theParamsAtCreateEntry() {
+    void adoptAndCreate_paramsWithAMalformedQuorum_sameVerdictsAndTraces() {
         TxOut p = prior(elderState(HEIR, 3));
         TxOut good = adopted(heirState(ADMIN, 3, 5), IN);
-        PlutusData ctx = adopt(adoptRedeemer(5, ADMIN), p, 1, -1, good, ADMIN);
-        var rows = new java.util.LinkedHashMap<String, PlutusData>();
-        rows.put("a key an integer", PlutusData.constr(0, b(ELDER), PlutusData.list(b(K1), i(0)), i(1)));
-        rows.put("a key of 27 bytes", PlutusData.constr(0, b(ELDER), PlutusData.list(b(K1), b(AikenEvaluationOrderTest.fill(27, 0x12))), i(1)));
-        rows.put("the keys descending", PlutusData.constr(0, b(ELDER), PlutusData.list(b(K2), b(K1)), i(1)));
-        rows.put("a key twice", PlutusData.constr(0, b(ELDER), PlutusData.list(b(K1), b(K1)), i(1)));
-        rows.put("the quorum zero", PlutusData.constr(0, b(ELDER), PlutusData.list(b(K1), b(K2)), i(0)));
-        rows.put("the keys not a list", PlutusData.constr(0, b(ELDER), i(0), i(1)));
-        int differ = 0;
-        for (var e : rows.entrySet()) {
-            EvalResult j = AikenRawContextGate.evaluate(heirJulc, e.getValue(), ctx), a = AikenRawContextGate.evaluate(heirAiken, e.getValue(), ctx);
-            System.out.println("[V105] adopt, " + e.getKey() + ": JuLC " + j.isSuccess() + j.traces() + " / Aiken " + a.isSuccess() + a.traces());
-            assertFalse(j.isSuccess(), e.getKey() + ": JuLC " + j);
-            assertFalse(a.isSuccess(), e.getKey() + ": Aiken " + a);
-            if (!j.traces().equals(a.traces())) {
-                differ++;
-                assertEquals(List.of(), j.traces(), e.getKey());
-                assertEquals(List.of("adopt: paramsQuorum_0"), a.traces(), e.getKey());
+        PlutusData adoption = adopt(adoptRedeemer(5, ADMIN), p, 1, -1, good, ADMIN);
+        TxOut funds = new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(20_000_000)), new OutputDatum.NoOutputDatum(), Optional.empty());
+        PlutusData creation = create(funds, ADMIN);
+        same(heirJulc, heirAiken, heirParams(1), adoption, true, true);
+        same(heirJulc, heirAiken, heirParams(1), creation, true, true);
+        for (var e : malformedQuorums(ELDER).entrySet()) {
+            EvalResult ja = same(heirJulc, heirAiken, e.getValue(), adoption, false, true);
+            EvalResult jc = same(heirJulc, heirAiken, e.getValue(), creation, false, true);
+            System.out.println("[C41] Heir, " + e.getKey() + ": adopt " + ja.traces() + ", create " + jc.traces());
+        }
+        PlutusData settled = settle(stakedAt(DRIFTER, PRIOR_ID, elderState(SETTLER, 3), IN), -1,
+                stakedAt(SETTLER, SETTLED_ID, PlutusData.constr(0, b(ADMIN), i(3)), IN));
+        PlutusData settlerCreation = settlerCreate(funds);
+        same(settlerJulc, settlerAiken, SETTLER_PARAMS, settled, true, true);
+        same(settlerJulc, settlerAiken, SETTLER_PARAMS, settlerCreation, true, true);
+        for (var e : malformedQuorums(DRIFTER).entrySet()) {
+            EvalResult ja = same(settlerJulc, settlerAiken, e.getValue(), settled, false, true);
+            EvalResult jc = same(settlerJulc, settlerAiken, e.getValue(), settlerCreation, false, true);
+            System.out.println("[C41] Settler, " + e.getKey() + ": adopt " + ja.traces() + ", create " + jc.traces());
+        }
+    }
+
+    /** {@code ctx} with input {@code i}'s address replaced by {@code address}. */
+    static PlutusData withInputAddress(PlutusData ctx, int i, PlutusData address) {
+        var info = AikenLedgerValueParityTest.txInfo(ctx);
+        var ins = (PlutusData.ListData) info.fields().get(0);
+        var in = AikenLedgerValueParityTest.constr(ins.items().get(i));
+        var out = AikenLedgerValueParityTest.constr(in.fields().get(1));
+        var items = new ArrayList<PlutusData>(ins.items());
+        items.set(i, AikenLedgerValueParityTest.with(in, 1, AikenLedgerValueParityTest.with(out, 0, address)));
+        return AikenLedgerValueParityTest.withTxInfo(ctx, AikenLedgerValueParityTest.with(info, 0, new PlutusData.ListData(items)));
+    }
+
+    /** Prior token names that are no instance's (27 and 28 bytes), and addresses that are not a constructor. */
+    static final List<byte[]> SHORT_NAMES = List.of(AikenEvaluationOrderTest.fill(27, 0x1E), AikenEvaluationOrderTest.fill(28, 0x1E));
+    static final List<PlutusData> NOT_ADDRESSES = List.of(i(0), b(new byte[0]));
+
+    /**
+     * #244 r4 V109: adopt's priorOk reads the prior's address only behind its length test, as JuLC's {@code &&} does. The
+     * prior holds no 32-byte token of the previous policy and its address is not a constructor: JuLC answers priorOk
+     * False without reading the address ({@code adopt: priorOk} traced); the Aiken arm read the credential first and failed
+     * untraced. Heir in both builds, Settler traced (CounterV2's emitted migrate: AikenEmittedMigrateTest), each with its
+     * control (the same transaction with the address kept) accepted by both.
+     */
+    @Test
+    void adopt_aPriorWithoutAnInstanceToken_atNoAddress_failsPriorOkFirst() {
+        TxOut good = adopted(heirState(ADMIN, 3, 5), IN);
+        for (boolean traced : new boolean[]{true, false}) {
+            Program jp = traced ? heirJulc : heirJulcQuiet, ap = traced ? heirAiken : heirAikenQuiet;
+            same(jp, ap, heirParams(1), adopt(adoptRedeemer(5, ADMIN), prior(elderState(HEIR, 3)), 1, -1, good, ADMIN), true, true);
+            for (byte[] name : SHORT_NAMES) {
+                PlutusData ctx = adopt(adoptRedeemer(5, ADMIN), at(ELDER, name, elderState(HEIR, 3), IN), 1, -1, good, ADMIN);
+                for (PlutusData address : NOT_ADDRESSES) {
+                    EvalResult j = same(jp, ap, heirParams(1), withInputAddress(ctx, 0, address), false, true);
+                    assertEquals(traced ? List.of("adopt: priorOk") : List.of(), j.traces(), "Heir, " + name.length + " bytes at " + address);
+                }
             }
         }
-        System.out.println("[V105] adopt: " + differ + " of " + rows.size() + " rows differ in their traces");
+        PlutusData adopted = PlutusData.constr(0, b(ADMIN), i(3));
+        same(settlerJulc, settlerAiken, SETTLER_PARAMS, settle(stakedAt(DRIFTER, PRIOR_ID, elderState(SETTLER, 3), IN), -1,
+                stakedAt(SETTLER, SETTLED_ID, adopted, IN)), true, true);
+        for (byte[] name : SHORT_NAMES) {
+            PlutusData ctx = settle(stakedAt(DRIFTER, name, elderState(SETTLER, 3), IN), -1, stakedAt(SETTLER, SETTLED_ID, adopted, IN));
+            for (PlutusData address : NOT_ADDRESSES) {
+                EvalResult j = same(settlerJulc, settlerAiken, SETTLER_PARAMS, withInputAddress(ctx, 0, address), false, true);
+                assertEquals(List.of("adopt: priorOk"), j.traces(), "Settler, " + name.length + " bytes at " + address);
+            }
+        }
     }
 
     @Test
@@ -596,12 +670,17 @@ class AikenMigrationEvaluationTest {
     @Test
     void settlerCreate_assetAware_neverSpendsADrifter() {
         TxOut funds = new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(20_000_000)), new OutputDatum.NoOutputDatum(), Optional.empty());
-        java.util.function.Function<TxOut, PlutusData> create = seed -> ScriptContextTestBuilder.minting(new PolicyId(SETTLER))
-                .redeemer(PlutusData.constr(0, ref(SEED), ctx(ADMIN, 0, 0))).validRange(window()).input(new TxInInfo(SEED, seed))
-                .mint(token(SETTLER, SETTLED_ID, 1)).output(stakedAt(SETTLER, SETTLED_ID, PlutusData.constr(0, b(ADMIN), i(0)), settlerMinAda))
-                .signer(new PubKeyHash(ADMIN)).buildPlutusData();
+        java.util.function.Function<TxOut, PlutusData> create = AikenMigrationEvaluationTest::settlerCreate;
         same(settlerJulc, settlerAiken, SETTLER_PARAMS, create.apply(funds), true, true);
         refused(settlerJulc, settlerAiken, SETTLER_PARAMS, create.apply(stakedAt(DRIFTER, PRIOR_ID, elderState(SETTLER, 3), IN)),
                 "create: seedNotPrior");
+    }
+
+    /** Settler's CreateInstance at SEED ({@code seed}), by ADMIN. */
+    static PlutusData settlerCreate(TxOut seed) {
+        return ScriptContextTestBuilder.minting(new PolicyId(SETTLER))
+                .redeemer(PlutusData.constr(0, ref(SEED), ctx(ADMIN, 0, 0))).validRange(window()).input(new TxInInfo(SEED, seed))
+                .mint(token(SETTLER, SETTLED_ID, 1)).output(stakedAt(SETTLER, SETTLED_ID, PlutusData.constr(0, b(ADMIN), i(0)), settlerMinAda))
+                .signer(new PubKeyHash(ADMIN)).buildPlutusData();
     }
 }

@@ -1046,6 +1046,12 @@ public final class AikenValidatorGenerator {
                     .append("/// one builtin, as the JuLC validator computes its locals (I8 order).\n")
                     .append("fn j__bool(b: Bool) -> Bool {\n  builtin.if_then_else(b, True, True)\n}\n\n");
         }
+        if (used.contains("j__prior_credential")) {
+            consts.append("/// The credential of a migrate's prior output: its address's field 0, read by position (the address's tag unread),\n")
+                    .append("/// as JuLC's AddressLib reads prior.address() behind priorOk's length test.\n")
+                    .append("fn j__prior_credential(o: Output) -> Data {\n  let address: Data = o.address\n")
+                    .append("  builtin.head_list(builtin.snd_pair(builtin.un_constr_data(address)))\n}\n\n");
+        }
         if (used.contains("j__seq")) {
             consts.append("/// True, after `x` is evaluated: a binding expected with it is computed where it is written, at a constant cost\n")
                     .append("/// (the value is wrapped as Data, never walked), as the JuLC validator computes its locals (I8 order).\n")
@@ -2059,11 +2065,11 @@ public final class AikenValidatorGenerator {
         // JuLC's priorOk: length, then AddressLib.isScriptAddress && credentialHash == previous on the credential's data
         // (its switch: another tag or a missing or non-bytes hash fails, extra fields are not read); a local computed in
         // order, before the prior datum is read.
-        // The credential is the address's field 0, read by position (the address's tag unread), as JuLC's accessor reads it.
-        a.stmts.add("let prior_address__: Data = prior_out__.address");
-        a.stmts.add("let prior_credential__ = builtin.head_list(builtin.snd_pair(builtin.un_constr_data(prior_address__)))");
+        // The credential is the address's field 0, read by position (the address's tag unread), as JuLC's accessor reads it,
+        // and only behind the length test, as JuLC's `&&` reads prior.address() (#244 r4 V109).
+        used.add("j__prior_credential");
         a.conj(recordedCheck(ADOPT, "check:priorOk"), "builtin.length_of_bytearray(prior_id__) == 32 && j__ledger.credential_is_script("
-                + "prior_credential__) && j__ledger.credential_hash(prior_credential__) == previous__", true);
+                + "j__prior_credential(prior_out__)) && j__ledger.credential_hash(j__prior_credential(prior_out__)) == previous__", true);
         a.bind("prior_data__", "Data", "instance.inline_datum(prior_out__)");
         // As JuLC's Builtins.constrTag: data that is not a constructor fails rather than answering False.
         a.conj(recordedCheck(ADOPT, "check:shapeOk"), "builtin.fst_pair(builtin.un_constr_data(prior_data__)) == 0 && purposes.field_count("

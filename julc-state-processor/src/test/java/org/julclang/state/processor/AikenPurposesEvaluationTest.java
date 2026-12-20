@@ -80,7 +80,7 @@ class AikenPurposesEvaluationTest {
                 "purpose:WITHDRAW: ok__4"));
         AikenMutants.assertNoSurvivor(built, "Staked", true, AikenMutants.vectors(aiken), p -> true, listed);
         // ADR r12: the spend's instance kind, killed by a deposit with its state token 29 bytes long (aTokenOfAnotherKind_isRefused).
-        AikenMutants.assertKinds(built, "Staked", true, AikenMutants.vectors(aiken), java.util.Set.of("kind:spend: kind.instance"), java.util.Set.of(), List.of());
+        AikenMutants.assertKinds(built, "Staked", true, AikenMutants.vectors(aiken), java.util.Map.of(), List.of());
         // The create's datumFits is one conjunct with the datum's equality since #238 r9 (C29: JuLC's one datumOk local),
         // killed alone by any wrong datum; its size half is no separate mutation point (it was DEAD, F24).
         // F33: the contract code mutated: collect leaving a lovelace unallocated is refused by allocated, accepted without it.
@@ -326,6 +326,27 @@ class AikenPurposesEvaluationTest {
         refused(voting(drep(), true, actionId(1), YES, actionId(2), ABSTAIN), "no abstention");
         // Whatever JuLC's loop does after a false answer, Aiken does the same: same verdict, same traces.
         same(voting(drep(), true, actionId(1), NO, actionId(2), ABSTAIN), false);
+    }
+
+    /**
+     * #244 r4 V111 (ADR-0026 r15, class 4 covers each vote of this voter's entries): a vote with a field more ({@code Constr 1
+     * [I 0]}), first or second. The ledger builds every vote as a bare constructor (transVote), so the shape is unreachable
+     * on-chain. JuLC reads the vote's tag only and accepts; Aiken decodes it with its type and refuses, untraced (refuse-more,
+     * class 4). The control (the same votes well formed) is accepted by both.
+     */
+    @Test
+    void vote_aVoteWithAFieldMore_firstOrSecond_isRefusedByAikenAlone() {
+        PlutusData more = PlutusData.constr(1, i(0));
+        same(voting(drep(), true, actionId(1), YES, actionId(2), YES), true);
+        var rows = new java.util.LinkedHashMap<String, PlutusData>();
+        rows.put("the first vote with a field more", voting(drep(), true, actionId(1), more, actionId(2), YES));
+        rows.put("the second vote with a field more", voting(drep(), true, actionId(1), YES, actionId(2), more));
+        for (var e : rows.entrySet()) {
+            EvalResult j = AikenRawContextGate.evaluate(julc, PARAMS, e.getValue()), a = AikenRawContextGate.evaluate(aiken, PARAMS, e.getValue());
+            assertTrue(j.isSuccess(), e.getKey() + ": JuLC " + j);
+            assertTrue(!a.isSuccess() && a.traces().isEmpty(), e.getKey() + ": Aiken " + a);
+            System.out.println("[V111] " + e.getKey() + ": JuLC accepts, Aiken refuses untraced (refuse-more, class 4)");
+        }
     }
 
     @Test
