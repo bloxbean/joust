@@ -499,7 +499,8 @@ the transition alone):
 3. **The checked inputs** (§4): a withdrawal's arguments.
 4. **The body.** A withdraw handler's only effect is `send` (JSC1319) and it has no value (JSC1340); the others evaluate
    to a Bool and have no effects (JSC1341).
-5. **The decision**: a withdrawal's sends each hold a positive quantity of lovelace only, and they total exactly the amount
+5. **The decision**: a withdrawal's sends each hold only the entry *(empty, empty)*, with a positive quantity (a token
+   *(empty, t)* with `t` non-empty is not lovelace, §1.3, and refuses), and they total exactly the amount
    (`purpose:withdraw`, I37: the rewards allocated entirely, each send claimed by the contract's reward reference
    on-chain; review C1: no send may cancel another's excess); a certify or propose
    handler that is false refuses (`purpose:certify`, `purpose:propose`); a vote handler refuses at the first vote it does
@@ -943,8 +944,8 @@ bytes, and `t` is not a reserved token name (§5.5). Then the call's **net mint*
 
 ### 5.3 Accepted assets
 
-`accept(v)` evaluates `v` and fails when `v` holds lovelace, a quantity that is not positive, or a reserved token name
-under the own policy. Otherwise the sum of what the call accepted (a value, empty at first) gains `v`; it fails when a
+`accept(v)` evaluates `v` and fails when `v` holds any entry under the empty policy (lovelace, or a token *(empty, t)*
+with `t` non-empty), a quantity that is not positive, or a reserved token name under the own policy. Otherwise the sum of what the call accepted (a value, empty at first) gains `v`; it fails when a
 sum is out of range. `accept(Value.none())` accepts nothing.
 
 ### 5.4 What was accepted, checked last

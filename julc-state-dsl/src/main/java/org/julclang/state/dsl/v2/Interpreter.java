@@ -810,7 +810,11 @@ public final class Interpreter {
                 BigInteger total = BigInteger.ZERO;
                 boolean lovelace = true;
                 for (SendV sd : o.sends()) {
-                    for (var e : sd.value().entries().entrySet()) if (!e.getKey().isEmpty()) lovelace = false;
+                    // Only the entry (empty, empty) is lovelace (§1.3, #237): a token (empty, t) is not, as the
+                    // validator's value equality has it.
+                    for (var e : sd.value().entries().entrySet()) {
+                        if (!e.getKey().isEmpty() || e.getValue().keySet().stream().anyMatch(n -> !n.isEmpty())) lovelace = false;
+                    }
                     // Review C1: each send's own domain, as every send's (§5.1): no quantity zero or negative, so one send
                     // cannot cancel another's excess.
                     if (sd.value().quantities().stream().anyMatch(q -> q.signum() <= 0)) lovelace = false;

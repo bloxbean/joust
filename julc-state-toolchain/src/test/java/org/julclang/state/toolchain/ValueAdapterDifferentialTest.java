@@ -352,6 +352,9 @@ class ValueAdapterDifferentialTest {
             out.add(() -> Assets.of(OWN, n, BigInteger.ONE));
         }
         out.add(() -> Assets.add(Assets.of(OWN, fill(28, 0x6C), BigInteger.valueOf(4)), Assets.of(P, h, BigInteger.ONE)));
+        // #237 review r1 (W3): a token (empty, t) with t non-empty, alone and beside lovelace, through every function.
+        out.add(() -> Assets.of(ADA, new byte[]{1}, BigInteger.ONE));
+        out.add(() -> Assets.add(Assets.lovelace(BigInteger.TEN), Assets.of(ADA, new byte[]{1}, BigInteger.ONE)));
         return out;
     }
 
@@ -393,9 +396,7 @@ class ValueAdapterDifferentialTest {
             String w = "ok:" + HEX.formatHex(PlutusDataCborEncoder.encode(want.toPlutusData()));
             assertEquals(w, onChain("withoutLovelace", List.of(a)), "on-chain, " + a);
             assertEquals(w, jvm("withoutLovelace", List.of(a)), "JVM, " + a);
-            check("withoutLovelace", a);
         });
-        assertEquals(List.of(), disagreements);
     }
 
     // ------------------------------------------------------------------ the grid
