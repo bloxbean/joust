@@ -58,9 +58,63 @@ final class AikenBinding {
 
     static final String SCHEMA = "joust.aiken.binding/2";
 
+    /**
+     * Schema /3 (ADR-0026 M3, the M3 interface note), written for a contract that uses an M3 feature ({@link #m3}); an M1
+     * or M2 contract keeps /2, byte for byte (the processor reads both). /3 is /2 plus: {@code owned} (each owned record,
+     * {@code {"java", "type"}}, in declaration order: the Holding tags; always present, empty when none); the method kinds
+     * {@code ownedInit}, {@code ownedAction}, {@code ownedDestroy}, {@code migrate}, {@code withdraw}, {@code certify},
+     * {@code vote}, {@code propose}; the roles {@code shared}, {@code into}, {@code arriving}, {@code prior} (with
+     * {@code reads} and {@code contract}, as a read state), {@code amount}, {@code cert}, {@code voter}, {@code action},
+     * {@code vote}, {@code proposal}; the result kinds {@code sends} (a withdraw's) and {@code bool} (certify, vote,
+     * propose); each invariant's {@code owned} (null, or the owned record's Aiken type); the purposes' ledger types in
+     * {@code types} and {@code typeModules}, those of the signatures, the bodies and the helpers (a certificate's types
+     * are joust/ledger's, JuLC's names, review F19 on #226; the governance types are the stdlib's, cardano/governance).
+     * <p>
+     * <b>Precondition for the processor (review R6 on #243; ADR-0026 I2):</b> every argument of role {@code state},
+     * {@code shared}, {@code into}, {@code arriving} or {@code prior}, and an intent's datum, is a value the caller bound
+     * with a typed {@code expect} of the binding's type before the transition runs. The transitions do not decode the
+     * contract's own states again; Aiken's typed expect walks the whole datum, which is what keeps them from accepting an
+     * own state JuLC refuses. Passing a cast, or a {@code Data} the caller did not decode, breaks I2. A purpose handler's
+     * ledger values ({@code cert}, {@code voter}, {@code action}, {@code vote}, {@code proposal}) should be decoded at the
+     * boundary as well (joust/ledger's {@code tx_cert}, {@code proposal}; the stdlib's types for votes): an unknown
+     * constructor index reaching a transition's wildcard arm would be accepted (review C10).
+     */
+    static final String SCHEMA3 = "joust.aiken.binding/3";
+
+    /** Whether {@code p} uses a feature of M3: owned or keyed types, a purpose's handler, a migration, a batched action, stakeSelf. */
+    static boolean m3(Ir.Program p) {
+        if (!p.owned().isEmpty() || !p.keyed().isEmpty()) return true;
+        if (p.options().stream().anyMatch(o -> o.name().equals("stakeSelf"))) return true;
+        if (p.invariants().stream().anyMatch(i -> i.on() != null)) return true;
+        for (Ir.Method m : p.methods()) {
+            if (m.kind().owned() || m.kind().purpose() || m.kind() == Ir.Kind.MIGRATE || m.owned() != null || m.migration() != null) return true;
+            for (Ir.Mod mod : m.mods()) if (java.util.Set.of("batched", "admits", "migrates", "retire").contains(mod.name())) return true;
+        }
+        return false;
+    }
+
+    /** The binding's name of a method kind ({@code ownedInit}, …; /2's are lower case). */
+    static String kind(Ir.Kind k) {
+        return switch (k) {
+            case INIT -> "init";
+            case ACTION -> "action";
+            case DESTROY -> "destroy";
+            case VIEW -> "view";
+            case OWNED_INIT -> "ownedInit";
+            case OWNED_ACTION -> "ownedAction";
+            case OWNED_DESTROY -> "ownedDestroy";
+            case WITHDRAW -> "withdraw";
+            case CERTIFY -> "certify";
+            case VOTE -> "vote";
+            case PROPOSE -> "propose";
+            case MIGRATE -> "migrate";
+        };
+    }
+
     /** The binding of {@code p} (emitted as {@code e}). */
     static String json(Ir.Program p, AikenEmitter.Emitted e) {
         String c = p.name();
+        boolean v3 = m3(p);
         var types = new TreeMap<String, String>();
         // Every named shape: the state, records, enums' variants, the params, the imported contracts' types.
         var shapes = new LinkedHashMap<String, Ir.RecordType>();
@@ -68,7 +122,7 @@ final class AikenBinding {
         for (Ir.RecordType r : p.records().values()) shapes.put(r.name(), r);
         for (Ir.EnumType en : p.enums().values()) for (Ir.RecordType v : en.variants().values()) shapes.put(v.name(), v);
         if (p.params() != null) shapes.put(Ir.PARAMS, p.params());
-        for (Ir.Foreign f : p.contracts().values()) {
+        for (Ir.Foreign f : AikenEmitter.foreign(p)) {
             shapes.put(AikenNames.typeName(f.state().name()), f.state());
             for (Ir.RecordType r : f.records().values()) shapes.put(AikenNames.typeName(r.name()), r);
             for (Ir.EnumType en : f.enums().values()) for (Ir.RecordType v : en.variants().values()) shapes.put(AikenNames.typeName(v.name()), v);
@@ -76,7 +130,7 @@ final class AikenBinding {
         types.put(javaType(c, Ty.STATE, false), "State");
         for (Ir.RecordType r : p.records().values()) types.put(javaType(c, new Ty.Rec(r.name()), false), r.name());
         if (p.params() != null) types.put(javaType(c, new Ty.Rec(Ir.PARAMS), false), Ir.PARAMS);
-        for (Ir.Foreign f : p.contracts().values()) {
+        for (Ir.Foreign f : AikenEmitter.foreign(p)) {
             types.put(javaType(c, new Ty.Rec(f.state().name()), false), AikenNames.typeName(f.state().name()));
             for (Ir.RecordType r : f.records().values()) types.put(javaType(c, new Ty.Rec(r.name()), false), AikenNames.typeName(r.name()));
             for (Ir.EnumType en : f.enums().values()) types.put(javaType(c, new Ty.EnumT(en.name()), false), AikenNames.typeName(en.name()));
@@ -84,7 +138,7 @@ final class AikenBinding {
         for (Ir.EnumType en : p.enums().values()) types.put(javaType(c, new Ty.EnumT(en.name()), false), en.name());
         shapes.values().forEach(r -> r.fields().values().forEach(t -> addType(types, c, t)));
         var out = new StringBuilder("{\n");
-        field(out, "schema", SCHEMA, true);
+        field(out, "schema", v3 ? SCHEMA3 : SCHEMA, true);
         field(out, "contract", p.pkg() + "." + c, true);
         field(out, "source", p.fileName(), true);
         field(out, "module", e.modulePath(), true);
@@ -106,6 +160,10 @@ final class AikenBinding {
                     rj = "JulcList<Payout>";
                     ra = "List<Payout>";
                 }
+                case "sends" -> {
+                    rj = "JulcList<Send>";
+                    ra = "List<Send>";
+                }
                 default -> {
                     rj = javaType(c, f.result(), false);
                     ra = AikenEmitter.type(f.result());
@@ -113,7 +171,7 @@ final class AikenBinding {
                 }
             }
             types.put(rj, ra);
-            methods.add("    {\"method\": " + q(f.method()) + ", \"kind\": " + q(f.kind().name().toLowerCase(java.util.Locale.ROOT)) + ", \"function\": "
+            methods.add("    {\"method\": " + q(f.method()) + ", \"kind\": " + q(kind(f.kind())) + ", \"function\": "
                     + q(f.function()) + ",\n     \"params\": [" + String.join(", ", params) + "],\n     \"hasCtx\": " + f.hasCtx()
                     + ", \"returns\": {\"kind\": " + q(f.returns()) + (f.record() != null ? ", \"record\": " + q(f.record()) : "")
                     + ", \"javaType\": " + q(rj) + ", \"type\": " + q(ra) + "}}");
@@ -126,7 +184,8 @@ final class AikenBinding {
             for (var comp : r.components()) {
                 comps.add("{\"name\": " + q(comp.getKey()) + ", \"type\": " + q(comp.getValue()) + "}");
                 String jt = switch (comp.getKey()) {
-                    case "state" -> c + ".State";
+                    // M3a: an owned method's record holds its object (AccountOutcome's state is an Account).
+                    case "state" -> c + "." + comp.getValue();
                     case "payouts" -> "JulcList<Payout>";
                     case "sends" -> "JulcList<Send>";
                     case "deposits" -> "JulcList<Deposit>";
@@ -141,7 +200,26 @@ final class AikenBinding {
         for (AikenEmitter.InvariantFn inv : e.invariants()) {
             var params = new ArrayList<String>();
             for (AikenEmitter.Param prm : inv.params()) params.add(param(types, c, p, prm));
-            invariants.add("    {\"name\": " + q(inv.name()) + ", \"function\": " + q(inv.function()) + ", \"params\": [" + String.join(", ", params) + "]}");
+            invariants.add("    {\"name\": " + q(inv.name()) + ", \"function\": " + q(inv.function()) + ", \"params\": [" + String.join(", ", params) + "]"
+                    + (v3 ? ", \"owned\": " + (inv.owned() == null ? "null" : q(inv.owned())) : "") + "}");
+        }
+        // M3 (review C4 on #243): every ledger type the handlers and helpers can name, not only their signatures': a body
+        // reaches a ledger value only through a signature's fields (p.governanceAction, its Rational, a LedgerMap and its
+        // Credential, a delegation's Delegatee and DRep), so the closure over the methods' and helpers' signatures holds
+        // each type a body or helper names. M1 and M2 contracts have none: their bindings are unchanged.
+        var ledger = new LinkedHashSet<Ty>();
+        if (v3) {
+            for (AikenEmitter.Function f : e.functions()) {
+                for (AikenEmitter.Param prm : f.params()) if (prm.type() != null) ledgerTypes(prm.type(), false, ledger);
+                if (f.result() != null) ledgerTypes(f.result(), false, ledger);
+            }
+            for (Ir.Fn f : p.fns()) {
+                for (Ir.Local l : f.params()) ledgerTypes(l.type, false, ledger);
+                ledgerTypes(f.ret(), false, ledger);
+            }
+            // Review C12 on #243: and every type a body names (locals, match bindings, expressions).
+            for (Ty t : AikenGate.types(p)) ledgerTypes(t, false, ledger);
+            for (Ty t : ledger) addType(types, c, t);
         }
         var ts = new ArrayList<String>();
         types.forEach((k, v) -> ts.add("    " + q(k) + ": " + q(v)));
@@ -153,6 +231,9 @@ final class AikenBinding {
                 if (java.util.regex.Pattern.compile("\\b" + t + "\\b").matcher(v).find()) modules.put(t, m);
             });
         }
+        // M3: the purposes' ledger types the methods name, by their stdlib modules (from the types, never by text).
+        for (AikenEmitter.Function f : e.functions()) for (AikenEmitter.Param prm : f.params()) if (prm.type() != null) govModules(prm.type(), modules);
+        for (Ty t : ledger) govModules(t, modules);
         var tm = new ArrayList<String>();
         modules.forEach((k, v) -> tm.add(q(k) + ": " + q(v)));
         out.append("  \"typeModules\": {").append(String.join(", ", tm)).append("},\n");
@@ -164,7 +245,7 @@ final class AikenBinding {
                         + ", \"tag\": " + (tag++) + "}");
             }
         }
-        for (Ir.Foreign f : p.contracts().values()) {
+        for (Ir.Foreign f : AikenEmitter.foreign(p)) {
             for (Ir.EnumType en : f.enums().values()) {
                 int tag = 0;
                 for (Ir.RecordType v : en.variants().values()) {
@@ -199,11 +280,18 @@ final class AikenBinding {
         out.append("  \"methods\": [\n").append(String.join(",\n", methods)).append("\n  ],\n");
         out.append("  \"invariants\": [").append(invariants.isEmpty() ? "" : "\n" + String.join(",\n", invariants) + "\n  ").append("],\n");
         var foreign = new ArrayList<String>();
-        for (Ir.Foreign f : p.contracts().values()) {
+        for (Ir.Foreign f : AikenEmitter.foreign(p)) {
             foreign.add("    {\"contract\": " + q(f.name()) + ", \"fqcn\": " + q(f.pkg() + "." + f.name()) + ", \"state\": "
                     + q(AikenNames.typeName(f.state().name())) + "}");
         }
-        out.append("  \"foreign\": [").append(foreign.isEmpty() ? "" : "\n" + String.join(",\n", foreign) + "\n  ").append("]\n}\n");
+        out.append("  \"foreign\": [").append(foreign.isEmpty() ? "" : "\n" + String.join(",\n", foreign) + "\n  ").append("]").append(v3 ? ",\n" : "\n");
+        if (v3) {
+            // M3: the owned records, in declaration order (the Holding tags, ContractIR.owned).
+            var owned = new ArrayList<String>();
+            for (String o : p.owned()) owned.add("{\"java\": " + q(javaType(c, new Ty.Rec(o), false)) + ", \"type\": " + q(AikenNames.typeName(o)) + "}");
+            out.append("  \"owned\": [").append(String.join(", ", owned)).append("]\n");
+        }
+        out.append("}\n");
         return out.toString();
     }
 
@@ -227,7 +315,7 @@ final class AikenBinding {
         }
         types.put(jt, at);
         String extra = "";
-        if (prm.role().equals("reads")) {
+        if (prm.role().equals("reads") || prm.role().equals("prior")) {
             String contract = ((Ty.Rec) prm.type()).name();
             extra = ", \"reads\": " + q(prm.reads()) + ", \"contract\": " + q(contract.substring(0, contract.indexOf('.')));
         }
@@ -251,6 +339,84 @@ final class AikenBinding {
                 types.put(javaType(c, m.val(), true), AikenEmitter.type(m.val()));
                 addType(types, c, m.val());
             }
+            case Ty.LedgerMapT m -> {
+                types.put(javaType(c, m.key(), true), AikenEmitter.type(m.key()));
+                types.put(javaType(c, m.val(), true), AikenEmitter.type(m.val()));
+            }
+            default -> { }
+        }
+    }
+
+    /**
+     * Adds to {@code into} each type in {@code t} that is or holds a ledger type, and, transitively, the types of every
+     * ledger type's fields (its constructors' for a sum); {@code inside}: {@code t} is such a field, so it is added as
+     * well (a ProposalProcedure's Credential, a ProtocolVersion's Int). Whether {@code t} holds a ledger type.
+     */
+    private static boolean ledgerTypes(Ty t, boolean inside, Set<Ty> into) {
+        boolean holds = switch (t) {
+            case Ty.Gov g when g.equals(Gov.DATA) -> false;
+            case Ty.Gov g -> {
+                if (!into.contains(t)) {
+                    into.add(t);
+                    var ctors = new ArrayList<Gov.Ctor>();
+                    if (Gov.SUMS.containsKey(g.name())) ctors.addAll(Gov.SUMS.get(g.name()));
+                    if (Gov.RECORDS.containsKey(g.name())) ctors.add(Gov.RECORDS.get(g.name()));
+                    for (Gov.Ctor k : ctors) for (Gov.Field f : k.fields()) ledgerTypes(f.type(), true, into);
+                }
+                yield true;
+            }
+            case Ty.LedgerMapT m -> {
+                ledgerTypes(m.key(), true, into);
+                ledgerTypes(m.val(), true, into);
+                yield true;
+            }
+            case Ty.ListT l -> ledgerTypes(l.elem(), inside, into);
+            case Ty.OptT o -> ledgerTypes(o.elem(), inside, into);
+            default -> false;
+        };
+        // The opaque PlutusData field (ParameterChange.parameters) is no binding type: no body binds it (JSC1320), review R7.
+        if (holds || inside && !(t instanceof Ty.Prim) && !t.equals(Gov.DATA)) into.add(t);
+        return holds;
+    }
+
+    /** The schema of {@link #libraryTypesJson}. */
+    static final String LIBRARY_TYPES_SCHEMA = "joust.aiken.library-types/1";
+
+    /**
+     * Every type a binding may place outside the contract's types module, each with its Java class, its Aiken name and
+     * its module (review C8/R7 on #243): {@link AikenEmitter#LIB_TYPES} and {@link AikenGov}'s ledger types, the single
+     * source. Written to julc-state-aiken's {@code META-INF/joust/aiken/library-types.json}, which the processor's reader
+     * consumes ({@code org.julclang.state.aiken.LibraryTypes}); JscV2AikenLibraryTypesTest fails when that file is stale.
+     */
+    static String libraryTypesJson() {
+        var rows = new TreeMap<String, String[]>();
+        AikenEmitter.LIB_TYPES.forEach((aiken, module) -> rows.put(JavaEmitter.TYPES.get(aiken), new String[]{aiken, module}));
+        for (String julc : AikenGov.TYPES.keySet()) {
+            rows.put("org.julclang.ledger." + julc, new String[]{AikenGov.name(julc), AikenGov.module(julc)});
+        }
+        var out = new StringBuilder("{\n");
+        out.append("  \"schema\": ").append(q(LIBRARY_TYPES_SCHEMA)).append(",\n");
+        out.append("  \"source\": \"julc-state-dsl: AikenEmitter.LIB_TYPES and AikenGov.TYPES (AikenBinding.libraryTypesJson). Generated: run ")
+                .append("JscV2AikenLibraryTypesTest with -Djsc.writeAikenGolden=true\",\n");
+        out.append("  \"types\": [\n");
+        var lines = new ArrayList<String>();
+        rows.forEach((java, r) -> lines.add("    {\"java\": " + q(java) + ", \"aiken\": " + q(r[0]) + ", \"module\": " + q(r[1]) + "}"));
+        out.append(String.join(",\n", lines)).append("\n  ]\n}\n");
+        return out.toString();
+    }
+
+    /** The stdlib modules of the purposes' ledger types in {@code t} (M3). */
+    private static void govModules(Ty t, Map<String, String> into) {
+        switch (t) {
+            case Ty.Gov g -> {
+                if (!g.equals(Gov.DATA)) into.put(AikenGov.name(g.name()), AikenGov.module(g.name()));
+            }
+            case Ty.ListT l -> govModules(l.elem(), into);
+            case Ty.OptT o -> govModules(o.elem(), into);
+            case Ty.LedgerMapT m -> {
+                govModules(m.key(), into);
+                govModules(m.val(), into);
+            }
             default -> { }
         }
     }
@@ -272,6 +438,9 @@ final class AikenBinding {
             case Ty.Ledger l -> l.name();
             case Ty.Instance i -> "ForeignInstance";
             case Ty.DepositT d -> d.memo() == null ? "DepositClaim" : contract + ".Deposit__" + Ty.mangle(d.memo());
+            // M3: JuLC's ledger types by simple name (org.julclang.ledger), a LedgerMap as JuLC's JulcMap.
+            case Ty.Gov g -> g.equals(Gov.DATA) ? "PlutusData" : g.name();
+            case Ty.LedgerMapT m -> "JulcMap<" + javaType(contract, m.key(), true) + ", " + javaType(contract, m.val(), true) + ">";
             default -> throw new IllegalStateException("not ported: " + Ty.show(t));
         };
     }

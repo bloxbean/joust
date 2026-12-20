@@ -84,13 +84,14 @@ class JscMainAikenTest {
 
     @Test
     void aRefusedFileWritesNothing(@TempDir Path dir) throws Exception {
-        Path src = copy(Files.createDirectory(dir.resolve("src")), "Counter2", "Jar");
+        // M3 ports batched actions (Jar): a BigMap (Token) is M4's.
+        Path src = copy(Files.createDirectory(dir.resolve("src")), "Counter2", "Token");
         Path out = dir.resolve("java"), aiken = dir.resolve("aiken");
         var r = run(src.toString(), out.toString(), "--onchain", "aiken", "--aiken-out", aiken.toString());
         assertEquals("1", r[0]);
-        assertTrue(r[1].contains("Jar.jsc:13:3: error[JSC1400]: the modifier batched (on tip) is not supported by the Aiken backend yet (ADR-0026 M3)"), r[1]);
-        assertFalse(Files.exists(out.resolve("org/julclang/state/examples/dsl/Jar.java")), "no Java for a refused contract");
-        assertFalse(Files.exists(aiken.resolve("bindings/org.julclang.state.examples.dsl.Jar.aiken.json")));
+        assertTrue(r[1].contains("Token.jsc:7:1: error[JSC1400]: a BigMap (BigMap<Key, Int>) is not supported by the Aiken backend yet (ADR-0026 M4)"), r[1]);
+        assertFalse(Files.exists(out.resolve("org/julclang/state/examples/dsl/Token.java")), "no Java for a refused contract");
+        assertFalse(Files.exists(aiken.resolve("bindings/org.julclang.state.examples.dsl.Token.aiken.json")));
         assertTrue(Files.exists(aiken.resolve("bindings/org.julclang.state.examples.dsl.Counter2.aiken.json")));
     }
 

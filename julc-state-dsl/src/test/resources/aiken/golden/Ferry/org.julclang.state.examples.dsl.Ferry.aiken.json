@@ -1,0 +1,53 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "org.julclang.state.examples.dsl.Ferry",
+  "source": "Ferry.jsc",
+  "module": "org/julclang/state/examples/dsl/ferry",
+  "modules": {"types": "org/julclang/state/examples/dsl/ferry/types", "transitions": "org/julclang/state/examples/dsl/ferry/transitions"},
+  "files": {"types.ak": "a2adfa6aea81b4634abaf942cdac5fc6a859030474e4a7a5ba5f25fad2b944b7", "transitions.ak": "161165df1b85a6e7f4fad3fb12385f613652618c92fb4ea48f3bfb9e7c5ef3f9"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "Ferry.Pass": "Pass",
+    "Ferry.State": "State",
+    "JulcList<Payout>": "List<Payout>",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "keeper", "aiken": "keeper", "type": "ByteArray"}, {"name": "minLevel", "aiken": "min_level", "type": "Int"}, {"name": "arrivals", "aiken": "arrivals", "type": "Int"}],
+    "Pass": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "level", "aiken": "level", "type": "Int"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "minLevel", "javaType": "BigInteger", "aiken": "min_level", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Ferry.State", "type": "State"}},
+    {"method": "issue", "kind": "ownedInit", "function": "issue",
+     "params": [{"java": "f", "javaType": "Ferry.State", "aiken": "_f", "type": "State", "role": "shared"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Ferry.Pass", "type": "Pass"}},
+    {"method": "issueAt", "kind": "ownedInit", "function": "issue_at",
+     "params": [{"java": "f", "javaType": "Ferry.State", "aiken": "_f", "type": "State", "role": "shared"}, {"java": "lv", "javaType": "BigInteger", "aiken": "lv", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Ferry.Pass", "type": "Pass"}},
+    {"method": "lift", "kind": "ownedAction", "function": "lift",
+     "params": [{"java": "s__", "javaType": "Ferry.Pass", "aiken": "state", "type": "Pass", "role": "state"}, {"java": "to", "javaType": "Ferry.State", "aiken": "to", "type": "State", "role": "into"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Ferry.Pass", "type": "Pass"}},
+    {"method": "lower", "kind": "ownedAction", "function": "lower",
+     "params": [{"java": "s__", "javaType": "Ferry.Pass", "aiken": "state", "type": "Pass", "role": "state"}, {"java": "to", "javaType": "Ferry.State", "aiken": "to", "type": "State", "role": "into"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Ferry.Pass", "type": "Pass"}},
+    {"method": "board", "kind": "action", "function": "board",
+     "params": [{"java": "s__", "javaType": "Ferry.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "passId", "javaType": "byte[]", "aiken": "_pass_id", "type": "ByteArray", "role": "arg"}, {"java": "pass", "javaType": "Ferry.Pass", "aiken": "pass", "type": "Pass", "role": "arriving"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Ferry.State", "type": "State"}},
+    {"method": "scrap", "kind": "ownedDestroy", "function": "scrap",
+     "params": [{"java": "s__", "javaType": "Ferry.Pass", "aiken": "state", "type": "Pass", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [
+    {"name": "cap", "function": "invariant__cap", "params": [{"java": "s__", "javaType": "Ferry.Pass", "aiken": "state", "type": "Pass", "role": "state"}], "owned": "Pass"}
+  ],
+  "foreign": [],
+  "owned": [{"java": "Ferry.Pass", "type": "Pass"}]
+}

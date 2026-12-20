@@ -3,6 +3,7 @@ package org.julclang.state.dsl.v2;
 import org.julclang.state.dsl.JscException;
 import org.julclang.state.dsl.v2.Syntax.Pos;
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -19,17 +20,22 @@ import java.util.Set;
 final class AikenGate {
     private AikenGate() {}
 
-    /** The milestones ported so far (ADR-0026 §8): what this gate accepts is M1's and M2's. */
-    static final int M1 = 1, M2 = 2;
+    /** The milestones ported so far (ADR-0026 §8): what this gate accepts is M1's, M2's and M3's. */
+    static final int M1 = 1, M2 = 2, M3 = 3;
 
     /**
-     * The modifiers M1 and M2 port (the validator checks them: ADR-0026 D3a): M2 adds quorum and authorized (all of it in
-     * the validator) and receives (the deposits' memos are decoded in the transition).
+     * The modifiers M1 to M3 port (the validator checks them: ADR-0026 D3a): M2 adds quorum and authorized (all of it in
+     * the validator) and receives (the deposits' memos are decoded in the transition); M3 adds batched, admits, migrates
+     * and retire, all of them the validator's (the M3 interface note: the transition is the direct call's).
      */
-    static final Set<String> MODIFIERS = Set.of("payable", "open", "only", "after", "before", "quorum", "authorized", "receives");
+    static final Set<String> MODIFIERS = Set.of("payable", "open", "only", "after", "before", "quorum", "authorized", "receives",
+            "batched", "admits", "migrates", "retire");
 
-    /** The contract options M1 and M2 port: the processor's limits (the validator's constants); M2 adds assetSlots. */
-    static final Set<String> OPTIONS = Set.of("minAda", "maxDatumBytes", "maxValidityMs", "assetSlots");
+    /**
+     * The contract options M1 to M3 port: the processor's limits (the validator's constants); M2 adds assetSlots, M3
+     * stakeSelf (the state address's stake credential, the validator's).
+     */
+    static final Set<String> OPTIONS = Set.of("minAda", "maxDatumBytes", "maxValidityMs", "assetSlots", "stakeSelf");
 
     /** The prelude operations M1 ports. */
     static final Set<String> PRELUDE = Set.of("min", "max", "abs", "asKey", "asHash");
@@ -51,6 +57,18 @@ final class AikenGate {
     static void check(Ir.Program p, String source) {
         var g = new Walk(p, imports(source));
         g.program();
+    }
+
+    /**
+     * Every type {@code p}'s IR names, at each position the gate checks: signatures, records, locals, match bindings and
+     * every expression's type (review C12 on #243: the binding's ledger types are collected from these, so a container
+     * only a body builds, a {@code List<Vote>}, is listed too). {@code p} passed {@link #check}.
+     */
+    static Set<Ty> types(Ir.Program p) {
+        var g = new Walk(p, List.of());
+        g.seen = new LinkedHashSet<>();
+        g.program();
+        return g.seen;
     }
 
     /**
@@ -87,6 +105,8 @@ final class AikenGate {
      */
     static final Set<String> MAP_OPS = Set.of("get", "has", "delete", "set", "size", "isEmpty", "keys", "values");
     static final Set<String> MAP_HOFS = Set.of("any", "all");
+    /** M3: a LedgerMap's operations (read only): {@code aiken/collection/pairs} and the list walks, in the ledger's order. */
+    static final Set<String> LEDGER_MAP_OPS = Set.of("get", "has", "size", "isEmpty", "keys", "values");
     static final Set<String> FUNDS = Set.of("policy", "self", "received", "held", "deposits");
     static final Set<String> DEPOSIT_FIELDS = Set.of("value", "memo");
 
@@ -187,7 +207,6 @@ final class AikenGate {
     static int milestoneOf(String module) {
         return switch (module) {
             case "std/bits", "std/value", "std/address" -> 2;
-            case "std/certs" -> 3;
             default -> 4;
         };
     }
@@ -249,31 +268,26 @@ final class AikenGate {
             }
             if (!p.libraries().isEmpty()) throw libraryRefusal();
             // M2c: an imported contract's types are written into this contract's types.ak; a BigMap among them is M4's.
-            for (Ir.Foreign f : p.contracts().values()) {
+            for (Ir.Foreign f : AikenEmitter.foreign(p)) {
                 if (f.bigMaps()) throw refuse(contractImportAt(f.name()), "importing a contract with a BigMap (import contract { " + f.name() + " })", 4);
             }
             for (Ir.ContractOption o : p.options()) {
                 if (OPTIONS.contains(o.name())) continue;
-                throw refuse(top, "the contract option " + o.name(), o.name().equals("stakeSelf") ? 3 : 4);
+                throw refuse(top, "the contract option " + o.name(), 4);
             }
-            for (String o : p.owned()) throw refuse(p.records().get(o) != null ? p.records().get(o).pos() : top,
-                    (p.keyed().containsKey(o) ? "a keyed owned type (" : "an owned type (") + o + ")", 3);
-            if (!p.keyed().isEmpty()) throw refuse(top, "a keyed owned type", 3);
+            // M3: owned types (keyed too) are records here; their Holding, ids and lists are the validator's.
             // Names (reserved type names, a fn and a method of one name): JSC1400 too.
             new AikenNames(p);
             if (p.state() != null) record(p.state());
             for (Ir.RecordType r : p.records().values()) record(r);
             for (Ir.EnumType e : p.enums().values()) for (Ir.RecordType v : e.variants().values()) record(v);
             if (p.params() != null) record(p.params());
-            for (Ir.Foreign f : p.contracts().values()) {
+            for (Ir.Foreign f : AikenEmitter.foreign(p)) {
                 record(f.state());
                 for (Ir.RecordType r : f.records().values()) record(r);
                 for (Ir.EnumType e : f.enums().values()) for (Ir.RecordType v : e.variants().values()) record(v);
             }
-            for (Ir.Invariant inv : p.invariants()) {
-                if (inv.on() != null) throw refuse(inv.pos(), "an owned type's invariant (" + inv.name() + ")", 3);
-                block(inv.body());
-            }
+            for (Ir.Invariant inv : p.invariants()) block(inv.body());
             for (Ir.Method m : p.methods()) method(m);
             for (Ir.Fn f : p.fns()) {
                 for (Ir.Local l : f.params()) type(l.type, l.pos);
@@ -307,32 +321,34 @@ final class AikenGate {
         }
 
         void method(Ir.Method m) {
-            String what = switch (m.kind()) {
-                case INIT, ACTION, DESTROY, VIEW -> null;
-                case OWNED_INIT -> "an owned init";
-                case OWNED_ACTION -> "an owned action";
-                case OWNED_DESTROY -> "an owned destroy";
-                case WITHDRAW -> "a withdraw handler";
-                case CERTIFY -> "a certify handler";
-                case VOTE -> "a vote handler";
-                case PROPOSE -> "a propose handler";
-                case MIGRATE -> "init migrate";
-            };
-            if (what != null) throw refuse(m.pos(), what + " (" + m.name() + ")", 3);
+            // Every kind is ported (M3 adds the owned methods, the purposes' handlers and init migrate): exhaustive, so a
+            // kind added to the IR does not compile until it is classified.
+            switch (m.kind()) {
+                case INIT, ACTION, DESTROY, VIEW, OWNED_INIT, OWNED_ACTION, OWNED_DESTROY, WITHDRAW, CERTIFY, VOTE, PROPOSE, MIGRATE -> { }
+            }
+            // M3 (the coordinator's decision 4): fail closed on ctx in a certify, vote or propose handler. These handlers take
+            // the params and the purpose's data only (ADR-0010 D1: the checker refuses caller, the window and funds there and
+            // never marks them as using ctx), and the binding names no ctx role for them, so the processor would have no Ctx
+            // to pass. Should a later change mark one, it is refused here rather than emitted, until it is ported and tested.
+            if (m.usesCtx() && (m.kind() == Ir.Kind.CERTIFY || m.kind() == Ir.Kind.VOTE || m.kind() == Ir.Kind.PROPOSE)) {
+                Pos at = m.pos() == null ? new Pos(1, 1) : m.pos();
+                String kind = m.kind().name().toLowerCase();
+                throw new JscException(at.line(), at.col(), "JSC1400", "the " + kind + " handler " + m.name() + " uses ctx (caller, now, balance,"
+                        + " received or a time check), which the Aiken backend does not support in a " + kind + " handler yet (ADR-0026 M3"
+                        + " refuses it rather than build a handler without the Ctx the Java lowering reads); build with onchain = julc");
+            }
             for (Ir.Mod mod : m.mods()) {
                 if (MODIFIERS.contains(mod.name())) continue;
-                int n = switch (mod.name()) {
-                    case "quorum", "authorized", "receives" -> 2;
-                    case "batched", "admits", "migrates", "retire" -> 3;
-                    default -> 4;
-                };
-                throw refuse(m.pos(), "the modifier " + mod.name() + " (on " + m.name() + ")", n);
+                throw refuse(m.pos(), "the modifier " + mod.name() + " (on " + m.name() + ")", 4);
             }
             for (Ir.Read r : m.reads()) type(r.local().type, r.local().pos);
             Ir.Mod rv = m.receives();
             if (rv != null && rv.type() != null) type(rv.type(), m.pos());
-            if (m.owned() != null) throw refuse(m.pos(), "an owned object's binding (on " + m.name() + ")", 3);
-            if (m.migration() != null) throw refuse(m.pos(), "init migrate (" + m.name() + ")", 3);
+            // M3: an owned method's shared state, a move's destination, an admitted object; a migrate's prior state.
+            if (m.owned() != null) {
+                for (Ir.Local l : java.util.Arrays.asList(m.owned().shared(), m.owned().into(), m.owned().arriving())) if (l != null) type(l.type, l.pos);
+            }
+            if (m.migration() != null) type(m.migration().old().type, m.migration().old().pos);
             for (Ir.Local l : m.params()) type(l.type, l.pos);
             if (m.resultType() != null) type(m.resultType(), m.pos());
             block(m.body());
@@ -518,6 +534,8 @@ final class AikenGate {
                 case Ir.MapEmpty m -> { }
                 case Ir.MapOp m -> {
                     if (!MAP_OPS.contains(m.op())) fail(refuse(m.pos(), "the map operation " + m.op(), 4));
+                    // M3: a LedgerMap is read only (the checker's), so only its reads have twins.
+                    if (m.map().type() instanceof Ty.LedgerMapT && !LEDGER_MAP_OPS.contains(m.op())) fail(refuse(m.pos(), "the LedgerMap operation " + m.op(), 4));
                     expr(m.map());
                     exprs(m.args());
                 }
@@ -563,11 +581,16 @@ final class AikenGate {
         }
 
         /**
-         * The types M1 and M2 port: Int, Bool, Bytes, Key, Hash, records, enums, Option and List of them (M1); inline
-         * maps, Value, Address, Credential, instances, deposits and imported contracts' types (M2).
+         * The types M1 to M3 port: Int, Bool, Bytes, Key, Hash, records, enums, Option and List of them (M1); inline
+         * maps, Value, Address, Credential, instances, deposits and imported contracts' types (M2); the purposes' ledger
+         * types and LedgerMaps (M3: joust/ledger's certificate types, review F19 on #226, and the stdlib's cardano/governance).
          */
+        /** Set for {@link #types}: each type visited. */
+        Set<Ty> seen;
+
         void type(Ty t, Pos pos) {
             if (t == null) return;
+            if (seen != null) seen.add(t);
             switch (t) {
                 case Ty.Prim pr -> { }
                 case Ty.ListT l -> type(l.elem(), pos);
@@ -584,8 +607,15 @@ final class AikenGate {
                     if (d.memo() != null) type(d.memo(), pos);
                 }
                 case Ty.BigMapT m -> fail(refuse(pos, "a BigMap (" + Ty.show(t) + ")", 4));
-                case Ty.Gov g -> fail(refuse(pos, "the ledger type " + g.name(), 3));
-                case Ty.LedgerMapT m -> fail(refuse(pos, "a LedgerMap", 3));
+                case Ty.Gov g -> {
+                    // An allow-list (review C7 on #243): the ledger types the emitter has a declaration for (AikenGov's
+                    // table). The checker never binds a PlutusData field (JSC1320), and no other name reaches here today.
+                    if (g.equals(Gov.DATA) || !AikenGov.supported(g.name())) fail(refuse(pos, "the ledger type " + g.name(), 4));
+                }
+                case Ty.LedgerMapT m -> {
+                    type(m.key(), pos);
+                    type(m.val(), pos);
+                }
             }
         }
     }

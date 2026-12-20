@@ -44,15 +44,27 @@ class JscV2AikenEmitterTest {
      */
     static final List<String> M2_EARLY = List.of("Inbox", "Treasury");
 
+    /**
+     * The M3 contracts (ADR-0026 §8, less Inbox and Treasury, built at M2): owned objects (Bank, Market, Twin, Ferry,
+     * Vouch, Keys, Members, Desk, Mix, Registry), migration (CounterV1/V2, TallyV1/V2, RelayV1/V2, StakedCounterV1/V2),
+     * the purposes (Guardrail, Steward, the Staked ones, Mixed, OwnedIntents), batched actions (Jar, Pool, OwnedIntents),
+     * keyed objects (Keys, Registry, Mixed) and TwinReader (it imports Twin). Guild and Studio are not in §8's list but
+     * use only M3's features (owned objects: shared, into, admits; payable owned methods), so the gate builds them too.
+     */
+    static final List<String> M3 = List.of("Bank", "Market", "Twin", "Jar", "Pool", "Registry", "Ferry", "Vouch", "Keys", "Members",
+            "CounterV1", "Guardrail", "OwnedIntents", "TallyV1", "TallyV2", "CounterV2", "Mix", "Mixed", "RelayV1", "RelayV2", "TwinReader",
+            "Desk", "StakedCounterV1", "StakedCounterV2", "StakedDesk", "StakedQueue", "StakedVault", "Steward", "Guild", "Studio");
+
     static List<String> m1() {
         return M1;
     }
 
-    /** Every contract the backend builds so far: M1's and M2's. */
+    /** Every contract the backend builds so far: M1's, M2's and M3's. */
     static List<String> built() {
         var out = new java.util.ArrayList<>(M1);
         out.addAll(M2);
         out.addAll(M2_EARLY);
+        out.addAll(M3);
         return out;
     }
 
@@ -124,11 +136,14 @@ class JscV2AikenEmitterTest {
         var a = aiken(name);
         var java = a.lowered().messages().stream().map(JscV2.Site::message).collect(Collectors.toCollection(TreeSet::new));
         // Review r3 on #236: beyond the Java lowering's keys, only the entry decode's (#params: of a method that reads the
-        // params, #read: of a read state): a malformed deployment input's trace class, an I8 exception for those inputs.
+        // params, #read: of a read state, M3's #old: of a migrate's prior state): a malformed deployment input's trace
+        // class, an I8 exception for those inputs. No #state: (review R2 on #243): an own state is read by the validator's
+        // typed expect, not decoded again here.
         var extra = new TreeSet<>(a.messages());
         extra.removeAll(java);
         assertTrue(new TreeSet<>(a.messages()).containsAll(java), name + ": " + java + " vs " + a.messages());
-        assertTrue(extra.stream().allMatch(k -> k.startsWith("#params:") || k.startsWith("#read:")), name + ": " + extra);
+        assertTrue(extra.stream().allMatch(k -> k.startsWith("#params:") || k.startsWith("#read:") || k.startsWith("#old:")),
+                name + ": " + extra);
         // And every one of them is in the Aiken source, as a literal or in a support function the source calls.
         for (String m : a.messages()) {
             // A require's literal, or (M2) a checked input's key handed to its decoder (#memo:).
@@ -233,6 +248,204 @@ class JscV2AikenEmitterTest {
         var ctypes = (Map<String, Object>) c.get("types");
         assertEquals("List<Event>", ctypes.get("JulcList<Council.Event>"));
         assertTrue(aiken("Council").transitionsAk().contains("pub fn invariant__within_cap(state: State, params: Config) -> Bool {"));
+    }
+
+    /** A binding's JSON. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> binding(String name) throws Exception {
+        return (Map<String, Object>) AbiCheck.Json.parseStrict(aiken(name).bindingJson());
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> method(Map<String, Object> b, String name) {
+        return ((List<Map<String, Object>>) b.get("methods")).stream().filter(m -> m.get("method").equals(name)).findFirst().orElseThrow();
+    }
+
+    @SuppressWarnings("unchecked")
+    static List<String> roles(Map<String, Object> m) {
+        return ((List<Map<String, Object>>) m.get("params")).stream().map(x -> (String) x.get("role")).toList();
+    }
+
+    @Test
+    void anM1OrM2ContractKeepsBindingSchema2() throws Exception {
+        // /3 only where an M3 feature is: the M1 and M2 goldens stay byte for byte (the processor reads both).
+        for (String n : List.of("Pledges", "Tipper", "Inbox", "Treasury", "Council")) {
+            var b = binding(n);
+            assertEquals(AikenBinding.SCHEMA, b.get("schema"), n);
+            assertFalse(b.containsKey("owned"), n);
+        }
+    }
+
+    @Test
+    void theM3BindingNamesOwnedRecordsKindsAndRoles() throws Exception {
+        // Binding /3 (the M3 interface note): owned records in declaration order, the owned kinds, shared/into/arriving in
+        // the Java method's order, an owned invariant's type.
+        var b = binding("Ferry");
+        assertEquals(AikenBinding.SCHEMA3, b.get("schema"));
+        assertEquals(List.of(Map.of("java", "Ferry.Pass", "type", "Pass")), b.get("owned"));
+        assertEquals("ownedInit", method(b, "issue").get("kind"));
+        assertEquals(List.of("shared", "ctx"), roles(method(b, "issue")));
+        assertEquals(Map.of("kind", "state", "javaType", "Ferry.Pass", "type", "Pass"), method(b, "issue").get("returns"));
+        assertEquals("ownedAction", method(b, "lift").get("kind"));
+        assertEquals(List.of("state", "into", "ctx"), roles(method(b, "lift")));
+        assertEquals(List.of("state", "arg", "arriving", "ctx"), roles(method(b, "board")));
+        assertEquals("ownedDestroy", method(b, "scrap").get("kind"));
+        @SuppressWarnings("unchecked")
+        var inv = ((List<Map<String, Object>>) b.get("invariants")).get(0);
+        assertEquals("Pass", inv.get("owned"));
+        assertTrue(aiken("Ferry").transitionsAk().contains("pub fn lift(state: Pass, to: State, _ctx: Ctx) -> Pass {"));
+        assertTrue(aiken("Ferry").transitionsAk().contains("pub fn invariant__cap(state: Pass) -> Bool {"));
+        // Several owned types: each in declaration order (the Holding tags).
+        assertEquals(List.of(Map.of("java", "Keys.Badge", "type", "Badge"), Map.of("java", "Keys.Seat", "type", "Seat"),
+                Map.of("java", "Keys.Pass", "type", "Pass")), binding("Keys").get("owned"));
+        // An M3 contract without owned types writes an empty list.
+        assertEquals(List.of(), binding("Jar").get("owned"));
+    }
+
+    /**
+     * Review C5 on #243: M3 adds no reservation an M1 or M2 contract can meet. Its module aliases have {@code __} in them
+     * ({@code j__ledger}, {@code j__certs}), which no .jsc name becomes, so a state field named {@code jledger} or
+     * {@code jcerts} keeps its plain name, as on m2a; every M1/M2 golden is byte-identical to m2a's (checked at r1: 72 of 72).
+     */
+    @Test
+    void anM1NameLikeAnM3ModuleKeepsItsPlainName() {
+        assertEquals("jledger", AikenNames.value("jledger"));
+        assertEquals("jcerts", AikenNames.value("jcerts"));
+        var a = JscV2.lowerAiken("""
+                jsc 1
+                package t
+                contract N {
+                  state { owner: Key, jledger: Int, jcerts: Int }
+                  init() { return { owner: caller, jledger: 0, jcerts: 0 } }
+                  action bump() only owner { return { ...state, jledger: jledger + 1, jcerts: jcerts + 2 } }
+                }
+                """, "N.jsc");
+        assertTrue(a.typesAk().contains("  jledger: Int,\n") && a.typesAk().contains("  jcerts: Int,\n"), a.typesAk());
+        assertFalse(a.transitionsAk().contains("j__"), a.transitionsAk());
+    }
+
+    /**
+     * Review C5 on #243: the imported contracts are emitted in name order. The checker holds them in {@code Map.copyOf},
+     * whose iteration order changes from one JVM to the next, so with two or more imports m2a's output was not the same
+     * bytes on every build; with one (every M1/M2 golden) the order is moot, and the output is m2a's.
+     */
+    @Test
+    void importedContractsAreEmittedInNameOrderWhateverTheMapsOrder() throws Exception {
+        String id = Examples.DIR + "Kiosk.jsc";
+        Ir.Program p = JscV2.check(source("Kiosk"), "Kiosk.jsc", id, Examples.modules(), JavaLibraries.NONE, null);
+        Ir.Foreign oracle = p.contracts().values().iterator().next();
+        var twin = new Ir.Foreign("Aardvark", oracle.pkg(), oracle.state(), oracle.records(), oracle.enums(), oracle.timeFields(),
+                oracle.receives(), oracle.bigMaps());
+        var ab = new java.util.LinkedHashMap<String, Ir.Foreign>();
+        ab.put(twin.name(), twin);
+        ab.put(oracle.name(), oracle);
+        var ba = new java.util.LinkedHashMap<String, Ir.Foreign>();
+        ba.put(oracle.name(), oracle);
+        ba.put(twin.name(), twin);
+        var outs = new java.util.ArrayList<String>();
+        for (var contracts : List.of(ab, ba)) {
+            var q = new Ir.Program(p.pkg(), p.fileName(), p.name(), p.options(), p.records(), p.enums(), p.state(), p.methods(), p.fns(),
+                    p.timeFields(), p.recursiveFns(), p.warnings(), p.params(), p.invariants(), contracts, p.library(), p.libraries(),
+                    p.javaLibraries(), p.owned(), p.keyed());
+            AikenEmitter.Emitted e = AikenEmitter.emit(q);
+            outs.add(e.typesAk() + e.transitionsAk() + AikenBinding.json(q, e));
+            assertEquals(List.of("Aardvark", oracle.name()), AikenEmitter.foreign(q).stream().map(Ir.Foreign::name).toList());
+        }
+        assertEquals(outs.get(0), outs.get(1));
+    }
+
+    /**
+     * Review C12 on #243: the binding lists a ledger-bearing container that only a body builds, never a signature
+     * ({@code const xs: List<Vote> = [choice]}), from the IR's typed locals and expressions.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aLedgerContainerOnlyABodyBuildsIsInTheBinding() {
+        var a = JscV2.lowerAiken("""
+                jsc 1
+                package t
+                contract B {
+                  params { gov: Credential }
+                  state { owner: Key }
+                  init() { return { owner: caller } }
+                  vote vo(voter: Voter, action: GovernanceActionId, choice: Vote) authorized params.gov {
+                    const xs: List<Vote> = [choice]
+                    return xs.length == 1
+                  }
+                }
+                """, "B.jsc");
+        var b = org.julclang.state.aiken.Json.object(a.bindingJson());
+        var types = (Map<String, Object>) b.get("types");
+        assertEquals("List<Vote>", types.get("JulcList<Vote>"), types.toString());
+        assertEquals("cardano/governance", ((Map<String, Object>) b.get("typeModules")).get("Vote"));
+    }
+
+    @Test
+    void theM3BindingNamesThePurposesAndThePriorState() throws Exception {
+        var b = binding("Steward");
+        var take = method(b, "take");
+        assertEquals("withdraw", take.get("kind"));
+        assertEquals(List.of("params", "amount", "arg", "arg", "ctx"), roles(take));
+        assertEquals(Map.of("kind", "sends", "javaType", "JulcList<Send>", "type", "List<Send>"), take.get("returns"));
+        var cert = method(b, "anything");
+        assertEquals("certify", cert.get("kind"));
+        assertEquals(List.of("params", "cert"), roles(cert));
+        @SuppressWarnings("unchecked")
+        var certParam = ((List<Map<String, Object>>) cert.get("params")).get(1);
+        assertEquals("TxCert", certParam.get("javaType"));
+        assertEquals("TxCert", certParam.get("type"));
+        assertEquals(Map.of("kind", "bool", "javaType", "boolean", "type", "Bool"), cert.get("returns"));
+        assertEquals(List.of("params", "voter", "action", "vote"), roles(method(b, "judge")));
+        @SuppressWarnings("unchecked")
+        var modules = (Map<String, Object>) b.get("typeModules");
+        // Review F19 on #226: a certificate is JOUST's own TxCert (joust/ledger: deposit and refund Option<Int>, as JuLC's).
+        assertEquals("joust/ledger", modules.get("TxCert"));
+        assertFalse(modules.containsKey("Certificate"));
+        assertEquals("cardano/governance", modules.get("Voter"));
+        assertEquals("cardano/governance", modules.get("GovernanceActionId"));
+        assertEquals(List.of("params", "proposal"), roles(method(binding("Guardrail"), "rail")));
+        // Review C4 on #243: the ledger types the bodies and helpers name too, not only the signatures'. Steward's
+        // certificate arms read a delegation's Delegatee and its DRep; Guardrail's body matches the GovernanceAction,
+        // reads a Rational and a ProtocolVersion, and its helper takes a LedgerMap<Credential, Int>.
+        @SuppressWarnings("unchecked")
+        var stewardTypes = (Map<String, Object>) b.get("types");
+        for (String ty : List.of("TxCert", "Delegatee", "DRep")) {
+            assertEquals(ty, stewardTypes.get(ty), ty);
+            assertEquals("joust/ledger", modules.get(ty), ty);
+        }
+        var g = binding("Guardrail");
+        @SuppressWarnings("unchecked")
+        var gTypes = (Map<String, Object>) g.get("types");
+        @SuppressWarnings("unchecked")
+        var gModules = (Map<String, Object>) g.get("typeModules");
+        for (String ty : List.of("ProposalProcedure", "GovernanceAction", "Rational", "ProtocolVersion", "Constitution", "GovernanceActionId")) {
+            assertEquals(ty, gTypes.get(ty), ty);
+        }
+        assertEquals("Pairs<Credential, Int>", gTypes.get("JulcMap<Credential, BigInteger>"));
+        assertEquals("joust/ledger", gModules.get("ProposalProcedure"));
+        assertEquals("joust/ledger", gModules.get("GovernanceAction"));
+        assertEquals("aiken/math/rational", gModules.get("Rational"));
+        assertEquals("cardano/governance", gModules.get("ProtocolVersion"));
+        assertEquals("cardano/address", gModules.get("Credential"));
+        // The transitions name the stdlib's types by module; the certificate twins are the support library's joust/certs.
+        String t = aiken("Steward").transitionsAk();
+        assertTrue(t.contains("pub fn anything(params: Config, cert: j__ledger.TxCert) -> Bool {"), t);
+        assertTrue(t.contains("use joust/ledger as j__ledger\n") && !t.contains("cardano/certificate"), t);
+        assertTrue(t.contains("j__ledger.RegStaking { deposit, .. } ->"), t);
+        assertTrue(t.contains("use joust/certs as j__certs\n") && t.contains("j__certs.delegates_only_to(cert, params.pool)"), t);
+
+        // init migrate: params, then the prior state (role prior, with the params field and contract), as a read state.
+        var c = binding("CounterV2");
+        var migrate = method(c, "migrate");
+        assertEquals("migrate", migrate.get("kind"));
+        @SuppressWarnings("unchecked")
+        var ps = (List<Map<String, Object>>) migrate.get("params");
+        assertEquals(List.of("params", "prior"), ps.stream().map(x -> x.get("role")).toList());
+        assertEquals("CounterV1", ps.get(1).get("contract"));
+        assertEquals("CounterV1.State", ps.get(1).get("javaType"));
+        assertEquals("CounterV1_State", ps.get(1).get("type"));
+        assertEquals(List.of(Map.of("contract", "CounterV1", "fqcn", "org.julclang.state.examples.dsl.CounterV1", "state", "CounterV1_State")),
+                c.get("foreign"));
     }
 
     @Test

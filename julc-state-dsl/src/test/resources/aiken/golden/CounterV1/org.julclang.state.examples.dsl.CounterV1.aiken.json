@@ -1,0 +1,40 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "org.julclang.state.examples.dsl.CounterV1",
+  "source": "CounterV1.jsc",
+  "module": "org/julclang/state/examples/dsl/counter_v1",
+  "modules": {"types": "org/julclang/state/examples/dsl/counter_v1/types", "transitions": "org/julclang/state/examples/dsl/counter_v1/transitions"},
+  "files": {"types.ak": "eb4994af20b9eb1aa950d04732deddfddc1ac3f723b8810a81a4096b213db4d1", "transitions.ak": "73babef0d009ef75713d5933af204535755b4662db351942b220b5574894dbea"},
+  "types": {
+    "BigInteger": "Int",
+    "CounterV1.State": "State",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "successor", "aiken": "successor", "type": "ByteArray"}, {"name": "count", "aiken": "count", "type": "Int"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "CounterV1.State", "type": "State"}},
+    {"method": "increment", "kind": "action", "function": "increment",
+     "params": [{"java": "s__", "javaType": "CounterV1.State", "aiken": "state", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "CounterV1.State", "type": "State"}},
+    {"method": "setSuccessor", "kind": "action", "function": "set_successor",
+     "params": [{"java": "s__", "javaType": "CounterV1.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "newSuccessor", "javaType": "byte[]", "aiken": "new_successor", "type": "ByteArray", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "CounterV1.State", "type": "State"}},
+    {"method": "upgrade", "kind": "destroy", "function": "upgrade",
+     "params": [{"java": "s__", "javaType": "CounterV1.State", "aiken": "_state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [],
+  "foreign": [],
+  "owned": []
+}
