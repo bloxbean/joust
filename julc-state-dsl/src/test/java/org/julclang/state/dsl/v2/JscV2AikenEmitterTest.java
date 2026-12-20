@@ -291,4 +291,32 @@ class JscV2AikenEmitterTest {
             assertTrue(new String(lib.get(file), StandardCharsets.UTF_8).contains("pub fn " + fn + "("), f + " in " + file);
         }
     }
+
+    /** Counter2's source in package {@code pkg}, renamed {@code name}. */
+    static String counter2As(String pkg, String name) throws Exception {
+        return source("Counter2").replace("package org.julclang.state.examples.dsl", "package " + pkg).replace("Counter2", name);
+    }
+
+    /**
+     * #230 r6 D28: a contract whose qualified name would shadow the fully qualified mark's first segments is refused by the
+     * Aiken gate, located at its declaration: named {@code org}, or a prefix of {@code org.julclang.state.api.OnchainBinding}.
+     * Its JuLC lowering stays legal (it carries no mark), and so does every other name.
+     */
+    @Test
+    void aContractThatWouldShadowTheMarksPackage_isRefusedAtItsDeclaration() throws Exception {
+        String[][] refused = {{"org.julclang.state.examples.dsl", "org"}, {"x", "org"}, {"org", "julclang"},
+                {"org.julclang", "state"}, {"org.julclang.state", "api"}, {"org.julclang.state.api", "OnchainBinding"}};
+        for (String[] c : refused) {
+            String src = counter2As(c[0], c[1]);
+            var e = assertThrows(org.julclang.state.dsl.JscException.class, () -> JscV2.lowerAiken(src, c[1] + ".jsc"), c[0] + "." + c[1]);
+            String f = e.format(c[1] + ".jsc");
+            assertTrue(f.startsWith(c[1] + ".jsc:5:1: error[JSC1400]: a contract named " + c[0] + "." + c[1]
+                    + " cannot be built by the Aiken backend: its generated Java would shadow the package"), f);
+            assertDoesNotThrow(() -> JscV2.lower(src, c[1] + ".jsc"), "the JuLC lowering of " + c[0] + "." + c[1]);
+        }
+        // Names that only resemble them build (their marked Java compiling is julc-state-processor's OnchainBindingTest).
+        for (String[] c : new String[][]{{"ex", "orgs"}, {"org.foo", "Counter2"}, {"org.julclang", "Api"}, {"x.org", "state"}}) {
+            assertDoesNotThrow(() -> JscV2.lowerAiken(counter2As(c[0], c[1]), c[1] + ".jsc"), c[0] + "." + c[1]);
+        }
+    }
 }

@@ -73,6 +73,29 @@ final class AikenGate {
                 + "); or build with onchain = julc");
     }
 
+    /**
+     * JSC1400 when the contract's qualified name would shadow the fully qualified {@code @OnchainBinding} the Aiken
+     * lowering writes on it (#230 r6 D28): a contract named {@code org} (a type named after the annotation's first segment
+     * wins over the package {@code org}), or one whose qualified name is a prefix of the annotation's ({@code julclang} in
+     * {@code org}, {@code state} in {@code org.julclang}, {@code api} in {@code org.julclang.state}, {@code OnchainBinding}
+     * in {@code org.julclang.state.api}): its Java would not compile. Located at the contract's declaration.
+     */
+    static void markable(Ir.Program p, String source) {
+        String annotation = JscV2.ONCHAIN_BINDING, first = annotation.substring(0, annotation.indexOf('.'));
+        String qualified = p.pkg() == null || p.pkg().isEmpty() ? p.name() : p.pkg() + "." + p.name();
+        if (!p.name().equals(first) && !annotation.equals(qualified) && !annotation.startsWith(qualified + ".")) return;
+        Pos at = new Pos(1, 1);
+        var m = java.util.regex.Pattern.compile("(?m)^([ \\t]*)contract\\s+" + java.util.regex.Pattern.quote(p.name()) + "\\b").matcher(source);
+        if (m.find()) {
+            int line = 1;
+            for (int i = 0; i < m.start(); i++) if (source.charAt(i) == '\n') line++;
+            at = new Pos(line, m.group(1).length() + 1);
+        }
+        throw new JscException(at.line(), at.col(), "JSC1400", "a contract named " + qualified + " cannot be built by the Aiken backend: its"
+                + " generated Java would shadow the package " + (p.name().equals(first) ? first : qualified) + " in the fully qualified @"
+                + annotation + " written on it; rename it, or build with onchain = julc");
+    }
+
     /** JSC1400 at {@code pos}: the generated Aiken would nest {@code depth} levels, past {@code max} (C19, {@link AikenEmitter#MAX_DEPTH}). */
     static JscException tooDeep(Pos pos, int depth, int max) {
         Pos at = pos == null ? new Pos(1, 1) : pos;
