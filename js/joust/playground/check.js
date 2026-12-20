@@ -3,7 +3,7 @@
 // protocol 1's D13 check of a `prepare` or `publish` result (verifyHostResult, the conformance kit's reference
 // checker) over the request the page sent, the trusted chain's outputs and parameters, and the host's result.
 
-import { verifyHostResult, verifyPrepared, plutusScriptHash, enterpriseAddress, baseAddress, rewardAddress, paymentKeyHash } from '@julclang/state-client';
+import { verifyHostResult, verifyPrepared, plutusScriptHash, enterpriseAddress, baseAddress, rewardAddress, paymentKeyHash, checkScriptPairing } from '@julclang/state-client';
 
 /**
  * A CIP-30 wallet's body spends from the connected change address only (final pass): the first input (by ref) that is
@@ -38,6 +38,9 @@ export function unwrapScript(hex) {
  */
 export function anchorsOf({ description, script, verifiers = {} }) {
   const hash = plutusScriptHash(unwrapScript(script), 3);
+  // ADR-0026 D6 (#230 D49): an Aiken description's scriptHash is the hash of the unapplied script it came with (here the
+  // pinned build's), else no anchor is derived: the page never trusts a policy computed from another build's script.
+  checkScriptPairing(description, hash);
   const x = description['x-joust'] ?? {};
   // A stakeSelf contract's address is a base address whose stake credential is its own script (ADR-0010).
   const cred = { type: 'script', hash };

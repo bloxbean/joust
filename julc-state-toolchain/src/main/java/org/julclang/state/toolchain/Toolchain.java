@@ -716,7 +716,25 @@ public final class Toolchain {
             // processing rounds here, so r7 D32 cannot arise). JuLC's attribution API does not list the pool's units, so it
             // runs whether or not a mark is present.
             int before = diagnostics.size();
-            for (CompilationUnitTree unit : attribution.roots()) {
+            // The units surveyed: the roots, then every source-pool unit their on-chain classes reach, transitively (#230
+            // final pass D41: a pool unit's own declarations, nested ones included, follow the roots' placement rules).
+            var units = new java.util.LinkedHashSet<CompilationUnitTree>(attribution.roots());
+            var queue = new java.util.ArrayDeque<CompilationUnitTree>(attribution.roots());
+            var seen = new java.util.HashSet<String>();
+            while (!queue.isEmpty()) {
+                CompilationUnitTree unit = queue.poll();
+                for (Tree decl : unit.getTypeDecls()) {
+                    if (!(decl instanceof ClassTree)) continue;
+                    if (!(attribution.trees().getElement(new TreePath(new TreePath(unit), decl)) instanceof TypeElement top)) continue;
+                    if (!OnchainBindings.julcCompiles(top)) continue;
+                    for (TypeElement used : OnchainBindings.uses(attribution.trees(), top).next().values()) {
+                        if (!seen.add(used.getQualifiedName().toString())) continue;
+                        TreePath path = attribution.trees().getPath(used);
+                        if (path != null && units.add(path.getCompilationUnit())) queue.add(path.getCompilationUnit());
+                    }
+                }
+            }
+            for (CompilationUnitTree unit : units) {
                 // A @StateContract on a type that is not top-level (a member, a local class in a method) is refused, as the
                 // processor's ContractReader refuses it, never left out of a build that then succeeds (reviews C23, C30).
                 refuseNonTopLevelContracts(env, attribution.trees(), unit);

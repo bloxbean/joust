@@ -486,10 +486,15 @@ class OnchainBindingResolutionTest {
         assertTrue(r.hasError("error[JSC1405]: u.Refs would be compiled by JuLC, but it uses [t.aiken.Counter2]"), r.errors().toString());
     }
 
-    // ------------------------------------------------------------------ #230 r7 D36: a container's default value
+    // ------------------------------------------------------------------ #230 r7 D36, D52: a container's default value
 
+    /**
+     * #230 D52 (after r7 D36): a repeatable container whose default holds another type's {@code OnchainBinding} is not
+     * JOUST's (julc-state-api's annotation is not repeatable, so a genuine mark is never inside one): Counter2 is generated
+     * for JuLC with no JSC14xx. An ordinary annotation with such a default is no container either (D27).
+     */
     @Test
-    void aGenuineRepeatableContainersDefaultValue_isCounted() {
+    void aRepeatableContainersDefaultOfLookAlikes_isNotJousts() {
         String own = """
                 package x;
                 @java.lang.annotation.Repeatable(Marks.class)
@@ -504,10 +509,9 @@ class OnchainBindingResolutionTest {
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
         var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Counter2.java", java),
                 AikenTestSupport.source("x/OnchainBinding.java", own), AikenTestSupport.source("x/Marks.java", container)),
-                List.of("-Ajoust.aiken.emitted=" + emitted, NO_COMPILER));
-        assertFalse(r.success());
-        assertTrue(r.hasError("error[JSC1405]") && r.hasError("is inside the repeatable container @\"x.Marks\""), r.errors().toString());
-        // An ordinary annotation with such a default is no container (D27): Counter2 builds with JuLC.
+                List.of("-Ajoust.aiken.emitted=" + emitted, NO_COMPILER), List.of(new JoustProcessor()));
+        assertTrue(r.success(), r.errors().toString());
+        assertFalse(r.errors().stream().anyMatch(e -> e.contains("JSC14")), r.errors().toString());
         String metadata = """
                 package x;
                 public @interface Meta { org.julclang.state.api.OnchainBinding[] value() default {}; }

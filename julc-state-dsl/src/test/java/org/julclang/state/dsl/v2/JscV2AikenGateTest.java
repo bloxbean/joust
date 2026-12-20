@@ -38,7 +38,7 @@ class JscV2AikenGateTest {
             "CounterV1.jsc  | 23:3  | the modifier migrates (on upgrade)           | M3",
             "CounterV2.jsc  | 16:3  | init migrate (migrate)                       | M3",
             "fees.jsc       | 1:1   | a .jsc library                               | M4",
-            "Shop.jsc       | 1:1   | importing a .jsc library (fees.jsc)          | M4",
+            "Shop.jsc       | 4:1   | importing a .jsc library (fees.jsc)          | M4",
             "Ferry.jsc      | 18:9  | an owned type (Pass)                         | M3",
             "Guardrail.jsc  | 19:3  | a propose handler (rail)                     | M3",
             "Jar.jsc        | 13:3  | the modifier batched (on tip)                | M3",
@@ -55,6 +55,21 @@ class JscV2AikenGateTest {
         String f = e.format(file);
         assertTrue(f.startsWith(file + ":" + at + ": error[JSC1400]: " + feature), f);
         assertTrue(f.contains("is not supported by the Aiken backend yet (ADR-0026 " + milestone + "); build with onchain = julc"), f);
+    }
+
+    /**
+     * #229 final pass D55: a refusal is placed at the import that brings what it names. With a supported std/ import first,
+     * Shop's import of fees.jsc is still the one reported (line 5), never the std/ import before it.
+     */
+    @Test
+    void anUnsupportedImportIsPlacedAtItsOwnImport_notAnEarlierStdImport() {
+        String id = Examples.DIR + "Shop.jsc";
+        String text = Examples.files().get(id);
+        String marker = "import { Line, Tier,";
+        assertTrue(text.indexOf(marker) > 0 && text.split("\n", -1)[3].startsWith(marker), text);
+        String mixed = text.replace(marker, "import { sign } from \"std/math\"\n" + marker);
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(mixed, "Shop.jsc", id, Examples.modules(), JavaLibraries.NONE));
+        assertTrue(e.format("Shop.jsc").startsWith("Shop.jsc:5:1: error[JSC1400]: importing a .jsc library (fees.jsc)"), e.format("Shop.jsc"));
     }
 
     @Test
@@ -128,6 +143,8 @@ class JscV2AikenGateTest {
         assertEquals("JSC1400", e.code, e.format("Reader.jsc"));
         assertTrue(e.format("Reader.jsc").contains("importing a contract with a BigMap (import contract { Big }) is not supported by the Aiken backend yet (ADR-0026 M4)"),
                 e.format("Reader.jsc"));
+        // #229 final pass D46: at the import.
+        assertTrue(e.format("Reader.jsc").startsWith("Reader.jsc:3:1: "), e.format("Reader.jsc"));
     }
 
     // ------------------------------------------------------------------ size and depth (C19, C25, C26, C27)
@@ -354,18 +371,20 @@ class JscV2AikenGateTest {
     }
 
     @Test
-    void anUncalledJavaImportIsJsc1402AtTheFileStart() {
+    void anUncalledJavaImportIsJsc1402AtTheImport() {
         String src = """
                 jsc 1
                 package t
                 import { twice } from "java:com.acme.L"
                 contract J {
                   state { owner: Key, n: Int }
-                  init() { return { owner: caller, n: twice(1) } }
+                  init() { return { owner: caller, n: 0 } }
                 }
                 """;
         var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "J.jsc", null, JscModules.NONE, Examples.JAVA));
         assertEquals("JSC1402", e.code);
+        // #229 final pass D46: at the import, as the parser records it.
+        assertTrue(e.format("J.jsc").startsWith("J.jsc:3:1: error[JSC1402]: the java: import of com.acme.L"), e.format("J.jsc"));
     }
 
     @Test

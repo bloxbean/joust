@@ -89,15 +89,30 @@ public final class DescribedContract {
         }
         // Absent in a description means the default limit, an hour (StateContract.maxValidityMs).
         long maxValidityMs = x.has("maxValidityMs") ? Long.parseLong(x.get("maxValidityMs").asText()) : 3_600_000L;
-        this.spec = keyed.isEmpty()
+        ContractSpec<PlutusData> described = keyed.isEmpty()
                 ? ContractSpec.described(x.get("contract").asText(), scriptCborHex, x.get("minAda").asLong(),
                         x.get("maxDatumBytes").asInt(), maxValidityMs, x.path("stakeSelf").asBoolean(),
                         mapFields(refKey(x.get("state"))))
                 : ContractSpec.described(x.get("contract").asText(), scriptCborHex, x.get("minAda").asLong(),
                         x.get("maxDatumBytes").asInt(), maxValidityMs, x.path("stakeSelf").asBoolean(),
                         mapFields(refKey(x.get("state"))), List.copyOf(keyed.values()));
+        this.spec = onchain(described, x, scriptCborHex);
         // Every evaluation's inputs are checked against the declared types first (ADR-0020 S15).
         this.fn = new TransitionInputs(description, fn);
+    }
+
+    /**
+     * ADR-0026 D3a, D6 (#230 D38, D48): {@code spec} with the on-chain backend the description names
+     * ({@code x-joust.onchain.backend}) and the hash its build gave the script ({@code x-joust.onchain.scriptHash}), checked
+     * by the runtime's one pairing check ({@link org.julclang.state.runtime.ScriptPairing}) before anything runs: an Aiken
+     * description runs only with the script its build hashed, and a malformed entry is refused rather than read as JuLC.
+     */
+    private ContractSpec<PlutusData> onchain(ContractSpec<PlutusData> spec, JsonNode x, String scriptCborHex) {
+        var o = org.julclang.state.runtime.ScriptPairing.onchain(name, x);
+        if (o.backend() == null) return spec;
+        ContractSpec<PlutusData> s = spec.onchain(o.backend()).scriptHash(o.scriptHash());
+        org.julclang.state.runtime.ScriptPairing.check(name, x, s);
+        return s;
     }
 
     /** The contract's fully qualified name (the description's title). */
