@@ -49,7 +49,7 @@ class AikenWireEvaluationTest {
     static void build() throws Exception {
         var built = AikenBackendEndToEndTest.build("payee", true);
         assertTrue(built.result().success(), built.result().errors().toString());
-        aiken = AikenEvaluationOrderTest.load(built.result().out(), "t.aiken.PayeeValidator");
+        aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.PayeeValidator");
         String java = AikenTestSupport.marked(AikenTestSupport.resource("aiken/payee/Payee.java.txt"), null);
         var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Payee.java", java)), List.of("-Ajoust.traces=true"),
                 List.of(new JoustProcessor(), new JulcAnnotationProcessor()));

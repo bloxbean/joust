@@ -55,7 +55,7 @@ class AikenBuildModesParityTest {
         traced = new Mode("traced", AikenEvaluationOrderTest.julc, AikenEvaluationOrderTest.aiken);
         built = AikenBackendEndToEndTest.build("feed", false);
         assertTrue(built.result().success(), built.result().errors().toString());
-        Program aiken = AikenEvaluationOrderTest.load(built.result().out());
+        Program aiken = AikenEvaluationOrderTest.loadAiken(built.result().out());
         String java = AikenTestSupport.marked(AikenTestSupport.resource("aiken/feed/Feed.java.txt"), null);
         var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Feed.java", java)), List.of(),
                 List.of(new JoustProcessor(), new JulcAnnotationProcessor()));

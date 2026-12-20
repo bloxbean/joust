@@ -79,7 +79,7 @@ class AikenDslCorpusTest {
         // bytes, a key 30, an Int up to 9), so a deployment with params of ordinary size fits; a deployment with very
         // large params (hundreds of keys) is checked by scriptFor itself. A traced build is not held to either bound.
         var over = new ArrayList<String>();
-        for (var e : AikenCorpusSizeReport.sizes(r).entrySet()) {
+        for (var e : AikenCorpusSizeReport.aikenSizes(r).entrySet()) {
             boolean params = irs.get(e.getKey()).paramsType() != null;
             int bound = MAX_SCRIPT_BYTES - (params ? PARAMS_ROOM : 0);
             if (e.getValue() > bound) over.add(e.getKey() + " " + e.getValue() + " (bound " + bound + ")");
