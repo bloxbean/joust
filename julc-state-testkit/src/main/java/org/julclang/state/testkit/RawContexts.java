@@ -165,6 +165,11 @@ public final class RawContexts {
                 out.add(new Variant("validity range", which + " bound type replaced by Constr " + ct.tag() + (ct.fields().isEmpty() ? " []" : " [its time]"),
                         (c, k) -> editField(c, 7, x -> withField(x, bb, withField(field(x, bb), 0, t)))));
             }
+            // A Finite bound without its time, and no signatory: JuLC computes every conjunct of the context check, so the
+            // bound's read fails even though the signature check is already False (the forced reads, #230 review round 4).
+            PlutusData noTime = new ConstrData(1, List.of());
+            out.add(new Variant("validity range", which + " bound type Constr 1 [] and no signatory",
+                    (c, k) -> editField(editField(c, 7, x -> withField(x, bb, withField(field(x, bb), 0, noTime))), 8, x -> new ListData(List.of()))));
         }
     }
 

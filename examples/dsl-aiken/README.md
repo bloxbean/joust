@@ -21,7 +21,7 @@ and with JuLC in the `probe` source set, which is its JuLC leg.
 ./gradlew :examples:dsl-aiken:test -Pjoust.traces -Pjoust.aiken.required=true   # both validators traced: refusal traces (I8)
 ./gradlew :julc-state-toolchain:aikenLegTest -Pjoust.aiken.required=true        # the four-way vectors on the Aiken validators
 ./gradlew :examples:dsl-aiken:test -PdevnetOnly                   # the DevKit tests (Yaci DevKit up)
-# after a deliberate generator, support-library, stdlib or pin change: one silent run rewrites both levels of the fixture
+# after a deliberate generator, support-library, stdlib or pin change: one default run rewrites both builds' hashes in the fixture
 ./gradlew :examples:dsl-aiken:test --tests '*AikenHashFixtureTest*' -Pjoust.aiken.required=true -Djoust.aiken.writeFixtures=true
 ```
 
@@ -43,7 +43,7 @@ runs the script under TestKit with the configuration cache.
 | `M1RefusalsAikenTest` | Transactions that a validator missing one check would accept: a token of the wrong kind, an oversized initial datum, a burn redeemer that mints, every require. |
 | `ProbeAikenTest` | The `Probe` calls above: each refused transaction is one the method itself accepts, so only the validator's check refuses it. |
 | `AikenParityTest` | I6 (descriptions, clients, generated Java and message maps equal, except the backend field and the marker), I1 (wire shapes), I5 (one script, the blueprint's), I4 (two fresh offline builds give the same hashes as the build records), and the verdict summary. |
-| `AikenHashFixtureTest` | I4's pin: every contract's script hash, at `silent` and at `compact`, equals `fixtures/aiken/m1.json`; the run's own level is also checked against its build records. |
+| `AikenHashFixtureTest` | I4's pin: every contract's script hash, of the default and of the traced build (both `-t compact` since #230 review round 4, D7; the traced one also calls `debug.check`), equals `fixtures/aiken/m1.json`; the run's own level is also checked against its build records. |
 | `AikenMutationTest` | I7: each validator check (switched off where it is computed), each check inside the support library (every conjunct and `&&` operand, each refusal guard of every function a contract calls, including the `.jsc` adapters in `bytes`, `math`, `list`, `crypto` and `time`, and rewrites that move each boundary by one) and each transition require is switched off in turn. A mutant is killed only by a run in which the two validators disagree on its contract's ledger-ordered context; a run that fails otherwise, evaluates nothing, or meets a context that evaluates otherwise out of ledger order without such a disagreement, fails the test. A killed mutant's out-of-order contexts that it evaluates otherwise as built are listed (the mutant's own difference, on contexts no ledger admits); the unmutated validators may have none. Every mutant must be killed or justified as equivalent. |
 | `AikenDevnetTest`, `VaultDevnetAikenTest`, `EscrowDevnetAikenTest` | The Aiken scripts on Yaci DevKit, through the generated clients. The policy ids are the Aiken scripts' hashes. |
 
@@ -53,9 +53,11 @@ ledger order (`ScriptContexts.ledgerOrdered`: a test that built a value out of o
 the JuLC one is retargeted only where the ledger puts the script's own hash (`ScriptContexts.retarget`: policy ids,
 script credentials, purposes), never in a redeemer or a datum. Retargeting refuses what it cannot do faithfully: a map
 holding both hashes, and the script's hash in a certificate, a vote, a proposal or their purposes (M1's contracts have
-none; ADR-0026 M3 brings them). The two verdicts must be equal. When both sides are traced, every refusal must be
-traced on both, with the same check or `require` key, and with the key the JVM refused with where the test states it
-(a builtin failure on the JVM, such as a zero divisor, must be untraced on both). A `require` or `pay` key is tied to
+none; ADR-0026 M3 brings them). The two verdicts must be equal, and so must the two lists of traces, as they are, on
+every evaluation, an acceptance included (#230 review round 5, D13). That holds in both builds, since both are
+`-t compact` (round 4, D7): the default build keeps the `require` keys, as JuLC does, and the traced one also names the
+failing check. A refusal names the key the JVM refused with where the test states it (a builtin failure on the JVM, such
+as a zero divisor, must be untraced on both). A `require` or `pay` key is tied to
 its `.jsc` site through the message map: it must be a site of the method the redeemer calls.
 
 ADR-0026 D10 (r6) adds these:

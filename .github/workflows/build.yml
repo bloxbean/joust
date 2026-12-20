@@ -152,6 +152,26 @@ jobs:
               sys.exit(1)
           EOF
 
+      # #230 review round 5 (D14): the processor suite with the compiler required, so that AikenBuildModesParityTest (the
+      # compiled default and traced builds on hand-built boundary contexts) cannot skip while CI is green; then the check
+      # that its report is there, non-empty, and nothing in it skipped or failed.
+      - name: Test julc-state-processor with the compiler required
+        run: ./gradlew --no-watch-fs :julc-state-processor:test -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" -Djoust.mapStore=memory --stacktrace
+
+      - name: Check that AikenBuildModesParityTest ran
+        run: |
+          python3 - <<'EOF'
+          import glob, sys, xml.etree.ElementTree as ET
+          fs = glob.glob('julc-state-processor/build/test-results/test/TEST-*AikenBuildModesParityTest.xml')
+          if not fs:
+              print("::error::julc-state-processor: no AikenBuildModesParityTest report"); sys.exit(1)
+          r = ET.parse(fs[0]).getroot()
+          tests, skipped, failed = int(r.get('tests')), int(r.get('skipped')), int(r.get('failures')) + int(r.get('errors'))
+          print(f"AikenBuildModesParityTest: {tests} tests, {skipped} skipped, {failed} failed")
+          if tests == 0 or skipped or failed:
+              print("::error::AikenBuildModesParityTest did not run in full with the compiler"); sys.exit(1)
+          EOF
+
       # ADR-0026 D10 (#234 review D3): the parity evidence. Every transaction of the M1 contracts' scenarios on both
       # validators, I1 and I4-I8, with the compiler required, untraced (the deployed scripts' verdicts); then traced, with
       # the mutants of the M1 and M2 contracts and support modules (#226 F21: a mutant is killed by a verdict, or by the
@@ -195,6 +215,7 @@ jobs:
           name: aiken-test-results
           path: |
             julc-state-aiken/build/test-results/test/*.xml
+            julc-state-processor/build/test-results/test/*.xml
             ${{ runner.temp }}/dsl-aiken/untraced/*.xml
             examples/dsl-aiken/build/test-results/test/*.xml
             julc-state-toolchain/build/test-results/aikenLegTest/*.xml

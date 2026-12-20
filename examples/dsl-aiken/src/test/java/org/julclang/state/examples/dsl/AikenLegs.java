@@ -179,13 +179,13 @@ public final class AikenLegs {
                     EvalResult jr = ValidatorTest.evaluate(julc.program(), jc), ur = ValidatorTest.evaluate(unmutated.program(), uc);
                     String jt = lastTrace(jr);
                     if (jt != null) RAW_JULC_KEY.put(k, traceClass(jt));
-                    if (TRACES && !jr.isSuccess() && !ur.isSuccess() && rawTraces(jr).equals(rawTraces(ur))) RAW_SAME_TRACES.put(k, rawTraces(jr));
+                    if (!jr.isSuccess() && !ur.isSuccess() && rawTraces(jr).equals(rawTraces(ur))) RAW_SAME_TRACES.put(k, rawTraces(jr));
                     return new boolean[]{jr.isSuccess(), ur.isSuccess()};
                 });
                 if (base[0] != base[1]) continue;
                 EvalResult ar = ValidatorTest.evaluate(aiken, ac);
                 boolean a = ar.isSuccess();
-                if (TRACES && !a && !base[0]) {
+                if (!a && !base[0]) {   // a same-key vector, in both builds (D7: the keys kept)
                     String at = lastTrace(ar), jk = RAW_JULC_KEY.get(key);
                     if (at != null && traceClass(at).equals(jk)) sink.sameKeys().add(jk);
                 }
@@ -283,7 +283,7 @@ public final class AikenLegs {
             if (sink != null && !run.agree() && run.aiken() && !mutant.allBut().isEmpty() && mutant.contract().equals(contract)) {
                 confirm(mutant, spec, params, p -> ScriptContexts.retargetWithRuntime(aikenContext, aikenPolicy, p), contract + " " + key);
             }
-            if (sink != null && TRACES && !run.aiken() && !run.julc() && run.aikenTrace() != null && run.julcTrace() != null
+            if (sink != null && !run.aiken() && !run.julc() && run.aikenTrace() != null && run.julcTrace() != null
                     && traceClass(run.aikenTrace()).equals(traceClass(run.julcTrace()))) {
                 sink.sameKeys().add(traceClass(run.aikenTrace()));
             }
@@ -297,15 +297,15 @@ public final class AikenLegs {
             if (!run.agree()) {
                 verdict = contract + " " + key + ": the Aiken validator " + (run.aiken() ? "ACCEPTS" : "refuses") + " what the JuLC validator "
                         + (run.julc() ? "accepts" : "refuses") + " (Aiken: " + describe(a) + "; JuLC: " + describe(j) + ")";
-            } else if (TRACES && !rawTraces(a).equals(rawTraces(j))) {
-                // Traced builds (I8), on every evaluation, an acceptance included (#230 review round 5, D13): the two
-                // validators leave the same list of traces, compared as they are (traceClass only resolves a key). The
-                // default build joins once m2b has M1's compact default (round 4, D7).
+            } else if (!rawTraces(a).equals(rawTraces(j))) {
+                // I8 in both builds (#230 review round 4, D7: compact everywhere), on every evaluation, an acceptance
+                // included (round 5, D13): the two validators leave the same list of traces, compared as they are
+                // (traceClass only resolves a key).
                 problem = contract + " " + key + ": " + (!run.aiken() && (run.aikenTrace() == null) != (run.julcTrace() == null)
                         ? "a one-sided refusal trace" : "the traces differ") + " (Aiken: " + rawTraces(a) + ", " + describe(a) + "; JuLC: "
                         + rawTraces(j) + ", " + describe(j) + ")";
                 traceDiff = problem;
-            } else if (TRACES && !run.aiken()) {
+            } else if (!run.aiken()) {
                 // The same traces: every refusal names its key the way the JVM refused, when the test states it. Both
                 // untraced is a refusal no key names on either side (a failing expect or builtin, as in JuLC).
                 if (run.aikenTrace() == null) {
@@ -321,7 +321,7 @@ public final class AikenLegs {
                     problem = site(contract, run.call(), traceClass(run.aikenTrace()), expected != null);
                 }
             }
-            if (expected != null && TRACES && !run.aiken()) EXPECTED_CHECKED.incrementAndGet();
+            if (expected != null && !run.aiken()) EXPECTED_CHECKED.incrementAndGet();
             // #234 review C11: a kill is a disagreement of the two legs on the same ledger-ordered context; a test's
             // context that is out of order and evaluates otherwise as built is a broken run, never a kill.
             if (sink != null) {   // a mutation run: recorded in its own sink, never thrown

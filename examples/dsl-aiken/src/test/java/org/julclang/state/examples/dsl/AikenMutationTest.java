@@ -520,10 +520,12 @@ class AikenMutationTest {
         }
         System.out.println("[aiken mutants] support-library mutants (" + ids.size() + "):");
         ids.forEach(id -> System.out.println("[aiken mutants]   " + id));
-        for (String id : List.of("context.verify: signed_by(self, ctx.caller)", "context.verify: ctx.received >= 0",
+        for (String id : List.of("context.verify: signed", "context.verify: from_ok", "context.verify: to_ok",
+                "context.starts_at: finite_time(c) == t", "context.ends_at: finite_time(c) == t",
+                "context.verify: ctx.received >= 0",
                 "context.verify: ctx.received == 0", "context.verify: ctx.balance == balance",
                 "context.verify: ctx.valid_to - ctx.valid_from <= max_validity_ms", "context.starts_at: range.lower_bound.is_inclusive",
-                "context.ends_at: !range.upper_bound.is_inclusive", "context.ends_at_or_before: to <= t",
+                "context.ends_at: !range.upper_bound.is_inclusive", "context.ends_at_or_before: finite_time(c) <= t",
                 "instance.continues: datum_fits(next, max_datum_bytes)", "instance.continues: lovelace >= min_ada",
                 "instance.only_burns: tokens != []", "payout.paid: received >= owed",
                 "payout.paid: owed = the sum of the key's payouts -> this payout", "payout.paid: tagged_with(o, tag)",
@@ -535,7 +537,7 @@ class AikenMutationTest {
                 "bytes.slice: guard n < 0", "bytes.slice: guard n >= two_31", "math.pow: guard e < 0", "math.pow: guard e > 1024",
                 "list.take: guard n < 0", "crypto.verify_ed25519: guard builtin.length_of_bytearray(key) != 32",
                 // r2 D10, D11: the boundaries in both directions.
-                "context.verify: ctx.received == 0 -> ctx.received <= 0", "context.starts_at_or_after: from >= t -> from > t",
+                "context.verify: ctx.received == 0 -> ctx.received <= 0", "context.starts_at_or_after: finite_time(c) >= t -> finite_time(c) > t",
                 "time.after: ctx.valid_from >= t -> ctx.valid_from > t", "time.before: ctx.valid_to <= t -> ctx.valid_to < t",
                 "instance.datum_fits: <= max_datum_bytes -> < max_datum_bytes",
                 // r3 D14.
@@ -763,8 +765,14 @@ class AikenMutationTest {
                 String arm = armLines.getKey();
                 spends |= arm.startsWith("spend:");
                 // The recorded checks emitted as checks: less the bindings, the dispatch's kind test and the empty conjunct.
-                List<String> ids = settled(g.emitted().get(arm).stream()
-                        .filter(id -> !BINDINGS.matcher(id).matches() && !id.equals("kind:instance") && !id.equals("true")).toList());
+                List<String> ids = new ArrayList<>(settled(g.emitted().get(arm).stream()
+                        .filter(id -> !BINDINGS.matcher(id).matches() && !id.equals("kind:instance") && !id.equals("true")).toList()));
+                // #230 review round 4 (D8): create's shape is JuLC's one local shapeOk, one forced conjunct for both ids.
+                int address = ids.indexOf("stateAddress"), refScript = ids.indexOf("noRefScript");
+                if (arm.equals("mint:CreateInstance") && address >= 0 && refScript == address + 1) {
+                    ids.set(address, "stateAddress&&noRefScript");
+                    ids.remove(refScript);
+                }
                 if (ids.size() != armLines.getValue().size()) {
                     SHAPE.add(c + " " + arm + ": " + armLines.getValue().size() + " checks " + armLines.getValue().stream().map(Site::expr).toList()
                             + " for the recorded checks " + ids);
@@ -804,7 +812,10 @@ class AikenMutationTest {
             for (var sm : supportMutants(module, text)) {
                 if (ADAPTERS.contains(module)) {
                     // An adapter's check is tried on the contracts calling its function; one no contract calls is unreached.
-                    var callers = users.stream().filter(c -> names(validators.get(c), transitions.get(c), module, sm.fn())).toList();
+                    // A contract calls the function when it names it or a function of the module that reaches it (keys_from
+                    // reaches before): tried on every contract that can reach it.
+                    var reaching = reaching(text, sm.fn());
+                    var callers = users.stream().filter(c -> reaching.stream().anyMatch(fn -> names(validators.get(c), transitions.get(c), module, fn))).toList();
                     if (callers.isEmpty()) {
                         UNREACHED.add(sm.id());
                         continue;
@@ -873,6 +884,38 @@ class AikenMutationTest {
         }
     }
 
+    /** The functions of a module's text that reach {@code fn} (itself included), through calls inside the module. */
+    static java.util.Set<String> reaching(String text, String fn) {
+        var bodies = new LinkedHashMap<String, String>();
+        Matcher d = Pattern.compile("(?m)^(?:pub )?fn (\\w+)\\(").matcher(text);
+        var starts = new ArrayList<int[]>();
+        var names = new ArrayList<String>();
+        while (d.find()) {
+            starts.add(new int[]{d.start()});
+            names.add(d.group(1));
+        }
+        for (int i = 0; i < names.size(); i++) {
+            int end = i + 1 < names.size() ? starts.get(i + 1)[0] : text.length();
+            String body = text.substring(starts.get(i)[0], end);
+            int t = body.indexOf("\ntest ");
+            bodies.put(names.get(i), t < 0 ? body : body.substring(0, t));
+        }
+        var out = new java.util.LinkedHashSet<String>(List.of(fn));
+        boolean grew = true;
+        while (grew) {
+            grew = false;
+            for (var e : bodies.entrySet()) {
+                if (out.contains(e.getKey())) continue;
+                String body = e.getValue().substring(e.getValue().indexOf('(') + 1);
+                if (out.stream().anyMatch(f -> Pattern.compile("(?<![\\w.])" + Pattern.quote(f) + "\\(").matcher(body).find())) {
+                    out.add(e.getKey());
+                    grew = true;
+                }
+            }
+        }
+        return out;
+    }
+
     static boolean names(String validator, String transitions, String module, String fn) {
         String call = module + "." + fn + "(";
         return validator.contains(call) || transitions.contains(call);
@@ -898,8 +941,8 @@ class AikenMutationTest {
             // The minted names compared, not their quantities.
             new String[]{"instance", "mints_exactly_one", "ledger_tokens_data(mint, policy) == builtin.map_data(one)",
                     "list.map(builtin.un_map_data(ledger_tokens_data(mint, policy)), builtin.fst_pair) == list.map(one, builtin.fst_pair)"},
-            new String[]{"context", "starts_at_or_after", "from >= t", "from > t"},
-            new String[]{"context", "ends_at_or_before", "to <= t", "to < t"},
+            new String[]{"context", "starts_at_or_after", "finite_time(c) >= t", "finite_time(c) > t"},
+            new String[]{"context", "ends_at_or_before", "finite_time(c) <= t", "finite_time(c) < t"},
             new String[]{"time", "after", "ctx.valid_from >= t", "ctx.valid_from > t"},
             new String[]{"time", "before", "ctx.valid_to <= t", "ctx.valid_to < t"},
             new String[]{"instance", "datum_fits", "<= max_datum_bytes", "< max_datum_bytes"},
@@ -1148,7 +1191,7 @@ class AikenMutationTest {
         for (var f : m.sources().entrySet()) Files.writeString(dir.resolve(f.getKey()), f.getValue());
         // Without -D: a mutant may leave an argument unused (a warning), which is not what is being tested. At the legs'
         // trace level: a traced run's mutants trace as the validator they replace (#234 review C3).
-        var run = cc.run(dir, List.of("build", "-t", AikenLegs.TRACES ? "compact" : "silent"));
+        var run = cc.run(dir, List.of("build", "-t", "compact"));   // both builds (#230 review round 4, D7)
         if (run.exitCode() != 0) throw new IllegalStateException("aiken build failed (exit " + run.exitCode() + ") in " + dir + "\n" + run.stderr());
         Blueprint bp = Blueprint.parse(Files.readString(dir.resolve("plutus.json")));
         var out = new LinkedHashMap<String, String>();

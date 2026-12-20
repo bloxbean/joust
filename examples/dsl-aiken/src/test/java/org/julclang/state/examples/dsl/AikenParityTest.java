@@ -291,7 +291,7 @@ class AikenParityTest {
             assertEquals(AikenPins.STDLIB_TREE_HASH, rec.stdlibTreeHash(), c);
             assertEquals(AikenPins.joustVersion(), rec.joustVersion(), c);
             assertEquals(AikenResources.supportTreeHash(), rec.supportTreeHash(), c);
-            assertEquals(TRACES ? "compact" : "silent", rec.traceLevel(), c);
+            assertEquals("compact", rec.traceLevel(), c);   // both builds (#230 review round 4, D7)
         }
         // Description consumers scan META-INF/joust/ non-recursively (F18): the records are one level down.
         try (Stream<Path> s = Files.list(AikenLegs.AIKEN_CLASSES.resolve("META-INF/joust"))) {
@@ -310,7 +310,7 @@ class AikenParityTest {
     @Order(6)
     void i4_twoFreshOfflineBuildsGiveTheRecordedHashes() throws Exception {
         AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
-        var level = TRACES ? AikenCompiler.TraceLevel.COMPACT : AikenCompiler.TraceLevel.SILENT;
+        var level = AikenCompiler.TraceLevel.COMPACT;   // both builds (#230 review round 4, D7)
         var hashes = new ArrayList<Map<String, String>>();
         for (int i = 0; i < 2; i++) {
             Path dir = Files.createTempDirectory("joust-aiken-i4-").resolve("project");
@@ -327,7 +327,7 @@ class AikenParityTest {
             var rec = BuildRecord.parse(read(AikenLegs.AIKEN_CLASSES.resolve(BuildRecord.resourcePath(PKG, c))));
             assertEquals(rec.scriptHash(), hashes.get(0).get(c), c + ": a fresh build of the kept project");
         }
-        // The pinned hashes (silent and compact) are AikenHashFixtureTest's.
+        // The pinned hashes (default and traced) are AikenHashFixtureTest's.
     }
 
     /** The kept project's sources and vendored packages, without its build output. */

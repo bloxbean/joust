@@ -88,8 +88,8 @@ class AikenReaderAllowListTest {
         allow("lib/joust/effects.ak|output_at|aiken/collection/list.at", VG + "2038 outputAt walks the outputs to the index without decoding an"
                 + " element (assigning one decodes nothing); list.at decodes none either: the element at the index is read by the caller on both");
         allow("lib/joust/effects.ak|registry|aiken/collection/pairs.get_first", VG + "2140 tx.redeemers().get(purpose): the first matching key");
-        allow("lib/joust/effects.ak|send_matches|aiken/collection/list.all", VG + "2080 sendMatches reads every input; list.all stops only at an"
-                + " input that makes the output not fresh, where send_matches is False and sends_claimed refuses (JuLC refuses there too)");
+        allow("lib/joust/effects.ak|send_matches|aiken/collection/list.foldl", VG + "2079 sendMatches reads every input (its for loop): a strict fold, an"
+                + " input after a disqualifying one still read (#238 r8, C21)");
         // instance.ak
         allow("lib/joust/instance.ak|only_burns|aiken/collection/list.foldl", VG + "2395 onlyBurns reads every token of the policy");
         allow("lib/joust/instance.ak|only_burns|[]:tokens != [] && all_burn", VG + "2395 a decoded token list tested for emptiness and folded"

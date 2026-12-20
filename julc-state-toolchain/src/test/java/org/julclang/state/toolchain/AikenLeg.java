@@ -216,8 +216,8 @@ final class AikenLeg {
                 if (base[0] != base[1]) continue;   // a refuse-more edit: not a vector for the mutants
                 EvalResult ar = ValidatorTest.evaluate(aiken.program(), ac);
                 boolean a = ar.isSuccess();
-                if (TRACES && !a && !base[0]) {
-                    // Both refuse: with the same key, a same-key vector (REDECODE, r6).
+                if (!a && !base[0]) {
+                    // Both refuse: with the same key, a same-key vector (REDECODE, r6; every build keeps the keys, D7).
                     String at = lastTrace(ar), jk = RAW_JULC_KEY.get(bk);
                     if (at != null && traceClass(at).equals(jk)) mutant.sameKeys().add(jk);
                 }
@@ -336,11 +336,13 @@ final class AikenLeg {
                         confirm(mutant, f.spec, params, p -> ownScript(ScriptContexts.retargetWithRuntime(julcContext, julcPolicy, p), julcPolicy, p),
                                 contract + " " + key);
                     }
-                } else if (TRACES && !a.isSuccess()) {
-                    // A trace kill (I8): both refuse, naming different checks, or only one names its check.
+                } else if (!a.isSuccess()) {
+                    // Both refuse with the same key: a same-key vector (REDECODE). Every build keeps the require keys since
+                    // #230 review round 4 (D7), so it is recorded in both.
                     String at = lastTrace(a), jt = lastTrace(j);
                     if (at != null && jt != null && traceClass(at).equals(traceClass(jt))) mutant.sameKeys().add(traceClass(at));
-                    if ((at == null) != (jt == null) || at != null && !traceClass(at).equals(traceClass(jt))) {
+                    // A trace kill (I8), traced runs: both refuse, naming different checks, or only one names its check.
+                    if (TRACES && ((at == null) != (jt == null) || at != null && !traceClass(at).equals(traceClass(jt)))) {
                         mutant.traces().add(contract + " " + key + ": Aiken traces " + at + ", JuLC " + jt + " (Aiken's traces: " + a.traces() + ")");
                     }
                 }

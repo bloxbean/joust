@@ -37,8 +37,10 @@ class AikenHashFixtureTest {
         AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
         var generated = AikenCheckIds.generate(Path.of(AikenLegs.prop("joust.aiken.jsc")), Path.of(AikenLegs.prop("joust.aiken.emitted")));
         var levels = new LinkedHashMap<String, Map<String, String>>();
-        for (var level : new AikenCompiler.TraceLevel[]{AikenCompiler.TraceLevel.SILENT, AikenCompiler.TraceLevel.COMPACT}) {
-            boolean traced = level == AikenCompiler.TraceLevel.COMPACT;
+        // Both builds at -t compact (#230 review round 4, D7: the require keys kept, as JuLC keeps them); the traced one
+        // also calls debug.check.
+        var level = AikenCompiler.TraceLevel.COMPACT;
+        for (boolean traced : new boolean[]{false, true}) {
             Path dir = Files.createTempDirectory("joust-aiken-hashes-").resolve("project");
             AikenParityTest.copyProject(AikenLegs.keptProject(), dir);
             for (var g : generated.values()) Files.writeString(dir.resolve("validators/" + g.name() + ".ak"), traced ? g.traced() : g.source());
@@ -47,20 +49,21 @@ class AikenHashFixtureTest {
                 String m = AikenParityTest.module(c);
                 hashes.put(c, AikenBuild.compile(cc, dir, m + "." + m, AikenParityTest.PKG + "." + c + "Validator", level).validator().hash());
             }
-            levels.put(traced ? "compact" : "silent", hashes);
+            levels.put(traced ? "traced" : "default", hashes);
         }
         // The level of this build: what the processor built and recorded.
-        String built = AikenParityTest.TRACES ? "compact" : "silent";
+        String built = AikenParityTest.TRACES ? "traced" : "default";
         for (String c : AikenParityTest.CONTRACTS) {
             var rec = BuildRecord.parse(AikenParityTest.read(AikenLegs.AIKEN_CLASSES.resolve(BuildRecord.resourcePath(AikenParityTest.PKG, c))));
-            assertEquals(built, rec.traceLevel(), c);
+            assertEquals("compact", rec.traceLevel(), c);
             assertEquals(rec.scriptHash(), levels.get(built).get(c), c + ": the " + built + " build, regenerated offline");
         }
-        assertNotEquals(levels.get("silent"), levels.get("compact"), "traces change the scripts");
+        assertNotEquals(levels.get("default"), levels.get("traced"), "the traced build's checks change the scripts");
 
         var m = new LinkedHashMap<String, Object>();
         m.put("compiler", AikenPins.COMPILER_VERSION);
         m.put("stdlib", AikenPins.STDLIB_VERSION);
+        m.put("traceLevel", "compact");
         m.put("scriptHashes", levels);
         String json = AikenLegs.JSON.writerWithDefaultPrettyPrinter().writeValueAsString(m) + "\n";
         if (Boolean.getBoolean("joust.aiken.writeFixtures")) {
