@@ -68,10 +68,17 @@ public class Assets {
         return quantity(v, new byte[0], new byte[0]);
     }
 
-    /** {@code v} without its lovelace. */
+    /**
+     * {@code v} without its lovelace: only the entry {@code ("", "")} goes. Another token under the empty policy stays,
+     * as on-chain ({@code insertCoin("", "", 0, v)}); the empty policy goes only if nothing is left under it (#237).
+     */
     public static Value withoutLovelace(Value v) {
         var m = read(v);
-        m.remove("");
+        var ada = m.get("");
+        if (ada != null) {
+            ada.remove("");
+            if (ada.isEmpty()) m.remove("");
+        }
         return build(m);
     }
 

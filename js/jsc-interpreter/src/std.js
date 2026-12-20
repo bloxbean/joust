@@ -154,7 +154,8 @@ export function applyStd(name, args, { same, elemType, tx }) {
     }
     // std/value (M2)
     case 'isEmpty': return a.entries.length === 0;
-    case 'withoutLovelace': return new ValueV(a.entries.filter((e) => e[0] !== ''));
+    // Only (empty, empty), as on-chain's insertCoin("", "", 0, v) (§3.12, #237): another token under the empty policy stays.
+    case 'withoutLovelace': return new ValueV(a.entries.filter((e) => e[0] !== '' || e[1] !== ''));
     case 'scale':
       if (a === 0n) return ValueV.NONE;
       if (!b.quantities().every((q) => inRange(q * a))) throw out('scale', 'scale: a quantity out of the 128-bit range');

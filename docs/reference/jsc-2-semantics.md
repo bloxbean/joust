@@ -67,7 +67,8 @@ captured (D7, a static rule), so its value is visible only through the operation
 ### 1.3 Values (M2)
 
 A value is a finite map from a pair *(policy, token name)* of byte strings to a **non-zero** integer, its quantity.
-Lovelace is the pair *(empty, empty)*. Entries are in the **ledger's order**: by policy, then by token name, each compared
+Lovelace is the pair *(empty, empty)*, and only that pair: an entry *(empty, t)* with a non-empty `t` is not lovelace, and
+the operations that drop lovelace (`withoutLovelace`, §3.12) keep it. Entries are in the **ledger's order**: by policy, then by token name, each compared
 lexicographically, unsigned, a proper prefix first (the order of `<` on `Bytes`, §3.3; *not* the canonical key order of
 §1.1). Every operation keeps a value so: a sum that reaches zero removes the entry. Every quantity of every value lies in
 the signed 128-bit range **[−2^127, 2^127 − 1]** (the ledger's native values, CIP-153); an operation whose result would
@@ -833,7 +834,7 @@ Every operation evaluates its arguments left to right (receiver first), then:
 | `v.covers(w)` | every quantity of `w` is at most `v`'s at that pair (0 when absent) | `v` or `w` holds a negative quantity |
 | `v == w`, `v != w` | equality of entries (§1.3) | never |
 | `scale(k, v)` (`std/value`) | each quantity times `k`; empty when `k` = 0 | `k` ≠ 0 and a product is out of range |
-| `isEmpty(v)`, `withoutLovelace(v)` (`std/value`) | whether `v` has no entry; `v` without *(empty, empty)* | never |
+| `isEmpty(v)`, `withoutLovelace(v)` (`std/value`) | whether `v` has no entry; `v` without the one entry *(empty, empty)* (a token *(empty, t)* with `t` non-empty stays; #237) | never |
 | `keyCred(k)`, `scriptCred(h)`, `wallet(…)`, `script(…)` | §1.4 | never |
 | `a.payment` | the payment credential | never |
 | `paymentKey(a)`, `paymentScript(a)` (`std/address`) | `Some` of the payment credential's hash when it is a key's (a script's), else `None` | never |
@@ -842,6 +843,11 @@ Every operation evaluates its arguments left to right (receiver first), then:
 These are exactly the failure conditions of the ledger's native value builtins (`insertCoin`, `unionValue`,
 `scaleValue`, `valueContains`), which run on-chain; the generated Java's API adapter (`ValueAdapter`) fails on the JVM
 under the same conditions.
+
+`withoutLovelace(v)` is on-chain `insertCoin(#"", #"", 0, v)`: it removes the entry *(empty, empty)* if there is one and
+nothing else. For `v` = *{(empty, #01) ↦ 1}* the result is `v`; for *{(empty, empty) ↦ 10, (empty, #01) ↦ 1}* it is
+*{(empty, #01) ↦ 1}*; for *{(empty, empty) ↦ 10}* it is the empty value (no empty token map is left). The JVM
+(`Assets.withoutLovelace`) and both interpreters give the same results (#237).
 
 ## 4. Checked inputs (D5, J15)
 

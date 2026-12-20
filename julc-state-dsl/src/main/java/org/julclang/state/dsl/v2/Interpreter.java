@@ -1945,8 +1945,15 @@ public final class Interpreter {
                 return ((ValueV) a.get(0)).entries().isEmpty();
             }
             case "withoutLovelace" -> {
+                // Only (empty, empty), as on-chain's insertCoin("", "", 0, v) (§3.12, #237): another token under the
+                // empty policy stays; the constructor drops the policy if nothing is left under it.
                 var m = new java.util.TreeMap<>(((ValueV) a.get(0)).entries());
-                m.remove("");
+                var ada = m.get("");
+                if (ada != null) {
+                    var rest = new java.util.TreeMap<>(ada);
+                    rest.remove("");
+                    m.put("", rest);
+                }
                 return new ValueV(m);
             }
             case "scale" -> {

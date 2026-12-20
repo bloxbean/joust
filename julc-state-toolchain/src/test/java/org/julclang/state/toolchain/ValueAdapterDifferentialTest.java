@@ -369,6 +369,35 @@ class ValueAdapterDifferentialTest {
         return new PlutusData.MapData(ps);
     }
 
+    // ------------------------------------------------------------------ #237: withoutLovelace and the empty policy
+
+    /**
+     * #237: {@code withoutLovelace} drops only (empty, empty) on both bodies; another token under the empty policy stays,
+     * and the empty policy goes only when nothing is left under it.
+     */
+    @Test
+    void withoutLovelaceAgreesOnTheEmptyPolicy() {
+        byte[] h = "HOSKY".getBytes(), a01 = {1};
+        BigInteger one = BigInteger.ONE, ten = BigInteger.TEN;
+        Value odd = Assets.of(ADA, a01, one);                                                     // { #"": { #"01": 1 } }
+        Map<Value, Value> expected = new LinkedHashMap<>();
+        expected.put(odd, odd);
+        expected.put(Assets.add(Assets.lovelace(ten), odd), odd);                                  // { #"": { #"": 10, #"01": 1 } }
+        expected.put(Assets.lovelace(ten), Assets.none());                                         // lovelace only
+        expected.put(Assets.add(Assets.lovelace(ten), Assets.of(P, h, one)), Assets.of(P, h, one)); // normal assets
+        expected.put(Assets.add(Assets.add(Assets.lovelace(ten), odd), Assets.of(P, h, one)), Assets.add(odd, Assets.of(P, h, one)));
+        expected.put(Assets.of(P, h, one), Assets.of(P, h, one));
+        expected.put(Assets.none(), Assets.none());
+        expected.forEach((v, want) -> {
+            PlutusData a = v.toPlutusData();
+            String w = "ok:" + HEX.formatHex(PlutusDataCborEncoder.encode(want.toPlutusData()));
+            assertEquals(w, onChain("withoutLovelace", List.of(a)), "on-chain, " + a);
+            assertEquals(w, jvm("withoutLovelace", List.of(a)), "JVM, " + a);
+            check("withoutLovelace", a);
+        });
+        assertEquals(List.of(), disagreements);
+    }
+
     // ------------------------------------------------------------------ the grid
 
     @Test
