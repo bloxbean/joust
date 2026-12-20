@@ -179,6 +179,19 @@ test keys_ok_needs_strictly_ascending_keys() {
   ) && !keys_ok([Pair(#"01", 1), Pair(#"01", 2)], any)
 }
 
+// ADR-0026 D10 (#226 F21) boundary vector: keys_ok checks the first key too (keys_from checks the rest). Its one generated
+// caller, a read state's check, is followed by the decoder, which refuses such a key with the same refusal key.
+test keys_ok_checks_the_first_key() {
+  let is_key = fn(k) { builtin.length_of_bytearray(k) == 28 }
+  !keys_ok([Pair(#"01", 1)], is_key) && !keys_ok(
+    [
+      Pair(#"01", 1),
+      Pair(#"00000000000000000000000000000000000000000000000000000000", 2),
+    ],
+    is_key,
+  )
+}
+
 test a_key_over_64_bytes_fails() fail {
   set(
     [],

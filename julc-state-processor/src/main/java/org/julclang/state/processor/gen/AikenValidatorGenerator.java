@@ -80,7 +80,7 @@ public final class AikenValidatorGenerator {
      * contract {@code Effects}, module {@code effects}, beside {@code use joust/effects}) is renamed (found by the
      * differential tests of review C9 on #238).
      */
-    static final Set<String> MODULE_NAMES = Set.of("builtin", "address", "assets", "transaction", "auth", "context", "debug", "effects", "ledger",
+    static final Set<String> MODULE_NAMES = Set.of("builtin", "list", "address", "assets", "transaction", "auth", "context", "debug", "effects", "ledger",
             "funds", "instance", "payout", "reads", "value", "types", "transitions", "min_ada", "max_datum_bytes", "max_validity_ms",
             "joust_verifiers", "output_verifier", "params", "self", "policy", "redeemer", "own_ref", "objects", "purposes", "intents", "keyed");
 
@@ -2588,9 +2588,9 @@ public final class AikenValidatorGenerator {
         sb.append("spend(\n  _datum: Option<State>,\n  ").append(redeemerUsed ? "redeemer" : "_redeemer")
                 .append(": Calls,\n  own_ref: OutputReference,\n  self: Transaction,\n) {\n");
         sb.append("  // The state is the own input's inline datum, read explicitly (F4): the datum argument is ignored.\n");
-        // JuLC's ContextsLib.findOwnInput reads every input's outRef and keeps the last match (a malformed later input fails
-        // there): never the stdlib's find_input, which stops at the first (#238 review r5).
-        sb.append("  expect Some(own) =\n    list.foldl(self.inputs, None, fn(i, r) { if i.output_reference == own_ref { Some(i) } else { r } })\n");
+        // ContextsLib.findOwnInput: every input's reference read, the LAST match kept (a `find_input` stops at the first
+        // and skips a malformed input after it, which JuLC refuses; a repeated reference picks the other input; #238 r5).
+        sb.append("  expect Some(own) = list.foldl(self.inputs, None, fn(i, r) { if i.output_reference == own_ref { Some(i) } else { r } })\n");
         sb.append("  expect Script(policy) = own.output.address.payment_credential\n");
         sb.append("  // Only a UTxO holding an instance token can be spent; anything else is junk (I10).\n");
         sb.append("  let id = ").append(c.assetAware() ? "effects.lifecycle_token_of" : "instance.id_of").append("(own.output.value, policy)\n");

@@ -112,7 +112,9 @@ pub fn close(state: State, ctx: Ctx) -> Settled {
 
 /// Council.jsc:55:3 `invariant withinCap`
 pub fn invariant__within_cap(state: State, params: Config) -> Bool {
-  state.spent <= j__int(builtin.i_data(params.cap))
+  let params__cap = j__int(params.cap)
+  expect j__seq(params__cap)
+  state.spent <= params.cap
 }
 
 /// Council.jsc:56:3 `invariant someone`

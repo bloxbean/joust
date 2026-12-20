@@ -10,6 +10,7 @@ use aiken/collection/pairs
 use aiken/primitive/bytearray
 use cardano/address.{Credential, Script, VerificationKey}
 use cardano/transaction.{Transaction, Withdraw}
+use joust/context
 
 /// `org.julclang.state.api.Approval`. On the wire: `Constr 0 [B policy, B target, I action]`.
 pub type Approval {
@@ -34,9 +35,13 @@ pub fn quorum_of(
   keys: List<ByteArray>,
   threshold: Int,
 ) -> Bool {
+  // Every key compared with every signatory, as JuLC's inner loop compares them (a `list.has` would stop at the match
+  // and skip a malformed key after it, which JuLC's `ByteStringLib.equals` fails on: #238 r6, C17).
   let count = list.count(
     self.extra_signatories,
-    fn(signer) { list.has(keys, signer) },
+    fn(signer) {
+      list.foldl(keys, False, fn(key, found) { key == signer || found })
+    },
   )
   threshold >= 1 && count >= threshold
 }
@@ -87,7 +92,8 @@ pub fn authorized(
   let tag = builtin.fst_pair(builtin.un_constr_data(d))
   expect tag == 0 || tag == 1
   when credential is {
-    VerificationKey(key) -> list.has(self.extra_signatories, key)
+    // `ContextsLib.signedBy`: every signatory read, as there (#238 r5).
+    VerificationKey(key) -> context.signed_by(self, key)
     Script(hash) -> {
       let forbidden = hash == policy || list.has(verifiers, hash)
       let withdrawn = pairs.has_key(self.withdrawals, credential)
