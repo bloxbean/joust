@@ -268,24 +268,24 @@ public final class JscV2 {
 
     /**
      * The JuLC lowering's Java annotated for the Aiken backend with the binding's SHA-256 {@code sha} (null: unchanged):
-     * {@code @OnchainBinding(backend = "aiken", sha256 = sha)} on the contract class, its import, and a line in the Javadoc
-     * for readers (nothing reads it).
+     * {@code @org.julclang.state.api.OnchainBinding(backend = "aiken", sha256 = sha)} on the contract class, fully
+     * qualified (no import, so any contract name stays legal, OnchainBinding included: #230 r5 D19), and a line in the
+     * Javadoc for readers (nothing reads it).
      */
     static String marked(String java, String sha) {
         if (sha == null) return java;
         if (!sha.matches("[0-9a-f]{64}")) throw new IllegalStateException("not a SHA-256: " + sha);
-        String imp = "import org.julclang.state.api.StateContract;\n";
-        int i = java.indexOf(imp), end = java.indexOf("\n */\n"), at = java.indexOf("\n@StateContract");
-        if (i < 0 || end < 0 || at < 0 || java.indexOf("\n@StateContract", at + 1) >= 0) {
+        int end = java.indexOf("\n */\n"), at = java.indexOf("\n@StateContract");
+        if (end < 0 || at < 0 || java.indexOf("\n@StateContract", at + 1) >= 0) {
             throw new IllegalStateException("the generated Java has no single @StateContract class with a Javadoc");
         }
-        // The annotation right after the Javadoc, ahead of the source-map comment that names @StateContract's line: the three
-        // lines come before every mapped line, so the source map's Java lines all move down by three.
+        // The annotation right after the Javadoc, ahead of the source-map comment that names @StateContract's line: the two
+        // lines come before every mapped line, so the source map's Java lines all move down by two.
         int after = end + "\n */\n".length();
         if (after > at) throw new IllegalStateException("the contract's Javadoc is not before its @StateContract");
-        return java.substring(0, i) + "import " + ONCHAIN_BINDING + ";\n" + java.substring(i, end)
-                + "\n * Built with the Aiken on-chain backend (ADR-0026 D3a): see its @OnchainBinding."
-                + java.substring(end, after) + "@OnchainBinding(backend = \"aiken\", sha256 = \"" + sha + "\")\n" + java.substring(after);
+        return java.substring(0, end) + "\n * Built with the Aiken on-chain backend (ADR-0026 D3a): see its @OnchainBinding."
+                + java.substring(end, after) + "@" + ONCHAIN_BINDING + "(backend = \"aiken\", sha256 = \"" + sha + "\")\n"
+                + java.substring(after);
     }
 
     private static Lowered lowered(Ir.Program p, String source, String fileName, String sha) {
