@@ -163,6 +163,41 @@ class JscV2AikenM3RawDataTest {
             }
             """;
 
+    /**
+     * Review r10 on #238 (Codex C30) in an M3 shape: an owned object holding a Ticket that binds a Value, matched as
+     * structural contains's argument in an owned action. JuLC computes the argument first (its field through
+     * ValueAdapter.fromWire); the emitter must compute the match before list.any, whatever the list.
+     */
+    static final String OM = """
+            jsc 1
+            package t.m3raw
+
+            enum Ticket { Pack { v: Value }, Blank }
+
+            contract Om {
+              state { owner: Key, boxes: Int }
+              owned Box { owner: Key, t: Ticket, xs: List<Ticket> }
+
+              init() { return { owner: caller, boxes: 0 } }
+
+              owned init Box.make() {
+                return { owner: caller, t: Blank, xs: [] }
+              }
+
+              owned action Box.pick() only owner {
+                require(!xs.contains(match t {
+                  Pack { v } => Pack { v },
+                  Blank => Blank
+                }), "found")
+                return state
+              }
+
+              owned destroy Box.close() only owner {
+                pay(owner, balance)
+              }
+            }
+            """;
+
     @TempDir
     static Path tmp;
 
@@ -292,6 +327,7 @@ class JscV2AikenM3RawDataTest {
         var pc = JscV2.lowerAiken(P, "P.jsc");
         var qc = JscV2.lowerAiken(Q, "Q.jsc");
         var rc = JscV2.lowerAiken(R, "R.jsc");
+        var om = JscV2.lowerAiken(OM, "Om.jsc");
         String probes = """
                 use cardano/address as caddr
                 use cardano/governance.{GovernanceActionId, Vote, Voter}
@@ -311,6 +347,8 @@ class JscV2AikenM3RawDataTest {
                 use %Q%/types as q_t
                 use %R%/transitions as rc
                 use %R%/types as r_t
+                use %OM%/transitions as om
+                use %OM%/types as om_t
 
                 const own = #"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
 
@@ -554,15 +592,23 @@ class JscV2AikenM3RawDataTest {
                   d
                 }
 
+                // C30 in an owned action: the object behind the validator's typed expect (expect held: Holding, its value).
+                pub fn om_pick(d: Data) -> Data {
+                  expect s: om_t.Box = d
+                  let r = om.pick(s)
+                  let d: Data = r
+                  d
+                }
+
                 pub fn o_seat(d: Data) -> Data {
                   expect s: o_t.Seat = d
                   let r = o.take(o_t.State { owner: own, seats: 3 }, #"01", s, ctx())
                   let d: Data = r
                   d
                 }
-                """.replace("%V2%", v2.modulePath()).replace("%G%", g.modulePath()).replace("%O%", o.modulePath()).replace("%P%", pc.modulePath()).replace("%Q%", qc.modulePath()).replace("%R%", rc.modulePath());
+                """.replace("%V2%", v2.modulePath()).replace("%G%", g.modulePath()).replace("%O%", o.modulePath()).replace("%P%", pc.modulePath()).replace("%Q%", qc.modulePath()).replace("%R%", rc.modulePath()).replace("%OM%", om.modulePath());
         dir = tmp.resolve("m3raw");
-        JscV2AikenCompileTest.project(dir, List.of(v1, v2, g, o, pc, qc, rc), Map.of("lib/raw/probes.ak", probes));
+        JscV2AikenCompileTest.project(dir, List.of(v1, v2, g, o, pc, qc, rc, om), Map.of("lib/raw/probes.ak", probes));
     }
 
     static Path dir;
@@ -830,6 +876,42 @@ class JscV2AikenM3RawDataTest {
         out.put("a field missing", new PlutusData.ConstrData(0, fs.subList(0, fs.size() - 1)));
         out.put("not a constructor", i(0));
         return out;
+    }
+
+    @Test
+    void anOwnedMatchBindingAStoredValue_readsItWhateverTheList() {
+        // Review r10 on #238 (C30) in an M3 shape: `!xs.contains(match t { Pack { v } => .., Blank => Blank })` in an owned
+        // action. JuLC computes the argument first, its Value through ValueAdapter.fromWire, so an object holding a Value it
+        // cannot make canonical is refused even when xs is empty; so is the generated owned action.
+        String t = JscV2.lowerAiken(OM, "Om.jsc").transitionsAk();
+        int any = t.indexOf("list.any(");
+        assertTrue(any > 0, t);
+        assertTrue(t.lastIndexOf("jvalue.from_wire(", any) >= 0 && t.lastIndexOf("jvalue.from_wire(", any) < any,
+                "the match's from_wire is computed before list.any\n" + t);
+        PlutusData blank = c(1);
+        java.util.function.Function<PlutusData, PlutusData> pack = v -> c(0, v);
+        java.util.function.Function<PlutusData, PlutusData> lovelace = q -> new PlutusData.MapData(List.of(
+                new PlutusData.Pair(b(new byte[0]), new PlutusData.MapData(List.of(new PlutusData.Pair(b(new byte[0]), q))))));
+        PlutusData zero = lovelace.apply(i(0)), one = lovelace.apply(i(1));
+        PlutusData emptyTokens = new PlutusData.MapData(List.of(new PlutusData.Pair(b(fill(28, 0x0d)), new PlutusData.MapData(List.of()))));
+        PlutusData empty = new PlutusData.MapData(List.of());
+        int compared = 0;
+        for (PlutusData xs : List.of(new PlutusData.ListData(List.of()), new PlutusData.ListData(List.of(blank)))) {
+            for (PlutusData tk : List.of(blank, pack.apply(empty), pack.apply(one), pack.apply(zero), pack.apply(emptyTokens))) {
+                PlutusData box = c(0, key(0x0a), tk, xs);
+                String j = julcRun(OM, "pick", box);
+                String a = run("om_pick", box).equals("ok") ? "ok:" + value("om_pick", box) : "refused";
+                assertEquals(j.startsWith("ok:"), a.startsWith("ok:"), "pick " + box + ": JuLC " + j + " / Aiken " + a);
+                compared++;
+            }
+        }
+        // The canonical controls are accepted and the malformed ones refused, by both.
+        PlutusData nil = new PlutusData.ListData(List.of());
+        assertEquals("refused", run("om_pick", c(0, key(0x0a), pack.apply(zero), nil)), "a zero quantity, xs empty");
+        assertEquals("refused", run("om_pick", c(0, key(0x0a), pack.apply(emptyTokens), nil)), "an empty token map, xs empty");
+        assertEquals("ok", run("om_pick", c(0, key(0x0a), pack.apply(one), nil)));
+        assertEquals("ok", run("om_pick", c(0, key(0x0a), pack.apply(empty), nil)));
+        System.out.println("[aiken] C30 owned: " + compared + " objects, each as JuLC reads it");
     }
 
     /**
