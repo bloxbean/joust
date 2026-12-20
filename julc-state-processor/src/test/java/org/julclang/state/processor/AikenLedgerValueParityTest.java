@@ -315,14 +315,6 @@ class AikenLedgerValueParityTest {
         return AikenReadsEvaluationTest.same(ctx, accepted);
     }
 
-    /** The direction Aiken may differ in (ADR-0026 I2): JuLC accepts, Aiken refuses. */
-    static void aikenRefusesMore(PlutusData ctx) {
-        EvalResult j = org.julclang.testkit.ValidatorTest.evaluate(AikenAssetsEvaluationTest.julc, ctx);
-        EvalResult a = org.julclang.testkit.ValidatorTest.evaluate(AikenAssetsEvaluationTest.aiken, ctx);
-        assertEquals(true, j.isSuccess(), "JuLC: " + j);
-        assertEquals(false, a.isSuccess(), "Aiken: " + a);
-    }
-
     // ------------------------------------------------------------------ V8 / C14: the deposit's spent input (Stall)
 
     @Test
@@ -527,15 +519,65 @@ class AikenLedgerValueParityTest {
         return j;
     }
 
-    // ================================================================== V9: keys that are not bytes (Aiken refuses more)
+    // ================================================================== V9: keys that are not bytes (now passed over alike)
 
     @Test
-    void aKeyThatIsNotBytes_isRefusedByAikenAlone() {
-        // JuLC compares keys as data (equalsData) and skips such an entry; Aiken's typed read decodes the key and fails.
-        // The safe direction of I2, listed in the PR body under "Where Aiken refuses more than JuLC".
+    void aKeyThatIsNotBytes_isPassedOverByBoth() {
+        // JuLC compares keys as data (equalsData) and passes such an entry over. Since the merge of m1a's by-key searches
+        // (keys compared as data, only the matching quantity decoded) Aiken does the same, so V9's refusal is gone.
         PlutusData ok = swap(walletOut());
         PlutusData.Pair intPolicy = new PlutusData.Pair(PlutusData.integer(1), PlutusData.map());
-        aikenRefusesMore(withOutputValue(ok, 2, value(ada(2_000_000), intPolicy)));
-        aikenRefusesMore(withMint(swap(), value(intPolicy)));
+        dex(withOutputValue(ok, 2, value(ada(2_000_000), intPolicy)), true);
+        dex(withMint(swap(), value(intPolicy)), true);
+        // A name that is not bytes beside the thread token, in a wallet output: passed over by both.
+        dex(withOutputValue(ok, 2, value(ada(2_000_000), policy(POLICY, new PlutusData.Pair(PlutusData.integer(1),
+                PlutusData.integer(1))))), true);
+    }
+
+    // ------------------------------------------------------------------ token maps read as their JuLC twins read them
+
+    @Test
+    void aTokenMapIsDecodedOnlyWhereJulcDecodesIt() {
+        // mintMatches compares the policy's mint as data (equalsData), never decoded: a quantity that is not an integer
+        // is refused as a mismatch, with JuLC's trace, not by a decoding failure.
+        EvalResult j = dex(withMint(swapWithMintRedeemer(), value(policy(POLICY, new PlutusData.Pair(b(LP), b(LP))))), false);
+        assertEquals(true, j.traces().contains("settle: minted"), j.traces().toString());
+        // foreignState compares the token map as data: a decoy at the feed's address whose map holds a malformed entry
+        // beside the instance token is passed over (no match), and the real one is read after it.
+        PlutusData ok = AikenReadsEvaluationTest.peek(AikenReadsEvaluationTest.at(AikenReadsEvaluationTest.FEED,
+                AikenReadsEvaluationTest.FEED, AikenReadsEvaluationTest.FEED_ID, AikenReadsEvaluationTest.feedState(42)), 42);
+        PlutusData decoyValue = value(ada(2_000_000), policy(AikenReadsEvaluationTest.FEED,
+                token(AikenReadsEvaluationTest.FEED_ID, 1), new PlutusData.Pair(b(TN), b(TN))));
+        PlutusData decoy = PlutusData.constr(0, outRef(0x6F, 0), txOut(walletAddress(PlutusData.constr(1, b(AikenReadsEvaluationTest.FEED))),
+                decoyValue, PlutusData.constr(2, AikenReadsEvaluationTest.feedState(7))));
+        reads(inserted(ok, 1, 0, decoy), true);
+        // lifecycleTokenOf decodes every name, and a quantity only for a reserved name: a user token whose quantity is
+        // not an integer in the state input does not fail that read on either side (both give the same verdict).
+        PlutusData spend = swap(walletOut());
+        PlutusData own = items(spend, 0).get(0);
+        PlutusData ownOut = constr(own).fields().get(1);
+        PlutusData ownValue = constr(ownOut).fields().get(1);
+        var entries = new ArrayList<PlutusData.Pair>(((PlutusData.MapData) ownValue).entries());
+        for (int k = 0; k < entries.size(); k++) {
+            var e = entries.get(k);
+            if (e.key().equals(b(POLICY))) {
+                var ts = new ArrayList<>(((PlutusData.MapData) e.value()).entries());
+                ts.add(new PlutusData.Pair(b(TN), b(TN)));
+                entries.set(k, new PlutusData.Pair(e.key(), PlutusData.map(ts.toArray(new PlutusData.Pair[0]))));
+            }
+        }
+        PlutusData badOwn = with(constr(own), 1, with(constr(ownOut), 1, PlutusData.map(entries.toArray(new PlutusData.Pair[0]))));
+        var ins = new ArrayList<>(items(spend, 0));
+        ins.set(0, badOwn);
+        sameVerdict(withItems(spend, 0, ins));
+    }
+
+    /** Both validators give the same verdict and traces, whichever it is. */
+    static void sameVerdict(PlutusData ctx) {
+        EvalResult j = org.julclang.testkit.ValidatorTest.evaluate(AikenAssetsEvaluationTest.julc, ctx);
+        EvalResult a = org.julclang.testkit.ValidatorTest.evaluate(AikenAssetsEvaluationTest.aiken, ctx);
+        assertEquals(j.isSuccess(), a.isSuccess(), "JuLC: " + j + "\nAiken: " + a);
+        assertEquals(j.traces(), a.traces());
+        System.out.println("PROBE sameVerdict accepted=" + j.isSuccess() + " traces=" + j.traces());
     }
 }

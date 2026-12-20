@@ -54,9 +54,10 @@ fn holds_instance(
   expect tag == 0 || tag == 1
   when output.address.payment_credential is {
     Script(hash) ->
-      hash == policy && joust_instance.ledger_tokens(output.value, policy) == [
-        Pair(instance, 1),
-      ]
+      // The token map compared as data, as JuLC compares it (`equalsData(ledgerTokensOf(..), one)`), never decoded.
+      hash == policy && joust_instance.ledger_tokens_data(output.value, policy) == builtin.map_data(
+        [Pair(builtin.b_data(instance), builtin.i_data(1))],
+      )
     // False, after the hash is read as bytes (JuLC's isScriptAddress switch decodes the case it binds).
     VerificationKey(hash) -> builtin.length_of_bytearray(hash) < 0
   }

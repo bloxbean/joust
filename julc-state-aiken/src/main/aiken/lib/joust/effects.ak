@@ -44,14 +44,16 @@ fn seq_bool(b: Bool) -> Bool {
 /// JuLC twin: ValidatorGenerator's `lifecycleTokenOf(v, policy)` (`isReserved`: no keyed kind, which the Aiken backend
 /// does not support yet).
 pub fn lifecycle_token_of(v: assets.Value, policy: PolicyId) -> ByteArray {
+  // As JuLC reads it (keys as data in the search, `instance.ledger_tokens_data`): every name decoded, a quantity only
+  // for a reserved name.
   let (entries, name, ok) = list.foldl(
-    instance.ledger_tokens(v, policy),
+    builtin.un_map_data(instance.ledger_tokens_data(v, policy)),
     (0, #"", True),
-    fn(p, acc) {
-      let Pair(n, q) = p
+    fn(t, acc) {
       let (e, nm, good) = acc
+      let n = builtin.un_b_data(builtin.fst_pair(t))
       if value.reserved(n) {
-        (e + 1, n, good && q == 1)
+        (e + 1, n, good && builtin.un_i_data(builtin.snd_pair(t)) == 1)
       } else {
         (e, nm, good)
       }
@@ -68,23 +70,23 @@ pub fn lifecycle_token_of(v: assets.Value, policy: PolicyId) -> ByteArray {
 ///
 /// JuLC twin: ValidatorGenerator's `onlyBurns(mint, policy)` of an asset-aware contract.
 pub fn only_burns_reserved(mint: assets.Value, policy: PolicyId) -> Bool {
-  let ts = instance.ledger_tokens(mint, policy)
-  // Every quantity read, as JuLC's loop reads every one (a `list.all` would stop at the first entry that is not a burn
-  // of a reserved name and answer False where JuLC fails on a malformed quantity after it: the trace would differ, I8;
-  // #238 r5). The quantity first; the name only for a burn of one, as JuLC's `q != -1 || !isReserved(n)`.
-  let ok = list.foldl(
-    ts,
+  // As JuLC's loop reads it: every quantity decoded (no early answer before a malformed one, I8; #238 r5), a name only
+  // for a burn of one (`q != -1 || !isReserved(n)`).
+  let tokens = builtin.un_map_data(instance.ledger_tokens_data(mint, policy))
+  let all_burn = list.foldl(
+    tokens,
     True,
-    fn(p, acc) {
-      let Pair(n, q) = p
-      if q != -1 || !value.reserved(n) {
+    fn(t, ok) {
+      if builtin.un_i_data(builtin.snd_pair(t)) != -1 || !value.reserved(
+        builtin.un_b_data(builtin.fst_pair(t)),
+      ) {
         False
       } else {
-        acc
+        ok
       }
     },
   )
-  !list.is_empty(ts) && ok
+  tokens != [] && all_burn
 }
 
 /// A ledger value (an input's or output's, canonical) as `joust/value`'s.
@@ -403,8 +405,9 @@ pub fn mint_matches(
   id: ByteArray,
   by_action: Int,
 ) -> Bool {
-  let minted = instance.ledger_tokens(self.mint, policy)
-  let any = !list.is_empty(minted)
+  // The policy's mint as data, as JuLC reads it (`_tokensOf`, keys as data, the map not decoded).
+  let minted = instance.ledger_tokens_data(self.mint, policy)
+  let any = builtin.un_map_data(minted) != []
   let o: Data = own
   let by_own = any && when pairs.get_first(self.redeemers, Mint(policy)) is {
     Some(r) -> r == builtin.constr_data(by_action, [o])
@@ -416,9 +419,9 @@ pub fn mint_matches(
   } else {
     declared
   }
-  let single: Value = [Pair(policy, minted)]
+  let single = builtin.map_data([Pair(builtin.b_data(policy), minted)])
   if by_own {
-    value.data(expected) == value.data(single)
+    value.data(expected) == single
   } else {
     list.is_empty(declared)
   }
