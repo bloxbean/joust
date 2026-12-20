@@ -49,11 +49,22 @@ public final class UplcTransitions implements TransitionFn {
     /**
      * The programs (script CBOR hex, by transition) of a contract built by the toolchain, once their manifest matches the
      * description and the unapplied script ({@link ProgramManifest#check}): the only way to get an instance. Throws
-     * {@link IllegalArgumentException} with every mismatch and the remedy.
+     * {@link IllegalArgumentException} with every mismatch and the remedy. First (ADR-0026 D6, #230 D59), with programs or
+     * without, the description and the script must be one build ({@link org.julclang.state.runtime.ScriptPairing}): an
+     * Aiken description whose hash is missing, malformed or not the script's is refused with
+     * {@link org.julclang.state.runtime.JoustException}, even when the manifest matches both.
      */
     public static UplcTransitions verified(String manifest, String description, String scriptCborHex, Map<String, String> programs) {
         // One immutable copy, checked and then decoded: the caller cannot change the map in between (PR #62 S10).
         var p = programs == null ? Map.<String, String>of() : Map.copyOf(programs);
+        com.fasterxml.jackson.databind.JsonNode d;
+        try {
+            d = ProgramManifest.JSON.readTree(description == null ? "" : description);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("the description is not JSON: the transition programs cannot be checked against it");
+        }
+        if (d == null || !d.isObject()) throw new IllegalArgumentException("the description is not a JSON object");
+        org.julclang.state.runtime.ScriptPairing.check(d.path("preamble").path("title").asText("the contract"), d.get("x-joust"), scriptCborHex);
         ProgramManifest.check(manifest, description, scriptCborHex, p);
         return new UplcTransitions(p);
     }
