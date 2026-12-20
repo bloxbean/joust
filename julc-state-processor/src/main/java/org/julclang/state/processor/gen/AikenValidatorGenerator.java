@@ -802,7 +802,9 @@ public final class AikenValidatorGenerator {
         sb.append("spend(\n  _datum: Option<State>,\n  ").append(redeemerUsed ? "redeemer" : "_redeemer")
                 .append(": Calls,\n  own_ref: OutputReference,\n  self: Transaction,\n) {\n");
         sb.append("  // The state is the own input's inline datum, read explicitly (F4): the datum argument is ignored.\n");
-        sb.append("  expect Some(own) = transaction.find_input(self.inputs, own_ref)\n");
+        // As JuLC's `ContextsLib.findOwnInput(ctx).get()`: every input read, the last match kept (never the stdlib's
+        // `transaction.find_input`, which stops at the first: a malformed input after it would fail JuLC, not Aiken).
+        sb.append("  expect Some(own) = list.foldl(self.inputs, None, fn(i, r) { if i.output_reference == own_ref { Some(i) } else { r } })\n");
         sb.append("  expect Script(policy) = own.output.address.payment_credential\n");
         sb.append("  // Only a UTxO holding an instance token can be spent; anything else is junk (I10).\n");
         sb.append("  let id = instance.id_of(own.output.value, policy)\n");
@@ -925,6 +927,7 @@ public final class AikenValidatorGenerator {
     private String imports(String code) {
         var lines = new ArrayList<String>();
         lines.add(use("aiken/builtin", code, List.of()));
+        lines.add(use("aiken/collection/list", code, List.of()));
         lines.add(use("cardano/address", code, List.of("Script")));
         lines.add(use("cardano/assets", code, List.of("PolicyId")));
         lines.add(use("cardano/transaction", code, List.of("InlineDatum", "OutputReference", "Transaction")));
