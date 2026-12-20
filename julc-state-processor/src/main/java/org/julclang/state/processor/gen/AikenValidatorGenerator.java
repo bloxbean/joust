@@ -1802,8 +1802,12 @@ public final class AikenValidatorGenerator {
                 case "check:seedSpent" -> twin = "instance.seed_consumed(self.inputs, seed)";
                 case "check:mintOk" -> twin = "instance.mints_exactly_one(self.mint, policy, id)";
                 case "check:underInstance" -> twin = "builtin.length_of_bytearray(r__instance) == 32";
-                case "check:shapeOk" -> twin = "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf())
-                        + ") && instance.has_no_reference_script(output)";
+                // JuLC's shapeOk is one local, computed in order (M1 round 4, D8): one conjunct, forced at its position.
+                case "check:shapeOk" -> {
+                    twin = "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf())
+                            + ") && instance.has_no_reference_script(output)";
+                    strict = true;
+                }
                 case "check:ctxOk" -> twin = t.hasCtx() ? "context.verify(ctx, self, 0, " + bool(t.payable()) + ", " + k("max_validity_ms") + ")" : "True";
                 // As JuLC's OutputLib.getInlineDatum: an output without an inline datum fails rather than answering False.
                 case "check:datumOk" -> {
@@ -1870,7 +1874,7 @@ public final class AikenValidatorGenerator {
         a.stmts.add(sharedStatement(t));
         a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
         a.conj(take.apply("check:shapeOk"), "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf())
-                + ") && instance.has_no_reference_script(output)", false);
+                + ") && instance.has_no_reference_script(output)", true);
         if (t.hasCtx()) {
             a.conj(take.apply("check:ctxOk"), "context.verify(ctx, self, 0, " + bool(t.payable()) + ", " + k("max_validity_ms") + ")", false);
         }
@@ -1967,7 +1971,7 @@ public final class AikenValidatorGenerator {
         a.conj(recordedCheck(ADOPT, "check:mintOk"), "instance.mints_exactly_one(self.mint, policy, id)", false);
         a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
         a.conj(recordedCheck(ADOPT, "check:addressOk"), "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf())
-                + ") && instance.has_no_reference_script(output)", false);
+                + ") && instance.has_no_reference_script(output)", true);
         if (t.hasCtx()) {
             a.conj(recordedCheck(ADOPT, "check:ctxOk"), "context.verify(ctx, self, 0, False, " + k("max_validity_ms") + ")", false);
         }
@@ -2288,7 +2292,7 @@ public final class AikenValidatorGenerator {
                     + "let mint_ok = instance.mints_exactly_one(self.mint, policy, id)\n"
                     + "let relink_ok = keyed.relinked(self, policy, anchor, ad, anchor_tok, key, upper)\n" + forceBool("relink_ok") + "\n"
                     + "let out = instance.unique_output_with(self.outputs, policy, id)\n" + force("out") + "\n"
-                    + "let shape_ok = instance.is_state_address_of(out.address, policy, " + staked + ") && instance.has_no_reference_script(out)\n"
+                    + "let shape_ok = instance.is_state_address_of(out.address, policy, " + staked + ") && instance.has_no_reference_script(out)\n" + forceBool("shape_ok") + "\n"
                     + "let datum_ok = instance.inline_datum(out) == keyed.keyed_datum(node, of, after, upper, value) && instance.datum_fits(\n"
                     + "  keyed.keyed_datum(node, of, zeros, keyed.time_placeholder, value),\n  max_datum_bytes,\n)\n" + forceBool("datum_ok") + "\n"
                     + "let value_ok = instance.exact_value(out.value, policy, id, lovelace)\n"
@@ -2405,7 +2409,7 @@ public final class AikenValidatorGenerator {
         a.conj(ch, "instance.mints_exactly_one(self.mint, policy, id)", false);
         a.conj(ch, "instance.is_instance_token(intent.instance)", false);
         a.conj(ch, "builtin.length_of_bytearray(intent.owner) == 28 && context.signed_by(self, intent.owner)", false);
-        a.conj(ch, "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf()) + ") && instance.has_no_reference_script(output)", false);
+        a.conj(ch, "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf()) + ") && instance.has_no_reference_script(output)", true);
         // As JuLC's OutputLib.getInlineDatum: an output without an inline datum fails rather than answering False.
         a.conj(ch, "instance.inline_datum(output) == intent_data && instance.datum_fits(intent_data, " + k("max_datum_bytes") + ")", true);
         a.stmts.add("let lovelace__ = instance.ledger_lovelace(output.value)");

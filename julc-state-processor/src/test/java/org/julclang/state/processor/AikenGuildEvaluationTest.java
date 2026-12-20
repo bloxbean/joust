@@ -71,8 +71,8 @@ class AikenGuildEvaluationTest {
                 // transfer requires level 2 or more and keeps it (above 0). Boundary vectors: recruitAndForge_eachCheckAlone
                 // (forge 10 accepted, 11 refused by the require), movesAndAdmits_eachCheckAlone (level 2 moves, 1 refused).
                 // Kill: the mask broken in transitions.ak, with the conjunct refusing and without it accepting (below).
-                "mint:Recruit: ok__2",
-                "mint:Forge: ok__2",
+                "mint:Recruit: ok__3",
+                "mint:Forge: ok__3",
                 "spend:Transfer: ok__2",
                 // Equivalent: retire/scrap return Payouts.of(owner, ctx.balance()), whose total is ctx.balance(); ctxOk
                 // already requires balance == in_lovelace (and received 0, not payable), so allocated holds whenever ctxOk
@@ -84,11 +84,11 @@ class AikenGuildEvaluationTest {
         // its power bound; transfer drops its level-2 require), (a) refused with the conjunct, (b) accepted without it.
         String lib = "lib/t/aiken/guild/transitions.ak";
         Value one = AikenOwnedEvaluationTest.token(POLICY, heroId, 1);
-        AikenMutants.assertMaskBroken(built, "Guild", true, java.util.Set.of("mint:Recruit: ok__2"), lib,
+        AikenMutants.assertMaskBroken(built, "Guild", true, java.util.Set.of("mint:Recruit: ok__3"), lib,
                 t -> t.replace("Hero { owner: ctx.caller, level: 1 }", "Hero { owner: ctx.caller, level: 0 }"),
                 List.of(new AikenMutants.Vector(null, make(PlutusData.constr(2, ref(SEED), b(GUILD_A), ctx(ALICE, 0, 0)), true, one,
                         at(heroId, hero(GUILD_A, ALICE, 0), minAda), ALICE))));
-        AikenMutants.assertMaskBroken(built, "Guild", true, java.util.Set.of("mint:Forge: ok__2"), lib,
+        AikenMutants.assertMaskBroken(built, "Guild", true, java.util.Set.of("mint:Forge: ok__3"), lib,
                 t -> t.replace("power > 0 && power <= 10,", "power > 0,"),
                 List.of(new AikenMutants.Vector(null, make(PlutusData.constr(3, ref(SEED), b(GUILD_A), i(101), ctx(ALICE, 0, 0)), true, one,
                         at(heroId, item(GUILD_A, ALICE, 101), minAda), ALICE))));
