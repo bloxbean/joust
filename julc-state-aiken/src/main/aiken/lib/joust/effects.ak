@@ -14,7 +14,6 @@
 //// Part of the JOUST Aiken support library (ADR-0026 D4): shared by every generated contract, never contract-specific.
 
 use aiken/builtin
-use aiken/collection/dict
 use aiken/collection/list
 use aiken/collection/pairs
 use cardano/address.{Script}
@@ -46,7 +45,7 @@ fn seq_bool(b: Bool) -> Bool {
 /// does not support yet).
 pub fn lifecycle_token_of(v: assets.Value, policy: PolicyId) -> ByteArray {
   let (entries, name, ok) = list.foldl(
-    dict.to_pairs(assets.tokens(v, policy)),
+    instance.ledger_tokens(v, policy),
     (0, #"", True),
     fn(p, acc) {
       let Pair(n, q) = p
@@ -69,7 +68,7 @@ pub fn lifecycle_token_of(v: assets.Value, policy: PolicyId) -> ByteArray {
 ///
 /// JuLC twin: ValidatorGenerator's `onlyBurns(mint, policy)` of an asset-aware contract.
 pub fn only_burns_reserved(mint: assets.Value, policy: PolicyId) -> Bool {
-  let ts = dict.to_pairs(assets.tokens(mint, policy))
+  let ts = instance.ledger_tokens(mint, policy)
   !list.is_empty(ts) && list.all(
     ts,
     fn(p) {
@@ -272,29 +271,15 @@ pub fn total(vs: List<Value>) -> Value {
   }
 }
 
-/// A ledger value `o` covers a folded value `v`: no quantity of `v` exceeds `o`'s. `valueContains(unValueData(o), v)`:
-/// the builtin refuses a negative quantity on either side, and neither has one here (a ledger output's quantities are
-/// positive; a folded value refuses negatives), so the sign checks of `value.value_contains` are not repeated, and `o`
-/// is read in place rather than converted.
+/// The ledger value `o` covers the folded value `v`: `valueContains(unValueData(o), v)`. `o` is decoded as `unValueData`
+/// decodes it (refused unless canonical: in order, no repeated key, no zero, no empty token map); then, as the builtin,
+/// a negative quantity in either operand fails, and every quantity of `v` is at most `o`'s. `v` is a method value,
+/// canonical by construction (what `unValueData` would return), so only `o` is decoded.
 ///
-/// Trust model (review of #238, decision on 75ff212b): the transaction is one the ledger accepted, whose outputs never
-/// hold a negative quantity. A fabricated TxInfo with an output holding the requested asset and an unrelated negative
-/// one would be refused by JuLC's `valueContains` and accepted here; such a context cannot reach a validator, and I2
-/// (same verdict) is claimed over ledger-produced contexts only.
+/// No trust in the context's provenance: on any TxInfo, hand-built or ledger-produced, Aiken refuses what JuLC refuses
+/// here (a negative or misplaced entry anywhere in `o`, even beside a covered send; #238, Fable's F20, Codex r2 F9).
 fn ledger_covers(o: assets.Value, v: Value) -> Bool {
-  list.all(
-    v,
-    fn(p) {
-      let Pair(policy, ts) = p
-      list.all(
-        ts,
-        fn(t) {
-          let Pair(n, q) = t
-          assets.quantity_of(o, policy, n) >= q
-        },
-      )
-    },
-  )
+  value.value_contains_unchecked(ledger(o), v)
 }
 
 /// A JOUST payout or refund tag: the reference `ref`, or a refund naming it, as an inline datum (I30).
@@ -409,7 +394,7 @@ pub fn mint_matches(
   id: ByteArray,
   by_action: Int,
 ) -> Bool {
-  let minted = dict.to_pairs(assets.tokens(self.mint, policy))
+  let minted = instance.ledger_tokens(self.mint, policy)
   let any = !list.is_empty(minted)
   let o: Data = own
   let by_own = any && when pairs.get_first(self.redeemers, Mint(policy)) is {
@@ -475,7 +460,7 @@ pub fn index_with(self: Transaction, policy: ByteArray, token: ByteArray) -> Int
     (0, -1, 0),
     fn(o, acc) {
       let (k, at, count) = acc
-      if assets.quantity_of(o.value, policy, token) > 0 {
+      if instance.ledger_quantity(o.value, policy, token) > 0 {
         let home = o.address.payment_credential == Script(policy)
         (
           k + 1,
@@ -632,7 +617,9 @@ fn made_all(
       )
       let spent = list.any(
         self.inputs,
-        fn(i) { assets.quantity_of(i.output.value, d.policy, d.instance) == 1 },
+        fn(i) {
+          instance.ledger_quantity(i.output.value, d.policy, d.instance) == 1
+        },
       )
       let at = index_with(self, d.policy, d.instance)
       expect seq(at)
@@ -759,4 +746,36 @@ test held_of_drops_lovelace_and_the_thread_token() {
     Pair(pol, [Pair(thread, 1)]),
   ]
   held_of(v, pol, thread) == [Pair(other, [Pair(#"01", 2)])]
+}
+
+// ledger_covers is valueContains(unValueData(o), v): the sent quantity at most the output's, no negative quantity in
+// either operand (#238, F20 / F9). The output's other entries are not ignored.
+test ledger_covers_a_send_held_in_full() {
+  let o = assets.from_lovelace(2) |> assets.add(pol, #"01", 5)
+  and {
+    ledger_covers(o, [Pair(pol, [Pair(#"01", 5)])]),
+    ledger_covers(o, [Pair(pol, [Pair(#"01", 4)])]),
+    ledger_covers(o, []),
+    !ledger_covers(o, [Pair(pol, [Pair(#"01", 6)])]),
+    !ledger_covers(o, [Pair(other, [Pair(#"01", 1)])]),
+  }
+}
+
+test ledger_covers_refuses_an_unrelated_negative_quantity() fail {
+  let o = assets.from_lovelace(2)
+    |> assets.add(pol, #"01", 5)
+    |> assets.add(other, #"02", -1)
+  ledger_covers(o, [Pair(pol, [Pair(#"01", 5)])]) || True
+}
+
+test ledger_covers_refuses_a_negative_quantity_beside_the_send() fail {
+  let o = assets.from_lovelace(2)
+    |> assets.add(pol, #"01", 5)
+    |> assets.add(pol, #"02", -1)
+  ledger_covers(o, [Pair(pol, [Pair(#"01", 5)])]) || True
+}
+
+test ledger_covers_refuses_a_negative_send() fail {
+  let o = assets.from_lovelace(2) |> assets.add(pol, #"01", 5)
+  ledger_covers(o, [Pair(pol, [Pair(#"01", -1)])]) || True
 }
