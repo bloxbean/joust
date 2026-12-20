@@ -551,7 +551,9 @@ redeemer (reachable, F23; fixed).
   Aiken's validator lowering casts the typed redeemer before the body, so the datum-option check cannot run first
   without making the redeemer's blueprint schema opaque (which I1 refuses);
 - a failing typed `expect` is untraced: a deposit claim (JuLC traces `settle: valueOk`); malformed params at create
-  (JuLC fails untraced, Aiken traces `create: paramsQuorum_<i>` or an earlier `create: invariant_<i>`).
+  (JuLC fails untraced, Aiken traces an earlier `create: invariant_<i>`). *(r16, #238: the `create: paramsQuorum_<i>`
+  case is withdrawn: the quorum check reads every key JuLC reads, and `AikenQuorumParamsDifferentialTest` requires
+  equal traces.)*
 
 **Value without builtins** (F29). `joust/value` is a hand-written `Pairs<ByteArray, Pairs<ByteArray, Int>>` that
 reproduces JuLC's `NativeValueSemantics`, including the `UnValueData` validity rule, on every public entry; it is pinned
@@ -816,3 +818,5 @@ original, check by check, in the PR that ports it.
 - **r15** (2026-12-21; from #244's r4 reviews, V111, C41): the `#old:` I8 entry withdrawn (the observed difference is a
   crossed class-2 case on a migrate's prior state, now named there and pinned); class 4 covers each vote of this
   voter's entries. `adopt: paramsQuorum_<i>` is not an exception: the quorum check reads every key JuLC reads (C41).
+- **r16** (2026-12-21; from #238's C41 port): the `create: paramsQuorum_<i>` I8 case withdrawn (40 rows equal in both
+  builds).
