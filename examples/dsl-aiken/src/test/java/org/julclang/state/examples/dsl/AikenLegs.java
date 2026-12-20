@@ -74,7 +74,9 @@ public final class AikenLegs {
 
     /** One script evaluation on both legs. */
     public record Run(String contract, String key, String call, boolean aiken, boolean julc, String aikenTrace, String julcTrace,
-                      long aikenCpu, long aikenMem, long julcCpu, long julcMem) {
+                      long aikenCpu, long aikenMem, long julcCpu, long julcMem,
+                      /* the evaluated context (the Aiken leg's), the test method that built it, its place in this JVM's order */
+                      PlutusData context, String source, long seq) {
         boolean agree() {
             return aiken == julc;
         }
@@ -86,6 +88,22 @@ public final class AikenLegs {
 
     /** Every evaluation of this JVM, in order (a test reads its own slice of it). */
     public static final List<Run> RUNS = java.util.Collections.synchronizedList(new ArrayList<>());
+    /** The order of evaluations in this JVM (a test method's own evaluations keep their order whatever runs beside it). */
+    static final java.util.concurrent.atomic.AtomicLong SEQ = new java.util.concurrent.atomic.AtomicLong();
+
+    /** The test method evaluating now ({@code Class#method}), from the stack: the innermost frame of a @Test method. */
+    static String testSource() {
+        return StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).walk(frames -> frames
+                .filter(f -> {
+                    for (var m : f.getDeclaringClass().getDeclaredMethods()) {
+                        if (m.getName().equals(f.getMethodName()) && m.isAnnotationPresent(org.junit.jupiter.api.Test.class)) return true;
+                    }
+                    return false;
+                })
+                .map(f -> f.getDeclaringClass().getSimpleName() + "#" + f.getMethodName())
+                .findFirst().orElse("?"));
+    }
+
     /** The verdict mismatches; in a normal run, every one also failed its test. */
     public static final List<String> MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
 
@@ -133,7 +151,8 @@ public final class AikenLegs {
             if (!ordered) REORDERED.incrementAndGet();
             String expected = EXPECTED.get();
             Run run = new Run(contract, key, call(spec.validatorClass(), key, context), a.isSuccess(), j.isSuccess(), lastTrace(a), lastTrace(j),
-                    a.budgetConsumed().cpuSteps(), a.budgetConsumed().memoryUnits(), j.budgetConsumed().cpuSteps(), j.budgetConsumed().memoryUnits());
+                    a.budgetConsumed().cpuSteps(), a.budgetConsumed().memoryUnits(), j.budgetConsumed().cpuSteps(), j.budgetConsumed().memoryUnits(),
+                    aikenContext, testSource(), SEQ.incrementAndGet());
             if (sink == null) RUNS.add(run);
             else sink.runs().add(run);
             // #234 review C23: the ordering problem and the verdict problem are recorded independently (a kill must not
