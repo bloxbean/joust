@@ -65,7 +65,7 @@ final class AikenGate {
      * only a body builds, a {@code List<Vote>}, is listed too). {@code p} passed {@link #check}.
      */
     static Set<Ty> types(Ir.Program p) {
-        var g = new Walk(p);
+        var g = new Walk(p, List.of());
         g.seen = new LinkedHashSet<>();
         g.program();
         return g.seen;
