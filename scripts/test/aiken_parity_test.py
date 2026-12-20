@@ -20,9 +20,9 @@ MUTANTS = '[aiken mutants] 300 mutants, 260 killed, 40 survived (40 equivalent),
 SITES = '[aiken parity] I8 sites: 900 traced refusals tied to their one .jsc site through the message map; 0 keys repeat\n'
 
 
-def suite(directory, name, tests=1, failures=0, skipped=0, out=''):
+def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None):
     cases = ''.join(f'<testcase name="t{i}">' + ('<skipped/>' if i < skipped else '') + '</testcase>' for i in range(tests))
-    (directory / f'TEST-org.julclang.{name}.xml').write_text(
+    (directory / (file or f'TEST-org.julclang.{name}.xml')).write_text(
         f'<testsuite name="org.julclang.{name}" tests="{tests}" skipped="{skipped}" failures="{failures}" errors="0">{cases}'
         f'<system-out>{escape(out)}</system-out></testsuite>')
 
@@ -66,6 +66,33 @@ class ParityTest(unittest.TestCase):
             self.assertTrue(self.run_with(out=LEGS + f'[aiken mutants] {bad}\n'), bad)
         self.assertTrue(any('missing' in p for p in self.run_with(out=LEGS)))
 
+    def test_summariesTruncatedOrMalformed_fail(self):
+        for bad in ('300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile',
+                    '300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile, 1 broken run',
+                    '300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile, x broken runs'):
+            problems = self.run_with(out=LEGS + f'[aiken mutants] {bad}\n')
+            self.assertTrue(any('malformed or truncated' in p for p in problems), (bad, problems))
+
+    def test_aFailureInASuiteOfTheSameSimpleName_isNeverHidden(self):
+        for order in ('a', 'z'):   # sorted before and after the real report
+            with tempfile.TemporaryDirectory() as root:
+                d = Path(root) / 'examples/dsl-aiken/build/test-results/test'
+                d.mkdir(parents=True)
+                for name in check.NEED:
+                    suite(d, name, out=LEGS + MUTANTS if name == 'AikenParityTest' else '')
+                # Another package's ProbeAikenTest that failed, written before or after the real one.
+                suite(d, 'other.ProbeAikenTest', failures=1, file=f'TEST-{order}.xml')
+                self.assertTrue(any('failed' in p for p in check.check_parity(root)[0]), order)
+
+    def test_aClassReportedTwice_fails(self):
+        with tempfile.TemporaryDirectory() as root:
+            d = Path(root) / 'examples/dsl-aiken/build/test-results/test'
+            d.mkdir(parents=True)
+            for name in check.NEED:
+                suite(d, name, out=LEGS + MUTANTS if name == 'AikenParityTest' else '')
+            suite(d, 'ProbeAikenTest', file='TEST-again.xml')
+            self.assertTrue(any('twice' in p for p in check.check_parity(root)[0]))
+
     def test_tracedRuns_needComparedClassesAndSites(self):
         self.assertEqual([], self.run_with(traced=True, out=LEGS + MUTANTS + SITES))
         self.assertTrue(any('.jsc site' in p for p in self.run_with(traced=True)))
@@ -73,8 +100,9 @@ class ParityTest(unittest.TestCase):
 
 
 class LegTest(unittest.TestCase):
-    OUT = ('[aiken leg] 25 four-way tests passed, 0 failed, 0 aborted, 0 skipped\n'
-           '[aiken leg]   Vault: 180 contexts, each on both validators (53 accepted, 127 refused), mismatches 0\n')
+    OUT = '[aiken leg] 25 four-way tests passed, 0 failed, 0 aborted, 0 skipped\n' + ''.join(
+        f'[aiken leg]   {c}: 50 contexts, each on both validators (20 accepted, 30 refused; 0 built out of ledger order, evaluated'
+        f' ordered), mismatches 0\n' for c in sorted(check.LEG_CONTRACTS))
 
     def leg(self, out=OUT, **kw):
         with tempfile.TemporaryDirectory() as root:
@@ -91,8 +119,15 @@ class LegTest(unittest.TestCase):
         self.assertTrue(self.leg(out=None))
         self.assertTrue(self.leg(skipped=1))
         self.assertTrue(self.leg(out=self.OUT.replace('0 aborted', '2 aborted')))
-        self.assertTrue(self.leg(out=self.OUT.replace('180 contexts', '0 contexts')))
         self.assertTrue(self.leg(out=''))
+
+    def test_everyContractRow_isRequired_withAcceptedRefusedAndNoMismatch(self):
+        rows = self.OUT.splitlines(True)
+        vectors = next(r for r in rows if 'Vectors:' in r)
+        self.assertTrue(any('Vectors: no row' in p for p in self.leg(out=''.join(r for r in rows if r is not vectors))))
+        self.assertTrue(self.leg(out=self.OUT.replace(vectors, vectors.replace('mismatches 0', 'mismatches 1'))))
+        self.assertTrue(self.leg(out=self.OUT.replace(vectors, vectors.replace('(20 accepted', '(0 accepted'))))
+        self.assertTrue(self.leg(out=self.OUT.replace(vectors, vectors.replace('30 refused', '0 refused'))))
 
 
 if __name__ == '__main__':
