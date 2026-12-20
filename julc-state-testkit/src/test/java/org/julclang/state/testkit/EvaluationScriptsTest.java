@@ -44,9 +44,4 @@ class EvaluationScriptsTest {
         assertThrows(JoustException.class, () -> StateContractHandle.scriptFor(spec, param));
         assertNotNull(EvaluationScripts.forEvaluationOnly(spec, param));
     }
-
-    @Test
-    void aSpecWithoutACompiledScript_isRefused() {
-        assertThrows(IllegalArgumentException.class, () -> EvaluationScripts.forEvaluationOnly(spec(null), null));
-    }
 }

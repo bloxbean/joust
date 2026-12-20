@@ -118,6 +118,20 @@ class ProbeAikenTest {
         accepted(h.act(live, new ProbeValidator.Tally(mixed), Probe.tally(s, mixed), null, null), Probe.tally(s, mixed));
         h.assertRejected(withMap(h.act(live, new ProbeValidator.Tally(mixed), Probe.tally(s, mixed), null, null), true, null),
                 "a longer key before a shorter one");
+        // Three keys, the last two swapped: the order is checked down the whole map, not at its head only
+        // (map.keys_data_from's recursion).
+        org.julclang.core.types.JulcMap<byte[], BigInteger> three = org.julclang.core.types.JulcMap.<byte[], BigInteger>empty()
+                .insert(new byte[]{3}, BigInteger.ONE).insert(new byte[]{2}, BigInteger.ONE).insert(new byte[]{1}, BigInteger.ONE);
+        accepted(h.act(live, new ProbeValidator.Tally(three), Probe.tally(s, three), null, null), Probe.tally(s, three));
+        TxModel tail = h.act(live, new ProbeValidator.Tally(three), Probe.tally(s, three), null, null);
+        var tref = tail.spendRedeemers.keySet().iterator().next();
+        var tr = (org.julclang.core.PlutusData.ConstrData) tail.spendRedeemers.get(tref);
+        var tentries = new java.util.ArrayList<>(((org.julclang.core.PlutusData.MapData) tr.fields().get(0)).entries());
+        java.util.Collections.swap(tentries, 1, 2);
+        var tfields = new java.util.ArrayList<>(tr.fields());
+        tfields.set(0, new org.julclang.core.PlutusData.MapData(tentries));
+        tail.spendRedeemers.put(tref, new org.julclang.core.PlutusData.ConstrData(tr.tag(), tfields));
+        h.assertRejected(tail, "the second and third map keys out of order");
         // A first key of 65 bytes (a map's Bytes key is at most 64), the only entry.
         h.assertRejected(withMap(h.act(live, new ProbeValidator.Tally(mixed), new Probe.State(OWNER, BigInteger.ONE, BigInteger.ZERO, new byte[0],
                 DEADLINE), null, null), false, new byte[65]), "a 65-byte map key");

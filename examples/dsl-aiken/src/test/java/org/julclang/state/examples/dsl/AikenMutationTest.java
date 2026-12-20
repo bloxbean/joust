@@ -898,7 +898,10 @@ class AikenMutationTest {
             int end = i + 1 < names.size() ? starts.get(i + 1)[0] : text.length();
             String body = text.substring(starts.get(i)[0], end);
             int t = body.indexOf("\ntest ");
-            bodies.put(names.get(i), t < 0 ? body : body.substring(0, t));
+            // Comments left out: the next function's doc comment falls in this one's text.
+            String code = java.util.Arrays.stream((t < 0 ? body : body.substring(0, t)).split("\n", -1))
+                    .filter(l -> !l.strip().startsWith("//")).collect(java.util.stream.Collectors.joining("\n"));
+            bodies.put(names.get(i), code);
         }
         var out = new java.util.LinkedHashSet<String>(List.of(fn));
         boolean grew = true;

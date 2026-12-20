@@ -5,6 +5,7 @@ import org.julclang.clientlib.JulcScriptAdapter;
 import org.julclang.clientlib.PlutusDataAdapter;
 import org.julclang.core.PlutusData;
 import org.julclang.state.runtime.ContractSpec;
+import org.julclang.state.runtime.ValidatorScripts;
 
 /**
  * Test-only: a compiled script with its params applied, <b>for evaluation only</b>, never for deployment.
@@ -19,15 +20,17 @@ public final class EvaluationScripts {
     private EvaluationScripts() {}
 
     /**
-     * {@code spec}'s compiled script ({@code spec.scriptCborHex()}, required) with {@code params} applied (null: none),
-     * as the runtime applies them, but with no size bound. For evaluating a traced build only.
+     * {@code spec}'s script with {@code params} applied (null: none), as {@code StateContractHandle.scriptFor} applies them
+     * (a compiled script in the spec, else the script beside the validator class), but with no size bound. For evaluating a
+     * traced build only.
      */
     public static PlutusV3Script forEvaluationOnly(ContractSpec<?> spec, Object params) {
-        if (spec.scriptCborHex() == null) {
-            throw new IllegalArgumentException(spec.name() + ": EvaluationScripts applies params to a compiled script (scriptCborHex)");
+        if (spec.scriptCborHex() != null) {
+            if (params == null) return PlutusV3Script.builder().cborHex(spec.scriptCborHex()).build();
+            PlutusData data = params instanceof PlutusData d ? d : PlutusDataAdapter.fromClientLib(PlutusDataAdapter.convert(params));
+            return JulcScriptAdapter.fromProgram(JulcScriptAdapter.toProgram(spec.scriptCborHex()).applyParams(data));
         }
-        if (params == null) return PlutusV3Script.builder().cborHex(spec.scriptCborHex()).build();
-        PlutusData data = params instanceof PlutusData d ? d : PlutusDataAdapter.fromClientLib(PlutusDataAdapter.convert(params));
-        return JulcScriptAdapter.fromProgram(JulcScriptAdapter.toProgram(spec.scriptCborHex()).applyParams(data));
+        return params == null ? ValidatorScripts.load(spec.validatorClass())
+                : ValidatorScripts.load(spec.validatorClass(), PlutusDataAdapter.convert(params));
     }
 }
