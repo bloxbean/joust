@@ -74,8 +74,11 @@ ADR-0026 D10 (r6) adds these:
   others must refuse on a vector that the whole group accepts.
 - **Rule 8, the raw-context differential (`RawContexts`).** Every list and map a helper reads is edited in each arm's
   first accepted context: malformed elements before and after the match, out-of-range constructor tags, value keys
-  reordered and repeated, quantities replaced, negated or zeroed, and an extra last policy holding an empty token map or a
-  later quantity that is zero, negative or out of range. If Aiken accepts an edited context, JuLC must
+  reordered and repeated, quantities replaced, negated or zeroed, an extra last policy holding an empty token map or a later
+  quantity that is zero, negative or out of range, and the M3 review's families (`RawContexts.extra`): a first input whose
+  resolved output is missing or malformed, an empty outputs list or a malformed head, the script info and each redeemer's
+  purpose with an extra field or an unknown constructor, and every output and input copied with an unknown datum or
+  credential constructor. If Aiken accepts an edited context, JuLC must
   accept it too. Outside D12's refuse-more classes, the verdicts must be equal. The mutation run also uses these edits
   as vectors.
 - **Rule 9, the static reader allow-list (`AikenReaderAllowListTest`).**
@@ -103,11 +106,11 @@ tests in a DevKit shard.
 - **I8 (traces in both builds, D13): 4,115 refusals, 232 compared by trace class, all equal and all 232 tied to their
   one `.jsc` site** (no key repeats within a method); the other 3,883 are untraced on both legs (a failing `expect` or
   builtin, which no check names).
-- **Rule 8 (raw contexts): 9,404 edited contexts over 54 arms of 9 contracts, 0 accepted by the Aiken validator
+- **Rule 8 (raw contexts): 10,542 edited contexts over 54 arms of 9 contracts, 0 accepted by the Aiken validator
   alone.** 36 are refused by it alone, all in D12 class 2 (the own state's datum under another constructor, which
   Aiken's typed decode refuses and JuLC's field reads pass). The M2 contracts' edits run on the toolchain's four-way legs.
 - **Four-way leg (`aikenLegTest`): 24,382 contexts over 25 contracts (the two test-only probes included), 0
-  mismatches**, from 53 four-way tests (none failed, aborted or skipped). Its rule 8: 25,764 edited contexts over 138
+  mismatches**, from 53 four-way tests (none failed, aborted or skipped). Its rule 8: 28,782 edited contexts over 138
   arms, 0 accepted by the Aiken validator alone, 77 refused by it alone, all in D12 class 2.
 - **Mutants (tr25: traced, M1 and M2 scope, 27 contracts with the probes): 923 mutants, 779 killed, 144 survived, all
   144 listed as equivalent in `D10Lists`; 0 D10 problems.** 731 are killed by a verdict, 42 by a trace class alone, 6 by

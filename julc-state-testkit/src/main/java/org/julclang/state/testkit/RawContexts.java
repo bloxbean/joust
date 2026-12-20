@@ -106,6 +106,7 @@ public final class RawContexts {
             if (field >= n || !(info.fields().get(field) instanceof MapData m)) continue;
             map(out, LISTS.get(field), field, m);
         }
+        extra(out, scriptContext, info);
         for (int field : new int[]{3, 7, 11, 14, 15}) {
             if (field >= n) continue;
             String list = field >= 14 ? "treasury" : LISTS.get(field);
@@ -115,6 +116,135 @@ public final class RawContexts {
             }
         }
         return out;
+    }
+
+    /**
+     * The edit families of the M3 review (Codex, #245 rule 8; m3b adds the same ones as {@code RawContextsExtra}): shapes
+     * a reader that stops at the first match, or reads a field by position, may pass over where JuLC's walk fails. D12:
+     * the verdicts must be equal, and none may be accepted by the Aiken validator alone.
+     * <ul>
+     *   <li>a first input in front of the real ones whose resolved output is missing, malformed, short of a field, or
+     *   at an address with an unknown credential constructor or a datum with an unknown constructor;</li>
+     *   <li>an empty outputs list, and an outputs list whose head is malformed (a TxOut short of a field, one with an
+     *   extra field);</li>
+     *   <li>the script info, its out-ref or policy, and each redeemer's purpose with an extra field or an unknown
+     *   constructor (its fields kept);</li>
+     *   <li>every output and every input copied right after itself (an input under another out-ref) with an unknown
+     *   datum or payment credential constructor.</li>
+     * </ul>
+     */
+    private static void extra(List<Variant> out, PlutusData scriptContext, ConstrData info) {
+        int n = info.fields().size();
+        if (n > 0 && info.fields().get(0) instanceof ListData ins && !ins.items().isEmpty() && ins.items().get(0) instanceof ConstrData first
+                && first.fields().size() == 2 && field(first, 0) instanceof ConstrData ref && ref.fields().size() == 2) {
+            // Another out-ref (the transaction id of 32 bytes of 0xEE, index 0) so it is never the own input.
+            byte[] id = new byte[32];
+            java.util.Arrays.fill(id, (byte) 0xEE);
+            PlutusData otherRef = new ConstrData(0, List.of(new BytesData(id), new IntData(BigInteger.ZERO)));
+            PlutusData resolved = field(first, 1);
+            var fronts = new java.util.LinkedHashMap<String, PlutusData>();
+            fronts.put("no resolved output", new ConstrData(0, List.of(otherRef)));
+            fronts.put("a resolved output " + describe(J_INT), new ConstrData(0, List.of(otherRef, J_INT)));
+            fronts.put("a resolved output " + describe(J_TAG), new ConstrData(0, List.of(otherRef, J_TAG)));
+            if (resolved instanceof ConstrData r && r.fields().size() == 4) {
+                fronts.put("a resolved output short of its reference script", new ConstrData(0, List.of(otherRef,
+                        new ConstrData(0, r.fields().subList(0, 3)))));
+                fronts.put("a resolved output with payment credential tag 2", new ConstrData(0, List.of(otherRef,
+                        withField(r, 0, withField(field(r, 0), 0, retag(field(field(r, 0), 0), 2))))));
+                fronts.put("a resolved output with datum Constr 3 [32 bytes]", new ConstrData(0, List.of(otherRef,
+                        withField(r, 2, new ConstrData(3, List.of(new BytesData(new byte[32])))))));
+            }
+            fronts.put("an extra field", new ConstrData(0, List.of(otherRef, resolved, J_INT)));
+            fronts.forEach((what, x) -> out.add(new Variant("inputs", "a first input with " + what, (c, k) -> editList(c, 0, xs -> {
+                xs.add(0, x);
+                return xs;
+            }))));
+        }
+        if (n > 2 && info.fields().get(2) instanceof ListData outs) {
+            out.add(new Variant("outputs", "an empty outputs list", (c, k) -> editField(c, 2, x -> new ListData(List.of()))));
+            if (!outs.items().isEmpty() && outs.items().get(0) instanceof ConstrData h && h.fields().size() == 4) {
+                out.add(new Variant("outputs", "outputs 0 short of its reference script", (c, k) -> editList(c, 2, xs -> {
+                    xs.set(0, new ConstrData(0, ((ConstrData) xs.get(0)).fields().subList(0, 3)));
+                    return xs;
+                })));
+                out.add(new Variant("outputs", "outputs 0 with an extra field", (c, k) -> editList(c, 2, xs -> {
+                    var fs = new ArrayList<>(((ConstrData) xs.get(0)).fields());
+                    fs.add(J_INT);
+                    xs.set(0, new ConstrData(0, fs));
+                    return xs;
+                })));
+            }
+            for (int i = 0; i < outs.items().size(); i++) {
+                if (!(outs.items().get(i) instanceof ConstrData o) || o.fields().size() != 4) continue;
+                if (field(field(o, 0), 0) instanceof ConstrData pc && pc.tag() == 0) continue;   // keyOutputCopies has the key outputs
+                int at = i;
+                out.add(new Variant("outputs", "outputs " + at + " copied after it with datum Constr 3 [32 bytes]", (c, k) -> editList(c, 2, xs -> {
+                    xs.add(at + 1, withField(xs.get(at), 2, new ConstrData(3, List.of(new BytesData(new byte[32])))));
+                    return xs;
+                })));
+                out.add(new Variant("outputs", "outputs " + at + " copied after it with payment credential tag 2", (c, k) -> editList(c, 2, xs -> {
+                    PlutusData x = xs.get(at);
+                    xs.add(at + 1, withField(x, 0, withField(field(x, 0), 0, retag(field(field(x, 0), 0), 2))));
+                    return xs;
+                })));
+            }
+        }
+        for (int field : new int[]{0, 1}) {
+            if (n <= field || !(info.fields().get(field) instanceof ListData l)) continue;
+            String list = LISTS.get(field);
+            for (int i = 0; i < l.items().size(); i++) {
+                if (!(l.items().get(i) instanceof ConstrData in) || in.fields().size() != 2 || !(field(in, 1) instanceof ConstrData r)
+                        || r.fields().size() != 4) continue;
+                int at = i;
+                UnaryOperator<PlutusData> moved = x -> withField(x, 0, withField(field(x, 0), 1, new IntData(BigInteger.valueOf(900 + at))));
+                out.add(new Variant(list, list + " " + at + " copied after it (another out-ref) with datum Constr 3 [32 bytes]", (c, k) -> editList(c, field, xs -> {
+                    PlutusData x = moved.apply(xs.get(at));
+                    xs.add(at + 1, withField(x, 1, withField(field(x, 1), 2, new ConstrData(3, List.of(new BytesData(new byte[32]))))));
+                    return xs;
+                })));
+                out.add(new Variant(list, list + " " + at + " copied after it (another out-ref) with payment credential tag 2", (c, k) -> editList(c, field, xs -> {
+                    PlutusData x = moved.apply(xs.get(at));
+                    PlutusData o = field(x, 1);
+                    xs.add(at + 1, withField(x, 1, withField(o, 0, withField(field(o, 0), 0, retag(field(field(o, 0), 0), 2)))));
+                    return xs;
+                })));
+            }
+        }
+        if (scriptContext instanceof ConstrData sc && sc.fields().size() == 3 && sc.fields().get(2) instanceof ConstrData si) {
+            out.add(new Variant("script info", "the script info with an extra field", (c, k) -> {
+                var fs = new ArrayList<>(((ConstrData) field(c, 2)).fields());
+                fs.add(J_INT);
+                return withField(c, 2, new ConstrData(((ConstrData) field(c, 2)).tag(), fs));
+            }));
+            out.add(new Variant("script info", "the script info under constructor 9, its fields kept", (c, k) -> withField(c, 2, retag(field(c, 2), 9))));
+            if (!si.fields().isEmpty() && si.fields().get(0) instanceof ConstrData ref) {
+                out.add(new Variant("script info", "the script info's first field with an extra field", (c, k) -> {
+                    var inner = (ConstrData) field(field(c, 2), 0);
+                    var fs = new ArrayList<>(inner.fields());
+                    fs.add(J_INT);
+                    return withField(c, 2, withField(field(c, 2), 0, new ConstrData(inner.tag(), fs)));
+                }));
+                out.add(new Variant("script info", "the script info's first field under constructor " + (ref.tag() + 1),
+                        (c, k) -> withField(c, 2, withField(field(c, 2), 0, retag(field(field(c, 2), 0), ref.tag() + 1)))));
+            }
+        }
+        if (n > 9 && info.fields().get(9) instanceof MapData rs) {
+            for (int i = 0; i < rs.entries().size(); i++) {
+                if (!(rs.entries().get(i).key() instanceof ConstrData)) continue;
+                int ii = i;
+                out.add(new Variant("redeemers", "purpose " + i + " with an extra field", (c, k) -> editField(c, 9, x -> mapEdit(x, es -> {
+                    var key = (ConstrData) es.get(ii).key();
+                    var fs = new ArrayList<>(key.fields());
+                    fs.add(J_INT);
+                    es.set(ii, new Pair(new ConstrData(key.tag(), fs), es.get(ii).value()));
+                    return es;
+                }))));
+                out.add(new Variant("redeemers", "purpose " + i + " under constructor 9, its fields kept", (c, k) -> editField(c, 9, x -> mapEdit(x, es -> {
+                    es.set(ii, new Pair(retag(es.get(ii).key(), 9), es.get(ii).value()));
+                    return es;
+                }))));
+            }
+        }
     }
 
     /**
