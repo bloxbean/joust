@@ -59,10 +59,18 @@ public final class AikenWireCheck {
     private static final Set<String> SUM = Set.of("anyOf", "title", "description");
     private static final Set<String> CONSTRUCTOR = Set.of("dataType", "index", "fields", "title", "description");
 
-    /** A library type: its blueprint key and constructors (Java, Aiken names; fields, Java and Aiken, in order). */
-    private record Library(String key, List<OwnedCtor> ctors) {
+    /**
+     * A library type: its blueprint keys and constructors (Java, Aiken names; fields, Java and Aiken, in order). A type
+     * has more than one key where the stdlib aliases it: a ledger Credential is {@code cardano/address/Credential}, or
+     * {@code cardano/address/PaymentCredential} as an address's payment part (the same constructors).
+     */
+    private record Library(Set<String> keys, List<OwnedCtor> ctors) {
+        Library(String key, List<OwnedCtor> ctors) {
+            this(Set.of(key), ctors);
+        }
+
         Library(String key, String java, String aiken, List<OwnedField> fields) {
-            this(key, List.of(new OwnedCtor(java, aiken, fields)));
+            this(Set.of(key), List.of(new OwnedCtor(java, aiken, fields)));
         }
     }
 
@@ -79,9 +87,16 @@ public final class AikenWireCheck {
             "org.julclang.state.api.ForeignInstance", new Library("joust/funds/ForeignInstance", "ForeignInstance", "ForeignInstance",
                     List.of(new OwnedField("policy", "policy", "ByteArray"), new OwnedField("instance", "instance", "ByteArray"))),
             // A ledger credential (@AuthorizedBy, params): the stdlib's, whose constructors' fields are positional (untitled).
-            "org.julclang.ledger.Credential", new Library("cardano/address/Credential", List.of(
+            "org.julclang.ledger.Credential", new Library(Set.of("cardano/address/Credential", "cardano/address/PaymentCredential"), List.of(
                     new OwnedCtor("PubKeyCredential", "VerificationKey", List.of(new OwnedField("hash", "", null))),
-                    new OwnedCtor("ScriptCredential", "Script", List.of(new OwnedField("hash", "", null))))));
+                    new OwnedCtor("ScriptCredential", "Script", List.of(new OwnedField("hash", "", null))))),
+            // A ledger address (ADR-0026 M2: params, state, arguments): the stdlib's Address, its stake part an Option.
+            "org.julclang.ledger.Address", new Library("cardano/address/Address", "Address", "Address", List.of(
+                    new OwnedField("credential", "payment_credential", null), new OwnedField("stakingCredential", "stake_credential", null))),
+            "org.julclang.ledger.StakingCredential", new Library("cardano/address/StakeCredential", List.of(
+                    new OwnedCtor("StakingHash", "Inline", List.of(new OwnedField("credential", "", null))),
+                    new OwnedCtor("StakingPtr", "Pointer", List.of(new OwnedField("slot", "slot_number", "Int"),
+                            new OwnedField("txIndex", "transaction_index", "Int"), new OwnedField("certIndex", "certificate_index", "Int"))))));
 
     private final AikenBindingReader.Binding binding;
     private final String validatorModule;
@@ -234,7 +249,9 @@ public final class AikenWireCheck {
         // The library types.
         Library lib = LIBRARY.get(dKey);
         if (lib != null) {
-            requireKey(path, aKey, lib.key());
+            if (!lib.keys().contains(aKey)) {
+                throw mismatch(path, "is the Aiken type " + aKey + " where " + String.join(" or ", new java.util.TreeSet<>(lib.keys())) + " was expected");
+            }
             if (dc.size() != lib.ctors().size()) {
                 throw mismatch(path, "is the library type " + lib.ctors().get(0).java() + " with " + dc.size() + " constructors");
             }

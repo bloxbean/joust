@@ -1,0 +1,54 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.core.types.JulcList;
+import org.julclang.core.types.JulcMap;
+import org.julclang.ledger.Address;
+import org.julclang.state.api.Action;
+import org.julclang.state.api.Ctx;
+import org.julclang.state.api.Destroy;
+import org.julclang.state.api.Init;
+import org.julclang.state.api.Params;
+import org.julclang.state.api.Payout;
+import org.julclang.state.api.Payouts;
+import org.julclang.state.api.Require;
+import org.julclang.state.api.SignedBy;
+import org.julclang.state.api.StateContract;
+
+/**
+ * Test fixture (ADR-0026 M2, the wire walk): an address in the params, the state and a redeemer, and an inline map in
+ * the state (Wards' and Tips' shapes). Built to check the blueprint's Address, StakeCredential and Pairs against JuLC's
+ * description.
+ * @MARKER@
+ */
+@StateContract(maxDatumBytes = 512)
+public class Payee {
+    @Params
+    public record Config(Address treasury, BigInteger cap) {}
+
+    public record State(byte[] owner, Address to, JulcMap<byte[], BigInteger> credits) {}
+
+    @Init
+    public static State init(Config cfg, Address to, Ctx ctx) {
+        JulcMap<byte[], BigInteger> none = JulcMap.empty();
+        return new State(ctx.caller(), to, none);
+    }
+
+    @Action
+    @SignedBy("owner")
+    public static State redirect(State s, Address to) {
+        return new State(s.owner(), to, s.credits());
+    }
+
+    @Action
+    public static State credit(State s, Config cfg, byte[] who, BigInteger n) {
+        Require.that(n.compareTo(cfg.cap()) <= 0, "over the cap");
+        return new State(s.owner(), s.to(), s.credits().delete(who).insert(who, n));
+    }
+
+    @Destroy
+    @SignedBy("owner")
+    public static JulcList<Payout> close(State s, Ctx ctx) {
+        return Payouts.of(s.owner(), ctx.balance());
+    }
+}
