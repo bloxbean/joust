@@ -506,4 +506,88 @@ class AikenLedgerValueParityTest {
         same(withOwnCredential(close(LOVELACE), PlutusData.constr(2, b(POLICY))), false);
         same(withOwnCredential(close(LOVELACE), PlutusData.constr(1, MALFORMED)), false);
     }
+
+    // ------------------------------------------------------------------ the state address, read as JuLC reads it
+
+    // JuLC's isStateAddress is `isScriptAddress(a) && ByteStringLib.equals(credentialHash(a), policy) &&
+    // a.stakingCredential().isEmpty()`: the credential's tag with its hash decoded (fields after it unread; another tag
+    // fails), then the hash, then the stake optional's tag (== 1, fields unread). Aiken compared the whole address as
+    // data (M3 credential-switch audit), so it refused an extra field JuLC ignores and refused, traced, what JuLC fails
+    // on untraced.
+
+    /** {@code ctx} with output {@code index}'s address field {@code field} (0 credential, 1 stake) replaced (raw). */
+    static PlutusData withOutputAddress(PlutusData ctx, int index, int field, PlutusData replacement) {
+        var outputs = list(ctx, OUTPUTS);
+        var out = constr(outputs.get(index));
+        outputs.set(index, with(out, 0, with(constr(out.fields().get(0)), field, replacement)));
+        return withList(ctx, OUTPUTS, outputs);
+    }
+
+    static final byte[] OTHER = AikenEvaluationOrderTest.fill(28, 0x5C);
+
+    /** Credential shapes and whether the state address holds under them ({@code null}: both validators fail untraced). */
+    static java.util.Map<PlutusData, Boolean> credentialShapes() {
+        var m = new java.util.LinkedHashMap<PlutusData, Boolean>();
+        m.put(PlutusData.constr(1, b(POLICY)), true);                               // the state address
+        m.put(PlutusData.constr(1, b(POLICY), PlutusData.integer(5)), true);        // an extra field, unread
+        m.put(PlutusData.constr(1, b(OTHER)), false);                               // another script
+        m.put(PlutusData.constr(0, b(POLICY)), false);                              // a key credential, same bytes
+        m.put(PlutusData.constr(0, MALFORMED), false);                              // a key credential, an Int hash
+        m.put(PlutusData.constr(0), false);                                         // a key credential, no hash
+        m.put(PlutusData.constr(1), false);                                         // a script credential, no hash
+        m.put(PlutusData.constr(1, MALFORMED), false);                              // a script credential, an Int hash
+        m.put(PlutusData.constr(2, b(POLICY)), false);                              // tags no switch case names
+        m.put(PlutusData.constr(7, b(POLICY)), false);
+        m.put(PlutusData.integer(3), false);                                        // not a constructor
+        return m;
+    }
+
+    /** Stake-credential shapes and whether the state address holds under them. */
+    static java.util.Map<PlutusData, Boolean> stakeShapes() {
+        var m = new java.util.LinkedHashMap<PlutusData, Boolean>();
+        PlutusData inlineKey = PlutusData.constr(0, PlutusData.constr(0, b(PUBLISHER)));
+        m.put(PlutusData.constr(1), true);                                          // None
+        m.put(PlutusData.constr(1, PlutusData.integer(9)), true);                   // None's tag, a field unread
+        m.put(PlutusData.constr(0, inlineKey), false);                              // Some(Inline(key))
+        m.put(PlutusData.constr(0, PlutusData.constr(0, PlutusData.constr(1, b(POLICY)))), false);  // Some(Inline(this script))
+        m.put(PlutusData.constr(0), false);                                         // Some without a field
+        m.put(PlutusData.constr(2), false);                                         // another tag: not None
+        m.put(PlutusData.integer(3), false);                                        // not a constructor
+        m.put(b(new byte[0]), false);
+        return m;
+    }
+
+    @Test
+    void theCreatedCarrier_underEachCredentialShape_givesJulcsVerdictAndTrace() {
+        for (var e : credentialShapes().entrySet()) {
+            same(withOutputAddress(create(), 0, 0, e.getKey()), e.getValue());
+        }
+    }
+
+    @Test
+    void theContinuingOutput_underEachCredentialShape_givesJulcsVerdictAndTrace() {
+        // `continues` also compares the output's address with the own input's, as data (in JuLC and Aiken alike): only
+        // the exact state address continues, so an extra field the state-address check leaves unread is refused here.
+        PlutusData exact = PlutusData.constr(1, b(POLICY));
+        for (var e : credentialShapes().entrySet()) {
+            same(withOutputAddress(post(), 0, 0, e.getKey()), e.getKey().equals(exact));
+        }
+    }
+
+    @Test
+    void theCreatedCarrierAndTheContinuingOutput_underEachStakeShape_giveJulcsVerdictAndTrace() {
+        for (var e : stakeShapes().entrySet()) {
+            same(withOutputAddress(create(), 0, 1, e.getKey()), e.getValue());
+            same(withOutputAddress(post(), 0, 1, e.getKey()), e.getKey().equals(PlutusData.constr(1)));
+        }
+    }
+
+    @Test
+    void aRefusedShape_isNamedByTheSameCheck() {
+        // A shape the state address refuses (not one that fails) is refused by the check JuLC names, on both.
+        EvalResult j = same(withOutputAddress(create(), 0, 0, PlutusData.constr(1, b(OTHER))), false);
+        assertTrue(!j.traces().isEmpty(), "a traced refusal: " + j);
+        EvalResult k = same(withOutputAddress(post(), 0, 1, PlutusData.constr(2)), false);
+        assertTrue(!k.traces().isEmpty(), "a traced refusal: " + k);
+    }
 }
