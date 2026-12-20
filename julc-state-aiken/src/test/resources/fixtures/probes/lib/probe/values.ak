@@ -3,7 +3,7 @@
 //// not) and compare the outcome with JuLC's builtins.
 
 use aiken/builtin
-use cardano/address.{Address, Credential}
+use cardano/address.{Address, Credential, Script, VerificationKey}
 use joust/address as addr
 use joust/map
 use joust/value.{Value}
@@ -215,4 +215,46 @@ pub fn address_ok(a: Address) -> Bool {
 
 pub fn credential_ok(c: Credential) -> Bool {
   addr.credential_ok(c)
+}
+
+// #236 (the author's address helpers): the reads, typed parameters applied as raw data, compared with AddressAdapter
+// compiled by JuLC (AddressParityTest).
+pub fn payment_key(a: Address) -> Data {
+  let r: Data = addr.payment_key(a)
+  r
+}
+
+pub fn payment_script(a: Address) -> Data {
+  let r: Data = addr.payment_script(a)
+  r
+}
+
+pub fn hash_of(c: Credential) -> ByteArray {
+  addr.hash_of(c)
+}
+
+pub fn not_own_script(a: Address, policy: ByteArray) -> Bool {
+  addr.not_own_script(a, policy)
+}
+
+pub fn same_credential(a: Credential, b: Credential) -> Bool {
+  addr.same_credential(a, b)
+}
+
+pub fn same_address(a: Address, b: Address) -> Bool {
+  addr.same_address(a, b)
+}
+
+/// A match on a credential, as the emitter writes it: a two-way `when` on `credential_cases`.
+pub fn credential_match(c: Credential) -> Int {
+  when addr.credential_cases(c) is {
+    VerificationKey(_) -> 0
+    Script(_) -> 1
+  }
+}
+
+/// A one-arm match on a credential, as the emitter writes it: `expect _ = credential_cases(c)`, then the arm.
+pub fn credential_any(c: Credential) -> Int {
+  expect _ = addr.credential_cases(c)
+  0
 }
