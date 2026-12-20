@@ -223,8 +223,11 @@ dsl nor the processor.
   variable at a closed port, so an attempted fetch fails instead of succeeding silently.
 - **Strict:** generated projects build with `--deny` (`-D`): a warning (an unused `let`, an unused argument) fails the
   build (F16). This holds for the support library too.
-- **Trace level:** a deployable build is `-t silent`. `-Pjoust.traces` (the existing debug switch) builds `-t compact`
-  instead; the `fail` messages are the same `require` keys the Java lowering uses, so a trace maps to its `.jsc` site
+- **Trace level** *(r7, from the M1 review, Codex D7)*: every build is `-t compact`, so the deployable build keeps the
+  transition `require` keys exactly as JuLC's default build does. The validator-check names are emitted (through
+  `debug.check`) only when `-Pjoust.traces` (the existing debug switch) is set, again as JuLC does. (r2–r6 made the
+  deployable build `-t silent`, which dropped the keys that JuLC keeps; measured cost of keeping them: M1 +4.3 % size,
+  still 9.8 % below JuLC; a constant +48k CPU per evaluation.) The `fail` messages are the same `require` keys the Java lowering uses, so a trace maps to its `.jsc` site
   through the existing message map, and check names trace as in D4. Since each trace level gives a different hash
   (F15), the level is part of the build record (D6).
 - **Errors (JSC1404):** a compile error in generated Aiken is a JOUST bug and says so. Since the compiler prints
@@ -487,6 +490,9 @@ redeemer (reachable, F23; fixed).
   included, are decoded by the composed validator's typed `expect` before any transition runs, which is the class-2
   refusal; #243 removed the redundant transition-level decode, and a structural test pins the typed reads.) (the
   typed differentials assert zero entry-check refusals on well-typed inputs);
+- *(r7)* on a spend whose datum argument and redeemer are both malformed, both refuse untraced but in another order:
+  Aiken's validator lowering casts the typed redeemer before the body, so the datum-option check cannot run first
+  without making the redeemer's blueprint schema opaque (which I1 refuses);
 - a failing typed `expect` is untraced: a deposit claim (JuLC traces `settle: valueOk`); malformed params at create
   (JuLC fails untraced, Aiken traces `create: paramsQuorum_<i>` or an earlier `create: invariant_<i>`).
 
@@ -532,7 +538,7 @@ the interpreter and both validators refuse).
 | I5 | **One script per contract.** Under `aiken`, the runtime class path and the toolchain output hold exactly one script per `.jsc` contract, the Aiken one, in JuLC's hand-off schema; JuLC's validator for it is neither compiled nor shipped | D3, D6 | `checkPlutusResources`; a test that loads the script through `ValidatorScripts` and compares with `plutus.json`, for a contract with and without `@Params` (loaded with and without params) |
 | I6 | **Off-chain unchanged.** For the same `.jsc`, the clients, the description (except `x-joust.onchain`), the ABI and the transition programs are identical under both backends; description consumers ignore the build record | D2, D6 | a build comparison test over the examples; a consumer test |
 | I7 | **Fail closed.** A missing or wrong compiler, a stdlib hash mismatch, a compiler warning, an unported feature, a `java:` import, a missing or stale binding file, or a compile error stops the build; nothing falls back to JuLC | D1, D3a, D5, D8, D9 | negative build tests per case |
-| I8 | **Same refusal keys and check names.** On well-typed data, with traces, an Aiken refusal's message is the same `require` key the JVM reports (mapping to the same `.jsc` site), and a failing validator check traces the same name as JuLC's. On ill-typed data where both refuse, only the differences D12 lists are allowed (r4) | D4, D5, D12 | a test per milestone over the examples' refusals |
+| I8 | **Same refusal keys and check names.** On well-typed data, in **both** builds (r7), an Aiken refusal's message is the same `require` key the JVM reports (mapping to the same `.jsc` site); with traces on, a failing validator check also traces the same name as JuLC's. On ill-typed data where both refuse, only the differences D12 lists are allowed (r4) | D4, D5, D12 | a test per milestone over the examples' refusals |
 | I9 | **Size checked on the deployed script.** The size limits apply to the Aiken script under `aiken` | D7 | the toolchain's over-limit test under `aiken` |
 
 ## 5. Alternatives considered
@@ -727,3 +733,6 @@ original, check by check, in the PR that ports it.
   pointer to "Open at r5/r6".
 - **r6b** (2026-12-20; from #243's r2 review, R9): the provisional `#state:` I8 exception withdrawn; own states rest on
   the validator's typed decode (class 2), pinned by a structural test.
+- **r7** (2026-12-20; from the M1 review, Codex D7/D9): D5's trace level: every build `-t compact`, keys kept in the
+  deployable build as in JuLC, check names only with `-Pjoust.traces`; I8 covers both builds; the spend-boundary order
+  exception added to D12's I8 list.
