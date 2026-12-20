@@ -173,15 +173,15 @@ class AikenContractsModulesTest {
         // character, a second backend) is refused (JSC1405) with either binding.
         String oldSha = AikenTestSupport.sha(new String(old.bindingBytes(), StandardCharsets.UTF_8));
         String newSha = AikenTestSupport.sha(new String(edited.bindingBytes(), StandardCharsets.UTF_8));
-        String newMark = "@OnchainBinding(backend = \"aiken\", sha256 = \"" + newSha + "\")";
+        String newMark = "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + newSha + "\")";
         assertTrue(edited.java().contains(newMark), "the edited Java's own mark");
         for (String mark : List.of(
-                "@OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "x\")",
-                "@OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "\u00e9\")",
-                "@OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "\u200bx\")",
-                "@OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "-extra\")",
-                "@OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha.toUpperCase(java.util.Locale.ROOT) + "\")",
-                "@OnchainBinding(backend = \"julc\", sha256 = \"" + oldSha + "\")")) {
+                "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "x\")",
+                "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "\u00e9\")",
+                "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "\u200bx\")",
+                "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "-extra\")",
+                "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha.toUpperCase(java.util.Locale.ROOT) + "\")",
+                "@org.julclang.state.api.OnchainBinding(backend = \"julc\", sha256 = \"" + oldSha + "\")")) {
             String java = edited.java().replace(newMark, mark);
             for (Fixture f : List.of(old, edited)) {
                 String r = generate(java, f.bindingBytes(), f.modules(), Map.of("malformed", same)).get("malformed");

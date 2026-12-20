@@ -44,9 +44,15 @@ public final class JoustGenerators {
      * environment's messager). Descriptions are generated here; a host that cannot produce one reports the exception.
      * <p>
      * ADR-0026 D3a (r9; #242 C29): a contract annotated {@code @OnchainBinding} was lowered for the Aiken backend, and
-     * JuLC never builds it: it is refused here (JSC1405, through the messager), whatever the host.
+     * JuLC never builds it: it is refused here (JSC1405, through the messager), whatever the host. So is a contract read
+     * from a class file, whose source-retained mark cannot be read (#230 r5 D17).
      */
     public static Optional<Generated> generate(ProcessingEnvironment env, TypeElement type, Options options) {
+        if (!OnchainBindings.fromSource(env, type)) {
+            // #230 r5 D17: a contract read from a class file cannot show its source-retained mark.
+            env.getMessager().printMessage(Diagnostic.Kind.ERROR, OnchainBindings.binaryMessage(type), type);
+            return Optional.empty();
+        }
         if (refuseMarked(env, type)) return Optional.empty();
         return new ContractReader(env).read(type).map(ir -> generate(ir, type, env, options));
     }
@@ -65,8 +71,8 @@ public final class JoustGenerators {
     }
 
     static Generated generate(ContractIR ir, TypeElement type, ProcessingEnvironment env, Options options) {
-        if (OnchainBindings.read(type).present()) {
-            throw new IllegalStateException(type.getQualifiedName() + " is annotated @OnchainBinding: JuLC never builds it");
+        if (OnchainBindings.read(type).present() || !OnchainBindings.fromSource(env, type)) {
+            throw new IllegalStateException(type.getQualifiedName() + " is annotated @OnchainBinding or not from source: JuLC never builds it");
         }
         return new Generated(ir.packageName(), ir.name(), ir.validatorName(),
                 ValidatorGenerator.generate(ir, options.traces()),

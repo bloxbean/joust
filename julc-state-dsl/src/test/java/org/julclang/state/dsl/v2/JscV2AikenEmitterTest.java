@@ -60,6 +60,11 @@ class JscV2AikenEmitterTest {
         return Files.readString(EXAMPLES.resolve(name + ".jsc"));
     }
 
+    /** The SHA-256 of {@code file}'s checked-in bytes, by the JDK alone (an implementation independent of the dsl's). */
+    static String independentSha256(Path file) throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+    }
+
     /** The example {@code name}, lowered for Aiken as the build lowers it (its contract imports resolved in the examples). */
     static JscV2.AikenLowered aiken(String name) throws Exception {
         String id = Examples.DIR + name + ".jsc";
@@ -94,16 +99,18 @@ class JscV2AikenEmitterTest {
     void theJavaIsTheJulcLoweringPlusTheAnnotation(String name) throws Exception {
         var a = aiken(name);
         var julc = julc(name);
-        // ADR-0026 D3a (r9): three lines differ from the JuLC lowering: the annotation on the class, its import, and the
-        // Javadoc's line for readers.
-        String imp = "import org.julclang.state.api.OnchainBinding;\n";
+        // ADR-0026 D3a (r9): two lines differ from the JuLC lowering: the annotation on the class (fully qualified, no import:
+        // #230 r5 D19), and the Javadoc's line for readers. The digest is the checked-in golden binding's SHA-256, computed
+        // here with the JDK's MessageDigest, never through the production helper (#230 r5 D20).
+        String sha = independentSha256(GOLDEN.resolve(name).resolve(a.contract() + ".aiken.json"));
         String note = " * Built with the Aiken on-chain backend (ADR-0026 D3a): see its @OnchainBinding.\n";
-        String ann = "@OnchainBinding(backend = \"aiken\", sha256 = \"" + a.bindingSha256() + "\")\n";
+        String ann = "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + sha + "\")\n";
         String java = a.lowered().java();
-        assertTrue(java.contains(imp) && java.contains(note + " */\n" + ann), java);
-        assertEquals(julc.java(), java.replace(imp, "").replace(note, "").replace(ann, ""), "only those lines differ from the JuLC lowering");
+        assertTrue(java.contains(note + " */\n" + ann), java);
+        assertFalse(java.contains("import org.julclang.state.api.OnchainBinding"), "no import (D19)");
+        assertEquals(julc.java(), java.replace(note, "").replace(ann, ""), "only those lines differ from the JuLC lowering");
         assertFalse(julc.java().contains("OnchainBinding"), "a JuLC build's Java is not annotated");
-        assertEquals(AikenBinding.sha256(a.bindingJson()), a.bindingSha256());
+        assertEquals(sha, a.bindingSha256());
         assertTrue(a.bindingSha256().matches("[0-9a-f]{64}"));
         assertEquals(julc.abiJson(), a.lowered().abiJson());
         assertEquals(julc.irJson(), a.lowered().irJson());
@@ -258,6 +265,61 @@ class JscV2AikenEmitterTest {
         assertEquals("t/shop", a.modulePath());
         assertEquals("lib/t/shop/types.ak", a.typesPath());
         assertEquals("bindings/t.Shop.aiken.json", a.bindingPath());
+    }
+
+    /**
+     * Review r11 C34: the operands of a comparison run in JuLC's order. JavaEmitter lowers bytes {@code a > b} and
+     * {@code a >= b} as {@code lessThan(b, a)} and {@code lessThanEquals(b, a)}, so JuLC runs the right operand first; Int
+     * comparisons ({@code a.compareTo(b)}) and bytes {@code <} and {@code <=} run the left one first. Each operand here can
+     * fail, so the Aiken code binds and forces each where it runs: the right operand's binding is written first exactly
+     * for bytes {@code >} and {@code >=}. (AikenOperandOrderDifferentialTest, on m2b, runs every operator on both backends.)
+     */
+    @Test
+    void aComparisonsOperands_runInJulcsOrder() {
+        var src = new StringBuilder("""
+                jsc 1
+                package t
+                fn lb(i: Int): Bytes {
+                  require(i >= 0, "lhs")
+                  #02
+                }
+                fn rb(i: Int): Bytes {
+                  require(i >= 0, "rhs")
+                  #01
+                }
+                fn li(i: Int): Int {
+                  require(i >= 0, "lhs")
+                  2
+                }
+                fn ri(i: Int): Int {
+                  require(i >= 0, "rhs")
+                  1
+                }
+                contract Cmp {
+                  state { n: Int }
+                  init() { return { n: 0 } }
+                """);
+        var ops = Map.of("lt", "<", "le", "<=", "gt", ">", "ge", ">=");
+        for (var op : ops.entrySet()) {
+            src.append("  action b").append(op.getKey()).append("() open {\n    require(lb(n) ").append(op.getValue())
+                    .append(" rb(n), \"found\")\n    return state\n  }\n");
+            src.append("  action i").append(op.getKey()).append("() open {\n    require(li(n) ").append(op.getValue())
+                    .append(" ri(n), \"found\")\n    return state\n  }\n");
+        }
+        String t = JscV2.lowerAiken(src.append("}\n").toString(), "Cmp.jsc").transitionsAk();
+        for (var op : ops.entrySet()) {
+            for (String kind : List.of("b", "i")) {
+                String name = kind + op.getKey();
+                int at = t.indexOf("pub fn " + name + "(");
+                assertTrue(at >= 0, name + "\n" + t);
+                int end = t.indexOf("\npub fn ", at + 1);
+                String body = t.substring(at, end < 0 ? t.length() : end);
+                int l = body.indexOf(kind.equals("b") ? "lb(" : "li("), r = body.indexOf(kind.equals("b") ? "rb(" : "ri(");
+                assertTrue(l > 0 && r > 0, name + "\n" + body);
+                boolean rightFirst = kind.equals("b") && op.getValue().startsWith(">");
+                assertEquals(rightFirst, r < l, name + ": the " + (rightFirst ? "right" : "left") + " operand runs first\n" + body);
+            }
+        }
     }
 
     @Test
@@ -451,6 +513,31 @@ class JscV2AikenEmitterTest {
             String file = "lib/joust/" + AikenStd.supportModule(module) + ".ak";
             assertNotNull(lib.get(file), file);
             assertTrue(new String(lib.get(file), StandardCharsets.UTF_8).contains("pub fn " + fn + "("), f + " in " + file);
+        }
+    }
+
+    /**
+     * #230 r5 D19 (C35): the mark is written fully qualified with no import, so a contract may be named OnchainBinding: its
+     * Aiken lowering's Java compiles (javac alone here; the processor's Aiken build of it is julc-state-processor's
+     * OnchainBindingTest).
+     */
+    @Test
+    void aContractNamedOnchainBinding_compiles() throws Exception {
+        String jsc = source("Counter2").replace("Counter2", "OnchainBinding");
+        var a = JscV2.lowerAiken(jsc, "OnchainBinding.jsc");
+        String java = a.lowered().java();
+        assertTrue(java.contains("public class OnchainBinding") && java.contains("\n@org.julclang.state.api.OnchainBinding(backend = \"aiken\""), java);
+        assertFalse(java.contains("import org.julclang.state.api.OnchainBinding"), java);
+        Path dir = Files.createTempDirectory("jsc-onchainbinding-");
+        Path src = dir.resolve(a.lowered().javaPath());
+        Files.createDirectories(src.getParent());
+        Files.writeString(src, java);
+        var diags = new javax.tools.DiagnosticCollector<javax.tools.JavaFileObject>();
+        var javac = javax.tools.ToolProvider.getSystemJavaCompiler();
+        try (var fm = javac.getStandardFileManager(diags, null, null)) {
+            boolean ok = javac.getTask(null, fm, diags, List.of("-proc:none", "-d", dir.resolve("classes").toString(),
+                    "-classpath", System.getProperty("java.class.path")), null, fm.getJavaFileObjects(src)).call();
+            assertTrue(ok, diags.getDiagnostics().toString());
         }
     }
 }

@@ -16,6 +16,7 @@ import org.julclang.compiler.frontend.javac.JavacFrontend;
 import org.julclang.state.dsl.JscMain;
 import org.julclang.state.dsl.v2.AbiCheck;
 import org.julclang.state.processor.JoustGenerators;
+import org.julclang.state.processor.OnchainBindings;
 import org.julclang.state.processor.SubsetLint;
 import org.julclang.stdlib.StdlibRegistry;
 
@@ -697,6 +698,19 @@ public final class Toolchain {
             }
             if (!attribution.result().isAccepted() || attribution.trees() == null) return false;
             var env = new AttributedEnvironment(attribution.elements(), attribution.types(), attribution.trees(), options, diagnostics);
+            // ADR-0026 D3a (r9): a class marked @OnchainBinding is built only by the Aiken backend (AikenToolchain's
+            // onchain): the JuLC onchain refuses a marked contract (JULC.generate), a marked plain validator or non-contract
+            // is refused before dispatch (#230 r5 D18), and so is every class JuLC would compile that refers to a marked
+            // contract (D16), each as a JSC1405 diagnostic.
+            var marked = new ArrayList<TypeElement>();
+            for (CompilationUnitTree unit : attribution.roots()) {
+                for (Tree decl : unit.getTypeDecls()) {
+                    if (decl instanceof ClassTree && attribution.trees().getElement(new TreePath(new TreePath(unit), decl)) instanceof TypeElement t
+                            && OnchainBindings.read(t).present()) {
+                        marked.add(t);
+                    }
+                }
+            }
             for (CompilationUnitTree unit : attribution.roots()) {
                 // A @StateContract on a type that is not top-level (a member, a local class in a method) is refused, as the
                 // processor's ContractReader refuses it, never left out of a build that then succeeds (reviews C23, C30).
@@ -707,13 +721,21 @@ public final class Toolchain {
                     // ADR-0026 D3a (M1 round 6, D18): a class annotated @OnchainBinding is checked before the plain
                     // validators are dispatched: only a @StateContract, built by the chosen backend, may carry the mark; a
                     // plain validator (or any other class) that carries it is refused, never compiled by JuLC.
-                    if (element instanceof TypeElement marked && org.julclang.state.processor.OnchainBindings.read(marked).present()
-                            && (validatorPurpose(marked) != null || !isStateContract(marked))) {
-                        env.report(env.diagnostic(Severity.ERROR, marked.getQualifiedName() + " is annotated @OnchainBinding, but it is "
-                                + (validatorPurpose(marked) != null ? "a plain validator (@" + validatorAnnotation(marked) + ")" : "not a @StateContract")
+                    if (element instanceof TypeElement markedType && org.julclang.state.processor.OnchainBindings.read(markedType).present()
+                            && (validatorPurpose(markedType) != null || !isStateContract(markedType))) {
+                        env.report(env.diagnostic(Severity.ERROR, markedType.getQualifiedName() + " is annotated @OnchainBinding, but it is "
+                                + (validatorPurpose(markedType) != null ? "a plain validator (@" + validatorAnnotation(markedType) + ")" : "not a @StateContract")
                                 + ": the mark belongs only on a contract generateJsc lowered for the Aiken backend, and JuLC never builds"
-                                + " a marked class", marked, "joust", BINDING));
+                                + " a marked class", markedType, "joust", BINDING));
                         continue;
+                    }
+                    if (element instanceof TypeElement type && !marked.isEmpty() && OnchainBindings.julcCompiles(type)) {
+                        var refs = OnchainBindings.references(unit, marked);
+                        if (!refs.isEmpty()) {
+                            diagnostics.add(new Diagnostic(Severity.ERROR, OnchainBindings.referenceMessage(type, refs),
+                                    unit.getSourceFile().getName(), line(attribution.trees(), unit, decl), -1, "joust", "JSC1405"));
+                            continue;
+                        }
                     }
                     if (element instanceof TypeElement type && validatorPurpose(type) != null) {
                         String qualified = type.getQualifiedName().toString();
@@ -957,6 +979,11 @@ public final class Toolchain {
             segments.addLast(seg);
         }
         return segments.isEmpty() ? null : String.join("/", segments);
+    }
+
+    private static long line(com.sun.source.util.Trees trees, CompilationUnitTree unit, Tree decl) {
+        long pos = trees.getSourcePositions().getStartPosition(unit, decl);
+        return pos < 0 ? -1 : unit.getLineMap().getLineNumber(pos);
     }
 
     private static boolean hasErrors(List<Diagnostic> diagnostics) {

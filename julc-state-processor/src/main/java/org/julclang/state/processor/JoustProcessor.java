@@ -12,6 +12,11 @@ import javax.tools.Diagnostic;
 import javax.tools.StandardLocation;
 import java.io.IOException;
 import java.io.Writer;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -23,12 +28,26 @@ import java.util.Set;
  * A contract generated for the Aiken backend (annotated {@code @OnchainBinding}, read by {@link OnchainBindings}) gets a holder
  * instead of the {@code @MultiValidator}, so JuLC compiles no validator for it; its Aiken validator is built in the last
  * round ({@link AikenBackend}, ADR-0026 D6).
+ * <p>
+ * JuLC, an external release, compiles every validator in the compilation against the contracts it refers to. So in
+ * every round this processor refuses (JSC1405) any class JuLC would compile (a validator, an on-chain library, an
+ * unmarked contract), generated or hand-written, that refers to a marked contract: a stale {@code Counter2Validator.java}
+ * beside an Aiken-lowered Counter2 fails the build (#230 r5 D16). It generates only from a contract's source: a
+ * contract read from a class file is refused, since its source-retained mark cannot be read (D17).
+ * <p>
+ * Trust model: the build and its plugins are trusted. Another annotation processor that claims {@code @StateContract}
+ * and supplies a validator of its own is a hostile build configuration, outside what this processor defends against
+ * (an upstream JuLC change, refusing a validator whose libraries include a marked contract, would close it).
  */
 public class JoustProcessor extends AbstractProcessor {
 
     private ContractReader reader;
     private SubsetLint lint;
     private AikenBackend aiken;
+    /** D16: the marked contracts and the classes JuLC would compile, gathered across rounds, and the ones reported. */
+    private final Map<String, TypeElement> markedContracts = new LinkedHashMap<>();
+    private final List<TypeElement> julcTypes = new ArrayList<>();
+    private final Set<String> refused = new HashSet<>();
 
     @Override
     public synchronized void init(ProcessingEnvironment processingEnv) {
@@ -77,6 +96,7 @@ public class JoustProcessor extends AbstractProcessor {
 
     @Override
     public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+        refuseJulcReferencesToMarkedContracts(roundEnv);
         if (roundEnv.processingOver()) {
             lint.finalRound();
             // ADR-0026 D6: the Aiken validators of every marked contract, built once every round has written its holders.
@@ -99,7 +119,50 @@ public class JoustProcessor extends AbstractProcessor {
         return false;   // JuLC and others may also look at the same elements
     }
 
+    /**
+     * D16: gathers this round's marked contracts and the classes JuLC would compile, and refuses (JSC1405, once each) every
+     * such class, of this round or an earlier one, that refers to a marked contract.
+     */
+    private void refuseJulcReferencesToMarkedContracts(RoundEnvironment roundEnv) {
+        var types = new ArrayList<TypeElement>();
+        for (Element e : roundEnv.getRootElements()) collect(e, types);
+        for (TypeElement t : types) {
+            if (OnchainBindings.read(t).present()) {
+                if (t.getAnnotationMirrors().stream().anyMatch(a -> ((TypeElement) a.getAnnotationType().asElement())
+                        .getQualifiedName().contentEquals(ContractReader.STATE_CONTRACT))) {
+                    markedContracts.putIfAbsent(t.getQualifiedName().toString(), t);
+                }
+            } else if (OnchainBindings.julcCompiles(t)) {
+                julcTypes.add(t);
+            }
+        }
+        if (markedContracts.isEmpty()) return;
+        var trees = com.sun.source.util.Trees.instance(processingEnv);
+        for (TypeElement t : julcTypes) {
+            String name = t.getQualifiedName().toString();
+            if (refused.contains(name)) continue;
+            var path = trees.getPath(t);
+            if (path == null) continue;   // not from source: JuLC compiles project classes from source
+            var refs = OnchainBindings.references(path.getCompilationUnit(), markedContracts.values());
+            if (!refs.isEmpty()) {
+                refused.add(name);
+                processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, OnchainBindings.referenceMessage(t, refs), t);
+            }
+        }
+    }
+
+    private static void collect(Element e, List<TypeElement> out) {
+        if (!(e instanceof TypeElement t)) return;
+        out.add(t);
+        for (Element inner : t.getEnclosedElements()) collect(inner, out);
+    }
+
     private void generate(ContractIR ir, TypeElement origin) {
+        // D17: only from source (the mark is source-retained: a class file cannot show it).
+        if (!OnchainBindings.fromSource(processingEnv, origin)) {
+            processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, OnchainBindings.binaryMessage(origin), origin);
+            return;
+        }
         var options = JoustGenerators.Options.of(processingEnv);
         // ADR-0026 D3a: a contract annotated @OnchainBinding gets the holder and an Aiken validator.
         boolean marked = aiken.marked(origin);

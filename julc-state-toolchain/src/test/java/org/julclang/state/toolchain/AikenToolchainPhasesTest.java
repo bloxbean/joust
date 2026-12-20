@@ -86,7 +86,7 @@ class AikenToolchainPhasesTest {
 
     // ------------------------------------------------------------------ the mark (C1/R3, C11/R14, C15; r9: @OnchainBinding)
 
-    static final String MARK = "@OnchainBinding(";
+    static final String MARK = "OnchainBinding(backend = \"aiken\"";
     static final String ANNOTATED = "is annotated @OnchainBinding";
 
     @Test
