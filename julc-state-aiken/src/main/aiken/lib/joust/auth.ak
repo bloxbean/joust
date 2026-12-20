@@ -35,9 +35,13 @@ pub fn quorum_of(
   keys: List<ByteArray>,
   threshold: Int,
 ) -> Bool {
+  // Every key compared with every signatory, as JuLC's inner loop compares them (a `list.has` would stop at the match
+  // and skip a malformed key after it, which JuLC's `ByteStringLib.equals` fails on: #238 r6, C17).
   let count = list.count(
     self.extra_signatories,
-    fn(signer) { list.has(keys, signer) },
+    fn(signer) {
+      list.foldl(keys, False, fn(key, found) { key == signer || found })
+    },
   )
   threshold >= 1 && count >= threshold
 }
