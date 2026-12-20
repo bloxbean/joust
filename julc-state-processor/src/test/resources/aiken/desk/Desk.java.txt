@@ -1,0 +1,110 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.core.types.JulcList;
+import org.julclang.ledger.Value;
+import org.julclang.state.api.Action;
+import org.julclang.state.api.Admits;
+import org.julclang.state.api.Assets;
+import org.julclang.state.api.Ctx;
+import org.julclang.state.api.Funds;
+import org.julclang.state.api.Init;
+import org.julclang.state.api.Into;
+import org.julclang.state.api.Invariant;
+import org.julclang.state.api.Owned;
+import org.julclang.state.api.OwnedAction;
+import org.julclang.state.api.OwnedDestroy;
+import org.julclang.state.api.OwnedInit;
+import org.julclang.state.api.Payable;
+import org.julclang.state.api.Payout;
+import org.julclang.state.api.Payouts;
+import org.julclang.state.api.Require;
+import org.julclang.state.api.Shared;
+import org.julclang.state.api.SignedBy;
+import org.julclang.state.api.StateContract;
+
+/**
+ * Test fixture (ADR-0026 M3, owned objects in an asset-aware contract: examples/dsl's Desk shape). A desk instance and
+ * its folders, each holding native tokens: a folder's creation accepts tokens (the redeemer's assetsIn, Funds), an
+ * owned action accepts more, another reads what the folder holds, a folder moves to another desk (which admits it,
+ * seeing its value), its invariant holds on every output, and its destroy settles an empty folder.
+ * @MARKER@
+ */
+@StateContract(maxDatumBytes = 192, assetSlots = 2)
+public class Desk {
+
+    public record State(byte[] clerk, BigInteger filed) {}
+
+    @Owned
+    public record Folder(byte[] owner, byte[] tokenPolicy, byte[] tokenName, BigInteger pages) {}
+
+    public record Opened(Folder state, Value accepted) {}
+
+    public record Added(Folder state, Value accepted) {}
+
+    @Init
+    public static State init(Ctx ctx) {
+        return new State(ctx.caller(), BigInteger.ZERO);
+    }
+
+    @Action
+    @SignedBy("clerk")
+    public static State file(State s, BigInteger n) {
+        Require.that(n.signum() > 0, "file at least one");
+        return new State(s.clerk(), s.filed().add(n));
+    }
+
+    /** Admits a folder moving in from another desk (the other half of {@link #pass}), counting its pages. */
+    @Action
+    @Admits("Folder")
+    @SignedBy("clerk")
+    public static State shelve(State s, byte[] folderId, Folder arriving) {
+        return new State(s.clerk(), s.filed().add(arriving.pages()));
+    }
+
+    /** Opens a folder under a desk, holding {@code qty} of a token the caller brings (none when 0). */
+    @OwnedInit
+    @Payable
+    public static Opened start(@Shared State desk, byte[] tokenPolicy, byte[] tokenName, BigInteger qty, Ctx ctx, Funds funds) {
+        Require.that(tokenPolicy.length == 28, "token policy must be 28 bytes");
+        Require.that(qty.signum() >= 0, "a quantity is never negative");
+        Value accepted = qty.signum() == 0 ? Assets.none() : Assets.of(tokenPolicy, tokenName, qty);
+        return new Opened(new Folder(ctx.caller(), tokenPolicy, tokenName, BigInteger.ONE), accepted);
+    }
+
+    @OwnedAction
+    @Payable
+    @SignedBy("owner")
+    public static Added add(Folder f, BigInteger qty, Ctx ctx, Funds funds) {
+        Require.that(qty.signum() > 0, "add at least one token");
+        return new Added(new Folder(f.owner(), f.tokenPolicy(), f.tokenName(), f.pages().add(BigInteger.ONE)),
+                Assets.of(f.tokenPolicy(), f.tokenName(), qty));
+    }
+
+    /** Takes a page out of a folder that holds its token; the invariant keeps at least one page. */
+    @OwnedAction
+    @SignedBy("owner")
+    public static Folder tear(Folder f, Ctx ctx, Funds funds) {
+        Require.that(Assets.quantity(funds.held(), f.tokenPolicy(), f.tokenName()).signum() > 0, "the folder holds no token");
+        return new Folder(f.owner(), f.tokenPolicy(), f.tokenName(), f.pages().subtract(BigInteger.ONE));
+    }
+
+    /** Moves the folder, with what it holds, to {@code destination}, which must admit it with {@link #shelve}. */
+    @OwnedAction
+    @SignedBy("owner")
+    public static Folder pass(Folder f, @Into State destination, Ctx ctx) {
+        return f;
+    }
+
+    @OwnedDestroy
+    @SignedBy("owner")
+    public static JulcList<Payout> shred(Folder f, Ctx ctx, Funds funds) {
+        Require.that(Assets.isEmpty(funds.held()), "empty the folder first");
+        return Payouts.of(f.owner(), ctx.balance());
+    }
+
+    @Invariant
+    public static boolean somePages(Folder f) {
+        return f.pages().signum() > 0;
+    }
+}

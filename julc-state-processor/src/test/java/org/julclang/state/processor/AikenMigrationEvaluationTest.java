@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.julclang.state.processor.AikenOwnedEvaluationTest.at;
 import static org.julclang.state.processor.AikenOwnedEvaluationTest.b;
@@ -402,6 +403,34 @@ class AikenMigrationEvaluationTest {
         Value m = token(SETTLER, SETTLED_ID, mint);
         if (burn != 0) m = m.merge(token(DRIFTER, PRIOR_ID, burn));
         return sb.mint(m).output(out).buildPlutusData();
+    }
+
+    /**
+     * The accepted-assets differential at an adoption in an asset-aware contract (ADR-0026 M3; migration holds no native
+     * assets, JSC1334): native tokens on the prior, on the adopted output, or both, and an extra own-policy token; each with
+     * JuLC's verdict and traces from both. The adopted output must hold exactly the lovelace and its token; the prior's
+     * tokens are not the adoption's to place (the transaction balances them elsewhere).
+     */
+    @Test
+    void settlerAdopt_withNativeAssets_sameVerdicts() {
+        byte[] tp = AikenEvaluationOrderTest.fill(28, 0x7A);
+        byte[] tn = {0x74};
+        PlutusData adopted = PlutusData.constr(0, b(ADMIN), i(3));
+        TxOut prior = stakedAt(DRIFTER, PRIOR_ID, elderState(SETTLER, 3), IN);
+        TxOut out = stakedAt(SETTLER, SETTLED_ID, adopted, IN);
+        TxOut priorWithTokens = new TxOut(prior.address(), token(tp, tn, 5).merge(prior.value()), prior.datum(), Optional.empty());
+        TxOut outWithTokens = new TxOut(out.address(), token(tp, tn, 5).merge(out.value()), out.datum(), Optional.empty());
+        TxOut outWithOwn = new TxOut(out.address(), out.value().merge(token(SETTLER, new byte[] {0x01}, 1)), out.datum(), Optional.empty());
+        var cases = new java.util.LinkedHashMap<String, PlutusData>();
+        cases.put("tokens on the adopted output", settle(prior, -1, outWithTokens));
+        cases.put("tokens on the prior only", settle(priorWithTokens, -1, out));
+        cases.put("tokens on both", settle(priorWithTokens, -1, outWithTokens));
+        cases.put("an own-policy token on the adopted output", settle(prior, -1, outWithOwn));
+        for (var e : cases.entrySet()) {
+            boolean julcAccepts = ValidatorTest.evaluate(settlerJulc, SETTLER_PARAMS, e.getValue()).isSuccess();
+            System.out.println("ADOPT-ASSETS " + e.getKey() + ": JuLC " + (julcAccepts ? "accepts" : "refuses"));
+            same(settlerJulc, settlerAiken, SETTLER_PARAMS, e.getValue(), julcAccepts, true);
+        }
     }
 
     @Test
