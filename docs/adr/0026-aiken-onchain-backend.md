@@ -1,6 +1,6 @@
 # ADR-0026: An optional Aiken on-chain backend for `.jsc` contracts
 
-**Status:** Proposed (r5: responds to review round 4, F33–F37).
+**Status:** Proposed (r6: responds to review round 5, F38–F40).
 **Date:** 2026-12-20
 **Requested by:** the maintainer (2026-12-20): "an adapter for Aiken, so instead of the JuLC validator, the Aiken
 validator will be generated", as an **optional** adapter, for `.jsc` contracts (option (b) of the discussion: `.jsc`
@@ -345,22 +345,26 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
      after an unmutated baseline run (a *boundary kill*, reported apart).
   3. **No circular reasons.** A reason may cite only checks whose own mutant is killed alone in the same run, never a
      listed equivalent. Checks that mask one another form a **group**; the group mutant (all members removed together)
-     must be killed by a verdict difference **on a vector that every lone member's mutant still refuses** (r5): the
-     checker records that vector and verifies both halves, since a vector that one member alone already lets through
-     says nothing about the others. A kind whose kills are all trace or boundary kills satisfies rule 1 only if each of
-     those mutants is in a group killed this way.
+     is killed by a verdict difference, and its members are confirmed **one by one** (r6): for a member *m*, a vector
+     is recorded on which the mutant that removes every member **except** *m* still refuses and the full group mutant
+     accepts. That pair shows that *m* alone stops what the whole group would let through. The checker evaluates both
+     halves. A group spans one contract; a member that appears on several contracts is confirmed per contract. This
+     per-member confirmation is required for each DEAD entry, and for each mutant of a kind whose kills are all trace
+     or boundary kills; such a kind satisfies rule 1 only when all of them are confirmed this way.
   4. **Exemptions**, each named and each with a boundary vector the checker verifies exists: **LEDGER** (a ledger rule
      makes the condition false on every contract; killed with a context the ledger would refuse where the harness
-     allows it), **BUILTIN** (a builtin fails on exactly the same inputs), **DEAD** (r5: dead **on every contract by
+     allows it; r6: never for a check D12 requires on any data, which rule 8 must kill), **BUILTIN** (a builtin fails on exactly the same inputs), **DEAD** (r5: dead **on every contract by
      construction of the generator or the support library**, for example masked by another generated check or
      statement, or a tautology such as `paid([])` where the payouts are the literal `[]`). A DEAD entry also needs its
      group mutant killed as in rule 3; where none can exist, the entry states why, and rule 7's reviewer confirms it.
      A check that is dead only because the listed contracts' own code masks it is **not** exempt: it needs a test-only
      contract without the mask, or the pair below, which then counts as the kind's rule-1 kill.
+     A check masked by the contract's own code (an invariant that the transition always satisfies) is killed by a
+     pair: a transition mutant that breaks the mask is refused with the check and accepted without it. The checker
+     verifies both halves.
      **REDECODE** (r5): a later generated decode refuses the same input with the same key (for example `#read`
-     followed by the read state's decoder); it needs a vector where both refuse with that key. A check masked by the contract's own code (an invariant
-     that the transition always satisfies) is killed by a pair: a transition mutant that breaks the mask is refused
-     with the check and accepted without it. The checker verifies both halves.
+     followed by the read state's decoder); it needs a vector on which the unmutated validator and the mutant both
+     refuse, with that key (r6).
   5. **The list's form.** Entries name exact mutants (contract, arm, check) with their scope (contracts, milestone) and
      reason; no pattern. An entry that matches no **surviving** mutant in scope fails the run, and so does an exemption whose kind is killed
      (r5). Each milestone exit
@@ -371,15 +375,19 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
   7. **Independence.** The reviewer who confirms an equivalent, an exemption or a group is not the author of the check,
      the mutant or the entry, and the confirmation is recorded in the milestone's exit PR.
   8. **Raw-context differential** (r5; F34). For every arm's accepted fixture transaction, each element and field of
-     the lists the helpers read (inputs, reference inputs, outputs, signatories, mint, withdrawals, certificates,
-     redeemers) is replaced by malformed data before and after the match, constructor tags in credentials, datums and
+     every list or map a helper reads, at least inputs, reference inputs, outputs, signatories, mint, withdrawals,
+     certificates, redeemers, votes, proposal procedures and the datums map (r6; the covered lists are reported), is
+     replaced by malformed data before and after the match, constructor tags in credentials, datums and
      addresses are put out of range, and value keys are reordered and repeated. Both validators evaluate each context.
      The gate: Aiken accepts ⇒ JuLC accepts; equal verdicts outside D12's refuse-more classes; a non-zero count per
-     list and arm kind, reported per milestone.
-  9. **Static deny-list** (r5; F34). A test over the support library and the generated modules refuses
-     `list.any`/`all`/`find`/`has`/`count`, `transaction.find_input`, `assets.tokens`/`quantity_of`/`lovelace_of`/
-     `policies`, `dict.*`, and a decoded list compared with `[]` and not otherwise consumed, except through an
-     allow-list whose every entry cites the JuLC line that stops or decodes in the same way.
+     list and arm kind, reported per milestone. The mutation run (rules 1–4) includes rule 8's contexts among its
+     vectors (r6).
+  9. **Static deny-list** (r5; F34). A test over the support library and the generated modules allows a stdlib
+     call that reads transaction data only through an **allow-list** (r6: inverted from a deny-list), each entry
+     citing the JuLC line that reads in the same way. Known early-exit or ordered readers (`list.any`/`all`/`find`/
+     `has`/`count`/`at`/`is_empty`, `pairs.get_first`/`has_key`, `transaction.find_input`,
+     `assets.tokens`/`quantity_of`/`lovelace_of`/`policies`, `dict.*`) are never on it unless such a citation holds,
+     and a decoded list compared with `[]` and not otherwise consumed is refused.
   The harness may change behaviour for the mutation run only through explicit, documented opt-ins (for example
   `StateHarness.unpaidNegativePayouts`), never by default.
 - **Check-list set equality** (I3) over every example and fuzzed contract (D3a).
@@ -438,7 +446,7 @@ after the match:
   governor's Approvals redeemer is read field by field in JuLC's order, with no constructor or arity check (this
   reverses r3's "Approvals" refusal, which a keeper script can reach: F23).
 - **Eager where JuLC is eager.** A value JuLC computes as a statement before the conjunction (the expected value of a
-  create; **(M3, provisional)** an owned create's and a withdraw's `allocated`) is computed at the same position, so a failing builtin
+  create; **(M3, provisional)** the expected value of an owned create, and a withdraw's `allocated` value) is computed at the same position, so a failing builtin
   (`insertCoin` beyond 2^127) fails at the same point with the same trace.
 - **Certificates (M3, provisional)** are read through JOUST's own `joust/ledger.TxCert`, with `Option<Lovelace>` deposit and refund,
   never through the stdlib's `Certificate` (F31). The vendored stdlib v3.0.0 has no other `Never`
@@ -497,11 +505,12 @@ Inbox and Treasury move to M2 (all their features are M2's). TwinReader stays in
 owned type (an M3 feature), and D9's recursive rule refuses a contract whose import is refused. Guild and Studio join
 M3.
 
-**Open at r5** (not yet settled; tracked in the PRs): #238 V12 (`by_action`'s address read: Aiken accepts six
+**Open at r5/r6** (not yet settled; tracked in the PRs): #238 V12 (`by_action`'s address read: Aiken accepts six
 shapes JuLC refuses, until `is_state_address` dispatches on the tag; fixed on m1a `edeb78f4`, not yet on #238); #242
 C11, C12 (P1: the toolchain's JuLC path builds Aiken-marked Java; phase two accepts another build's blueprint) and C13
-(the binding is not compared with the attributed Java at the shared boundary); the M1 follow-up round 2 on #227/#230.
-D12 records decisions; a PR still in CHANGES REQUESTED has not settled its own.
+(the binding is not compared with the attributed Java at the shared boundary); the M1 follow-up round 2 on #227/#230. Closing conditions (r6): V12 closes before M2's exit; C11–C13 close before
+#242 is merged; the M1 round closes before #227/#230 are merged. D12 records decisions; a PR still in CHANGES
+REQUESTED has not settled its own.
 
 **Pre-existing bugs found:** #237 (`withoutLovelace` differed between the JVM/interpreters and the chain; fixed by
 #239, off-chain follows on-chain); #231, #232, #233 (filed during M1 review); #240 (AssetTx should refuse an entry with
@@ -703,3 +712,9 @@ original, check by check, in the PR that ports it.
   the M3 eager positions marked provisional; the governance-type sentence narrowed. F37 → M4's `expMod` reason; rule 5
   (no surviving mutant; a killed exemption is stale); rule 6 names the CI step; §6 cites `8c29c1d1`; "every lookup";
   the `[]` rule stated on the value.
+- **r6** (2026-12-20; responds to the review of `5f9f689f`): F38 → D10 rule 3 confirms each group member separately
+  (the mutant removing all members but *m* still refuses; the full group accepts), groups span one contract; required
+  for DEAD entries and trace/boundary-only kinds. F39 → rule 8 covers every list or map a helper reads (votes,
+  proposals, datums map named; coverage reported); rule 9 inverted to an allow-list of stdlib readers. F40 → mutation
+  includes rule 8's contexts; LEDGER excludes any-data checks; REDECODE's vector stated; the contract-masked rule moved
+  next to DEAD; the eager wording restored; closing conditions on the open list.
