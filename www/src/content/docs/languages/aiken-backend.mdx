@@ -56,7 +56,7 @@ tree hash before and after every compile (`JSC1403`). Builds run offline.
 | Datum, redeemer and parameter shapes | The same Plutus data, field for field |
 | The script | One script per contract, Aiken's, with Aiken's hash. Policy ids and addresses differ from a JuLC build |
 | The checks | The same validator checks as JuLC's, written as a support library in Aiken (`lib/joust/`) |
-| Refusals with `-Pjoust.traces` | A failing check traces the same check name, and a `require` the same key, as under JuLC |
+| Refusals | A failing `require` fails with the same key as under JuLC; with `-Pjoust.traces` a failing check also traces the same check name |
 | Reproducibility | The same sources, JOUST version (its support library), compiler, stdlib and trace level give the same script hash |
 
 Each contract also gets a build record at `META-INF/joust/onchain/<package>.<Contract>.json`. It lists the backend, the
@@ -74,7 +74,8 @@ Under `onchain = 'aiken'` the generated Java contract carries a source-only anno
 file. It is the only thing that selects the Aiken backend: the processor reads it, builds the Aiken validator from the
 binding file with that digest, and refuses (JSC1405) a misplaced or malformed mark, and any class compiled by JuLC
 that uses a marked contract. Only a top-level `@StateContract` that is neither a validator nor an on-chain library may
-carry it. Do not write it by hand.
+carry it. Do not write it by hand. On a `@StateContract`, another annotation named `OnchainBinding` is refused too (the
+simple name is reserved there); on any other class it is not JOUST's and is ignored.
 
 The runtime then loads an Aiken contract's script only from its build:
 
@@ -158,8 +159,10 @@ smaller, and most calls cost less CPU and memory. The tables, with the run they 
 | `JSC1400 … is not supported by the Aiken backend yet` | A feature outside the subset above. Build that contract with `onchain = 'julc'` until the named milestone |
 | `JSC1402` | A `java:` import. Build with `onchain = 'julc'` |
 | `JSC1403` | The vendored stdlib does not match its pinned tree hash: a modified or partial JOUST installation |
-| `JSC1404` | `aiken build`, `check` or `export` failed or warned. Please report it with the contract |
-| `JSC1405` | The generated Java and the Aiken bindings disagree: a missing or stale binding, or Java generated from a `.jsc` for the other backend. Build again from clean (`./gradlew clean build`) |
+| `JSC1404` | `aiken build`, `check` or `export` failed or warned (please report it with the contract); or a contract marked `@OnchainBinding` was never built by the Aiken backend (another processor wrote it after processing was over) |
+| `JSC1405` | The generated Java and the Aiken bindings disagree: a missing or stale binding, or Java generated from a `.jsc` for the other backend. Build again from clean (`./gradlew clean build`). Also a misplaced or malformed `@OnchainBinding`, or a class JuLC compiles that uses a marked contract (see [How a script is tied to its build](#how-a-script-is-tied-to-its-build)) |
+| `no …ValidatorAiken beside it`, `the script beside it has the hash …`, `… comes from …, not from the validator's own location` | The runtime refused an Aiken contract's script: the validator class on the class path is not the one the Aiken build wrote (a JuLC-built or stale copy earlier on the class path), or its script was swapped. Rebuild, and keep one build of the contract on the class path |
+| `… gives no script hash (x-joust.onchain.scriptHash)`, `the given script has the hash …` | A contract run from its description was given a script its Aiken build did not hash: pass the script written with that description |
 | `.joust-aiken-out is malformed; nothing was deleted` | The output was written by another JOUST version. Empty `build/generated/aiken` and build again |
 
 ## Next steps
