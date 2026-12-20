@@ -94,7 +94,7 @@ class AikenPurposesEvaluationTest {
         built = AikenBackendEndToEndTest.build("staked", true);
         assertTrue(built.result().success(), built.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(built, "Staked", true);
-        aiken = AikenEvaluationOrderTest.load(built.result().out(), "t.aiken.StakedValidator");
+        aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.StakedValidator");
         String ak = Files.readString(built.project().resolve("validators/staked.ak"));
         var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(ak);
         assertTrue(m.find());
@@ -526,7 +526,7 @@ class AikenPurposesEvaluationTest {
         var variant = AikenDenyWarningsTest.build("staked", true, AikenPurposesEvaluationTest::noneBelowOne);
         assertTrue(variant.result().success(), variant.result().errors().toString());
         assertTrue(Files.readString(variant.project().resolve("validators/staked.ak")).contains("let allocated_v__: Value = value.lovelace(r.amount)"));
-        var a = AikenEvaluationOrderTest.load(variant.result().out(), "t.aiken.StakedValidator");
+        var a = AikenEvaluationOrderTest.loadAiken(variant.result().out(), "t.aiken.StakedValidator");
         var j = AikenDenyWarningsTest.julcOf("staked", AikenPurposesEvaluationTest::noneBelowOne);
         BigInteger big = BigInteger.ONE.shiftLeft(127);
         for (BigInteger amount : List.of(BigInteger.valueOf(-1), big.negate(), big.negate().subtract(BigInteger.ONE), big.shiftLeft(9).negate())) {

@@ -71,7 +71,7 @@ class AikenKeysEvaluationTest {
         built = AikenBackendEndToEndTest.build("keys", true);
         assertTrue(built.result().success(), built.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(built, "Keys", true);
-        aiken = AikenEvaluationOrderTest.load(built.result().out(), "t.aiken.KeysValidator");
+        aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.KeysValidator");
         String v = Files.readString(built.project().resolve("validators/keys.ak"));
         var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(v);
         assertTrue(m.find());
@@ -687,7 +687,7 @@ class AikenKeysEvaluationTest {
     @Test
     void budget_keysArms() throws Exception {
         AikenBackendEndToEndTest.Built quiet = AikenBackendEndToEndTest.build("keys", false);
-        Program aq = AikenEvaluationOrderTest.load(quiet.result().out(), "t.aiken.KeysValidator");
+        Program aq = AikenEvaluationOrderTest.loadAiken(quiet.result().out(), "t.aiken.KeysValidator");
         String src = AikenTestSupport.marked(AikenTestSupport.resource("aiken/keys/Keys.java.txt"), null);
         var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Keys.java", src)),
                 List.of("-Ajulc.blueprint=false"), List.of(new JoustProcessor(), new JulcAnnotationProcessor()));

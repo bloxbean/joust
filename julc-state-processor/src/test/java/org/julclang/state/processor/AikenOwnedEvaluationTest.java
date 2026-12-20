@@ -85,7 +85,7 @@ class AikenOwnedEvaluationTest {
         built = AikenBackendEndToEndTest.build("bank", true);
         assertTrue(built.result().success(), built.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(built, "Bank", true);
-        aiken = AikenEvaluationOrderTest.load(built.result().out(), "t.aiken.BankValidator");
+        aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.BankValidator");
         var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(Files.readString(built.project().resolve("validators/bank.ak")));
         assertTrue(m.find());
         minAda = Long.parseLong(m.group(1));

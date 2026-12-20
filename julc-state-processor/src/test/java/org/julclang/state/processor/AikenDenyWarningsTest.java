@@ -120,15 +120,15 @@ class AikenDenyWarningsTest {
             if (!e.getKey().contains("no argument")) AikenBackendEndToEndTest.assertCheckParity(e.getValue(), contract, e.getKey().endsWith("traced"));
         }
         var jar = BUILT.get("jar traced");
-        jarAiken = AikenEvaluationOrderTest.load(jar.result().out(), "t.aiken.JarValidator");
+        jarAiken = AikenEvaluationOrderTest.loadAiken(jar.result().out(), "t.aiken.JarValidator");
         jarMinAda = minAda(jar, "jar");
         jarJulc = julcOf("jar", s -> s);
         var bareBuilt = BUILT.get("jar (no argument) traced");
-        bareAiken = AikenEvaluationOrderTest.load(bareBuilt.result().out(), "t.aiken.JarValidator");
+        bareAiken = AikenEvaluationOrderTest.loadAiken(bareBuilt.result().out(), "t.aiken.JarValidator");
         bareMinAda = minAda(bareBuilt, "jar");
         bareJulc = julcOf("jar", AikenDenyWarningsTest::bare);
         var tab = BUILT.get("tab traced");
-        tabAiken = AikenEvaluationOrderTest.load(tab.result().out(), "t.aiken.TabValidator");
+        tabAiken = AikenEvaluationOrderTest.loadAiken(tab.result().out(), "t.aiken.TabValidator");
         tabMinAda = minAda(tab, "tab");
         tabJulc = julcOf("tab", s -> s);
     }

@@ -68,12 +68,12 @@ class AikenMigrationEvaluationTest {
         elder = AikenBackendEndToEndTest.build("elder", true);
         assertTrue(elder.result().success(), elder.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(elder, "Elder", true);
-        elderAiken = AikenEvaluationOrderTest.load(elder.result().out(), "t.aiken.ElderValidator");
+        elderAiken = AikenEvaluationOrderTest.loadAiken(elder.result().out(), "t.aiken.ElderValidator");
         elderMinAda = minAda(elder, "elder");
         heir = AikenBackendEndToEndTest.buildWith("heir", true, "elder");
         assertTrue(heir.result().success(), heir.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(heir, "Heir", true, "elder");
-        heirAiken = AikenEvaluationOrderTest.load(heir.result().out(), "t.aiken.HeirValidator");
+        heirAiken = AikenEvaluationOrderTest.loadAiken(heir.result().out(), "t.aiken.HeirValidator");
         heirMinAda = minAda(heir, "heir");
         var sources = List.of(
                 AikenTestSupport.source("t/aiken/Heir.java", AikenTestSupport.marked(AikenTestSupport.resource("aiken/heir/Heir.java.txt"), null)),
@@ -87,11 +87,11 @@ class AikenMigrationEvaluationTest {
         drifter = AikenBackendEndToEndTest.build("drifter", true);
         assertTrue(drifter.result().success(), drifter.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(drifter, "Drifter", true);
-        drifterAiken = AikenEvaluationOrderTest.load(drifter.result().out(), "t.aiken.DrifterValidator");
+        drifterAiken = AikenEvaluationOrderTest.loadAiken(drifter.result().out(), "t.aiken.DrifterValidator");
         settler = AikenBackendEndToEndTest.buildWith("settler", true, "drifter");
         assertTrue(settler.result().success(), settler.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(settler, "Settler", true, "drifter");
-        settlerAiken = AikenEvaluationOrderTest.load(settler.result().out(), "t.aiken.SettlerValidator");
+        settlerAiken = AikenEvaluationOrderTest.loadAiken(settler.result().out(), "t.aiken.SettlerValidator");
         settlerMinAda = minAda(settler, "settler");
         var staked = List.of(
                 AikenTestSupport.source("t/aiken/Settler.java", AikenTestSupport.marked(AikenTestSupport.resource("aiken/settler/Settler.java.txt"), null)),

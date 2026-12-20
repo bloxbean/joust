@@ -83,12 +83,12 @@ class AikenKeyedEvaluationTest {
         traced = AikenBackendEndToEndTest.build("registry", true);
         assertTrue(traced.result().success(), traced.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(traced, "Registry", true);
-        aiken = AikenEvaluationOrderTest.load(traced.result().out(), "t.aiken.RegistryValidator");
+        aiken = AikenEvaluationOrderTest.loadAiken(traced.result().out(), "t.aiken.RegistryValidator");
         minAda = AikenMigrationEvaluationTest.minAda(traced, "registry");
         var quiet = AikenBackendEndToEndTest.build("registry", false);
         assertTrue(quiet.result().success(), quiet.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(quiet, "Registry");
-        aikenQuiet = AikenEvaluationOrderTest.load(quiet.result().out(), "t.aiken.RegistryValidator");
+        aikenQuiet = AikenEvaluationOrderTest.loadAiken(quiet.result().out(), "t.aiken.RegistryValidator");
         var src = List.of(AikenTestSupport.source("t/aiken/Registry.java",
                 AikenTestSupport.marked(AikenTestSupport.resource("aiken/registry/Registry.java.txt"), null)));
         var r = AikenTestSupport.compile(src, List.of("-Ajoust.traces=true", "-Ajulc.blueprint=false"),

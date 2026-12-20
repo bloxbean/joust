@@ -69,31 +69,81 @@ class AikenEvaluationOrderTest {
     static Program julc;
     static Program aiken;
     static AikenBackendEndToEndTest.Built built;
+    static Path julcOut;
 
     @BeforeAll
     static void build() throws Exception {
         built = AikenBackendEndToEndTest.build("feed", true);
         assertTrue(built.result().success(), built.result().errors().toString());
-        aiken = load(built.result().out());
+        aiken = loadAiken(built.result().out());
 
         String java = AikenTestSupport.marked(AikenTestSupport.resource("aiken/feed/Feed.java.txt"), null);
         var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Feed.java", java)), List.of("-Ajoust.traces=true"),
                 List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
         assertTrue(r.success(), r.errors().toString());
         julc = load(r.out());
+        julcOut = r.out();
     }
 
     static Program load(Path out) throws Exception {
         return load(out, "t.aiken.FeedValidator");
     }
 
+    /** JuLC's validator {@code validator} in {@code out}; its client's spec (when generated) is a JuLC one. */
     static Program load(Path out, String validator) throws Exception {
         try (var loader = new URLClassLoader(new java.net.URL[]{out.toUri().toURL()}, AikenEvaluationOrderTest.class.getClassLoader())) {
+            Class<?> cls = loader.loadClass(validator);
+            var spec = spec(loader, validator);
+            assertTrue(spec == null || !spec.isAiken(), validator + " is an Aiken build: load it with loadAiken");
             // Unapplied: a parameterized validator's params are applied at evaluation (ValidatorTest.evaluate(p, params, ctx)).
-            String hex = ValidatorScripts.output(loader.loadClass(validator)).cborHex();
+            String hex = ValidatorScripts.output(cls).cborHex();
             Program p = UplcFlatDecoder.decodeProgram(unwrapCbor(HexFormat.of().parseHex(hex)));
             AikenRawContextGate.loaded(p, out);   // ADR-0026 D10 rule 8 over the M3 suites: which backend built it
             return p;
+        }
+    }
+
+    static Program loadAiken(Path out) throws Exception {
+        return loadAiken(out, "t.aiken.FeedValidator");
+    }
+
+    /**
+     * The Aiken build's validator {@code validator} in {@code out}, loaded as a client loads it (#230 r6, the pin at load):
+     * through its generated client's spec, which says {@code onchain = "aiken"}, and {@code StateContractHandle.scriptFor},
+     * which refuses the script unless {@code <Holder>Aiken.SCRIPT_HASH}, beside the holder, names its hash. A parameterized
+     * validator goes through scriptFor with a stand-in parameter (the pin is checked before applying); the program
+     * returned is the unapplied script, whose params are applied at evaluation. Only scriptFor's size bound (a reference
+     * script must fit 15,000 bytes) is not held against a traced build, whose pin is then checked directly.
+     */
+    static Program loadAiken(Path out, String validator) throws Exception {
+        try (var loader = new URLClassLoader(new java.net.URL[]{out.toUri().toURL()}, AikenEvaluationOrderTest.class.getClassLoader())) {
+            Class<?> cls = loader.loadClass(validator);
+            var spec = spec(loader, validator);
+            assertTrue(spec != null, validator + ": no generated client");
+            assertTrue(spec.isAiken() && spec.scriptCborHex() == null && spec.validatorClass() == cls, validator + ": not an Aiken spec: " + spec);
+            var output = ValidatorScripts.output(cls);
+            String hex = output.cborHex();
+            try {
+                var script = org.julclang.state.runtime.StateContractHandle.scriptFor(spec,
+                        output.isParameterized() ? BigInteger.ZERO : null);
+                if (!output.isParameterized()) assertEquals(hex, script.getCborHex(), validator + ": scriptFor served another script");
+            } catch (org.julclang.state.runtime.JoustException e) {
+                if (!e.getMessage().contains("a reference script must fit")) throw e;
+                ValidatorScripts.checkAikenPin(cls);
+            }
+            Program p = UplcFlatDecoder.decodeProgram(unwrapCbor(HexFormat.of().parseHex(hex)));
+            AikenRawContextGate.loaded(p, out);   // ADR-0026 D10 rule 8 over the M3 suites: which backend built it
+            return p;
+        }
+    }
+
+    /** The spec of {@code validator}'s generated client (null: none generated). */
+    static org.julclang.state.runtime.ContractSpec<?> spec(ClassLoader loader, String validator) throws Exception {
+        String client = validator.substring(0, validator.length() - "Validator".length()) + "Client";
+        try {
+            return (org.julclang.state.runtime.ContractSpec<?>) Class.forName(client, true, loader).getField("SPEC").get(null);
+        } catch (ClassNotFoundException e) {
+            return null;
         }
     }
 
@@ -183,6 +233,34 @@ class AikenEvaluationOrderTest {
         assertFalse(a.isSuccess(), a.toString());
         assertTrue(j.traces().contains(trace), "JuLC traces " + j.traces());
         assertEquals(j.traces(), a.traces(), "the Aiken validator traces as the JuLC one does");
+    }
+
+    // ------------------------------------------------------------------ the load path (#230 r6, the pin)
+
+    /**
+     * Every Aiken validator of these tests is loaded as a client loads it (loadAiken): without the pin beside the holder,
+     * or with another script beside it, it is refused; and the JuLC loader refuses an Aiken build.
+     */
+    @Test
+    void theAikenBuild_loadsOnlyThroughItsSpecAndPin() throws Exception {
+        Path out = built.result().out();
+        Path unpinned = AikenTestSupport.tempDir("joust-unpinned-");
+        AikenScriptPinTest.copyTree(out, unpinned);
+        Files.delete(unpinned.resolve("t/aiken/FeedValidatorAiken.class"));
+        var e = org.junit.jupiter.api.Assertions.assertThrows(org.julclang.state.runtime.JoustException.class, () -> loadAiken(unpinned));
+        assertTrue(e.getMessage().contains("no t.aiken.FeedValidatorAiken beside it"), e.getMessage());
+
+        Path swapped = AikenTestSupport.tempDir("joust-swapped-");
+        AikenScriptPinTest.copyTree(out, swapped);
+        String julcScript = Files.readString(julcOut.resolve("META-INF/plutus/FeedValidator.plutus.json"));
+        try (var s = Files.walk(swapped.resolve("META-INF/plutus"))) {
+            for (Path p : s.filter(p -> p.getFileName().toString().equals("FeedValidator.plutus.json")).toList()) Files.writeString(p, julcScript);
+        }
+        e = org.junit.jupiter.api.Assertions.assertThrows(org.julclang.state.runtime.JoustException.class, () -> loadAiken(swapped));
+        assertTrue(e.getMessage().contains("the script beside it has the hash"), e.getMessage());
+
+        var wrong = org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> load(out));
+        assertTrue(wrong.getMessage().contains("is an Aiken build"), wrong.getMessage());
     }
 
     // ------------------------------------------------------------------ the cases

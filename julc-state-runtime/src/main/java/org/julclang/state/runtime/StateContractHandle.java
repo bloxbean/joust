@@ -175,6 +175,15 @@ public final class StateContractHandle<S> {
 
     /** The applied script of {@code spec} for {@code params} (null: none); refuses one too large to publish by reference. */
     public static PlutusV3Script scriptFor(ContractSpec<?> spec, Object params) {
+        if (spec.onchain() != null) {
+            // ADR-0026 D3a (#230 r6): an Aiken contract's script comes only from its build, vouched for by the pin.
+            if (!spec.isAiken()) throw new JoustException(spec.name() + ": unknown on-chain backend " + spec.onchain());
+            if (spec.scriptCborHex() != null || spec.validatorClass() == null) {
+                throw new JoustException(spec.name() + " was built by the Aiken backend: its script is loaded only from its build"
+                        + " (the validator class and the pin beside it), never from a given script");
+            }
+            ValidatorScripts.checkAikenPin(spec.validatorClass());
+        }
         PlutusV3Script s = spec.scriptCborHex() != null && params != null
                 // A described contract (ADR-0015 D4): its compiled script with the params (Data) applied.
                 ? org.julclang.clientlib.JulcScriptAdapter.fromProgram(org.julclang.clientlib.JulcScriptAdapter

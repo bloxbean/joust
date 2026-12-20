@@ -66,7 +66,7 @@ class AikenDeskEvaluationTest {
         built = AikenBackendEndToEndTest.build("desk", true);
         assertTrue(built.result().success(), built.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(built, "Desk", true);
-        aiken = AikenEvaluationOrderTest.load(built.result().out(), "t.aiken.DeskValidator");
+        aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.DeskValidator");
         String v = Files.readString(built.project().resolve("validators/desk.ak"));
         var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(v);
         assertTrue(m.find());
@@ -80,7 +80,7 @@ class AikenDeskEvaluationTest {
         var quiet = AikenBackendEndToEndTest.build("desk", false);
         assertTrue(quiet.result().success(), quiet.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(quiet, "Desk");
-        aikenQuiet = AikenEvaluationOrderTest.load(quiet.result().out(), "t.aiken.DeskValidator");
+        aikenQuiet = AikenEvaluationOrderTest.loadAiken(quiet.result().out(), "t.aiken.DeskValidator");
         var q = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Desk.java", java)), List.of("-Ajulc.blueprint=false"),
                 List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
         assertTrue(q.success(), q.errors().toString());

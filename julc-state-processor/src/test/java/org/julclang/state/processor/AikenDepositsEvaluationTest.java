@@ -65,10 +65,10 @@ class AikenDepositsEvaluationTest {
     static void build() throws Exception {
         var stall = AikenBackendEndToEndTest.build("stall", true);
         assertTrue(stall.result().success(), stall.result().errors().toString());
-        aikenStall = AikenEvaluationOrderTest.load(stall.result().out(), "t.aiken.StallValidator");
+        aikenStall = AikenEvaluationOrderTest.loadAiken(stall.result().out(), "t.aiken.StallValidator");
         var pot = AikenBackendEndToEndTest.build("pot", true);
         assertTrue(pot.result().success(), pot.result().errors().toString());
-        aikenPot = AikenEvaluationOrderTest.load(pot.result().out(), "t.aiken.PotValidator");
+        aikenPot = AikenEvaluationOrderTest.loadAiken(pot.result().out(), "t.aiken.PotValidator");
         String ak = Files.readString(pot.project().resolve("validators/pot.ak"));
         var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(ak);
         assertTrue(m.find());

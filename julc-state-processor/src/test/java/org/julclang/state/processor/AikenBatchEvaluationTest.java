@@ -86,12 +86,12 @@ class AikenBatchEvaluationTest {
         traced = AikenBackendEndToEndTest.build("pool", true);
         assertTrue(traced.result().success(), traced.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(traced, "Pool", true);
-        aiken = AikenEvaluationOrderTest.load(traced.result().out(), "t.aiken.PoolValidator");
+        aiken = AikenEvaluationOrderTest.loadAiken(traced.result().out(), "t.aiken.PoolValidator");
         minAda = AikenMigrationEvaluationTest.minAda(traced, "pool");
         var quiet = AikenBackendEndToEndTest.build("pool", false);
         assertTrue(quiet.result().success(), quiet.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(quiet, "Pool");
-        aikenQuiet = AikenEvaluationOrderTest.load(quiet.result().out(), "t.aiken.PoolValidator");
+        aikenQuiet = AikenEvaluationOrderTest.loadAiken(quiet.result().out(), "t.aiken.PoolValidator");
         var src = List.of(AikenTestSupport.source("t/aiken/Pool.java", AikenTestSupport.marked(AikenTestSupport.resource("aiken/pool/Pool.java.txt"), null)));
         var r = AikenTestSupport.compile(src, List.of("-Ajoust.traces=true", "-Ajulc.blueprint=false"),
                 List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
