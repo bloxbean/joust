@@ -747,7 +747,7 @@ public final class AikenValidatorGenerator {
                     a.covered(id);
                 }
                 case "stateAddress" -> twin = "instance.is_state_address(output.address, policy)";
-                case "noRefScript" -> twin = "output.reference_script == None";
+                case "noRefScript" -> twin = "instance.has_no_reference_script(output)";
                 case "true" -> {
                     if (init.hasCtx()) throw noTwin(CREATE, id);
                     a.covered(id);
@@ -799,9 +799,19 @@ public final class AikenValidatorGenerator {
         boolean single = arms.size() == 1;
         boolean redeemerUsed = !single || arms.get(0).pattern() != null;
         var sb = new StringBuilder();
-        sb.append("spend(\n  _datum: Option<State>,\n  ").append(redeemerUsed ? "redeemer" : "_redeemer")
+        // The datum argument keeps the state's type (the blueprint's datum schema, I1) but is only ever read as data: Aiken
+        // casts no argument it is not asked to read as its type, so no State decode happens at the boundary. JuLC's boundary
+        // does not decode it either, and a later milestone's object, keyed-node or intent datum reaches the same handler
+        // (review D4 on #230; AikenLedgerValueParityTest accepts Some of data that is not a state on both).
+        sb.append("spend(\n  datum: Option<State>,\n  ").append(redeemerUsed ? "redeemer" : "_redeemer")
                 .append(": Calls,\n  own_ref: OutputReference,\n  self: Transaction,\n) {\n");
-        sb.append("  // The state is the own input's inline datum, read explicitly (F4): the datum argument is ignored.\n");
+        // As JuLC's compiler, which checks the entrypoint's Optional<PlutusData> datum before the handler runs
+        // (StrictBoundaryGenerator.checkOptional): Some with exactly one field, or None with none; the field is never read.
+        // The check gates the body, so the compiler cannot drop it as it drops an unused argument's cast (F30).
+        sb.append("  // As JuLC's boundary: the datum argument has an Option's shape (its field unread), checked first.\n");
+        sb.append("  let datum_argument: Data = datum\n");
+        sb.append("  expect instance.datum_option_ok(datum_argument)\n");
+        sb.append("  // The state is the own input's inline datum, read explicitly (F4), never the datum argument.\n");
         // As JuLC's `ContextsLib.findOwnInput(ctx).get()`: every input read, the last match kept (never the stdlib's
         // `transaction.find_input`, which stops at the first: a malformed input after it would fail JuLC, not Aiken).
         sb.append("  expect Some(own) = list.foldl(self.inputs, None, fn(i, r) { if i.output_reference == own_ref { Some(i) } else { r } })\n");

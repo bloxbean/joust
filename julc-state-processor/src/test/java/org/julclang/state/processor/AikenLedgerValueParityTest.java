@@ -590,4 +590,135 @@ class AikenLedgerValueParityTest {
         EvalResult k = same(withOutputAddress(post(), 0, 1, PlutusData.constr(2)), false);
         assertTrue(!k.traces().isEmpty(), "a traced refusal: " + k);
     }
+
+    // ------------------------------------------------------------------ the entrypoint boundary (review round 3)
+
+    /** {@code ctx} with the script context's field {@code field} (1 the redeemer, 2 the script info) replaced. */
+    static PlutusData withContextField(PlutusData ctx, int field, PlutusData replacement) {
+        return with(constr(ctx), field, replacement);
+    }
+
+    /** {@code ctx} with the spending script info's datum argument (field 1) replaced. */
+    static PlutusData withDatumArgument(PlutusData ctx, PlutusData datum) {
+        var info = constr(constr(ctx).fields().get(2));
+        return withContextField(ctx, 2, with(info, 1, datum));
+    }
+
+    static final PlutusData I7 = PlutusData.integer(7);
+
+    @Test
+    void theSpendDatumArgument_isCheckedAsJulcsBoundaryChecksIt() {
+        // Codex D4: JuLC's compiler checks the spend entrypoint's Optional<PlutusData> datum (Some with exactly one field,
+        // or None with none) before the handler runs; the state is read from the own input either way.
+        var refused = java.util.List.of(I7, PlutusData.constr(0), PlutusData.constr(1, I7), PlutusData.constr(2),
+                PlutusData.constr(0, I7, I7), b(new byte[0]));
+        var accepted = java.util.List.of(PlutusData.constr(0, I7), PlutusData.constr(1),
+                // Some(data that is not the state): the field is never decoded (M3's objects, keyed nodes and intents).
+                PlutusData.constr(0, PlutusData.constr(5, b(new byte[]{1, 2}))), PlutusData.constr(0, state(10)));
+        for (PlutusData base : java.util.List.of(post(), close(LOVELACE))) {
+            for (PlutusData d : refused) same(withDatumArgument(base, d), false);
+            for (PlutusData d : accepted) same(withDatumArgument(base, d), true);
+        }
+    }
+
+    /** {@code ctx} with output {@code index}'s reference-script field (3) replaced (raw). */
+    static PlutusData withOutputRefScript(PlutusData ctx, int index, PlutusData replacement) {
+        var outputs = list(ctx, OUTPUTS);
+        outputs.set(index, with(constr(outputs.get(index)), 3, replacement));
+        return withList(ctx, OUTPUTS, outputs);
+    }
+
+    @Test
+    void theReferenceScriptAbsence_readsTheTagOnly() {
+        // Codex D5 / Fable R15, V15: JuLC's referenceScript().isEmpty() reads the constructor tag (== 1), fields unread;
+        // a non-constructor fails. On Post JuLC computes it as a local before the conjunction.
+        for (PlutusData base : java.util.List.of(create(), post())) {
+            same(withOutputRefScript(base, 0, PlutusData.constr(1, PlutusData.integer(9))), true);
+            same(withOutputRefScript(base, 0, PlutusData.integer(3)), false);
+            same(withOutputRefScript(base, 0, b(new byte[0])), false);
+            same(withOutputRefScript(base, 0, PlutusData.constr(0, b(POLICY))), false);
+            same(withOutputRefScript(base, 0, PlutusData.constr(2)), false);
+        }
+        // Post with the continuing output at another address: JuLC reads the reference script anyway (a local), so a
+        // non-constructor fails untraced on both, and a well-formed one is refused by `Post: continues` on both.
+        PlutusData moved = withOutputAddress(post(), 0, 0, PlutusData.constr(1, b(OTHER)));
+        same(withOutputRefScript(moved, 0, PlutusData.integer(3)), false);
+        EvalResult r = same(withOutputRefScript(moved, 0, PlutusData.constr(1)), false);
+        assertTrue(r.traces().contains("Post: continues"), r.traces().toString());
+    }
+
+    /** {@code ctx} with output {@code index}'s whole address replaced (raw). */
+    static PlutusData withOutputAddressData(PlutusData ctx, int index, PlutusData address) {
+        var outputs = list(ctx, OUTPUTS);
+        outputs.set(index, with(constr(outputs.get(index)), 0, address));
+        return withList(ctx, OUTPUTS, outputs);
+    }
+
+    /** {@code ctx} with the own input's (input 0) whole address replaced (raw). */
+    static PlutusData withOwnAddressData(PlutusData ctx, PlutusData address) {
+        var inputs = list(ctx, INPUTS);
+        var in = constr(inputs.get(0));
+        inputs.set(0, with(in, 1, with(constr(in.fields().get(1)), 0, address)));
+        return withList(ctx, INPUTS, inputs);
+    }
+
+    @Test
+    void anAddressWithAnotherTagOrATrailingField_isReadByPositionAsJulcReadsIt() {
+        // The M2 rule-8 gate: JuLC's accessors read an Address's fields by position and never its tag.
+        PlutusData cred = PlutusData.constr(1, b(POLICY)), none = PlutusData.constr(1);
+        var shapes = java.util.List.of(PlutusData.constr(1, cred, none), PlutusData.constr(7, cred, none),
+                PlutusData.constr(0, cred, none, I7));
+        for (PlutusData address : shapes) {
+            same(withOutputAddressData(create(), 0, address), true);                   // the created carrier
+            same(withOwnAddressData(close(LOVELACE), address), true);                  // the preamble's policy
+            // Post: continues compares the output's address with the own input's, as data, on both.
+            same(withOutputAddressData(withOwnAddressData(post(), address), 0, address), true);
+            same(withOwnAddressData(post(), address), false);
+        }
+    }
+
+    @Test
+    void theRedeemers_areCheckedAsJulcsBoundaryChecksThem() {
+        // JuLC checks each entrypoint's redeemer against its declared type (StrictBoundaryGenerator) before the handler.
+        PlutusData seed = PlutusData.constr(0, b(SEED.txId().hash()), PlutusData.integer(SEED.index()));
+        PlutusData mintRedeemer = constr(create()).fields().get(1);
+        var mint = java.util.List.of(
+                PlutusData.constr(0, seed, b(PUBLISHER), PlutusData.integer(5), I7),
+                PlutusData.constr(0, seed, b(PUBLISHER)),
+                PlutusData.constr(0, seed, I7, PlutusData.integer(5)),
+                PlutusData.constr(0, PlutusData.constr(0, b(SEED.txId().hash()), PlutusData.integer(SEED.index()), I7),
+                        b(PUBLISHER), PlutusData.integer(5)),
+                PlutusData.constr(0, PlutusData.constr(0, I7, PlutusData.integer(SEED.index())), b(PUBLISHER), PlutusData.integer(5)),
+                PlutusData.constr(0, seed, b(PUBLISHER), b(new byte[0])),
+                PlutusData.constr(9), I7);
+        // Every malformed redeemer is refused by both, with the same traces (Aiken's typed redeemer is cast in full).
+        for (PlutusData r : mint) same(withContextField(create(), 1, r), false);
+        same(withContextField(burn(), 1, PlutusData.constr(1, I7)), false);
+        PlutusData closeCtx = constr(constr(close(LOVELACE)).fields().get(1)).fields().get(1);
+        var spend = java.util.List.of(
+                PlutusData.constr(0, PlutusData.integer(5), I7),
+                PlutusData.constr(0),
+                PlutusData.constr(0, b(new byte[0])),
+                PlutusData.constr(7), I7,
+                PlutusData.constr(1, PlutusData.integer(1), with(constr(closeCtx), 1, b(new byte[0]))),
+                PlutusData.constr(1, PlutusData.integer(1), new PlutusData.ConstrData(0,
+                        java.util.stream.Stream.concat(constr(closeCtx).fields().stream(), java.util.stream.Stream.of(I7)).toList())));
+        for (PlutusData r : spend) {
+            PlutusData base = r instanceof PlutusData.ConstrData c && c.constructorTag().intValue() == 1 ? close(LOVELACE) : post();
+            same(withContextField(base, 1, r), false);
+        }
+    }
+
+    @Test
+    void otherPurposes_failOnBoth() {
+        // The validator has mint and spend entrypoints only: any other script info fails on both, untraced.
+        PlutusData base = close(LOVELACE);
+        for (PlutusData info : java.util.List.of(
+                PlutusData.constr(2, PlutusData.constr(1, b(POLICY))),                  // rewarding
+                PlutusData.constr(3, PlutusData.integer(0), PlutusData.constr(0)),      // certifying
+                PlutusData.constr(0, I7),                                               // minting, a policy that is not bytes
+                PlutusData.constr(9))) {
+            same(withContextField(base, 2, info), false);
+        }
+    }
 }

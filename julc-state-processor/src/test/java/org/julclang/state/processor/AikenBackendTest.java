@@ -302,6 +302,24 @@ class AikenBackendTest {
     }
 
     @Test
+    void theSpendDatumArgument_isCheckedFirst_andNeverCastToTheState() throws Exception {
+        // Review D4 on #230: JuLC's boundary checks the Optional<PlutusData> datum argument before the handler. The check
+        // gates the body (an unused argument's cast is dropped, F30), comes before the preamble, and reads the argument as
+        // data: the blueprint keeps the state's schema, and no State decode happens (a later milestone's object, keyed or
+        // intent datum reaches the same handler). AikenLedgerValueParityTest and AikenRedeemerBoundaryTest evaluate it.
+        for (String name : List.of("counter2", "bump", "single")) {
+            String ak = AikenValidatorGenerator.generate(fixture(name).ir(), fixture(name).binding(), false).source();
+            int sig = ak.indexOf("datum: Option<State>,");
+            int asData = ak.indexOf("let datum_argument: Data = datum\n", sig);
+            int check = ak.indexOf("expect instance.datum_option_ok(datum_argument)\n", sig);
+            int own = ak.indexOf("expect Some(own) = ", sig);
+            assertTrue(sig >= 0 && sig < asData && asData < check && check < own, name + ":\n" + ak);
+            assertEquals(1, ak.split("datum_argument", -1).length - 2, name + ": datum_argument is read once, by the check");
+            assertFalse(ak.contains("Some(datum") || ak.contains("datum: Option<Data>"), ak);
+        }
+    }
+
+    @Test
     void transitionResults_areTyped() throws Exception {
         // Review C2: the result of every transition is annotated, so a function returning another type fails to compile.
         String ak = AikenValidatorGenerator.generate(fixture("timed").ir(), fixture("timed").binding(), false).source();
