@@ -486,6 +486,11 @@ public final class AikenValidatorGenerator {
             consts.append("/// The widest validity interval a Ctx-reading call may use (MAX_VALIDITY_MS).\nconst max_validity_ms = ")
                     .append(c.maxValidityMs()).append("\n\n");
         }
+        if (used.contains("j__bool")) {
+            consts.append("/// True, after the Bool `b` is evaluated: a check expected with it is computed where it is written, at the cost of\n")
+                    .append("/// one builtin, as the JuLC validator computes its locals (I8 order).\n")
+                    .append("fn j__bool(b: Bool) -> Bool {\n  builtin.if_then_else(b, True, True)\n}\n\n");
+        }
         if (used.contains("j__seq")) {
             consts.append("/// True, after `x` is evaluated: a binding expected with it is computed where it is written, at a constant cost\n")
                     .append("/// (the value is wrapped as Data, never walked), as the JuLC validator computes its locals (I8 order).\n")
@@ -543,6 +548,12 @@ public final class AikenValidatorGenerator {
     private String force(String name) {
         used.add("j__seq");
         return "expect j__seq(" + name + ")";
+    }
+
+    /** {@code expect j__bool(<name>)}: the Bool {@code name} evaluated here, without going through Data (I8 order). */
+    private String forceBool(String name) {
+        used.add("j__bool");
+        return "expect j__bool(" + name + ")";
     }
 
     /** {@code name}, noted as used. */
@@ -619,9 +630,11 @@ public final class AikenValidatorGenerator {
     // order (the transition's result, the decoded output, each check's boolean), and only then evaluates its conjunction,
     // which traces the first false check. So a failing transition `require`, or a check that fails rather than answering
     // False, wins over an earlier false check. Aiken inlines a single-use let into its one use, which would move the
-    // transition into the last conjunct. Every binding and every check is therefore a let forced at its position with
-    // `expect j__seq(x)` (constant cost: the value is wrapped as Data, never walked), and the conjunction reads only
-    // the forced booleans.
+    // transition into the last conjunct. So every binding that can fail (the id, the output, a transition's result) is a
+    // let forced at its position with `expect j__seq(x)` (a record is already Data: one builtin), and every check that can
+    // fail rather than answer False (an inline datum read, contract code) is a let forced with `expect j__bool(x)` (one
+    // builtin, no Data); the conjunction reads those, and holds the checks that cannot fail or trace as they are, where
+    // their order is the same as being computed earlier (review V11 on #230: forcing every check cost 11-14% CPU).
 
     private final class Arm {
         final String name;
@@ -645,9 +658,18 @@ public final class AikenValidatorGenerator {
             stmts.add(force(name));
         }
 
-        void conj(ValidatorGenerator.Check ch, String expr) {
-            String v = "ok__" + (++checks);
-            bind(v, null, expr);
+        /**
+         * A check. {@code strict}: its twin can fail rather than answer False (it reads an inline datum, runs contract
+         * code), so it is a let forced here with {@code expect j__bool(…)}; any other check cannot fail or trace, and its
+         * place in the conjunction is the same as being computed earlier.
+         */
+        void conj(ValidatorGenerator.Check ch, String expr, boolean strict) {
+            String v = expr;
+            if (strict) {
+                v = "ok__" + (++checks);
+                stmts.add("let " + v + " = " + expr);
+                stmts.add(forceBool(v));
+            }
             conjs.add(traces && ch.trace() != null ? "debug.check(" + v + ", @\"" + ch.trace().replace("\"", "\\\"") + "\")" : v);
             done.add(ch.id());
         }
@@ -739,6 +761,7 @@ public final class AikenValidatorGenerator {
         for (var ch : recordedFor(CREATE)) {
             String id = ch.id();
             String twin = null;
+            boolean strict = false;
             switch (id) {
                 case "seedSpent" -> twin = "instance.seed_consumed(self.inputs, seed)";
                 case "mintsExactlyOne" -> twin = "instance.mints_exactly_one(self.mint, policy, id)";
@@ -753,7 +776,10 @@ public final class AikenValidatorGenerator {
                     a.covered(id);
                 }
                 // As JuLC's OutputLib.getInlineDatum: an output without an inline datum fails rather than answering False.
-                case "datum" -> twin = "instance.inline_datum(output) == initial_data";
+                case "datum" -> {
+                    twin = "instance.inline_datum(output) == initial_data";
+                    strict = true;
+                }
                 case "datumFits" -> twin = "instance.datum_fits(initial, " + k("max_datum_bytes") + ")";
                 default -> {
                     if (id.equals("run:" + init.method())) {
@@ -772,7 +798,7 @@ public final class AikenValidatorGenerator {
                     }
                 }
             }
-            if (twin != null) a.conj(ch, twin);
+            if (twin != null) a.conj(ch, twin, strict);
         }
         return "CreateInstance { " + String.join(", ", pattern) + " } -> {\n" + indent(a.body(), 2) + "}\n";
     }
@@ -780,7 +806,7 @@ public final class AikenValidatorGenerator {
     private String burnArm() {
         Arm a = new Arm(BURN);
         for (var ch : recordedFor(BURN)) {
-            if (ch.id().equals("onlyBurns")) a.conj(ch, "instance.only_burns(self.mint, policy)");
+            if (ch.id().equals("onlyBurns")) a.conj(ch, "instance.only_burns(self.mint, policy)", false);
             else throw noTwin(BURN, ch.id());
         }
         return a.body();
@@ -846,6 +872,7 @@ public final class AikenValidatorGenerator {
                 continue;
             }
             String twin = null;
+            boolean strict = false;
             if (id.equals("kind:instance")) {
                 // Tested by the dispatch, before the datum is read and before anything else of the arm, as JuLC's
                 // `isInstanceToken(id) && on<Call>(…)` does (I8 order).
@@ -863,6 +890,7 @@ public final class AikenValidatorGenerator {
                 String l = lovelace(id.substring("continues:".length()), t.hasCtx());
                 if (l == null || !l.startsWith("in_lovelace")) throw noTwin(armName, id);
                 twin = "instance.continues(self, own, policy, id, next, " + l + ", " + k("min_ada") + ", " + k("max_datum_bytes") + ")";
+                strict = true;   // it reads the continuing output's inline datum
             } else if (id.startsWith("allocated:")) {
                 String l = lovelace(id.substring("allocated:".length()), t.hasCtx());
                 if (l == null || !l.startsWith("in_lovelace")) throw noTwin(armName, id);
@@ -889,7 +917,7 @@ public final class AikenValidatorGenerator {
             } else {
                 throw noTwin(armName, id);
             }
-            if (twin != null) a.conj(ch, twin);
+            if (twin != null) a.conj(ch, twin, strict);
         }
         return new SpendArm(ctor(t), pattern.isEmpty() ? null : String.join(", ", pattern), a.body());
     }

@@ -91,10 +91,12 @@ pub fn authorized(
         None -> True
         Some(redeemer) -> approves(redeemer, policy, target, action)
       }
+      // `bound` first: JuLC computes all three before its `&&`, and only `bound` can fail (a malformed redeemer), so a
+      // failure wins over an answer of False as there (I8 order); the other two cannot fail, so the answer is the same.
       and {
+        bound,
         !forbidden,
         withdrawn,
-        bound,
       }
     }
   }
@@ -299,4 +301,16 @@ test authorized_refuses_each_broken_part() {
 
 test approves_fails_on_a_redeemer_that_is_not_approvals() fail {
   approves(42, own_policy, thread, 2) || True
+}
+
+test authorized_fails_on_a_malformed_redeemer_even_of_a_forbidden_script() fail {
+  // JuLC computes `bound` before its `&&`: a malformed redeemer fails the call, never answers False (I8 order).
+  let credential = Script(own_policy)
+  let malformed: Data = 42
+  let self = Transaction {
+    ..transaction.placeholder,
+    withdrawals: [Pair(credential, 0)],
+    redeemers: [Pair(Withdraw(credential), malformed)],
+  }
+  authorized(self, credential, own_policy, thread, 2, [verifier]) || True
 }
