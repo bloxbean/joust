@@ -2,7 +2,6 @@ package org.julclang.state.processor;
 
 import org.julclang.core.PlutusData;
 import org.julclang.ledger.TxOut;
-import org.julclang.testkit.ValidatorTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -19,6 +18,7 @@ import static org.julclang.state.processor.AikenStateEvidence.with;
  * action's Holding (Upgrade on an Entry, Change on a Ballot; Fable's probe), the keyed init's shared state (Insert_cast),
  * the retiring exit (Leave) and the removing destroy (Release). Whatever Aiken's validator accepts, JuLC's must accept.
  */
+@org.junit.jupiter.api.extension.ExtendWith(AikenRawContextGate.Ran.class)
 class AikenStateEvidenceKeyedTest {
     @BeforeAll
     static void build() throws Exception {
@@ -57,7 +57,7 @@ class AikenStateEvidenceKeyedTest {
                         t.signers.add(ALICE);
                     });
                     PlutusData ctx = tx.spending(NODE, e.getValue(), r);
-                    boolean j = ValidatorTest.evaluate(julc, ctx).isSuccess(), a = ValidatorTest.evaluate(aiken, ctx).isSuccess();
+                    boolean j = AikenRawContextGate.evaluate(julc, ctx).isSuccess(), a = AikenRawContextGate.evaluate(aiken, ctx).isSuccess();
                     if (e.getKey().equals("honest")) assertTrue(j && a, "honest upgrade");
                     vectors++;
                     if (a && !j) div.add("Upgrade " + e.getKey() + " :: " + e.getValue());
@@ -84,7 +84,7 @@ class AikenStateEvidenceKeyedTest {
                         t.signers.add(ALICE);
                     });
                     PlutusData ctx = tx.spending(NODE, e.getValue(), r);
-                    boolean j = ValidatorTest.evaluate(julc, ctx).isSuccess(), a = ValidatorTest.evaluate(aiken, ctx).isSuccess();
+                    boolean j = AikenRawContextGate.evaluate(julc, ctx).isSuccess(), a = AikenRawContextGate.evaluate(aiken, ctx).isSuccess();
                     if (e.getKey().equals("honest")) assertTrue(j && a, "honest change");
                     vectors++;
                     if (a && !j) div.add("Change " + e.getKey() + " :: " + e.getValue());
@@ -141,7 +141,7 @@ class AikenStateEvidenceKeyedTest {
             }
         }
         for (Run run : runs) {
-            boolean j = ValidatorTest.evaluate(julc, run.ctx()).isSuccess(), a = ValidatorTest.evaluate(aiken, run.ctx()).isSuccess();
+            boolean j = AikenRawContextGate.evaluate(julc, run.ctx()).isSuccess(), a = AikenRawContextGate.evaluate(aiken, run.ctx()).isSuccess();
             if (run.honest()) assertTrue(j && a, run.name());
             vectors++;
             if (a && !j) div.add(run.name());

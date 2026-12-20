@@ -19,7 +19,6 @@ import org.julclang.ledger.TxOutRef;
 import org.julclang.ledger.Value;
 import org.julclang.processor.JulcAnnotationProcessor;
 import org.julclang.testkit.ScriptContextTestBuilder;
-import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -46,6 +45,7 @@ import static org.julclang.state.processor.AikenOwnedEvaluationTest.wallet;
  * {@code @AuthorizedBy} on the keyed type, and a key-changing action that the keyed continuation always refuses
  * (key_kept). Built by both backends (traces on) and run on the same contexts: same verdict, same traces.
  */
+@org.junit.jupiter.api.extension.ExtendWith(AikenRawContextGate.Ran.class)
 class AikenKeysEvaluationTest {
 
     static Program julc, aiken;
@@ -132,7 +132,7 @@ class AikenKeysEvaluationTest {
     // ------------------------------------------------------------------ evaluation
 
     static EvalResult same(PlutusData ctx, boolean accepted) {
-        EvalResult j = ValidatorTest.evaluate(julc, ctx), a = ValidatorTest.evaluate(aiken, ctx);
+        EvalResult j = AikenRawContextGate.evaluate(julc, ctx), a = AikenRawContextGate.evaluate(aiken, ctx);
         AikenMutants.record(aiken, null, ctx);
         assertEquals(accepted, j.isSuccess(), "JuLC: " + j);
         assertEquals(accepted, a.isSuccess(), "Aiken: " + a);
@@ -142,7 +142,7 @@ class AikenKeysEvaluationTest {
 
     /** Both validators give the same verdict and traces, whichever it is (JuLC's is the spec); returns JuLC's. */
     static boolean agree(PlutusData ctx) {
-        EvalResult j = ValidatorTest.evaluate(julc, ctx), a = ValidatorTest.evaluate(aiken, ctx);
+        EvalResult j = AikenRawContextGate.evaluate(julc, ctx), a = AikenRawContextGate.evaluate(aiken, ctx);
         AikenMutants.record(aiken, null, ctx);
         assertEquals(j.isSuccess(), a.isSuccess(), "JuLC " + j + " / Aiken " + a);
         assertEquals(j.traces(), a.traces(), "the Aiken validator traces as the JuLC one does: " + a);
@@ -552,16 +552,16 @@ class AikenKeysEvaluationTest {
         for (var e : AikenKeyedEvaluationTest.credentialShapes(CAROL).entrySet()) {
             TxOut in = bobIn(e.getValue(), 5, minAda);
             PlutusData ctx = spend(nodeTx(in, RESET).with(t -> { t.outputs.add(bobIn(e.getValue(), 0, minAda)); t.signers.add(CAROL); }), in, RESET);
-            EvalResult j = ValidatorTest.evaluate(julc, ctx), a = ValidatorTest.evaluate(aiken, ctx);
+            EvalResult j = AikenRawContextGate.evaluate(julc, ctx), a = AikenRawContextGate.evaluate(aiken, ctx);
             lines.add("keeper " + e.getKey() + ": JuLC " + j.isSuccess() + j.traces() + " / Aiken " + a.isSuccess() + a.traces());
             PlutusData nosig = spend(nodeTx(in, RESET).with(t -> t.outputs.add(bobIn(e.getValue(), 0, minAda))), in, RESET);
-            j = ValidatorTest.evaluate(julc, nosig);
-            a = ValidatorTest.evaluate(aiken, nosig);
+            j = AikenRawContextGate.evaluate(julc, nosig);
+            a = AikenRawContextGate.evaluate(aiken, nosig);
             lines.add("keeper, no signer " + e.getKey() + ": JuLC " + j.isSuccess() + j.traces() + " / Aiken " + a.isSuccess() + a.traces());
         }
         for (var e : AikenKeyedEvaluationTest.credentialShapes(POLICY).entrySet()) {
             PlutusData ctx = AikenKeyedEvaluationTest.withOutputCredential(jotTx().minting(jot(5, ctx(ALICE, 0, 0))), 0, e.getValue());
-            EvalResult j = ValidatorTest.evaluate(julc, ctx), a = ValidatorTest.evaluate(aiken, ctx);
+            EvalResult j = AikenRawContextGate.evaluate(julc, ctx), a = AikenRawContextGate.evaluate(aiken, ctx);
             lines.add("jot output " + e.getKey() + ": JuLC " + j.isSuccess() + j.traces() + " / Aiken " + a.isSuccess() + a.traces());
         }
         System.out.println("KEYSCRED\n" + String.join("\n", lines));
@@ -713,7 +713,7 @@ class AikenKeysEvaluationTest {
             t.signers.add(ALICE);
         }), rin, rr));
         for (var e : cases.entrySet()) {
-            EvalResult j = ValidatorTest.evaluate(jq, e.getValue()), a = ValidatorTest.evaluate(aq, e.getValue());
+            EvalResult j = AikenRawContextGate.evaluate(jq, e.getValue()), a = AikenRawContextGate.evaluate(aq, e.getValue());
             assertTrue(j.isSuccess() && a.isSuccess(), e.getKey() + ": " + j + " / " + a);
             System.out.println("KEYS budget " + e.getKey() + ": JuLC " + j.budgetConsumed() + " / Aiken " + a.budgetConsumed());
         }

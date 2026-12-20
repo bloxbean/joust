@@ -19,7 +19,6 @@ import org.julclang.ledger.TxOut;
 import org.julclang.ledger.TxOutRef;
 import org.julclang.ledger.Value;
 import org.julclang.testkit.ScriptContextTestBuilder;
-import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -47,6 +46,7 @@ import static org.julclang.state.processor.AikenStateEvidence.illTyped;
  * computes for it, so only the validator's own checks can refuse. Whatever Aiken's validator accepts, JuLC's must accept,
  * and in every position the validator refuses some vector the transition alone accepts (review R6 on #243 r2).
  */
+@org.junit.jupiter.api.extension.ExtendWith(AikenRawContextGate.Ran.class)
 class AikenStateEvidenceM3Test {
 
     static final String O = """
@@ -315,7 +315,7 @@ class AikenStateEvidenceM3Test {
             Program j = built.julc(p.contract()), a = built.aiken(p.contract());
             // The honest datum: both validators accept the same transaction.
             PlutusData honest = p.tx().apply(p.honest());
-            EvalResult hj = ValidatorTest.evaluate(j, honest), ha = ValidatorTest.evaluate(a, honest);
+            EvalResult hj = AikenRawContextGate.evaluate(j, honest), ha = AikenRawContextGate.evaluate(a, honest);
             assertTrue(hj.isSuccess() && ha.isSuccess(), p.contract() + " " + p.name() + ": the honest transaction: JuLC " + hj + " / Aiken " + ha);
             var t = new AikenStateEvidence.Tally();
             for (var e : illTyped(p.honest()).entrySet()) {
@@ -323,7 +323,7 @@ class AikenStateEvidenceM3Test {
                 boolean alone = p.transitionAccepts().apply(e.getValue());
                 if (alone) t.transitionAccepts++;
                 PlutusData tx = p.tx().apply(e.getValue());
-                boolean rj = ValidatorTest.evaluate(j, tx).isSuccess(), ra = ValidatorTest.evaluate(a, tx).isSuccess();
+                boolean rj = AikenRawContextGate.evaluate(j, tx).isSuccess(), ra = AikenRawContextGate.evaluate(a, tx).isSuccess();
                 if (alone && !ra) t.refusedAtEntry++;
                 if (!ra && !rj) t.bothRefuse++;
                 else if (!ra) t.aikenRefusesOnly++;

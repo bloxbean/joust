@@ -20,7 +20,6 @@ import org.julclang.ledger.Value;
 import org.julclang.ledger.Voter;
 import org.julclang.processor.JulcAnnotationProcessor;
 import org.julclang.testkit.ScriptContextTestBuilder;
-import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -41,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * name this script, the script info's hash as target and the purpose's action code (1002 withdraw, 1004 vote). Same
  * verdict and traces from both backends, including an approval bound to another script info.
  */
+@org.junit.jupiter.api.extension.ExtendWith(AikenRawContextGate.Ran.class)
 class AikenPurposeGovernorsEvaluationTest {
 
     static final byte[] SCRIPT = AikenEvaluationOrderTest.fill(28, 0x6D);
@@ -117,7 +117,7 @@ class AikenPurposeGovernorsEvaluationTest {
     static final PlutusData GOV = params(script(GOVERNOR));
 
     static EvalResult same(PlutusData params, PlutusData ctx, boolean accepted) {
-        EvalResult j = ValidatorTest.evaluate(julc, params, ctx), a = ValidatorTest.evaluate(aiken, params, ctx);
+        EvalResult j = AikenRawContextGate.evaluate(julc, params, ctx), a = AikenRawContextGate.evaluate(aiken, params, ctx);
         AikenMutants.record(aiken, params, ctx);
         assertEquals(accepted, j.isSuccess(), "JuLC: " + j);
         assertEquals(accepted, a.isSuccess(), "Aiken: " + a);
@@ -303,7 +303,7 @@ class AikenPurposeGovernorsEvaluationTest {
 
     /** Both validators: the same verdict and traces; returns the line for the table. */
     static String agree(String name, PlutusData params, PlutusData ctx, java.util.Set<String> accepted) {
-        EvalResult j = ValidatorTest.evaluate(julc, params, ctx), a = ValidatorTest.evaluate(aiken, params, ctx);
+        EvalResult j = AikenRawContextGate.evaluate(julc, params, ctx), a = AikenRawContextGate.evaluate(aiken, params, ctx);
         AikenMutants.record(aiken, params, ctx);
         assertEquals(j.isSuccess(), a.isSuccess(), name + ": JuLC " + j + " / Aiken " + a);
         assertEquals(j.traces(), a.traces(), name + ": the Aiken validator traces as the JuLC one does");
@@ -369,7 +369,7 @@ class AikenPurposeGovernorsEvaluationTest {
         for (var e : shapes.entrySet()) {
             PlutusData ctx = withScriptInfo(base, PlutusData.constr(3, i(1), e.getValue()));
             if (refuseMore.containsKey(e.getKey())) {
-                EvalResult j = ValidatorTest.evaluate(julc, KEY, ctx), a = ValidatorTest.evaluate(aiken, KEY, ctx);
+                EvalResult j = AikenRawContextGate.evaluate(julc, KEY, ctx), a = AikenRawContextGate.evaluate(aiken, KEY, ctx);
                 String t = refuseMore.get(e.getKey());
                 assertEquals(t == null, j.isSuccess(), e.getKey() + ": JuLC " + j);
                 assertEquals(t == null ? List.of() : List.of(t), j.traces(), e.getKey() + ": JuLC's traces");
@@ -409,7 +409,7 @@ class AikenPurposeGovernorsEvaluationTest {
                     PlutusData.constr(0, b(AikenEvaluationOrderTest.fill(32, 0x71)), i(0)), PlutusData.constr(1)))));
             PlutusData ctx = AikenPurposesEvaluationTest.withTxInfoField(withScriptInfo(base, PlutusData.constr(4, e.getValue())), 12, votes);
             if (VOTER_REFUSE_MORE.containsKey(e.getKey())) {
-                EvalResult j = ValidatorTest.evaluate(julc, KEY, ctx), a = ValidatorTest.evaluate(aiken, KEY, ctx);
+                EvalResult j = AikenRawContextGate.evaluate(julc, KEY, ctx), a = AikenRawContextGate.evaluate(aiken, KEY, ctx);
                 String t = VOTER_REFUSE_MORE.get(e.getKey());
                 assertEquals(t == null, j.isSuccess(), e.getKey() + ": JuLC " + j);
                 assertEquals(t == null ? List.of() : List.of(t), j.traces(), e.getKey() + ": JuLC's traces");
@@ -509,7 +509,7 @@ class AikenPurposeGovernorsEvaluationTest {
         var lines = new java.util.ArrayList<String>();
         for (long[] c : new long[][] {{0, 0, 0, 0}, {0, 0, 0, 1}, {-1, -1, -1, 0}, {REWARDS, REWARDS, REWARDS, REWARDS + 1}}) {
             PlutusData ctx = withdrawOf(74, c[0], c[1], c[2], c[3]);
-            EvalResult j = ValidatorTest.evaluate(julc, KEY, ctx), a = ValidatorTest.evaluate(aiken, KEY, ctx);
+            EvalResult j = AikenRawContextGate.evaluate(julc, KEY, ctx), a = AikenRawContextGate.evaluate(aiken, KEY, ctx);
             AikenMutants.record(aiken, KEY, ctx);
             assertEquals(j.isSuccess(), a.isSuccess(), java.util.Arrays.toString(c));
             assertEquals(j.traces(), a.traces(), java.util.Arrays.toString(c));

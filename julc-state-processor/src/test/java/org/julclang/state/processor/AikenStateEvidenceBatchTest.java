@@ -7,7 +7,6 @@ import org.julclang.ledger.ScriptPurpose;
 import org.julclang.ledger.TxInInfo;
 import org.julclang.ledger.TxOut;
 import org.julclang.testkit.ScriptContextTestBuilder;
-import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -35,6 +34,7 @@ import static org.julclang.state.processor.AikenBatchEvaluationTest.TO;
  * state is the one the Aiken transition {@code donate} computes for the ill-typed state, so only the validator's own
  * checks (its {@code expect current: State} first) can refuse. Whatever Aiken's validator accepts, JuLC's must accept.
  */
+@org.junit.jupiter.api.extension.ExtendWith(AikenRawContextGate.Ran.class)
 class AikenStateEvidenceBatchTest {
 
     static Map<String, Program> probes;
@@ -69,7 +69,7 @@ class AikenStateEvidenceBatchTest {
     void anIllTypedBatchInstanceState_isAcceptedByTheComposedAikenValidatorOnlyWhereJulcsAccepts() {
         Program j = AikenBatchEvaluationTest.julc, a = AikenBatchEvaluationTest.aiken;
         PlutusData honest = tx(START.data());
-        EvalResult hj = ValidatorTest.evaluate(j, honest), ha = ValidatorTest.evaluate(a, honest);
+        EvalResult hj = AikenRawContextGate.evaluate(j, honest), ha = AikenRawContextGate.evaluate(a, honest);
         assertTrue(hj.isSuccess() && ha.isSuccess(), "the honest batch: JuLC " + hj + " / Aiken " + ha);
         var t = new AikenStateEvidence.Tally();
         var divergences = new ArrayList<String>();
@@ -81,7 +81,7 @@ class AikenStateEvidenceBatchTest {
             boolean alone = AikenStateEvidence.call(probes, "donate", e.getValue(), cx) != null;
             if (alone) t.transitionAccepts++;
             PlutusData tx = tx(e.getValue());
-            boolean rj = ValidatorTest.evaluate(j, tx).isSuccess(), ra = ValidatorTest.evaluate(a, tx).isSuccess();
+            boolean rj = AikenRawContextGate.evaluate(j, tx).isSuccess(), ra = AikenRawContextGate.evaluate(a, tx).isSuccess();
             if (alone && !ra) t.refusedAtEntry++;
             if (!ra && !rj) t.bothRefuse++;
             else if (!ra) t.aikenRefusesOnly++;

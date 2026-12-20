@@ -27,7 +27,6 @@ import org.julclang.ledger.Value;
 import org.julclang.ledger.Voter;
 import org.julclang.processor.JulcAnnotationProcessor;
 import org.julclang.testkit.ScriptContextTestBuilder;
-import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -51,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * handler, refused before it), votes (every vote of the voter allowed, an abstention failing the handler), proposals
  * (the treasury cap), and the staked state address at create (I36).
  */
+@org.junit.jupiter.api.extension.ExtendWith(AikenRawContextGate.Ran.class)
 class AikenPurposesEvaluationTest {
 
     static final byte[] SCRIPT = AikenEvaluationOrderTest.fill(28, 0x5D);
@@ -134,7 +134,7 @@ class AikenPurposesEvaluationTest {
     }
 
     static EvalResult same(PlutusData ctx, boolean accepted) {
-        EvalResult j = ValidatorTest.evaluate(julc, PARAMS, ctx), a = ValidatorTest.evaluate(aiken, PARAMS, ctx);
+        EvalResult j = AikenRawContextGate.evaluate(julc, PARAMS, ctx), a = AikenRawContextGate.evaluate(aiken, PARAMS, ctx);
         AikenMutants.record(aiken, PARAMS, ctx);
         assertEquals(accepted, j.isSuccess(), "JuLC: " + j);
         assertEquals(accepted, a.isSuccess(), "Aiken: " + a);
@@ -388,7 +388,7 @@ class AikenPurposesEvaluationTest {
     // ------------------------------------------------------------------ D10: the instance's arms, each check alone
 
     static EvalResult sameWith(PlutusData params, PlutusData ctx, boolean accepted, String trace) {
-        EvalResult j = ValidatorTest.evaluate(julc, params, ctx), a = ValidatorTest.evaluate(aiken, params, ctx);
+        EvalResult j = AikenRawContextGate.evaluate(julc, params, ctx), a = AikenRawContextGate.evaluate(aiken, params, ctx);
         AikenMutants.record(aiken, params, ctx);
         assertEquals(accepted, j.isSuccess(), "JuLC: " + j);
         assertEquals(accepted, a.isSuccess(), "Aiken: " + a);
@@ -532,7 +532,7 @@ class AikenPurposesEvaluationTest {
         for (BigInteger amount : List.of(BigInteger.valueOf(-1), big.negate(), big.negate().subtract(BigInteger.ONE), big.shiftLeft(9).negate())) {
             for (long marker : new long[] {74, 75}) {
                 PlutusData ctx = withdrawal(PlutusData.constr(0, i(marker), PlutusData.integer(amount)), REWARDS, true, null, null);
-                EvalResult jr = ValidatorTest.evaluate(j, PARAMS, ctx), ar = ValidatorTest.evaluate(a, PARAMS, ctx);
+                EvalResult jr = AikenRawContextGate.evaluate(j, PARAMS, ctx), ar = AikenRawContextGate.evaluate(a, PARAMS, ctx);
                 assertFalse(jr.isSuccess(), "JuLC: " + jr);
                 assertFalse(ar.isSuccess(), "Aiken: " + ar);
                 assertEquals(jr.traces(), ar.traces(), amount + "/" + marker + ": " + ar);

@@ -19,7 +19,6 @@ import org.julclang.ledger.TxOutRef;
 import org.julclang.ledger.Value;
 import org.julclang.processor.JulcAnnotationProcessor;
 import org.julclang.testkit.ScriptContextTestBuilder;
-import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -39,6 +38,7 @@ import org.julclang.ledger.ScriptPurpose;
  * the folder holds, a move with its value to another desk that admits it, the folder's invariant, and its destroy; each
  * on the same contexts with the same verdict and traces.
  */
+@org.junit.jupiter.api.extension.ExtendWith(AikenRawContextGate.Ran.class)
 class AikenDeskEvaluationTest {
 
     static final byte[] POLICY = AikenEvaluationOrderTest.fill(28, 0x6D);
@@ -175,7 +175,7 @@ class AikenDeskEvaluationTest {
     }
 
     static EvalResult same(PlutusData ctx, boolean accepted) {
-        EvalResult j = ValidatorTest.evaluate(julc, ctx), a = ValidatorTest.evaluate(aiken, ctx);
+        EvalResult j = AikenRawContextGate.evaluate(julc, ctx), a = AikenRawContextGate.evaluate(aiken, ctx);
         AikenMutants.record(aiken, null, ctx);
         assertEquals(accepted, j.isSuccess(), "JuLC: " + j);
         assertEquals(accepted, a.isSuccess(), "Aiken: " + a);
@@ -476,7 +476,7 @@ class AikenDeskEvaluationTest {
         cases.put("Shred (owned destroy)", shred(0, -1, ALICE, IN));
         var lines = new java.util.ArrayList<String>();
         for (var e : cases.entrySet()) {
-            EvalResult j = ValidatorTest.evaluate(julcQuiet, e.getValue()), a = ValidatorTest.evaluate(aikenQuiet, e.getValue());
+            EvalResult j = AikenRawContextGate.evaluate(julcQuiet, e.getValue()), a = AikenRawContextGate.evaluate(aikenQuiet, e.getValue());
             assertTrue(j.isSuccess() && a.isSuccess(), e.getKey() + ": " + j + " / " + a);
             lines.add(String.format("| %s | %,d | %,d | %,d | %,d |", e.getKey(), j.budgetConsumed().cpuSteps(), j.budgetConsumed().memoryUnits(),
                     a.budgetConsumed().cpuSteps(), a.budgetConsumed().memoryUnits()));

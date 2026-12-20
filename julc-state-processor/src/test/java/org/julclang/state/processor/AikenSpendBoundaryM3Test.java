@@ -3,7 +3,6 @@ package org.julclang.state.processor;
 import org.julclang.core.PlutusData;
 import org.julclang.core.Program;
 import org.julclang.vm.EvalResult;
-import org.julclang.testkit.ValidatorTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -29,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * V20 (#238): a continuing or created output's inline datum field is read where JuLC's strict datumOk reads it.
  * Each vector checks equal verdicts and equal traces (traced builds).
  */
+@org.junit.jupiter.api.extension.ExtendWith(AikenRawContextGate.Ran.class)
 class AikenSpendBoundaryM3Test {
 
     @BeforeAll
@@ -131,7 +131,7 @@ class AikenSpendBoundaryM3Test {
     }
 
     static EvalResult eval(Program p, PlutusData params, PlutusData ctx) {
-        return params == null ? ValidatorTest.evaluate(p, ctx) : ValidatorTest.evaluate(p, params, ctx);
+        return params == null ? AikenRawContextGate.evaluate(p, ctx) : AikenRawContextGate.evaluate(p, params, ctx);
     }
 
     /** Both verdicts equal {@code accepted}, and the traces are equal. */
