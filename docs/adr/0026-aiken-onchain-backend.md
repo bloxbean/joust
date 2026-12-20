@@ -355,8 +355,9 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
      makes the condition false on every contract; killed with a context the ledger would refuse where the harness
      allows it; r6: never for a check D12 requires on any data, which rule 8 must kill), **BUILTIN** (a builtin fails on exactly the same inputs), **DEAD** (r5: dead **on every contract by
      construction of the generator or the support library**, for example masked by another generated check or
-     statement, or a tautology such as `paid([])` where the payouts are the literal `[]`). A DEAD entry also needs its
-     group mutant killed as in rule 3; where none can exist, the entry states why, and rule 7's reviewer confirms it.
+     statement, or a tautology such as `paid([])` where the payouts are the literal `[]`). A DEAD entry also needs rule 3's
+     per-member confirmation; the only exception is a check with no group at all (nothing masks it, as in a
+     tautology), which the entry states and rule 7's reviewer confirms.
      A check that is dead only because the listed contracts' own code masks it is **not** exempt: it needs a test-only
      contract without the mask, or the pair below, which then counts as the kind's rule-1 kill.
      A check masked by the contract's own code (an invariant that the transition always satisfies) is killed by a
@@ -375,15 +376,16 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
   7. **Independence.** The reviewer who confirms an equivalent, an exemption or a group is not the author of the check,
      the mutant or the entry, and the confirmation is recorded in the milestone's exit PR.
   8. **Raw-context differential** (r5; F34). For every arm's accepted fixture transaction, each element and field of
-     every list or map a helper reads, at least inputs, reference inputs, outputs, signatories, mint, withdrawals,
+     every list or map a helper or generated code reads, at least inputs, reference inputs, outputs, signatories, mint, withdrawals,
      certificates, redeemers, votes, proposal procedures and the datums map (r6; the covered lists are reported), is
      replaced by malformed data before and after the match, constructor tags in credentials, datums and
      addresses are put out of range, and value keys are reordered and repeated. Both validators evaluate each context.
      The gate: Aiken accepts ⇒ JuLC accepts; equal verdicts outside D12's refuse-more classes; a non-zero count per
      list and arm kind, reported per milestone. The mutation run (rules 1–4) includes rule 8's contexts among its
      vectors (r6).
-  9. **Static deny-list** (r5; F34). A test over the support library and the generated modules allows a stdlib
-     call that reads transaction data only through an **allow-list** (r6: inverted from a deny-list), each entry
+  9. **Static allow-list** (r5 as a deny-list; r6 inverted; F34). A test over every function of the support library's ledger-facing modules
+     (`instance`, `payout`, `value`, `ledger`, `auth`, `address`) and of the generated modules allows a stdlib call
+     only through an **allow-list** (r6: inverted from a deny-list), each entry
      citing the JuLC line that reads in the same way. Known early-exit or ordered readers (`list.any`/`all`/`find`/
      `has`/`count`/`at`/`is_empty`, `pairs.get_first`/`has_key`, `transaction.find_input`,
      `assets.tokens`/`quantity_of`/`lovelace_of`/`policies`, `dict.*`) are never on it unless such a citation holds,
@@ -415,7 +417,7 @@ engine itself is unaffected, since it never compiles validators.
 
 ### D12 (r3, rewritten in r4). Decisions made during implementation
 
-Scope: M1 and M2, decided in the reviews of #227–#242 (see "Open at r5" for what is not yet settled). Entries marked **(M3, provisional)** come from the M3 branches and
+Scope: M1 and M2, decided in the reviews of #227–#242 (see "Open at r5/r6" for what is not yet settled). Entries marked **(M3, provisional)** come from the M3 branches and
 are confirmed or withdrawn by the M3 review. Each decision was settled correctness-first: where safety and cost pulled
 apart, the check stayed and the cost was measured.
 
@@ -522,7 +524,7 @@ the interpreter and both validators refuse).
 | # | Invariant | Decisions | Checked by |
 |---|---|---|---|
 | I1 | **Wire identity.** For every type of a contract, the Aiken validator decodes and produces exactly the Plutus data the Java lowering, the runtime and the JS codec use (ADR-0018 D5, the ABI manifest) | D2, D3 | the static blueprint-vs-description check over every type; every leg runs the generated client's data |
-| I2 | **Acceptance parity.** On well-typed data (every scenario, attack, differential and fuzz vector), the Aiken validator's verdict equals the JuLC validator's and the interpreters'. On arbitrary data, the Aiken validator accepts only what the JuLC validator accepts | D3, D10, D12 | verdict equality in `examples:dsl-aiken`, the Aiken leg of `FourWay`/`FiveWayFuzzTest`; ill-typed fuzz vectors; the raw-context differential and the static deny-list (D10 rules 8, 9; r5) |
+| I2 | **Acceptance parity.** On well-typed data (every scenario, attack, differential and fuzz vector), the Aiken validator's verdict equals the JuLC validator's and the interpreters'. On arbitrary data, the Aiken validator accepts only what the JuLC validator accepts | D3, D10, D12 | verdict equality in `examples:dsl-aiken`, the Aiken leg of `FourWay`/`FiveWayFuzzTest`; ill-typed fuzz vectors; the raw-context differential and the static allow-list (D10 rules 8, 9; r5) |
 | I3 | **Check-list parity.** The checks the Aiken validator emits per arm equal, as a set, the checks `ValidatorGenerator` records for that arm; an identifier with no Aiken twin fails the build (no silent drop) | D3a, D9 | set equality over every example and fuzzed contract; the component-classification test; no unexplained surviving mutant (D10) |
 | I4 | **Pinned and reproducible.** The build makes no network access; it runs only the pinned compiler with the vendored stdlib (tree-hash-checked), with `--deny` and the trace level recorded; equal inputs give equal script hashes on any machine | D5 | a clean-directory build twice compared; an offline build test; recorded fixture hashes |
 | I5 | **One script per contract.** Under `aiken`, the runtime class path and the toolchain output hold exactly one script per `.jsc` contract, the Aiken one, in JuLC's hand-off schema; JuLC's validator for it is neither compiled nor shipped | D3, D6 | `checkPlutusResources`; a test that loads the script through `ValidatorScripts` and compares with `plutus.json`, for a contract with and without `@Params` (loaded with and without params) |
@@ -595,7 +597,7 @@ the interpreter and both validators refuse).
 Each milestone is one or more stacked PRs. **Common exit gates** (every milestone, for every contract it lists):
 the contract builds under `aiken`; verdict equality and equal attack and vector counts on both scripts (D10); no
 unexplained surviving mutant and no pending list (D10, r4); the raw-context differential and the static
-deny-list (D10 rules 8, 9; r5); check-list set equality (I3); the static wire check (I1); no skipped Aiken leg under
+allow-list (D10 rules 8, 9; r5); check-list set equality (I3); the static wire check (I1); no skipped Aiken leg under
 `-Pjoust.aiken.required=true`; a DevKit run per feature family ported; the size and budget table on both backends;
 I4–I9 for the contracts listed; the reviews the project requires.
 
@@ -718,3 +720,6 @@ original, check by check, in the PR that ports it.
   proposals, datums map named; coverage reported); rule 9 inverted to an allow-list of stdlib readers. F40 → mutation
   includes rule 8's contexts; LEDGER excludes any-data checks; REDECODE's vector stated; the contract-masked rule moved
   next to DEAD; the eager wording restored; closing conditions on the open list.
+- **r6a** (2026-12-20; P3 wording from the approving review of `00690eda`, F41): DEAD's single exception stated
+  once; rule 9 named the static allow-list everywhere and scoped by module; rule 8 covers generated code too; D12's
+  pointer to "Open at r5/r6".
