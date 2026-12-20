@@ -198,6 +198,15 @@ class JscV2M2bFourWayTest {
         assertEquals(List.of(), f.javaDiffs.stream().filter(d -> !d.contains("the Java example accepts, the port refuses")).toList());
         // The init's 27-byte council key and (ADR-0026 M2) close's 27-byte payee: examples/treasury checks neither key.
         assertEquals(2, f.javaDiffs.size(), f.javaDiffs.toString());
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        // pay(bob, -1): the range require refuses it too (pay-Treasury-pay); close(bob) with the state input holding -5 ADA, a
+        // context only the harness builds (pay-Treasury-close).
+        assertEquals("refused", f.as(List.of(A, B), null).check("pay", council, List.of(Bytes.of(BOB), n(-1)), at(A, 0, 500_000_000), A));
+        assertTrue(f.lastRefusal.endsWith(":amount out of range"), f.lastRefusal);
+        assertEquals("refused", f.as(List.of(B, C), null).check("close", council, List.of(Bytes.of(BOB)), at(B, 0, -5_000_000), B));
+        assertEquals("domain:pay", f.lastRefusal);
+        f.as(null, null);
         report(f);
     }
 
@@ -274,6 +283,14 @@ class JscV2M2bFourWayTest {
         f.as(List.of(A), List.of(KEEPER_SCRIPT)).mutants("stamp", scripted, List.of(), at(A, 0, 0), A);
         f.mutants("audit", council(keyCred(KEEPER), keys(A, B), 1, ada(20)), List.of(), null, AUDITOR);
         f.mutants("close", s, List.of(), at(OWNER, 0, minAda + 3_000_000), OWNER);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        // spend([bob], -1 ADA): the redeemer's amount, unguarded (pay-Council-spend); close with -5 ADA (pay-Council-close).
+        assertEquals("refused", f.as(List.of(K1, K3), null).check("spend", s, List.of(keys(BOB), ada(-1)), at(K1, 0, 100_000_000), K1));
+        assertEquals("domain:pay", f.lastRefusal);
+        f.as(null, null);
+        assertEquals("refused", f.check("close", s, List.of(), at(OWNER, 0, -5_000_000), OWNER));
+        assertEquals("domain:pay", f.lastRefusal);
         report(f);
     }
 

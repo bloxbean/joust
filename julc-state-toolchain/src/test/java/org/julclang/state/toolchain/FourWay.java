@@ -193,7 +193,7 @@ final class FourWay {
         var spec = (org.julclang.state.runtime.ContractSpec) load(pkg + "." + name + "Client").getField("SPEC").get(null);
         this.spec = spec;
         this.harness = (StateHarness<Object>) (params == null ? StateHarness.of(spec) : StateHarness.of(spec, java(params)));
-        harness.unpaidNegativePayouts(MUTATION_RUN);
+        harness.unpaidNegativePayouts(MUTATION_RUN).unsentNegativeSends(MUTATION_RUN);
         this.events = interp.methods().keySet().stream().anyMatch(interp::carriesEvents);
         this.bigMaps = interp.bigMaps();
         contents.put(HEX.formatHex(Mpf.emptyRoot()), Map.of());
@@ -237,13 +237,13 @@ final class FourWay {
         }
         var mutant = (org.julclang.state.runtime.ContractSpec) org.julclang.state.runtime.ContractSpec.class.getDeclaredConstructor(types).newInstance(vals);
         harness = (StateHarness<Object>) (params == null ? StateHarness.of(mutant) : StateHarness.of(mutant, java(params)));
-        harness.unpaidNegativePayouts(MUTATION_RUN);
+        harness.unpaidNegativePayouts(MUTATION_RUN).unsentNegativeSends(MUTATION_RUN);
     }
 
     /**
      * Set by {@link AikenLegMutants} alone (ADR-0026 D10): every harness made here then leaves a negative payout unpaid
-     * ({@link StateHarness#unpaidNegativePayouts}), so a mutant's would-be transaction that pays a negative amount reaches the
-     * validators instead of the ledger rule. Every other run keeps the harness's default.
+     * ({@link StateHarness#unpaidNegativePayouts}) and a negative send unsent ({@link StateHarness#unsentNegativeSends}), so a
+     * mutant's would-be transaction that pays or sends a negative amount reaches the validators instead of the ledger rule. Every other run keeps the harness's default.
      */
     static volatile boolean MUTATION_RUN = false;
 
@@ -278,7 +278,7 @@ final class FourWay {
             }
             var applied = (org.julclang.state.runtime.ContractSpec) org.julclang.state.runtime.ContractSpec.class.getDeclaredConstructor(types).newInstance(vals);
             harness = (StateHarness<Object>) StateHarness.of(applied, raw);
-            harness.unpaidNegativePayouts(MUTATION_RUN);
+            harness.unpaidNegativePayouts(MUTATION_RUN).unsentNegativeSends(MUTATION_RUN);
             rawParams = raw;
             AikenLeg.attach(this);
             return body.call();

@@ -194,6 +194,10 @@ class JscV2M2cFourWayTest {
         assertEquals(2, f.javaDiffs.size(), f.javaDiffs.toString());
         assertTrue(f.javaDiffs.get(0).contains("the Java example accepts, the port refuses"), f.javaDiffs.toString());
         JsLeg.check(f);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        assertEquals("refused", f.check("close", shop, List.of(), at(fill(0x0A), 0, -5_000_000), fill(0x0A)));   // pay-Kiosk-close
+        assertEquals("domain:pay", f.lastRefusal);
         report(f);
     }
 
@@ -224,6 +228,10 @@ class JscV2M2cFourWayTest {
         f.mutants("handOver", pot, List.of(Bytes.of(BUYER)), null, fill(0x0A));
         assertEquals(List.of(), f.javaDiffs, "the port and examples/fees' Pot agree on every vector");
         JsLeg.check(f);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        assertEquals("refused", f.check("close", pot, List.of(), at(fill(0x0A), 0, -5_000_000), fill(0x0A)));   // pay-Pot-close
+        assertEquals("domain:pay", f.lastRefusal);
         report(f);
     }
 
@@ -250,6 +258,10 @@ class JscV2M2cFourWayTest {
         f.mutants("sell", stall, List.of(ada(10)), at(BUYER, 10_000_000, 0), BUYER);
         assertEquals(List.of(), f.javaDiffs, "the port and examples/fees' Stall agree on every vector");
         JsLeg.check(f);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        assertEquals("refused", f.check("close", stall, List.of(), at(fill(0x0A), 0, -5_000_000), fill(0x0A)));   // pay-Stall-close
+        assertEquals("domain:pay", f.lastRefusal);
         report(f);
     }
 
@@ -309,6 +321,17 @@ class JscV2M2cFourWayTest {
         f.mutants("claim", credited, List.of(), funds(f, at(A, 0, 6_000_000), ValueV.NONE, taken), A);
         f.mutants("close", credited, List.of(), funds(f, at(fill(0x0A), 0, 8_000_000), ValueV.NONE, taken), fill(0x0A));
         JsLeg.check(f);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        // claim of a credit of -5 ADA: the require refuses it too (pay-Tips-claim); close with -5 ADA (pay-Tips-close); close of a
+        // taken value with a negative quantity (send-Tips-close).
+        assertEquals("refused", f.check("claim", tips(map(Bytes.of(A), ada(-5)), ValueV.NONE, Opt.NONE), List.of(), funds(f, at(A, 0, 6_000_000), ValueV.NONE, ValueV.NONE), A));
+        assertTrue(f.lastRefusal.endsWith(":no credit"), f.lastRefusal);
+        assertEquals("refused", f.check("close", empty, List.of(), funds(f, at(fill(0x0A), 0, -5_000_000), ValueV.NONE, ValueV.NONE), fill(0x0A)));
+        assertEquals("domain:pay", f.lastRefusal);
+        assertEquals("refused", f.check("close", tips(MapV.EMPTY, vv(TOKEN_POLICY, N01, n(-1)), Opt.NONE), List.of(),
+                funds(f, at(fill(0x0A), 0, 2_000_000), ValueV.NONE, ValueV.NONE), fill(0x0A)));
+        assertEquals("domain:send", f.lastRefusal);
         report(f);
     }
 
@@ -372,6 +395,17 @@ class JscV2M2cFourWayTest {
                 BUYER);
         f.mutants("refund", s, List.of(Bytes.of(A), ada(2), true), funds(f, at(fill(0x0A), 0, 10_000_000), ValueV.NONE, ValueV.NONE), fill(0x0A));
         JsLeg.check(f);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        // close with -5 ADA (pay-Tipper-close); refund(a, -1): the range require refuses it too (send-Tipper-refund); a tip
+        // offered lovelace beside its tokens, which it does not accept (funds-Tipper-tip).
+        assertEquals("refused", f.check("close", s, List.of(), at(fill(0x0A), 0, -5_000_000), fill(0x0A)));
+        assertEquals("domain:pay", f.lastRefusal);
+        assertEquals("refused", f.check("refund", s, List.of(Bytes.of(A), n(-1), false), funds(f, at(fill(0x0A), 0, 10_000_000), ValueV.NONE, ValueV.NONE), fill(0x0A)));
+        assertTrue(f.lastRefusal.endsWith(":refund out of range"), f.lastRefusal);
+        assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("0102"), ada(3)),
+                jar(funds(f, at(BUYER, 3_000_000, 5_000_000), vv(new byte[0], new byte[0], n(5), TOKEN_POLICY, N01, n(1)), ValueV.NONE), jarState), BUYER));
+        assertEquals("domain:accepted", f.lastRefusal);
         report(f);
     }
 
@@ -494,6 +528,10 @@ class JscV2M2cFourWayTest {
         f.mutants("set", INBOX, List.of(true, Opt.some(n(4)), rec("Bonus", n(2))), null, fill(0x0A));
         f.mutants("keyed", INBOX, List.of(), deposits(f, at(BUYER, 0, 0), new DepositV(lovelace(1_000_000), Bytes.of(A))), BUYER);
         JsLeg.check(f);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        assertEquals("refused", f.check("close", INBOX, List.of(), at(fill(0x0A), 0, -5_000_000), fill(0x0A)));   // pay-Inbox-close
+        assertEquals("domain:pay", f.lastRefusal);
         report(f);
     }
     // ------------------------------------------------------------------ Stash: params checked at init (review r3, C7)

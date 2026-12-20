@@ -135,6 +135,23 @@ final class AikenLeg {
         }
     }
 
+    /** Whether every quantity of every input's and output's value in {@code context} is non-negative (as the ledger requires). */
+    static boolean ledgerQuantities(PlutusData context) {
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
+        var outs = new ArrayList<PlutusData>();
+        for (PlutusData in : ((PlutusData.ListData) info.fields().get(0)).items()) outs.add(((PlutusData.ConstrData) in).fields().get(1));
+        outs.addAll(((PlutusData.ListData) info.fields().get(2)).items());
+        for (PlutusData o : outs) {
+            var value = (PlutusData.MapData) ((PlutusData.ConstrData) o).fields().get(1);
+            for (var policy : value.entries()) {
+                for (var q : ((PlutusData.MapData) policy.value()).entries()) {
+                    if (((PlutusData.IntData) q.value()).value().signum() < 0) return false;
+                }
+            }
+        }
+        return true;
+    }
+
     /** Group confirmation (rule 3): each unconfirmed member's "all but" script evaluated on a group kill vector. */
     private static void confirm(Mutant mutant, ContractSpec<?> spec, Object params, java.util.function.Function<byte[], PlutusData> context,
                                 String vector) {
@@ -438,7 +455,7 @@ final class AikenLeg {
                         mutant.traces().add(contract + " " + key + ": Aiken traces " + at + ", JuLC " + jt + " (Aiken's traces: " + a.traces() + ")");
                     }
                 }
-                if (RAW && j.isSuccess() && mutant.scripts().containsKey(contract)) {
+                if (RAW && j.isSuccess() && mutant.scripts().containsKey(contract) && ledgerQuantities(julcContext)) {
                     String arm = arm(contract, key, julcContext);
                     Program jp = f.harness.program();
                     var spec = f.spec;
@@ -447,11 +464,14 @@ final class AikenLeg {
                 return;
             }
             String call = CALL.get();
-            if (call != null && a.isSuccess() && j.isSuccess() && (key.startsWith("SPEND") || key.startsWith("MINT"))) {
+            // Rule 8's bases and the budget inputs are contexts the ledger could hold: never one whose inputs or outputs carry
+            // a negative quantity (#234 V208: a harness-only vector's burn, accepted by the policy while its spend is refused).
+            boolean ledger = ledgerQuantities(julcContext);
+            if (ledger && call != null && a.isSuccess() && j.isSuccess() && (key.startsWith("SPEND") || key.startsWith("MINT"))) {
                 BUDGETS.putIfAbsent(call + " (" + key.replaceAll(" .*", "") + ")", new long[]{j.budgetConsumed().cpuSteps(),
                         a.budgetConsumed().cpuSteps(), j.budgetConsumed().memoryUnits(), a.budgetConsumed().memoryUnits()});
             }
-            if (RAW && a.isSuccess() && j.isSuccess()) {
+            if (RAW && ledger && a.isSuccess() && j.isSuccess()) {
                 String arm = arm(contract, key, julcContext);
                 if (RAW_DONE.add(arm)) raw(contract, arm, aiken, built, f.harness.program(), julcContext, julcPolicy, null, f.spec, params);
             }

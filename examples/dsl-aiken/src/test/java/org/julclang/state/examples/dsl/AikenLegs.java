@@ -216,6 +216,23 @@ public final class AikenLegs {
         return contract + " " + key.replaceAll(" .*", "") + " " + (r instanceof PlutusData.ConstrData c ? "#" + c.tag() : "?");
     }
 
+    /** Whether every quantity of every input's and output's value in {@code context} is non-negative (as the ledger requires). */
+    static boolean ledgerQuantities(PlutusData context) {
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
+        var outs = new java.util.ArrayList<PlutusData>();
+        for (PlutusData in : ((PlutusData.ListData) info.fields().get(0)).items()) outs.add(((PlutusData.ConstrData) in).fields().get(1));
+        outs.addAll(((PlutusData.ListData) info.fields().get(2)).items());
+        for (PlutusData o : outs) {
+            var value = (PlutusData.MapData) ((PlutusData.ConstrData) o).fields().get(1);
+            for (var policy : value.entries()) {
+                for (var q : ((PlutusData.MapData) policy.value()).entries()) {
+                    if (((PlutusData.IntData) q.value()).value().signum() < 0) return false;
+                }
+            }
+        }
+        return true;
+    }
+
     /** D12's refuse-more classes an edit can reach: the own state's or a read state's datum decoded at entry. */
     static String refuseMoreClass(RawContexts.Variant v, PlutusData context) {
         var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag 3|field replaced by .*)$").matcher(v.name());
@@ -340,7 +357,9 @@ public final class AikenLegs {
             if (sink == null) RUNS.add(run);
             else sink.runs().add(run);
             PlutusData julcContext = ScriptContexts.retargetWithRuntime(aikenContext, aikenPolicy, julc.policy());
-            if (RAW && j.isSuccess() && (sink == null ? a.isSuccess() : mutant.contract().equals(contract))) {
+            // Rule 8's base is an arm's first accepted context the ledger could hold: never one whose inputs or outputs carry a
+            // negative quantity (#234 V208: a harness-only vector's burn, accepted by the policy while its spend is refused).
+            if (RAW && j.isSuccess() && (sink == null ? a.isSuccess() : mutant.contract().equals(contract)) && ledgerQuantities(julcContext)) {
                 String arm = arm(contract, key, julcContext);
                 if (sink == null ? RAW_DONE.add(arm) : sink.rawDone().add(arm)) {
                     Runnable r = () -> raw(contract, arm, run.call(), julc, julcContext, aiken.program(), aikenPolicy, aikenContext, spec, params, sink, mutant);

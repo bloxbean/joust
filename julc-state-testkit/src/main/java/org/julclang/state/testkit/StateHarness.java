@@ -429,6 +429,28 @@ public final class StateHarness<S> {
         return this;
     }
 
+    private boolean unsentNegativeSends = false;
+
+    /**
+     * Off by default, and nothing but a mutation or parity test should turn it on (ADR-0026 D10 rule 3, #234 V208: the send
+     * groups). The sends' twin of {@link #unpaidNegativePayouts}: on, a send whose value holds a negative quantity gets no
+     * output (the continuing output keeps what it would have sent), so a would-be transaction of a mutant whose
+     * {@code #send} checks are gone stays one the ledger accepts and the validators decide it (the settle's
+     * {@code method_value} refuses a non-positive quantity) instead of the ledger rule. Off (the default), every send gets
+     * its output and {@link #evaluate} refuses a negative one as the ledger does ({@link #ledgerProblem}).
+     */
+    public StateHarness<S> unsentNegativeSends(boolean on) {
+        this.unsentNegativeSends = on;
+        return this;
+    }
+
+    private static boolean negative(Value v) {
+        for (var p : org.julclang.state.api.Assets.read(v).values()) {
+            for (BigInteger q : p.values()) if (q.signum() < 0) return true;
+        }
+        return false;
+    }
+
     private TransitionCoverage coverage;
 
     /** Record subsequent evaluations against this validator's declared transitions. */
@@ -808,6 +830,7 @@ public final class StateHarness<S> {
         if (!t.sends().isEmpty()) {
             tx.outputClaims = new ArrayList<>();
             for (var snd : t.sends()) {
+                if (unsentNegativeSends && negative(snd.value())) continue;   // opt-in only: see unsentNegativeSends(boolean)
                 tx.outputs.add(new TxOut(snd.to(), snd.value(), snd.datum(), Optional.empty()));
                 tx.sendOutputs.add(tx.outputs.size() - 1);
                 tx.outputClaims.add(new org.julclang.state.api.OutputClaim(BigInteger.valueOf(tx.outputs.size() - 1), h.ref()));

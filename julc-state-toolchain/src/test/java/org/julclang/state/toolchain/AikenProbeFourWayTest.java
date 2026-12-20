@@ -134,6 +134,9 @@ class AikenProbeFourWayTest {
         ok(f.check("take", s, List.of(p, q, A, B, n(0)), with(f, CALLER, 0, 0, offered, none), CALLER));
         refused(f, "take", s, List.of(p, q, A, B, n(1)), with(f, CALLER, 0, 0, offered, none), CALLER, "domain:accept");
         refused(f, "take", s, List.of(p, q, A, B, n(-1)), with(f, CALLER, 0, 0, offered, none), CALLER, "domain:accept");
+        // ADR-0026 r14 (#234 V208): offered less than the two accepts, refused by take's #funds check alone and by the settle
+        // alone (group funds-Settle-take).
+        refused(f, "take", s, List.of(p, q, A, B, n(0)), with(f, CALLER, 0, 0, vv(P, A, n(1)), none), CALLER, "domain:accepted");
 
         // One accept: #accept (a negative quantity) and #funds, value.same's (offered nothing), each with the settle (groups
         // settle-take1 and same-take1).

@@ -262,6 +262,16 @@ class JscV2M1cFourWayTest {
         f.mutants("claim", campaign(PAST, 15_000_000, 15_000_000, two), List.of(), at(OWNER, 0, 15_000_000 + minAda), OWNER);
         f.mutants("close", campaign(PAST, 15_000_000, 0, MapV.EMPTY), List.of(), at(OWNER, 0, minAda), OWNER);
         javaDiffers(f);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        // refund of a backer recorded with -5 ADA (pay-Crowdfund-refund); claim and close with the state input holding -5 ADA,
+        // a context only the harness builds (pay-Crowdfund-claim, pay-Crowdfund-close).
+        assertEquals("refused", f.check("refund", campaign(PAST, 100_000_000, 0, map(b(ANN_CF), ada(-5))), List.of(), at(ANN_CF, 0, 0), ANN_CF));
+        assertEquals("domain:pay", f.lastRefusal);
+        assertEquals("refused", f.check("claim", campaign(PAST, 15_000_000, 15_000_000, two), List.of(), at(OWNER, 0, -5_000_000), OWNER));
+        assertEquals("domain:pay", f.lastRefusal);
+        assertEquals("refused", f.check("close", campaign(PAST, 15_000_000, 0, MapV.EMPTY), List.of(), at(OWNER, 0, -5_000_000), OWNER));
+        assertEquals("domain:pay", f.lastRefusal);
         report(f);
     }
 
