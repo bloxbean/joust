@@ -567,6 +567,13 @@ class JscV2AikenEmitterTest {
             assertEquals(!apiPackage, f.contains("rename it, or build with onchain = julc"), f);
             assertDoesNotThrow(() -> JscV2.lower(src, c[1] + ".jsc"), "the JuLC lowering of " + c[0] + "." + c[1]);
         }
+        // #230 r7 D37: located by the parser, not by a search of the text: a comment may sit between `contract` and the name.
+        String commented = counter2As("x", "org").replaceFirst("contract org", "contract // a comment\n  org");
+        assertTrue(commented.contains("contract // a comment\n  org"), commented);
+        var located = assertThrows(org.julclang.state.dsl.JscException.class, () -> JscV2.lowerAiken(commented, "org.jsc"));
+        assertTrue(located.format("org.jsc").startsWith("org.jsc:5:1: error[JSC1400]: a contract named x.org cannot be built"),
+                located.format("org.jsc"));
+        assertDoesNotThrow(() -> JscV2.lowerAiken(commented.replace("  org", "  orgs"), "orgs.jsc"));
         // Names that only resemble them build (their marked Java compiling is julc-state-processor's OnchainBindingTest).
         for (String[] c : new String[][]{{"ex", "orgs"}, {"org.foo", "Counter2"}, {"org.julclang", "Api"}, {"x.org", "state"}}) {
             assertDoesNotThrow(() -> JscV2.lowerAiken(counter2As(c[0], c[1]), c[1] + ".jsc"), c[0] + "." + c[1]);

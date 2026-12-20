@@ -124,12 +124,14 @@ final class AikenGate {
         String annotation = JscV2.ONCHAIN_BINDING, first = annotation.substring(0, annotation.indexOf('.'));
         String qualified = p.pkg() == null || p.pkg().isEmpty() ? p.name() : p.pkg() + "." + p.name();
         if (!p.name().equals(first) && !annotation.equals(qualified) && !annotation.startsWith(qualified + ".")) return;
+        // The contract declaration's position, as the parser records it (#230 r7 D37: a comment between `contract` and the
+        // name is legal, so the source text is not searched); 1:1 only if the file no longer parses on its own.
         Pos at = new Pos(1, 1);
-        var m = java.util.regex.Pattern.compile("(?m)^([ \\t]*)contract\\s+" + java.util.regex.Pattern.quote(p.name()) + "\\b").matcher(source);
-        if (m.find()) {
-            int line = 1;
-            for (int i = 0; i < m.start(); i++) if (source.charAt(i) == '\n') line++;
-            at = new Pos(line, m.group(1).length() + 1);
+        try {
+            Syntax.File file = Parser.parse(source);
+            if (file.contract() != null && file.contract().pos() != null) at = file.contract().pos();
+        } catch (JscException unexpected) {
+            // checked already; keep 1:1
         }
         // A class named like one of the API's packages clashes with it under either backend (the JuLC lowering imports from
         // them too): only renaming helps there.

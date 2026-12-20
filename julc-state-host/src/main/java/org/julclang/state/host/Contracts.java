@@ -83,8 +83,9 @@ record Contracts(Map<String, Contract> all) {
             var client = Class.forName(name + "Client", false, loader);
             var spec = (ContractSpec<?>) client.getField("SPEC").get(null);
             // For @Params the snapshot contains the template only. Never advertise its hash as a deployment policy.
-            var script = com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder()
-                    .cborHex(ValidatorScripts.output(spec.validatorClass()).cborHex()).build();
+            // The script is read through the runtime's checked operation (ADR-0026 D3a layer 1, #230 r7 D31): an Aiken
+            // contract's only when its build's pin vouches for it, so the catalogue never advertises another script.
+            var script = org.julclang.state.runtime.StateContractHandle.unappliedScript(spec);
             String hash = HexFormat.of().formatHex(script.getScriptHash());
             String code = x.has("params") ? "params" : null;
             var adapter = code == null ? ServedContract.of(client) : null;
