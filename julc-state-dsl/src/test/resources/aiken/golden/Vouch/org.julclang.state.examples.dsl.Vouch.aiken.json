@@ -1,0 +1,45 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "org.julclang.state.examples.dsl.Vouch",
+  "source": "Vouch.jsc",
+  "module": "org/julclang/state/examples/dsl/vouch",
+  "modules": {"types": "org/julclang/state/examples/dsl/vouch/types", "transitions": "org/julclang/state/examples/dsl/vouch/transitions"},
+  "files": {"types.ak": "a1763be9284287f6116dacbf9e969f8363b1aac3c11b28224e6c3bdfa7addd81", "transitions.ak": "e5024d45dcf97222f334709c0b77739e43ee83790dfc5ee3f34bdd8dec4c02df"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "JulcList<byte[]>": "List<ByteArray>",
+    "Vouch.Card": "Card",
+    "Vouch.Config": "Config",
+    "Vouch.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "host", "aiken": "host", "type": "ByteArray"}, {"name": "vouches", "aiken": "vouches", "type": "Int"}],
+    "Card": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "vouched", "aiken": "vouched", "type": "Int"}],
+    "Config": [{"name": "keys", "aiken": "keys", "type": "List<ByteArray>"}, {"name": "threshold", "aiken": "threshold", "type": "Int"}]
+  },
+  "params": {"java": "Vouch.Config", "type": "Config"},
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "Vouch.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Vouch.State", "type": "State"}},
+    {"method": "make", "kind": "ownedInit", "function": "make",
+     "params": [{"java": "v", "javaType": "Vouch.State", "aiken": "_v", "type": "State", "role": "shared"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Vouch.Card", "type": "Card"}},
+    {"method": "endorse", "kind": "ownedAction", "function": "endorse",
+     "params": [{"java": "s__", "javaType": "Vouch.Card", "aiken": "state", "type": "Card", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Vouch.Card", "type": "Card"}},
+    {"method": "tear", "kind": "ownedDestroy", "function": "tear",
+     "params": [{"java": "s__", "javaType": "Vouch.Card", "aiken": "state", "type": "Card", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [],
+  "foreign": [],
+  "owned": [{"java": "Vouch.Card", "type": "Card"}]
+}

@@ -15,7 +15,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * ADR-0026 D9 (M1, M2): the Aiken backend's gate. Every feature outside M1 and M2 is refused with JSC1400 at its site,
+ * ADR-0026 D9 (M1 to M3): the Aiken backend's gate. Every feature outside M1 to M3 is refused with JSC1400 at its site,
  * naming the milestone that ports it; a {@code java:} import is JSC1402; nothing is ever built with JuLC instead (I7).
  */
 class JscV2AikenGateTest {
@@ -28,28 +28,21 @@ class JscV2AikenGateTest {
     }
 
     /**
-     * The examples outside M1 and M2, each refused at the first feature the gate meets (file:line:col, the feature, the
-     * milestone). Shop is M2's in ADR-0026 §8 but imports a {@code .jsc} library: it moves to M4 with that feature.
+     * The examples outside M1 to M3, each refused at the first feature the gate meets (file:line:col, the feature, the
+     * milestone). Shop is M2's in ADR-0026 §8 but imports a {@code .jsc} library: it moves to M4 with that feature. M3
+     * ports owned objects, migration, the purposes, batched actions and keyed objects: its examples are built (the
+     * emitter test's M3 list), TwinReader too (Twin's owned objects are ported).
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "Armory.jsc     | 11:9  | an owned type (Vault)                        | M3",
+            // M3 ports Armory's owned type: its BigMap is M4's.
+            "Armory.jsc     | 11:9  | a BigMap (BigMap<Bytes, Int>)                | M4",
             "Bounds.jsc     | 9:1   | a BigMap (BigMap<Bytes, Int>)                | M4",
-            "CounterV1.jsc  | 23:3  | the modifier migrates (on upgrade)           | M3",
-            "CounterV2.jsc  | 16:3  | init migrate (migrate)                       | M3",
             "fees.jsc       | 1:1   | a .jsc library                               | M4",
             "Shop.jsc       | 1:1   | importing a .jsc library (fees.jsc)          | M4",
-            "Ferry.jsc      | 18:9  | an owned type (Pass)                         | M3",
-            "Guardrail.jsc  | 19:3  | a propose handler (rail)                     | M3",
-            "Jar.jsc        | 13:3  | the modifier batched (on tip)                | M3",
-            "Mixed.jsc      | 13:9  | a keyed owned type (Slot)                    | M3",
-            "StakedQueue.jsc| 8:1   | the contract option stakeSelf                | M3",
-            "Steward.jsc    | 27:3  | a withdraw handler (take)                    | M3",
             "Token.jsc      | 7:1   | a BigMap (BigMap<Key, Int>)                  | M4",
-            // #236 r1: a contract importing a contract the backend refuses (Twin: owned objects) is refused at the import.
-            "TwinReader.jsc | 4:1   | the imported contract Twin is not supported  | M3",
     })
-    void featuresOutsideM2AreRefusedAtTheirSite(String file, String at, String feature, String milestone) {
+    void featuresOutsideM3AreRefusedAtTheirSite(String file, String at, String feature, String milestone) {
         var e = refusal(file);
         assertEquals("JSC1400", e.code, e.format(file));
         String f = e.format(file);
@@ -442,6 +435,7 @@ class JscV2AikenGateTest {
             assertTrue(x.code.startsWith("JSC14"), x.format(file));
             refused++;
         }
-        assertTrue(refused > 40, "refused: " + refused);
+        // M3: what is left is M4's (BigMaps, .jsc libraries) and expMod.
+        assertTrue(refused >= 13, "refused: " + refused);
     }
 }

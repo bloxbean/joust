@@ -1,0 +1,47 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.TwinReader",
+  "source": "TwinReader.jsc",
+  "module": "org/julclang/state/examples/dsl/twin_reader",
+  "modules": {"types": "org/julclang/state/examples/dsl/twin_reader/types", "transitions": "org/julclang/state/examples/dsl/twin_reader/transitions"},
+  "files": {"types.ak": "85173d318a212ee0c280ad221561f961b17dc1105c21149fca7db0accd57048d", "transitions.ak": "2b3352a4b62ae4ffdd88d6579e211b9b065a0761c3ced1509996e0ed8ecf0b06"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "ForeignInstance": "ForeignInstance",
+    "JulcList<Payout>": "List<Payout>",
+    "Twin.Inner": "Twin_Inner",
+    "Twin.O": "Twin_O",
+    "Twin.State": "Twin_State",
+    "TwinReader.Config": "Config",
+    "TwinReader.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "ForeignInstance": "joust/funds", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "host", "aiken": "host", "type": "ByteArray"}, {"name": "seen", "aiken": "seen", "type": "Int"}],
+    "Config": [{"name": "twin", "aiken": "twin", "type": "ForeignInstance"}],
+    "Twin_State": [{"name": "tag", "aiken": "tag", "type": "ByteArray"}, {"name": "inner", "aiken": "inner", "type": "Twin_Inner"}],
+    "Twin_Inner": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "n", "aiken": "n", "type": "Int"}],
+    "Twin_O": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "n", "aiken": "n", "type": "Int"}]
+  },
+  "params": {"java": "TwinReader.Config", "type": "Config"},
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "TwinReader.Config", "aiken": "_params", "type": "Config", "role": "params"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "TwinReader.State", "type": "State"}},
+    {"method": "look", "kind": "action", "function": "look",
+     "params": [{"java": "s__", "javaType": "TwinReader.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "params__", "javaType": "TwinReader.Config", "aiken": "_params", "type": "Config", "role": "params"}, {"java": "t", "javaType": "Twin.State", "aiken": "t", "type": "Twin_State", "role": "reads", "reads": "twin", "contract": "Twin"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "TwinReader.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "TwinReader.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [],
+  "foreign": [
+    {"contract": "Twin", "fqcn": "org.julclang.state.examples.dsl.Twin", "state": "Twin_State"}
+  ]
+}

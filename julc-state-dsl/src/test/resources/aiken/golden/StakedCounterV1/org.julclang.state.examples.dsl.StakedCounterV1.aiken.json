@@ -1,0 +1,52 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "org.julclang.state.examples.dsl.StakedCounterV1",
+  "source": "StakedCounterV1.jsc",
+  "module": "org/julclang/state/examples/dsl/staked_counter_v1",
+  "modules": {"types": "org/julclang/state/examples/dsl/staked_counter_v1/types", "transitions": "org/julclang/state/examples/dsl/staked_counter_v1/transitions"},
+  "files": {"types.ak": "7aaf28adcfea1318ce08ab9ca2068742c0198284353b6d0aba15a2bff0cf8296", "transitions.ak": "635dc56d017efc364d235dad16d5121cd9c1b681006ad50c4f9b05c6f22ebea1"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "JulcList<Send>": "List<Send>",
+    "JulcList<byte[]>": "List<ByteArray>",
+    "StakedCounterV1.Config": "Config",
+    "StakedCounterV1.State": "State",
+    "TxCert": "TxCert",
+    "boolean": "Bool",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout", "Send": "joust/funds", "TxCert": "joust/ledger"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "successor", "aiken": "successor", "type": "ByteArray"}, {"name": "count", "aiken": "count", "type": "Int"}],
+    "Config": [{"name": "council", "aiken": "council", "type": "List<ByteArray>"}, {"name": "quorum", "aiken": "quorum", "type": "Int"}, {"name": "pool", "aiken": "pool", "type": "ByteArray"}, {"name": "payee", "aiken": "payee", "type": "ByteArray"}]
+  },
+  "params": {"java": "StakedCounterV1.Config", "type": "Config"},
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "StakedCounterV1.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "StakedCounterV1.State", "type": "State"}},
+    {"method": "increment", "kind": "action", "function": "increment",
+     "params": [{"java": "s__", "javaType": "StakedCounterV1.State", "aiken": "state", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "StakedCounterV1.State", "type": "State"}},
+    {"method": "setSuccessor", "kind": "action", "function": "set_successor",
+     "params": [{"java": "s__", "javaType": "StakedCounterV1.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "next", "javaType": "byte[]", "aiken": "next", "type": "ByteArray", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "StakedCounterV1.State", "type": "State"}},
+    {"method": "upgrade", "kind": "destroy", "function": "upgrade",
+     "params": [{"java": "s__", "javaType": "StakedCounterV1.State", "aiken": "_state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
+    {"method": "collect", "kind": "withdraw", "function": "collect",
+     "params": [{"java": "params__", "javaType": "StakedCounterV1.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int", "role": "amount"}],
+     "hasCtx": false, "returns": {"kind": "sends", "javaType": "JulcList<Send>", "type": "List<Send>"}},
+    {"method": "certificate", "kind": "certify", "function": "u_6365727469666963617465",
+     "params": [{"java": "params__", "javaType": "StakedCounterV1.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "cert", "javaType": "TxCert", "aiken": "cert", "type": "TxCert", "role": "cert"}],
+     "hasCtx": false, "returns": {"kind": "bool", "javaType": "boolean", "type": "Bool"}}
+  ],
+  "invariants": [],
+  "foreign": [],
+  "owned": []
+}

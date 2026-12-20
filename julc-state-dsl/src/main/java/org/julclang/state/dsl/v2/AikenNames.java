@@ -39,7 +39,7 @@ final class AikenNames {
     static final Set<String> MODULE_ALIASES = Set.of("builtin", "list", "jlist", "payout", "context", "bytes", "math", "crypto",
             "time", "debug", "instance", "checks", "types", "transitions", "option", "interval", "assets", "address", "transaction",
             "cbor", "dict", "pairs", "bytearray", "int", "string", "collection", "primitive", "aiken", "cardano", "joust", "certificate",
-            "governance", "jvalue", "jfunds", "jaddr", "jmap", "jbits");
+            "governance", "jvalue", "jfunds", "jaddr", "jmap", "jbits", "jcerts", "jledger");
 
     /** The prelude's functions, and the names the emitter writes itself (the transitions' {@code state}, {@code ctx}). */
     static final Set<String> FIXED_VALUES = Set.of("always", "flip", "identity", "not", "fst", "snd", "state", "ctx", "self", "params",
