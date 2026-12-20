@@ -16,7 +16,7 @@ pub fn init(params: Config) -> State {
     }
   let j__v1 = jvalue.from_wire(params.v)
   expect j__seq(j__v1)
-  let j__v2 = jvalue.asset(params.h, #"01", 1)
+  let j__v2 = jvalue.asset(j__bytes(builtin.b_data(params.h)), #"01", 1)
   expect j__seq(j__v2)
   let j__v3 = jvalue.add(j__v1, j__v2)
   expect j__seq(j__v3)
@@ -47,4 +47,14 @@ fn check__value(v: Value) -> Bool {
 /// (generated) A Hash input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
 fn check__key(v: ByteArray) -> Bool {
   builtin.length_of_bytearray(v) == 28
+}
+
+/// (generated) An ByteArray leaf decoded from data: its kind checked on the data, so that the check survives
+/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
+fn j__bytes(d: Data) -> ByteArray {
+  if builtin.choose_data(d, False, False, False, False, True) {
+    builtin.un_b_data(d)
+  } else {
+    fail
+  }
 }

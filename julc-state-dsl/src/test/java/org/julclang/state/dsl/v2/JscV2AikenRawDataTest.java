@@ -50,6 +50,56 @@ class JscV2AikenRawDataTest {
             }
             """;
 
+    /**
+     * Review r2 on #236 (Fable M5): Int and Bytes params read into the state, at the top and in a nested record (directly
+     * and through a const), by an init and by an action.
+     */
+    static final String Q = """
+            jsc 1
+            package t.raw
+
+            type Pq = { a: Int, b: Bytes }
+
+            contract Q {
+              params { fee: Int, tag: Bytes, pr: Pq }
+              state { owner: Key, fee: Int, tag: Bytes, a: Int, b: Bytes }
+              init() { return { owner: caller, fee: params.fee, tag: params.tag, a: params.pr.a, b: params.pr.b } }
+
+              action bump() open {
+                const pr = params.pr
+                return { ...state, fee: params.fee, tag: params.tag, a: pr.a, b: pr.b }
+              }
+            }
+            """;
+
+    /** Review r2 on #236 (Fable M5): a read state's Int and Bytes fields read into the state. */
+    static final String S = """
+            jsc 1
+            package t.raw
+
+            contract S {
+              state { owner: Key, tag: Bytes, n: Int }
+              init() { return { owner: caller, tag: #00, n: 0 } }
+            }
+            """;
+
+    static final String RR = """
+            jsc 1
+            package t.raw
+
+            import contract { S } from "./S.jsc"
+
+            contract RR {
+              params { src: Instance<S> }
+              state { owner: Key, tag: Bytes, n: Int }
+              init() { return { owner: caller, tag: #00, n: 0 } }
+
+              action copy(t: reads params.src) open {
+                return { ...state, tag: t.tag, n: t.n }
+              }
+            }
+            """;
+
     /** Review r1 on #236 (I7): every Int and Bytes leaf in a position the action never reads. */
     static final Map<String, String> LEAVES = new LinkedHashMap<>();
 
@@ -93,6 +143,33 @@ class JscV2AikenRawDataTest {
                 """);
         LEAVES.forEach((n, t) -> sb.append("\n  action ").append(camel("take_" + n)).append("() receives ").append(t)
                 .append(" {\n    return { ...state, n: n + funds.deposits.length }\n  }\n"));
+        LEAVES.forEach((n, t) -> sb.append("\n  action ").append(camel("lov_" + n)).append("() receives ").append(t)
+                .append(" {\n    return { ...state, n: n + funds.deposits.fold(0, (acc, d) => acc + d.value.lovelace) }\n  }\n"));
+        LEAVES.forEach((n, t) -> sb.append("\n  action ").append(camel("none_" + n)).append("() receives ").append(t)
+                .append(" {\n    return state\n  }\n"));
+        return sb.append("}\n").toString();
+    }
+
+    /**
+     * Review r2 on #236 (Fable): each leaf position again, its decoded memo kept in the state, where a bare unpack flows
+     * back into data and Aiken's optimiser cancels it: without the kind check every bad case here is accepted.
+     */
+    static String kept() {
+        var sb = new StringBuilder("""
+                jsc 1
+                package t.raw
+
+                type Pairing = { a: Int, b: Bytes }
+                enum Shape { Dot, Box { w: Int, tag: Bytes } }
+
+                contract K {
+                  state { owner: Key""");
+        LEAVES.forEach((n, t) -> sb.append(", k").append(n.replace("_", "")).append(": List<").append(t).append(">"));
+        sb.append(" }\n  init() { return { owner: caller");
+        LEAVES.keySet().forEach(n -> sb.append(", k").append(n.replace("_", "")).append(": []"));
+        sb.append(" } }\n");
+        LEAVES.forEach((n, t) -> sb.append("\n  action ").append(camel("keep_" + n)).append("() receives ").append(t)
+                .append(" {\n    return { ...state, k").append(n.replace("_", "")).append(": funds.deposits.map(d => d.memo) }\n  }\n"));
         return sb.append("}\n").toString();
     }
 
@@ -116,6 +193,11 @@ class JscV2AikenRawDataTest {
         var tipper = JscV2AikenEmitterTest.aiken("Tipper");
         var p = JscV2.lowerAiken(P, "P.jsc");
         var l = JscV2.lowerAiken(leaves(), "L.jsc");
+        var q = JscV2.lowerAiken(Q, "Q.jsc");
+        var kk = JscV2.lowerAiken(kept(), "K.jsc");
+        var m5 = JscModules.of(Map.of("t/raw/S.jsc", S, "t/raw/RR.jsc", RR));
+        var src = JscV2.lowerAiken(S, "S.jsc", "t/raw/S.jsc", m5, JavaLibraries.NONE);
+        var rr = JscV2.lowerAiken(RR, "RR.jsc", "t/raw/RR.jsc", m5, JavaLibraries.NONE);
         String probes = """
                 use cardano/transaction.{OutputReference}
                 use joust/context.{Ctx}
@@ -132,6 +214,12 @@ class JscV2AikenRawDataTest {
                 use %P%/types as p_t
                 use %L%/transitions as l
                 use %L%/types as l_t
+                use %Q%/transitions as q
+                use %K%/transitions as kk
+                use %K%/types as kk_t
+                use %Q%/types as q_t
+                use %RR%/transitions as rr
+                use %RR%/types as rr_t
 
                 const own = #"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
 
@@ -224,15 +312,34 @@ class JscV2AikenRawDataTest {
                 }
 
                 %LEAVES%
+                pub fn q_init(params: q_t.Config) -> Data {
+                  let s = q.init(params, ctx(0))
+                  let d: Data = s
+                  d
+                }
+
+                pub fn q_bump(params: q_t.Config) -> Data {
+                  let s = q.bump(q_t.State { owner: own, fee: 0, tag: #"", a: 0, b: #"" }, params)
+                  let d: Data = s
+                  d
+                }
+
+                pub fn rr_copy(t: rr_t.S_State) -> Data {
+                  let cfg = rr_t.Config { src: ForeignInstance { policy: jar_pol, instance: inst } }
+                  let s = rr.copy(rr_t.State { owner: own, tag: #"", n: 0 }, cfg, t)
+                  let d: Data = s
+                  d
+                }
+
                 pub fn p_init(params: p_t.Config) -> Data {
                   let s = p.init(params, ctx(0))
                   let d: Data = s
                   d
                 }
                 """.replace("%TIPS%", module(tips)).replace("%INBOX%", module(inbox)).replace("%KIOSK%", module(kiosk))
-                .replace("%TIPPER%", module(tipper)).replace("%P%", module(p)).replace("%L%", module(l)).replace("%LEAVES%", leafProbes());
+                .replace("%TIPPER%", module(tipper)).replace("%P%", module(p)).replace("%L%", module(l)).replace("%Q%", module(q)).replace("%K%", module(kk)).replace("%RR%", module(rr)).replace("%LEAVES%", leafProbes());
         dir = tmp.resolve("raw");
-        JscV2AikenCompileTest.project(dir, List.of(tips, inbox, kiosk, tipper, p, l), Map.of("lib/raw/probes.ak", probes));
+        JscV2AikenCompileTest.project(dir, List.of(tips, inbox, kiosk, tipper, p, l, q, src, rr, kk), Map.of("lib/raw/probes.ak", probes));
     }
 
     @org.junit.jupiter.api.AfterAll
@@ -242,9 +349,18 @@ class JscV2AikenRawDataTest {
 
     static String leafProbes() {
         var sb = new StringBuilder();
+        var empty = new StringBuilder("kk_t.State { owner: own");
+        LEAVES.keySet().forEach(n -> empty.append(", k").append(n.replace("_", "")).append(": []"));
+        empty.append(" }");
         for (String n : LEAVES.keySet()) {
-            sb.append("pub fn l_").append(n).append("(memo: Data) -> Data {\n")
-                    .append("  let s = l.take_").append(n).append("(l_t.State { owner: own, n: 0 }, ctx(0), deposit(memo))\n")
+            sb.append("pub fn lkeep_").append(n).append("(memo: Data) -> Data {\n")
+                    .append("  let s = kk.keep_").append(n).append("(").append(empty).append(", ctx(0), deposit(memo))\n")
+                    .append("  let d: Data = s\n  d\n}\n\n");
+        }
+        for (String n : LEAVES.keySet()) {
+            for (String f : List.of("take", "lov", "none"))
+            sb.append("pub fn l").append(f.equals("take") ? "" : f).append("_").append(n).append("(memo: Data) -> Data {\n")
+                    .append("  let s = l.").append(f).append("_").append(n).append("(l_t.State { owner: own, n: 0 }, ctx(0), deposit(memo))\n")
                     .append("  let d: Data = s\n  d\n}\n\n");
         }
         return sb.toString();
@@ -444,9 +560,12 @@ class JscV2AikenRawDataTest {
         var problems = new ArrayList<String>();
         for (String n : LEAVES.keySet()) {
             if (!run("l_" + n, honest.get(n)).equals("ok")) problems.add("the honest " + LEAVES.get(n) + " memo is refused");
-            bad.get(n).forEach((what, d) -> {
-                if (run("l_" + n, d).equals("ok")) problems.add(what + " is accepted (the JuLC side refuses it)");
-            });
+            for (String f : List.of("l_", "llov_", "lnone_", "lkeep_")) {
+                if (!run(f + n, honest.get(n)).equals("ok")) problems.add(f + ": the honest " + LEAVES.get(n) + " memo is refused");
+                bad.get(n).forEach((what, d) -> {
+                    if (run(f + n, d).equals("ok")) problems.add(f + ": " + what + " is accepted (the JuLC side refuses it)");
+                });
+            }
         }
         assertEquals(List.of(), problems);
     }
@@ -464,6 +583,31 @@ class JscV2AikenRawDataTest {
         var bad = new LinkedHashMap<String, PlutusData>();
         badValues().forEach((k, v) -> bad.put(k + " (taken)", with(jar, 2, v)));
         refuses("tipper_tip", bad);
+    }
+
+    // ---- leaves read out of data nothing decoded (review r2 on #236, Fable M5) -------------------------------------
+
+    @Test
+    void paramsAndReadStateLeavesOfAnotherKind_readIntoTheState_areRefused() {
+        PlutusData one = i(1), bytes = b(new byte[]{1});
+        PlutusData params = c(0, one, bytes, c(0, i(2), b(new byte[]{3})));
+        var badParams = new LinkedHashMap<String, PlutusData>();
+        badParams.put("a fee (Int) of bytes", with(params, 0, bytes));
+        badParams.put("a tag (Bytes) of an integer", with(params, 1, one));
+        badParams.put("a nested pr.a (Int) of bytes", with(params, 2, c(0, bytes, b(new byte[]{3}))));
+        badParams.put("a nested pr.b (Bytes) of an integer", with(params, 2, c(0, i(2), one)));
+        var problems = new ArrayList<String>();
+        for (String fn : List.of("q_init", "q_bump")) {
+            if (!run(fn, params).equals("ok")) problems.add(fn + ": the honest params are refused");
+            badParams.forEach((what, d) -> {
+                if (run(fn, d).equals("ok")) problems.add(fn + ": " + what + " is accepted (the Java lowering's accessor fails)");
+            });
+        }
+        PlutusData t = c(0, b(fill(28, 0x0A)), b(new byte[]{4}), i(9));
+        if (!run("rr_copy", t).equals("ok")) problems.add("rr_copy: the honest read state is refused");
+        if (run("rr_copy", with(t, 1, i(4))).equals("ok")) problems.add("rr_copy: a read state's tag (Bytes) of an integer is accepted");
+        if (run("rr_copy", with(t, 2, b(new byte[]{9}))).equals("ok")) problems.add("rr_copy: a read state's n (Int) of bytes is accepted");
+        assertEquals(List.of(), problems);
     }
 
     // ---- params (M1) -----------------------------------------------------------------------------------------------

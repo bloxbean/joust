@@ -4,7 +4,7 @@
   "source": "Inbox.jsc",
   "module": "org/julclang/state/examples/dsl/inbox",
   "modules": {"types": "org/julclang/state/examples/dsl/inbox/types", "transitions": "org/julclang/state/examples/dsl/inbox/transitions"},
-  "files": {"types.ak": "35cd473f28f3a058b76ccfbe97684f81f0ecf85e2c6c5f98e8d2876b94f4f185", "transitions.ak": "a804659e80b8e5ebe02046e5b1d65d2c2fdb1b7ca3ff45532e225a7f7880d4fa"},
+  "files": {"types.ak": "35cd473f28f3a058b76ccfbe97684f81f0ecf85e2c6c5f98e8d2876b94f4f185", "transitions.ak": "3c7290c56871ef850298dde6e0e68c02a3bb79965339853d6071496d3cf29530"},
   "types": {
     "Address": "Address",
     "BigInteger": "Int",

@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *   <li>C4: a memo address wrong in both parts refuses with the memo's key (the payment part is checked first).</li>
  *   <li>C5: equality on a one-variant enum holding a Value builds under {@code -D}.</li>
  *   <li>Fable M2: the first {@code accept} inside an arm decodes the value (names out of order refuse).</li>
+ *   <li>C7 (review r2): so does the first {@code accept} in a one-arm {@code match} (a quantity out of range refuses).</li>
  * </ul>
  */
 class JscV2AikenReviewR1Test {
@@ -42,6 +43,7 @@ class JscV2AikenReviewR1Test {
             type Entry = { n: Int }
             type Holder = { m: Map<Bytes, Int> }
             enum Ticket { Pack { v: Value } }
+            enum One { Only }
 
             contract E {
               state { owner: Key, n: Int, b: Bytes, t: Ticket }
@@ -83,6 +85,13 @@ class JscV2AikenReviewR1Test {
                   accept(funds.received)
                 }
                 return { ...state, n: n + 1 }
+              }
+
+              action single(o: One) payable open {
+                match o {
+                  Only => { accept(funds.received) }
+                }
+                return state
               }
             }
             """);
@@ -267,6 +276,20 @@ class JscV2AikenReviewR1Test {
               e.arm(o(est()), o(1), o(ctx()), o(f)).accepted == good
             }
 
+            // C7 (review r2): the first accept in a one-arm match adds, range-checked, as Java's match helper: a quantity
+            // of 2^127 refuses; 1 is accepted.
+            test c7_a_one_arm_matchs_first_accept_is_range_checked() fail {
+              let big = [Pair(pol, [Pair(#"01", 170141183460469231731687303715884105728)])]
+              let f = Funds { policy: own, self: inst, received: big, held: [], deposits: [] }
+              e.single(o(est()), o(et.Only), o(ctx()), o(f)).state == est() || True
+            }
+
+            test c7_a_one_arm_matchs_first_accept_keeps_a_value_in_range() {
+              let good = [Pair(pol, [Pair(#"01", 1)])]
+              let f = Funds { policy: own, self: inst, received: good, held: [], deposits: [] }
+              e.single(o(est()), o(et.Only), o(ctx()), o(f)).accepted == good
+            }
+
             // C5: equality on a one-variant enum holding a Value.
             test c5_one_variant_equality() {
               e.eq(o(est())) == est()
@@ -317,6 +340,6 @@ class JscV2AikenReviewR1Test {
             }
         }
         assertEquals(List.of(), problems);
-        assertEquals(12, seen.size(), seen.toString());
+        assertEquals(14, seen.size(), seen.toString());
     }
 }
