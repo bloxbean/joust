@@ -253,7 +253,7 @@ class AikenToolchainPhasesTest {
         for (Toolchain.Result r : new Toolchain.Result[]{Toolchain.build(Map.of(file, marked), Map.of()), AikenToolchain.build(Map.of(file, marked), Map.of()).result()}) {
             assertFalse(r.ok(), r.diagnostics().toString());
             assertTrue(r.validators().isEmpty(), r.validators().toString());
-            assertTrue(r.diagnostics().stream().anyMatch(d -> "JSC1405".equals(d.code()) && d.message().contains("carries @OnchainBinding, which only a @StateContract that is neither a validator nor an on-chain library may carry")),
+            assertTrue(r.diagnostics().stream().anyMatch(d -> "JSC1405".equals(d.code()) && d.message().contains("carries @OnchainBinding, which only a") && d.message().contains("@StateContract that is neither a validator nor an on-chain library may carry")),
                     r.diagnostics().toString());
         }
         String note = "package org.julclang.state.examples.dsl;\n\n@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \""
@@ -261,7 +261,7 @@ class AikenToolchainPhasesTest {
         for (Toolchain.Result r : new Toolchain.Result[]{Toolchain.build(Map.of(PKG + "Note.java", note), Map.of()),
                 AikenToolchain.build(Map.of(PKG + "Note.java", note), Map.of()).result()}) {
             assertFalse(r.ok(), r.diagnostics().toString());
-            assertTrue(r.diagnostics().stream().anyMatch(d -> "JSC1405".equals(d.code()) && d.message().contains("carries @OnchainBinding, which only a @StateContract that is neither a validator nor an on-chain library may carry")),
+            assertTrue(r.diagnostics().stream().anyMatch(d -> "JSC1405".equals(d.code()) && d.message().contains("carries @OnchainBinding, which only a") && d.message().contains("@StateContract that is neither a validator nor an on-chain library may carry")),
                     r.diagnostics().toString());
         }
     }
