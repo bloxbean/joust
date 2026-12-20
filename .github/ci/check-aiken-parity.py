@@ -22,38 +22,56 @@ import xml.etree.ElementTree as ET
 
 NEED = {'AikenParityTest', 'AikenHashFixtureTest', 'AikenMutationTest', 'M1VectorsAikenTest', 'M1RefusalsAikenTest', 'ProbeAikenTest', 'Dsl2AikenTest',
         'GuardsAikenTest', 'VaultAikenTest', 'EscrowAikenTest', 'VaultDescriptionAikenTest', 'EscrowDescriptionAikenTest'}
-MUTATION = re.compile(r'\[aiken mutants\] (\d+) mutants, (\d+) killed, (\d+) survived \((\d+) equivalent\), (\d+) did not compile'
-                      r'(?:, (\d+) broken runs)?')
+# The whole summary line AikenMutationTest prints, every count present (#234 review C26: a truncated line is no evidence).
+MUTATION = re.compile(r'^\s*\[aiken mutants\] (\d+) mutants, (\d+) killed, (\d+) survived \((\d+) equivalent\), (\d+) did not compile,'
+                      r' (\d+) broken runs\s*$', re.M)
+MUTATION_START = re.compile(r'\[aiken mutants\] \d+ mutants, ')
+# The contracts the four-way Aiken leg must reach, each with accepted and refused contexts and no mismatch (C21).
+LEG_CONTRACTS = {'Branches', 'Counter2', 'Escrow', 'Oracle', 'Pledges', 'Vault', 'Vectors'}
+LEG_ROW = re.compile(r'\[aiken leg\]\s+(\w+): (\d+) contexts, each on both validators \((\d+) accepted, (\d+) refused;[^)]*\), mismatches (\d+)')
 
 
 def suites(directory):
-    """Per class: (tests, failed, skipped test names, system-out)."""
+    """Per fully qualified class: (tests, failed, skipped test names, system-out). A class reported twice is an error
+    (#234 review C25: a later report must never hide an earlier one)."""
     out = {}
     for f in sorted(glob.glob(os.path.join(directory, '*.xml'))):
         root = ET.parse(f).getroot()
-        name = root.get('name').rsplit('.', 1)[-1]
+        name = root.get('name')
+        if name in out:
+            raise ValueError(f"{name} is reported twice ({f})")
         skipped = [case.get('name') for case in root.iter('testcase') if case.find('skipped') is not None]
         out[name] = (int(root.get('tests')), int(root.get('failures')) + int(root.get('errors')), skipped,
                      ''.join(e.text or '' for e in root.iter('system-out')))
     return out
 
 
+def simple(fqcn):
+    return fqcn.rsplit('.', 1)[-1]
+
+
 def check_parity(root, traced=False, mutants=True):
     """The problems of examples:dsl-aiken's run, and a one-line summary."""
-    s = suites(os.path.join(root, 'examples/dsl-aiken/build/test-results/test'))
+    try:
+        s = suites(os.path.join(root, 'examples/dsl-aiken/build/test-results/test'))
+    except ValueError as e:
+        return [str(e)], "examples:dsl-aiken: ambiguous reports"
     problems = []
     tests = sum(t for t, _, _, _ in s.values())
     failed = sum(f for _, f, _, _ in s.values())
     out = ''.join(o for _, _, _, o in s.values())
-    skipped = [f"{c}.{n}" for c, (_, _, sk, _) in s.items() for n in sk if not (c == 'AikenMutationTest' and not mutants)]
+    skipped = [f"{simple(c)}.{n}" for c, (_, _, sk, _) in s.items() for n in sk if not (simple(c) == 'AikenMutationTest' and not mutants)]
     if tests == 0 or failed:
         problems.append(f"{failed} failed of {tests}")
     if skipped:
         problems.append(f"skipped: {skipped}")
-    missing = sorted(NEED - s.keys())
+    by_simple = {}
+    for c in s:
+        by_simple.setdefault(simple(c), []).append(c)
+    missing = sorted(NEED - by_simple.keys())
     if missing:
         problems.append(f"did not run: {missing}")
-    empty = sorted(c for c in NEED & s.keys() if s[c][0] == 0)
+    empty = sorted(n for n in NEED & by_simple.keys() if any(s[c][0] == 0 for c in by_simple[n]))
     if empty:
         problems.append(f"no test in: {empty}")
 
@@ -73,10 +91,10 @@ def check_parity(root, traced=False, mutants=True):
     if mutants:
         m = MUTATION.search(out)
         if not m:
-            problems.append("the mutation summary is missing")
+            problems.append("the mutation summary is malformed or truncated" if MUTATION_START.search(out) else "the mutation summary is missing")
         else:
             n, killed, survived, equivalent, stillborn = (int(m.group(i)) for i in range(1, 6))
-            broken = int(m.group(6) or 0)
+            broken = int(m.group(6))
             summary += f"; mutants: {n}, {killed} killed, {survived} survived ({equivalent} equivalent), {stillborn} did not compile"
             if n == 0:
                 problems.append("no mutant")
@@ -93,8 +111,11 @@ def check_parity(root, traced=False, mutants=True):
 
 def check_leg(root):
     """The problems of julc-state-toolchain's aikenLegTest run, and a one-line summary."""
-    s = suites(os.path.join(root, 'julc-state-toolchain/build/test-results/aikenLegTest'))
-    t = s.get('AikenLegFourWayTest')
+    try:
+        s = suites(os.path.join(root, 'julc-state-toolchain/build/test-results/aikenLegTest'))
+    except ValueError as e:
+        return [str(e)], "aikenLegTest: ambiguous reports"
+    t = s.get('org.julclang.state.toolchain.AikenLegFourWayTest')
     if t is None:
         return ["aikenLegTest did not run (no AikenLegFourWayTest results)"], "aikenLegTest: no results"
     problems = []
@@ -108,9 +129,16 @@ def check_leg(root):
         passed, f, aborted, sk = (int(ran.group(i)) for i in range(1, 5))
         if passed == 0 or f or aborted or sk:
             problems.append(f"four-way tests: {passed} passed, {f} failed, {aborted} aborted, {sk} skipped")
-    contexts = sum(int(n) for n in re.findall(r'\[aiken leg\]\s+\w+: (\d+) contexts', out))
+    rows = {m.group(1): tuple(int(m.group(i)) for i in range(2, 6)) for m in LEG_ROW.finditer(out)}
+    contexts = sum(r[0] for r in rows.values())
     if contexts == 0:
         problems.append("no context reached the Aiken leg")
+    for c in sorted(LEG_CONTRACTS):
+        r = rows.get(c)
+        if r is None:
+            problems.append(f"{c}: no row on the Aiken leg")
+        elif r[1] == 0 or r[2] == 0 or r[3] != 0:
+            problems.append(f"{c}: {r[1]} accepted, {r[2]} refused, {r[3]} mismatches on the Aiken leg")
     return problems, f"aikenLegTest: {tests} tests, {failed} failed, {len(skipped)} skipped; {contexts} contexts on the Aiken leg"
 
 

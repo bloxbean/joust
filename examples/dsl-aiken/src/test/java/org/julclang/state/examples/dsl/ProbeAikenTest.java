@@ -104,6 +104,24 @@ class ProbeAikenTest {
         // context.verify: received >= 0 when payable (give() never reads it).
         Ctx c = ctx(ADA.negate());
         h.assertRejected(h.act(live, new ProbeValidator.Give(c), Probe.give(s, c), OWNER, c), "a negative amount received");
+        // At the bound (#234 review D14): one lovelace taken out of the instance is refused too.
+        Ctx one = ctx(BigInteger.ONE.negate());
+        h.assertRejected(h.act(live, new ProbeValidator.Give(one), Probe.give(s, one), OWNER, one), "received = -1 on a payable call");
+    }
+
+    /**
+     * instance.seed_consumed (#234 review D14): the create must spend the seed itself. A transaction spending another
+     * output of the seed's transaction (the same id, the next index) and not the seed is refused.
+     */
+    @Test
+    void aCreateSpendingASiblingOfTheSeed_isRefused() {
+        Ctx c0 = h.ctx(OWNER, BigInteger.ZERO, BigInteger.ZERO);
+        TxModel tx = h.create(new ProbeValidator.CreateInstance(h.seed(), DEADLINE, c0), Probe.init(DEADLINE, c0), c0);
+        var seed = tx.inputs.get(0);
+        assertEquals(h.seed(), seed.outRef());
+        tx.inputs.set(0, new org.julclang.ledger.TxInInfo(new org.julclang.ledger.TxOutRef(h.seed().txId(), h.seed().index().add(BigInteger.ONE)),
+                seed.resolved()));
+        h.assertRejected(tx, "a sibling output of the seed's transaction spent instead of the seed");
     }
 
     @Test

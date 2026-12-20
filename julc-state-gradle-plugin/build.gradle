@@ -5,6 +5,7 @@ plugins {
     id 'java-gradle-plugin'
 }
 
+apply from: rootProject.file('gradle/joust-aiken-required.gradle')   // ext.joustAikenRequired (#234 review C22)
 description = 'JOUST Gradle plugin (org.julclang.joust): the processor path, .jsc, compile and test settings (ADR-0017 D1)'
 
 // Gradle 9's daemon runs on Java 17+; the projects the plugin configures compile with the 25 toolchain.
@@ -201,9 +202,8 @@ tasks.named('test', Test) {
     inputs.file(rootProject.file('gradle/joust-aiken.gradle')).withPropertyName('aikenScript').withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty 'joust.aiken.script', rootProject.file('gradle/joust-aiken.gradle').absolutePath
     systemProperty 'joust.aiken.fixture', rootProject.file('fixtures/aiken/m1.json').absolutePath
-    def aikenRequired = providers.gradleProperty('joust.aiken.required').orElse(providers.systemProperty('joust.aiken.required')).orElse('false')
-    systemProperty 'joust.aiken.required', aikenRequired.get()
-    inputs.property('joust.aiken.required', aikenRequired)
+    systemProperty 'joust.aiken.required', joustAikenRequired.toString()   // gradle/joust-aiken-required.gradle (#234 review C22)
+    inputs.property('joust.aiken.required', joustAikenRequired)
     def aikenPath = providers.gradleProperty('joust.aiken').orElse(providers.systemProperty('joust.aiken'))
     if (aikenPath.isPresent()) systemProperty 'joust.aiken', aikenPath.get()
 }

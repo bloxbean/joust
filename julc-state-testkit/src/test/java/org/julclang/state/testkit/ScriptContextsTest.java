@@ -103,6 +103,45 @@ class ScriptContextsTest {
         assertEquals(1, count(ScriptContexts.retarget(otherCert, A, B), OTHER));
     }
 
+    /** A minting context for A whose TxInfo field {@code i} is {@code value}. */
+    static PlutusData withInfoField(int i, PlutusData value) {
+        var sc = (PlutusData.ConstrData) ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(PlutusData.integer(0)).buildPlutusData();
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        assertEquals(16, info.fields().size(), "a V3 TxInfo");
+        var f = new java.util.ArrayList<>(info.fields());
+        f.set(i, value);
+        return new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
+    }
+
+    /** #234 review C19: V3 TxInfo's votes (12) and proposals (13) naming the script are refused; datums (10) are user data. */
+    @Test
+    void retarget_refusesVotesAndProposalsNamingTheScript_butKeepsADatumWithTheSameBytes() {
+        // votes: Map Voter (Map GovernanceActionId Vote); a DRep voter (1) with a script credential (1).
+        PlutusData voter = PlutusData.constr(1, PlutusData.constr(1, PlutusData.bytes(A)));
+        PlutusData actionId = PlutusData.constr(0, PlutusData.bytes(new byte[32]), PlutusData.integer(0));
+        PlutusData votes = new PlutusData.MapData(List.of(new PlutusData.Pair(voter,
+                new PlutusData.MapData(List.of(new PlutusData.Pair(actionId, PlutusData.constr(1)))))));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withInfoField(12, votes), A, B));
+        // proposal procedures: [ProposalProcedure deposit returnCredential action], the return credential a script.
+        PlutusData proposal = PlutusData.constr(0, PlutusData.integer(100_000_000_000L), PlutusData.constr(1, PlutusData.bytes(A)),
+                PlutusData.constr(6));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withInfoField(13, new PlutusData.ListData(List.of(proposal))), A, B));
+        // A datum holding A's bytes (field 10, the datum map) is user data: carried unchanged.
+        PlutusData datums = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[32]), PlutusData.bytes(A))));
+        PlutusData moved = ScriptContexts.retarget(withInfoField(10, datums), A, B);
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) moved).fields().get(0);
+        assertEquals(datums, info.fields().get(10));
+    }
+
+    /** #234 review C24: retargeting to the same hash is the identity (no collision with itself). */
+    @Test
+    void retarget_toItself_isTheIdentity() {
+        PlutusData ctx = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(PlutusData.integer(0))
+                .output(out(A, value(A), PlutusData.integer(0))).mint(Value.singleton(new PolicyId(A), new TokenName(new byte[]{1}), BigInteger.ONE))
+                .withdrawal(new Credential.ScriptCredential(new ScriptHash(A)), BigInteger.ZERO).buildPlutusData();
+        assertEquals(ScriptContexts.ledgerOrdered(ctx), ScriptContexts.ledgerOrdered(ScriptContexts.retarget(ctx, A, A.clone())));
+    }
+
     @Test
     void ledgerOrdered_sortsPoliciesAndTokenNames() {
         // An output whose value lists its policies out of order (the token-dust attack's shape, review C4).
