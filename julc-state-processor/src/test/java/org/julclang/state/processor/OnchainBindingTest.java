@@ -151,6 +151,36 @@ class OnchainBindingTest {
         assertTrue(r.hasError("error[JSC1405]") && r.hasError("not org.julclang.state.api.OnchainBinding"), r.errors().toString());
     }
 
+    /**
+     * #230 final pass V203: a look-alike annotation simple-named {@code OnchainBinding} counts only on a
+     * {@code @StateContract}, where it would read as selecting the backend (refused, as above, in a build without the Aiken
+     * backend too). On any other class (a plain class, its nested record, a class beside the contract) it is not JOUST's,
+     * and a build without the Aiken backend sees no new diagnostic. (On a class JuLC compiles, JuLC itself refuses an
+     * annotation it cannot see, as it does any.)
+     */
+    @Test
+    void aLookAlikeOnchainBinding_countsOnlyOnAStateContract() {
+        String own = """
+                package t.x;
+                public @interface OnchainBinding { String backend(); String sha256(); }
+                """;
+        String look = "@t.x.OnchainBinding(backend = \"aiken\", sha256 = \"" + SHA + "\")\n";
+        String plain = "package t;\n" + look + "public class Plain {\n    " + look + "    public record N(int n) {}\n}\n"
+                + look + "class Beside {}\n";
+        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/C.java", JULC_CONTRACT), AikenTestSupport.source("t/Helper.java", PLAIN_HELPER),
+                AikenTestSupport.source("t/Plain.java", plain), AikenTestSupport.source("t/x/OnchainBinding.java", own)),
+                List.of(), List.of(new JoustProcessor(), new org.julclang.processor.JulcAnnotationProcessor()));
+        assertTrue(r.success(), r.errors().toString());
+        assertFalse(r.errors().stream().anyMatch(e -> e.contains("JSC14")) || r.warnings().stream().anyMatch(w -> w.contains("JSC14")),
+                r.errors() + " " + r.warnings());
+        // On the @StateContract itself it is refused, with no Aiken option given.
+        var onContract = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/C.java", JULC_CONTRACT.replace("@StateContract\n", look + "@StateContract\n")),
+                AikenTestSupport.source("t/Helper.java", PLAIN_HELPER), AikenTestSupport.source("t/x/OnchainBinding.java", own)),
+                List.of(), List.of(new JoustProcessor(), new org.julclang.processor.JulcAnnotationProcessor()));
+        assertTrue(onContract.hasError("error[JSC1405]") && onContract.hasError("of t.C is \"t.x.OnchainBinding\", not org.julclang.state.api.OnchainBinding"),
+                onContract.errors().toString());
+    }
+
     @Test
     void aStaleDigest_isRefused() {
         // The digest of an earlier binding: the binding file changed since the Java was generated.
