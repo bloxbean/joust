@@ -970,11 +970,12 @@ public final class AikenValidatorGenerator {
                         continue;
                     }
                     case "datum" -> {
-                        a.conjLast(ch, "instance.inline_datum(output) == initial_data", true);
+                        a.conjLast(ch, createDatumOk(), true);
                         continue;
                     }
                     case "datumFits" -> {
-                        a.conjLast(ch, "instance.datum_fits(initial, " + k("max_datum_bytes") + ")", false);
+                        if (createHasDatum()) a.covered(id);
+                        else a.conjLast(ch, "instance.datum_fits(initial, " + k("max_datum_bytes") + ")", true);
                         continue;
                     }
                     default -> {
@@ -1018,11 +1019,13 @@ public final class AikenValidatorGenerator {
                     a.covered(id);
                 }
                 // As JuLC's OutputLib.getInlineDatum: an output without an inline datum fails rather than answering False.
-                case "datum" -> {
-                    twin = "instance.inline_datum(output) == initial_data";
-                    strict = true;
+                // JuLC's create computes one local, `datumOk = equalsData(getInlineDatum(out), initial) &&
+                // datumFits(initial)`, recorded under both ids (Codex C29): one forced conjunct, as shapeOk.
+                case "datum" -> twin = createDatumOk();
+                case "datumFits" -> {
+                    if (createHasDatum()) a.covered(id);
+                    else twin = "instance.datum_fits(initial, " + k("max_datum_bytes") + ")";
                 }
-                case "datumFits" -> twin = "instance.datum_fits(initial, " + k("max_datum_bytes") + ")";
                 default -> {
                     if (id.equals("run:" + init.method())) {
                         if (init.hasFunds()) {
@@ -1066,6 +1069,22 @@ public final class AikenValidatorGenerator {
             if (twin != null) a.conj(ch, twin, true);
         }
         return "CreateInstance { " + String.join(", ", pattern) + " } -> {\n" + indent(a.body(), 2) + "}\n";
+    }
+
+    /** JuLC's create {@code datumOk}: the inline datum equal to the initial state and, when recorded, its size bound. */
+    private String createDatumOk() {
+        var ids = recordedFor(CREATE).stream().map(ValidatorGenerator.Check::id).toList();
+        int d = ids.indexOf("datum"), f = ids.indexOf("datumFits");
+        if (d >= 0 && f >= 0 && f < d) {
+            throw new IllegalStateException("JOUST internal error (ADR-0026 I3): the create arm records datumFits before datum");
+        }
+        // As JuLC's OutputLib.getInlineDatum: an output without an inline datum fails rather than answering False.
+        return "instance.inline_datum(output) == initial_data"
+                + (f >= 0 ? " && instance.datum_fits(initial, " + k("max_datum_bytes") + ")" : "");
+    }
+
+    private boolean createHasDatum() {
+        return recordedFor(CREATE).stream().anyMatch(ch -> ch.id().equals("datum"));
     }
 
     /** The create arm records both halves of JuLC's {@code shapeOk} (stateAddress, then noRefScript). */
@@ -1272,10 +1291,18 @@ public final class AikenValidatorGenerator {
         if (offers) pattern.add("assets_in: r__assets_in");
         if (t.resultEvents()) pattern.add("events: r__events");
         boolean settled = false;
+        boolean inValue = false;
         for (var ch : recordedFor(armName)) {
             String id = ch.id();
             String twin = null;
             boolean strict = false;
+            // JuLC computes `inValue = unValueData(ownOutValue(own))` right before fundsLocal (ValidatorGenerator's
+            // transitionAssets), which decodes the offer and the deposits in: the own value is decoded (and forced) at
+            // the first of the funds' identifiers or the transition, whichever is recorded first (Codex C28).
+            if (!inValue && (id.equals("funds:offered") || id.equals("funds:depositsIn") || id.equals("run:" + t.method()))) {
+                a.bind("in_value", null, "effects.ledger(own.output.value)");
+                inValue = true;
+            }
             if (PRELUDE.contains(id) || id.equals("kind:instance") || id.equals("assets")) {
                 a.covered(id);
             } else if (id.equals("funds:offered") && offers) {
@@ -1288,8 +1315,6 @@ public final class AikenValidatorGenerator {
                 twin = ctxValid(id, t.hasCtx());
                 if (twin == null) throw noTwin(armName, id);
             } else if (id.equals("run:" + t.method())) {
-                // JuLC's `inValue = unValueData(..)` is a statement before the transition: decoded (and forced) here.
-                a.bind("in_value", null, "effects.ledger(own.output.value)");
                 if (t.hasFunds()) {
                     a.stmts.add("let funds = effects.funds_of(policy, id, " + (offers ? "offered_in" : "value.none()") + ", in_value, "
                             + (receiving ? "deposits_in" : "[]") + ")");
