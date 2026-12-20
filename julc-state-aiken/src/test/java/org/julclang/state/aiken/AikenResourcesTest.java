@@ -49,7 +49,8 @@ class AikenResourcesTest {
         assertThat(AikenResources.treeHash(shipped)).isEqualTo(AikenResources.treeHash(onDisk));
         assertThat(shipped.keySet()).contains("lib/joust/context.ak", "lib/joust/instance.ak", "lib/joust/payout.ak",
                 "lib/joust/debug.ak", "lib/joust/bytes.ak", "lib/joust/math.ak", "lib/joust/crypto.ak", "lib/joust/list.ak",
-                "lib/joust/time.ak");
+                "lib/joust/time.ak", "lib/joust/value.ak", "lib/joust/funds.ak", "lib/joust/address.ak", "lib/joust/map.ak",
+                "lib/joust/bits.ak");
         assertThat(AikenResources.supportTreeHash()).hasSize(64);
     }
 

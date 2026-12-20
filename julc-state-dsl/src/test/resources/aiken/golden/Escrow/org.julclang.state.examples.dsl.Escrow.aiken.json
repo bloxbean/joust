@@ -1,10 +1,10 @@
 {
-  "schema": "joust.aiken.binding/1",
+  "schema": "joust.aiken.binding/2",
   "contract": "org.julclang.state.examples.dsl.Escrow",
   "source": "Escrow.jsc",
   "module": "org/julclang/state/examples/dsl/escrow",
   "modules": {"types": "org/julclang/state/examples/dsl/escrow/types", "transitions": "org/julclang/state/examples/dsl/escrow/transitions"},
-  "files": {"types.ak": "9b00b7d068904a322a121b20c48289f726e225788b2a8572f6b75e97b243f415", "transitions.ak": "b9db53a3f4bab35c072112fdb36d1626bfad8ca433e8c34283c27cf5830f4776"},
+  "files": {"types.ak": "9b00b7d068904a322a121b20c48289f726e225788b2a8572f6b75e97b243f415", "transitions.ak": "34968dcccb883cd4e13e9df9fdb900bead701974b08207b7a43e8087d0d6145c"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",
@@ -12,22 +12,28 @@
     "JulcList<Payout>": "List<Payout>",
     "byte[]": "ByteArray"
   },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
   "variants": [],
   "fields": {
     "State": [{"name": "buyer", "aiken": "buyer", "type": "ByteArray"}, {"name": "seller", "aiken": "seller", "type": "ByteArray"}, {"name": "arbiter", "aiken": "arbiter", "type": "ByteArray"}, {"name": "amount", "aiken": "amount", "type": "Int"}, {"name": "deadline", "aiken": "deadline", "type": "Int"}]
   },
+  "params": null,
+  "events": null,
+  "results": {},
   "methods": [
     {"method": "init", "kind": "init", "function": "init",
-     "params": [{"java": "seller", "javaType": "byte[]", "aiken": "seller", "type": "ByteArray"}, {"java": "arbiter", "javaType": "byte[]", "aiken": "arbiter", "type": "ByteArray"}, {"java": "deadline", "javaType": "BigInteger", "aiken": "deadline", "type": "Int"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "params": [{"java": "seller", "javaType": "byte[]", "aiken": "seller", "type": "ByteArray", "role": "arg"}, {"java": "arbiter", "javaType": "byte[]", "aiken": "arbiter", "type": "ByteArray", "role": "arg"}, {"java": "deadline", "javaType": "BigInteger", "aiken": "deadline", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
      "hasCtx": true, "returns": {"kind": "state", "javaType": "Escrow.State", "type": "State"}},
     {"method": "release", "kind": "destroy", "function": "release",
-     "params": [{"java": "s__", "javaType": "Escrow.State", "aiken": "state", "type": "State"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "params": [{"java": "s__", "javaType": "Escrow.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
      "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
     {"method": "refund", "kind": "destroy", "function": "refund",
-     "params": [{"java": "s__", "javaType": "Escrow.State", "aiken": "state", "type": "State"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "params": [{"java": "s__", "javaType": "Escrow.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
      "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
     {"method": "amount", "kind": "view", "function": "amount",
-     "params": [{"java": "s__", "javaType": "Escrow.State", "aiken": "state", "type": "State"}],
+     "params": [{"java": "s__", "javaType": "Escrow.State", "aiken": "state", "type": "State", "role": "state"}],
      "hasCtx": false, "returns": {"kind": "value", "javaType": "BigInteger", "type": "Int"}}
-  ]
+  ],
+  "invariants": [],
+  "foreign": []
 }

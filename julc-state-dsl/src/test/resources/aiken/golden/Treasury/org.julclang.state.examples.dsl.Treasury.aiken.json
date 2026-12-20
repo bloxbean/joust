@@ -1,0 +1,65 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.Treasury",
+  "source": "Treasury.jsc",
+  "module": "org/julclang/state/examples/dsl/treasury",
+  "modules": {"types": "org/julclang/state/examples/dsl/treasury/types", "transitions": "org/julclang/state/examples/dsl/treasury/transitions"},
+  "files": {"types.ak": "c8af89f5581ed89769f87a96596d93a580325b6d95980a331dde7587838c5785", "transitions.ak": "569b014d0c24890af8268e6a5fb5c61e270584591687d8fc39a46a926bbeea0c"},
+  "types": {
+    "BigInteger": "Int",
+    "Credential": "Credential",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "JulcList<Treasury.Event>": "List<Event>",
+    "JulcList<byte[]>": "List<ByteArray>",
+    "Treasury.Config": "Config",
+    "Treasury.Event": "Event",
+    "Treasury.Outcome": "Outcome",
+    "Treasury.State": "State",
+    "boolean": "Bool",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Credential": "cardano/address", "Ctx": "joust/context", "Payout": "joust/payout"},
+  "variants": [
+    {"java": "Treasury.Paid", "type": "Event", "constructor": "Paid", "tag": 0},
+    {"java": "Treasury.CouncilChanged", "type": "Event", "constructor": "CouncilChanged", "tag": 1},
+    {"java": "Treasury.Frozen", "type": "Event", "constructor": "Frozen", "tag": 2}
+  ],
+  "fields": {
+    "State": [{"name": "council", "aiken": "council", "type": "List<ByteArray>"}, {"name": "quorum", "aiken": "quorum", "type": "Int"}, {"name": "frozen", "aiken": "frozen", "type": "Bool"}],
+    "Paid": [{"name": "to", "aiken": "to", "type": "ByteArray"}, {"name": "amount", "aiken": "amount", "type": "Int"}],
+    "CouncilChanged": [{"name": "members", "aiken": "members", "type": "Int"}, {"name": "quorum", "aiken": "quorum", "type": "Int"}],
+    "Frozen": [{"name": "frozen", "aiken": "frozen", "type": "Bool"}],
+    "Config": [{"name": "guardian", "aiken": "guardian", "type": "Credential"}, {"name": "maxPayout", "aiken": "max_payout", "type": "Int"}],
+    "Outcome": [{"name": "state", "aiken": "state", "type": "State"}, {"name": "payouts", "aiken": "payouts", "type": "List<Payout>"}, {"name": "events", "aiken": "events", "type": "List<Event>"}]
+  },
+  "params": {"java": "Treasury.Config", "type": "Config"},
+  "events": {"java": "Treasury.Event", "type": "Event"},
+  "results": {
+    "Outcome": [{"name": "state", "type": "State"}, {"name": "payouts", "type": "List<Payout>"}, {"name": "events", "type": "List<Event>"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "Treasury.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "council", "javaType": "JulcList<byte[]>", "aiken": "council", "type": "List<ByteArray>", "role": "arg"}, {"java": "quorum", "javaType": "BigInteger", "aiken": "quorum", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Treasury.State", "type": "State"}},
+    {"method": "fund", "kind": "action", "function": "fund",
+     "params": [{"java": "s__", "javaType": "Treasury.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Treasury.State", "type": "State"}},
+    {"method": "pay", "kind": "action", "function": "pay",
+     "params": [{"java": "s__", "javaType": "Treasury.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "params__", "javaType": "Treasury.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "to", "javaType": "byte[]", "aiken": "to", "type": "ByteArray", "role": "arg"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Outcome", "javaType": "Treasury.Outcome", "type": "Outcome"}},
+    {"method": "rotate", "kind": "action", "function": "rotate",
+     "params": [{"java": "s__", "javaType": "Treasury.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "newCouncil", "javaType": "JulcList<byte[]>", "aiken": "new_council", "type": "List<ByteArray>", "role": "arg"}, {"java": "newQuorum", "javaType": "BigInteger", "aiken": "new_quorum", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "record", "record": "Outcome", "javaType": "Treasury.Outcome", "type": "Outcome"}},
+    {"method": "freeze", "kind": "action", "function": "freeze",
+     "params": [{"java": "s__", "javaType": "Treasury.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "on", "javaType": "boolean", "aiken": "on", "type": "Bool", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "record", "record": "Outcome", "javaType": "Treasury.Outcome", "type": "Outcome"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Treasury.State", "aiken": "_state", "type": "State", "role": "state"}, {"java": "to", "javaType": "byte[]", "aiken": "to", "type": "ByteArray", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [
+    {"name": "reachable", "function": "invariant__reachable", "params": [{"java": "s__", "javaType": "Treasury.State", "aiken": "state", "type": "State", "role": "state"}]}
+  ],
+  "foreign": []
+}

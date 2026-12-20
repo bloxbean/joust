@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * ADR-0026 M1 with the pinned compiler (Aiken v1.1.23; skipped when it is absent): the generated modules of the M1
- * contracts and of a coverage contract compile with {@code aiken check -D} (no error, no warning: JSC1404 would be a JOUST
+ * ADR-0026 M1 and M2 with the pinned compiler (Aiken v1.1.23; skipped when it is absent): the generated modules of the
+ * M1 and M2 contracts, of the coverage contracts and of random programs compile with {@code aiken check -D} (no error, no warning: JSC1404 would be a JOUST
  * bug), and every transition agrees with the reference interpreter ({@link Interpreter#transition}, what the Java method
  * computes) on random calls: the same value, or a refusal on both sides. Each call is an Aiken {@code test}: an equality
  * with the interpreter's result, or a {@code fail} test when the interpreter refuses.
@@ -140,34 +140,39 @@ class JscV2AikenCompileTest {
         var lowered = new ArrayList<JscV2.AikenLowered>();
         var tests = new LinkedHashMap<String, String>();
         var sources = sources();
+        sources.putAll(m2Sources());
         for (int i = 0; i < 10; i++) sources.put("G" + i + ".jsc", RandomJsc.program(7 + i, i));
+        for (int i = 0; i < 10; i++) sources.put("H" + i + ".jsc", RandomJsc.programM2(70 + i, i));
         int n = 0;
         for (var src : sources.entrySet()) {
-            var a = JscV2.lowerAiken(src.getValue(), src.getKey());
+            var a = lowerAiken(src.getKey(), src.getValue());
             lowered.add(a);
-            Ir.Program p = JscV2.check(src.getValue(), src.getKey(), null);
+            Ir.Program p = checked(src.getKey(), src.getValue());
             var emitted = AikenEmitter.emit(p);
             var gen = new Gen(p, new Random(1));
             var body = new StringBuilder("use ").append(a.modulePath()).append("/transitions as t\n\n").append(OPAQUE);
             for (AikenEmitter.Function f : emitted.functions()) {
                 Ir.Method m = p.method(f.method());
+                Interpreter.Tx tx = gen.tx(m);
+                Interpreter.Rec params = p.params() == null ? null : (Interpreter.Rec) gen.value(new Ty.Rec(Ir.PARAMS), 1);
                 var call = new ArrayList<String>();
-                for (AikenEmitter.Param prm : f.params()) {
-                    if (prm.type() == null) call.add(gen.ctx(gen.tx()));
-                    else if (prm.java().equals("s__")) call.add(gen.lit(gen.value(Ty.STATE, 1), Ty.STATE));
-                    else call.add(gen.lit(gen.value(prm.type(), 1), prm.type()));
-                }
+                for (AikenEmitter.Param prm : f.params()) call.add(gen.arg(prm, m, (Interpreter.Rec) gen.trusted(Ty.STATE, 1), List.of(), params, tx, 1));
                 body.append("test g").append(++n).append("() {\n  let r = t.").append(f.function()).append("(")
+                        .append(String.join(", ", call.stream().map(c -> "o(" + c + ")").toList())).append(")\n  r == r\n}\n\n");
+            }
+            for (AikenEmitter.InvariantFn inv : emitted.invariants()) {
+                var call = new ArrayList<String>();
+                Interpreter.Rec params = p.params() == null ? null : (Interpreter.Rec) gen.value(new Ty.Rec(Ir.PARAMS), 1);
+                for (AikenEmitter.Param prm : inv.params()) call.add(gen.arg(prm, null, (Interpreter.Rec) gen.trusted(Ty.STATE, 1), List.of(), params, null, 1));
+                body.append("test g").append(++n).append("() {\n  let r = t.").append(inv.function()).append("(")
                         .append(String.join(", ", call.stream().map(c -> "o(" + c + ")").toList())).append(")\n  r == r\n}\n\n");
             }
             // The test module's own imports (-D: none unused), read from its text, which is only literals and calls.
             var used = new TreeSet<String>();
-            var candidates = new ArrayList<String>(List.of("State"));
-            candidates.addAll(p.records().keySet());
-            for (Ir.EnumType e : p.enums().values()) candidates.addAll(e.variants().keySet());
-            for (String c : candidates) if (java.util.regex.Pattern.compile("\\b" + c + " \\{|\\b" + c + "\\b(?! *:)").matcher(body).find()) used.add(c);
+            for (String c : gen.typeNames(emitted)) if (java.util.regex.Pattern.compile("\\b" + c + " \\{|\\b" + c + "\\b(?! *:)").matcher(body).find()) used.add(c);
             if (!used.isEmpty()) body.insert(0, "use " + a.modulePath() + "/types.{" + String.join(", ", used) + "}\n");
             if (body.indexOf("Ctx {") >= 0) body.insert(0, "use joust/context.{Ctx}\n");
+            for (var lib : Gen.LIBS.entrySet()) if (body.indexOf(lib.getKey() + ".") >= 0) body.insert(0, "use " + lib.getValue() + " as " + lib.getKey() + "\n");
             tests.put("lib/codegen/" + a.modulePath().replace('/', '_') + ".ak", body.toString());
         }
         project(dir, lowered, tests);
@@ -287,6 +292,28 @@ class JscV2AikenCompileTest {
 
     // ------------------------------------------------------------------ the differential test
 
+    /** {@code text} (the file {@code name}) lowered for Aiken: an example with the examples' modules, else on its own. */
+    static JscV2.AikenLowered lowerAiken(String name, String text) {
+        String id = Examples.DIR + name;
+        if (text.equals(Examples.files().get(id))) return JscV2.lowerAiken(text, name, id, Examples.modules(), JavaLibraries.NONE);
+        return JscV2.lowerAiken(text, name);
+    }
+
+    /** {@code text} (the file {@code name}) checked, as {@link #lowerAiken(String, String)} lowers it. */
+    static Ir.Program checked(String name, String text) {
+        String id = Examples.DIR + name;
+        if (text.equals(Examples.files().get(id))) return JscV2.check(text, name, id, Examples.modules(), JavaLibraries.NONE, null);
+        return JscV2.check(text, name, null);
+    }
+
+    /** The M2 examples (and the M3-listed ones whose features are all M2's), for the differential test. */
+    static Map<String, String> m2Sources() throws Exception {
+        var out = new LinkedHashMap<String, String>();
+        for (String n : JscV2AikenEmitterTest.M2) out.put(n + ".jsc", JscV2AikenEmitterTest.source(n));
+        for (String n : JscV2AikenEmitterTest.M2_EARLY) out.put(n + ".jsc", JscV2AikenEmitterTest.source(n));
+        return out;
+    }
+
     /** The source of every contract the differential test runs: the M1 examples and the coverage contracts. */
     static Map<String, String> sources() throws Exception {
         var out = new LinkedHashMap<String, String>();
@@ -318,6 +345,37 @@ class JscV2AikenCompileTest {
         report.print("M1 examples and coverage contracts");
         report.assertAgreement();
         assertTrue(report.refused > 50 && report.calls - report.refused > 300, report.toString());
+    }
+
+    /**
+     * ADR-0026 I8 over the M2 examples (values, effects, params, reads, deposits, events, inline maps): the same refusal
+     * message (the effects' keys #send:, #mint:, #accept:, #deposit:, #funds:, the inputs' #params:, #read:, #memo:), or
+     * the same value, with the same result record (payouts, sends, mint, accepted, deposits, events in source order).
+     */
+    @Test
+    void theM2ExamplesAgreeWithTheInterpreter(@TempDir Path dir) throws Exception {
+        var report = differential(keep(dir, "m2examples"), m2Sources(), CASES);
+        report.print("M2 examples");
+        report.assertAgreement();
+        assertTrue(report.refused > 50 && report.calls - report.refused > 150, report.toString());
+    }
+
+    /**
+     * ADR-0026 I8 on random M2 programs ({@link RandomJsc#programM2}): inline maps (keys of every length, a Map argument
+     * out of canonical order or with a key over 64 bytes), Value arithmetic (quantities out of range, negative under
+     * covers) and stored values, and emit, mint, send beside pay in arms and loops.
+     */
+    @Test
+    void refusalTracesAgreeOnRandomM2Programs(@TempDir Path dir) throws Exception {
+        var sources = new LinkedHashMap<String, String>();
+        long seed = Long.getLong("jsc.aikenSeed", 20261220L) + 2000;
+        for (int i = 0; i < PROGRAMS; i++) sources.put("H" + i + ".jsc", RandomJsc.programM2(seed + i, i));
+        var report = differential(keep(dir, "random2"), sources, PROGRAM_CASES);
+        report.print(PROGRAMS + " random M2 programs (seed " + seed + ")");
+        report.assertAgreement();
+        assertTrue(report.refused >= 500 && report.calls - report.refused >= 150, report.toString());
+        for (String k : List.of("#input:*", "#mint:*", "#send:*", "Map.set: a key has at most 64 bytes", ""))
+            assertTrue(report.byMessage.containsKey(k), k + " never compared: " + report);
     }
 
     static final int PROGRAMS = Integer.getInteger("jsc.aikenPrograms", 60);
@@ -363,7 +421,7 @@ class JscV2AikenCompileTest {
 
     /** What a differential run found: calls, refusals, refusals whose message was compared, and the disagreements. */
     static final class Report {
-        int calls, refused, compared;
+        int calls, refused, compared, entryDecode;
         final Map<String, Integer> byKind = new TreeMap<>();
         final Map<String, Integer> byMessage = new TreeMap<>();
         final List<String> failures = new ArrayList<>();
@@ -375,12 +433,15 @@ class JscV2AikenCompileTest {
         void assertAgreement() {
             assertTrue(failures.isEmpty(), failures.size() + " of " + calls + " calls disagree:\n"
                     + String.join("\n", failures.subList(0, Math.min(Integer.getInteger("jsc.aikenShow", 20), failures.size()))));
+            // Review r4 on #236 (Fable): the calls are typed Aiken literals, so honest data: an entry decode that refuses
+            // one is a decoder refusing honest data.
+            assertEquals(0, entryDecode, "calls refused at the entry decode (honest typed data)");
         }
 
         @Override
         public String toString() {
             return calls + " calls, " + refused + " refused (" + compared + " refusal messages compared, " + byMessage.size()
-                    + " distinct), by kind " + byKind;
+                    + " distinct; " + entryDecode + " refused by both, Aiken at its entry decode), by kind " + byKind;
         }
     }
 
@@ -389,10 +450,24 @@ class JscV2AikenCompileTest {
      * interpreter's domain message), the check's key ({@code #pay:}, {@code #input:}: the interpreter names no position,
      * so a prefix), or nothing for a builtin's own failure (a division by zero).
      */
-    static String expectedTrace(Interpreter.Refused r) {
+    static String expectedTrace(Interpreter.Refused r, Ir.Method m) {
         String k = r.refusal();
         if (k.equals("domain:/") || k.equals("domain:%")) return "";
         if (k.equals("domain:pay")) return "#pay:*";
+        // M2: the effects' keys, and the inputs' (the params of an init, a read state, a deposit's memo).
+        if (k.equals("domain:send")) return "#send:*";
+        if (k.equals("domain:deposit")) return "#deposit:*";
+        if (k.equals("domain:accepted")) return "#funds:*";
+        // A quantity out of the 128-bit range (a mint's net, a sum of accepts, Value's operations, covers of a negative
+        // quantity) is a builtin's failure in JuLC (insertCoin, unionValue, valueContains): no message, as in Aiken.
+        if (r.getMessage().contains("a quantity out of the 128-bit range") || r.getMessage().contains("a token name over 32 bytes")
+                || k.equals("domain:covers")) return "";
+        if (k.equals("domain:mint")) return "#mint:*";
+        if (k.equals("domain:accept")) return "#accept:*";
+        if (k.equals("input:params")) return "#params:*";
+        if (k.equals("input:deposits")) return "#memo:*";
+        if (k.startsWith("input:") && m != null && m.reads().stream().anyMatch(rd -> rd.local().name.equals(k.substring("input:".length()))))
+            return "#read:*";
         if (k.startsWith("input:")) return "#input:*";
         // The interpreter names the row (byteAt:); the message on chain is BytesAdapter.at's (Std's table), on both backends.
         if (k.equals("domain:byteAt")) return r.getMessage().replaceFirst("^byteAt: ", "at: ");
@@ -400,6 +475,16 @@ class JscV2AikenCompileTest {
         if (k.equals("domain:asKey")) return "asKey: not a 28-byte key hash";
         if (k.equals("domain:asHash")) return "asHash: not a 28-byte script hash";
         return r.getMessage();
+    }
+
+    /**
+     * Review r3 on #236: both refuse, the Aiken code at its entry decode of the params or a read state (a malformed field
+     * the Java lowering never reads before its own refusal). The trace class of a malformed deployment input is the
+     * entry decode's by design (an I8 exception for those inputs only).
+     */
+    static boolean entryDecode(String expected, List<String> traces) {
+        return !expected.isEmpty() && traces != null && traces.size() == 1
+                && (traces.get(0).startsWith("#params:") || traces.get(0).startsWith("#read:"));
     }
 
     static boolean traceMatches(String expected, List<String> traces) {
@@ -426,32 +511,31 @@ class JscV2AikenCompileTest {
         var traces = new LinkedHashMap<String, String>();   // "module.test" -> the trace a refusal must leave
         int n = 0;
         for (var src : sources.entrySet()) {
-            var a = JscV2.lowerAiken(src.getValue(), src.getKey());
+            var a = lowerAiken(src.getKey(), src.getValue());
             lowered.add(a);
-            Ir.Program p = JscV2.check(src.getValue(), src.getKey(), null);
-            var interp = new Interpreter(p, Interpreter.JDK_HASHES);
+            Ir.Program p = checked(src.getKey(), src.getValue());
+            var interp0 = new Interpreter(p, Interpreter.JDK_HASHES);
             var emitted = AikenEmitter.emit(p);
             var gen = new Gen(p, new Random(src.getKey().hashCode() ^ src.getValue().hashCode()));
             var body = new StringBuilder();
             String mod = "difftest/" + a.modulePath().replace('/', '_');
-            var names = new TreeSet<String>(List.of("State"));
-            names.addAll(p.records().keySet());
-            for (Ir.EnumType e : p.enums().values()) {
-                names.add(e.name());
-                names.addAll(e.variants().keySet());
-            }
-            if (emitted.outcome()) names.add("Outcome");
+            var names = gen.typeNames(emitted);
             body.append("use joust/context.{Ctx}\nuse joust/payout.{Payout}\nuse ").append(a.modulePath()).append("/transitions as t\nuse ")
-                    .append(a.modulePath()).append("/types.{").append(String.join(", ", names)).append("}\n\n")
-                    .append(OPAQUE);
+                    .append(a.modulePath()).append("/types.{").append(String.join(", ", names)).append("}\n");
+            Gen.LIBS.forEach((alias, module) -> body.append("use ").append(module).append(" as ").append(alias).append("\n"));
+            body.append("\n").append(OPAQUE);
             for (AikenEmitter.Function f : emitted.functions()) {
                 Ir.Method m = p.method(f.method());
                 for (int k = 0; k < cases; k++) {
-                    Interpreter.Rec state = m.kind().creates() ? null : (Interpreter.Rec) gen.value(Ty.STATE, 2);
+                    Interpreter.Rec state = m.kind().creates() ? null : (Interpreter.Rec) gen.trusted(Ty.STATE, 2);
                     var args = new ArrayList<Object>();
                     for (Ir.Local l : m.params()) args.add(gen.value(l.type, 2));
                     directed(m, args, k);
-                    Interpreter.Tx tx = m.kind() == Ir.Kind.VIEW ? null : gen.tx();
+                    Interpreter.Tx tx = m.kind() == Ir.Kind.VIEW ? null : gen.tx(m);
+                    // The params a call is made under: checked by an init (#params:), the deployment's otherwise.
+                    Interpreter.Rec params = p.params() == null ? null
+                            : (Interpreter.Rec) (m.kind().createsInstance() ? gen.value(new Ty.Rec(Ir.PARAMS), 2) : gen.trusted(new Ty.Rec(Ir.PARAMS), 2));
+                    var interp = params == null ? interp0 : interp0.withParams(params);
                     String expected;
                     Interpreter.Refused refusal = null;
                     try {
@@ -471,7 +555,7 @@ class JscV2AikenCompileTest {
                         }
                         expected = switch (f.returns()) {
                             case "state" -> gen.lit(o.value(), Ty.STATE);
-                            case "outcome" -> "Outcome { state: " + gen.lit(o.value(), Ty.STATE) + ", payouts: " + payouts(gen, o.payouts()) + " }";
+                            case "record" -> gen.result(emitted, f.record(), o);
                             case "payouts" -> payouts(gen, o.payouts());
                             default -> gen.lit(o.value(), f.result());
                         };
@@ -482,11 +566,7 @@ class JscV2AikenCompileTest {
                         continue;   // no answer (a stack limit, blake2b without a provider): nothing to compare
                     }
                     var call = new ArrayList<String>();
-                    for (AikenEmitter.Param prm : f.params()) {
-                        if (prm.type() == null) call.add(gen.ctx(tx));
-                        else if (prm.java().equals("s__")) call.add(gen.lit(state, Ty.STATE));
-                        else call.add(gen.lit(args.get(m.params().stream().map(l -> l.name).toList().indexOf(prm.java())), prm.type()));
-                    }
+                    for (AikenEmitter.Param prm : f.params()) call.add(gen.arg(prm, m, state, args, params, tx, 2));
                     // Each argument through o(): a validator passes runtime values, never constants the optimizer folds
                     // into the body (see OPAQUE).
                     String invocation = "t." + f.function() + "(" + String.join(", ", call.stream().map(c -> "o(" + c + ")").toList()) + ")";
@@ -495,7 +575,7 @@ class JscV2AikenCompileTest {
                     if (refusal != null) {
                         report.refused++;
                         report.byKind.merge(refusal.refusal().replaceAll(":.*", ""), 1, Integer::sum);
-                        traces.put(mod + "." + title, expectedTrace(refusal));
+                        traces.put(mod + "." + title, expectedTrace(refusal, m));
                         body.append("test ").append(title).append("() fail {\n  let r = ").append(invocation).append("\n  r == r\n}\n\n");
                     } else {
                         body.append("test ").append(title).append("() {\n  ").append(invocation).append(" == ").append(expected).append("\n}\n\n");
@@ -527,7 +607,12 @@ class JscV2AikenCompileTest {
                 var got = (List<String>) t.get("traces");
                 report.compared++;
                 report.byMessage.merge(want, 1, Integer::sum);
-                if (!traceMatches(want, got)) report.failures.add(cases0.get(key) + " -- but Aiken traced " + got);
+                if (traceMatches(want, got)) continue;
+                if (entryDecode(want, got)) {
+                    report.entryDecode++;
+                    continue;
+                }
+                report.failures.add(cases0.get(key) + " -- but Aiken traced " + got);
             }
         }
         assertEquals(n, report.calls, "every generated test ran");
@@ -581,12 +666,24 @@ class JscV2AikenCompileTest {
         final Ir.Program p;
         final Random r;
         final Interpreter.Bytes caller;
+        /** The contract's policy and the instance's id (M2: funds.policy, funds.self). */
+        final Interpreter.Bytes policy, self;
+        /** While true, values are as a state holds them: canonical maps (a state is not a checked input). */
+        private boolean trusted;
         static final long[] INTS = {-1, 0, 1, 2, 3, 5, 7, 10, 28, 31, 64, 99, 100, 1000, 10000, 1_000_000, 2_000_000, -7, -100};
+
+        /** The library modules a test module's literals name, by the alias they are written with. */
+        static final Map<String, String> LIBS = new java.util.LinkedHashMap<>(Map.of("jf", "joust/funds", "caddr", "cardano/address",
+                "ctx", "cardano/transaction", "bi", "aiken/builtin"));
 
         Gen(Ir.Program p, Random r) {
             this.p = p;
             this.r = r;
             this.caller = key();
+            this.policy = key();
+            byte[] id = new byte[32];
+            r.nextBytes(id);
+            this.self = Interpreter.Bytes.of(id);
         }
 
         /** Edge values (E5): about a third of the draws, 0 the most often. */
@@ -613,12 +710,23 @@ class JscV2AikenCompileTest {
             return Interpreter.Bytes.of(b);
         }
 
+        /** {@code t}'s value as a state holds it (canonical maps). */
+        Object trusted(Ty t, int depth) {
+            boolean before = trusted;
+            trusted = true;
+            try {
+                return value(t, depth);
+            } finally {
+                trusted = before;
+            }
+        }
+
         Object value(Ty t, int depth) {
             return switch (t) {
                 case Ty.Prim pr -> switch (pr.name()) {
                     case "Int" -> integer();
                     case "Bool" -> r.nextBoolean();
-                    case "Bytes" -> bytesValue();
+                    case "Bytes" -> !trusted && r.nextInt(20) == 0 ? Interpreter.Bytes.of(new byte[65]) : bytesValue();
                     default -> r.nextInt(12) == 0 ? Interpreter.Bytes.of(new byte[27]) : (r.nextInt(4) == 0 ? caller : key());
                 };
                 case Ty.ListT l -> {
@@ -641,8 +749,103 @@ class JscV2AikenCompileTest {
                     for (Ty ft : v.fields().values()) fs.add(value(ft, depth - 1));
                     yield new Interpreter.Rec(v.name(), fs);
                 }
-                default -> throw new IllegalStateException("not M1: " + Ty.show(t));
+                // M2
+                case Ty.Ledger l when l.equals(Ty.VALUE) -> valueV();
+                case Ty.Ledger l when l.equals(Ty.CREDENTIAL) -> cred();
+                case Ty.Ledger l -> addr();
+                case Ty.MapT m -> map(m, depth);
+                case Ty.Instance i -> new Interpreter.InstV(key(), self);
+                default -> throw new IllegalStateException("not generated: " + Ty.show(t));
             };
+        }
+
+        static final Interpreter.Bytes P1 = Interpreter.Bytes.of(HexFormat.of().parseHex("01".repeat(28))),
+                P2 = Interpreter.Bytes.of(HexFormat.of().parseHex("fe".repeat(28)));
+
+        /**
+         * A well-formed value (the decoder's domain: policies lovelace's or 28 bytes, names at most 32 bytes, quantities in
+         * the signed 128-bit range, none zero): lovelace or not, up to two policies (RandomJsc's, the contract's own, a
+         * random one), names of several lengths, quantities near the range's edges now and then (so a sum overflows).
+         */
+        Interpreter.ValueV valueV() {
+            return valueV(false);
+        }
+
+        /**
+         * {@code ledger}: a value as the ledger has one (funds received, held, a deposit's): every quantity positive; held
+         * without lovelace or the contract's own policy (ADR-0007 D1).
+         */
+        Interpreter.ValueV valueV(boolean ledger) {
+            // Never a token name other than "" under the empty policy (issue #237): there the interpreter (the JVM adapter)
+            // and on-chain JuLC disagree on withoutLovelace, and the Aiken twin follows on-chain JuLC, the validator whose
+            // verdict it must equal (review r1 on #236, C2). JscV2AikenReviewR1Test pins that shape against on-chain JuLC.
+            var m = new java.util.TreeMap<String, java.util.TreeMap<String, BigInteger>>();
+            if (r.nextBoolean()) m.put("", new java.util.TreeMap<>(Map.of("", ledger ? quantity().abs() : quantity())));
+            int policies = r.nextInt(3);
+            for (int i = 0; i < policies; i++) {
+                Interpreter.Bytes pol = switch (r.nextInt(4)) {
+                    case 0 -> P1;
+                    case 1 -> P2;
+                    case 2 -> policy;
+                    default -> key();
+                };
+                var ts = m.computeIfAbsent(HexFormat.of().formatHex(pol.bytes()), x -> new java.util.TreeMap<>());
+                int names = 1 + r.nextInt(2);
+                for (int j = 0; j < names; j++) {
+                    String[] pool = {"", "00", "01", "ab", "0001", "ff00", "00".repeat(32), "ab".repeat(29)};
+                    ts.put(pool[r.nextInt(pool.length)], ledger ? quantity().abs() : quantity());
+                }
+            }
+            return new Interpreter.ValueV(m);
+        }
+
+        /** What an instance holds besides lovelace and its own token (funds.held). */
+        Interpreter.ValueV held() {
+            var v = valueV(true);
+            var m = new java.util.TreeMap<>(v.entries());
+            m.remove("");
+            m.remove(HexFormat.of().formatHex(policy.bytes()));
+            return new Interpreter.ValueV(m);
+        }
+
+        BigInteger quantity() {
+            BigInteger q = integer();
+            if (r.nextInt(12) == 0) q = BigInteger.TWO.pow(126).add(BigInteger.valueOf(r.nextInt(5)));
+            if (q.bitLength() > 126) q = BigInteger.TWO.pow(126).subtract(BigInteger.ONE).multiply(BigInteger.valueOf(q.signum()));
+            return q.signum() == 0 ? BigInteger.ONE : q;
+        }
+
+        Interpreter.CredV cred() {
+            return new Interpreter.CredV(r.nextBoolean(), r.nextInt(12) == 0 ? Interpreter.Bytes.of(new byte[27]) : key());
+        }
+
+        /** An address: a staking hash, a pointer (a checked input refuses it) or none. */
+        Interpreter.AddrV addr() {
+            int k = r.nextInt(8);
+            Interpreter.Opt stake = k < 4 ? Interpreter.Opt.NONE : k < 7 ? Interpreter.Opt.some(new Interpreter.StakeHash(cred()))
+                    : Interpreter.Opt.some(new Interpreter.StakePtr(BigInteger.valueOf(r.nextInt(100)), BigInteger.ONE, BigInteger.TWO));
+            return new Interpreter.AddrV(cred(), stake);
+        }
+
+        /**
+         * An inline map: canonical (shorter key first, then bytewise) as a state holds it; as an argument, now and then out
+         * of order (bytewise but not by length, or two equal keys), so the checked input's order rule decides.
+         */
+        Interpreter.MapV map(Ty.MapT t, int depth) {
+            int n = depth <= 0 ? 0 : r.nextInt(4);
+            var entries = new java.util.LinkedHashMap<Interpreter.Bytes, Object>();
+            for (int i = 0; i < n; i++) entries.put((Interpreter.Bytes) value(t.key(), 0), value(t.val(), depth - 1));
+            Interpreter.MapV m = Interpreter.MapV.of(entries);
+            if (trusted || m.keys().size() < 2 || r.nextInt(4) != 0) return m;
+            var ks = new ArrayList<>(m.keys());
+            var vs = new ArrayList<>(m.values());
+            if (r.nextBoolean()) {
+                java.util.Collections.reverse(ks);
+                java.util.Collections.reverse(vs);
+            } else {
+                ks.set(1, ks.get(0));
+            }
+            return new Interpreter.MapV(ks, vs);
         }
 
         Interpreter.Tx tx() {
@@ -651,6 +854,63 @@ class JscV2AikenCompileTest {
             BigInteger received = r.nextInt(3) == 0 ? BigInteger.ZERO : BigInteger.valueOf(r.nextInt(3_000_000));
             BigInteger balance = r.nextInt(5) == 0 ? BigInteger.ZERO : BigInteger.valueOf(r.nextInt(5_000_000));
             return new Interpreter.Tx(caller, received, balance, from, to);
+        }
+
+        /**
+         * M2: the transaction of a call of {@code m}: the funds (received, held, the deposits claimed on its output, each
+         * memo of the action's memo type, now and then not well formed), and each state it reads (the same).
+         */
+        Interpreter.Tx tx(Ir.Method m) {
+            Interpreter.Tx tx = tx();
+            var deposits = new ArrayList<Interpreter.DepositV>();
+            Ir.Mod rv = m.receives();
+            if (rv != null) {
+                int n = r.nextInt(4);
+                for (int i = 0; i < n; i++) deposits.add(new Interpreter.DepositV(valueV(true), rv.type() == null ? null : value(rv.type(), 2)));
+            }
+            Interpreter.ValueV received = r.nextInt(3) == 0 ? Interpreter.ValueV.NONE : valueV(true);
+            tx = tx.withFunds(new Interpreter.FundsV(received, r.nextInt(3) == 0 ? Interpreter.ValueV.NONE : held(), policy, self, deposits));
+            if (!m.reads().isEmpty()) {
+                var reads = new java.util.LinkedHashMap<String, Object>();
+                for (Ir.Read rd : m.reads()) reads.put(rd.field(), value(rd.local().type, 2));
+                tx = tx.withReads(reads);
+            }
+            return tx;
+        }
+
+        /** The literal of a generated function's parameter, by its role (binding /2). */
+        String arg(AikenEmitter.Param prm, Ir.Method m, Interpreter.Rec state, List<Object> args, Interpreter.Rec params, Interpreter.Tx tx,
+                   int depth) {
+            return switch (prm.role()) {
+                case "state" -> lit(state, Ty.STATE);
+                case "params" -> lit(params, prm.type());
+                case "reads" -> lit(tx.reads().get(prm.reads()), prm.type());
+                case "ctx" -> ctx(tx == null ? tx() : tx);
+                case "funds" -> funds(tx.funds(), m);
+                default -> lit(args.isEmpty() ? value(prm.type(), depth)
+                        : args.get(m.params().stream().map(l -> l.name).toList().indexOf(prm.java())), prm.type());
+            };
+        }
+
+        /** The contract's own type and constructor names a test module may name (imported unqualified). */
+        TreeSet<String> typeNames(AikenEmitter.Emitted emitted) {
+            var names = new TreeSet<String>(List.of("State"));
+            names.addAll(p.records().keySet());
+            for (Ir.EnumType e : p.enums().values()) {
+                names.add(e.name());
+                names.addAll(e.variants().keySet());
+            }
+            for (AikenEmitter.ResultRecord rr : emitted.records()) names.add(rr.name());
+            if (p.params() != null) names.add(Ir.PARAMS);
+            for (Ir.Foreign f : p.contracts().values()) {
+                names.add(AikenNames.typeName(f.state().name()));
+                f.records().keySet().forEach(n -> names.add(AikenNames.typeName(n)));
+                for (Ir.EnumType e : f.enums().values()) {
+                    names.add(AikenNames.typeName(e.name()));
+                    e.variants().keySet().forEach(n -> names.add(AikenNames.typeName(n)));
+                }
+            }
+            return names;
         }
 
         String bytes(Interpreter.Bytes b) {
@@ -662,6 +922,62 @@ class JscV2AikenCompileTest {
         String ctx(Interpreter.Tx tx) {
             return "Ctx { caller: " + bytes(tx.caller()) + ", received: " + tx.received() + ", balance: " + tx.balance() + ", valid_from: "
                     + tx.validFrom() + ", valid_to: " + tx.validTo() + " }";
+        }
+
+        /** The funds of a call of {@code m}: each deposit's memo as data, of the action's memo type (any data when untyped). */
+        String funds(Interpreter.FundsV f, Ir.Method m) {
+            var ds = new ArrayList<String>();
+            int i = 0;
+            for (Interpreter.DepositV d : f.deposits()) {
+                String memo = d.memo() == null ? "0" : dataLit(d.memo(), m.receives().type());
+                ds.add("jf.DepositClaim { output: " + i + ", by: ctx.OutputReference { transaction_id: #\"" + "00".repeat(32)
+                        + "\", output_index: " + i + " }, value: " + valueLit(d.value(), false) + ", memo: " + memo + " }");
+                i++;
+            }
+            return "jf.Funds { policy: " + bytes(f.policy()) + ", self: " + bytes(f.self()) + ", received: " + valueLit(f.received(), false)
+                    + ", held: " + valueLit(f.held(), false) + ", deposits: [" + String.join(", ", ds) + "] }";
+        }
+
+        /**
+         * A value's literal: canonical (policies, then names, bytewise), or in its wire form (names by length, then
+         * bytewise: cardano-client-lib's order, as a record holds a Value field, D5).
+         */
+        String valueLit(Interpreter.ValueV v, boolean wire) {
+            var ps = new ArrayList<String>();
+            v.entries().forEach((pol, ts) -> {
+                var names = new ArrayList<>(ts.keySet());
+                if (wire) names.sort(java.util.Comparator.comparingInt(String::length).thenComparing(java.util.Comparator.naturalOrder()));
+                var ns = new ArrayList<String>();
+                for (String n : names) ns.add("Pair(#\"" + n + "\", " + ts.get(n) + ")");
+                ps.add("Pair(#\"" + pol + "\", [" + String.join(", ", ns) + "])");
+            });
+            return "[" + String.join(", ", ps) + "]";
+        }
+
+        String credLit(Interpreter.CredV c) {
+            return (c.script() ? "caddr.Script(" : "caddr.VerificationKey(") + bytes(c.hash()) + ")";
+        }
+
+        String addrLit(Interpreter.AddrV a) {
+            String stake;
+            if (!a.stake().present()) stake = "None";
+            else if (a.stake().value() instanceof Interpreter.StakeHash h) stake = "Some(caddr.Inline(" + credLit(h.credential()) + "))";
+            else {
+                var ptr = (Interpreter.StakePtr) a.stake().value();
+                stake = "Some(caddr.Pointer { slot_number: " + ptr.slot() + ", transaction_index: " + ptr.txIndex() + ", certificate_index: "
+                        + ptr.certIndex() + " })";
+            }
+            return "caddr.Address { payment_credential: " + credLit(a.payment()) + ", stake_credential: " + stake + " }";
+        }
+
+        /**
+         * A literal in a Data position (a memo, a datum): an empty Value or Map is written as map data, as Aiken would
+         * otherwise read {@code []} as an empty list (list data).
+         */
+        String dataLit(Object v, Ty t) {
+            // A Value as data is in its wire form, as the generated code encodes one (jvalue.data(jvalue.to_wire(v))).
+            String l = t.equals(Ty.VALUE) ? valueLit((Interpreter.ValueV) v, true) : lit(v, t);
+            return (t.equals(Ty.VALUE) || t instanceof Ty.MapT) && l.equals("[]") ? "bi.map_data([])" : l;
         }
 
         String lit(Object v, Ty t) {
@@ -680,21 +996,78 @@ class JscV2AikenCompileTest {
                     var opt = (Interpreter.Opt) v;
                     yield opt.present() ? "Some(" + lit(opt.value(), o.elem()) + ")" : "None";
                 }
-                case Ty.Rec rec -> record((Interpreter.Rec) v, p.record(rec.name()));
+                case Ty.Rec rec -> record((Interpreter.Rec) v, p.record(rec.name()), rec.name());
                 case Ty.EnumT e -> {
                     var rv = (Interpreter.Rec) v;
-                    yield record(rv, p.enumType(e.name()).variants().get(rv.type()));
+                    yield record(rv, p.enumType(e.name()).variants().get(rv.type()), rv.type());
                 }
-                default -> throw new IllegalStateException("not M1: " + Ty.show(t));
+                case Ty.Ledger l when l.equals(Ty.VALUE) -> valueLit((Interpreter.ValueV) v, false);
+                case Ty.Ledger l when l.equals(Ty.CREDENTIAL) -> credLit((Interpreter.CredV) v);
+                case Ty.Ledger l -> addrLit((Interpreter.AddrV) v);
+                case Ty.MapT m -> {
+                    var x = (Interpreter.MapV) v;
+                    var out = new ArrayList<String>();
+                    for (int i = 0; i < x.keys().size(); i++) out.add("Pair(" + bytes(x.keys().get(i)) + ", " + lit(x.values().get(i), m.val()) + ")");
+                    yield "[" + String.join(", ", out) + "]";
+                }
+                case Ty.Instance i -> {
+                    var x = (Interpreter.InstV) v;
+                    yield "jf.ForeignInstance { policy: " + bytes(x.policy()) + ", instance: " + bytes(x.id()) + " }";
+                }
+                default -> throw new IllegalStateException("not generated: " + Ty.show(t));
             };
         }
 
-        String record(Interpreter.Rec v, Ir.RecordType rt) {
-            if (rt.fields().isEmpty()) return rt.name();
+        /** A record's literal; a Value field in its wire form (D5), as the generated code builds it. */
+        String record(Interpreter.Rec v, Ir.RecordType rt, String name) {
+            String an = rt == p.state() ? "State" : AikenNames.typeName(name);
+            if (rt.fields().isEmpty()) return an;
             var parts = new ArrayList<String>();
             int i = 0;
-            for (var f : rt.fields().entrySet()) parts.add(AikenNames.field(f.getKey()) + ": " + lit(v.fields().get(i++), f.getValue()));
-            return (rt == p.state() ? "State" : rt.name()) + " { " + String.join(", ", parts) + " }";
+            for (var f : rt.fields().entrySet()) {
+                Object x = v.fields().get(i++);
+                String l = f.getValue().equals(Ty.VALUE) ? valueLit((Interpreter.ValueV) x, true) : lit(x, f.getValue());
+                parts.add(AikenNames.field(f.getKey()) + ": " + l);
+            }
+            return an + " { " + String.join(", ", parts) + " }";
+        }
+
+        /** A result record's literal (M2): its components, from the interpreter's outcome, in the record's order. */
+        String result(AikenEmitter.Emitted emitted, String record, Interpreter.Outcome o) {
+            AikenEmitter.ResultRecord rr = emitted.records().stream().filter(x -> x.name().equals(record)).findFirst().orElseThrow();
+            var parts = new ArrayList<String>();
+            for (var c : rr.components()) {
+                String v = switch (c.getKey()) {
+                    case "state" -> lit(o.value(), Ty.STATE);
+                    case "payouts" -> payouts(this, o.payouts());
+                    case "sends" -> {
+                        var out = new ArrayList<String>();
+                        for (Interpreter.SendV sd : o.sends()) {
+                            String datum = sd.datum() == null ? "ctx.NoDatum" : "ctx.InlineDatum(" + dataLit(sd.datum(), sd.datumType()) + ")";
+                            out.add("jf.Send { to: " + addrLit(sd.to()) + ", value: " + valueLit(sd.value(), false) + ", datum: " + datum + " }");
+                        }
+                        yield "[" + String.join(", ", out) + "]";
+                    }
+                    case "mint" -> valueLit(o.mint(), false);
+                    case "accepted" -> valueLit(o.accepted(), false);
+                    case "deposits" -> {
+                        var out = new ArrayList<String>();
+                        for (Interpreter.DepositOut d : o.deposits()) {
+                            out.add("jf.Deposit { policy: " + bytes(d.target().policy()) + ", instance: " + bytes(d.target().id()) + ", value: "
+                                    + valueLit(d.value(), false) + ", memo: " + dataLit(d.memo(), d.memoType()) + " }");
+                        }
+                        yield "[" + String.join(", ", out) + "]";
+                    }
+                    case "events" -> {
+                        var out = new ArrayList<String>();
+                        for (Object e : o.events()) out.add(lit(e, new Ty.EnumT(Ir.EVENT)));
+                        yield "[" + String.join(", ", out) + "]";
+                    }
+                    default -> throw new IllegalStateException(c.getKey());
+                };
+                parts.add(c.getKey() + ": " + v);
+            }
+            return record + " { " + String.join(", ", parts) + " }";
         }
     }
 }

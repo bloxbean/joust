@@ -1,0 +1,58 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.Tips",
+  "source": "Tips.jsc",
+  "module": "org/julclang/state/examples/dsl/tips",
+  "modules": {"types": "org/julclang/state/examples/dsl/tips/types", "transitions": "org/julclang/state/examples/dsl/tips/transitions"},
+  "files": {"types.ak": "be11381e6ea6be896624d89996d21c573e8a409f86b5a364e30e6aec12437943", "transitions.ak": "1c76f9c4bcb203c3c8b5166ec8e3a482485ef0ff09bad283893694bce39bdcb1"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "Funds": "Funds",
+    "JulcList<Payout>": "List<Payout>",
+    "JulcList<Send>": "List<Send>",
+    "JulcMap<byte[], BigInteger>": "Pairs<ByteArray, Int>",
+    "Optional<Tips.Last>": "Option<Last>",
+    "Tips.Last": "Last",
+    "Tips.Note": "Note",
+    "Tips.Outcome": "Outcome",
+    "Tips.Settled": "Settled",
+    "Tips.State": "State",
+    "Value": "Value",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Funds": "joust/funds", "Payout": "joust/payout", "Send": "joust/funds", "Value": "joust/value"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "credits", "aiken": "credits", "type": "Pairs<ByteArray, Int>"}, {"name": "taken", "aiken": "taken", "type": "Value"}, {"name": "last", "aiken": "last", "type": "Option<Last>"}],
+    "Note": [{"name": "to", "aiken": "to", "type": "ByteArray"}, {"name": "tag", "aiken": "tag", "type": "ByteArray"}],
+    "Last": [{"name": "by", "aiken": "by", "type": "ByteArray"}, {"name": "value", "aiken": "value", "type": "Value"}],
+    "Outcome": [{"name": "state", "aiken": "state", "type": "State"}, {"name": "payouts", "aiken": "payouts", "type": "List<Payout>"}],
+    "Settled": [{"name": "payouts", "aiken": "payouts", "type": "List<Payout>"}, {"name": "sends", "aiken": "sends", "type": "List<Send>"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {
+    "Outcome": [{"name": "state", "type": "State"}, {"name": "payouts", "type": "List<Payout>"}],
+    "Settled": [{"name": "payouts", "type": "List<Payout>"}, {"name": "sends", "type": "List<Send>"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Tips.State", "type": "State"}},
+    {"method": "credit", "kind": "action", "function": "credit",
+     "params": [{"java": "s__", "javaType": "Tips.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Tips.State", "type": "State"}},
+    {"method": "claim", "kind": "action", "function": "claim",
+     "params": [{"java": "s__", "javaType": "Tips.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Outcome", "javaType": "Tips.Outcome", "type": "Outcome"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Tips.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Settled", "javaType": "Tips.Settled", "type": "Settled"}},
+    {"method": "lastValue", "kind": "view", "function": "last_value",
+     "params": [{"java": "s__", "javaType": "Tips.State", "aiken": "state", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "value", "javaType": "Optional<Tips.Last>", "type": "Option<Last>"}}
+  ],
+  "invariants": [],
+  "foreign": []
+}

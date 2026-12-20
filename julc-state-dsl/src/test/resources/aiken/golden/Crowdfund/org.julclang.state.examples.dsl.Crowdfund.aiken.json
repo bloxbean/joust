@@ -1,0 +1,53 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.Crowdfund",
+  "source": "Crowdfund.jsc",
+  "module": "org/julclang/state/examples/dsl/crowdfund",
+  "modules": {"types": "org/julclang/state/examples/dsl/crowdfund/types", "transitions": "org/julclang/state/examples/dsl/crowdfund/transitions"},
+  "files": {"types.ak": "d379bb4648e40d5d90472963a771f072f2a4a5323e9ee2f85d52c805bf19a608", "transitions.ak": "04a63ed7c3fda88b3583b6b8d0b149cb51b9f2ff134a1d805552fdf09070010f"},
+  "types": {
+    "BigInteger": "Int",
+    "Crowdfund.Outcome": "Outcome",
+    "Crowdfund.State": "State",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "JulcMap<byte[], BigInteger>": "Pairs<ByteArray, Int>",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "creator", "aiken": "creator", "type": "ByteArray"}, {"name": "goal", "aiken": "goal", "type": "Int"}, {"name": "deadline", "aiken": "deadline", "type": "Int"}, {"name": "minContribution", "aiken": "min_contribution", "type": "Int"}, {"name": "raised", "aiken": "raised", "type": "Int"}, {"name": "backers", "aiken": "backers", "type": "Pairs<ByteArray, Int>"}],
+    "Outcome": [{"name": "state", "aiken": "state", "type": "State"}, {"name": "payouts", "aiken": "payouts", "type": "List<Payout>"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {
+    "Outcome": [{"name": "state", "type": "State"}, {"name": "payouts", "type": "List<Payout>"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "goal", "javaType": "BigInteger", "aiken": "goal", "type": "Int", "role": "arg"}, {"java": "deadline", "javaType": "BigInteger", "aiken": "deadline", "type": "Int", "role": "arg"}, {"java": "minContribution", "javaType": "BigInteger", "aiken": "min_contribution", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Crowdfund.State", "type": "State"}},
+    {"method": "contribute", "kind": "action", "function": "contribute",
+     "params": [{"java": "s__", "javaType": "Crowdfund.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Crowdfund.State", "type": "State"}},
+    {"method": "refund", "kind": "action", "function": "refund",
+     "params": [{"java": "s__", "javaType": "Crowdfund.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Outcome", "javaType": "Crowdfund.Outcome", "type": "Outcome"}},
+    {"method": "claim", "kind": "destroy", "function": "claim",
+     "params": [{"java": "s__", "javaType": "Crowdfund.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Crowdfund.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
+    {"method": "raised", "kind": "view", "function": "raised",
+     "params": [{"java": "s__", "javaType": "Crowdfund.State", "aiken": "state", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "value", "javaType": "BigInteger", "type": "Int"}},
+    {"method": "contributionOf", "kind": "view", "function": "contribution_of",
+     "params": [{"java": "s__", "javaType": "Crowdfund.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "backer", "javaType": "byte[]", "aiken": "backer", "type": "ByteArray", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "value", "javaType": "BigInteger", "type": "Int"}}
+  ],
+  "invariants": [],
+  "foreign": []
+}

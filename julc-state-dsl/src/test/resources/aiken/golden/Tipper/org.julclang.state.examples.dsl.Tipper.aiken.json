@@ -1,0 +1,74 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.Tipper",
+  "source": "Tipper.jsc",
+  "module": "org/julclang/state/examples/dsl/tipper",
+  "modules": {"types": "org/julclang/state/examples/dsl/tipper/types", "transitions": "org/julclang/state/examples/dsl/tipper/transitions"},
+  "files": {"types.ak": "8acb53465789dd5297e047003da6e53bef604a1b6f102762601a373b25ce2f35", "transitions.ak": "8c290925520dd9cb7fa4a21c5cfe4aaa85fff60308e1a450bc3d4ecf9873e24f"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "ForeignInstance": "ForeignInstance",
+    "Funds": "Funds",
+    "JulcList<Deposit>": "List<Deposit>",
+    "JulcList<Payout>": "List<Payout>",
+    "JulcList<Send>": "List<Send>",
+    "JulcMap<byte[], BigInteger>": "Pairs<ByteArray, Int>",
+    "Optional<Tips.Last>": "Option<Tips_Last>",
+    "Tipper.Config": "Config",
+    "Tipper.Kind": "Kind",
+    "Tipper.Note": "Note",
+    "Tipper.Outcome": "Outcome",
+    "Tipper.Receipt": "Receipt",
+    "Tipper.Received": "Received",
+    "Tipper.State": "State",
+    "Tips.Last": "Tips_Last",
+    "Tips.Note": "Tips_Note",
+    "Tips.State": "Tips_State",
+    "Value": "Value",
+    "boolean": "Bool",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Deposit": "joust/funds", "ForeignInstance": "joust/funds", "Funds": "joust/funds", "Payout": "joust/payout", "Send": "joust/funds", "Value": "joust/value"},
+  "variants": [
+    {"java": "Tipper.Plain", "type": "Kind", "constructor": "Plain", "tag": 0},
+    {"java": "Tipper.Bonus", "type": "Kind", "constructor": "Bonus", "tag": 1}
+  ],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "tipped", "aiken": "tipped", "type": "Int"}, {"name": "lastTag", "aiken": "last_tag", "type": "ByteArray"}],
+    "Note": [{"name": "to", "aiken": "to", "type": "ByteArray"}, {"name": "tag", "aiken": "tag", "type": "ByteArray"}],
+    "Receipt": [{"name": "to", "aiken": "to", "type": "ByteArray"}, {"name": "amount", "aiken": "amount", "type": "Int"}],
+    "Plain": [],
+    "Bonus": [{"name": "factor", "aiken": "factor", "type": "Int"}],
+    "Config": [{"name": "jar", "aiken": "jar", "type": "ForeignInstance"}, {"name": "cap", "aiken": "cap", "type": "Int"}],
+    "Tips_State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "credits", "aiken": "credits", "type": "Pairs<ByteArray, Int>"}, {"name": "taken", "aiken": "taken", "type": "Value"}, {"name": "last", "aiken": "last", "type": "Option<Tips_Last>"}],
+    "Tips_Note": [{"name": "to", "aiken": "to", "type": "ByteArray"}, {"name": "tag", "aiken": "tag", "type": "ByteArray"}],
+    "Tips_Last": [{"name": "by", "aiken": "by", "type": "ByteArray"}, {"name": "value", "aiken": "value", "type": "Value"}],
+    "Outcome": [{"name": "state", "aiken": "state", "type": "State"}, {"name": "sends", "aiken": "sends", "type": "List<Send>"}],
+    "Received": [{"name": "state", "aiken": "state", "type": "State"}, {"name": "accepted", "aiken": "accepted", "type": "Value"}, {"name": "deposits", "aiken": "deposits", "type": "List<Deposit>"}]
+  },
+  "params": {"java": "Tipper.Config", "type": "Config"},
+  "events": null,
+  "results": {
+    "Outcome": [{"name": "state", "type": "State"}, {"name": "sends", "type": "List<Send>"}],
+    "Received": [{"name": "state", "type": "State"}, {"name": "accepted", "type": "Value"}, {"name": "deposits", "type": "List<Deposit>"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "Tipper.Config", "aiken": "_params", "type": "Config", "role": "params"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Tipper.State", "type": "State"}},
+    {"method": "tip", "kind": "action", "function": "tip",
+     "params": [{"java": "s__", "javaType": "Tipper.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "params__", "javaType": "Tipper.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "jar", "javaType": "Tips.State", "aiken": "jar", "type": "Tips_State", "role": "reads", "reads": "jar", "contract": "Tips"}, {"java": "to", "javaType": "byte[]", "aiken": "to", "type": "ByteArray", "role": "arg"}, {"java": "tag", "javaType": "byte[]", "aiken": "tag", "type": "ByteArray", "role": "arg"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Received", "javaType": "Tipper.Received", "type": "Received"}},
+    {"method": "refund", "kind": "action", "function": "refund",
+     "params": [{"java": "s__", "javaType": "Tipper.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "to", "javaType": "byte[]", "aiken": "to", "type": "ByteArray", "role": "arg"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int", "role": "arg"}, {"java": "bonus", "javaType": "boolean", "aiken": "bonus", "type": "Bool", "role": "arg"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": false, "returns": {"kind": "record", "record": "Outcome", "javaType": "Tipper.Outcome", "type": "Outcome"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Tipper.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [],
+  "foreign": [
+    {"contract": "Tips", "fqcn": "org.julclang.state.examples.dsl.Tips", "state": "Tips_State"}
+  ]
+}
