@@ -6,6 +6,7 @@
 //// (ADR-0001 §4). The check list is ValidatorGenerator's, invariant for invariant; the transitions it re-runs are
 //// `counter2/transitions`.
 
+use aiken/collection/list
 use cardano/address.{Script}
 use cardano/assets.{PolicyId}
 use cardano/transaction.{OutputReference, Transaction}
@@ -32,7 +33,7 @@ validator counter2 {
     own_ref: OutputReference,
     self: Transaction,
   ) {
-    expect Some(own) = transaction.find_input(self.inputs, own_ref)
+    expect Some(own) = list.foldl(self.inputs, None, fn(i, r) { if i.output_reference == own_ref { Some(i) } else { r } })
     expect Script(policy) = own.output.address.payment_credential
     // Only a UTxO holding an instance token can be spent; anything else is junk (I10).
     let id = instance.id_of(own.output.value, policy)
@@ -40,7 +41,7 @@ validator counter2 {
     // The state is the own output's inline datum, as JuLC reads it (`OutputLib.getInlineDatum(ownOut)`): the datum
     // argument is ignored, so a witnessed datum hash never stands in for the state, and no inline datum fails.
     expect current: State = instance.inline_datum(own.output)
-    let in_lovelace = assets.lovelace_of(own.output.value)
+    let in_lovelace = instance.ledger_lovelace(own.output.value)
     when redeemer is {
       Increment { by } -> {
         let next = transitions.increment(current, by)
@@ -78,7 +79,7 @@ validator counter2 {
           context.verify(ctx, self, in_lovelace, False, max_validity_ms),
           // The instance ends: everything it holds, deposit included, is allocated (I8).
           payout.total(payouts) == in_lovelace + ctx.received,
-          assets.quantity_of(self.mint, policy, id) == -1,
+          instance.ledger_quantity(self.mint, policy, id) == -1,
           payout.paid(self.outputs, own_ref, payouts),
         }
       }

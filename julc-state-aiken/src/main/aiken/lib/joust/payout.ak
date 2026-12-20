@@ -6,6 +6,7 @@ use aiken/primitive/bytearray
 use cardano/address.{Address, Script, VerificationKey}
 use cardano/assets
 use cardano/transaction.{Datum, DatumHash, InlineDatum, NoDatum, Output}
+use joust/instance
 
 /// `org.julclang.state.api.Payout`. On the wire: `Constr 0 [B to, I lovelace]`.
 pub type Payout {
@@ -41,9 +42,11 @@ pub fn total(payouts: List<Payout>) -> Int {
 ///
 /// JuLC twin: ValidatorGenerator's `payoutsTagged(outputs, tag, payouts)` (`payoutsPaid` with the own input's reference).
 pub fn paid(outputs: List<Output>, tag: Data, payouts: List<Payout>) -> Bool {
-  list.all(
+  // Every payout is checked, as JuLC's loop checks it: no early exit at the first one short (a fold, not `list.all`).
+  list.foldl(
     payouts,
-    fn(p) {
+    True,
+    fn(p, ok) {
       let owed = list.foldl(
         payouts,
         0,
@@ -59,24 +62,39 @@ pub fn paid(outputs: List<Output>, tag: Data, payouts: List<Payout>) -> Bool {
         outputs,
         0,
         fn(o, sum) {
-          if pays_key(o, p.to) && o.datum == InlineDatum(tag) {
-            sum + assets.lovelace_of(o.value)
+          if pays_key(o, p.to) && tagged_with(o, tag) {
+            sum + instance.ledger_lovelace(o.value)
           } else {
             sum
           }
         },
       )
+      // `received` first: JuLC computes it (every output read) before its condition.
       and {
+        received >= owed,
         p.lovelace > 0,
         bytearray.length(p.to) == 28,
-        received >= owed,
-      }
+      } && ok
     },
   )
 }
 
+/// The output pays the key `key`: as JuLC's `paysKey`, the credential's constructor decides, and a key credential's hash
+/// is decoded (a hash that is not a byte string fails, as `ByteStringLib.equals` fails on it), never compared as data.
 fn pays_key(output: Output, key: ByteArray) -> Bool {
-  output.address.payment_credential == VerificationKey(key)
+  when output.address.payment_credential is {
+    VerificationKey(h) -> h == key
+    Script(_) -> False
+  }
+}
+
+/// The output's datum is the inline datum `tag`: as JuLC's `taggedWith`, the datum's constructor decides, and an inline
+/// datum's field is read (an inline datum without one fails), never compared as a whole.
+fn tagged_with(output: Output, tag: Data) -> Bool {
+  when output.datum is {
+    InlineDatum(d) -> d == tag
+    _ -> False
+  }
 }
 
 // ---- tests: one per check, accepted and refused (ValidatorGenerator's payoutsTagged) -------------------------------
