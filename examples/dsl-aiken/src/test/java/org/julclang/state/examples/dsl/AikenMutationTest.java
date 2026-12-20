@@ -304,10 +304,12 @@ class AikenMutationTest {
         }
         System.out.println("[aiken mutants] support-library mutants (" + ids.size() + "):");
         ids.forEach(id -> System.out.println("[aiken mutants]   " + id));
-        for (String id : List.of("context.verify: signed_by(self, ctx.caller)", "context.verify: ctx.received >= 0",
+        for (String id : List.of("context.verify: signed", "context.verify: from_ok", "context.verify: to_ok",
+                "context.starts_at: finite_time(c) == t", "context.ends_at: finite_time(c) == t",
+                "context.verify: ctx.received >= 0",
                 "context.verify: ctx.received == 0", "context.verify: ctx.balance == balance",
                 "context.verify: ctx.valid_to - ctx.valid_from <= max_validity_ms", "context.starts_at: range.lower_bound.is_inclusive",
-                "context.ends_at: !range.upper_bound.is_inclusive", "context.ends_at_or_before: to <= t",
+                "context.ends_at: !range.upper_bound.is_inclusive", "context.ends_at_or_before: finite_time(c) <= t",
                 "instance.continues: datum_fits(next, max_datum_bytes)", "instance.continues: lovelace >= min_ada",
                 "instance.only_burns: tokens != []", "payout.paid: received >= owed",
                 "payout.paid: owed = the sum of the key's payouts -> this payout", "payout.paid: tagged_with(o, tag)",
@@ -320,7 +322,7 @@ class AikenMutationTest {
                 "bytes.slice: guard n < 0", "bytes.slice: guard n >= two_31", "math.pow: guard e < 0", "math.pow: guard e > 1024",
                 "list.take: guard n < 0", "crypto.verify_ed25519: guard builtin.length_of_bytearray(key) != 32",
                 // r2 D10, D11: the boundaries in both directions.
-                "context.verify: ctx.received == 0 -> ctx.received <= 0", "context.starts_at_or_after: from >= t -> from > t",
+                "context.verify: ctx.received == 0 -> ctx.received <= 0", "context.starts_at_or_after: finite_time(c) >= t -> finite_time(c) > t",
                 "time.after: ctx.valid_from >= t -> ctx.valid_from > t", "time.before: ctx.valid_to <= t -> ctx.valid_to < t",
                 "instance.datum_fits: <= max_datum_bytes -> < max_datum_bytes",
                 // r3 D14.
@@ -531,8 +533,14 @@ class AikenMutationTest {
                 String arm = armLines.getKey();
                 spends |= arm.startsWith("spend:");
                 // The recorded checks emitted as checks: less the bindings, the dispatch's kind test and the empty conjunct.
-                List<String> ids = g.emitted().get(arm).stream()
-                        .filter(id -> !BINDINGS.matcher(id).matches() && !id.equals("kind:instance") && !id.equals("true")).toList();
+                List<String> ids = new ArrayList<>(g.emitted().get(arm).stream()
+                        .filter(id -> !BINDINGS.matcher(id).matches() && !id.equals("kind:instance") && !id.equals("true")).toList());
+                // #230 review round 4 (D8): create's shape is JuLC's one local shapeOk, one forced conjunct for both ids.
+                int address = ids.indexOf("stateAddress"), refScript = ids.indexOf("noRefScript");
+                if (arm.equals("mint:CreateInstance") && address >= 0 && refScript == address + 1) {
+                    ids.set(address, "stateAddress&&noRefScript");
+                    ids.remove(refScript);
+                }
                 assertEquals(ids.size(), armLines.getValue().size(), c + " " + arm + ": forced checks " + armLines.getValue()
                         + " for the checks " + ids);
                 for (int k = 0; k < ids.size(); k++) {
@@ -653,8 +661,8 @@ class AikenMutationTest {
             // The minted names compared, not their quantities.
             new String[]{"instance", "mints_exactly_one", "ledger_tokens_data(mint, policy) == builtin.map_data(one)",
                     "list.map(builtin.un_map_data(ledger_tokens_data(mint, policy)), builtin.fst_pair) == list.map(one, builtin.fst_pair)"},
-            new String[]{"context", "starts_at_or_after", "from >= t", "from > t"},
-            new String[]{"context", "ends_at_or_before", "to <= t", "to < t"},
+            new String[]{"context", "starts_at_or_after", "finite_time(c) >= t", "finite_time(c) > t"},
+            new String[]{"context", "ends_at_or_before", "finite_time(c) <= t", "finite_time(c) < t"},
             new String[]{"time", "after", "ctx.valid_from >= t", "ctx.valid_from > t"},
             new String[]{"time", "before", "ctx.valid_to <= t", "ctx.valid_to < t"},
             new String[]{"instance", "datum_fits", "<= max_datum_bytes", "< max_datum_bytes"},
@@ -871,9 +879,10 @@ class AikenMutationTest {
             }
         }
         for (var f : m.sources().entrySet()) Files.writeString(dir.resolve(f.getKey()), f.getValue());
-        // Without -D: a mutant may leave an argument unused (a warning), which is not what is being tested. At the legs'
-        // trace level: a traced run's mutants trace as the validator they replace (#234 review C3).
-        var run = cc.run(dir, List.of("build", "-t", AikenLegs.TRACES ? "compact" : "silent"));
+        // Without -D: a mutant may leave an argument unused (a warning), which is not what is being tested. At the builds'
+        // trace level, compact (#230 review round 4, D7): a mutant traces as the validator it replaces (#234 review C3);
+        // the traced project's validators name their checks, the default one's do not.
+        var run = cc.run(dir, List.of("build", "-t", "compact"));
         if (run.exitCode() != 0) throw new IllegalStateException("aiken build failed (exit " + run.exitCode() + ") in " + dir + "\n" + run.stderr());
         Blueprint bp = Blueprint.parse(Files.readString(dir.resolve("plutus.json")));
         var out = new LinkedHashMap<String, String>();

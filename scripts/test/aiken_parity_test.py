@@ -41,7 +41,7 @@ def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None):
 
 
 class ParityTest(unittest.TestCase):
-    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS):
+    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS + SITES):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'examples/dsl-aiken/build/test-results/test'
             d.mkdir(parents=True)
@@ -64,7 +64,7 @@ class ParityTest(unittest.TestCase):
         self.assertTrue(any('failed' in p for p in self.run_with({'VaultAikenTest': {'failures': 1}})))
 
     def test_theMutantsSkipped_inARunWithoutThem_pass(self):
-        self.assertEqual([], self.run_with({'AikenMutationTest': {'skipped': 1}}, mutants=False, out=LEGS))
+        self.assertEqual([], self.run_with({'AikenMutationTest': {'skipped': 1}}, mutants=False, out=LEGS + SITES))
 
     def test_noEvaluationOrAMismatch_fails(self):
         self.assertTrue(self.run_with(out=MUTANTS))
@@ -106,10 +106,12 @@ class ParityTest(unittest.TestCase):
             suite(d, 'ProbeAikenTest', file='TEST-again.xml')
             self.assertTrue(any('twice' in p for p in check.check_parity(root)[0]))
 
-    def test_tracedRuns_needComparedClassesAndSites(self):
-        self.assertEqual([], self.run_with(traced=True, out=LEGS + MUTANTS + SITES))
-        self.assertTrue(any('.jsc site' in p for p in self.run_with(traced=True)))
-        self.assertTrue(any('trace class' in p for p in self.run_with(traced=True, out=LEGS.replace('60 trace', '0 trace') + MUTANTS + SITES)))
+    def test_bothBuilds_needComparedClassesAndSites(self):
+        # #230 review round 4 (D7): the default build traces the require keys too.
+        for traced in (False, True):
+            self.assertEqual([], self.run_with(traced=traced, out=LEGS + MUTANTS + SITES))
+            self.assertTrue(any('.jsc site' in p for p in self.run_with(traced=traced, out=LEGS + MUTANTS)))
+            self.assertTrue(any('trace class' in p for p in self.run_with(traced=traced, out=LEGS.replace('60 trace', '0 trace') + MUTANTS + SITES)))
 
     def test_d10_needsItsLine_everyGroupKilledByAVerdict_andNoProblem(self):
         self.assertTrue(any('D10 line' in p for p in self.run_with(out=LEGS + MUTANTS.splitlines(True)[0])))

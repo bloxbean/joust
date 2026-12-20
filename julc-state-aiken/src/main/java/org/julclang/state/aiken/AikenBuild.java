@@ -32,7 +32,7 @@ public final class AikenBuild {
      * @param dir            where to write it
      * @param validator      the validator's blueprint name, {@code <module>.<validator>} ({@code counter2.counter2})
      * @param validatorClass the binary name of the holder class the hand-off belongs to
-     * @param level          the trace level ({@code silent} to deploy)
+     * @param level          the trace level ({@code compact} for every JOUST build, see {@link AikenCompiler.TraceLevel})
      */
     public static Result build(AikenCompiler compiler, AikenProject project, Path dir, String validator, String validatorClass,
                                AikenCompiler.TraceLevel level) {

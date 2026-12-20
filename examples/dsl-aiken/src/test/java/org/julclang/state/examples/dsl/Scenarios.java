@@ -36,9 +36,9 @@ final class Scenarios {
 
     record Result(long tests, List<String> failures) {}
 
-    /** Runs the scenarios of {@code contracts}; {@code quiet} drops their standard output. */
-    static Result run(Collection<String> contracts, boolean quiet) {
-        var selectors = new ArrayList<org.junit.platform.engine.DiscoverySelector>();
+    /** The scenario methods of {@code contracts}: each class's test methods with its prefix, in a stable order. */
+    static List<Method> methods(Collection<String> contracts) {
+        var out = new ArrayList<Method>();
         for (String c : contracts) {
             var classes = BY_CONTRACT.get(c);
             if (classes == null) throw new IllegalArgumentException("no scenarios for " + c);
@@ -49,14 +49,32 @@ final class Scenarios {
                 } catch (ClassNotFoundException x) {
                     throw new IllegalStateException(x);
                 }
+                var ms = new ArrayList<Method>();
                 for (Method m : k.getDeclaredMethods()) {
-                    if (m.isAnnotationPresent(org.junit.jupiter.api.Test.class) && m.getName().startsWith(e.getValue())) {
-                        selectors.add(DiscoverySelectors.selectMethod(k, m));
-                    }
+                    if (m.isAnnotationPresent(org.junit.jupiter.api.Test.class) && m.getName().startsWith(e.getValue())) ms.add(m);
                 }
+                ms.sort(java.util.Comparator.comparing(Method::getName));
+                for (Method m : ms) if (!out.contains(m)) out.add(m);
             }
         }
-        if (selectors.isEmpty()) throw new IllegalStateException("no scenario methods for " + contracts);
+        return out;
+    }
+
+    /** A method's name as {@link AikenLegs#testSource} records it: {@code Class#method}. */
+    static String source(Method m) {
+        return m.getDeclaringClass().getSimpleName() + "#" + m.getName();
+    }
+
+    /** Runs the scenarios of {@code contracts}; {@code quiet} drops their standard output. */
+    static Result run(Collection<String> contracts, boolean quiet) {
+        return runMethods(methods(contracts), quiet);
+    }
+
+    /** Runs {@code methods} through the launcher; {@code quiet} drops their standard output. */
+    static Result runMethods(List<Method> methods, boolean quiet) {
+        var selectors = new ArrayList<org.junit.platform.engine.DiscoverySelector>();
+        for (Method m : methods) selectors.add(DiscoverySelectors.selectMethod(m.getDeclaringClass(), m));
+        if (selectors.isEmpty()) throw new IllegalStateException("no scenario methods");
         // Timeouts off for the nested run (#234 review D13): its tests then run on the calling thread, where a mutation run's
         // AikenLegs.MUTANT is set (the build's default timeout would run each in a separate thread).
         LauncherDiscoveryRequest request = LauncherDiscoveryRequestBuilder.request().selectors(selectors)
