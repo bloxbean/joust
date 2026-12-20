@@ -27,15 +27,26 @@ import java.util.Set;
  * instead of the {@code @MultiValidator}, so JuLC compiles no validator for it; its Aiken validator is built in the last
  * round ({@link AikenBackend}, ADR-0026 D6).
  * <p>
- * JuLC, an external release, compiles every validator in the compilation against the libraries it uses. So this
- * processor refuses (JSC1405) any class JuLC would compile (a validator, an on-chain library, an unmarked contract; its
- * own mark does not exempt it), generated or hand-written, whose resolved references reach a marked type, directly or
- * through other on-chain classes ({@link OnchainBindings#reach}; #230 r6 D23-D26). It supports {@code *} and claims
- * nothing, so it runs in every round another processor leaves unclaimed annotations in; it keeps every JuLC class it has
- * seen and checks them again each round, and checks every class once more when javac has analysed it (a round JuLC
- * claimed entirely is never shown to this processor: D24). A mark on any class but a {@code @StateContract} is JSC1405. It
- * generates only from a contract's source: a contract read from a class file is refused, since its source-retained mark
- * cannot be read (D17).
+ * Selection (ADR-0026 D3a, #230 r7 D30): a mark on anything but a top-level {@code @StateContract} that is neither a
+ * validator nor a library, nested types included, is JSC1405, read from the annotations during the rounds. It generates
+ * only from a contract's source: a contract read from a class file is refused, since its source-retained mark cannot be
+ * read (D17).
+ * <p>
+ * Compile side (D3a item 3, scoped in r11; defence in depth, not a guarantee: the load-side pin is the guarantee). JuLC, an
+ * external release, compiles every validator in the compilation against the libraries it uses. So, after javac's normal
+ * attribution (ANALYZE) and never during processing rounds (#230 r7 D32), and only in a compilation that contains a marked
+ * type (a build without the Aiken backend sees no change), this processor refuses with JSC1405 every class of this
+ * compilation that JuLC would compile (a validator, an on-chain library, an unmarked contract; its own mark exempts
+ * nothing) whose final javac-resolved references reach a marked type, directly or through other on-chain classes
+ * ({@link OnchainBindings#uses}, {@link OnchainBindings#closure}; D16, D22-D26, D33, D35); and with JSC1404 every marked
+ * contract the Aiken backend was never handed (one another processor wrote while processing was over: D34). It supports
+ * {@code *} and claims nothing. A build that fails during processing never reaches this check (it has failed already).
+ * <p>
+ * Out of scope (r11): a marked contract reached only through compiled dependencies (class files plus their
+ * {@code META-INF/plutus-sources}): javac cannot see a source-retained mark on a class file, and JuLC reads those sources
+ * itself (#230 r7 D29; left to bloxbean/julc#411). A processor ordered before this one that claims every annotation of every
+ * round keeps javac from ever starting this one; in such a compilation no round holds a {@code @StateContract}, so no
+ * contract is generated or built by JOUST at all.
  * <p>
  * Trust model: the build and its plugins are trusted. Another annotation processor that claims {@code @StateContract}
  * and supplies a validator of its own is a hostile build configuration, outside what this processor defends against
@@ -46,11 +57,20 @@ public class JoustProcessor extends AbstractProcessor {
     private ContractReader reader;
     private SubsetLint lint;
     private AikenBackend aiken;
-    /** D16, D24: the classes JuLC would compile (or that carry a misplaced mark), by name across rounds, and those reported. */
-    private final Set<String> julcRoots = new java.util.LinkedHashSet<>();
+    /** The diagnostics reported so far, by key ("mark X", "late X", "reach X"): each once per compilation. */
     private final Set<String> refused = new HashSet<>();
-    /** The last round's Trees: diagnostics printed after processing go through it (as {@link SubsetLint}'s). */
-    private com.sun.source.util.Trees finalTrees;
+    /** Every compilation unit javac entered, by source file (the last round enters them all; #230 r7 D32-D34). */
+    private final java.util.Map<String, com.sun.source.tree.CompilationUnitTree> units = new java.util.LinkedHashMap<>();
+    /** Whether this compilation contains a marked type, decided at the first ANALYZE (null: not yet). */
+    private Boolean anyMark;
+    /** The uses of each analysed class JuLC would compile, by name (computed at ANALYZE only). */
+    private final java.util.Map<String, OnchainBindings.Uses> uses = new java.util.HashMap<>();
+    /** The classes JuLC would compile, by name, with where to report them. */
+    private final java.util.Map<String, Site> julcClasses = new java.util.LinkedHashMap<>();
+
+    /** Where a class was declared: its tree and unit, kept for a diagnostic reported once the closure is known. */
+    private record Site(com.sun.source.tree.Tree tree, com.sun.source.tree.CompilationUnitTree unit) {
+    }
 
     @Override
     public synchronized void init(ProcessingEnvironment processingEnv) {
@@ -58,28 +78,86 @@ public class JoustProcessor extends AbstractProcessor {
         this.reader = new ContractReader(processingEnv);
         this.lint = new SubsetLint(processingEnv);
         this.aiken = new AikenBackend(processingEnv);
-        // D24: every class once more after analysis, whichever rounds this processor saw.
+        // #230 r7 D32-D34 (ADR-0026 r11, D3a item 3): the compile-side check runs after javac's normal attribution, never
+        // during processing rounds, and only in a compilation that contains a marked type.
         try {
             var task = com.sun.source.util.JavacTask.instance(processingEnv);
             task.addTaskListener(new com.sun.source.util.TaskListener() {
                 @Override
                 public void finished(com.sun.source.util.TaskEvent e) {
-                    if (e.getKind() != com.sun.source.util.TaskEvent.Kind.ANALYZE || e.getTypeElement() == null) return;
-                    var trees = finalTrees != null ? finalTrees : com.sun.source.util.Trees.instance(task);
-                    var types = new ArrayList<TypeElement>();
-                    collect(e.getTypeElement(), types);
-                    for (TypeElement t : types) {
-                        check(trees, t, (message, type) -> {
-                            var tree = trees.getTree(type);
-                            if (tree != null) trees.printMessage(Diagnostic.Kind.ERROR, message, tree, e.getCompilationUnit());
-                            else processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, message);
-                        });
+                    if (e.getKind() == com.sun.source.util.TaskEvent.Kind.ENTER && e.getCompilationUnit() != null) {
+                        units.put(e.getCompilationUnit().getSourceFile().toUri().toString(), e.getCompilationUnit());
+                    } else if (e.getKind() == com.sun.source.util.TaskEvent.Kind.ANALYZE && e.getTypeElement() != null) {
+                        analyzed(com.sun.source.util.Trees.instance(task), e.getTypeElement(), e.getCompilationUnit());
                     }
                 }
             });
         } catch (IllegalArgumentException | IllegalStateException notJavac) {
-            // not javac: the round checks still run where Trees is available
+            // not javac: the selection checks of the rounds still run
         }
+    }
+
+    /**
+     * After javac has analysed the top-level class {@code type} (its trees attributed for good): at the first such event,
+     * whether the compilation holds any mark, and if so the selection and late-contract refusals over every class it
+     * entered (D30, D34); then {@code type}'s uses, and the closure of every class JuLC would compile (D16, D22-D26, D33).
+     * Nothing at all happens in a compilation without a mark.
+     */
+    private void analyzed(com.sun.source.util.Trees trees, TypeElement type, com.sun.source.tree.CompilationUnitTree unit) {
+        if (anyMark == null) anyMark = surveyMarks(trees);
+        if (!anyMark) return;
+        // The closure follows only classes JuLC would compile (top-level ones, by Uses.next), so only theirs are kept.
+        for (TypeElement t : OnchainBindings.allTypes(type)) {
+            if (!OnchainBindings.julcCompiles(t)) continue;
+            uses.put(name(t), OnchainBindings.uses(trees, t));
+            julcClasses.putIfAbsent(name(t), new Site(trees.getTree(t), unit));
+        }
+        // Every class JuLC would compile, again: a class analysed now may complete another one's chain.
+        for (var c : julcClasses.entrySet()) {
+            if (refused.contains("reach " + c.getKey())) continue;
+            var chains = OnchainBindings.closure(c.getKey(), uses::get);
+            if (chains.isEmpty()) continue;
+            refused.add("reach " + c.getKey());
+            TypeElement t = processingEnv.getElementUtils().getTypeElement(c.getKey());
+            report(trees, c.getValue(), OnchainBindings.reachMessage(t, chains));
+        }
+    }
+
+    /**
+     * Whether any class javac entered carries a mark (nested types included), reporting on the way every misplaced mark
+     * (JSC1405, D30) and every marked top-level contract the Aiken backend was never handed (JSC1404, D34: one written
+     * by another processor while processing was over).
+     */
+    private boolean surveyMarks(com.sun.source.util.Trees trees) {
+        boolean any = false;
+        for (var unit : units.values()) {
+            for (var decl : unit.getTypeDecls()) {
+                if (!(decl instanceof com.sun.source.tree.ClassTree)) continue;
+                if (!(trees.getElement(new com.sun.source.util.TreePath(new com.sun.source.util.TreePath(unit), decl)) instanceof TypeElement top)) continue;
+                for (TypeElement t : OnchainBindings.allTypes(top)) {
+                    if (!OnchainBindings.read(t).present()) continue;
+                    any = true;
+                    if (OnchainBindings.misplaced(t)) {
+                        if (refused.add("mark " + name(t))) report(trees, new Site(trees.getTree(t), unit), OnchainBindings.misplacedMessage(t));
+                    } else if (!aiken.handled(name(t)) && refused.add("late " + name(t))) {
+                        report(trees, new Site(trees.getTree(t), unit), "error[JSC1404]: " + name(t) + " is annotated @OnchainBinding"
+                                + " but was never built by the Aiken backend: no annotation-processing round saw it (another processor"
+                                + " wrote it while processing was over), so it has no holder, client, script or pin (ADR-0026 D3a)."
+                                + " Make it a source of the compilation (generateJsc) instead");
+                    }
+                }
+            }
+        }
+        return any;
+    }
+
+    private void report(com.sun.source.util.Trees trees, Site site, String message) {
+        if (site.tree() != null && site.unit() != null) trees.printMessage(Diagnostic.Kind.ERROR, message, site.tree(), site.unit());
+        else processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, message);
+    }
+
+    private static String name(TypeElement t) {
+        return t.getQualifiedName().toString();
     }
 
     /** JuLC's on-chain library annotation: a {@code .jsc} library's generated class is linted (ADR-0018 D1, D9; M4). */
@@ -126,15 +204,10 @@ public class JoustProcessor extends AbstractProcessor {
         // ADR-0026 D6: the Aiken validators of the contracts queued in the previous round (AikenBackend.round decides).
         aiken.round(roundEnv.processingOver(), roundEnv.errorRaised());
         if (roundEnv.processingOver()) {
-            refuseJulcReferencesToMarkedContracts(roundEnv);
             lint.finalRound();
-            try {
-                finalTrees = com.sun.source.util.Trees.instance(processingEnv);
-            } catch (IllegalArgumentException notJavac) {
-                // not javac
-            }
             return false;
         }
+        refuseMisplacedMarks(roundEnv);
         // The annotations by their elements, not by the set this processor was offered (which holds only those no earlier
         // processor claimed).
         TypeElement libraryAnnotation = processingEnv.getElementUtils().getTypeElement(ONCHAIN_LIBRARY);
@@ -152,44 +225,22 @@ public class JoustProcessor extends AbstractProcessor {
                 }
             }
         }
-        // Last: resolving references attributes classes, which rewrites their trees (`var` becomes its inferred type), so
-        // the lint's syntactic pass and the reader run first.
-        refuseJulcReferencesToMarkedContracts(roundEnv);
         return false;   // JuLC and others may also look at the same elements
     }
 
     /**
-     * D16, D23-D26: keeps this round's classes JuLC would compile (and those carrying a misplaced mark), and checks every
-     * one kept so far, by its element in this round: JSC1405, once each, for a misplaced mark and for a class whose resolved
-     * references reach a marked type. A reference javac cannot resolve yet is checked again in a later round, and every
-     * class once more after analysis.
+     * D23, #230 r7 D30: a mark on anything but a top-level plain {@code @StateContract}, nested types included, is JSC1405,
+     * whether or not anything uses it. Read from the annotations alone (no attribution during the rounds: D32); the survey
+     * after analysis checks the classes of rounds this processor never saw.
      */
-    private void refuseJulcReferencesToMarkedContracts(RoundEnvironment roundEnv) {
-        com.sun.source.util.Trees trees;
-        try {
-            trees = com.sun.source.util.Trees.instance(processingEnv);
-        } catch (IllegalArgumentException notJavac) {
-            return;
-        }
+    private void refuseMisplacedMarks(RoundEnvironment roundEnv) {
         var types = new ArrayList<TypeElement>();
         for (Element e : roundEnv.getRootElements()) collect(e, types);
         for (TypeElement t : types) {
-            if (OnchainBindings.julcCompiles(t) || OnchainBindings.misplaced(t)) julcRoots.add(t.getQualifiedName().toString());
+            if (OnchainBindings.misplaced(t) && refused.add("mark " + name(t))) {
+                processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, OnchainBindings.misplacedMessage(t), t);
+            }
         }
-        for (String name : julcRoots) {
-            TypeElement t = processingEnv.getElementUtils().getTypeElement(name);
-            if (t == null) continue;
-            check(trees, t, (message, type) -> processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, message, type));
-        }
-    }
-
-    /** Reports {@code t}'s misplaced mark and its reach of marked types, each once per compilation. */
-    private void check(com.sun.source.util.Trees trees, TypeElement t, java.util.function.BiConsumer<String, TypeElement> report) {
-        String name = t.getQualifiedName().toString();
-        if (OnchainBindings.misplaced(t) && refused.add("mark " + name)) report.accept(OnchainBindings.misplacedMessage(t), t);
-        if (!OnchainBindings.julcCompiles(t) || refused.contains(name)) return;
-        var chains = OnchainBindings.reach(trees, t);
-        if (!chains.isEmpty() && refused.add(name)) report.accept(OnchainBindings.reachMessage(t, chains), t);
     }
 
     private static void collect(Element e, List<TypeElement> out) {

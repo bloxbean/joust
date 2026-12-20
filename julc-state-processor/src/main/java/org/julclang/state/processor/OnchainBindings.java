@@ -1,8 +1,7 @@
 package org.julclang.state.processor;
 
-import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.IdentifierTree;
-import com.sun.source.tree.ImportTree;
+import com.sun.source.tree.MemberReferenceTree;
 import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.util.TreePath;
 import com.sun.source.util.TreePathScanner;
@@ -40,9 +39,11 @@ import java.util.Set;
  * {@code @Repeatable} naming that container (#230 r6 D27; an ordinary annotation array is not a container).
  * <p>
  * The annotation is source-retained: a contract read from a class file cannot show whether it was marked, so JOUST
- * generates only from source ({@link #fromSource}; D17). And JuLC, an external release, compiles every validator it
- * finds against the libraries it uses, so JOUST also refuses any class JuLC would compile whose resolved references reach
- * a marked type, directly or through other on-chain classes ({@link #reach}; D16, D22-D26).
+ * generates only from source ({@link #fromSource}; D17). A mark anywhere but on a top-level plain {@code @StateContract}
+ * is misplaced ({@link #misplaced}; D23, #230 r7 D30). And JuLC, an external release, compiles every validator it finds
+ * against the libraries it uses, so JOUST also refuses any class JuLC would compile whose final resolved references reach a
+ * marked type, directly or through other on-chain classes ({@link #uses}, {@link #closure}, {@link #reach}; D16, D22-D26,
+ * D33, D35): over attributed trees only (the processor after ANALYZE, the toolchain over JuLC's finished attribution).
  */
 public final class OnchainBindings {
 
@@ -98,15 +99,14 @@ public final class OnchainBindings {
                 continue;
             }
             // A repeatable container (D21, D27): value() is an array of annotations named OnchainBinding whose type declares
-            // @Repeatable(<this annotation>). An ordinary annotation array (@Metadata({@OnchainBinding(...)})) is not one.
-            for (Map.Entry<? extends ExecutableElement, ? extends AnnotationValue> v : m.getElementValues().entrySet()) {
-                if (!v.getKey().getSimpleName().contentEquals("value") || !(v.getValue().getValue() instanceof List<?> items)) continue;
-                for (Object item : items) {
-                    if (item instanceof AnnotationValue av && av.getValue() instanceof AnnotationMirror inner && named(inner)
-                            && repeatableIn(inner, m)) {
-                        marks.add(inner);
-                        if (container == null) container = qualifiedName(m);
-                    }
+            // @Repeatable(<this annotation>). An ordinary annotation array (@Metadata({@OnchainBinding(...)})) is not one. Its
+            // effective value counts, the declared default included (#230 r7 D36: @Marks with value() default {@OnchainBinding}).
+            if (!(effectiveValue(m) instanceof List<?> items)) continue;
+            for (Object item : items) {
+                if (item instanceof AnnotationValue av && av.getValue() instanceof AnnotationMirror inner && named(inner)
+                        && repeatableIn(inner, m)) {
+                    marks.add(inner);
+                    if (container == null) container = qualifiedName(m);
                 }
             }
         }
@@ -121,6 +121,19 @@ public final class OnchainBindings {
             else if (member.equals("sha256")) sha = s;
         }
         return new Mark(marks.size(), qualifiedName(m), backend, sha, container);
+    }
+
+    /** {@code m}'s {@code value()}: the one written, else the one its annotation type declares as default; null if none. */
+    private static Object effectiveValue(AnnotationMirror m) {
+        for (Map.Entry<? extends ExecutableElement, ? extends AnnotationValue> v : m.getElementValues().entrySet()) {
+            if (v.getKey().getSimpleName().contentEquals("value")) return v.getValue().getValue();
+        }
+        for (Element member : m.getAnnotationType().asElement().getEnclosedElements()) {
+            if (member instanceof ExecutableElement x && x.getSimpleName().contentEquals("value") && x.getParameters().isEmpty()) {
+                return x.getDefaultValue() == null ? null : x.getDefaultValue().getValue();
+            }
+        }
+        return null;
     }
 
     /** Whether {@code inner}'s annotation type declares {@code @Repeatable} naming {@code container}'s type. */
@@ -208,67 +221,131 @@ public final class OnchainBindings {
         return isStateContract(type) && !read(type).present();
     }
 
-    /** Whether {@code type} carries a mark but is not a state contract, or is a validator or library too (D23): JSC1405. */
+    /** Whether {@code type} is a top-level class (declared in a package, not inside another type). */
+    public static boolean topLevel(TypeElement type) {
+        return type.getEnclosingElement() instanceof PackageElement;
+    }
+
+    /**
+     * Whether {@code type} carries a mark but is not a top-level state contract that is neither a validator nor a library
+     * (D23, #230 r7 D30): JSC1405, whether or not anything reaches it. A nested type's mark is always misplaced.
+     */
     public static boolean misplaced(TypeElement type) {
-        return read(type).present() && (!isStateContract(type) || isValidator(type) || isLibrary(type));
+        return read(type).present() && (!topLevel(type) || !isStateContract(type) || isValidator(type) || isLibrary(type));
     }
 
     /** The JSC1405 message for a {@link #misplaced} mark. */
     public static String misplacedMessage(TypeElement type) {
-        return "error[JSC1405]: " + type.getQualifiedName() + " carries @OnchainBinding, which only a @StateContract that is"
-                + " neither a validator nor an on-chain library may carry (ADR-0026 D3a): JuLC would still compile it";
+        return "error[JSC1405]: " + type.getQualifiedName() + " carries @OnchainBinding, which only a top-level @StateContract"
+                + " that is neither a validator nor an on-chain library may carry (ADR-0026 D3a): JuLC would still compile it";
+    }
+
+    /** {@code top} and every type declared inside it, at any depth (#230 r7 D30). */
+    public static List<TypeElement> allTypes(TypeElement top) {
+        var out = new ArrayList<TypeElement>();
+        collectTypes(top, out);
+        return out;
+    }
+
+    private static void collectTypes(Element e, List<TypeElement> out) {
+        if (!(e instanceof TypeElement t)) return;
+        out.add(t);
+        for (Element inner : t.getEnclosedElements()) collectTypes(inner, out);
     }
 
     /**
-     * The marked types {@code start} reaches through javac's resolution, with the chain of on-chain classes that leads to
-     * each, empty when none. Each class is scanned in its own declaration tree (its nested types included, its compilation
-     * unit's other top-level types not: an off-chain sibling is not on-chain code) together with its unit's imports
-     * (JuLC follows imports); every identifier and member select is resolved ({@link Trees#getElement}), so a qualified
-     * name, a static import of a member, an on-demand import and current-package precedence mean what javac says they
-     * mean (D25, D26). A reached type is marked when it, or a type enclosing it, carries a mark. An unmarked validator,
-     * library or state contract it reaches from source is scanned the same way (the dependency closure: D22, D24). Types
-     * javac cannot resolve yet are skipped; the processor checks again in later rounds and after analysis.
+     * What one class's code uses, by javac's final resolution: the marked types it reaches directly ({@code marked}, by
+     * name), and the on-chain classes (validators, libraries, state contracts; top-level) it uses besides its own
+     * ({@code next}), which the dependency closure follows.
      */
-    public static List<List<String>> reach(Trees trees, TypeElement start) {
+    public record Uses(Set<String> marked, Map<String, TypeElement> next) {
+    }
+
+    /**
+     * {@link Uses} of {@code type}'s code: its declaration tree (its nested types included; its compilation unit's imports
+     * and other top-level types not: an import counts where it is used, and an off-chain sibling is not on-chain code;
+     * #230 r7 D33). Every identifier, member select and member reference (D35) is resolved by {@link Trees#getElement}; the
+     * tree must be attributed already (the processor calls this only at ANALYZE, never during processing rounds: D32). A
+     * used element is marked when it, or any type enclosing it, carries a mark, its own class's nested types included
+     * (D30); only then are its own members set aside.
+     */
+    public static Uses uses(Trees trees, TypeElement type) {
+        var marked = new LinkedHashSet<String>();
+        var next = new java.util.LinkedHashMap<String, TypeElement>();
+        TreePath path = trees.getPath(type);
+        if (path == null) return new Uses(marked, next);
+        List<TypeElement> own = enclosingTypes(type);
+        String self = name(own.get(own.size() - 1));
+        for (Element e : referenced(trees, path)) {
+            List<TypeElement> enclosing = enclosingTypes(e);
+            if (enclosing.isEmpty()) continue;
+            TypeElement mark = null;
+            for (TypeElement x : enclosing) if (read(x).present()) { mark = x; break; }
+            if (mark != null) {
+                marked.add(name(mark));
+                continue;
+            }
+            TypeElement top = enclosing.get(enclosing.size() - 1);
+            if (name(top).equals(self)) continue;
+            if (isValidator(top) || isLibrary(top) || isStateContract(top)) next.putIfAbsent(name(top), top);
+        }
+        return new Uses(marked, next);
+    }
+
+    /**
+     * The chains from {@code root} to the marked types it reaches, through the on-chain classes it uses (the dependency
+     * closure: D22, D24): {@code usesOf} answers each class's {@link Uses}, or null for one not (yet) known, which is not
+     * followed. Each chain starts at {@code root} and ends at a marked type, each marked type once.
+     */
+    public static List<List<String>> closure(String root, java.util.function.Function<String, Uses> usesOf) {
         var out = new ArrayList<List<String>>();
         Map<String, List<String>> chains = new HashMap<>();
-        var queue = new ArrayDeque<TypeElement>();
-        chains.put(name(start), List.of(name(start)));
-        queue.add(start);
+        var queue = new ArrayDeque<String>();
+        chains.put(root, List.of(root));
+        queue.add(root);
         Set<String> reported = new LinkedHashSet<>();
         while (!queue.isEmpty()) {
-            TypeElement t = queue.poll();
-            List<String> chain = chains.get(name(t));
-            TreePath path = trees.getPath(t);
-            if (path == null) continue;   // not from source: JuLC compiles on-chain code from source
-            List<TypeElement> own = enclosingTypes(t);
-            TypeElement self = own.get(own.size() - 1);
-            for (Element e : referenced(trees, path)) {
-                List<TypeElement> enclosing = enclosingTypes(e);
-                // Its own members (a marked class's own mark is misplaced(), not a reach).
-                if (enclosing.isEmpty() || name(enclosing.get(enclosing.size() - 1)).equals(name(self))) continue;
-                TypeElement marked = null;
-                for (TypeElement x : enclosing) if (read(x).present()) { marked = x; break; }
-                if (marked != null) {
-                    if (reported.add(name(marked))) {
-                        var c = new ArrayList<>(chain);
-                        c.add(name(marked));
-                        out.add(List.copyOf(c));
-                    }
-                    continue;
-                }
-                TypeElement top = enclosing.get(enclosing.size() - 1);
-                if (chains.containsKey(name(top)) || !(isValidator(top) || isLibrary(top) || isStateContract(top))) continue;
+            String t = queue.poll();
+            Uses u = usesOf.apply(t);
+            if (u == null) continue;
+            List<String> chain = chains.get(t);
+            for (String m : u.marked()) {
+                if (!reported.add(m)) continue;
                 var c = new ArrayList<>(chain);
-                c.add(name(top));
-                chains.put(name(top), List.copyOf(c));
-                queue.add(top);
+                c.add(m);
+                out.add(List.copyOf(c));
+            }
+            for (String n : u.next().keySet()) {
+                if (chains.containsKey(n)) continue;
+                var c = new ArrayList<>(chain);
+                c.add(n);
+                chains.put(n, List.copyOf(c));
+                queue.add(n);
             }
         }
         return out;
     }
 
-    /** The elements the identifiers and member selects of {@code classPath}'s tree, and of its unit's imports, resolve to. */
+    /**
+     * The marked types {@code start} reaches over a fully attributed compilation (the toolchain's), with the chain of
+     * on-chain classes that leads to each, empty when none ({@link #uses}, {@link #closure}).
+     */
+    public static List<List<String>> reach(Trees trees, TypeElement start) {
+        Map<String, TypeElement> known = new HashMap<>();
+        known.put(name(start), start);
+        Map<String, Uses> memo = new HashMap<>();
+        return closure(name(start), n -> {
+            TypeElement t = known.get(n);
+            if (t == null) return null;
+            return memo.computeIfAbsent(n, k -> {
+                Uses u = uses(trees, t);
+                u.next().forEach(known::putIfAbsent);
+                return u;
+            });
+        });
+    }
+
+    /** The elements the identifiers, member selects and member references of {@code classPath}'s tree resolve to. */
     static Set<Element> referenced(Trees trees, TreePath classPath) {
         var out = new LinkedHashSet<Element>();
         var scanner = new TreePathScanner<Void, Void>() {
@@ -284,13 +361,18 @@ public final class OnchainBindings {
                 return super.visitMemberSelect(node, unused);
             }
 
+            @Override
+            public Void visitMemberReference(MemberReferenceTree node, Void unused) {
+                // #230 r7 D35: the method a reference resolves to, whatever its qualifier names (Sub::current, x::count).
+                add(trees.getElement(getCurrentPath()));
+                return super.visitMemberReference(node, unused);
+            }
+
             private void add(Element e) {
                 if (e != null && e.asType().getKind() != TypeKind.ERROR) out.add(e);
             }
         };
         scanner.scan(classPath, null);
-        CompilationUnitTree cu = classPath.getCompilationUnit();
-        for (ImportTree i : cu.getImports()) scanner.scan(new TreePath(new TreePath(cu), i), null);
         return out;
     }
 

@@ -706,13 +706,15 @@ public final class Toolchain {
             }
             if (!attribution.result().isAccepted() || attribution.trees() == null) return false;
             var env = new AttributedEnvironment(attribution.elements(), attribution.types(), attribution.trees(), options, diagnostics);
-            // ADR-0026 D3a (r9): a class marked @OnchainBinding is built only by the Aiken backend (AikenToolchain's onchain),
-            // so in a JuLC build every marked type is refused before any dispatch. In either build, a misplaced mark is
-            // refused: one on a plain validator, an on-chain library or a class that is not a @StateContract (#230 r5 D18,
-            // D23). So is every class JuLC would compile whose resolved references reach a marked type, through the library
-            // pool too (the dependency closure: r6 D22, D23, D25, D26), and every @StateContract that is not top-level
-            // (reviews C23, C30 on #242). Each is a JSC1405 diagnostic, given before any validator or transition program is
-            // compiled.
+            // ADR-0026 D3a (r9, r11): a class marked @OnchainBinding is built only by the Aiken backend (AikenToolchain's
+            // onchain), so in a JuLC build every mark is refused before any dispatch, on any class at any depth (r7 D30). In
+            // either build a misplaced mark is refused: one on a plain validator, an on-chain library or a class that is not
+            // a @StateContract (#230 r5 D18, D23). So is every class JuLC would compile whose final resolved references
+            // reach a marked type, through the library pool too (the dependency closure: r6 D22-D26, r7 D33, D35), and every
+            // @StateContract that is not top-level (reviews C23, C30 on #242). Each is a JSC1405 diagnostic, given before any
+            // validator or transition program is compiled. This runs over JuLC's finished attribution (no annotation
+            // processing rounds here, so r7 D32 cannot arise). JuLC's attribution API does not list the pool's units, so it
+            // runs whether or not a mark is present.
             int before = diagnostics.size();
             for (CompilationUnitTree unit : attribution.roots()) {
                 // A @StateContract on a type that is not top-level (a member, a local class in a method) is refused, as the
@@ -720,23 +722,26 @@ public final class Toolchain {
                 refuseNonTopLevelContracts(env, attribution.trees(), unit);
                 for (Tree decl : unit.getTypeDecls()) {
                     if (!(decl instanceof ClassTree)) continue;
-                    var element = attribution.trees().getElement(new TreePath(new TreePath(unit), decl));
-                    if (element instanceof TypeElement type && OnchainBindings.read(type).present()) {
-                        String message = OnchainBindings.misplaced(type) ? OnchainBindings.misplacedMessage(type)
-                                : onchain.buildsMarked() ? null
-                                : "error[JSC1405]: " + type.getQualifiedName() + " is annotated @OnchainBinding: it was lowered for the"
-                                + " Aiken backend (ADR-0026 D3a), and this build compiles validators with JuLC; build it with onchain ="
-                                + " aiken, or regenerate its Java with onchain = julc";
-                        if (message != null) {
-                            diagnostics.add(new Diagnostic(Severity.ERROR, message, unit.getSourceFile().getName(),
-                                    line(attribution.trees(), unit, decl), -1, "joust", "JSC1405"));
+                    if (!(attribution.trees().getElement(new TreePath(new TreePath(unit), decl)) instanceof TypeElement top)) continue;
+                    for (TypeElement type : OnchainBindings.allTypes(top)) {
+                        Tree at = attribution.trees().getTree(type) == null ? decl : attribution.trees().getTree(type);
+                        if (OnchainBindings.read(type).present()) {
+                            String message = OnchainBindings.misplaced(type) ? OnchainBindings.misplacedMessage(type)
+                                    : onchain.buildsMarked() ? null
+                                    : "error[JSC1405]: " + type.getQualifiedName() + " is annotated @OnchainBinding: it was lowered for the"
+                                    + " Aiken backend (ADR-0026 D3a), and this build compiles validators with JuLC; build it with onchain ="
+                                    + " aiken, or regenerate its Java with onchain = julc";
+                            if (message != null) {
+                                diagnostics.add(new Diagnostic(Severity.ERROR, message, unit.getSourceFile().getName(),
+                                        line(attribution.trees(), unit, at), -1, "joust", "JSC1405"));
+                            }
                         }
-                    }
-                    if (element instanceof TypeElement type && OnchainBindings.julcCompiles(type)) {
-                        var chains = OnchainBindings.reach(attribution.trees(), type);
-                        if (!chains.isEmpty()) {
-                            diagnostics.add(new Diagnostic(Severity.ERROR, OnchainBindings.reachMessage(type, chains),
-                                    unit.getSourceFile().getName(), line(attribution.trees(), unit, decl), -1, "joust", "JSC1405"));
+                        if (OnchainBindings.julcCompiles(type)) {
+                            var chains = OnchainBindings.reach(attribution.trees(), type);
+                            if (!chains.isEmpty()) {
+                                diagnostics.add(new Diagnostic(Severity.ERROR, OnchainBindings.reachMessage(type, chains),
+                                        unit.getSourceFile().getName(), line(attribution.trees(), unit, at), -1, "joust", "JSC1405"));
+                            }
                         }
                     }
                 }
