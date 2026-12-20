@@ -40,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * <ul>
  *   <li><b>I6</b> off-chain unchanged: the descriptions are examples/dsl's but for {@code x-joust.onchain}; the generated
  *       clients are the same files; the generated Java differs only by the Aiken mark (the {@code @OnchainBinding}
- *       annotation, its import and the Javadoc's line for readers); the message maps are the same;
+ *       annotation, fully qualified, and the Javadoc's line for readers); the message maps are the same;
  *       the holder declares exactly the JuLC validator's wire types.</li>
  *   <li><b>I1</b> wire identity: every wire record (state, records, redeemers, lifecycle) has the same components, with
  *       the same types, as the JuLC build's (loaded apart, by path), so the generated client encodes the same data for
