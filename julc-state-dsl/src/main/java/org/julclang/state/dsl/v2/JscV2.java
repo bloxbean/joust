@@ -210,8 +210,88 @@ public final class JscV2 {
     }
 
     private static Lowered lowered(Ir.Program p, String source, String fileName) {
+        return lowered(p, source, fileName, null);
+    }
+
+    /**
+     * ADR-0026 D3a (r9): the annotation that marks a contract lowered for the Aiken backend, written on its class with the
+     * SHA-256 of its binding file ({@code @OnchainBinding(backend = "aiken", sha256 = "<hex>")}), only when the contract is
+     * built with the Aiken backend (a JuLC build's Java is unchanged). The processor reads it through javac's model and
+     * builds an Aiken validator for exactly the contracts so annotated; the Javadoc says so for readers, and nothing reads it.
+     */
+    public static final String ONCHAIN_BINDING = "org.julclang.state.api.OnchainBinding";
+
+    /**
+     * A contract lowered for the Aiken backend (ADR-0026 D2, D3): its Java lowering (annotated with the binding's hash), the
+     * Aiken module path, {@code types.ak}, {@code transitions.ak}, the binding file and its SHA-256, and every message
+     * the Aiken code can trace (the generated keys, the requires' and the adapters' messages).
+     */
+    public record AikenLowered(Lowered lowered, String contract, String modulePath, String typesAk, String transitionsAk,
+                               String bindingJson, String bindingSha256, Set<String> messages) {
+        /** {@code lib/<module>/types.ak}, relative to the Aiken output directory. */
+        public String typesPath() {
+            return "lib/" + modulePath + "/types.ak";
+        }
+
+        /** {@code lib/<module>/transitions.ak}. */
+        public String transitionsPath() {
+            return "lib/" + modulePath + "/transitions.ak";
+        }
+
+        /** {@code bindings/<fqcn>.aiken.json}. */
+        public String bindingPath() {
+            return "bindings/" + contract + ".aiken.json";
+        }
+    }
+
+    /**
+     * Checks and lowers a contract for the Aiken backend (ADR-0026 D2): the gate first ({@link AikenGate}: JSC1400 for a
+     * feature not ported yet, JSC1402 for a {@code java:} import), so a refused contract produces nothing; then the Aiken
+     * modules and the binding file from the same checked IR as the Java lowering, whose contract class carries the binding's
+     * hash ({@link #ONCHAIN_BINDING}). The JuLC lowering ({@link #lower}) is unchanged.
+     */
+    public static AikenLowered lowerAiken(String source, String fileName) {
+        return lowerAiken(source, fileName, null, JscModules.NONE, JavaLibraries.NONE);
+    }
+
+    /** As above, for the module {@code id} of a build (its imports resolved in {@code modules}). */
+    public static AikenLowered lowerAiken(String source, String fileName, String id, JscModules modules, JavaLibraries javaLibraries) {
+        Ir.Program p = check(source, fileName, id, modules, javaLibraries, null);
+        AikenGate.check(p, source);
+        AikenGate.markable(p, source);
+        AikenEmitter.Emitted e = AikenEmitter.emit(p);
+        String binding = AikenBinding.json(p, e);
+        String sha = AikenBinding.sha256(binding);
+        Lowered l = lowered(p, source, fileName, sha);
+        return new AikenLowered(l, p.pkg() + "." + p.name(), e.modulePath(), e.typesAk(), e.transitionsAk(), binding, sha, e.messages());
+    }
+
+    /**
+     * The JuLC lowering's Java annotated for the Aiken backend with the binding's SHA-256 {@code sha} (null: unchanged):
+     * {@code @org.julclang.state.api.OnchainBinding(backend = "aiken", sha256 = sha)} on the contract class, fully
+     * qualified (no import, so any contract name stays legal, OnchainBinding included: #230 r5 D19), and a line in the
+     * Javadoc for readers (nothing reads it).
+     */
+    static String marked(String java, String sha) {
+        if (sha == null) return java;
+        if (!sha.matches("[0-9a-f]{64}")) throw new IllegalStateException("not a SHA-256: " + sha);
+        int end = java.indexOf("\n */\n"), at = java.indexOf("\n@StateContract");
+        if (end < 0 || at < 0 || java.indexOf("\n@StateContract", at + 1) >= 0) {
+            throw new IllegalStateException("the generated Java has no single @StateContract class with a Javadoc");
+        }
+        // The annotation right after the Javadoc, ahead of the source-map comment that names @StateContract's line: the two
+        // lines come before every mapped line, so the source map's Java lines all move down by two.
+        int after = end + "\n */\n".length();
+        if (after > at) throw new IllegalStateException("the contract's Javadoc is not before its @StateContract");
+        return java.substring(0, end) + "\n * Built with the Aiken on-chain backend (ADR-0026 D3a): see its @OnchainBinding."
+                + java.substring(end, after) + "@" + ONCHAIN_BINDING + "(backend = \"aiken\", sha256 = \"" + sha + "\")\n"
+                + java.substring(after);
+    }
+
+    private static Lowered lowered(Ir.Program p, String source, String fileName, String sha) {
         var warnings = p.warnings().stream().map(w -> new Warning(w.line(), w.col(), w.code(), w.message())).toList();
-        JavaEmitter.Emitted e = JavaEmitter.emit(p);
+        JavaEmitter.Emitted raw = JavaEmitter.emit(p);
+        JavaEmitter.Emitted e = sha == null ? raw : new JavaEmitter.Emitted(marked(raw.java(), sha), raw.checks());
         String javaPath = p.pkg().replace('.', '/') + "/" + p.name() + ".java";
         var sites = new java.util.ArrayList<Site>();
         for (JavaEmitter.Check c : e.checks()) sites.add(new Site(c.message(), c.kind(), c.pos().line(), c.pos().col(), c.in(), c.what(), c.file()));

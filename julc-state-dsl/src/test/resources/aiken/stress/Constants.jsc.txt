@@ -1,0 +1,28 @@
+jsc 1
+package t.stress
+
+import { slice, take, drop, length } from "std/bytes"
+
+// ADR-0026 M1: byte slices whose arguments are all constants. Aiken v1.1.23 panics when it folds a sliceByteString of
+// constants with an integer beyond 64 bits, even on a branch the domain check never takes; the emitter hides such
+// integers from folding (j__opaque), so these compile and refuse at run time as the Java lowering does.
+
+fn tk(b: Bytes, n: Int): Bytes = take(b, n)
+fn fixed(x: Int): Bytes = #01
+
+contract Constants {
+  state { owner: Key, count: Int }
+
+  init() {
+    return { owner: caller, count: 0 }
+  }
+
+  view hugeTake(): Bytes = tk(#0102, 1267650600228229401496703205376)
+  view hugeSlice(): Bytes = slice(#010203, 1267650600228229401496703205376, 1)
+  view hugeLength(): Bytes = slice(#010203, 1, 1267650600228229401496703205376 * 3)
+  view hugeDrop(): Int = length(drop(utf8("abc"), 0 - 1267650600228229401496703205376))
+  view smallTake(): Bytes = tk(#0102, 1)
+  view fromArgs(b: Bytes, n: Int): Bytes = take(b, n)
+  // C3: a fn that ignores its runtime argument gives the optimizer known bytes.
+  view fixedTake(z: Int): Int = length(take(fixed(z), 1267650600228229401496703205376))
+}
