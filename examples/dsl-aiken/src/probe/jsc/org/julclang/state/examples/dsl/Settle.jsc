@@ -1,0 +1,56 @@
+jsc 1
+package org.julclang.state.examples.dsl
+
+// TEST ONLY. Not an example: never deployed, never shipped, not in examples/dsl and not in the size table (ADR-0026 D10,
+// #245). A probe of examples:dsl-aiken whose scenarios are the toolchain's four-way tests (AikenProbeFourWayTest). Each
+// action lets one check of the Aiken value library or one generated effect check be the only check that refuses some
+// call, so the mutation run decides it by a verdict: alone, or as a confirmed member of a D10 group. The values have two
+// policies and two tokens under the second, so a check that recurses meets the failing entry in a later policy.
+contract Settle(maxDatumBytes = 512, assetSlots = 4) {
+  state { owner: Key, kept: Value }
+
+  // kept = {p: {a: 1}, q: {a: 1, b: x}}; x may be negative (a Value may hold a negative quantity).
+  init(p: Hash, q: Hash, a: Bytes, b: Bytes, x: Int) {
+    return { owner: caller, kept: Value.asset(p, a, 1) + Value.asset(q, a, 1) + Value.asset(q, b, x) }
+  }
+
+  // value.covers' recursions alone: with k > 1 the shortfall is at a later token (b) of a later policy (q).
+  action covers(p: Hash, q: Hash, a: Bytes, b: Bytes, k: Int) open {
+    const have = Value.asset(p, a, 1) + Value.asset(q, a, 1) + Value.asset(q, b, 1)
+    require(have.covers(Value.asset(p, a, 1) + Value.asset(q, a, 1) + Value.asset(q, b, k)), "not covered")
+    return state
+  }
+
+  // value.non_negative_tokens' recursion alone: a stored value whose negative quantity is at a later token of a later
+  // policy fails covers on both validators, though the call asks only for (p, a).
+  action holds(p: Hash, a: Bytes) open {
+    require(kept.covers(Value.asset(p, a, 1)), "not held")
+    return state
+  }
+
+  // value.acceptable and value.tokens_ok alone: the settle checks only the sum of the accepts, and the second accept
+  // cancels what the first offers at (q, b). k = 1: the second accept's only quantity is negative (tokens_ok's q > 0);
+  // k = -1: the first accept's negative quantity is at a later token of a later policy (tokens_ok's recursion); k = 0:
+  // both are acceptable. The call is offered {p: {a: 1}, q: {a: 1}} either way. Each accept is of a computed value, which
+  // the generated check reads with value.acceptable (an accept of one asset literal reads it with acceptable_asset).
+  action take(p: Hash, q: Hash, a: Bytes, b: Bytes, k: Int) payable open {
+    const back = Value.asset(q, b, 0 - k)
+    accept(Value.asset(p, a, 1) + Value.asset(q, a, 1) + Value.asset(q, b, k))
+    accept(back)
+    return state
+  }
+
+  // One accept: its #accept and #funds checks, value.same (the #funds check's) and the settle refuse the same calls
+  // (D10 groups settle-take1 and same-take1).
+  action take1(p: Hash, a: Bytes, k: Int) payable open {
+    accept(Value.asset(p, a, k))
+    return state
+  }
+
+  // One send of the own policy's token: its #send check, value.sendable and the settle refuse the same calls (D10 groups
+  // settle-give and sendable-give).
+  action give(name: Bytes, k: Int) open {
+    send(wallet(caller), Value.asset(funds.policy, name, k))
+    return state
+  }
+}

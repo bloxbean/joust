@@ -15,6 +15,15 @@ window wider than the maximum, a state over the datum limit, an action that spen
 funds left unallocated, the `before` modifier, bounds of another shape). It is built with the Aiken backend in `main`
 and with JuLC in the `probe` source set, which is its JuLC leg.
 
+Two more test-only contracts sit beside it, for the M2 mutation run (ADR-0026 D10, #245): `Settle` and `Booth`. Neither is
+deployed, shipped as an example or listed in the size table. They run on the toolchain's four-way leg
+(`AikenProbeFourWayTest`) and in the mutation run's leg contracts:
+- `Settle`'s arms let each check of the Aiken value library (`covers`' and `acceptable`'s recursive walks,
+  `non_negative_tokens`, `value.same`, `sendable`) and each effect check (`#accept`, `#funds`, `#send`) be the only
+  refusal of some call, so the groups that pair an effect check with the settle are confirmed member by member on it.
+- `Booth` is Stall without its price floor: its fee can round to 0, so a sale with no fee deposit, counting the whole
+  price, confirms the fee-zero pair, and `tip` deposits any amount (`deposit_tokens`' positive-quantity check).
+
 ```bash
 ./gradlew :examples:dsl-aiken:test -Pjoust.aiken.required=true   # fail, rather than skip, without the pinned compiler
 ./gradlew :examples:dsl-aiken:test -PaikenMutants=false           # leave the mutation run out
@@ -65,7 +74,8 @@ ADR-0026 D10 (r6) adds these:
   others must refuse on a vector that the whole group accepts.
 - **Rule 8, the raw-context differential (`RawContexts`).** Every list and map a helper reads is edited in each arm's
   first accepted context: malformed elements before and after the match, out-of-range constructor tags, value keys
-  reordered and repeated, and quantities replaced, negated or zeroed. If Aiken accepts an edited context, JuLC must
+  reordered and repeated, quantities replaced, negated or zeroed, and an extra last policy holding an empty token map or a
+  later quantity that is zero, negative or out of range. If Aiken accepts an edited context, JuLC must
   accept it too. Outside D12's refuse-more classes, the verdicts must be equal. The mutation run also uses these edits
   as vectors.
 - **Rule 9, the static reader allow-list (`AikenReaderAllowListTest`).**
@@ -85,7 +95,7 @@ Counter2.jsc through `joust { onchain = 'aiken' }` and checks its hash against `
 it in the `aiken` job (`.github/ci/check-aiken-parity.py` checks that it ran and prints the leg count), and the DevKit
 tests in a DevKit shard.
 
-## Results (2026-12-20, m2d at #245 with #242 r3 merged; every Aiken build `-t compact`, D7)
+## Results (2026-12-21, m2d at #245 with #242 r3 merged; every Aiken build `-t compact`, D7)
 
 - **Verdict equality: 5,030 evaluations, 0 mismatches** (default build; the traced build gives the same 5,030, 0
   mismatches). Transactions a test built out of ledger order (271) were evaluated again in ledger order, with the same
@@ -93,18 +103,22 @@ tests in a DevKit shard.
 - **I8 (traces in both builds, D13): 4,115 refusals, 232 compared by trace class, all equal and all 232 tied to their
   one `.jsc` site** (no key repeats within a method); the other 3,883 are untraced on both legs (a failing `expect` or
   builtin, which no check names).
-- **Rule 8 (raw contexts): 8,536 edited contexts over 54 arms of 9 contracts, 0 accepted by the Aiken validator
+- **Rule 8 (raw contexts): 9,404 edited contexts over 54 arms of 9 contracts, 0 accepted by the Aiken validator
   alone.** 36 are refused by it alone, all in D12 class 2 (the own state's datum under another constructor, which
   Aiken's typed decode refuses and JuLC's field reads pass). The M2 contracts' edits run on the toolchain's four-way legs.
-- **Four-way leg (`aikenLegTest`): 23,804 contexts over 23 contracts, 0 mismatches**, from 50 four-way tests (none
-  failed, aborted or skipped). Its rule 8: 21,857 edited contexts over 129 arms, 0 accepted by the Aiken validator
-  alone, 76 refused by it alone, all in D12 class 2 (the own state's datum under another constructor).
-- **Mutants (tr22: traced, M1 and M2 scope, 25 contracts): 872 mutants, 729 killed, 143 survived, 136 of them listed as
-  equivalent in `D10Lists`** (19 group mutants, all killed by a verdict). The open D10 problems are the `settle-<C>`
-  groups' unconfirmed members, the value library's recursive walks and policy checks, and `stall-fee-zero`'s
-  confirmation; each needs a vector the corpus does not build yet (a test-only settle contract, a fee-0 sale).
-  The rule-4 recheck of the LEDGER exemptions (`context.forced`, `is_finite`'s guard, `credential_tag`'s guard, the
-  `effects.is_tag` guards) evaluated each mutant on rule 8's edits: none accepts what the original refuses.
+- **Four-way leg (`aikenLegTest`): 24,382 contexts over 25 contracts (the two test-only probes included), 0
+  mismatches**, from 53 four-way tests (none failed, aborted or skipped). Its rule 8: 25,764 edited contexts over 138
+  arms, 0 accepted by the Aiken validator alone, 77 refused by it alone, all in D12 class 2.
+- **Mutants (tr25: traced, M1 and M2 scope, 27 contracts with the probes): 923 mutants, 779 killed, 144 survived, all
+  144 listed as equivalent in `D10Lists`; 0 D10 problems.** 731 are killed by a verdict, 42 by a trace class alone, 6 by
+  a support-library unit test alone; 19 group mutants, all killed by a verdict with every member confirmed. The groups
+  that pair an effect check with the settle are confirmed on the probe Settle (`settle-take1`, `same-take1`,
+  `settle-give`, `sendable-give`), the fee-zero pair on the probe Booth (`booth-fee-zero`, `deposit-q-tip`); the value
+  library's recursive walks are killed by a verdict there (and Stash's later-policy params for `ledger_policies`).
+  `mintable`'s length conjunct is a BUILTIN exemption: `mint_add` refuses a name over 32 bytes at once on every `#mint`
+  path (`value.ak#mint_add_refuses_a_name_over_32_bytes`). The rule-4 recheck of the LEDGER exemptions
+  (`context.forced`, `is_finite`'s guard, `credential_tag`'s guard, the `effects.is_tag` guards) evaluated each mutant
+  on rule 8's edits: none accepts what the original refuses.
 - **DevKit.** Counter2 (deploy, two increments, reset, close) and Oracle (deploy, post, close) ran through
   `AikenDevnetTest`. Vault and Escrow ran through their examples' own DevKit flows. The node evaluated the Aiken scripts.
 

@@ -49,6 +49,16 @@ public final class AikenLegs {
     static final Path JULC_CLASSES = Path.of(prop("joust.julc.classes"));
     /** The test-only probe contracts (src/probe/jsc): their JuLC leg is this module's probe source set, not examples/dsl. */
     static final List<String> PROBES = List.of(prop("joust.aiken.probes").split(","));
+    /**
+     * TEST ONLY (#245): the M2 probes (src/probe/jsc, JuLC leg in the probe source set as for PROBES), whose scenarios are the
+     * toolchain's four-way tests (AikenProbeFourWayTest), so they are mutated as the M2 contracts are, never measured here.
+     */
+    static final List<String> LEG_PROBES = List.of(prop("joust.aiken.legProbes").split(","));
+
+    /** Whether {@code contract} is a probe of either kind (its JuLC build is the probe source set's). */
+    static boolean probe(String contract) {
+        return PROBES.contains(contract) || LEG_PROBES.contains(contract);
+    }
     static final Path JULC_PROBE_CLASSES = Path.of(prop("joust.julc.probe.classes"));
     static final Path AIKEN_CLASSES = Path.of(prop("joust.aiken.classes"));
     static final ObjectMapper JSON = new ObjectMapper();
@@ -527,7 +537,7 @@ public final class AikenLegs {
      * for a probe from the probe source set's.
      */
     static String julcCborHex(String name) {
-        return cborHex(PROBES.contains(name) ? JULC_PROBE_CLASSES : JULC_CLASSES, name);
+        return cborHex(probe(name) ? JULC_PROBE_CLASSES : JULC_CLASSES, name);
     }
 
     /** The Aiken validator's (this module's classes). */

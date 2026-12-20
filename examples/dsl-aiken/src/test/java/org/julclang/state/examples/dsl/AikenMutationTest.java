@@ -261,7 +261,9 @@ class AikenMutationTest {
         var contracts = new ArrayList<>(AikenParityTest.SCENARIOS);
         contracts.addAll(AikenLegs.PROBES);
         // ADR-0026 M2: the contracts whose scenarios are the toolchain's four-way tests (AikenLegMutants, in its own JVMs).
-        var legContracts = M2 ? AikenParityTest.CONTRACTS.stream().filter(c -> !contracts.contains(c)).toList() : List.<String>of();
+        // TEST ONLY: the M2 probes (#245) are mutated with them, on the same four-way tests.
+        var legContracts = M2 ? java.util.stream.Stream.concat(AikenParityTest.CONTRACTS.stream().filter(c -> !contracts.contains(c)),
+                AikenLegs.LEG_PROBES.stream()).toList() : List.<String>of();
         var all = new ArrayList<>(contracts);
         all.addAll(legContracts);
         var mutants = enumerate(all);

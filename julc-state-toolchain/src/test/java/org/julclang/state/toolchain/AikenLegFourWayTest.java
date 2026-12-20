@@ -32,7 +32,8 @@ class AikenLegFourWayTest {
     /** The four-way test classes that build M1 contracts of examples/dsl. */
     static final List<Class<?>> CLASSES = List.of(JscV2FourWayTest.class, JscV2M1cFourWayTest.class, JscV2M2cFourWayTest.class,
             JscV2M1eR2BuildTest.class, JscV2M1aFourWayTest.class, JscV2M2FourWayTest.class, JscV2M2bFourWayTest.class,
-            JscV2M2HostileInputTest.class, JscV2M2cHostileInputTest.class, JscV2M2ForcingGuardTest.class);
+            JscV2M2HostileInputTest.class, JscV2M2cHostileInputTest.class, JscV2M2ForcingGuardTest.class,
+            AikenProbeFourWayTest.class);   // TEST ONLY: examples:dsl-aiken's M2 probes (#245)
     /**
      * #234 review C21: the test methods that must pass, named here independently of discovery (a method that loses its
      * {@code @Test} is missing, not silently absent).
@@ -48,14 +49,15 @@ class AikenLegFourWayTest {
             // ADR-0026 M2: the forcing guards (a checked input decoded only to be refused, malformed, on both validators).
             "JscV2M2ForcingGuardTest", Set.of("anIntParamsField_decodedOnlyToBeChecked_refusesItsCall",
                     "anInstanceHashOrValueParamsField_decodedOnlyToBeChecked_refusesItsCall",
-                    "aReadStateOfAnotherShape_whoseDecodedValueIsUnused_refusesItsCall"));
+                    "aReadStateOfAnotherShape_whoseDecodedValueIsUnused_refusesItsCall"),
+            "AikenProbeFourWayTest", AikenProbeFourWayTest.REQUIRED);
     /** The least contexts each contract's Aiken leg evaluates (the vectors at this revision; more is fine, fewer is not). */
     static final java.util.Map<String, Integer> MIN_CONTEXTS = java.util.Map.of("Branches", 48, "Counter2", 22, "Escrow", 264, "Oracle", 75,
             "Pledges", 86, "Vault", 180, "Vectors", 292);
     /** The M1 contracts those classes cover (each must reach the Aiken leg). */
     static final Set<String> COVERED = Set.of("Counter2", "Pledges", "Vectors", "Vault", "Escrow", "Oracle", "Branches",
             "Crowdfund", "StdBytes", "Coins", "Wards", "Dex", "Pot", "Council", "Ratio", "Stash", "StashReader", "Tips", "Tipper",
-            "Stall", "Kiosk", "Inbox", "Treasury");
+            "Stall", "Kiosk", "Inbox", "Treasury", "Settle", "Booth");
 
     @Test
     void theFourWayVectorsOfTheM1ContractsAgreeWithTheAikenValidators() {

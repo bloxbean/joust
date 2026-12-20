@@ -1,0 +1,71 @@
+{
+  "abi": 2,
+  "contract": "org.julclang.state.examples.dsl.Settle",
+  "source": "Settle.jsc",
+  "datum": { "name": "State", "constr": 0, "fields": [
+      { "name": "owner", "type": "Key", "data": "bytes28" },
+      { "name": "kept", "type": "Value", "data": "map<bytes, map<bytes, int>>" }
+    ] },
+  "redeemers": {
+    "spend": [
+      { "name": "Covers", "constr": 0, "fields": [
+          { "name": "p", "type": "Hash", "data": "bytes28" },
+          { "name": "q", "type": "Hash", "data": "bytes28" },
+          { "name": "a", "type": "Bytes", "data": "bytes" },
+          { "name": "b", "type": "Bytes", "data": "bytes" },
+          { "name": "k", "type": "Int", "data": "int" }
+        ] },
+      { "name": "Holds", "constr": 1, "fields": [
+          { "name": "p", "type": "Hash", "data": "bytes28" },
+          { "name": "a", "type": "Bytes", "data": "bytes" }
+        ] },
+      { "name": "Take", "constr": 2, "fields": [
+          { "name": "p", "type": "Hash", "data": "bytes28" },
+          { "name": "q", "type": "Hash", "data": "bytes28" },
+          { "name": "a", "type": "Bytes", "data": "bytes" },
+          { "name": "b", "type": "Bytes", "data": "bytes" },
+          { "name": "k", "type": "Int", "data": "int" },
+          { "name": "ctx", "type": "Ctx", "data": "Ctx" },
+          { "name": "assetsIn", "type": "Value", "data": "map<bytes, map<bytes, int>>" }
+        ] },
+      { "name": "Take1", "constr": 3, "fields": [
+          { "name": "p", "type": "Hash", "data": "bytes28" },
+          { "name": "a", "type": "Bytes", "data": "bytes" },
+          { "name": "k", "type": "Int", "data": "int" },
+          { "name": "ctx", "type": "Ctx", "data": "Ctx" },
+          { "name": "assetsIn", "type": "Value", "data": "map<bytes, map<bytes, int>>" }
+        ] },
+      { "name": "Give", "constr": 4, "fields": [
+          { "name": "name", "type": "Bytes", "data": "bytes" },
+          { "name": "k", "type": "Int", "data": "int" },
+          { "name": "ctx", "type": "Ctx", "data": "Ctx" }
+        ] }
+    ],
+    "mint": [
+      { "name": "CreateInstance", "constr": 0, "fields": [
+          { "name": "seed", "type": "TxOutRef", "data": "TxOutRef" },
+          { "name": "p", "type": "Hash", "data": "bytes28" },
+          { "name": "q", "type": "Hash", "data": "bytes28" },
+          { "name": "a", "type": "Bytes", "data": "bytes" },
+          { "name": "b", "type": "Bytes", "data": "bytes" },
+          { "name": "x", "type": "Int", "data": "int" },
+          { "name": "ctx", "type": "Ctx", "data": "Ctx" }
+        ] },
+      { "name": "BurnInstance", "constr": 1, "fields": [] }
+    ]
+  },
+  "types": {
+    "Ctx": { "kind": "api", "constructors": [{ "name": "Ctx", "constr": 0, "fields": [
+        { "name": "caller", "type": "Key", "data": "bytes28" },
+        { "name": "received", "type": "Int", "data": "int" },
+        { "name": "balance", "type": "Int", "data": "int" },
+        { "name": "validFrom", "type": "Int", "data": "int" },
+        { "name": "validTo", "type": "Int", "data": "int" }
+      ] }] },
+    "TxOutRef": { "kind": "ledger", "constructors": [{ "name": "TxOutRef", "constr": 0, "fields": [
+        { "name": "txId", "type": "Bytes", "data": "bytes" },
+        { "name": "index", "type": "Int", "data": "int" }
+      ] }] }
+  },
+  "timeFields": []
+}

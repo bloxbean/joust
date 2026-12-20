@@ -1,0 +1,35 @@
+jsc 1
+package org.julclang.state.examples.dsl
+
+import contract { Pot } from "./Pot.jsc"
+
+// TEST ONLY. Not an example: never deployed, never shipped, not in examples/dsl and not in the size table (ADR-0026 D10,
+// #245). A probe of examples:dsl-aiken whose scenarios are the toolchain's four-way tests (AikenProbeFourWayTest).
+// examples/dsl's Stall without its price floor: there the fee is at least 200 by construction (price >= 2 ADA, feeBps
+// >= 1), so its two checks that refuse a fee of 0 are dead. Here a small price makes the fee round to 0, so a sale with no
+// fee deposit, counting the whole price, is accepted only once both checks are gone (D10 group booth-fee-zero), and each
+// alone refuses it. tip deposits any amount, with no other check.
+contract Booth {
+  params { pot: Instance<Pot>, feeBps: Int }
+  state { owner: Key, sales: Int }
+
+  init() {
+    require(params.feeBps > 0 && params.feeBps < 10_000, "fee in (0, 100%)")
+    return { owner: caller, sales: 0 }
+  }
+
+  // Sells for price lovelace: the booth keeps the price less the fee, the pot gets the fee.
+  action sell(price: Int) payable open {
+    require(received == price, "pay exactly the price")
+    const fee = price * params.feeBps / 10_000
+    require(fee >= 1, "the fee rounds to zero")
+    deposit(params.pot, Value.lovelace(fee), caller)
+    return { ...state, sales: sales + price - fee }
+  }
+
+  // Deposits amount lovelace into the pot, from what the call is paid; nothing checks amount but the deposit's own checks.
+  action tip(amount: Int) payable open {
+    deposit(params.pot, Value.lovelace(amount), caller)
+    return state
+  }
+}

@@ -66,11 +66,11 @@ class AikenParityTest {
 
     /** Where {@code contract}'s JuLC build put its generated .jsc sources and message map. */
     static Path julcJsc(String contract) {
-        return AikenLegs.PROBES.contains(contract) ? JULC_PROBE_JSC : JULC_JSC;
+        return AikenLegs.probe(contract) ? JULC_PROBE_JSC : JULC_JSC;
     }
 
     static Path julcGen(String contract) {
-        return AikenLegs.PROBES.contains(contract) ? JULC_PROBE_GEN : JULC_GEN;
+        return AikenLegs.probe(contract) ? JULC_PROBE_GEN : JULC_GEN;
     }
     static final Path AIKEN_GEN = Path.of(AikenLegs.prop("joust.aiken.generated"));
     static final Path JULC_JSC = Path.of(AikenLegs.prop("joust.julc.jsc"));
@@ -121,7 +121,7 @@ class AikenParityTest {
     @Order(2)
     void i6_theClientsAreTheSameFiles_andTheGeneratedJavaDiffersOnlyByTheMarker() {
         // The probes too (#234 review r4, C20): their JuLC build is this module's probe source set.
-        for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
+        for (String c : java.util.stream.Stream.of(CONTRACTS, AikenLegs.PROBES, AikenLegs.LEG_PROBES).flatMap(List::stream).toList()) {
             String client = PKG_PATH + "/" + c + "Client.java";
             assertEquals(read(julcGen(c).resolve(client)), read(AIKEN_GEN.resolve(client)), c + "Client");
             String java = PKG_PATH + "/" + c + ".java";
@@ -295,7 +295,7 @@ class AikenParityTest {
         }
         // Description consumers scan META-INF/joust/ non-recursively (F18): the records are one level down.
         try (Stream<Path> s = Files.list(AikenLegs.AIKEN_CLASSES.resolve("META-INF/joust"))) {
-            assertEquals(CONTRACTS.size() + AikenLegs.PROBES.size(), s.filter(p -> p.toString().endsWith(".json")).count(),
+            assertEquals(CONTRACTS.size() + AikenLegs.PROBES.size() + AikenLegs.LEG_PROBES.size(), s.filter(p -> p.toString().endsWith(".json")).count(),
                     "one description per contract (and probe), no record among them");
         }
     }

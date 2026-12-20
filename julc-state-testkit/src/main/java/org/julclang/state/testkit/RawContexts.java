@@ -251,6 +251,27 @@ public final class RawContexts {
             es.add(new Pair(J_TAG, J_INT));
             return es;
         }))));
+        // A policy after every other (28 bytes of 0xFF), holding what a ledger value never holds (D12: equal on any data): an
+        // empty token map, or a later name whose quantity is zero, negative or out of the 128-bit range. Nothing a contract
+        // computes names that policy, so only the value's own decoding (UnValueData, a walk over every entry) refuses it.
+        byte[] ff = new byte[28];
+        java.util.Arrays.fill(ff, (byte) 0xFF);
+        BytesData last = new BytesData(ff);
+        BytesData first = new BytesData(new byte[]{1}), later = new BytesData(new byte[]{2});
+        var extras = new java.util.LinkedHashMap<String, PlutusData>();
+        extras.put("an empty token map", new MapData(List.of()));
+        extras.put("a later quantity zero", new MapData(List.of(new Pair(first, new IntData(BigInteger.ONE)), new Pair(later, new IntData(BigInteger.ZERO)))));
+        extras.put("a later quantity negative", new MapData(List.of(new Pair(first, new IntData(BigInteger.ONE)),
+                new Pair(later, new IntData(BigInteger.ONE.negate())))));
+        extras.put("a later quantity out of range", new MapData(List.of(new Pair(first, new IntData(BigInteger.ONE)),
+                new Pair(later, new IntData(BigInteger.TWO.pow(127))))));
+        for (var e : extras.entrySet()) {
+            Pair added = new Pair(last, e.getValue());
+            out.add(new Variant(list, where + "value: a last policy with " + e.getKey(), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                es.add(added);
+                return es;
+            }))));
+        }
         if (m.entries().size() > 1) {
             out.add(new Variant(list, where + "value: policies reversed", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
                 Collections.reverse(es);

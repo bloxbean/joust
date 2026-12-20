@@ -46,8 +46,13 @@ final class AikenLeg {
     /** The M2 contracts examples:dsl-aiken builds (ADR-0026 §8; Shop is M4's, TwinReader M3's; Inbox and Treasury use only M2 features). */
     static final Set<String> M2 = Set.of("Crowdfund", "StdBytes", "Coins", "Wards", "Dex", "Pot", "Council", "Ratio", "Stash",
             "StashReader", "Tips", "Tipper", "Stall", "Kiosk", "Inbox", "Treasury");
+    /**
+     * TEST ONLY (#245): examples:dsl-aiken's M2 probes (its src/probe/jsc, JuLC build in its probe source set), whose
+     * scenarios are {@link AikenProbeFourWayTest}. Never examples, never in the size table.
+     */
+    static final Set<String> PROBES = Set.of("Settle", "Booth");
     /** Every contract with an Aiken leg. */
-    static final Set<String> BUILT = union(M1, M2);
+    static final Set<String> BUILT = union(union(M1, M2), PROBES);
 
     private static Set<String> union(Set<String> a, Set<String> b) {
         var u = new java.util.HashSet<>(a);
