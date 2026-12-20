@@ -179,10 +179,17 @@ check list and its tests, not of its templates. Alternatives in §5.
      array is not a mark. Generation runs from source only (a contract read from a class file is JSC1405). The Aiken
      build runs in the round after the contract is queued; a marked contract first seen later is JSC1404. Contract
      names that would shadow the mark's qualified name are JSC1400.
-  3. **Compile side (defence in depth).** JOUST's processor (supporting `*`, claiming nothing, re-checking after
-     ANALYZE) and the toolchain (over its roots and library pool) refuse with JSC1405 any class JuLC would compile
-     whose javac-resolved references reach a marked type. A refuse-only exact-text check of the dsl's provenance line
-     catches stale JuLC-lowered Java.
+  3. **Compile side (defence in depth, scoped in r11).** After javac's normal attribution (ANALYZE), never during
+     processing rounds, JOUST's processor refuses with JSC1405 any class of *this compilation* that JuLC would
+     compile and whose final javac-resolved references reach a marked type, and any marked contract the Aiken backend
+     did not process. The toolchain applies the same check to its roots and library pool. A refuse-only exact-text
+     check of the dsl's provenance line catches stale JuLC-lowered Java. The check runs only when the compilation
+     contains a marked type, so builds without the Aiken backend see no change. It is not a guarantee. Out of scope:
+     marked contracts reached only through compiled dependencies (class files plus `META-INF/plutus-sources`), whose
+     source-retained mark javac cannot see (left to bloxbean/julc#411). A JuLC validator that calls a marked
+     contract's functions is the user's own, separate validator, with its own hash; it never becomes the contract's
+     script, which layer 1 guarantees. Every path that serves or advertises a contract script (`scriptFor`, the dev
+     host's catalogue) goes through layer 1's check.
   Trust model: the build and its plugins are trusted; a processor that claims `@StateContract` to supply its own
   validator is a hostile build (an upstream JuLC check is requested in bloxbean/julc#411). Stale class-path copies
   are general build hygiene and affect JuLC builds equally. The processor
@@ -772,3 +779,6 @@ original, check by check, in the PR that ports it.
   marker; every public generation entry point refuses an annotated contract under JuLC.
 - **r10** (2026-12-21; from #230's round-6 review, D22–D28): D3a's guarantee is layered: a load-side pin of the
   script hash (primary), direct-mark selection from source only, and resolved-reference refusal at compile time.
+- **r11** (2026-12-21; from #230's round-7 review, D29–D37): the compile-side layer is scoped. It runs after ANALYZE,
+  only in compilations with a marked type, and leaves compiled dependencies to JuLC (bloxbean/julc#411). Every path
+  that serves a contract script goes through the load-side pin.
