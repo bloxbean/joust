@@ -60,8 +60,9 @@ public final class ScriptContexts {
         f.set(4, value(f.get(4), from, to));                  // mint
         f.set(6, keys(f.get(6), k -> credential(k, from, to), from, to, "the withdrawals"));   // withdrawals
         f.set(9, keys(f.get(9), k -> purpose(k, from, to), from, to, "the redeemers"));      // redeemers
-        // Not retargeted (M3): certificates (5), votes (10) and proposal procedures (11) must not name the script.
-        for (int i : new int[]{5, 10, 11}) {
+        // Not retargeted (M3): certificates (5), votes (12) and proposal procedures (13) must not name the script. (V3
+        // TxInfo: 10 is the datum map and 11 the transaction id, user data that may hold the same bytes.)
+        for (int i : new int[]{5, 12, 13}) {
             if (i < f.size() && mentions(f.get(i), from)) {
                 throw new IllegalArgumentException("not retargeted: TxInfo field " + i + " (certificates, votes or proposals) names the script");
             }
@@ -205,6 +206,7 @@ public final class ScriptContexts {
 
     /** Refuses a map holding both {@code from} and {@code to} as keys: renamed, it would hold {@code to} twice. */
     private static void collision(MapData m, byte[] from, byte[] to, String what) {
+        if (Arrays.equals(from, to)) return;   // retargeting to itself renames nothing (#234 review C24)
         boolean f = false, t = false;
         for (Pair p : m.entries()) {
             if (p.key() instanceof BytesData b) {
