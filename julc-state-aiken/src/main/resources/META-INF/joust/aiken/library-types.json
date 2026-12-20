@@ -1,0 +1,27 @@
+{
+  "schema": "joust.aiken.library-types/1",
+  "source": "julc-state-dsl: AikenEmitter.LIB_TYPES and AikenGov.TYPES (AikenBinding.libraryTypesJson). Generated: run JscV2AikenLibraryTypesTest with -Djsc.writeAikenGolden=true",
+  "types": [
+    {"java": "org.julclang.ledger.Address", "aiken": "Address", "module": "cardano/address"},
+    {"java": "org.julclang.ledger.Constitution", "aiken": "Constitution", "module": "cardano/governance"},
+    {"java": "org.julclang.ledger.Credential", "aiken": "Credential", "module": "cardano/address"},
+    {"java": "org.julclang.ledger.DRep", "aiken": "DRep", "module": "joust/ledger"},
+    {"java": "org.julclang.ledger.Delegatee", "aiken": "Delegatee", "module": "joust/ledger"},
+    {"java": "org.julclang.ledger.GovernanceAction", "aiken": "GovernanceAction", "module": "joust/ledger"},
+    {"java": "org.julclang.ledger.GovernanceActionId", "aiken": "GovernanceActionId", "module": "cardano/governance"},
+    {"java": "org.julclang.ledger.ProposalProcedure", "aiken": "ProposalProcedure", "module": "joust/ledger"},
+    {"java": "org.julclang.ledger.ProtocolVersion", "aiken": "ProtocolVersion", "module": "cardano/governance"},
+    {"java": "org.julclang.ledger.Rational", "aiken": "Rational", "module": "aiken/math/rational"},
+    {"java": "org.julclang.ledger.TxCert", "aiken": "TxCert", "module": "joust/ledger"},
+    {"java": "org.julclang.ledger.Value", "aiken": "Value", "module": "joust/value"},
+    {"java": "org.julclang.ledger.Vote", "aiken": "Vote", "module": "cardano/governance"},
+    {"java": "org.julclang.ledger.Voter", "aiken": "Voter", "module": "cardano/governance"},
+    {"java": "org.julclang.state.api.Ctx", "aiken": "Ctx", "module": "joust/context"},
+    {"java": "org.julclang.state.api.Deposit", "aiken": "Deposit", "module": "joust/funds"},
+    {"java": "org.julclang.state.api.DepositClaim", "aiken": "DepositClaim", "module": "joust/funds"},
+    {"java": "org.julclang.state.api.ForeignInstance", "aiken": "ForeignInstance", "module": "joust/funds"},
+    {"java": "org.julclang.state.api.Funds", "aiken": "Funds", "module": "joust/funds"},
+    {"java": "org.julclang.state.api.Payout", "aiken": "Payout", "module": "joust/payout"},
+    {"java": "org.julclang.state.api.Send", "aiken": "Send", "module": "joust/funds"}
+  ]
+}
