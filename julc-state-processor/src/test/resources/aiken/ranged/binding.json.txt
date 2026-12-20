@@ -1,0 +1,42 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "t.aiken.Ranged",
+  "source": "Ranged.jsc",
+  "module": "t/aiken/ranged",
+  "modules": {"types": "t/aiken/ranged/types", "transitions": "t/aiken/ranged/transitions"},
+  "files": {"types.ak": "@TYPES@", "transitions.ak": "@TRANSITIONS@"},
+  "types": {
+    "BigInteger": "Int",
+    "Ranged.Bounds": "Bounds",
+    "Ranged.Pick": "Pick",
+    "Ranged.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "variants": [
+    {"java": "Ranged.First", "type": "Pick", "constructor": "First", "tag": 0},
+    {"java": "Ranged.Second", "type": "Pick", "constructor": "Second", "tag": 1}
+  ],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "n", "aiken": "n", "type": "Int"}],
+    "Bounds": [{"name": "lo", "aiken": "lo", "type": "Int"}, {"name": "hi", "aiken": "hi", "type": "Int"}],
+    "First": [],
+    "Second": []
+  },
+  "typeModules": {},
+  "params": null,
+  "events": null,
+  "results": {},
+  "invariants": [],
+  "foreign": [],
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "owner", "javaType": "byte[]", "aiken": "owner", "type": "ByteArray", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Ranged.State", "type": "State"}},
+    {"method": "set", "kind": "action", "function": "set",
+     "params": [{"java": "s__", "javaType": "Ranged.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "b", "javaType": "Ranged.Bounds", "aiken": "b", "type": "Bounds", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Ranged.State", "type": "State"}},
+    {"method": "choose", "kind": "action", "function": "choose",
+     "params": [{"java": "s__", "javaType": "Ranged.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "p", "javaType": "Ranged.Pick", "aiken": "p", "type": "Pick", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Ranged.State", "type": "State"}}
+  ]
+}

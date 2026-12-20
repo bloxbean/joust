@@ -1,0 +1,42 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.core.types.JulcList;
+import org.julclang.state.api.Action;
+import org.julclang.state.api.Ctx;
+import org.julclang.state.api.Destroy;
+import org.julclang.state.api.Init;
+import org.julclang.state.api.Payout;
+import org.julclang.state.api.Payouts;
+import org.julclang.state.api.Require;
+import org.julclang.state.api.SignedBy;
+import org.julclang.state.api.StateContract;
+
+/**
+ * Test fixture (I8 order, review of #230): every arm's transition can fail a `require` while a check before it fails
+ * too, as Oracle's post (a price of 0, signed by a stranger). JuLC computes the transition before its conjunction, so
+ * the require's trace wins; the Aiken validator must trace the same.
+ * @MARKER@
+ */
+@StateContract
+public class Feed {
+    public record State(byte[] publisher, BigInteger price) {}
+
+    @Init
+    public static State init(byte[] publisher, BigInteger price) {
+        Require.that(price.compareTo(BigInteger.ZERO) > 0, "price must be positive");
+        return new State(publisher, price);
+    }
+
+    @Action @SignedBy("publisher")
+    public static State post(State s__, BigInteger newPrice) {
+        Require.that(newPrice.compareTo(BigInteger.ZERO) > 0, "price must be positive");
+        return new State(s__.publisher(), newPrice);
+    }
+
+    @Destroy @SignedBy("publisher")
+    public static JulcList<Payout> close(State s__, BigInteger amount, Ctx ctx) {
+        Require.that(amount.compareTo(BigInteger.ZERO) > 0, "amount must be positive");
+        return Payouts.add(Payouts.none(), s__.publisher(), ctx.balance());
+    }
+}

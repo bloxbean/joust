@@ -1,0 +1,316 @@
+//// Who may run a call beyond its signers: `@Quorum` (k of n keys sign) and `@AuthorizedBy` (a key signs, or a script
+//// approves through a zero withdrawal). The twins of ValidatorGenerator's `quorumOf`, `quorumWellFormed`, `authorized`,
+//// `scriptApproves` and `approves` (invariants I32 and I33 of ADR-0009).
+////
+//// Part of the JOUST Aiken support library (ADR-0026 D4): shared by every generated contract, never contract-specific.
+
+use aiken/collection/list
+use aiken/collection/pairs
+use aiken/primitive/bytearray
+use cardano/address.{Credential, Script, VerificationKey}
+use cardano/transaction.{Transaction, Withdraw}
+
+/// `org.julclang.state.api.Approval`. On the wire: `Constr 0 [B policy, B target, I action]`.
+pub type Approval {
+  /// The policy (script hash) of the contract whose call is approved.
+  policy: ByteArray,
+  /// The instance (or object) the call acts on.
+  target: ByteArray,
+  /// The call's redeemer constructor tag.
+  action: Int,
+}
+
+/// `org.julclang.state.api.Approvals`: a governor's Rewarding redeemer. On the wire: `Constr 0 [List approvals]`.
+pub type Approvals {
+  approvals: List<Approval>,
+}
+
+/// At least `threshold >= 1` of the transaction's signatories are in `keys` (I32).
+///
+/// JuLC twin: ValidatorGenerator's `quorumOf(tx, keys, threshold)`.
+pub fn quorum_of(
+  self: Transaction,
+  keys: List<ByteArray>,
+  threshold: Int,
+) -> Bool {
+  let count = list.count(
+    self.extra_signatories,
+    fn(signer) { list.has(keys, signer) },
+  )
+  threshold >= 1 && count >= threshold
+}
+
+/// The keys are strictly ascending (so distinct), each 28 bytes, and `1 <= threshold <= ` their number (I32).
+///
+/// JuLC twin: ValidatorGenerator's `quorumWellFormed(keys, threshold)`.
+pub fn quorum_well_formed(keys: List<ByteArray>, threshold: Int) -> Bool {
+  and {
+    ascending(keys, None),
+    threshold >= 1,
+    threshold <= list.length(keys),
+  }
+}
+
+fn ascending(keys: List<ByteArray>, previous: Option<ByteArray>) -> Bool {
+  when keys is {
+    [] -> True
+    [key, ..rest] -> and {
+        bytearray.length(key) == 28,
+        when previous is {
+          None -> True
+          Some(p) -> bytearray.compare(p, key) == Less
+        },
+        ascending(rest, Some(key)),
+      }
+  }
+}
+
+/// `credential` approves the call `action` on `target` of the contract `policy` (I33): a key signed; a script was
+/// withdrawn from in this transaction and, when it has a redeemer (a Plutus script), that redeemer's `Approvals` lists
+/// `Approval(policy, target, action)`. Never the contract's own script or one of `verifiers` (JOUST's shared verifiers),
+/// which approve anything.
+///
+/// JuLC twin: ValidatorGenerator's `authorized(tx, c, policy, target, action)` (with `scriptApproves`, `approves` and
+/// the verifiers' hash constants).
+pub fn authorized(
+  self: Transaction,
+  credential: Credential,
+  policy: ByteArray,
+  target: ByteArray,
+  action: Int,
+  verifiers: List<ByteArray>,
+) -> Bool {
+  when credential is {
+    VerificationKey(key) -> list.has(self.extra_signatories, key)
+    Script(hash) -> {
+      let forbidden = hash == policy || list.has(verifiers, hash)
+      let withdrawn = pairs.has_key(self.withdrawals, credential)
+      let bound = when
+        pairs.get_first(self.redeemers, Withdraw(credential))
+      is {
+        None -> True
+        Some(redeemer) -> approves(redeemer, policy, target, action)
+      }
+      // `bound` first: JuLC computes all three before its `&&`, and only `bound` can fail (a malformed redeemer), so a
+      // failure wins over an answer of False as there (I8 order); the other two cannot fail, so the answer is the same.
+      and {
+        bound,
+        !forbidden,
+        withdrawn,
+      }
+    }
+  }
+}
+
+/// A governor's redeemer lists `Approval(policy, target, action)`. Decoded strictly (Aiken checks the whole shape),
+/// where JuLC reads the fields it needs: Aiken refuses more, never less (ADR-0026 I2).
+///
+/// JuLC twin: ValidatorGenerator's `approves(rd, policy, target, action)`.
+pub fn approves(
+  redeemer: Data,
+  policy: ByteArray,
+  target: ByteArray,
+  action: Int,
+) -> Bool {
+  expect Approvals { approvals }: Approvals = redeemer
+  list.any(
+    approvals,
+    fn(a) { a.policy == policy && a.target == target && a.action == action },
+  )
+}
+
+// ---- tests: one per check, accepted and refused -------------------------------------------------------------------
+
+const k1 = #"11111111111111111111111111111111111111111111111111111111"
+
+const k2 = #"22222222222222222222222222222222222222222222222222222222"
+
+const k3 = #"33333333333333333333333333333333333333333333333333333333"
+
+const own_policy = #"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+const governor = #"9999999999999999999999999999999999999999999999999999999999"
+
+const verifier = #"7777777777777777777777777777777777777777777777777777777777"
+
+const thread =
+  #"0101010101010101010101010101010101010101010101010101010101010101"
+
+fn signed_by(keys: List<ByteArray>) -> Transaction {
+  Transaction { ..transaction.placeholder, extra_signatories: keys }
+}
+
+test quorum_of_counts_member_signers() {
+  and {
+    quorum_of(signed_by([k1, k2]), [k1, k2, k3], 2),
+    quorum_of(signed_by([k1, k2, k3]), [k1, k2, k3], 3),
+    quorum_of(signed_by([k1, #"00"]), [k1, k2], 1),
+    !quorum_of(signed_by([k1]), [k1, k2, k3], 2),
+    !quorum_of(signed_by([#"00", k3]), [k1, k2], 1),
+    // A threshold below one never passes, even with every key signing.
+    !quorum_of(signed_by([k1, k2]), [k1, k2], 0),
+    !quorum_of(signed_by([k1, k2]), [k1, k2], -1),
+  }
+}
+
+test quorum_well_formed_wants_ascending_28_byte_keys() {
+  and {
+    quorum_well_formed([k1, k2, k3], 1),
+    quorum_well_formed([k1, k2, k3], 3),
+    quorum_well_formed([k2], 1),
+    // Out of order, duplicated, or a key of another length.
+    !quorum_well_formed([k2, k1], 1),
+    !quorum_well_formed([k1, k1], 1),
+    !quorum_well_formed([k1, #"22"], 1),
+    !quorum_well_formed([#"11", k2], 1),
+    // The threshold within 1..n.
+    !quorum_well_formed([k1, k2], 0),
+    !quorum_well_formed([k1, k2], 3),
+    !quorum_well_formed([], 0),
+    !quorum_well_formed([], 1),
+  }
+}
+
+fn withdrawing(hash: ByteArray, redeemer: Option<Approvals>) -> Transaction {
+  let credential = Script(hash)
+  Transaction {
+    ..transaction.placeholder,
+    withdrawals: [Pair(credential, 0)],
+    redeemers: when redeemer is {
+      None -> []
+      Some(r) -> {
+        let d: Data = r
+        [Pair(Withdraw(credential), d)]
+      }
+    },
+  }
+}
+
+fn approving(policy: ByteArray, target: ByteArray, action: Int) -> Approvals {
+  Approvals { approvals: [Approval { policy, target, action }] }
+}
+
+fn as_data(a: Approvals) -> Data {
+  let d: Data = a
+  d
+}
+
+test authorized_accepts_a_signing_key() {
+  and {
+    authorized(signed_by([k1]), VerificationKey(k1), own_policy, thread, 0, []),
+    !authorized(signed_by([k2]), VerificationKey(k1), own_policy, thread, 0, []),
+  }
+}
+
+test authorized_accepts_an_approving_withdrawal() {
+  and {
+    // A Plutus script naming this approval, among others.
+    authorized(
+      withdrawing(
+        governor,
+        Some(
+          Approvals {
+            approvals: [
+              Approval { policy: own_policy, target: thread, action: 9 },
+              Approval { policy: own_policy, target: thread, action: 2 },
+            ],
+          },
+        ),
+      ),
+      Script(governor),
+      own_policy,
+      thread,
+      2,
+      [verifier],
+    ),
+    // A native script (no redeemer) approves everything it is withdrawn for.
+    authorized(
+      withdrawing(governor, None),
+      Script(governor),
+      own_policy,
+      thread,
+      2,
+      [verifier],
+    ),
+  }
+}
+
+test authorized_refuses_each_broken_part() {
+  and {
+    // Not withdrawn from.
+    !authorized(
+      Transaction {
+        ..transaction.placeholder,
+        redeemers: [
+          Pair(
+            Withdraw(Script(governor)),
+            as_data(approving(own_policy, thread, 2)),
+          ),
+        ],
+      },
+      Script(governor),
+      own_policy,
+      thread,
+      2,
+      [verifier],
+    ),
+    // An approval of another policy, target or action.
+    !authorized(
+      withdrawing(governor, Some(approving(#"01", thread, 2))),
+      Script(governor),
+      own_policy,
+      thread,
+      2,
+      [verifier],
+    ),
+    !authorized(
+      withdrawing(governor, Some(approving(own_policy, #"01", 2))),
+      Script(governor),
+      own_policy,
+      thread,
+      2,
+      [verifier],
+    ),
+    !authorized(
+      withdrawing(governor, Some(approving(own_policy, thread, 3))),
+      Script(governor),
+      own_policy,
+      thread,
+      2,
+      [verifier],
+    ),
+    // The contract's own script and a JOUST verifier approve nothing, however they are withdrawn.
+    !authorized(
+      withdrawing(own_policy, None),
+      Script(own_policy),
+      own_policy,
+      thread,
+      2,
+      [verifier],
+    ),
+    !authorized(
+      withdrawing(verifier, None),
+      Script(verifier),
+      own_policy,
+      thread,
+      2,
+      [verifier],
+    ),
+  }
+}
+
+test approves_fails_on_a_redeemer_that_is_not_approvals() fail {
+  approves(42, own_policy, thread, 2) || True
+}
+
+test authorized_fails_on_a_malformed_redeemer_even_of_a_forbidden_script() fail {
+  // JuLC computes `bound` before its `&&`: a malformed redeemer fails the call, never answers False (I8 order).
+  let credential = Script(own_policy)
+  let malformed: Data = 42
+  let self = Transaction {
+    ..transaction.placeholder,
+    withdrawals: [Pair(credential, 0)],
+    redeemers: [Pair(Withdraw(credential), malformed)],
+  }
+  authorized(self, credential, own_policy, thread, 2, [verifier]) || True
+}

@@ -41,16 +41,27 @@ public final class DescriptionWriter {
     private final Map<String, Object> definitions = new LinkedHashMap<>();
     /** The Lifecycle constructors' indexes by title (keyed destroys name their {@code Remove_T}; ADR-0016 D11). */
     private final Map<String, Integer> lifecycleIndex = new LinkedHashMap<>();
+    /** The on-chain backend when it is not JuLC ({@code aiken}, ADR-0026 D6), or null. */
+    private final String onchain;
 
-    private DescriptionWriter(ContractIR c, TypeElement contract, ProcessingEnvironment env) {
+    private DescriptionWriter(ContractIR c, TypeElement contract, ProcessingEnvironment env, String onchain) {
         this.c = c;
         this.contract = contract;
         this.env = env;
+        this.onchain = onchain;
     }
 
     /** The description as JSON. */
     public static String generate(ContractIR c, TypeElement contract, ProcessingEnvironment env) {
-        return Json.write(new DescriptionWriter(c, contract, env).document());
+        return generate(c, contract, env, null);
+    }
+
+    /**
+     * The description as JSON; {@code onchain}: the backend of a contract not built with JuLC ({@code aiken}), written as
+     * {@code x-joust.onchain: {"backend": …}} (ADR-0026 D6; the script hash is never in the description). Null: unchanged.
+     */
+    public static String generate(ContractIR c, TypeElement contract, ProcessingEnvironment env, String onchain) {
+        return Json.write(new DescriptionWriter(c, contract, env, onchain).document());
     }
 
     private Map<String, Object> document() {
@@ -259,6 +270,7 @@ public final class DescriptionWriter {
         xj.put("contract", c.name());
         xj.put("package", c.packageName());
         xj.put("validator", V);
+        if (onchain != null) xj.put("onchain", map("backend", onchain));
         xj.put("client", c.clientName());
         xj.put("state", ref(stateKey));
         if (c.hasParams()) {
