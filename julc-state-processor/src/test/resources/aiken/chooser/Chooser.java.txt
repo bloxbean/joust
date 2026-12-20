@@ -6,7 +6,6 @@ import org.julclang.state.api.*;
 /**
  * Test fixture (ADR-0026 M1, review C17): an enum whose variants are named False and True, one with a field, so a wire
  * check that took a sum titled False/True for a Bool would refuse it.
- * @MARKER@
  */
 @StateContract
 public class Chooser {
