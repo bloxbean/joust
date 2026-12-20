@@ -1919,8 +1919,12 @@ public final class AikenValidatorGenerator {
         a.bind("id", null, "instance.token_name(seed)");
         a.bind("prior_out__", "Output", "purposes.spent_output(self.inputs, seed)");
         a.bind("prior_id__", null, "instance.id_of(prior_out__.value, previous__)");
-        a.conj(recordedCheck(ADOPT, "check:priorOk"), "builtin.length_of_bytearray(prior_id__) == 32 && prior_out__.address.payment_credential"
-                + " == Script(previous__)", false);
+        // JuLC's priorOk: length, then AddressLib.isScriptAddress && credentialHash == previous on the credential's data
+        // (its switch: another tag or a missing or non-bytes hash fails, extra fields are not read); a local computed in
+        // order, before the prior datum is read.
+        a.stmts.add("let prior_credential__: Data = prior_out__.address.payment_credential");
+        a.conj(recordedCheck(ADOPT, "check:priorOk"), "builtin.length_of_bytearray(prior_id__) == 32 && ledger.credential_is_script("
+                + "prior_credential__) && ledger.credential_hash(prior_credential__) == previous__", true);
         a.bind("prior_data__", "Data", "instance.inline_datum(prior_out__)");
         // As JuLC's Builtins.constrTag: data that is not a constructor fails rather than answering False.
         a.conj(recordedCheck(ADOPT, "check:shapeOk"), "builtin.fst_pair(builtin.un_constr_data(prior_data__)) == 0 && purposes.field_count("

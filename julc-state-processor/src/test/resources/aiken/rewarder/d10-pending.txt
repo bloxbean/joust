@@ -13,6 +13,5 @@ purpose:WITHDRAW: r.marker == 74
 purpose:WITHDRAW: r.amount == balance
 purpose:WITHDRAW: value.data(sent_v) == value.data(value.lovelace(r.amount))
 purpose:WITHDRAW: ok__2
-purpose:CERTIFY: ok__2
 purpose:VOTE: mine != []
 purpose:VOTE: ok__2

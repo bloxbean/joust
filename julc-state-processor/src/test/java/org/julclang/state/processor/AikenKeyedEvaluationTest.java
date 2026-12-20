@@ -214,6 +214,7 @@ class AikenKeyedEvaluationTest {
         final List<TxOut> outputs = new ArrayList<>();
         final List<byte[]> signers = new ArrayList<>();
         final Map<ScriptPurpose, PlutusData> redeemers = new LinkedHashMap<>();
+        final Map<Credential, BigInteger> withdrawals = new LinkedHashMap<>();
         Value mint = Value.zero();
         Interval range = range(FROM, TO);
 
@@ -224,6 +225,7 @@ class AikenKeyedEvaluationTest {
             t.outputs.addAll(outputs);
             t.signers.addAll(signers);
             t.redeemers.putAll(redeemers);
+            t.withdrawals.putAll(withdrawals);
             t.mint = mint;
             t.range = range;
             return t;
@@ -242,6 +244,7 @@ class AikenKeyedEvaluationTest {
             for (var x : outputs) sb.output(x);
             for (var s : signers) sb.signer(new PubKeyHash(s));
             for (var e : redeemers.entrySet()) sb.redeemerEntry(e.getKey(), e.getValue());
+            for (var e : withdrawals.entrySet()) sb.withdrawal(e.getKey(), e.getValue());
             if (!mint.isEmpty()) sb.mint(mint);
             return sb;
         }
@@ -1118,6 +1121,49 @@ class AikenKeyedEvaluationTest {
 
 
     /** {@code ctx} with input (or reference input) {@code index}'s value replaced by raw {@code v}. */
+    /** {@code ctx} with the payment credential of input {@code index} of TxInfo field {@code field} (0 inputs, 1 references) replaced. */
+    static PlutusData withInputCredential(PlutusData ctx, int field, int index, PlutusData credential) {
+        var info = AikenLedgerValueParityTest.txInfo(ctx);
+        var ins = new ArrayList<>(((PlutusData.ListData) info.fields().get(field)).items());
+        var in = AikenLedgerValueParityTest.constr(ins.get(index));
+        ins.set(index, AikenLedgerValueParityTest.with(in, 1, withCredential(in.fields().get(1), credential)));
+        return AikenLedgerValueParityTest.withTxInfo(ctx, AikenLedgerValueParityTest.with(info, field, new PlutusData.ListData(ins)));
+    }
+
+    /** {@code ctx} with the payment credential of output {@code index} replaced. */
+    static PlutusData withOutputCredential(PlutusData ctx, int index, PlutusData credential) {
+        var info = AikenLedgerValueParityTest.txInfo(ctx);
+        var outs = new ArrayList<>(((PlutusData.ListData) info.fields().get(2)).items());
+        outs.set(index, withCredential(outs.get(index), credential));
+        return AikenLedgerValueParityTest.withTxInfo(ctx, AikenLedgerValueParityTest.with(info, 2, new PlutusData.ListData(outs)));
+    }
+
+    private static PlutusData withCredential(PlutusData txOut, PlutusData credential) {
+        var out = AikenLedgerValueParityTest.constr(txOut);
+        var address = AikenLedgerValueParityTest.with(AikenLedgerValueParityTest.constr(out.fields().get(0)), 0, credential);
+        return AikenLedgerValueParityTest.with(out, 0, address);
+    }
+
+    /**
+     * A credential in every raw shape around {@code hash} (JuLC decodes a credential by switch, Aiken by `when`): the two
+     * kinds, another tag, extra or missing fields, a non-bytes hash of each kind, a non-constructor.
+     */
+    static LinkedHashMap<String, PlutusData> credentialShapes(byte[] hash) {
+        var m = new LinkedHashMap<String, PlutusData>();
+        m.put("script", PlutusData.constr(1, b(hash)));
+        m.put("key", PlutusData.constr(0, b(hash)));
+        m.put("tag 2", PlutusData.constr(2, b(hash)));
+        m.put("tag 7", PlutusData.constr(7, b(hash)));
+        m.put("script, extra field", PlutusData.constr(1, b(hash), PlutusData.integer(0)));
+        m.put("key, extra field", PlutusData.constr(0, b(hash), PlutusData.integer(0)));
+        m.put("script, no field", PlutusData.constr(1));
+        m.put("key, no field", PlutusData.constr(0));
+        m.put("script, int hash", PlutusData.constr(1, PlutusData.integer(5)));
+        m.put("key, int hash", PlutusData.constr(0, PlutusData.integer(5)));
+        m.put("not a constructor", b(hash));
+        return m;
+    }
+
     static PlutusData withInputValue(PlutusData ctx, int field, int index, PlutusData v) {
         var info = AikenLedgerValueParityTest.txInfo(ctx);
         var ins = new ArrayList<>(((PlutusData.ListData) info.fields().get(field)).items());

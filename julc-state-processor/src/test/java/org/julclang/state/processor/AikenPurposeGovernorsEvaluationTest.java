@@ -237,4 +237,121 @@ class AikenPurposeGovernorsEvaluationTest {
         refused(GOV, voting(AUDITOR, approvals(WITHDRAW_TARGET, 1004)), "vote: authorized_0");
         refused(GOV, voting(AUDITOR, approvals(VOTE_TARGET, 1002)), "vote: authorized_0");
     }
+
+    // ------------------------------------------------------------------ raw shapes (JuLC decodes by switch and lazily)
+
+    static PlutusData withScriptInfo(PlutusData ctx, PlutusData info) {
+        var sc = (PlutusData.ConstrData) ctx;
+        var top = new java.util.ArrayList<>(sc.fields());
+        top.set(2, info);
+        return new PlutusData.ConstrData(sc.tag(), top);
+    }
+
+    /** Both validators: the same verdict and traces; returns the line for the table. */
+    static String agree(String name, PlutusData params, PlutusData ctx, java.util.Set<String> accepted) {
+        EvalResult j = ValidatorTest.evaluate(julc, params, ctx), a = ValidatorTest.evaluate(aiken, params, ctx);
+        AikenMutants.record(aiken, params, ctx);
+        assertEquals(j.isSuccess(), a.isSuccess(), name + ": JuLC " + j + " / Aiken " + a);
+        assertEquals(j.traces(), a.traces(), name + ": the Aiken validator traces as the JuLC one does");
+        if (j.isSuccess()) accepted.add(name);
+        return name + ": " + j.isSuccess() + j.traces();
+    }
+
+    /** The governor's redeemer in the 13 shapes of the approval list (F23), on withdraw: JuLC's verdict pinned, both equal. */
+    @Test
+    void withdraw_governorRedeemerOfEveryShape_sameVerdictsAndTraces() {
+        PlutusData c = ctx(AUDITOR, REWARDS, WINDOW.longValueExact());
+        for (var e : AikenPlainPathEvaluationTest.approvalShapes(SCRIPT, WITHDRAW_TARGET, 1002, GOVERNOR).entrySet()) {
+            var acc = new java.util.TreeSet<String>();
+            agree(e.getKey(), GOV, withdrawal(c, 1, AUDITOR, e.getValue().getKey()), acc);
+            assertEquals(e.getValue().getValue(), !acc.isEmpty(), e.getKey() + ": JuLC's verdict");
+        }
+    }
+
+    /**
+     * The script info's certificate in raw shapes: every tag with a script credential, the credential in every shape
+     * (AddressLib's switch: certOwner's scriptHashOf), and fields missing, extra or of another type. Same verdict and
+     * traces from both.
+     */
+    @Test
+    void certify_certificatesOfEveryShape_sameVerdictsAndTraces() {
+        PlutusData base = certifying(1, AUDITOR, null);
+        PlutusData cred = script(SCRIPT).toPlutusData();
+        PlutusData none = PlutusData.constr(1);
+        PlutusData pool = PlutusData.constr(0, b(AikenEvaluationOrderTest.fill(28, 0x50)));
+        var shapes = new java.util.LinkedHashMap<String, PlutusData>();
+        for (int tag = 0; tag <= 11; tag++) shapes.put("tag " + tag + " [cred, None]", PlutusData.constr(tag, cred, none));
+        for (var e : AikenKeyedEvaluationTest.credentialShapes(SCRIPT).entrySet()) {
+            shapes.put("RegStaking, credential " + e.getKey(), PlutusData.constr(0, e.getValue(), none));
+            shapes.put("UpdateDRep, credential " + e.getKey(), PlutusData.constr(5, e.getValue()));
+        }
+        shapes.put("RegStaking, no deposit field", PlutusData.constr(0, cred));
+        shapes.put("RegStaking, deposit an int", PlutusData.constr(0, cred, i(5)));
+        shapes.put("RegStaking, Some deposit", PlutusData.constr(0, cred, PlutusData.constr(0, i(2_000_000))));
+        shapes.put("RegStaking, extra field", PlutusData.constr(0, cred, none, i(0)));
+        shapes.put("DelegStaking, delegatee an int", PlutusData.constr(2, cred, i(0)));
+        shapes.put("DelegStaking, no delegatee", PlutusData.constr(2, cred));
+        shapes.put("RegDeleg, deposit bytes", PlutusData.constr(3, cred, pool, b(SCRIPT)));
+        shapes.put("RegDeleg, no deposit", PlutusData.constr(3, cred, pool));
+        shapes.put("RegDRep, deposit bytes", PlutusData.constr(4, cred, b(SCRIPT)));
+        shapes.put("UpdateDRep, extra field", PlutusData.constr(5, cred, i(0)));
+        shapes.put("UpdateDRep, no field", PlutusData.constr(5));
+        shapes.put("not a constructor", i(0));
+        var lines = new java.util.ArrayList<String>();
+        var accepted = new java.util.TreeSet<String>();
+        // Unreachable refuse-more (pr-notes, "certificates"): the script info's certificate is built by the ledger, so
+        // its shape is always TxCert's. Aiken decodes it as JOUST's TxCert with a typed expect (F19), which checks the
+        // field count and the nested Credential, Delegatee and Option; JuLC decodes the arm's primitive fields only and
+        // keeps record-typed ones as data. Each: JuLC's verdict and trace pinned, Aiken refuses without a trace.
+        var refuseMore = new java.util.LinkedHashMap<String, String>();
+        refuseMore.put("tag 2 [cred, None]", "certify: allowed");
+        refuseMore.put("tag 5 [cred, None]", "certify: allowed");
+        refuseMore.put("RegStaking, credential script, extra field", null);
+        refuseMore.put("UpdateDRep, credential script, extra field", "certify: allowed");
+        refuseMore.put("RegStaking, deposit an int", null);
+        refuseMore.put("RegStaking, extra field", null);
+        refuseMore.put("DelegStaking, delegatee an int", "certify: allowed");
+        refuseMore.put("UpdateDRep, extra field", "certify: allowed");
+        for (var e : shapes.entrySet()) {
+            PlutusData ctx = withScriptInfo(base, PlutusData.constr(3, i(1), e.getValue()));
+            if (refuseMore.containsKey(e.getKey())) {
+                EvalResult j = ValidatorTest.evaluate(julc, KEY, ctx), a = ValidatorTest.evaluate(aiken, KEY, ctx);
+                String t = refuseMore.get(e.getKey());
+                assertEquals(t == null, j.isSuccess(), e.getKey() + ": JuLC " + j);
+                assertEquals(t == null ? List.of() : List.of(t), j.traces(), e.getKey() + ": JuLC's traces");
+                assertTrue(!a.isSuccess() && a.traces().isEmpty(), e.getKey() + ": Aiken " + a);
+                lines.add(e.getKey() + ": JuLC " + j.isSuccess() + j.traces() + " / Aiken refuses (unreachable)");
+            } else {
+                lines.add(agree(e.getKey(), KEY, ctx, accepted));
+            }
+        }
+        System.out.println("CERTS\n" + String.join("\n", lines));
+        assertTrue(accepted.contains("tag 0 [cred, None]") && accepted.contains("RegStaking, credential script"), accepted.toString());
+    }
+
+    /** The voter (script info and votes key) in raw shapes: every tag, the credential in every shape. Same verdicts. */
+    @Test
+    void vote_votersOfEveryShape_sameVerdictsAndTraces() {
+        PlutusData base = voting(AUDITOR, null);
+        PlutusData cred = script(SCRIPT).toPlutusData();
+        var shapes = new java.util.LinkedHashMap<String, PlutusData>();
+        for (int tag = 0; tag <= 3; tag++) shapes.put("tag " + tag + " [cred]", PlutusData.constr(tag, cred));
+        for (var e : AikenKeyedEvaluationTest.credentialShapes(SCRIPT).entrySet()) {
+            shapes.put("DRep, credential " + e.getKey(), PlutusData.constr(1, e.getValue()));
+            shapes.put("committee, credential " + e.getKey(), PlutusData.constr(0, e.getValue()));
+        }
+        shapes.put("DRep, extra field", PlutusData.constr(1, cred, i(0)));
+        shapes.put("DRep, no field", PlutusData.constr(1));
+        shapes.put("not a constructor", i(0));
+        var lines = new java.util.ArrayList<String>();
+        var accepted = new java.util.TreeSet<String>();
+        for (var e : shapes.entrySet()) {
+            PlutusData votes = PlutusData.map(new PlutusData.Pair(e.getValue(), PlutusData.map(new PlutusData.Pair(
+                    PlutusData.constr(0, b(AikenEvaluationOrderTest.fill(32, 0x71)), i(0)), PlutusData.constr(1)))));
+            PlutusData ctx = AikenPurposesEvaluationTest.withTxInfoField(withScriptInfo(base, PlutusData.constr(4, e.getValue())), 12, votes);
+            lines.add(agree(e.getKey(), KEY, ctx, accepted));
+        }
+        System.out.println("VOTERS\n" + String.join("\n", lines));
+        assertTrue(accepted.contains("tag 1 [cred]") && accepted.contains("DRep, credential script"), accepted.toString());
+    }
 }

@@ -14,13 +14,14 @@ use cardano/transaction.{Input, NoDatum, Output, OutputReference, Transaction}
 use joust/instance
 use joust/ledger
 
-/// A script credential's hash; a key fails.
+/// A script credential's hash; a key fails. Decided on the data as JuLC's switch decides (`ledger.credential_is_script`).
 ///
 /// JuLC twin: ValidatorGenerator's `scriptHashOf(c)`.
-pub fn script_hash(c: Credential) -> ByteArray {
-  when c is {
-    Script(h) -> h
-    VerificationKey(_) -> fail
+pub fn script_hash(c: Data) -> ByteArray {
+  if ledger.credential_is_script(c) {
+    ledger.credential_hash(c)
+  } else {
+    fail
   }
 }
 
@@ -92,10 +93,11 @@ pub fn seed_of_previous(
     fn(i, hit) {
       if i.output_reference == seed {
         // Both read, as JuLC's locals are (atPrevious, holdsPrevious), then the disjunction.
-        let at_previous = when i.output.address.payment_credential is {
-          Script(h) -> h == previous
-          _ -> False
-        }
+        // AddressLib.isScriptAddress && credentialHash == previous: decided on the credential's data (JuLC's switch).
+        let credential: Data = i.output.address.payment_credential
+        let at_previous = ledger.credential_is_script(credential) && ledger.credential_hash(
+          credential,
+        ) == previous
         let holds_previous = instance.ledger_tokens(i.output.value, previous) != []
         expect builtin.choose_data(at_previous, True, True, True, True, True)
         expect builtin.choose_data(holds_previous, True, True, True, True, True)
@@ -126,12 +128,17 @@ pub fn migrated(
   kept: Int,
 ) -> Bool {
   let successor_id = instance.token_name(own_ref)
+  // JuLC's locals, computed in its order before the conjunction: successorMinted, next, successorAt (whose
+  // credential is decided on its data, as AddressLib's switch decides).
+  let minted = instance.ledger_quantity(self.mint, successor, successor_id) == 1
+  expect builtin.choose_data(minted, True, True, True, True, True)
   let next = instance.unique_output_with(self.outputs, successor, successor_id)
-  and {
-    instance.ledger_quantity(self.mint, successor, successor_id) == 1,
-    next.address.payment_credential == Script(successor),
-    instance.ledger_lovelace(next.value) >= kept,
-  }
+  let credential: Data = next.address.payment_credential
+  let successor_at = ledger.credential_is_script(credential) && ledger.credential_hash(
+    credential,
+  ) == successor
+  expect builtin.choose_data(successor_at, True, True, True, True, True)
+  minted && successor_at && instance.ledger_lovelace(next.value) >= kept
 }
 
 // ------------------------------------------------------------------------------------------------ tests

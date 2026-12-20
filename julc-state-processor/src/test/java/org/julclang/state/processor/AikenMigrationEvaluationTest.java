@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigInteger;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -113,12 +114,12 @@ class AikenMigrationEvaluationTest {
         // Upgrade pays nothing (Payouts.none()), so its payouts are paid in every context.
         AikenMutants.assertNoSurvivor(elder, "Elder", true, AikenMutants.vectors(elderAiken), scope,
                 java.util.Set.of("spend:Upgrade: payout.paid(self.outputs, own_ref, payouts)"));
-        // ok__1 is shapeOk (constructor 0, the field count): the typed expect of the prior state checks both again, so
+        // ok__2 is shapeOk (constructor 0, the field count; ok__1 is priorOk, strict since its credential can fail): the typed expect of the prior state checks both again, so
         // dropping it changes no verdict (a malformed prior still fails there; the traces differ, refuse-more item 6).
-        AikenMutants.assertNoSurvivor(heir, "Heir", true, AikenMutants.vectors(heirAiken), scope, java.util.Set.of("mint:Adopt: ok__1"), "elder");
+        AikenMutants.assertNoSurvivor(heir, "Heir", true, AikenMutants.vectors(heirAiken), scope, java.util.Set.of("mint:Adopt: ok__2"), "elder");
         AikenMutants.assertNoSurvivor(drifter, "Drifter", true, AikenMutants.vectors(drifterAiken), scope,
                 java.util.Set.of("spend:Upgrade: payout.paid(self.outputs, own_ref, payouts)"));
-        AikenMutants.assertNoSurvivor(settler, "Settler", true, AikenMutants.vectors(settlerAiken), scope, java.util.Set.of("mint:Adopt: ok__1"),
+        AikenMutants.assertNoSurvivor(settler, "Settler", true, AikenMutants.vectors(settlerAiken), scope, java.util.Set.of("mint:Adopt: ok__2"),
                 "drifter");
     }
 
@@ -342,6 +343,57 @@ class AikenMigrationEvaluationTest {
         PlutusData ok = create(funds, ADMIN);
         same(heirJulc, heirAiken, heirParams(1), AikenKeyedEvaluationTest.insertInput(ok, 0, -1, AikenKeyedEvaluationTest.MALFORMED), false, true);
         same(heirJulc, heirAiken, heirParams(1), AikenKeyedEvaluationTest.insertInput(ok, 0, 0, AikenKeyedEvaluationTest.MALFORMED), false, true);
+    }
+
+    /**
+     * The credentials JuLC decodes by switch (AddressLib.isScriptAddress / credentialHash: the tag picks the arm, another
+     * tag fails, the arm's hash is decoded as bytes, extra fields are not read), in every raw shape, with equal verdicts
+     * and traces: the seed's address in seedOfPrevious (Heir create, with and without a prior token), the successor's
+     * output in migrationAllocated (Drifter upgrade), the prior's address in Adopt's priorOk and the adopted output's
+     * staked state address (Settler adopt).
+     */
+    @Test
+    void credentialsOfEveryShape_sameVerdictsAndTraces() {
+        PlutusData atElder = create(prior(elderState(HEIR, 3)), ADMIN);
+        TxOut funds = new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(20_000_000)), new OutputDatum.NoOutputDatum(), Optional.empty());
+        PlutusData ok = create(funds, ADMIN);
+        PlutusData up = drift(stakedAt(SETTLER, instanceId(OWN), PlutusData.constr(0, b(ADMIN), i(3)), IN), 1, -1, ADMIN);
+        PlutusData adopt = settle(stakedAt(DRIFTER, PRIOR_ID, elderState(SETTLER, 3), IN), -1,
+                stakedAt(SETTLER, SETTLED_ID, PlutusData.constr(0, b(ADMIN), i(3)), IN));
+        var lines = new ArrayList<String>();
+        var accepted = new java.util.TreeSet<String>();
+        java.util.function.BiConsumer<String, Object[]> check = (name, a) -> {
+            Program jp = (Program) a[0], ap = (Program) a[1];
+            PlutusData params = (PlutusData) a[2], ctx = (PlutusData) a[3];
+            EvalResult j = ValidatorTest.evaluate(jp, params, ctx), r = ValidatorTest.evaluate(ap, params, ctx);
+            lines.add(name + ": JuLC " + j.isSuccess() + j.traces() + " / Aiken " + r.isSuccess() + r.traces());
+            assertEquals(j.isSuccess(), r.isSuccess(), name + ": JuLC " + j + " / Aiken " + r);
+            assertEquals(j.traces(), r.traces(), name + ": the Aiken validator traces as the JuLC one does");
+            if (j.isSuccess()) accepted.add(name);
+            AikenMutants.record(ap, params, ctx);
+        };
+        for (var e : AikenKeyedEvaluationTest.credentialShapes(ELDER).entrySet()) {
+            check.accept("seedOfPrevious (prior token) " + e.getKey(), new Object[] {heirJulc, heirAiken, heirParams(1),
+                    AikenKeyedEvaluationTest.withInputCredential(atElder, 0, 0, e.getValue())});
+            check.accept("seedOfPrevious (no prior token) " + e.getKey(), new Object[] {heirJulc, heirAiken, heirParams(1),
+                    AikenKeyedEvaluationTest.withInputCredential(ok, 0, 0, e.getValue())});
+        }
+        for (var e : AikenKeyedEvaluationTest.credentialShapes(SETTLER).entrySet()) {
+            check.accept("migrated " + e.getKey(), new Object[] {drifterJulc, drifterAiken, DRIFTER_PARAMS,
+                    AikenKeyedEvaluationTest.withOutputCredential(up, 0, e.getValue())});
+            check.accept("adopted at " + e.getKey(), new Object[] {settlerJulc, settlerAiken, SETTLER_PARAMS,
+                    AikenKeyedEvaluationTest.withOutputCredential(adopt, 0, e.getValue())});
+        }
+        for (var e : AikenKeyedEvaluationTest.credentialShapes(DRIFTER).entrySet()) {
+            check.accept("priorOk " + e.getKey(), new Object[] {settlerJulc, settlerAiken, SETTLER_PARAMS,
+                    AikenKeyedEvaluationTest.withInputCredential(adopt, 0, 0, e.getValue())});
+        }
+        System.out.println("CRED\n" + String.join("\n", lines));
+        // What JuLC accepts: a script credential with an extra field everywhere it is a script; a key (or a key with an
+        // extra field) where no prior token decides seedOfPrevious.
+        assertEquals(new java.util.TreeSet<>(List.of("adopted at script", "adopted at script, extra field", "migrated script",
+                "migrated script, extra field", "priorOk script", "priorOk script, extra field", "seedOfPrevious (no prior token) key",
+                "seedOfPrevious (no prior token) key, extra field")), accepted);
     }
 
     // ------------------------------------------------------------------ asset-aware (a withdraw handler): Drifter and Settler

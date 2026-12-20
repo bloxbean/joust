@@ -23,6 +23,7 @@ use cardano/transaction.{
   Datum, DatumHash, InlineDatum, Input, NoDatum, Output, OutputReference,
   Transaction,
 }
+use joust/ledger
 
 // ------------------------------------------------------------------------------------------------ ledger values, by key
 
@@ -155,13 +156,15 @@ pub fn is_state_address(address: Address, policy: PolicyId) -> Bool {
 }
 
 /// This script's payment credential, staked to this script (`stakeSelf`, ADR-0010 I36): one address for all instances.
+/// As JuLC: the payment credential decided on its data (AddressLib's switch: `isScriptAddress && credentialHash ==
+/// policy`), then the stake credential compared as data (`Builtins.equalsData`).
 ///
 /// JuLC twin: ValidatorGenerator's `isStateAddress(address, policy)` with `stakeSelf`.
 pub fn is_staked_state_address(address: Address, policy: PolicyId) -> Bool {
-  address == Address {
-    payment_credential: Script(policy),
-    stake_credential: Some(Inline(Script(policy))),
-  }
+  let credential: Data = address.payment_credential
+  let stake: Data = address.stake_credential
+  let self_stake: Data = Some(Inline(Script(policy)))
+  ledger.credential_is_script(credential) && ledger.credential_hash(credential) == policy && stake == self_stake
 }
 
 /// The state address: staked to this script when `staked` (`stakeSelf`), else without a stake credential.

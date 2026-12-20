@@ -146,6 +146,16 @@ final class AikenMutants {
                         + "policy, " + m.group(1) + ") { Some(i) } else { None }\n _ -> r } })\n  expect shared: State = instance.inline_datum(lenient__.output)"));
     }
 
+    /** {@link #lenientSharedState} in the one arm whose pattern starts with {@code arm} (e.g. {@code "InitJot {"}). */
+    static java.util.function.UnaryOperator<String> lenientSharedStateIn(String arm) {
+        return source -> {
+            int at = source.indexOf("      " + arm);
+            assertTrue(at >= 0, "no arm " + arm);
+            int end = source.indexOf("\n      }\n", at);
+            return source.substring(0, at) + lenientSharedState(source.substring(at, end)) + source.substring(end);
+        };
+    }
+
     /** A scope: the mutation points of these arms ("mint:Adopt", "spend:Batch", ...). */
     static java.util.function.Predicate<String> arms(String... arms) {
         return p -> {

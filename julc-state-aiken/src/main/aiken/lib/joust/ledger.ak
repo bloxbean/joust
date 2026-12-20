@@ -52,11 +52,33 @@ pub fn cert_tag(raw: Data) -> Int {
   builtin.fst_pair(builtin.un_constr_data(raw))
 }
 
-pub fn cert_credential(raw: Data) -> Credential {
-  expect credential: Credential = builtin.head_list(
-    builtin.snd_pair(builtin.un_constr_data(raw)),
-  )
-  credential
+/// The certificate's first field, as data (decoded by `credential_is_script` / `credential_hash`, as JuLC's switch).
+pub fn cert_credential(raw: Data) -> Data {
+  builtin.head_list(builtin.snd_pair(builtin.un_constr_data(raw)))
+}
+
+/// Whether a credential is a script's, decided on its data as JuLC's switch on `Credential` decides (AddressLib's
+/// `isScriptAddress`): the constructor tag picks the arm, 0 a key and 1 a script, and any other tag fails; the arm's
+/// field 0 is decoded as bytes (a missing or non-bytes field fails, a key's too); extra fields are never read. A `when`
+/// on the typed value would take a clause for any other tag and never decode a key's hash.
+pub fn credential_is_script(c: Data) -> Bool {
+  let parts = builtin.un_constr_data(c)
+  let tag = builtin.fst_pair(parts)
+  expect tag == 0 || tag == 1
+  expect
+    builtin.length_of_bytearray(
+      builtin.un_b_data(builtin.head_list(builtin.snd_pair(parts))),
+    ) >= 0
+  tag == 1
+}
+
+/// A credential's hash, of either kind, decided on its data as JuLC's switch decides (AddressLib's `credentialHash`): a
+/// tag other than 0 and 1 fails; field 0 decoded as bytes; extra fields never read.
+pub fn credential_hash(c: Data) -> ByteArray {
+  let parts = builtin.un_constr_data(c)
+  let tag = builtin.fst_pair(parts)
+  expect tag == 0 || tag == 1
+  builtin.un_b_data(builtin.head_list(builtin.snd_pair(parts)))
 }
 
 test registration_with_a_deposit_decodes() {
@@ -66,6 +88,33 @@ test registration_with_a_deposit_decodes() {
     tx_cert(raw) == RegStaking(address.Script(#"00"), Some(2000000)),
     tx_cert(unreg) == UnRegStaking(address.Script(#"00"), Some(2000000)),
     cert_tag(unreg) == 1,
-    cert_credential(raw) == address.Script(#"00"),
+    cert_credential(raw) == {
+      let c: Data = address.Script(#"00")
+      c
+    },
   }
+}
+
+test credentials_decode_as_julc_switches() {
+  let script: Data = builtin.constr_data(1, [builtin.b_data(#"ab")])
+  let key: Data = builtin.constr_data(0, [builtin.b_data(#"cd")])
+  let extra: Data = builtin.constr_data(
+    1,
+    [builtin.b_data(#"ab"), builtin.i_data(0)],
+  )
+  and {
+    credential_is_script(script),
+    !credential_is_script(key),
+    credential_is_script(extra),
+    credential_hash(key) == #"cd",
+    credential_hash(extra) == #"ab",
+  }
+}
+
+test a_credential_of_another_tag_fails() fail {
+  credential_is_script(builtin.constr_data(2, [builtin.b_data(#"ab")])) || True
+}
+
+test a_key_without_its_hash_fails() fail {
+  credential_is_script(builtin.constr_data(0, [])) || True
 }
