@@ -47,12 +47,29 @@ class FiveWayFuzzTest {
     @AfterAll
     static void report() {
         TALLY.count("programs seen (distinct)", GeneratedContracts.POPULATION.total());
-        TALLY.write();
         // A bound on what the over-limit skip can remove (review r3, design F20): past 2% of the distinct programs seen
         // (once there are 100 to judge by), oversized ones included (#123, review r4 Codex C15), the generator is making
         // contracts too large to deploy, and the run fails rather than test a shrinking share. The long campaigns saw 1
         // in about 2,000.
         String verdict = GeneratedContracts.Population.verdict(GeneratedContracts.POPULATION.total(), GeneratedContracts.POPULATION.over());
+        // ADR-0026 M2c: the Aiken leg's evaluations and the ill-typed vectors (I2), by outcome.
+        int[] aiken = AikenLeg.tally().get(AikenLeg.GENERATED);
+        if (aiken != null) {
+            TALLY.count("legs: Aiken validator", aiken[0]);
+            TALLY.count("Aiken validator accepted", aiken[1]);
+            TALLY.count("Aiken validator refused", aiken[2]);
+        }
+        AikenLeg.ILL_TYPED.forEach((k, n) -> TALLY.count("ill-typed vectors: " + k, n));
+        TALLY.write();
+        System.out.println("[five-way aiken] " + GeneratedContracts.AIKEN_PROGRAMS.get() + " programs with the Aiken leg ("
+                + GeneratedContracts.AIKEN_REFUSED.get() + " refused by the gate), " + (aiken == null ? 0 : aiken[0])
+                + " contexts on both validators; ill-typed vectors " + new java.util.TreeMap<>(AikenLeg.ILL_TYPED));
+        assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
+        // Under required, the leg must have run (no silent skip): some program the gate admits, and its contexts.
+        if (AikenTestCompiler.REQUIRED && GeneratedContracts.POPULATION.total() > 0) {
+            assertTrue(GeneratedContracts.AIKEN_PROGRAMS.get() > 0 && aiken != null && aiken[0] > 0,
+                    "-Pjoust.aiken.required: the five-way Aiken leg ran on no program");
+        }
         assertNull(verdict, verdict);
     }
 

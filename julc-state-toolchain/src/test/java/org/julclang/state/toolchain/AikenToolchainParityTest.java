@@ -1,7 +1,6 @@
 package org.julclang.state.toolchain;
 
 import org.julclang.state.aiken.AikenCompiler;
-import org.julclang.state.aiken.AikenException;
 import org.julclang.state.aiken.AikenPins;
 import org.julclang.state.aiken.BuildRecord;
 import org.junit.jupiter.api.BeforeAll;
@@ -36,27 +35,10 @@ class AikenToolchainParityTest {
     static final Path SYNCED = Path.of("../examples/dsl-aiken/build/jsc/src/" + PKG);
     static AikenCompiler compiler;
 
-    /** The pinned compiler, found as julc-state-aiken's tests find it (aikup's only when nothing is configured). */
     static AikenCompiler compiler() {
-        String explicit = System.getProperty("joust.aiken");
-        AikenException missing;
-        try {
-            return AikenCompiler.locate(explicit == null || explicit.isBlank() ? null : Path.of(explicit));
-        } catch (AikenException e) {
-            missing = e;
-        }
-        Path aikup = Path.of(System.getProperty("user.home"), ".aiken", "bin", "aiken");
-        String env = System.getenv("JOUST_AIKEN");
-        if (explicit == null && (env == null || env.isBlank()) && Files.isExecutable(aikup)) {
-            try {
-                return AikenCompiler.at(aikup);
-            } catch (AikenException e) {
-                missing = e;
-            }
-        }
-        if (REQUIRED) fail("the pinned Aiken compiler is required (joust.aiken.required=true): " + missing.getMessage(), missing);
-        assumeTrue(false, "Aiken " + AikenPins.COMPILER_VERSION + " is not available: " + missing.getMessage());
-        return null;
+        AikenCompiler c = AikenTestCompiler.find();
+        assumeTrue(c != null, "Aiken " + AikenPins.COMPILER_VERSION + " is not available: " + AikenTestCompiler.missing());
+        return c;
     }
 
     static Path classes() {

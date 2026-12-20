@@ -177,6 +177,54 @@ final class GeneratedContracts {
             }
             throw e;
         }
+        aiken(p, legs);
         return new Built(p, legs, (System.nanoTime() - t0) / 1_000_000);
+    }
+
+    /** {@code -Djoust.aiken.fiveway=false}: no Aiken leg (a long fuzzing campaign's throughput; never under required). */
+    static final boolean AIKEN_OFF = "false".equals(System.getProperty("joust.aiken.fiveway")) && !AikenTestCompiler.REQUIRED;
+
+    /** Programs built with the Aiken leg on, and those the Aiken gate refuses. */
+    static final java.util.concurrent.atomic.AtomicInteger AIKEN_PROGRAMS = new java.util.concurrent.atomic.AtomicInteger(),
+            AIKEN_REFUSED = new java.util.concurrent.atomic.AtomicInteger();
+
+    /**
+     * ADR-0026 M2c: the program's Aiken leg. Its script comes from the toolchain's two phases ({@link AikenToolchain}: one
+     * {@code aiken build} per program), and it is evaluated on every context the JuLC validator evaluates
+     * ({@link AikenLeg#attachGenerated}: equal verdicts, and the ill-typed vectors). A program with a feature the Aiken
+     * backend has not ported (JSC1400, JSC1402) is counted by that feature and keeps four legs plus the JuLC validator.
+     * Without the pinned compiler the leg is off (a failure under {@code joust.aiken.required}).
+     */
+    static void aiken(JscGen.Plan p, FourWay legs) throws Exception {
+        if (AIKEN_OFF) return;
+        org.julclang.state.aiken.AikenCompiler compiler = AikenTestCompiler.find();
+        if (compiler == null) {
+            FiveWayFuzzTest.TALLY.count("programs without the Aiken leg (no pinned compiler)");
+            return;
+        }
+        AikenToolchain.Built built = AikenToolchain.build(p.files(), Map.of());
+        if (!built.ok()) {
+            var errors = built.result().diagnostics().stream().filter(d -> d.severity() == Toolchain.Severity.ERROR).toList();
+            if (!errors.isEmpty() && errors.stream().allMatch(d -> "JSC1400".equals(d.code()) || "JSC1402".equals(d.code()))) {
+                String m = errors.get(0).message();
+                int cut = m.indexOf(" is not supported");
+                String feature = (cut < 0 ? m : m.substring(0, cut)).replaceAll("\\s*\\([^)]*\\)", "");
+                var milestone = java.util.regex.Pattern.compile("ADR-0026 (M\\d)").matcher(m);
+                FiveWayFuzzTest.TALLY.count("programs the Aiken gate refuses: " + feature + (milestone.find() ? " (" + milestone.group(1) + ")" : ""));
+                AIKEN_REFUSED.incrementAndGet();
+                return;
+            }
+            throw new BuildFailure("the Aiken toolchain refuses a generated program its gate admits: " + errors + "\n" + p.describe());
+        }
+        Path dir = Files.createTempDirectory(Files.createDirectories(OUT.resolve("aiken")), p.name());
+        AikenToolchain.Attached attached = AikenToolchain.compileAndAttach(built, compiler, dir);
+        if (!attached.result().ok()) {
+            throw new BuildFailure("the Aiken build of a generated program fails: " + attached.result().diagnostics() + "\n" + p.describe());
+        }
+        String cborHex = attached.result().contracts().stream().filter(c -> c.name().equals(p.name())).findFirst()
+                .orElseThrow(() -> new BuildFailure("the Aiken toolchain built no contract " + p.name() + "\n" + p.describe())).scriptCborHex();
+        AikenLeg.attachGenerated(legs, cborHex);
+        AIKEN_PROGRAMS.incrementAndGet();
+        FiveWayFuzzTest.TALLY.count("programs with the Aiken leg");
     }
 }
