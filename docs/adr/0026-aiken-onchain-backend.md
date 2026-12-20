@@ -1,6 +1,6 @@
 # ADR-0026: An optional Aiken on-chain backend for `.jsc` contracts
 
-**Status:** Proposed (r2: responds to review round 1, F1–F10).
+**Status:** Proposed (r3: records the decisions made during implementation; D10's equivalents rule).
 **Date:** 2026-12-20
 **Requested by:** the maintainer (2026-12-20): "an adapter for Aiken, so instead of the JuLC validator, the Aiken
 validator will be generated", as an **optional** adapter, for `.jsc` contracts (option (b) of the discussion: `.jsc`
@@ -315,6 +315,13 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
 - **No surviving mutant.** Every support-library check function and every generated per-arm conjunct has a mutant (the
   check replaced by `True`, or the conjunct dropped) that some attack or vector kills; a milestone cannot exit with a
   surviving mutant. This extends the JuLC side's per-guard mutants (`FourWay.mutants`) to the Aiken leg.
+  *(r3)* "Surviving" means **unexplained**. A mutant may survive only if it is a listed **equivalent**. A listed
+  equivalent is a mutant where the mutated check provably cannot change a verdict on any context the ledger can produce.
+  Typical cases: a later typed decode repeats the check; a builtin fails on exactly the same inputs; the ledger rules
+  make the condition false. Each equivalent is listed in the test code with its reason, and an independent reviewer
+  must confirm it before the milestone exits. A list of pending, not-yet-killed mutants is allowed while work is in
+  progress, but only if the list can only shrink, and it is never an exit state. The CI checker fails on any survivor
+  that is not listed, on any mutant that does not compile, on any broken run, and on zero mutants.
 - **Check-list set equality** (I3) over every example and fuzzed contract (D3a).
 - **Static wire check** (I1). For every type of every Aiken-built contract, Aiken's `plutus.json` blueprint and the
   JOUST description agree on constructor indices, field order and data types (titles ignored); no vector is needed.
@@ -337,6 +344,50 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
 `create-joust --onchain aiken` adds the dependency and the config line. In a page or worker (the browser engine, the
 playground) there is no Aiken compiler (F12): an `aiken` build there is refused with a message (Q5); the runtime
 engine itself is unaffected, since it never compiles validators.
+
+### D12 (r3). Decisions made during implementation (M1–M3)
+
+Each decision below was settled correctness-first. Where safety and cost pulled apart, the check stayed and the cost was
+measured.
+
+- **The optimiser and kind checks.** Aiken v1.1.23's optimiser rewrites `b_data(un_b_data(x))` to `x`, and likewise for
+  integers. A bare unpack of a leaf that is never read therefore checks nothing. M2 review found the Aiken validator
+  accepting deposit memos, Option payloads and record fields of the wrong kind that JuLC refuses. The rule: every
+  Int/Bytes leaf is kind-checked on the data (`choose_data`) before it is unpacked. Records, lists, maps and variants are
+  rebuilt only from checked tags and arities. Raw-data tests cover every input position.
+- **Params and read states are checked at entry.** A transition checks every read state, and every params field the
+  method reads, once at entry with the memo decoders. The body then reads and copies the **original** data, as JuLC
+  does. Tracking each read separately left match binders, lambdas, conditionals and deferred consts unchecked, so the
+  entry check replaced it. A params field that is never read is not decoded, exactly as in JuLC.
+- **Refusing more than JuLC.** I2 allows the Aiken validator to refuse more than JuLC, never to accept more. It refuses
+  more only in these classes, all unreachable from contexts the ledger produces or from states a JOUST validator writes:
+  - a malformed part of a params field or read state that is read but never reached (the entry check);
+  - an ill-typed field of a foreign read state, or of a Holding or shared/arriving object state (typed `expect`, where
+    JuLC casts);
+  - an Approvals redeemer with an extra field or another tag;
+  - a deposit claim with a malformed `by`;
+  - hand-built contexts holding unsorted values or negative output quantities;
+  - a certificate whose deposit is `Some` (Aiken's stdlib types it `Never` in V3).
+
+  Each class is pinned by a test that asserts the direction: Aiken refuses and JuLC accepts.
+- **I8 exception.** A refusal of the first class traces the entry check's `#params:`/`#read:` key, not the key JuLC
+  would raise later. The trace-equality test allows only those extra keys, and the typed differentials assert zero
+  such refusals on well-typed inputs.
+- **Value without builtins.** Aiken v1.1.23 has no PV11 Value builtins (`builtin.union_value` does not compile).
+  `joust/value` is a hand-written `Pairs<ByteArray, Pairs<ByteArray, Int>>` that reproduces JuLC's
+  `NativeValueSemantics`, including the `UnValueData` validity rule, on every public entry. It is pinned by more than
+  9,000 vectors against JuLC's VM. The `*_unchecked` helpers skip that walk. They are used only where the input is
+  canonical by construction (a ledger value, or the result of a checked function), and reviewers audited every call
+  site. The cost is structural: Value-heavy spends are about 24–36% dearer in CPU than JuLC (D7 tables in the PRs).
+- **The binding is verified structurally and fails closed.** Before the build, the processor walks javac's resolved
+  types from the bound methods. It compares records and enums by FQCN, field order, derived Aiken types (including type
+  arguments) and constructor order against the generated `types.ak`. The types module must have exactly the form the
+  dsl writes: no aliases, only library `use` lines, and no names that shadow the prelude or the library.
+- **Milestone lists moved.** StdMath leaves M1 (`expMod` is refused: no `ExpModInteger` builtin, and #228). Shop moves to
+  M4 (it imports a `.jsc` library). Inbox and Treasury move to M2, since all their features are M2's. TwinReader stays
+  in M3, because a contract whose import is refused under `aiken` is refused (JSC1400 at the import).
+- **Bugs that were there before.** #237: `withoutLovelace` differed between the JVM/interpreters and the chain; the fix,
+  #239, makes off-chain follow on-chain. #231, #232, #233 and #240 are filed.
 
 ## 4. Invariants
 
@@ -426,23 +477,24 @@ feature that forces it named in the PR, and every `examples/dsl` contract is ass
   list (D3a); `AikenValidatorGenerator` and the holder for init, actions, destroys (payouts), `only`/`after`/`before`,
   `received`/`balance`, views off-chain; the Gradle plugin option and the processor's last-round build;
   JSC1400–1405; `examples:dsl-aiken`; the Aiken leg in `FourWay`. *Contracts:* Counter2, Pledges, Vectors, Vault,
-  Escrow, Oracle, Guards, Branches, StdMath.
+  Escrow, Oracle, Guards, Branches (StdMath moved out in r3: `expMod` is refused, D12).
 - **M2. Values, effects, composition and the toolchain.** *Entry:* M1. *Scope:* `Value`, sends, mints, deposits,
   `receives`, params (`Config`), events, quorum, `authorized`, invariants, `reads`, inline `Map` (the canonical
   association list), `std/bits`, imported contracts (`import contract`, needed by deposits and `reads`); the output
   verifier by hash (D8); the toolchain's two phases (D6) and the Aiken leg in `FiveWayFuzzTest` with ill-typed vectors;
   cross-backend deposits and `reads`. *Contracts:* Crowdfund, StdBytes, Coins, Wards, Dex, Pot, Council, Ratio, Stash,
-  StashReader, Tips, Tipper, Stall, Kiosk, Shop.
+  StashReader, Tips, Tipper, Stall, Kiosk, Inbox, Treasury (r3: Shop moved to M4, D12).
 - **M3. Objects, intents and purposes.** *Entry:* M2. *Scope:* owned objects (moves, admits), keyed objects, batched
   intents, purpose handlers (withdraw, certify, vote, propose), `stakeSelf`, migrate; cross-backend `Compose` and
-  moves. *Contracts:* Bank, Market, Twin, Jar, Pool, Registry, Ferry, Vouch, Keys, Members, CounterV1, Treasury,
-  Guardrail, OwnedIntents, TallyV1, TallyV2, CounterV2, Mix, Mixed, RelayV1, RelayV2, TwinReader, Desk, Inbox,
+  moves. *Contracts:* Bank, Market, Twin, Jar, Pool, Registry, Ferry, Vouch, Keys, Members, CounterV1,
+  Guardrail, OwnedIntents, TallyV1, TallyV2, CounterV2, Mix, Mixed, RelayV1, RelayV2, TwinReader, Desk,
   StakedCounterV1, StakedCounterV2, StakedDesk, StakedQueue, StakedVault, Steward.
 - **M4. Maps, libraries, npm and docs.** *Entry:* M3. *Scope:* `BigMap` (the map verifier by hash), `.jsc` libraries
   (`library` files as Aiken modules), the npm path (D11) and `create-joust --onchain aiken`, the
   CLI, a reference page (`docs/reference/aiken-backend.md`: what is generated, how to audit it, the pins), the
   playground's refusal (Q5). *Contracts:* every remaining `examples/dsl` contract. *Exit, in addition:* refusals only
-  for JSC1402 (Guarded, which imports a `java:` library) and for a measured size limit, each listed with its numbers;
+  for JSC1402 (Guarded, which imports a `java:` library), for `expMod` (StdMath; no `ExpModInteger` builtin, #228; r3)
+  and for a measured size limit, each listed with its numbers;
   an npm project created with `--onchain aiken` builds, tests offline and runs on DevKit.
 
 ## 9. Verification
@@ -498,3 +550,8 @@ original, check by check, in the PR that ports it.
   assertion in CI and the release workflow. F9 → §8's common exit gates and named contract lists. F10 → check-name
   traces (D4, I8), cross-backend composition (D8, D10), the `compiler` field written and checked (D5). Also new: F17,
   F18; F10 (the fact) notes the missing `ExpModInteger`; JSC1405.
+- **r3** (2026-12-20; after the M1 and M2 implementation reviews, PRs #227–#238): D10 defines "surviving" as
+  unexplained: listed equivalents need a written reason and independent confirmation, and pending lists are never an
+  exit state. New D12 records the implementation decisions: the optimiser's cancellation and the per-leaf kind checks;
+  the entry check of params and read states; the refuse-more classes and the I8 exception; Value without builtins and
+  the canonical-only unchecked helpers; structural, fail-closed binding verification; milestone list moves; #237/#239.
