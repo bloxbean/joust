@@ -91,9 +91,14 @@ final class AikenGate {
             for (int i = 0; i < m.start(); i++) if (source.charAt(i) == '\n') line++;
             at = new Pos(line, m.group(1).length() + 1);
         }
+        // A class named like one of the API's packages clashes with it under either backend (the JuLC lowering imports from
+        // them too): only renaming helps there.
+        String apiPackage = annotation.substring(0, annotation.lastIndexOf('.'));
+        boolean clashes = apiPackage.equals(qualified) || apiPackage.startsWith(qualified + ".");
         throw new JscException(at.line(), at.col(), "JSC1400", "a contract named " + qualified + " cannot be built by the Aiken backend: its"
                 + " generated Java would shadow the package " + (p.name().equals(first) ? first : qualified) + " in the fully qualified @"
-                + annotation + " written on it; rename it, or build with onchain = julc");
+                + annotation + " written on it; " + (clashes ? "rename it (its class would also clash with the package " + qualified
+                + " of JOUST's API under onchain = julc)" : "rename it, or build with onchain = julc"));
     }
 
     /** JSC1400 at {@code pos}: the generated Aiken would nest {@code depth} levels, past {@code max} (C19, {@link AikenEmitter#MAX_DEPTH}). */
