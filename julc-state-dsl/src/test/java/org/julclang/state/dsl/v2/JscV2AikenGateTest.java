@@ -57,6 +57,21 @@ class JscV2AikenGateTest {
         assertTrue(f.contains("is not supported by the Aiken backend yet (ADR-0026 " + milestone + "); build with onchain = julc"), f);
     }
 
+    /**
+     * #229 final pass D55: a refusal is placed at the import that brings what it names. With a supported std/ import first,
+     * Shop's import of fees.jsc is still the one reported (line 5), never the std/ import before it.
+     */
+    @Test
+    void anUnsupportedImportIsPlacedAtItsOwnImport_notAnEarlierStdImport() {
+        String id = Examples.DIR + "Shop.jsc";
+        String text = Examples.files().get(id);
+        String marker = "import { Line, Tier,";
+        assertTrue(text.indexOf(marker) > 0 && text.split("\n", -1)[3].startsWith(marker), text);
+        String mixed = text.replace(marker, "import { sign } from \"std/math\"\n" + marker);
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(mixed, "Shop.jsc", id, Examples.modules(), JavaLibraries.NONE));
+        assertTrue(e.format("Shop.jsc").startsWith("Shop.jsc:5:1: error[JSC1400]: importing a .jsc library (fees.jsc)"), e.format("Shop.jsc"));
+    }
+
     @Test
     void expModIsRefusedWhateverTheMilestone() {
         // The support library has no exp_mod: Aiken v1.1.23 has no ExpModInteger builtin (coordinator decision, R11).

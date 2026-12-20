@@ -201,21 +201,29 @@ final class AikenGate {
             this.imports = imports;
         }
 
-        /** The position of the first contract import, java: import or .jsc library import ({@code kind}); else 1:1. */
-        Pos importAt(String kind) {
-            for (Syntax.Import i : imports) {
-                if (i.pos() == null) continue;
-                boolean java = i.from() != null && i.from().startsWith("java:");
-                String k = i.contract() ? "contract" : java ? "java" : "library";
-                if (k.equals(kind)) return i.pos();
-            }
+        /**
+         * The position of the import that brings what a refusal names (#229 final pass D46, D55), as the parser records it;
+         * 1:1 when none matches (the source was not given, or no longer lexes).
+         */
+        Pos importAt(java.util.function.Predicate<Syntax.Import> brings) {
+            for (Syntax.Import i : imports) if (i.pos() != null && i.from() != null && brings.test(i)) return i.pos();
             return new Pos(1, 1);
         }
 
-        /** The position of the contract import that brings {@code contract}; else 1:1. */
+        /** The {@code java:} import of {@code fqcn}. */
+        Pos javaImportAt(String fqcn) {
+            return importAt(i -> !i.contract() && i.from().equals("java:" + fqcn));
+        }
+
+        /** The {@code .jsc} library import of the file {@code fileName}: never a {@code std/} or {@code java:} import. */
+        Pos libraryImportAt(String fileName) {
+            return importAt(i -> !i.contract() && Checker.isModuleSpec(i.from())
+                    && (i.from().equals(fileName) || i.from().endsWith("/" + fileName)));
+        }
+
+        /** The contract import that brings {@code contract}. */
         Pos contractImportAt(String contract) {
-            for (Syntax.Import i : imports) if (i.contract() && i.pos() != null && i.names().contains(contract)) return i.pos();
-            return new Pos(1, 1);
+            return importAt(i -> i.contract() && i.names().contains(contract));
         }
 
         void program() {
@@ -224,9 +232,9 @@ final class AikenGate {
             // java: first, with the site of a call when there is one (JSC1402 is the more precise refusal).
             if (!p.javaLibraries().isEmpty()) {
                 Pos site = firstJavaCall();
-                throw javaImport(site != null ? site : importAt("java"), "the java: import of " + p.javaLibraries().get(0).fqcn());
+                throw javaImport(site != null ? site : javaImportAt(p.javaLibraries().get(0).fqcn()), "the java: import of " + p.javaLibraries().get(0).fqcn());
             }
-            if (!p.libraries().isEmpty()) throw refuse(importAt("library"), "importing a .jsc library (" + p.libraries().get(0).fileName() + ")", 4);
+            if (!p.libraries().isEmpty()) throw refuse(libraryImportAt(p.libraries().get(0).fileName()), "importing a .jsc library (" + p.libraries().get(0).fileName() + ")", 4);
             // M2c: an imported contract's types are written into this contract's types.ak; a BigMap among them is M4's.
             for (Ir.Foreign f : p.contracts().values()) {
                 if (f.bigMaps()) throw refuse(contractImportAt(f.name()), "importing a contract with a BigMap (import contract { " + f.name() + " })", 4);
