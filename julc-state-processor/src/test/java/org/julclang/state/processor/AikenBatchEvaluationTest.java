@@ -16,7 +16,6 @@ import org.julclang.ledger.TxOutRef;
 import org.julclang.ledger.Value;
 import org.julclang.processor.JulcAnnotationProcessor;
 import org.julclang.testkit.ScriptContextTestBuilder;
-import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -45,6 +44,7 @@ import static org.julclang.state.processor.AikenOwnedEvaluationTest.window;
  * batch arms are untraced conjunctions in JuLC, so a refusal compares the verdict and the traces (the batched actions'
  * requires). The budget of a batch is measured with traces off, up to the largest batch JuLC's tests use (8 intents).
  */
+@org.junit.jupiter.api.extension.ExtendWith(AikenRawContextGate.Ran.class)
 class AikenBatchEvaluationTest {
 
     static final byte[] POOL = AikenEvaluationOrderTest.fill(28, 0xB0);
@@ -454,8 +454,8 @@ class AikenBatchEvaluationTest {
         var lines = new ArrayList<String>();
         for (int n : new int[]{1, 2, 4, 8}) {
             PlutusData ctx = new Batch(mixed(n)).build();
-            EvalResult j = ValidatorTest.evaluate(julcQuiet, ctx);
-            EvalResult a = ValidatorTest.evaluate(aikenQuiet, ctx);
+            EvalResult j = AikenRawContextGate.evaluate(julcQuiet, ctx);
+            EvalResult a = AikenRawContextGate.evaluate(aikenQuiet, ctx);
             assertTrue(j.isSuccess(), j.toString());
             assertTrue(a.isSuccess(), a.toString());
             lines.add(String.format("batch of %d: JuLC cpu %,d mem %,d | Aiken cpu %,d mem %,d", n, j.budgetConsumed().cpuSteps(),
@@ -464,14 +464,14 @@ class AikenBatchEvaluationTest {
             assertTrue(a.budgetConsumed().memoryUnits() <= Math.max(j.budgetConsumed().memoryUnits(), 14_000_000L), lines.toString());
         }
         PlutusData d = intent(ID, BOB, 1_500_000, PlutusData.constr(0));
-        EvalResult j = ValidatorTest.evaluate(julcQuiet, create(d, BOB, 1, intentOut(d, 3_500_000), true));
-        EvalResult a = ValidatorTest.evaluate(aikenQuiet, create(d, BOB, 1, intentOut(d, 3_500_000), true));
+        EvalResult j = AikenRawContextGate.evaluate(julcQuiet, create(d, BOB, 1, intentOut(d, 3_500_000), true));
+        EvalResult a = AikenRawContextGate.evaluate(aikenQuiet, create(d, BOB, 1, intentOut(d, 3_500_000), true));
         lines.add(String.format("createIntent: JuLC cpu %,d mem %,d | Aiken cpu %,d mem %,d", j.budgetConsumed().cpuSteps(),
                 j.budgetConsumed().memoryUnits(), a.budgetConsumed().cpuSteps(), a.budgetConsumed().memoryUnits()));
         Intent it = donation(0, 1_500_000);
         PlutusData ib = inBatch(it, PlutusData.constr(BATCH, PlutusData.integer(FROM), PlutusData.integer(TO)), true);
-        j = ValidatorTest.evaluate(julcQuiet, ib);
-        a = ValidatorTest.evaluate(aikenQuiet, ib);
+        j = AikenRawContextGate.evaluate(julcQuiet, ib);
+        a = AikenRawContextGate.evaluate(aikenQuiet, ib);
         lines.add(String.format("inBatch: JuLC cpu %,d mem %,d | Aiken cpu %,d mem %,d", j.budgetConsumed().cpuSteps(),
                 j.budgetConsumed().memoryUnits(), a.budgetConsumed().cpuSteps(), a.budgetConsumed().memoryUnits()));
         System.out.println("ADR-0026 M3 budgets (Pool):\n  " + String.join("\n  ", lines));

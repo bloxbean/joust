@@ -13,7 +13,6 @@ import org.julclang.ledger.TxOutRef;
 import org.julclang.ledger.Value;
 import org.julclang.processor.JulcAnnotationProcessor;
 import org.julclang.testkit.ScriptContextTestBuilder;
-import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -40,6 +39,7 @@ import static org.julclang.state.processor.AikenOwnedEvaluationTest.window;
  * same transaction, I43; the arriving hero's level read from its input), the invariants of each type, each run on the
  * same contexts with the same verdict and traces.
  */
+@org.junit.jupiter.api.extension.ExtendWith(AikenRawContextGate.Ran.class)
 class AikenGuildEvaluationTest {
 
     static final byte[] POLICY = AikenEvaluationOrderTest.fill(28, 0x6C);
@@ -144,7 +144,7 @@ class AikenGuildEvaluationTest {
     }
 
     static EvalResult same(PlutusData ctx, boolean accepted) {
-        EvalResult j = ValidatorTest.evaluate(julc, ctx), a = ValidatorTest.evaluate(aiken, ctx);
+        EvalResult j = AikenRawContextGate.evaluate(julc, ctx), a = AikenRawContextGate.evaluate(aiken, ctx);
         AikenMutants.record(aiken, null, ctx);
         assertEquals(accepted, j.isSuccess(), "JuLC: " + j);
         assertEquals(accepted, a.isSuccess(), "Aiken: " + a);
@@ -306,7 +306,7 @@ class AikenGuildEvaluationTest {
             for (int[] c : new int[][] {{0, -1}, {0, 0}, {1, -1}, {1, 0}}) {
                 PlutusData probe = AikenKeyedEvaluationTest.insertInput(ctx, c[0], c[1], odd);
                 // JuLC's verdict: guild B's side reads no reference input (no @Shared state there), so both accept that one.
-                same(probe, ValidatorTest.evaluate(julc, probe).isSuccess());
+                same(probe, AikenRawContextGate.evaluate(julc, probe).isSuccess());
             }
         }
     }

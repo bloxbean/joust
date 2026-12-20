@@ -2,7 +2,6 @@ package org.julclang.state.processor;
 
 import org.julclang.core.PlutusData;
 import org.julclang.core.Program;
-import org.julclang.testkit.ValidatorTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -27,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * (so only the validator's own reads can refuse). Whatever Aiken's validator accepts, JuLC's must accept, and some vector
  * the transition would accept is refused by the validator in each position.
  */
+@org.junit.jupiter.api.extension.ExtendWith(AikenRawContextGate.Ran.class)
 class AikenStateEvidenceSealedAndPriorTest {
 
     @BeforeAll
@@ -101,7 +101,7 @@ class AikenStateEvidenceSealedAndPriorTest {
     }
 
     static boolean ok(Program p, PlutusData params, PlutusData ctx) {
-        return (params == null ? ValidatorTest.evaluate(p, ctx) : ValidatorTest.evaluate(p, params, ctx)).isSuccess();
+        return (params == null ? AikenRawContextGate.evaluate(p, ctx) : AikenRawContextGate.evaluate(p, params, ctx)).isSuccess();
     }
 
     @Test

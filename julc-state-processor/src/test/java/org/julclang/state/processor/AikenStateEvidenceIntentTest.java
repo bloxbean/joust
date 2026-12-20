@@ -7,7 +7,6 @@ import org.julclang.ledger.ScriptPurpose;
 import org.julclang.ledger.TxInInfo;
 import org.julclang.ledger.TxOut;
 import org.julclang.testkit.ScriptContextTestBuilder;
-import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -29,6 +28,7 @@ import static org.julclang.state.processor.AikenBatchEvaluationTest.POOL;
 import static org.julclang.state.processor.AikenBatchEvaluationTest.START;
 import static org.julclang.state.processor.AikenBatchEvaluationTest.TO;
 
+@org.junit.jupiter.api.extension.ExtendWith(AikenRawContextGate.Ran.class)
 class AikenStateEvidenceIntentTest {
     static Map<String, Program> probes;
 
@@ -64,13 +64,13 @@ class AikenStateEvidenceIntentTest {
         int vectors = 0, both = 0, aikenOnly = 0, accept = 0;
         for (var it : List.of(AikenBatchEvaluationTest.donation(0, 1_500_000), AikenBatchEvaluationTest.purchase(0, 3_000_000, 2_500_000))) {
             PlutusData honest = tx(it, it.datum());
-            EvalResult hj = ValidatorTest.evaluate(j, honest), ha = ValidatorTest.evaluate(a, honest);
+            EvalResult hj = AikenRawContextGate.evaluate(j, honest), ha = AikenRawContextGate.evaluate(a, honest);
             System.out.println("[evidence] honest intent (" + (it.maxPrice() == null ? "donate" : "buy") + "): JuLC " + hj.isSuccess() + " / Aiken " + ha.isSuccess());
             if (!(hj.isSuccess() && ha.isSuccess())) continue;
             for (var e : AikenStateEvidenceRichTest.deep(it.datum()).entrySet()) {
                 vectors++;
                 PlutusData tx = tx(it, e.getValue());
-                boolean rj = ValidatorTest.evaluate(j, tx).isSuccess(), ra = ValidatorTest.evaluate(a, tx).isSuccess();
+                boolean rj = AikenRawContextGate.evaluate(j, tx).isSuccess(), ra = AikenRawContextGate.evaluate(a, tx).isSuccess();
                 if (ra && !rj) div.add(e.getKey() + " :: " + e.getValue());
                 else if (ra) { accept++; System.out.println("[evidence] both accept: intent " + e.getKey()); }
                 else if (rj) { aikenOnly++; System.out.println("[evidence] Aiken refuses only: intent " + e.getKey()); }

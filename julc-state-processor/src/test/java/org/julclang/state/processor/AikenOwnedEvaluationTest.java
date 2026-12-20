@@ -19,7 +19,6 @@ import org.julclang.ledger.TxOutRef;
 import org.julclang.ledger.Value;
 import org.julclang.processor.JulcAnnotationProcessor;
 import org.julclang.testkit.ScriptContextTestBuilder;
-import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -39,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * its Holding, its continuing output under the same instance) and its destroy (allocated, burned, paid), each run on
  * the same contexts with the same verdict and traces, and the instance's own actions beside them.
  */
+@org.junit.jupiter.api.extension.ExtendWith(AikenRawContextGate.Ran.class)
 class AikenOwnedEvaluationTest {
 
     static final byte[] POLICY = AikenEvaluationOrderTest.fill(28, 0x6B);
@@ -182,7 +182,7 @@ class AikenOwnedEvaluationTest {
     }
 
     static EvalResult same(PlutusData ctx, boolean accepted) {
-        EvalResult j = ValidatorTest.evaluate(julc, ctx), a = ValidatorTest.evaluate(aiken, ctx);
+        EvalResult j = AikenRawContextGate.evaluate(julc, ctx), a = AikenRawContextGate.evaluate(aiken, ctx);
         AikenMutants.record(aiken, null, ctx);
         assertEquals(accepted, j.isSuccess(), "JuLC: " + j);
         assertEquals(accepted, a.isSuccess(), "Aiken: " + a);

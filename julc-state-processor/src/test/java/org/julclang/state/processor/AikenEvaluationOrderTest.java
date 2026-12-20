@@ -91,7 +91,9 @@ class AikenEvaluationOrderTest {
         try (var loader = new URLClassLoader(new java.net.URL[]{out.toUri().toURL()}, AikenEvaluationOrderTest.class.getClassLoader())) {
             // Unapplied: a parameterized validator's params are applied at evaluation (ValidatorTest.evaluate(p, params, ctx)).
             String hex = ValidatorScripts.output(loader.loadClass(validator)).cborHex();
-            return UplcFlatDecoder.decodeProgram(unwrapCbor(HexFormat.of().parseHex(hex)));
+            Program p = UplcFlatDecoder.decodeProgram(unwrapCbor(HexFormat.of().parseHex(hex)));
+            AikenRawContextGate.loaded(p, out);   // ADR-0026 D10 rule 8 over the M3 suites: which backend built it
+            return p;
         }
     }
 

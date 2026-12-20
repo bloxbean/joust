@@ -12,7 +12,6 @@ import org.julclang.ledger.TxOutRef;
 import org.julclang.ledger.Value;
 import org.julclang.processor.JulcAnnotationProcessor;
 import org.julclang.testkit.ScriptContextTestBuilder;
-import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -44,6 +43,7 @@ import static org.julclang.state.processor.AikenOwnedEvaluationTest.window;
  * malformed prior state (another field count) is refused by both, with traces that may differ (the typed decode, the
  * refuse-more list of the M3 notes).
  */
+@org.junit.jupiter.api.extension.ExtendWith(AikenRawContextGate.Ran.class)
 class AikenMigrationEvaluationTest {
 
     static final byte[] ELDER = AikenEvaluationOrderTest.fill(28, 0xE1);
@@ -151,8 +151,8 @@ class AikenMigrationEvaluationTest {
     }
 
     static EvalResult same(Program julc, Program aiken, PlutusData params, PlutusData ctx, boolean accepted, boolean sameTraces) {
-        EvalResult j = params == null ? ValidatorTest.evaluate(julc, ctx) : ValidatorTest.evaluate(julc, params, ctx);
-        EvalResult a = params == null ? ValidatorTest.evaluate(aiken, ctx) : ValidatorTest.evaluate(aiken, params, ctx);
+        EvalResult j = params == null ? AikenRawContextGate.evaluate(julc, ctx) : AikenRawContextGate.evaluate(julc, params, ctx);
+        EvalResult a = params == null ? AikenRawContextGate.evaluate(aiken, ctx) : AikenRawContextGate.evaluate(aiken, params, ctx);
         AikenMutants.record(aiken, params, ctx);
         assertEquals(accepted, j.isSuccess(), "JuLC: " + j);
         assertEquals(accepted, a.isSuccess(), "Aiken: " + a);
@@ -382,7 +382,7 @@ class AikenMigrationEvaluationTest {
         java.util.function.BiConsumer<String, Object[]> check = (name, a) -> {
             Program jp = (Program) a[0], ap = (Program) a[1];
             PlutusData params = (PlutusData) a[2], ctx = (PlutusData) a[3];
-            EvalResult j = ValidatorTest.evaluate(jp, params, ctx), r = ValidatorTest.evaluate(ap, params, ctx);
+            EvalResult j = AikenRawContextGate.evaluate(jp, params, ctx), r = AikenRawContextGate.evaluate(ap, params, ctx);
             lines.add(name + ": JuLC " + j.isSuccess() + j.traces() + " / Aiken " + r.isSuccess() + r.traces());
             assertEquals(j.isSuccess(), r.isSuccess(), name + ": JuLC " + j + " / Aiken " + r);
             assertEquals(j.traces(), r.traces(), name + ": the Aiken validator traces as the JuLC one does");
@@ -496,7 +496,7 @@ class AikenMigrationEvaluationTest {
         cases.put("tokens on both", settle(priorWithTokens, -1, outWithTokens));
         cases.put("an own-policy token on the adopted output", settle(prior, -1, outWithOwn));
         for (var e : cases.entrySet()) {
-            boolean julcAccepts = ValidatorTest.evaluate(settlerJulc, SETTLER_PARAMS, e.getValue()).isSuccess();
+            boolean julcAccepts = AikenRawContextGate.evaluate(settlerJulc, SETTLER_PARAMS, e.getValue()).isSuccess();
             System.out.println("ADOPT-ASSETS " + e.getKey() + ": JuLC " + (julcAccepts ? "accepts" : "refuses"));
             same(settlerJulc, settlerAiken, SETTLER_PARAMS, e.getValue(), julcAccepts, true);
         }

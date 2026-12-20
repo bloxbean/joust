@@ -8,7 +8,6 @@ import org.julclang.ledger.ProposalProcedure;
 import org.julclang.ledger.PubKeyHash;
 import org.julclang.ledger.Voter;
 import org.julclang.testkit.ScriptContextTestBuilder;
-import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -37,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The ledger writes none of these shapes (unique action ids, three vote tags, well-formed procedures): where the decode makes
  * Aiken refuse a context JuLC accepts, that is refuse-more item 12 in the PR. A refusal by the decode is untraced.
  */
+@org.junit.jupiter.api.extension.ExtendWith(AikenRawContextGate.Ran.class)
 class AikenGovernanceDecodeTest {
 
     static final String W = """
@@ -96,7 +96,7 @@ class AikenGovernanceDecodeTest {
     }
 
     static Verdicts run(Program j, Program a, PlutusData params, PlutusData ctx) {
-        return new Verdicts(ValidatorTest.evaluate(j, params, ctx), ValidatorTest.evaluate(a, params, ctx));
+        return new Verdicts(AikenRawContextGate.evaluate(j, params, ctx), AikenRawContextGate.evaluate(a, params, ctx));
     }
 
     static void both(Verdicts v, boolean accepted) {
