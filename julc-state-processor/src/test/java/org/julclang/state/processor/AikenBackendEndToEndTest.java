@@ -88,8 +88,14 @@ class AikenBackendEndToEndTest {
         assertCheckParity(b, contract, false);
     }
 
-    static void assertCheckParity(Built b, String contract, boolean traces) throws Exception {
-        ContractIR ir = AikenTestSupport.ir("t/aiken/" + contract + ".java", b.java());
+    static void assertCheckParity(Built b, String contract, boolean traces, String... others) throws Exception {
+        var sources = new java.util.ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
+        for (String o : others) {
+            String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
+            sources.add(AikenTestSupport.source("t/aiken/" + c + ".java",
+                    AikenTestSupport.marked(AikenTestSupport.resource("aiken/" + o + "/" + c + ".java.txt"), null)));
+        }
+        ContractIR ir = AikenTestSupport.irs(sources).get(contract);
         var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken." + contract))));
         var gen = AikenValidatorGenerator.generate(ir, binding, traces);
         var recorded = ValidatorGenerator.checks(ir);

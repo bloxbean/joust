@@ -29,6 +29,9 @@ tasks.withType(Test).configureEach {
             .orElse(providers.systemProperty('joust.aiken.required')).orElse('false')
     systemProperty 'joust.aiken.required', required.get()
     inputs.property('joust.aiken.required', required)
+    // -Pjoust.aiken.keep=true keeps the tests' temporary projects (AikenTestSupport) to look at.
+    def keep = providers.gradleProperty('joust.aiken.keep')
+    if (keep.isPresent()) systemProperty 'joust.aiken.keep', keep.get()
     def aiken = providers.gradleProperty('joust.aiken')
     if (aiken.isPresent()) systemProperty 'joust.aiken', aiken.get()
 }

@@ -188,14 +188,14 @@ public final class AikenValidatorGenerator {
         ci.put("invariants", nested());
         ci.put("purposes", nested());
         ci.put("stakeSelf", ok("the state address staked to the script (instance.is_staked_state_address)"));
-        ci.put("migrate", refused("migration (@Migrate)", NULL));
+        ci.put("migrate", nested());
         ci.put("javaLibraries", new Refused("java: libraries", EMPTY, JAVA_LIBRARY, false));
         m.put(ContractIR.class, ci);
 
         var ti = new LinkedHashMap<String, Rule>();
         ti.put("kind", refused("this method kind", v -> v == TransitionIR.Kind.INIT || v == TransitionIR.Kind.ACTION
                 || v == TransitionIR.Kind.DESTROY || v == TransitionIR.Kind.OWNED_INIT || v == TransitionIR.Kind.OWNED_ACTION
-                || v == TransitionIR.Kind.OWNED_DESTROY));
+                || v == TransitionIR.Kind.OWNED_DESTROY || v == TransitionIR.Kind.MIGRATE));
         ti.put("method", ok("the binding's function"));
         ti.put("variant", ok("the redeemer constructor"));
         ti.put("params", nested());
@@ -222,7 +222,7 @@ public final class AikenValidatorGenerator {
         ti.put("resultEvents", ok("events (the redeemer's events field)"));
         ti.put("eventsType", ok("the events field's type, from the binding"));
         ti.put("reads", nested());
-        ti.put("migrateTo", refused("migration (@MigrateTo)", NULL));
+        ti.put("migrateTo", ok("migrated (purposes.migrated): the successor's token and output (I41)"));
         ti.put("ownedType", ok("the owned record an owned method acts on (its Holding constructor)"));
         ti.put("into", ok("into, admittedBy (objects.admitted_by), the redeemer's into field and the call's destination"));
         ti.put("admitsType", ok("arrives (objects.arrives_here)"));
@@ -341,6 +341,7 @@ public final class AikenValidatorGenerator {
     static List<String> arms(ContractIR c) {
         var out = new ArrayList<String>(List.of(CREATE, BURN));
         if (c.hasMints()) out.add(BY_ACTION);
+        if (c.migrate() != null) out.add(ADOPT);
         for (TransitionIR t : c.ownedInits()) out.add("mint:" + t.variant());
         for (TransitionIR t : c.spendTransitions()) out.add("spend:" + t.variant());
         for (TransitionIR t : c.ownedSpendTransitions()) out.add("spend:" + t.variant());
@@ -356,6 +357,7 @@ public final class AikenValidatorGenerator {
     static List<String> core(ContractIR c, String arm) {
         if (arm.equals(BURN)) return List.of("onlyBurns");
         if (arm.equals(BY_ACTION)) return List.of("byAction");
+        if (arm.equals(ADOPT)) return adoptCore(c);
         if (arm.startsWith("purpose:")) return purposeCore(c, arm.substring(8));
         for (TransitionIR t : c.ownedInits()) {
             if (arm.equals("mint:" + t.variant())) {
@@ -373,6 +375,7 @@ public final class AikenValidatorGenerator {
                     "exactValue:" + (i.hasCtx() ? "minAda+received" : "minAda")));
             out.addAll(outputCore(c));
             for (String pair : paramsQuorums(c)) out.add("paramsQuorum:" + pair);
+            if (c.migrate() != null) out.add("seedNotPrior");
             return out;
         }
         var spendAll = new ArrayList<TransitionIR>(c.spendTransitions());
@@ -410,7 +413,7 @@ public final class AikenValidatorGenerator {
             switch (t.returns()) {
                 case STATE -> out.add("continues:" + in);
                 case RESULT -> out.addAll(List.of(t.resultPayouts() ? "payouts:result" : "payouts:none", "continues:" + in + "-payouts", "paid"));
-                case PAYOUTS -> out.addAll(List.of("allocated:" + in, "burned", "paid"));
+                case PAYOUTS -> out.addAll(List.of(t.migrateTo() != null ? "migrated" : "allocated:" + in, "burned", "paid"));
                 case SETTLE -> out.addAll(List.of(t.resultPayouts() ? "payouts:result" : "payouts:none", "allocated:" + in, "burned", "paid"));
             }
             return out;
@@ -426,6 +429,7 @@ public final class AikenValidatorGenerator {
         if (arm.equals(CREATE)) {
             TransitionIR i = c.init();
             var out = new ArrayList<String>(List.of("assets", "seedSpent", "mintsExactlyOne", "uniqueOutput", "stateAddress", "noRefScript"));
+            if (c.migrate() != null) out.add("seedNotPrior");
             if (i.hasCtx()) out.add("ctxValid:0:" + pay(i));
             if (ValidatorGenerator.takesAssets(i)) out.add("funds:offered");
             out.add("run:" + i.method());
@@ -449,6 +453,11 @@ public final class AikenValidatorGenerator {
             if (ValidatorGenerator.takesAssets(t)) out.add("funds:offered");
             if (t.hasFunds() && t.receives()) out.add("funds:depositsIn");
             out.add("run:" + t.method());
+            if (t.migrateTo() != null) {
+                // I41: a migrating destroy moves the instance into its successor, without a settlement (MS1).
+                out.addAll(List.of("migrated", "burned", "paid"));
+                return out;
+            }
             if (continuing(t)) out.addAll(outputCore(c));
             if (settles(t) && t.resultEvents()) out.add("events");
             out.add("settle:" + (t.destroys() ? "destroy" : "continue") + ":" + (t.hasCtx() ? "received" : "0"));
@@ -461,6 +470,22 @@ public final class AikenValidatorGenerator {
             return out;
         }
         throw new IllegalStateException("JOUST internal error: no arm " + arm);
+    }
+
+    /**
+     * The checks of MINT Adopt (ADR-0011 D4, I41; ValidatorGenerator's adoptMethod): the prior instance (its token, address,
+     * shape and burn), the new token and output, the ctx, the adopted state's datum and value, its output checks and the
+     * params' quorums.
+     */
+    static List<String> adoptCore(ContractIR c) {
+        TransitionIR t = c.migrate();
+        var out = new ArrayList<String>(List.of("adopt", "check:priorOk", "check:shapeOk", "check:priorBurned", "check:mintOk",
+                "check:addressOk"));
+        if (t.hasCtx()) out.add("check:ctxOk");
+        out.addAll(List.of("check:datumOk", "check:valueOk"));
+        out.addAll(outputCore(c));
+        for (String pair : paramsQuorums(c)) out.add("paramsQuorum:" + pair);
+        return out;
     }
 
     /**
@@ -552,7 +577,8 @@ public final class AikenValidatorGenerator {
             "funds:depositsIn", "purpose:withdraw", "purpose:certify", "purpose:vote", "purpose:propose", "check:marked",
             "check:amountOk", "check:ctxOk", "check:quorum", "check:allocated", "check:sent", "check:allowed", "check:any", "check:all",
             "ownedInit", "check:seedSpent", "check:mintOk", "check:underInstance", "check:shapeOk", "check:datumOk", "check:valueOk",
-            "kind:object", "sharedState", "datum:holding", "datum:into", "into", "admittedBy", "arrivingValue", "arrives");
+            "kind:object", "sharedState", "datum:holding", "datum:into", "into", "admittedBy", "arrivingValue", "arrives",
+            "adopt", "check:priorOk", "check:priorBurned", "check:addressOk", "seedNotPrior", "migrated");
     private static final List<String> ROLE_PREFIXES = List.of("ctxValid:", "exactValue:", "continues:", "allocated:", "run:", "signed:",
             "after:", "before:", "reads:", "quorum:", "authorized:", "invariant:", "quorumShape:", "paramsQuorum:", "valueExact:",
             "settle:", "sends:", "mint:", "accepted:", "deposits:", "receives:", "check:authorized_", "tag:");
@@ -570,6 +596,7 @@ public final class AikenValidatorGenerator {
     static final String CREATE = "mint:CreateInstance";
     static final String BURN = "mint:BurnInstance";
     static final String BY_ACTION = "mint:ByAction";
+    static final String ADOPT = "mint:Adopt";
 
     /** Refuses a recorded list whose arms are not exactly the contract's, or that lacks a core check (internal errors). */
     private void checkRecorded() {
@@ -672,6 +699,10 @@ public final class AikenValidatorGenerator {
                         + " with a type of " + c.name() + "; rename one, or build with onchain = julc");
             }
         }
+        if (c.migrate() != null && taken.contains("Adopt")) {
+            throw new AikenException(UNSUPPORTED, "the Aiken redeemer constructor Adopt of " + c.migrate().method() + " collides with a"
+                    + " type of " + c.name() + "; rename it, or build with onchain = julc");
+        }
         for (var o : c.owned()) {
             if (taken.contains("Holding") || taken.contains(o.holding())) {
                 throw new AikenException(UNSUPPORTED, "the Aiken datum type " + o.holding() + " collides with a type of " + c.name()
@@ -697,6 +728,12 @@ public final class AikenValidatorGenerator {
             types.append("  ").append(initCtor(t)).append(" { ").append(String.join(", ", fs)).append(" }\n");
         }
         if (c.hasMints()) types.append("  ByAction { by: OutputReference }\n");
+        if (c.migrate() != null) {
+            // ADR-0011 D4: adopts an instance of the previous version; the seed is its state UTxO, whose token burns.
+            var fs = new ArrayList<String>(List.of("seed: OutputReference"));
+            fs.addAll(fieldDecls(c.migrate()));
+            types.append("  Adopt { ").append(String.join(", ", fs)).append(" }\n");
+        }
         types.append("}\n\n");
         if (!c.owned().isEmpty()) {
             types.append("/// An owned object's datum (").append(c.validatorName()).append(".Holding): its instance and its value (ADR-0003 D2)")
@@ -744,6 +781,7 @@ public final class AikenValidatorGenerator {
         body.append("      BurnInstance -> {\n").append(indent(burnArm(), 8)).append("      }\n");
         for (TransitionIR t : c.ownedInits()) body.append(indent(createObjectArm(t), 6));
         if (c.hasMints()) body.append("      ByAction { by } -> {\n").append(indent(byActionArm(), 8)).append("      }\n");
+        if (c.migrate() != null) body.append(indent(adoptArm(c.migrate()), 6));
         body.append("    }\n  }\n\n");
         body.append(indent(spendHandler(spend), 2));
         body.append(purposeHandlers());
@@ -837,6 +875,7 @@ public final class AikenValidatorGenerator {
         if (c.hasMints()) {
             lifecycle.add(new AikenWireCheck.OwnedCtor("ByAction", "ByAction", List.of(new AikenWireCheck.OwnedField("by", "by", "OutputReference"))));
         }
+        if (c.migrate() != null) lifecycle.add(new AikenWireCheck.OwnedCtor("Adopt", "Adopt", owned(c.migrate(), true)));
         var calls = new ArrayList<AikenWireCheck.OwnedCtor>();
         for (TransitionIR t : spend) calls.add(new AikenWireCheck.OwnedCtor(t.variant(), ctor(t), owned(t, false)));
         return new Output(name, "validators/" + name + ".ak", out.toString(), Collections.unmodifiableMap(em), List.copyOf(lifecycle),
@@ -1101,7 +1140,7 @@ public final class AikenValidatorGenerator {
     private static final Set<String> PRELUDE_TYPES = Set.of("Int", "ByteArray", "Bool", "List", "Option", "Data", "String", "Pair",
             "Pairs", "Void");
     private static final Set<String> IMPORTED_TYPES = Set.of("Ctx", "Payout", "OutputReference", "Value", "Funds", "Send", "Deposit",
-            "DepositClaim", "Input");
+            "DepositClaim", "Input", "Output");
 
     /** An Aiken type expression of the binding; notes the contract types it names (imported from the types module). */
     private String type(String expr) {
@@ -1265,6 +1304,27 @@ public final class AikenValidatorGenerator {
         return "context.verify(ctx, self, " + balance + ", " + bool(flag.equals("payable")) + ", " + k("max_validity_ms") + ")";
     }
 
+    /** Whether the plain create arm already emitted seedNotPrior (after its value check, JuLC's conjunction order). */
+    private boolean seedNotPriorDone;
+
+    /** The recorded check {@code id} of {@code arm} (its trace name). */
+    private ValidatorGenerator.Check recordedCheck(String arm, String id) {
+        for (var ch : recordedFor(arm)) if (ch.id().equals(id)) return ch;
+        throw new IllegalStateException("JOUST internal error (ADR-0026 I3): the JuLC validator records no " + id + " for " + arm);
+    }
+
+    /** The previous version's policy of a migration: its {@code @Migrate(from)} params field. */
+    private String previousPolicy(String arm) {
+        String from = c.migrate().reads().get(0).path();
+        if (!from.startsWith("params.")) throw noTwin(arm, "seedNotPrior");
+        return path(arm, "seedNotPrior", from);
+    }
+
+    /** I41: a creation's seed is not an instance of the previous version (ValidatorGenerator's notPreviousSeed). */
+    private String seedNotPrior() {
+        return "!purposes.seed_of_previous(self.inputs, seed, " + previousPolicy(CREATE) + ")";
+    }
+
     /** {@code CreateInstance { … } -> { … }}. */
     private String createArm(TransitionIR init) {
         Arm a = new Arm(CREATE);
@@ -1349,6 +1409,10 @@ public final class AikenValidatorGenerator {
                     strict = true;
                 }
                 case "datumFits" -> twin = "instance.datum_fits(initial, " + k("max_datum_bytes") + ")";
+                case "seedNotPrior" -> {
+                    if (c.migrate() == null) throw noTwin(CREATE, id);
+                    if (!seedNotPriorDone) twin = seedNotPrior();
+                }
                 default -> {
                     if (id.equals("run:" + init.method())) {
                         if (init.hasFunds()) {
@@ -1369,7 +1433,12 @@ public final class AikenValidatorGenerator {
                     } else if (id.startsWith("exactValue:")) {
                         String l = lovelace(id.substring("exactValue:".length()), init.hasCtx());
                         if (l == null || !l.startsWith("min_ada")) throw noTwin(CREATE, id);
-                        twin = "instance.exact_value(output.value, policy, id, " + l + ")";
+                        a.conj(ch, "instance.exact_value(output.value, policy, id, " + l + ")", false);
+                        // I41: JuLC's conjunction has seedNotPrior right after the value, before the output checks (I8 order).
+                        if (c.migrate() != null) {
+                            a.conj(recordedCheck(CREATE, "seedNotPrior"), seedNotPrior(), false);
+                            seedNotPriorDone = true;
+                        }
                     } else if (id.startsWith("invariant:")) {
                         twin = invariant(CREATE, id, "initial");
                         strict = true;   // contract code
@@ -1442,6 +1511,81 @@ public final class AikenValidatorGenerator {
         }
         for (var ch : invariants) a.conjLast(ch, invariant(arm, ch.id(), "made"), true);
         return initCtor(t) + " { " + String.join(", ", pattern) + " } -> {\n" + indent(a.body(), 2) + "}\n";
+    }
+
+    /**
+     * {@code Adopt { … } -> { … }}: MINT Adopt (ADR-0011 D4, I41; ValidatorGenerator's adoptMethod). Its locals in the JuLC
+     * order (the prior output, its instance token, its datum, the new output, the adopted state), then the conjunction in
+     * the JuLC order: priorOk, shapeOk, priorBurned, mintOk, addressOk, ctxOk, datumOk, valueOk, the output checks and the
+     * params' quorums. The prior state is decoded with a typed {@code expect} where JuLC casts (refuse-more: an ill-typed
+     * field of a prior state of the right shape; the previous version's validator wrote it).
+     */
+    private String adoptArm(TransitionIR t) {
+        Arm a = new Arm(ADOPT);
+        var pattern = new ArrayList<String>(List.of("seed"));
+        for (ParamIR p : t.params()) {
+            var bp = param(t, p.name());
+            pattern.add(label(bp) + ": " + local(bp));
+        }
+        if (t.hasCtx()) pattern.add("ctx");
+        if (t.hasFunds() || t.resultEvents() || t.returns() != TransitionIR.Returns.STATE || t.reads().size() != 1) {
+            throw noTwin(ADOPT, "run:" + t.method());
+        }
+        var old = t.reads().get(0);
+        AikenBindingReader.Param prior = null;
+        for (var p : method(t).params()) if (p.role().equals("prior")) prior = p;
+        if (prior == null) throw new IllegalStateException("JOUST internal error: the binding of " + b.contract() + " has no prior state of "
+                + t.method());
+        var recorded = new LinkedHashSet<String>();
+        for (var ch : recordedFor(ADOPT)) recorded.add(ch.id());
+        if (!recorded.equals(new LinkedHashSet<>(adoptCore(c)))) {
+            // Exactly the core: any other recorded check has no twin here.
+            for (String id : recorded) if (!adoptCore(c).contains(id)) throw noTwin(ADOPT, id);
+        }
+        a.covered("adopt");
+        a.stmts.add("let previous__ = " + previousPolicy(ADOPT));
+        a.bind("id", null, "instance.token_name(seed)");
+        a.bind("prior_out__", "Output", "purposes.spent_output(self.inputs, seed)");
+        a.bind("prior_id__", null, "instance.id_of(prior_out__.value, previous__)");
+        a.conj(recordedCheck(ADOPT, "check:priorOk"), "builtin.length_of_bytearray(prior_id__) == 32 && prior_out__.address.payment_credential"
+                + " == Script(previous__)", false);
+        a.bind("prior_data__", "Data", "instance.inline_datum(prior_out__)");
+        // As JuLC's Builtins.constrTag: data that is not a constructor fails rather than answering False.
+        a.conj(recordedCheck(ADOPT, "check:shapeOk"), "builtin.fst_pair(builtin.un_constr_data(prior_data__)) == 0 && purposes.field_count("
+                + "prior_data__) == " + old.fields(), true);
+        a.conj(recordedCheck(ADOPT, "check:priorBurned"), "assets.quantity_of(self.mint, previous__, prior_id__) == -1", false);
+        a.conj(recordedCheck(ADOPT, "check:mintOk"), "instance.mints_exactly_one(self.mint, policy, id)", false);
+        a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
+        a.conj(recordedCheck(ADOPT, "check:addressOk"), "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf())
+                + ") && output.reference_script == None", false);
+        if (t.hasCtx()) {
+            a.conj(recordedCheck(ADOPT, "check:ctxOk"), "context.verify(ctx, self, 0, False, " + k("max_validity_ms") + ")", false);
+        }
+        a.stmts.add("expect prior__: " + type(prior.type()) + " = prior_data__");
+        a.bind("initial", resultType(t, "State"), call(t, null));
+        a.stmts.add("let initial_data: Data = initial");
+        a.conj(recordedCheck(ADOPT, "check:datumOk"), "instance.inline_datum(output) == initial_data && instance.datum_fits(initial, "
+                + k("max_datum_bytes") + ")", true);
+        a.stmts.add("let lovelace__ = assets.lovelace_of(prior_out__.value)");
+        a.conj(recordedCheck(ADOPT, "check:valueOk"), "lovelace__ >= " + k("min_ada") + " && instance.exact_value(output.value, policy, id,"
+                + " lovelace__)", false);
+        for (String id : outputCore(c)) {
+            if (id.startsWith("invariant:")) a.conj(recordedCheck(ADOPT, id), invariant(ADOPT, id, "initial"), true);
+            else a.conj(recordedCheck(ADOPT, id), quorumShape(ADOPT, id, "initial"), false);
+        }
+        for (String pair : paramsQuorums(c)) {
+            String id = "paramsQuorum:" + pair;
+            String[] kt = pair.split(",", -1);
+            a.conj(recordedCheck(ADOPT, id), "auth.quorum_well_formed(" + path(ADOPT, id, kt[0]) + ", " + path(ADOPT, id, kt[1]) + ")", false);
+        }
+        return "Adopt { " + String.join(", ", pattern) + " } -> {\n" + indent(a.body(), 2) + "}\n";
+    }
+
+    /** I41: a migrating destroy's allocation, {@code purposes.migrated(…)} with the lovelace the instance keeps. */
+    private String migratedTwin(TransitionIR t, String arm, String id) {
+        if (t.migrateTo() == null || t.returns() != TransitionIR.Returns.PAYOUTS) throw noTwin(arm, id);
+        String kept = k("in_lovelace") + (t.hasCtx() ? " + ctx.received" : "") + " - payout.total(payouts)";
+        return "purposes.migrated(self, own_ref, " + path(arm, id, t.migrateTo()) + ", " + kept + ")";
     }
 
     private String burnArm() {
@@ -1610,6 +1754,9 @@ public final class AikenValidatorGenerator {
                 twin = "assets.quantity_of(self.mint, policy, id) == -1";
             } else if (id.equals("paid")) {
                 twin = "payout.paid(self.outputs, own_ref, payouts)";
+            } else if (id.equals("migrated")) {
+                twin = migratedTwin(t, armName, id);
+                strict = true;   // fails unless exactly one output carries the successor's token
             } else if (id.equals("payouts:none") && settles(t) && !t.resultPayouts()) {
                 a.stmt(id, "let payouts: List<Payout> = []");
             } else if (id.equals("payouts:result") && settles(t) && t.resultPayouts()) {
@@ -1682,7 +1829,6 @@ public final class AikenValidatorGenerator {
         Arm a = new Arm(armName);
         boolean offers = ValidatorGenerator.takesAssets(t);
         boolean receiving = t.hasFunds() && t.receives();
-        if (t.migrateTo() != null) throw noTwin(armName, "migrated");
         var pattern = new ArrayList<String>();
         for (ParamIR p : t.params()) {
             var bp = param(t, p.name());
@@ -1708,7 +1854,12 @@ public final class AikenValidatorGenerator {
                 twin = ctxValid(id, t.hasCtx());
                 if (twin == null) throw noTwin(armName, id);
             } else if (id.equals("run:" + t.method())) {
-                a.stmts.add("let in_value = effects.ledger(own.output.value)");
+                if (t.migrateTo() != null) {
+                    // A migration settles nothing: the value is still decoded (and refused when malformed), as JuLC's inValue.
+                    a.bind("in_value", null, "effects.ledger(own.output.value)");
+                } else {
+                    a.stmts.add("let in_value = effects.ledger(own.output.value)");
+                }
                 if (t.hasFunds()) {
                     a.stmts.add("let funds = Funds { policy: policy, self: id, received: " + (offers ? "offered_in" : "value.none()")
                             + ", held: effects.held_of(in_value, policy, id), deposits: " + (receiving ? "deposits_in" : "[]") + " }");
@@ -1745,6 +1896,14 @@ public final class AikenValidatorGenerator {
                 twin = "context.starts_at_or_after(self.validity_range, current." + stateField(id.substring(6)) + ")";
             } else if (id.startsWith("before:") && t.validBefore().contains(id.substring(7))) {
                 twin = "context.ends_at_or_before(self.validity_range, current." + stateField(id.substring(7)) + ")";
+            } else if (id.equals("migrated") && t.migrateTo() != null) {
+                // MS1: the instance moves into its successor, without a settlement (lovelace only: migration holds no assets).
+                twin = migratedTwin(t, armName, id);
+                strict = true;
+            } else if (id.equals("burned") && t.migrateTo() != null) {
+                twin = "assets.quantity_of(self.mint, policy, id) == -1";
+            } else if (id.equals("paid") && t.migrateTo() != null) {
+                twin = "payout.paid(self.outputs, own_ref, payouts)";
             } else if (id.startsWith("settle:")) {
                 // The core list (assetCore) pins every part's operands to the State IR; the settlement is emitted once.
                 if (settled) throw noTwin(armName, id);
@@ -1893,10 +2052,15 @@ public final class AikenValidatorGenerator {
         return sb.toString();
     }
 
-    /** The constructor tag of a Lifecycle constructor: CreateInstance, BurnInstance, then ByAction (ValidatorGenerator's order). */
+    /**
+     * The constructor tag of a Lifecycle constructor, in ValidatorGenerator's lifecycleNames order: CreateInstance,
+     * BurnInstance, the owned inits, then ByAction and Adopt.
+     */
     private long lifecycleTag(String name) {
         var names = new ArrayList<String>(List.of("CreateInstance", "BurnInstance"));
+        for (TransitionIR t : c.ownedInits()) names.add(t.variant());
         if (c.hasMints()) names.add("ByAction");
+        if (c.migrate() != null) names.add("Adopt");
         int i = names.indexOf(name);
         if (i < 0) throw new IllegalStateException("JOUST internal error: no Lifecycle constructor " + name);
         return i;
@@ -2032,6 +2196,7 @@ public final class AikenValidatorGenerator {
                 case "shared" -> args.add("shared");
                 case "into" -> args.add("destination__");
                 case "arriving" -> args.add("arriving__");
+                case "prior" -> args.add("prior__");
                 case "reads" -> {
                     if (state == null) throw noTwin(CREATE, "reads:" + p.java());
                     args.add(readLocal(p));
@@ -2076,7 +2241,7 @@ public final class AikenValidatorGenerator {
         std.put("cardano/certificate", List.of("Certificate"));
         std.put("cardano/governance", List.of("ProposalProcedure", "Voter"));
         std.put("cardano/script_context", List.of("Publishing", "ScriptContext", "Voting", "Withdrawing"));
-        std.put("cardano/transaction", List.of("InlineDatum", "Input", "OutputReference", "Transaction"));
+        std.put("cardano/transaction", List.of("InlineDatum", "Input", "Output", "OutputReference", "Transaction"));
         std.put("joust/auth", List.of());
         std.put("joust/context", List.of("Ctx"));
         std.put("joust/debug", List.of());

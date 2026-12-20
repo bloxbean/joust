@@ -1,0 +1,354 @@
+package org.julclang.state.processor;
+
+import org.julclang.core.PlutusData;
+import org.julclang.core.Program;
+import org.julclang.ledger.OutputDatum;
+import org.julclang.ledger.PolicyId;
+import org.julclang.ledger.PubKeyHash;
+import org.julclang.ledger.TxId;
+import org.julclang.ledger.TxInInfo;
+import org.julclang.ledger.TxOut;
+import org.julclang.ledger.TxOutRef;
+import org.julclang.ledger.Value;
+import org.julclang.processor.JulcAnnotationProcessor;
+import org.julclang.testkit.ScriptContextTestBuilder;
+import org.julclang.testkit.ValidatorTest;
+import org.julclang.vm.EvalResult;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigInteger;
+import java.nio.file.Files;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.julclang.state.processor.AikenOwnedEvaluationTest.at;
+import static org.julclang.state.processor.AikenOwnedEvaluationTest.b;
+import static org.julclang.state.processor.AikenOwnedEvaluationTest.ctx;
+import static org.julclang.state.processor.AikenOwnedEvaluationTest.i;
+import static org.julclang.state.processor.AikenOwnedEvaluationTest.ref;
+import static org.julclang.state.processor.AikenOwnedEvaluationTest.token;
+import static org.julclang.state.processor.AikenOwnedEvaluationTest.wallet;
+import static org.julclang.state.processor.AikenOwnedEvaluationTest.window;
+
+/**
+ * ADR-0026 M3, migration evaluated (ADR-0011 D4, I41): the Elder fixture (examples/upgrade's CounterV1, a migrating destroy)
+ * and the Heir fixture (CounterV2 with TallyV2's checks: an Adopt with an argument, the transaction, an invariant and a
+ * params quorum), each built by both backends (traces on) and run on the same contexts: the same verdict and traces. A
+ * malformed prior state (another field count) is refused by both, with traces that may differ (the typed decode, the
+ * refuse-more list of the M3 notes).
+ */
+class AikenMigrationEvaluationTest {
+
+    static final byte[] ELDER = AikenEvaluationOrderTest.fill(28, 0xE1);
+    static final byte[] HEIR = AikenEvaluationOrderTest.fill(28, 0xE2);
+    static final byte[] ADMIN = AikenEvaluationOrderTest.fill(28, 0x0A);
+    static final byte[] BOB = AikenEvaluationOrderTest.fill(28, 0x0B);
+    static final byte[] K1 = AikenEvaluationOrderTest.fill(28, 0x11);
+    static final byte[] K2 = AikenEvaluationOrderTest.fill(28, 0x12);
+    static final byte[] PRIOR_ID = AikenEvaluationOrderTest.fill(32, 0x1E);
+    static final TxOutRef OWN = new TxOutRef(new TxId(AikenEvaluationOrderTest.fill(32, 0x3C)), BigInteger.ZERO);
+    static final TxOutRef SEED = new TxOutRef(new TxId(AikenEvaluationOrderTest.fill(32, 0x5E)), BigInteger.ONE);
+    static final long IN = 7_000_000;
+
+    static final byte[] DRIFTER = AikenEvaluationOrderTest.fill(28, 0xD1);
+    static final byte[] SETTLER = AikenEvaluationOrderTest.fill(28, 0xD2);
+
+    static Program elderJulc, elderAiken, heirJulc, heirAiken, drifterJulc, drifterAiken, settlerJulc, settlerAiken;
+    static long elderMinAda, heirMinAda;
+
+    @BeforeAll
+    static void build() throws Exception {
+        var elder = AikenBackendEndToEndTest.build("elder", true);
+        assertTrue(elder.result().success(), elder.result().errors().toString());
+        AikenBackendEndToEndTest.assertCheckParity(elder, "Elder", true);
+        elderAiken = AikenEvaluationOrderTest.load(elder.result().out(), "t.aiken.ElderValidator");
+        elderMinAda = minAda(elder, "elder");
+        var heir = AikenBackendEndToEndTest.buildWith("heir", true, "elder");
+        assertTrue(heir.result().success(), heir.result().errors().toString());
+        AikenBackendEndToEndTest.assertCheckParity(heir, "Heir", true, "elder");
+        heirAiken = AikenEvaluationOrderTest.load(heir.result().out(), "t.aiken.HeirValidator");
+        heirMinAda = minAda(heir, "heir");
+        var sources = List.of(
+                AikenTestSupport.source("t/aiken/Heir.java", AikenTestSupport.marked(AikenTestSupport.resource("aiken/heir/Heir.java.txt"), null)),
+                AikenTestSupport.source("t/aiken/Elder.java", AikenTestSupport.marked(AikenTestSupport.resource("aiken/elder/Elder.java.txt"), null)));
+        var r = AikenTestSupport.compile(sources, List.of("-Ajoust.traces=true", "-Ajulc.blueprint=false"),
+                List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
+        assertTrue(r.success(), r.errors().toString());
+        elderJulc = AikenEvaluationOrderTest.load(r.out(), "t.aiken.ElderValidator");
+        heirJulc = AikenEvaluationOrderTest.load(r.out(), "t.aiken.HeirValidator");
+
+        var drifter = AikenBackendEndToEndTest.build("drifter", true);
+        assertTrue(drifter.result().success(), drifter.result().errors().toString());
+        AikenBackendEndToEndTest.assertCheckParity(drifter, "Drifter", true);
+        drifterAiken = AikenEvaluationOrderTest.load(drifter.result().out(), "t.aiken.DrifterValidator");
+        var settler = AikenBackendEndToEndTest.buildWith("settler", true, "drifter");
+        assertTrue(settler.result().success(), settler.result().errors().toString());
+        AikenBackendEndToEndTest.assertCheckParity(settler, "Settler", true, "drifter");
+        settlerAiken = AikenEvaluationOrderTest.load(settler.result().out(), "t.aiken.SettlerValidator");
+        settlerMinAda = minAda(settler, "settler");
+        var staked = List.of(
+                AikenTestSupport.source("t/aiken/Settler.java", AikenTestSupport.marked(AikenTestSupport.resource("aiken/settler/Settler.java.txt"), null)),
+                AikenTestSupport.source("t/aiken/Drifter.java", AikenTestSupport.marked(AikenTestSupport.resource("aiken/drifter/Drifter.java.txt"), null)));
+        var rs = AikenTestSupport.compile(staked, List.of("-Ajoust.traces=true", "-Ajulc.blueprint=false"),
+                List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
+        assertTrue(rs.success(), rs.errors().toString());
+        drifterJulc = AikenEvaluationOrderTest.load(rs.out(), "t.aiken.DrifterValidator");
+        settlerJulc = AikenEvaluationOrderTest.load(rs.out(), "t.aiken.SettlerValidator");
+    }
+
+    static long settlerMinAda;
+
+    static long minAda(AikenBackendEndToEndTest.Built b, String name) throws Exception {
+        var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(Files.readString(b.project().resolve("validators/" + name + ".ak")));
+        return m.find() ? Long.parseLong(m.group(1)) : 2_000_000L;
+    }
+
+    static byte[] instanceId(TxOutRef r) {
+        return HexFormat.of().parseHex(org.julclang.state.runtime.StateContractHandle.instanceIdOf(
+                HexFormat.of().formatHex(r.txId().hash()), r.index().intValueExact()));
+    }
+
+    static EvalResult same(Program julc, Program aiken, PlutusData params, PlutusData ctx, boolean accepted, boolean sameTraces) {
+        EvalResult j = params == null ? ValidatorTest.evaluate(julc, ctx) : ValidatorTest.evaluate(julc, params, ctx);
+        EvalResult a = params == null ? ValidatorTest.evaluate(aiken, ctx) : ValidatorTest.evaluate(aiken, params, ctx);
+        assertEquals(accepted, j.isSuccess(), "JuLC: " + j);
+        assertEquals(accepted, a.isSuccess(), "Aiken: " + a);
+        if (sameTraces) assertEquals(j.traces(), a.traces(), "the Aiken validator traces as the JuLC one does: " + a);
+        return j;
+    }
+
+    static void refused(Program julc, Program aiken, PlutusData params, PlutusData ctx, String trace) {
+        EvalResult j = same(julc, aiken, params, ctx, false, true);
+        if (trace != null) assertTrue(j.traces().contains(trace), "JuLC traces " + j.traces());
+    }
+
+    // ------------------------------------------------------------------ Elder: the migrating destroy (Calls 2: Upgrade)
+
+    static PlutusData elderState(byte[] successor, long count) {
+        return PlutusData.constr(0, b(ADMIN), b(successor), i(count));
+    }
+
+    /** Upgrade, spending Elder's instance at OWN into {@code successorOut}, minting {@code successorMint}, burning {@code burn}. */
+    static PlutusData upgrade(byte[] successor, TxOut successorOut, long successorMint, long burn, byte[] signer) {
+        PlutusData s = elderState(successor, 3);
+        var sb = ScriptContextTestBuilder.spending(OWN, s).redeemer(PlutusData.constr(2, ctx(ADMIN, 0, IN))).validRange(window())
+                .input(new TxInInfo(OWN, at(ELDER, PRIOR_ID, s, IN)))
+                .signer(new PubKeyHash(signer));
+        Value mint = Value.zero();
+        if (successorMint != 0) mint = mint.merge(token(successor, instanceId(OWN), successorMint));
+        if (burn != 0) mint = mint.merge(token(ELDER, PRIOR_ID, burn));
+        if (!mint.isEmpty()) sb.mint(mint);
+        if (successorOut != null) sb.output(successorOut);
+        return sb.buildPlutusData();
+    }
+
+    static TxOut successorOut(byte[] script, long lovelace) {
+        return at(script, instanceId(OWN), PlutusData.constr(0, b(ADMIN), i(3), i(1)), lovelace);
+    }
+
+    @Test
+    void upgrade_movesTheInstanceIntoItsSuccessor() {
+        same(elderJulc, elderAiken, null, upgrade(HEIR, successorOut(HEIR, IN), 1, -1, ADMIN), true, true);
+        // More lovelace than the instance held is still allocated.
+        same(elderJulc, elderAiken, null, upgrade(HEIR, successorOut(HEIR, IN + 1), 1, -1, ADMIN), true, true);
+        refused(elderJulc, elderAiken, null, upgrade(HEIR, successorOut(HEIR, IN), 1, -1, BOB), "Upgrade: signed_admin");
+        refused(elderJulc, elderAiken, null, upgrade(HEIR, successorOut(HEIR, IN - 1), 1, -1, ADMIN), "Upgrade: allocated");
+        // The successor's token not minted (the output carries it anyway), or minted twice.
+        refused(elderJulc, elderAiken, null, upgrade(HEIR, successorOut(HEIR, IN), 0, -1, ADMIN), "Upgrade: allocated");
+        refused(elderJulc, elderAiken, null, upgrade(HEIR, successorOut(HEIR, IN), 2, -1, ADMIN), "Upgrade: allocated");
+        // The successor's output at another script (holding its token).
+        TxOut elsewhere = successorOut(HEIR, IN);
+        refused(elderJulc, elderAiken, null, upgrade(HEIR, new TxOut(at(ELDER, PRIOR_ID, PlutusData.integer(0), IN).address(),
+                elsewhere.value(), elsewhere.datum(), Optional.empty()), 1, -1, ADMIN), "Upgrade: allocated");
+        // No successor output: fails (unique output), untraced.
+        refused(elderJulc, elderAiken, null, upgrade(HEIR, null, 1, -1, ADMIN), null);
+        // The own token not burned.
+        refused(elderJulc, elderAiken, null, upgrade(HEIR, successorOut(HEIR, IN), 1, 0, ADMIN), "Upgrade: burned");
+        // No successor named yet (empty): nothing can carry its token.
+        refused(elderJulc, elderAiken, null, upgrade(new byte[0], successorOut(HEIR, IN), 1, -1, ADMIN), null);
+    }
+
+    // ------------------------------------------------------------------ Heir: Adopt (Lifecycle 2) and its creation
+
+    static PlutusData heirParams(long needed) {
+        return PlutusData.constr(0, b(ELDER), PlutusData.list(b(K1), b(K2)), i(needed));
+    }
+
+    static PlutusData heirState(byte[] admin, long count, long bonus) {
+        return PlutusData.constr(0, b(admin), i(count), i(bonus));
+    }
+
+    static final byte[] NEW_ID = instanceId(SEED);
+
+    /** Adopt Elder's instance at SEED ({@code prior}), minting Heir's token, burning Elder's ({@code burn}). */
+    static PlutusData adopt(PlutusData redeemer, TxOut prior, long mint, long burn, TxOut out, byte[] signer) {
+        var sb = ScriptContextTestBuilder.minting(new PolicyId(HEIR)).redeemer(redeemer).validRange(window())
+                .signer(new PubKeyHash(signer));
+        if (prior != null) sb.input(new TxInInfo(SEED, prior));
+        Value m = Value.zero();
+        if (mint != 0) m = m.merge(token(HEIR, NEW_ID, mint));
+        if (burn != 0) m = m.merge(token(ELDER, PRIOR_ID, burn));
+        if (!m.isEmpty()) sb.mint(m);
+        if (out != null) sb.output(out);
+        return sb.buildPlutusData();
+    }
+
+    static PlutusData adoptRedeemer(long bonus, byte[] caller) {
+        return PlutusData.constr(2, ref(SEED), i(bonus), ctx(caller, 0, 0));
+    }
+
+    static TxOut prior(PlutusData datum) {
+        return at(ELDER, PRIOR_ID, datum, IN);
+    }
+
+    static TxOut adopted(PlutusData datum, long lovelace) {
+        return at(HEIR, NEW_ID, datum, lovelace);
+    }
+
+    void adoptCase(long needed, PlutusData redeemer, TxOut prior, long mint, long burn, TxOut out, byte[] signer, boolean ok, String trace) {
+        if (ok) same(heirJulc, heirAiken, heirParams(needed), adopt(redeemer, prior, mint, burn, out, signer), true, true);
+        else refused(heirJulc, heirAiken, heirParams(needed), adopt(redeemer, prior, mint, burn, out, signer), trace);
+    }
+
+    @Test
+    void adopt_takesOverAnElderInstance() {
+        TxOut p = prior(elderState(HEIR, 3));
+        TxOut good = adopted(heirState(ADMIN, 3, 5), IN);
+        adoptCase(1, adoptRedeemer(5, ADMIN), p, 1, -1, good, ADMIN, true, null);
+        // The transition's require (the admin adopts) wins over every check.
+        adoptCase(1, adoptRedeemer(5, BOB), p, 1, -1, good, BOB, false, "the admin adopts");
+        adoptCase(1, adoptRedeemer(5, ADMIN), p, 1, 0, good, ADMIN, false, "adopt: priorBurned");
+        adoptCase(1, adoptRedeemer(5, ADMIN), p, 0, -1, good, ADMIN, false, "adopt: mintOk");
+        adoptCase(1, adoptRedeemer(5, ADMIN), p, 1, -1, adopted(heirState(ADMIN, 4, 5), IN), ADMIN, false, "adopt: datumOk");
+        adoptCase(1, adoptRedeemer(5, ADMIN), p, 1, -1, adopted(heirState(ADMIN, 3, 5), IN + 1), ADMIN, false, "adopt: valueOk");
+        // The adopted state's invariant, and the params' quorum (checked as at a creation).
+        adoptCase(1, adoptRedeemer(101, ADMIN), p, 1, -1, adopted(heirState(ADMIN, 3, 101), IN), ADMIN, false, "adopt: invariant_0");
+        adoptCase(3, adoptRedeemer(5, ADMIN), p, 1, -1, good, ADMIN, false, "adopt: paramsQuorum_0");
+        // A prior below the deposit: kept exactly, but refused.
+        adoptCase(1, adoptRedeemer(5, ADMIN), at(ELDER, PRIOR_ID, elderState(HEIR, 3), heirMinAda - 1), 1, -1,
+                adopted(heirState(ADMIN, 3, 5), heirMinAda - 1), ADMIN, false, "adopt: valueOk");
+        // The prior at a wallet (holding Elder's token), or holding a second Elder token.
+        adoptCase(1, adoptRedeemer(5, ADMIN), new TxOut(wallet(ADMIN), p.value(), p.datum(), Optional.empty()), 1, -1, good, ADMIN, false,
+                "adopt: priorOk");
+        adoptCase(1, adoptRedeemer(5, ADMIN), new TxOut(p.address(), p.value().merge(token(ELDER, AikenEvaluationOrderTest.fill(32, 2), 1)),
+                p.datum(), Optional.empty()), 1, -1, good, ADMIN, false, null);
+        // An Elder object (29 bytes), not an instance.
+        adoptCase(1, adoptRedeemer(5, ADMIN), at(ELDER, AikenEvaluationOrderTest.fill(29, 0x4F), elderState(HEIR, 3), IN), 1, 0, good,
+                ADMIN, false, "adopt: priorOk");
+        // No input at the seed; the prior without an inline datum.
+        adoptCase(1, adoptRedeemer(5, ADMIN), null, 1, -1, good, ADMIN, false, null);
+        adoptCase(1, adoptRedeemer(5, ADMIN), new TxOut(p.address(), p.value(), new OutputDatum.NoOutputDatum(), Optional.empty()), 1, -1,
+                good, ADMIN, false, null);
+        // The new output at a staked address.
+        adoptCase(1, adoptRedeemer(5, ADMIN), p, 1, -1, new TxOut(new org.julclang.ledger.Address(good.address().credential(),
+                Optional.of(new org.julclang.ledger.StakingCredential.StakingHash(new org.julclang.ledger.Credential.PubKeyCredential(
+                        new PubKeyHash(ADMIN))))), good.value(), good.datum(), Optional.empty()), ADMIN, false, "adopt: addressOk");
+    }
+
+    @Test
+    void adopt_aMalformedPriorState_isRefusedByBoth() {
+        // Another constructor, a field more or fewer: JuLC's shapeOk is false (or its transition fails reading a field);
+        // Aiken's typed decode fails. Same verdict; the traces may differ (the M3 notes' refuse-more list).
+        for (PlutusData bad : List.of(PlutusData.constr(1, b(ADMIN), b(HEIR), i(3)), PlutusData.constr(0, b(ADMIN), b(HEIR), i(3), i(4)),
+                PlutusData.constr(0, b(ADMIN), b(HEIR)), PlutusData.integer(3))) {
+            same(heirJulc, heirAiken, heirParams(1), adopt(adoptRedeemer(5, ADMIN), prior(bad), 1, -1, adopted(heirState(ADMIN, 3, 5), IN),
+                    ADMIN), false, false);
+        }
+    }
+
+    /** CreateInstance { seed, ctx }: an ordinary creation, whose seed is {@code seedOut}. */
+    static PlutusData create(TxOut seedOut, byte[] caller) {
+        return ScriptContextTestBuilder.minting(new PolicyId(HEIR)).redeemer(PlutusData.constr(0, ref(SEED), ctx(caller, 0, 0)))
+                .validRange(window()).input(new TxInInfo(SEED, seedOut)).mint(token(HEIR, NEW_ID, 1))
+                .output(adopted(heirState(caller, 0, 0), heirMinAda)).signer(new PubKeyHash(caller)).buildPlutusData();
+    }
+
+    @Test
+    void create_neverSpendsAnElder() {
+        TxOut funds = new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(20_000_000)), new OutputDatum.NoOutputDatum(), Optional.empty());
+        same(heirJulc, heirAiken, heirParams(1), create(funds, ADMIN), true, true);
+        // The seed is Elder's state UTxO, or a wallet output holding an Elder token (I41: only Adopt's).
+        refused(heirJulc, heirAiken, heirParams(1), create(prior(elderState(HEIR, 3)), ADMIN), "create: seedNotPrior");
+        refused(heirJulc, heirAiken, heirParams(1), create(new TxOut(wallet(ADMIN), funds.value().merge(token(ELDER, PRIOR_ID, 1)),
+                new OutputDatum.NoOutputDatum(), Optional.empty()), ADMIN), "create: seedNotPrior");
+        // seedNotPrior comes before the params quorum in JuLC's conjunction (both false: the first traced).
+        refused(heirJulc, heirAiken, heirParams(3), create(prior(elderState(HEIR, 3)), ADMIN), "create: seedNotPrior");
+    }
+
+    // ------------------------------------------------------------------ asset-aware (a withdraw handler): Drifter and Settler
+
+    static org.julclang.ledger.Address staked(byte[] script) {
+        var c = new org.julclang.ledger.Credential.ScriptCredential(new org.julclang.ledger.ScriptHash(script));
+        return new org.julclang.ledger.Address(c, Optional.of(new org.julclang.ledger.StakingCredential.StakingHash(c)));
+    }
+
+    static TxOut stakedAt(byte[] script, byte[] name, PlutusData datum, long lovelace) {
+        return new TxOut(staked(script), Value.lovelace(BigInteger.valueOf(lovelace)).merge(token(script, name, 1)),
+                new OutputDatum.OutputDatumInline(datum), Optional.empty());
+    }
+
+    static final PlutusData DRIFTER_PARAMS = PlutusData.constr(0, b(ADMIN), PlutusData.list(b(K1), b(K2)), i(2));
+    static final PlutusData SETTLER_PARAMS = PlutusData.constr(0, b(DRIFTER), PlutusData.list(b(K1), b(K2)), i(2));
+
+    /** Drifter's Upgrade (Calls 1): its instance at OWN into Settler. */
+    static PlutusData drift(TxOut successorOut, long successorMint, long burn, byte[] signer) {
+        PlutusData s = elderState(SETTLER, 3);
+        var sb = ScriptContextTestBuilder.spending(OWN, s).redeemer(PlutusData.constr(1, ctx(ADMIN, 0, IN))).validRange(window())
+                .input(new TxInInfo(OWN, stakedAt(DRIFTER, PRIOR_ID, s, IN))).signer(new PubKeyHash(signer));
+        Value mint = Value.zero();
+        if (successorMint != 0) mint = mint.merge(token(SETTLER, instanceId(OWN), successorMint));
+        if (burn != 0) mint = mint.merge(token(DRIFTER, PRIOR_ID, burn));
+        if (!mint.isEmpty()) sb.mint(mint);
+        if (successorOut != null) sb.output(successorOut);
+        return sb.buildPlutusData();
+    }
+
+    @Test
+    void drifterUpgrade_migratesWithoutASettlement() {
+        PlutusData next = PlutusData.constr(0, b(ADMIN), i(3));
+        TxOut good = stakedAt(SETTLER, instanceId(OWN), next, IN);
+        same(drifterJulc, drifterAiken, DRIFTER_PARAMS, drift(good, 1, -1, ADMIN), true, true);
+        refused(drifterJulc, drifterAiken, DRIFTER_PARAMS, drift(good, 1, -1, BOB), "Upgrade: signed_admin");
+        refused(drifterJulc, drifterAiken, DRIFTER_PARAMS, drift(stakedAt(SETTLER, instanceId(OWN), next, IN - 1), 1, -1, ADMIN),
+                "Upgrade: allocated");
+        refused(drifterJulc, drifterAiken, DRIFTER_PARAMS, drift(good, 0, -1, ADMIN), "Upgrade: allocated");
+        refused(drifterJulc, drifterAiken, DRIFTER_PARAMS, drift(good, 1, 0, ADMIN), "Upgrade: burned");
+        refused(drifterJulc, drifterAiken, DRIFTER_PARAMS, drift(null, 1, -1, ADMIN), null);
+    }
+
+    static final byte[] SETTLED_ID = instanceId(SEED);
+
+    static PlutusData settle(TxOut prior, long burn, TxOut out) {
+        var sb = ScriptContextTestBuilder.minting(new PolicyId(SETTLER)).redeemer(PlutusData.constr(2, ref(SEED))).validRange(window())
+                .signer(new PubKeyHash(ADMIN)).input(new TxInInfo(SEED, prior));
+        Value m = token(SETTLER, SETTLED_ID, 1);
+        if (burn != 0) m = m.merge(token(DRIFTER, PRIOR_ID, burn));
+        return sb.mint(m).output(out).buildPlutusData();
+    }
+
+    @Test
+    void settlerAdopt_atItsStakedAddress() {
+        TxOut prior = stakedAt(DRIFTER, PRIOR_ID, elderState(SETTLER, 3), IN);
+        PlutusData adopted = PlutusData.constr(0, b(ADMIN), i(3));
+        same(settlerJulc, settlerAiken, SETTLER_PARAMS, settle(prior, -1, stakedAt(SETTLER, SETTLED_ID, adopted, IN)), true, true);
+        // Not at the staked state address (stakeSelf).
+        refused(settlerJulc, settlerAiken, SETTLER_PARAMS, settle(prior, -1, at(SETTLER, SETTLED_ID, adopted, IN)), "adopt: addressOk");
+        refused(settlerJulc, settlerAiken, SETTLER_PARAMS, settle(prior, 0, stakedAt(SETTLER, SETTLED_ID, adopted, IN)), "adopt: priorBurned");
+    }
+
+    @Test
+    void settlerCreate_assetAware_neverSpendsADrifter() {
+        TxOut funds = new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(20_000_000)), new OutputDatum.NoOutputDatum(), Optional.empty());
+        java.util.function.Function<TxOut, PlutusData> create = seed -> ScriptContextTestBuilder.minting(new PolicyId(SETTLER))
+                .redeemer(PlutusData.constr(0, ref(SEED), ctx(ADMIN, 0, 0))).validRange(window()).input(new TxInInfo(SEED, seed))
+                .mint(token(SETTLER, SETTLED_ID, 1)).output(stakedAt(SETTLER, SETTLED_ID, PlutusData.constr(0, b(ADMIN), i(0)), settlerMinAda))
+                .signer(new PubKeyHash(ADMIN)).buildPlutusData();
+        same(settlerJulc, settlerAiken, SETTLER_PARAMS, create.apply(funds), true, true);
+        refused(settlerJulc, settlerAiken, SETTLER_PARAMS, create.apply(stakedAt(DRIFTER, PRIOR_ID, elderState(SETTLER, 3), IN)),
+                "create: seedNotPrior");
+    }
+}

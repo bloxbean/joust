@@ -84,9 +84,9 @@ class AikenBindingV2Test {
 
     @Test
     void aReadsRole_needsItsFieldAndContract_andOnlyIt() {
-        refusedToParse(s -> s.replaceFirst("\"role\": \"arg\"}", "\"role\": \"reads\"}"), "reads and contract go with the role reads");
+        refusedToParse(s -> s.replaceFirst("\"role\": \"arg\"}", "\"role\": \"reads\"}"), "reads and contract go with the roles reads and prior");
         refusedToParse(s -> s.replaceFirst("\"role\": \"arg\"}", "\"role\": \"arg\", \"reads\": \"jar\", \"contract\": \"Tips\"}"),
-                "reads and contract go with the role reads");
+                "reads and contract go with the roles reads and prior");
     }
 
     @Test

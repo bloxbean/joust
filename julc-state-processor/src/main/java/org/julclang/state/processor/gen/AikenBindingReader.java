@@ -67,7 +67,9 @@ public final class AikenBindingReader {
             // M3 (/3): the purpose handlers' arguments (ADR-0010); an owned method's instance state (ADR-0003).
             "amount", "cert", "voter", "action", "vote", "proposal", "shared",
             // M3 (/3): a move's destination state (@Into) and an admit's arriving object (ADR-0012).
-            "into", "arriving");
+            "into", "arriving",
+            // M3 (/3): a migrate's previous state (ADR-0011 D4), the spent seed's datum; carries reads and contract like a read.
+            "prior");
     public static final Set<String> RESULT_COMPONENTS = Set.of("state", "payouts", "sends", "mint", "accepted", "deposits", "events");
 
     /** The module files whose hashes a binding records. */
@@ -322,9 +324,9 @@ public final class AikenBindingReader {
             var pm = obj(p, "a parameter in " + what);
             String role = str(pm, "role");
             if (!ROLES.contains(role)) throw new IllegalArgumentException(what + ": the role " + role);
-            boolean reads = role.equals("reads");
+            boolean reads = role.equals("reads") || role.equals("prior");
             if (reads != pm.containsKey("reads") || reads != pm.containsKey("contract")) {
-                throw new IllegalArgumentException(what + ": reads and contract go with the role reads exactly (" + pm.get("java") + ")");
+                throw new IllegalArgumentException(what + ": reads and contract go with the roles reads and prior exactly (" + pm.get("java") + ")");
             }
             out.add(new Param(str(pm, "java"), str(pm, "javaType"), str(pm, "aiken"), str(pm, "type"), role,
                     reads ? str(pm, "reads") : null, reads ? str(pm, "contract") : null));
@@ -438,6 +440,7 @@ public final class AikenBindingReader {
         for (TransitionIR t : c.ownedActions()) check(b, c, t, "ownedAction", true, seen);
         for (TransitionIR t : c.ownedDestroys()) check(b, c, t, "ownedDestroy", true, seen);
         for (ContractIR.PurposeIR pr : c.purposes()) checkPurpose(b, c, pr, seen);
+        if (c.migrate() != null) check(b, c, c.migrate(), "migrate", false, seen);
         for (ViewIR v : c.views()) {
             Method m = b.method(v.method());
             if (m == null || !m.kind().equals("view")) fail(b, "has no view " + v.method());
@@ -763,9 +766,11 @@ public final class AikenBindingReader {
             names.add(PARAMS_PARAM);
             roles.add("params");
         }
+        // A migrate's read is its previous state (role prior, ADR-0011 D4): params, prior, args, ctx.
+        String readRole = t.kind() == TransitionIR.Kind.MIGRATE ? "prior" : "reads";
         for (var rd : t.reads()) {
             names.add(rd.name());
-            roles.add("reads");
+            roles.add(readRole);
         }
         for (ParamIR p : t.params()) {
             names.add(p.name());
@@ -789,7 +794,7 @@ public final class AikenBindingReader {
         }
         int r = 0;
         for (Param p : m.params()) {
-            if (!p.role().equals("reads")) continue;
+            if (!p.role().equals(readRole)) continue;
             var rd = t.reads().get(r++);
             // The binding names the params field (the interface note: "reads": "<params field>"); the IR's path is params.<field>.
             String field = rd.path().startsWith("params.") ? rd.path().substring("params.".length()) : null;
@@ -828,7 +833,7 @@ public final class AikenBindingReader {
                 case "shared", "into" -> stateType(b, c, p, t.method());
                 case "arriving" -> argType(b, p, t.admitsType(), t.method());
                 case "params" -> paramsType(b, c, p, t.method());
-                case "reads" -> { }
+                case "reads", "prior" -> { }
                 case "arg" -> argType(b, p, t.params().get(a++).type(), t.method());
                 case "ctx" -> fixedType(b, p, "Ctx", "Ctx", t.method());
                 case "funds" -> fixedType(b, p, "Funds", "Funds", t.method());

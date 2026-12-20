@@ -1,9 +1,13 @@
 //// The script purposes besides mint and spend (ADR-0010; ADR-0026 M3): what the JuLC validator's purpose entrypoints
 //// decide before they run a handler. The owner of a certificate or a voter (a script credential), and the claimant of
-//// a withdrawal's sends.
+//// a withdrawal's sends. Also migration (ADR-0011 D4): the previous version's seed, its spent output, its successor.
 
+use aiken/builtin
+use aiken/collection/dict
+use aiken/collection/list
 use aiken/crypto
-use cardano/address.{Credential, Script, VerificationKey}
+use cardano/address.{Address, Credential, Script, VerificationKey}
+use cardano/assets
 use cardano/certificate.{
   Certificate, DelegateCredential, RegisterAndDelegateCredential,
   RegisterCredential, RegisterDelegateRepresentative,
@@ -12,7 +16,8 @@ use cardano/certificate.{
 use cardano/governance.{
   ConstitutionalCommitteeMember, DelegateRepresentative, StakePool, Voter,
 }
-use cardano/transaction.{OutputReference}
+use cardano/transaction.{Input, NoDatum, Output, OutputReference, Transaction}
+use joust/instance
 
 /// A script credential's hash; a key fails.
 ///
@@ -60,6 +65,78 @@ pub fn reward_ref(h: ByteArray) -> OutputReference {
   OutputReference { transaction_id: crypto.blake2b_256(h), output_index: -1 }
 }
 
+// ------------------------------------------------------------------------------------------------ migration (I41)
+
+/// The output spent at `ref` (the last input there, as the JuLC loop keeps it); fails when no input is at `ref`.
+///
+/// JuLC twin: ValidatorGenerator's `spentOutput(inputs, ref)`.
+pub fn spent_output(inputs: List<Input>, ref: OutputReference) -> Output {
+  expect Some(output) = list.foldl(
+    inputs,
+    None,
+    fn(i, hit) {
+      if i.output_reference == ref {
+        Some(i.output)
+      } else {
+        hit
+      }
+    },
+  )
+  output
+}
+
+/// Whether the input at `seed` is the previous version's: at its script address, or holding a token of it (the last
+/// input at `seed`, as the JuLC loop decides; False when there is none).
+///
+/// JuLC twin: ValidatorGenerator's `seedOfPrevious(inputs, seed, previous)`.
+pub fn seed_of_previous(
+  inputs: List<Input>,
+  seed: OutputReference,
+  previous: ByteArray,
+) -> Bool {
+  list.foldl(
+    inputs,
+    False,
+    fn(i, hit) {
+      if i.output_reference == seed {
+        or {
+          i.output.address.payment_credential == Script(previous),
+          !dict.is_empty(assets.tokens(i.output.value, previous)),
+        }
+      } else {
+        hit
+      }
+    },
+  )
+}
+
+/// The number of fields of a constructor's data; fails on other data.
+///
+/// JuLC twin: ValidatorGenerator's `fieldCount(d)` (`Builtins.constrFields`).
+pub fn field_count(d: Data) -> Int {
+  list.length(builtin.snd_pair(builtin.un_constr_data(d)))
+}
+
+/// A migrating destroy's allocation (I41): the successor policy mints `blake2b_256(own input)` (one token), whose single
+/// output is at the successor's script and holds at least `kept` lovelace. Fails, rather than answering False, unless
+/// exactly one output carries the successor's token, as the JuLC locals do.
+///
+/// JuLC twin: ValidatorGenerator's `migrationAllocated(t)` (its `allocated`).
+pub fn migrated(
+  self: Transaction,
+  own_ref: OutputReference,
+  successor: ByteArray,
+  kept: Int,
+) -> Bool {
+  let successor_id = instance.token_name(own_ref)
+  let next = instance.unique_output_with(self.outputs, successor, successor_id)
+  and {
+    assets.quantity_of(self.mint, successor, successor_id) == 1,
+    next.address.payment_credential == Script(successor),
+    assets.lovelace_of(next.value) >= kept,
+  }
+}
+
 // ------------------------------------------------------------------------------------------------ tests
 
 const s = #"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -83,4 +160,57 @@ test a_stake_pool_voter_has_no_owner() fail {
 
 test reward_ref_has_index_minus_one() {
   reward_ref(s).output_index == -1
+}
+
+const prev = #"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+const seed_ref =
+  OutputReference {
+    transaction_id: #"0000000000000000000000000000000000000000000000000000000000000000",
+    output_index: 1,
+  }
+
+fn at(credential: Credential, value: assets.Value) -> Input {
+  Input {
+    output_reference: seed_ref,
+    output: Output {
+      address: Address {
+        payment_credential: credential,
+        stake_credential: None,
+      },
+      value,
+      datum: NoDatum,
+      reference_script: None,
+    },
+  }
+}
+
+test spent_output_finds_the_input() {
+  let i = at(Script(prev), assets.from_lovelace(5))
+  spent_output([i], seed_ref) == i.output
+}
+
+test spent_output_fails_without_it() fail {
+  spent_output([], seed_ref) == at(Script(prev), assets.zero).output || True
+}
+
+test seed_of_previous_by_address_or_token() {
+  and {
+    seed_of_previous([at(Script(prev), assets.zero)], seed_ref, prev),
+    seed_of_previous(
+      [at(VerificationKey(s), assets.from_asset(prev, "x", 1))],
+      seed_ref,
+      prev,
+    ),
+    !seed_of_previous([at(VerificationKey(s), assets.zero)], seed_ref, prev),
+    !seed_of_previous([], seed_ref, prev),
+  }
+}
+
+test field_count_counts_fields() {
+  field_count(builtin.constr_data(0, [builtin.i_data(1), builtin.i_data(2)])) == 2
+}
+
+test migrated_needs_the_successor_output() fail {
+  migrated(transaction.placeholder, seed_ref, prev, 0) || True
 }
