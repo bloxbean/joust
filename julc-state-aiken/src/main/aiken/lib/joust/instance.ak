@@ -190,6 +190,22 @@ pub fn unique_output_with(
   output
 }
 
+/// The hash of `address`'s payment credential, whichever its kind: a key credential (constructor 0) or a script credential
+/// (1) has its hash decoded; any other constructor fails, and so does a hash that is not a byte string. The spend handler
+/// takes the contract's policy from its own input this way.
+///
+/// JuLC twin: `AddressLib.credentialHash(address)` (a switch over both credential kinds, each case decoding the hash).
+pub fn credential_hash(address: Address) -> ByteArray {
+  let credential: Data = address.payment_credential
+  let c = builtin.un_constr_data(credential)
+  let tag = builtin.fst_pair(c)
+  if tag == 0 || tag == 1 {
+    builtin.un_b_data(builtin.head_list(builtin.snd_pair(c)))
+  } else {
+    fail
+  }
+}
+
 /// This script's payment credential and no stake credential: one address for all instances (I12).
 ///
 /// JuLC twin: ValidatorGenerator's `isStateAddress(address, policy)` (without `stakeSelf`).
@@ -623,4 +639,18 @@ test by_key_quantity_decodes_the_matching_quantity() fail {
     [Pair(builtin.b_data(#"01"), builtin.b_data(#"00"))],
     builtin.b_data(#"01"),
   ) == 0 || True
+}
+
+test credential_hash_takes_either_kind() {
+  and {
+    credential_hash(
+      Address { payment_credential: Script(policy), stake_credential: None },
+    ) == policy,
+    credential_hash(
+      Address {
+        payment_credential: VerificationKey(key),
+        stake_credential: None,
+      },
+    ) == key,
+  }
 }
