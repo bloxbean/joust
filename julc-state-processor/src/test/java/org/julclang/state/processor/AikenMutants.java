@@ -134,6 +134,41 @@ final class AikenMutants {
     }
 
     /**
+     * A contract-masked DEAD check (coordinator, Guild's invariants): the contract code that masks it, mutated by
+     * {@code library} in the module at {@code libPath} (project-relative), in both builds. (a) With the check intact, the
+     * validator refuses every vector; (b) with the points of {@code group} dropped, it accepts every vector. That pair is
+     * the check's kill: it catches exactly the change of contract code it is there for.
+     */
+    static void assertMaskBroken(AikenBackendEndToEndTest.Built b, String contract, boolean traces, Set<String> group, String libPath,
+                                 java.util.function.UnaryOperator<String> library, List<Vector> vectors) throws Exception {
+        assertTrue(!vectors.isEmpty(), contract + ": no vectors for " + group);
+        ContractIR ir = AikenTestSupport.irs(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java()))).get(contract);
+        var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken." + contract))));
+        var base = AikenValidatorGenerator.mutant(ir, binding, traces, -1);
+        var indices = new java.util.TreeSet<Integer>();
+        for (String g : group) {
+            int i = base.points().indexOf(g);
+            assertTrue(i >= 0 && base.points().lastIndexOf(g) == i, contract + ": no single mutation point " + g);
+            indices.add(i);
+        }
+        Path copy = AikenTestSupport.tempDir("joust-aiken-mask-");
+        AikenEvaluationOrderTest.copyTree(b.project(), copy);
+        Path lib = copy.resolve(libPath);
+        String text = Files.readString(lib);
+        String edited = library.apply(text);
+        assertTrue(!edited.equals(text), contract + ": the contract-code mutation for " + group + " changes nothing");
+        Files.writeString(lib, edited);
+        Program intact = build(copy);
+        var m = AikenValidatorGenerator.mutant(ir, binding, traces, indices);
+        Files.writeString(copy.resolve(m.output().path()), m.output().source());
+        Program dropped = build(copy);
+        for (Vector v : vectors) {
+            assertTrue(!eval(intact, v), contract + ": with the contract code mutated, the validator must refuse (" + group + ")");
+            assertTrue(eval(dropped, v), contract + ": with " + group + " dropped too, the validator must accept");
+        }
+    }
+
+    /**
      * The statement mutation that masks underInstance (DEAD): {@code objects.shared_state} on an owned init's instance,
      * replaced by its loop without the 32-byte failure (the first reference input holding the token at the state address).
      * Mutant id: {@code statement:<arm>: objects.shared_state lenient}.

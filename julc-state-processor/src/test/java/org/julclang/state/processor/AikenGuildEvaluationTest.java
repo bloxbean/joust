@@ -59,14 +59,48 @@ class AikenGuildEvaluationTest {
 
     static AikenBackendEndToEndTest.Built built;
 
-    /** D10: every generated conjunct of Guild's validator is killed by a vector here, but the open ones (d10-pending.txt). */
+    /** D10: every generated conjunct of Guild's validator is killed by a vector here, but the listed DEAD/equivalent ones. */
     @AfterAll
     static void noSurvivingMutant() throws Exception {
         var dead = java.util.Set.of("mint:Recruit: builtin.length_of_bytearray(r__instance) == 32",
                 "mint:Forge: builtin.length_of_bytearray(r__instance) == 32");
-        var listed = new java.util.HashSet<>(AikenMutants.pending("guild"));
-        listed.addAll(dead);
+        var listed = new java.util.HashSet<>(dead);
+        listed.addAll(java.util.Set.of(
+                // DEAD (contract-masked; coordinator's class): an invariant no context can falsify while the contract code
+                // stands. Recruit returns Hero(caller, 1) (level above 0); forge requires power 1..10 (at most 100);
+                // transfer requires level 2 or more and keeps it (above 0). Boundary vectors: recruitAndForge_eachCheckAlone
+                // (forge 10 accepted, 11 refused by the require), movesAndAdmits_eachCheckAlone (level 2 moves, 1 refused).
+                // Kill: the mask broken in transitions.ak, with the conjunct refusing and without it accepting (below).
+                "mint:Recruit: ok__2",
+                "mint:Forge: ok__2",
+                "spend:Transfer: ok__2",
+                // Equivalent: retire/scrap return Payouts.of(owner, ctx.balance()), whose total is ctx.balance(); ctxOk
+                // already requires balance == in_lovelace (and received 0, not payable), so allocated holds whenever ctxOk
+                // does. Its group with ctxOk is killed below.
+                "spend:Retire: payout.total(payouts) == in_lovelace + ctx.received",
+                "spend:Scrap: payout.total(payouts) == in_lovelace + ctx.received"));
         AikenMutants.assertNoSurvivor(built, "Guild", true, AikenMutants.vectors(aiken), p -> true, listed);
+        // The contract-masked invariants: each mask broken in the transitions module (recruit makes level 0; forge drops
+        // its power bound; transfer drops its level-2 require), (a) refused with the conjunct, (b) accepted without it.
+        String lib = "lib/t/aiken/guild/transitions.ak";
+        Value one = AikenOwnedEvaluationTest.token(POLICY, heroId, 1);
+        AikenMutants.assertMaskBroken(built, "Guild", true, java.util.Set.of("mint:Recruit: ok__2"), lib,
+                t -> t.replace("Hero { owner: ctx.caller, level: 1 }", "Hero { owner: ctx.caller, level: 0 }"),
+                List.of(new AikenMutants.Vector(null, make(PlutusData.constr(2, ref(SEED), b(GUILD_A), ctx(ALICE, 0, 0)), true, one,
+                        at(heroId, hero(GUILD_A, ALICE, 0), minAda), ALICE))));
+        AikenMutants.assertMaskBroken(built, "Guild", true, java.util.Set.of("mint:Forge: ok__2"), lib,
+                t -> t.replace("power > 0 && power <= 10,", "power > 0,"),
+                List.of(new AikenMutants.Vector(null, make(PlutusData.constr(3, ref(SEED), b(GUILD_A), i(101), ctx(ALICE, 0, 0)), true, one,
+                        at(heroId, item(GUILD_A, ALICE, 101), minAda), ALICE))));
+        AikenMutants.assertMaskBroken(built, "Guild", true, java.util.Set.of("spend:Transfer: ok__2"), lib,
+                t -> t.replace("      s__.level >= 2,\n", "      True,\n"),
+                List.of(new AikenMutants.Vector(null, moveWith(true, transfer(GUILD_B), admit(heroId), hero(GUILD_A, ALICE, 0),
+                        at(heroId, hero(GUILD_B, ALICE, 0), minAda), GUILD_B, guild(true, 0, 2), at(GUILD_B, guild(true, 1, 2), minAda), ALICE, true))));
+        for (String arm : List.of("Retire", "Scrap")) {
+            AikenMutants.assertGroupKilled(built, "Guild", true, AikenMutants.vectors(aiken), java.util.Set.of(
+                    "spend:" + arm + ": payout.total(payouts) == in_lovelace + ctx.received",
+                    "spend:" + arm + ": context.verify(ctx, self, in_lovelace, False, max_validity_ms)"));
+        }
         // underInstance is DEAD (pr-notes): its group, both checks removed and objects.shared_state made lenient on the id's
         // length (statement:mint:Recruit/Forge: objects.shared_state lenient), is killed by a verdict on a boundary vector.
         AikenMutants.assertGroupKilled(built, "Guild", true, AikenMutants.vectors(aiken), dead, AikenMutants::lenientSharedState);
@@ -271,6 +305,217 @@ class AikenGuildEvaluationTest {
                 // JuLC's verdict: guild B's side reads no reference input (no @Shared state there), so both accept that one.
                 same(probe, ValidatorTest.evaluate(julc, probe).isSuccess());
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ D10: each check alone
+
+    static final TxOutRef CSEED = new TxOutRef(new TxId(AikenEvaluationOrderTest.fill(32, 0x5D)), BigInteger.ZERO);
+
+    static PlutusData ctxAt(byte[] caller, long received, long balance, boolean off) {
+        return off ? AikenOwnedEvaluationTest.ctxOff(caller, received, balance) : ctx(caller, received, balance);
+    }
+
+    /** CreateInstance (Lifecycle 0): the seed, the minimum level, the ctx; the output and mint as given. */
+    static PlutusData createInstance(boolean seeded, Value mint, TxOut out, byte[] signer, PlutusData minLevel, PlutusData ctx) {
+        var sb = ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(PlutusData.constr(0, ref(CSEED), minLevel, ctx)).validRange(window());
+        if (seeded) {
+            sb.input(new TxInInfo(CSEED, new TxOut(wallet(MASTER), Value.lovelace(BigInteger.valueOf(20_000_000)), new OutputDatum.NoOutputDatum(),
+                    Optional.empty())));
+        }
+        if (mint != null) sb.mint(mint);
+        if (out != null) sb.output(out);
+        if (signer != null) sb.signer(new PubKeyHash(signer));
+        return sb.buildPlutusData();
+    }
+
+    @Test
+    void createInstance_andBurn_eachCheckAlone() {
+        byte[] id = AikenMigrationEvaluationTest.instanceId(CSEED);
+        Value one = AikenOwnedEvaluationTest.token(POLICY, id, 1);
+        TxOut out = at(id, guild(true, 0, 2), minAda);
+        PlutusData c = ctx(MASTER, 0, 0);
+        same(createInstance(true, one, out, MASTER, i(2), c), true);
+        refused(createInstance(false, one, out, MASTER, i(2), c), "create: seedSpent");
+        refused(createInstance(true, one.merge(AikenOwnedEvaluationTest.token(POLICY, new byte[] {0x01}, 1)), out, MASTER, i(2), c), "create: mintOk");
+        refused(createInstance(true, one, new TxOut(wallet(MASTER), out.value(), out.datum(), Optional.empty()), MASTER, i(2), c), "create: shapeOk");
+        refused(createInstance(true, one, new TxOut(out.address(), out.value(), out.datum(),
+                Optional.of(new org.julclang.ledger.ScriptHash(AikenEvaluationOrderTest.fill(28, 0x99)))), MASTER, i(2), c), "create: shapeOk");
+        refused(createInstance(true, one, out, MASTER, i(2), ctxAt(MASTER, 0, 0, true)), "create: ctxOk");
+        refused(createInstance(true, one, out, ALICE, i(2), c), "create: ctxOk");
+        refused(createInstance(true, one, at(id, guild(true, 0, 3), minAda), MASTER, i(2), c), "create: datumOk");
+        refused(createInstance(true, one, at(id, guild(true, 0, 2), minAda + 1), MASTER, i(2), c), "create: valueOk");
+        // A minimum level whose state is over maxDatumBytes (160): datumFits alone.
+        BigInteger huge = BigInteger.ONE.shiftLeft(8 * 200);
+        TxOut big = at(id, PlutusData.constr(0, b(MASTER), PlutusData.constr(1), i(0), PlutusData.integer(huge)), minAda);
+        refused(createInstance(true, one, big, MASTER, PlutusData.integer(huge), c), "create: datumOk");
+        // The burn: only the instance's own tokens, burned.
+        same(ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(PlutusData.constr(1))
+                .mint(AikenOwnedEvaluationTest.token(POLICY, id, -1)).buildPlutusData(), true);
+        refused(ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(PlutusData.constr(1))
+                .mint(AikenOwnedEvaluationTest.token(POLICY, id, 1)).buildPlutusData(), null);
+    }
+
+    /** Recruit (2) or Forge (3) under guild A, every part editable. */
+    static PlutusData make(PlutusData redeemer, boolean seeded, Value mint, TxOut out, byte[] signer) {
+        var sb = ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(redeemer).validRange(window())
+                .referenceInput(new TxInInfo(A_REF, at(GUILD_A, guild(true, 0, 1), minAda)));
+        if (seeded) {
+            sb.input(new TxInInfo(SEED, new TxOut(wallet(ALICE), Value.lovelace(BigInteger.valueOf(20_000_000)), new OutputDatum.NoOutputDatum(),
+                    Optional.empty())));
+        }
+        if (mint != null) sb.mint(mint);
+        if (out != null) sb.output(out);
+        if (signer != null) sb.signer(new PubKeyHash(signer));
+        return sb.buildPlutusData();
+    }
+
+    @Test
+    void recruitAndForge_eachCheckAlone() {
+        Value one = AikenOwnedEvaluationTest.token(POLICY, heroId, 1);
+        for (boolean hero : new boolean[] {true, false}) {
+            String arm = hero ? "createRecruit" : "createForge";
+            java.util.function.Function<PlutusData, PlutusData> r = cx -> hero ? PlutusData.constr(2, ref(SEED), b(GUILD_A), cx)
+                    : PlutusData.constr(3, ref(SEED), b(GUILD_A), i(7), cx);
+            PlutusData datum = hero ? hero(GUILD_A, ALICE, 1) : item(GUILD_A, ALICE, 7);
+            PlutusData c = ctx(ALICE, 0, 0);
+            TxOut out = at(heroId, datum, minAda);
+            same(make(r.apply(c), true, one, out, ALICE), true);
+            refused(make(r.apply(c), false, one, out, ALICE), arm + ": seedSpent");
+            refused(make(r.apply(c), true, one.merge(AikenOwnedEvaluationTest.token(POLICY, new byte[] {0x02}, 1)), out, ALICE), arm + ": mintOk");
+            refused(make(r.apply(c), true, one, new TxOut(wallet(ALICE), out.value(), out.datum(), Optional.empty()), ALICE), arm + ": shapeOk");
+            refused(make(r.apply(c), true, one, out, BOB), arm + ": ctxOk");
+            refused(make(r.apply(ctxAt(ALICE, 0, 0, true)), true, one, out, ALICE), arm + ": ctxOk");
+            refused(make(r.apply(c), true, one, at(heroId, hero ? hero(GUILD_A, BOB, 1) : item(GUILD_A, BOB, 7), minAda), ALICE), arm + ": datumOk");
+            refused(make(r.apply(c), true, one, at(heroId, datum, minAda + 1), ALICE), arm + ": valueOk");
+        }
+        // Forge's require bounds the power at 10, so the item's invariant (at most 100) holds whenever forge returns: the
+        // boundary, 10 accepted and 11 refused by the require (DEAD-tautology, noSurvivingMutant).
+        same(make(PlutusData.constr(3, ref(SEED), b(GUILD_A), i(10), ctx(ALICE, 0, 0)), true, one, at(heroId, item(GUILD_A, ALICE, 10), minAda),
+                ALICE), true);
+        refused(make(PlutusData.constr(3, ref(SEED), b(GUILD_A), i(11), ctx(ALICE, 0, 0)), true, one, at(heroId, item(GUILD_A, ALICE, 11), minAda),
+                ALICE), "a new item has power 1 to 10");
+    }
+
+    /** Spends {@code held} (at OBJ_REF, the object token {@code heroId}, {@code in} lovelace) with {@code call}. */
+    static PlutusData spendHeld(PlutusData call, PlutusData held, long in, List<TxOut> outs, byte[] signer, Value mint) {
+        var sb = ScriptContextTestBuilder.spending(OBJ_REF, held).redeemer(call).validRange(window())
+                .input(new TxInInfo(OBJ_REF, at(heroId, held, in)));
+        for (TxOut o : outs) sb.output(o);
+        if (signer != null) sb.signer(new PubKeyHash(signer));
+        if (mint != null) sb.mint(mint);
+        return sb.buildPlutusData();
+    }
+
+    /** Spends guild A's state (the instance, minAda) with {@code call}. */
+    static PlutusData spendGuild(PlutusData call, PlutusData state, TxOut out, byte[] signer) {
+        var sb = ScriptContextTestBuilder.spending(A_REF, state).redeemer(call).validRange(window())
+                .input(new TxInInfo(A_REF, at(GUILD_A, state, minAda))).output(out);
+        if (signer != null) sb.signer(new PubKeyHash(signer));
+        return sb.buildPlutusData();
+    }
+
+    @Test
+    void setOpen_levelUp_andEnchant_eachCheckAlone() {
+        same(spendGuild(PlutusData.constr(0, PlutusData.constr(0)), guild(true, 0, 1), at(GUILD_A, guild(false, 0, 1), minAda), MASTER), true);
+        refused(spendGuild(PlutusData.constr(0, PlutusData.constr(0)), guild(true, 0, 1), at(GUILD_A, guild(false, 0, 1), minAda), ALICE),
+                "SetOpen: signed_master");
+        refused(spendGuild(PlutusData.constr(0, PlutusData.constr(0)), guild(true, 0, 1), at(GUILD_A, guild(true, 0, 1), minAda), MASTER),
+                "SetOpen: continues");
+        // LevelUp: the continuing hero, and its invariant alone (a hero held at level -5 continues at -4).
+        refused(spendHeld(PlutusData.constr(3), hero(GUILD_A, ALICE, 1), minAda, List.of(at(heroId, hero(GUILD_A, ALICE, 3), minAda)), ALICE, null),
+                "LevelUp: continues");
+        refused(spendHeld(PlutusData.constr(3), hero(GUILD_A, ALICE, -5), minAda, List.of(at(heroId, hero(GUILD_A, ALICE, -4), minAda)), ALICE, null),
+                "LevelUp: invariant_0");
+        // Enchant: the owner's signature and the continuing item.
+        refused(spendHeld(PlutusData.constr(5, i(3)), item(GUILD_A, ALICE, 7), minAda, List.of(at(heroId, item(GUILD_A, ALICE, 10), minAda)), BOB, null),
+                "Enchant: signed_owner");
+        refused(spendHeld(PlutusData.constr(5, i(3)), item(GUILD_A, ALICE, 7), minAda, List.of(at(heroId, item(GUILD_A, ALICE, 9), minAda)), ALICE, null),
+                "Enchant: continues");
+    }
+
+    /** The object (in guild A, {@code objIn}) moves to guild B (admitting it), every part editable. */
+    static PlutusData moveWith(boolean objSide, PlutusData move, PlutusData admit, PlutusData objIn, TxOut objOut, byte[] bName, PlutusData bIn,
+                               TxOut bOut, byte[] signer, boolean withSource) {
+        var sb = (objSide ? ScriptContextTestBuilder.spending(OBJ_REF, objIn).redeemer(move)
+                : ScriptContextTestBuilder.spending(B_REF, bIn).redeemer(admit)).validRange(window())
+                .input(new TxInInfo(OBJ_REF, at(heroId, objIn, minAda)))
+                .input(new TxInInfo(B_REF, at(bName, bIn, minAda)))
+                .output(objOut).output(bOut).signer(new PubKeyHash(signer));
+        if (objSide) sb.redeemerEntry(new ScriptPurpose.Spending(B_REF), admit);
+        else sb.redeemerEntry(new ScriptPurpose.Spending(OBJ_REF), move);
+        if (withSource) sb.referenceInput(new TxInInfo(A_REF, at(GUILD_A, guild(true, 0, 1), minAda)));
+        return sb.buildPlutusData();
+    }
+
+    @Test
+    void movesAndAdmits_eachCheckAlone() {
+        PlutusData heroIn = hero(GUILD_A, ALICE, 3);
+        TxOut heroOut = at(heroId, hero(GUILD_B, ALICE, 3), minAda);
+        PlutusData bIn = guild(true, 0, 2);
+        TxOut bOut = at(GUILD_B, guild(true, 1, 2), minAda);
+        PlutusData tr = transfer(GUILD_B), ad = admit(heroId);
+        same(moveWith(true, tr, ad, heroIn, heroOut, GUILD_B, bIn, bOut, ALICE, true), true);
+        // A hero owned by BOB, moved by the caller ALICE (who signs): only signed_owner refuses.
+        refused(moveWith(true, tr, ad, hero(GUILD_A, BOB, 3), at(heroId, hero(GUILD_B, BOB, 3), minAda), GUILD_B, bIn, bOut, ALICE, true),
+                "Transfer: signed_owner");
+        refused(moveWith(true, PlutusData.constr(4, b(GUILD_B), ctxAt(ALICE, 0, 0, true)), ad, heroIn, heroOut, GUILD_B, bIn, bOut, ALICE, true),
+                "Transfer: ctxOk");
+        // Into the hero's own guild, which admits it in the same transaction: only intoOk refuses.
+        refused(moveWith(true, transfer(GUILD_A), ad, heroIn, at(heroId, hero(GUILD_A, ALICE, 3), minAda), GUILD_A, bIn,
+                at(GUILD_A, guild(true, 1, 2), minAda), ALICE, true), "Transfer: intoOk");
+        // Guild B's side: its ctx, and the continuing guild.
+        refused(moveWith(false, tr, PlutusData.constr(1, b(heroId), ctxAt(ALICE, 0, 0, true)), heroIn, heroOut, GUILD_B, bIn, bOut, ALICE, true),
+                "Admit: ctxOk");
+        refused(moveWith(false, tr, ad, heroIn, heroOut, GUILD_B, bIn, at(GUILD_B, guild(true, 2, 2), minAda), ALICE, true), "Admit: continues");
+        // Items: carry + admitItem.
+        PlutusData itemIn = item(GUILD_A, ALICE, 7);
+        TxOut itemOut = at(heroId, item(GUILD_B, ALICE, 7), minAda);
+        TxOut bSame = at(GUILD_B, bIn, minAda);
+        PlutusData carry = PlutusData.constr(6, b(GUILD_B), ctx(ALICE, 0, 0)), adItem = PlutusData.constr(2, b(heroId), ctx(ALICE, 0, 0));
+        same(moveWith(true, carry, adItem, itemIn, itemOut, GUILD_B, bIn, bSame, ALICE, false), true);
+        same(moveWith(false, carry, adItem, itemIn, itemOut, GUILD_B, bIn, bSame, ALICE, false), true);
+        refused(moveWith(true, carry, adItem, item(GUILD_A, BOB, 7), at(heroId, item(GUILD_B, BOB, 7), minAda), GUILD_B, bIn, bSame, ALICE, false),
+                "Carry: signed_owner");
+        refused(moveWith(true, PlutusData.constr(6, b(GUILD_B), ctxAt(ALICE, 0, 0, true)), adItem, itemIn, itemOut, GUILD_B, bIn, bSame, ALICE, false),
+                "Carry: ctxOk");
+        refused(moveWith(true, PlutusData.constr(6, b(GUILD_A), ctx(ALICE, 0, 0)), adItem, itemIn, at(heroId, item(GUILD_A, ALICE, 7), minAda), GUILD_A,
+                bIn, at(GUILD_A, bIn, minAda), ALICE, false), "Carry: intoOk");
+        refused(moveWith(true, carry, adItem, itemIn, at(heroId, item(GUILD_A, ALICE, 7), minAda), GUILD_B, bIn, bSame, ALICE, false),
+                "Carry: continues");
+        // The item's invariant alone: an item held at power 150 carried unchanged.
+        refused(moveWith(true, carry, adItem, item(GUILD_A, ALICE, 150), at(heroId, item(GUILD_B, ALICE, 150), minAda), GUILD_B, bIn, bSame, ALICE,
+                false), "Carry: invariant_0");
+        refused(moveWith(false, carry, PlutusData.constr(2, b(heroId), ctxAt(ALICE, 0, 0, true)), itemIn, itemOut, GUILD_B, bIn, bSame, ALICE, false),
+                "AdmitItem: ctxOk");
+        refused(moveWith(false, PlutusData.constr(6, b(GUILD_A), ctx(ALICE, 0, 0)), adItem, itemIn, itemOut, GUILD_B, bIn, bSame, ALICE, false),
+                "AdmitItem: arrives");
+        refused(moveWith(false, carry, adItem, itemIn, itemOut, GUILD_B, bIn, at(GUILD_B, guild(false, 0, 2), minAda), ALICE, false),
+                "AdmitItem: continues");
+        // Transfer's require (level 2 at least) keeps the hero's invariant (level above 0): the boundary, level 2 moves and
+        // level 1 is refused by the require (DEAD-tautology, noSurvivingMutant).
+        same(moveWith(true, tr, ad, hero(GUILD_A, ALICE, 2), at(heroId, hero(GUILD_B, ALICE, 2), minAda), GUILD_B, bIn, bOut, ALICE, true), true);
+    }
+
+    @Test
+    void retireAndScrap_eachCheckAlone() {
+        long in = minAda + 2_000_000;
+        Value burn = AikenOwnedEvaluationTest.token(POLICY, heroId, -1);
+        for (boolean hero : new boolean[] {true, false}) {
+            String arm = hero ? "Retire" : "Scrap";
+            int call = hero ? 7 : 8;
+            PlutusData held = hero ? hero(GUILD_A, ALICE, 3) : item(GUILD_A, ALICE, 7);
+            TxOut pay = new TxOut(wallet(ALICE), Value.lovelace(BigInteger.valueOf(in)), new OutputDatum.OutputDatumInline(ref(OBJ_REF)), Optional.empty());
+            same(spendHeld(PlutusData.constr(call, ctx(ALICE, 0, in)), held, in, List.of(pay), ALICE, burn), true);
+            refused(spendHeld(PlutusData.constr(call, ctx(BOB, 0, in)), held, in, List.of(pay), BOB, burn), arm + ": signed_owner");
+            refused(spendHeld(PlutusData.constr(call, ctxAt(ALICE, 0, in, true)), held, in, List.of(pay), ALICE, burn), arm + ": ctxOk");
+            refused(spendHeld(PlutusData.constr(call, ctx(ALICE, 0, in)), held, in, List.of(pay), ALICE, null), arm + ": burned");
+            refused(spendHeld(PlutusData.constr(call, ctx(ALICE, 0, in)), held, in, List.of(), ALICE, burn), arm + ": paid");
+            // Another balance in the ctx, paid in full: ctxOk and allocated both false, the rest true (allocated's group with
+            // ctxOk, noSurvivingMutant).
+            TxOut less = new TxOut(wallet(ALICE), Value.lovelace(BigInteger.valueOf(in - 1)), new OutputDatum.OutputDatumInline(ref(OBJ_REF)),
+                    Optional.empty());
+            refused(spendHeld(PlutusData.constr(call, ctx(ALICE, 0, in - 1)), held, in, List.of(less), ALICE, burn), arm + ": ctxOk");
         }
     }
 }
