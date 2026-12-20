@@ -135,6 +135,22 @@ final class D10Lists {
                     "Probe require \"#pay:spend4.1\"",
                     "payout.paid: p.lovelace > 0"),
                     "r6 rule 3: the pay pair on a path with no Ctx coupling (Probe.take, the amount from the redeemer): take(-1) is accepted with both gone, refused with either one (ProbeAikenTest.aNegativePayout_isRefusedByThePayPair)"),
+            new D10.Group("pay-Pledges-1", "M1", "Pledges", List.of(
+                    "Pledges require \"#pay:spend3.1\"",
+                    "payout.paid: p.lovelace > 0"),
+                    "r6 rule 3 (#234 final pass D42): Pledges.distribute: a share paid a negative part is refused by #pay:spend3.1 alone and by payout.paid's positive-amount check alone (the Aiken mutant's trace, Distribute: paid), and accepted with both gone"),
+            new D10.Group("pay-Pledges-2", "M1", "Pledges", List.of(
+                    "Pledges require \"#pay:spend3.2\"",
+                    "payout.paid: p.lovelace > 0"),
+                    "r6 rule 3 (#234 final pass D42): Pledges.distribute: a negative remainder is refused by #pay:spend3.2 alone and by payout.paid's positive-amount check alone (Distribute: paid), and accepted with both gone"),
+            new D10.Group("pay-Vectors", "M1", "Vectors", List.of(
+                    "Vectors require \"#pay:spend4.1\"",
+                    "payout.paid: p.lovelace > 0"),
+                    "r6 rule 3 (#234 final pass D42): Vectors.give(-1), its continuing output keeping the lovelace owed (M1RefusalsAikenTest.vectors_aNegativePayout_isRefused): refused by #pay:spend4.1 alone and by payout.paid's positive-amount check alone, and accepted with both gone"),
+            new D10.Group("pay-Branches", "M1", "Branches", List.of(
+                    "Branches require \"#pay:spend0.4\"",
+                    "payout.paid: p.lovelace > 0"),
+                    "r6 rule 3 (#234 final pass D42): Branches.settle(to, -1), its continuing output keeping the 1 ADA owed (M1RefusalsAikenTest.branches_aNegativePayout_isRefused): refused by #pay:spend0.4 alone and by payout.paid's positive-amount check alone, and accepted with both gone"),
             new D10.Group("bound-after-Vault", "M1", "Vault", List.of(
                     "context.starts_at: is_finite(c)",
                     "context.starts_at_or_after: is_finite(c)"),

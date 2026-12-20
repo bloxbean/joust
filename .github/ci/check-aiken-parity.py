@@ -15,8 +15,10 @@ support-library unit test reported apart; every group mutant killed by a verdict
 of a check not killed by a verdict, a stale entry or exemption, a group not killed).
 
 ADR-0026 D10 rule 8 (r6, the raw-context differential): the run's "raw:" line is there, with edited contexts on every
-list a helper reads (RAW_LISTS), none accepted by the Aiken validator alone and no RAW PROBLEM; with --leg, the same for
-the four-way leg's line. Rule 9 (the static reader allow-list): its line is there with no problem.
+list a helper reads (RAW_LISTS), none accepted by the Aiken validator alone and no RAW PROBLEM; its coverage line (#234
+final pass D44) has every arm of the inventory (read from the contracts' descriptions) covered, the edited arms and
+contracts equal to the inventory's, and edits on every list under each arm kind (MINT, SPEND); with --leg, the same for
+the four-way leg's lines. Rule 9 (the static reader allow-list): its line is there with no problem.
 
 With --milestone-exit (F22): no pending list (`d10-pending*.txt`, anywhere but build and node_modules) has an entry.
 
@@ -48,6 +50,12 @@ RAW = re.compile(r'\[aiken (parity|leg)\] raw: (\d+) edited contexts over (\d+) 
 RAW_LIST = re.compile(r'\[aiken (parity|leg)\]\s+raw list ([a-z ]+): (\d+) edits, (\d+) equal, (\d+) accepted by Aiken alone,'
                       r' (\d+) refused by Aiken alone')
 RAW_PROBLEM = re.compile(r'\[aiken (parity|leg)\]\s+RAW PROBLEM: (.*)')
+# #234 final pass D44: the arm inventory (from the contracts' descriptions, not the run) and edits per arm kind and list.
+RAW_COVERAGE = re.compile(r'\[aiken (parity|leg)\] raw coverage: (\d+) expected arms of (\d+) contracts \(from their descriptions\),'
+                          r' (\d+) covered, (\d+) missing')
+RAW_KIND = re.compile(r'\[aiken (parity|leg)\]\s+raw arm kind ([A-Z]+) list ([a-z ]+): (\d+) edits')
+RAW_KINDS = ('MINT', 'SPEND')
+RAW_COVERAGE_PROBLEM = re.compile(r'\[aiken (parity|leg)\]\s+RAW COVERAGE: (.*)')
 RULE9 = re.compile(r'\[aiken parity\] rule 9: (\d+) reader sites, (\d+) allow-list entries, (\d+) problems')
 LEG_ROW = re.compile(r'\[aiken leg\]\s+(\w+): (\d+) contexts, each on both validators \((\d+) accepted, (\d+) refused;[^)]*\), mismatches (\d+)')
 D10 = re.compile(r'\[aiken mutants\] D10: (\d+) killed by a verdict, (\d+) by a trace class alone \(I8\), (\d+) by a support-library'
@@ -89,6 +97,26 @@ def check_raw(out, who):
     unreached = [l for l in RAW_LISTS if lists.get(l, 0) == 0]
     if unreached:
         problems.append(f"rule 8: no edited context for {unreached}")
+    cov = next((x for x in RAW_COVERAGE.finditer(out) if x.group(1) == who), None)
+    if not cov:
+        problems.append(f"rule 8: the coverage line is missing ([aiken {who}] raw coverage:)")
+    else:
+        expected, inventory, covered, missing = (int(cov.group(i)) for i in range(2, 6))
+        if expected == 0 or inventory == 0:
+            problems.append(f"rule 8: an empty arm inventory ({expected} arms of {inventory} contracts)")
+        if missing or covered != expected:
+            problems.append(f"rule 8: {covered} of {expected} expected arms covered ({missing} missing)")
+        if arms != expected:
+            problems.append(f"rule 8: {arms} edited arms, the inventory has {expected}")
+        if contracts != inventory:
+            problems.append(f"rule 8: edits on {contracts} contracts, the inventory has {inventory}")
+    kinds = {(x.group(2), x.group(3).strip()): int(x.group(4)) for x in RAW_KIND.finditer(out) if x.group(1) == who}
+    bare = [f"{k}/{l}" for k in RAW_KINDS for l in RAW_LISTS if kinds.get((k, l), 0) == 0]
+    if bare:
+        problems.append(f"rule 8: no edited context per arm kind and list for {bare}")
+    gaps = [x.group(2).strip() for x in RAW_COVERAGE_PROBLEM.finditer(out) if x.group(1) == who]
+    if gaps:
+        problems.append(f"rule 8: {len(gaps)} coverage problems ({'; '.join(gaps[:5])})")
     listed = [x.group(2).strip() for x in RAW_PROBLEM.finditer(out) if x.group(1) == who]
     if problems_n or listed:
         problems.append(f"rule 8: {max(problems_n, len(listed))} problems" + (f" ({'; '.join(listed[:5])})" if listed else ""))

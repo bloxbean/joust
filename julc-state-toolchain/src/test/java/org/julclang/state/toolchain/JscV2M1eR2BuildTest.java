@@ -184,6 +184,10 @@ class JscV2M1eR2BuildTest {
         var f = new FourWay("Branches", SOURCES.get(PKG_PATH + "Branches.jsc"), c.transitions());
         Rec s0 = new Rec("State", List.of(b(OWNER), BigInteger.ZERO));
         int refused = 0, calls = 0;
+        // The create too (#234 final pass D44: rule 8 edits every arm of the contract's inventory, its MINT arm included).
+        Tx create = new Tx(b(OWNER), BigInteger.ZERO, BigInteger.ZERO, BigInteger.valueOf(1_800_000_000_000L), BigInteger.valueOf(1_800_000_120_000L));
+        assertTrue(f.check("init", null, List.of(), create, OWNER).startsWith("ok:"), "init");
+        calls++;
         for (long x : new long[]{0, 1, 2, 5, 9, 10, 50, -3}) {
             String r = f.check("settle", s0, List.of(b(ANN), BigInteger.valueOf(x)), at(OWNER), OWNER);
             if (r.equals("refused")) refused++;
