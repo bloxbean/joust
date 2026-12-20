@@ -258,7 +258,10 @@ pub fn is_script_credential(credential: Data) -> Bool {
 ///
 /// JuLC twin: `AddressLib.credentialHash(address)`.
 pub fn credential_hash(address: Address) -> ByteArray {
-  credential_hash_of(address.payment_credential)
+  let a: Data = address
+  credential_hash_of(
+    builtin.head_list(builtin.snd_pair(builtin.un_constr_data(a))),
+  )
 }
 
 /// `address`'s payment credential is a script credential.
@@ -273,8 +276,15 @@ pub fn is_script_address(address: Address) -> Bool {
 ///
 /// JuLC twin: `address.stakingCredential().isEmpty()` (FstPair(UnConstrData(x)) == 1).
 pub fn has_no_stake_credential(address: Address) -> Bool {
-  let stake: Data = address.stake_credential
-  builtin.fst_pair(builtin.un_constr_data(stake)) == 1
+  is_none_data(address.stake_credential)
+}
+
+/// An optional on data is None: its constructor is 1, its fields unread; any other constructor is not None, and data that
+/// is not a constructor fails. The stake credential and the reference script are read so.
+///
+/// JuLC twin: `Optional.isEmpty()` (FstPair(UnConstrData(x)) == 1).
+pub fn is_none_data(optional: Data) -> Bool {
+  builtin.fst_pair(builtin.un_constr_data(optional)) == 1
 }
 
 /// This script's payment credential and no stake credential: one address for all instances (I12). Read as JuLC reads
@@ -284,9 +294,17 @@ pub fn has_no_stake_credential(address: Address) -> Bool {
 /// JuLC twin: ValidatorGenerator's `isStateAddress(address, policy)` (without `stakeSelf`): `isScriptAddress(address)
 /// && ByteStringLib.equals(credentialHash(address), policy) && address.stakingCredential().isEmpty()`.
 pub fn is_state_address(address: Address, policy: PolicyId) -> Bool {
+  is_state_address_data(address, policy)
+}
+
+/// `is_state_address` on the address as data: its fields by position (the credential, then the stake credential), its
+/// constructor tag unread and fields after the second unread, as JuLC's accessors read them; the stake credential is
+/// read only if the credential is this script's.
+pub fn is_state_address_data(address: Data, policy: ByteArray) -> Bool {
+  let fields = builtin.snd_pair(builtin.un_constr_data(address))
   and {
-    credential_is(address.payment_credential, 1, policy),
-    has_no_stake_credential(address),
+    credential_is(builtin.head_list(fields), 1, policy),
+    is_none_data(builtin.head_list(builtin.tail_list(fields))),
   }
 }
 
@@ -306,6 +324,37 @@ pub fn exact_value(
   let actual: Data = value
   let wanted: Data = expected
   actual == wanted
+}
+
+/// `output` carries no reference script: the optional's constructor is 1 (None), its fields unread; any other constructor
+/// is not None, and a reference script that is not a constructor fails.
+///
+/// JuLC twin: `out.referenceScript().isEmpty()` (FstPair(UnConstrData(x)) == 1).
+pub fn has_no_reference_script(output: Output) -> Bool {
+  is_none_data(output.reference_script)
+}
+
+/// The spend handler's datum argument has an Option's shape: Some (constructor 0) with exactly one field, or None (1)
+/// with none. The field is never read or cast (an object's, a keyed node's or an intent's datum passes as the state's
+/// does); a datum argument that is not a constructor fails.
+///
+/// JuLC twin: the compiler's strict boundary for the spend entrypoint's `Optional<PlutusData>` datum
+/// (StrictBoundaryGenerator.checkOptional with a Data element, checked before the handler runs; untraced).
+pub fn datum_option_ok(datum: Data) -> Bool {
+  let c = builtin.un_constr_data(datum)
+  let tag = builtin.fst_pair(c)
+  let fields = builtin.snd_pair(c)
+  if tag == 0 {
+    if builtin.null_list(fields) {
+      False
+    } else {
+      builtin.null_list(builtin.tail_list(fields))
+    }
+  } else if tag == 1 {
+    builtin.null_list(fields)
+  } else {
+    False
+  }
 }
 
 /// The inline datum of `output`; fails when the output has no datum or a datum hash.
@@ -342,10 +391,13 @@ pub fn continues(
   // Fails (as JuLC's getInlineDatum does) when the continuing output has no inline datum, whatever else is wrong with it:
   // an `expect` is evaluated where it stands, before any check below.
   expect InlineDatum(actual) = output.datum
+  // JuLC's continues computes each conjunct as a local, strictly, then joins them: the reference script's constructor is
+  // read (and fails when it is not one) whatever the address. No other conjunct can fail or trace, so reading it first,
+  // ahead of the lazy `and`, gives JuLC's verdict on every context.
   and {
+    has_no_reference_script(output),
     output.address == own.output.address,
     actual == next,
-    output.reference_script == None,
     datum_fits(next, max_datum_bytes),
     lovelace >= min_ada,
     exact_value(output.value, policy, id, lovelace),
@@ -776,4 +828,106 @@ test credential_is_reads_kind_and_hash() {
 
 test credential_is_decodes_the_hash_whichever_kind_is_asked() fail {
   credential_is(builtin.constr_data(1, [builtin.i_data(7)]), 0, key) || True
+}
+
+test has_no_reference_script_reads_the_tag() {
+  and {
+    has_no_reference_script(carrier(NoDatum, 7)),
+    !has_no_reference_script(
+      Output { ..carrier(NoDatum, 7), reference_script: Some(policy) },
+    ),
+  }
+}
+
+test datum_option_ok_takes_the_option_shape_only() {
+  let i7 = builtin.i_data(7)
+  and {
+    datum_option_ok(builtin.constr_data(0, [i7])),
+    datum_option_ok(builtin.constr_data(1, [])),
+    // The field is never read: any data is a Some.
+    datum_option_ok(builtin.constr_data(0, [builtin.b_data(#"00")])),
+    !datum_option_ok(builtin.constr_data(0, [])),
+    !datum_option_ok(builtin.constr_data(0, [i7, i7])),
+    !datum_option_ok(builtin.constr_data(1, [i7])),
+    !datum_option_ok(builtin.constr_data(2, [])),
+  }
+}
+
+test datum_option_ok_fails_on_a_non_constructor() fail {
+  datum_option_ok(builtin.i_data(7)) || True
+}
+
+test is_none_data_reads_the_tag_only() {
+  and {
+    is_none_data(builtin.constr_data(1, [])),
+    is_none_data(builtin.constr_data(1, [builtin.i_data(9)])),
+    !is_none_data(builtin.constr_data(0, [builtin.b_data(policy)])),
+    !is_none_data(builtin.constr_data(2, [])),
+  }
+}
+
+test is_none_data_fails_on_a_non_constructor() fail {
+  is_none_data(builtin.i_data(3)) || True
+}
+
+test has_no_stake_credential_on_typed_addresses() {
+  and {
+    has_no_stake_credential(state_address()),
+    !has_no_stake_credential(
+      Address {
+        ..state_address(),
+        stake_credential: Some(Inline(VerificationKey(key))),
+      },
+    ),
+  }
+}
+
+test is_state_address_data_reads_fields_by_position() {
+  let script = builtin.constr_data(1, [builtin.b_data(policy)])
+  let none = builtin.constr_data(1, [])
+  and {
+    is_state_address_data(builtin.constr_data(0, [script, none]), policy),
+    // An extra field on the credential, on None, or on the address, and another address tag: unread.
+    is_state_address_data(
+      builtin.constr_data(
+        0,
+        [
+          builtin.constr_data(1, [builtin.b_data(policy), builtin.i_data(5)]),
+          builtin.constr_data(1, [builtin.i_data(9)]),
+        ],
+      ),
+      policy,
+    ),
+    is_state_address_data(
+      builtin.constr_data(0, [script, none, builtin.i_data(7)]),
+      policy,
+    ),
+    is_state_address_data(builtin.constr_data(1, [script, none]), policy),
+    is_state_address_data(builtin.constr_data(7, [script, none]), policy),
+    // Another script: the stake credential is not read (a missing one does not fail).
+    !is_state_address_data(
+      builtin.constr_data(0, [builtin.constr_data(1, [builtin.b_data(key)])]),
+      policy,
+    ),
+    !is_state_address_data(
+      builtin.constr_data(
+        0,
+        [builtin.constr_data(0, [builtin.b_data(policy)]), none],
+      ),
+      policy,
+    ),
+  }
+}
+
+test is_state_address_data_fails_on_a_credential_tag_no_switch_names() fail {
+  is_state_address_data(
+    builtin.constr_data(
+      0,
+      [
+        builtin.constr_data(2, [builtin.b_data(policy)]),
+        builtin.constr_data(1, []),
+      ],
+    ),
+    policy,
+  ) || True
 }
