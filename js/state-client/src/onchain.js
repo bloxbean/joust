@@ -55,7 +55,8 @@ export function deploymentProblems(description, deployment) {
   } catch (e) {
     return [e.message];
   }
-  if (!o || description['x-joust'].params !== undefined) return [];
+  const params = description['x-joust'].params;
+  if (!o || (params !== undefined && params !== null)) return [];
   if (deployment?.policy !== o.scriptHash) {
     const title = description?.preamble?.title ?? 'the contract';
     return [`${title}: the deployment's policy ${deployment?.policy} is not the script hash its description's build gave`
