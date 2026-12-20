@@ -29,7 +29,18 @@
       { "name": "Late", "constr": 5, "fields": [
           { "name": "ctx", "type": "Ctx", "data": "Ctx" }
         ] },
-      { "name": "Split", "constr": 6, "fields": [
+      { "name": "Early", "constr": 6, "fields": [
+          { "name": "ctx", "type": "Ctx", "data": "Ctx" }
+        ] },
+      { "name": "Opens", "constr": 7, "fields": [
+          { "name": "t", "type": "Int", "data": "int" },
+          { "name": "ctx", "type": "Ctx", "data": "Ctx" }
+        ] },
+      { "name": "Closes", "constr": 8, "fields": [
+          { "name": "t", "type": "Int", "data": "int" },
+          { "name": "ctx", "type": "Ctx", "data": "Ctx" }
+        ] },
+      { "name": "Split", "constr": 9, "fields": [
           { "name": "part", "type": "Int", "data": "int" },
           { "name": "gap", "type": "Int", "data": "int" },
           { "name": "ctx", "type": "Ctx", "data": "Ctx" }
