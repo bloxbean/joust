@@ -78,7 +78,7 @@ public final class AikenValidatorGenerator {
      * contract {@code Effects}, module {@code effects}, beside {@code use joust/effects}) is renamed (found by the
      * differential tests of review C9 on #238).
      */
-    static final Set<String> MODULE_NAMES = Set.of("builtin", "address", "assets", "transaction", "auth", "context", "debug", "effects",
+    static final Set<String> MODULE_NAMES = Set.of("builtin", "list", "address", "assets", "transaction", "auth", "context", "debug", "effects",
             "funds", "instance", "payout", "reads", "value", "types", "transitions", "min_ada", "max_datum_bytes", "max_validity_ms",
             "joust_verifiers", "output_verifier", "params", "self", "policy", "redeemer", "own_ref");
 
@@ -1094,7 +1094,9 @@ public final class AikenValidatorGenerator {
         sb.append("spend(\n  _datum: Option<State>,\n  ").append(redeemerUsed ? "redeemer" : "_redeemer")
                 .append(": Calls,\n  own_ref: OutputReference,\n  self: Transaction,\n) {\n");
         sb.append("  // The state is the own input's inline datum, read explicitly (F4): the datum argument is ignored.\n");
-        sb.append("  expect Some(own) = transaction.find_input(self.inputs, own_ref)\n");
+        // ContextsLib.findOwnInput: every input's reference read, the LAST match kept (a `find_input` stops at the first
+        // and skips a malformed input after it, which JuLC refuses; a repeated reference picks the other input; #238 r5).
+        sb.append("  expect Some(own) = list.foldl(self.inputs, None, fn(i, r) { if i.output_reference == own_ref { Some(i) } else { r } })\n");
         sb.append("  expect Script(policy) = own.output.address.payment_credential\n");
         sb.append("  // Only a UTxO holding an instance token can be spent; anything else is junk (I10).\n");
         sb.append("  let id = ").append(c.assetAware() ? "effects.lifecycle_token_of" : "instance.id_of").append("(own.output.value, policy)\n");
@@ -1581,6 +1583,7 @@ public final class AikenValidatorGenerator {
         }
         var std = new LinkedHashMap<String, List<String>>();
         std.put("aiken/builtin", List.of());
+        std.put("aiken/collection/list", List.of());
         std.put("cardano/address", List.of("Script"));
         std.put("cardano/assets", List.of("PolicyId"));
         std.put("cardano/transaction", List.of("InlineDatum", "Input", "OutputReference", "Transaction"));
