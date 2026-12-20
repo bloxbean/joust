@@ -37,7 +37,8 @@ import java.util.regex.Pattern;
  *       support library's walkers ({@code jlist.range_any … range_fold}, the accumulator first).</li>
  *   <li><b>Constant slices.</b> Aiken v1.1.23 panics (a compiler crash, TryFromBigIntError) when its optimizer folds a
  *       {@code sliceByteString} whose arguments are all constants and an integer one exceeds 64 bits, even on the branch
- *       the support library's domain check never takes. Every integer argument of a slice, take or drop goes through
+ *       the support library's domain check never takes (likewise a shift, rotation or bit read: review r1 on #236, C3).
+ *       Every integer argument of a slice, take, drop, shift, rotate or readBit goes through
  *       {@code j__opaque} (the identity, recursive, so never folded) unless it is a literal below 2^63 in magnitude: the
  *       program compiles and refuses at run time with the Java lowering's message.</li>
  *   <li><b>Effects (M2).</b> Each kind a method reaches (Effects.ORDER: pay, send, mint, accept, deposit, emit) is threaded
@@ -1242,6 +1243,8 @@ final class AikenEmitter {
     private static final class Acc {
         final List<String> kinds;
         final LinkedHashMap<String, String> cur = new LinkedHashMap<>();
+        /** An arm's (or a body's) accumulation: Java's helper takes it as a parameter, so its every accept adds (M2). */
+        boolean nested;
 
         Acc(List<String> kinds) {
             this.kinds = List.copyOf(kinds);
@@ -1260,6 +1263,7 @@ final class AikenEmitter {
         /** An accumulation of {@code ks} starting from this one's current values. */
         Acc sub(List<String> ks) {
             Acc a = new Acc(ks);
+            a.nested = true;
             for (String k : ks) a.cur.put(k, cur.get(k));
             return a;
         }
@@ -1459,7 +1463,10 @@ final class AikenEmitter {
         }
         if (check != null) require(s, check, key("accept", y.pos()));
         String prior = acc.cur.get("accept");
-        acc.cur.put("accept", prior.equals(NONE) ? v : force(s, q("jvalue.add") + "(" + prior + ", " + v + ")", fresh("accepted")));
+        // The first accept at the top is the value itself, as Java's; inside an arm it is added to the arm's accumulator
+        // even when that is still none, as Java's helper adds to its parameter, so the value is decoded (review r1 on
+        // #236, M2).
+        acc.cur.put("accept", prior.equals(NONE) && !acc.nested ? v : force(s, q("jvalue.add") + "(" + prior + ", " + v + ")", fresh("accepted")));
     }
 
     /** What an arm of a statement leaves: its effects ({@link Acc#pack}) or {@code True}. */
@@ -1681,7 +1688,13 @@ final class AikenEmitter {
     }
 
     /** The support functions over {@code sliceByteString}, by their integer arguments' positions. */
-    private static final Map<String, Set<Integer>> SLICES = Map.of("bytes.slice", Set.of(1, 2), "bytes.take", Set.of(1), "bytes.drop", Set.of(1));
+    /**
+     * The integer arguments Aiken v1.1.23 must never see as constants beyond 64 bits: a slice's, take's and drop's, and
+     * (review r1 on #236, C3) a shift's, rotation's and bit read's amount or index, whose builtins' cost models convert
+     * the integer during folding and panic the same way (TryFromBigIntError).
+     */
+    private static final Map<String, Set<Integer>> SLICES = Map.of("bytes.slice", Set.of(1, 2), "bytes.take", Set.of(1), "bytes.drop", Set.of(1),
+            "jbits.shift", Set.of(1), "jbits.rotate", Set.of(1), "jbits.read_bit", Set.of(1));
 
     private static final BigInteger TWO_63 = BigInteger.TWO.pow(63);
 
@@ -1903,7 +1916,7 @@ final class AikenEmitter {
             case Ir.ParamsRef r -> wire(r.type(), params() + "." + AikenNames.field(r.field()), s, want);
             case Ir.DepositField d -> operand(d.target(), s) + "." + d.field();
             case Ir.LedgerOp o -> twin(AikenStd.LEDGER.get(o.op()), o.args(), s, want);
-            case Ir.MapEmpty m -> NONE;
+            case Ir.MapEmpty m -> emptyMap(m.type());
             case Ir.MapOp o -> {
                 String m = ex(o.map(), s);
                 var a = args(o.args(), s);
@@ -2171,6 +2184,19 @@ final class AikenEmitter {
         return h + "(" + v + ")";
     }
 
+    /**
+     * An empty map of type {@code t}: {@code j__empty__<t>()}, whose declared result type ({@code Pairs<ByteArray, V>})
+     * fixes the encoding, so that as data, wherever it ends (a send's datum, a deposit's memo, a list's element), it is map
+     * data as the Java lowering's {@code MapData}; a bare {@code []} has no type Aiken can tell from a list's and is
+     * written as list data, and its values' fields cannot be read (review r1 on #236, C1).
+     */
+    private String emptyMap(Ty t) {
+        String h = "j__empty__" + checkMangle(t);
+        helpers.putIfAbsent(h, "/// (generated) An empty " + Ty.show(t) + ", typed as a map (as data: map data, ADR-0018 D5).\nfn " + h + "() -> "
+                + ty(t) + " {\n  []\n}\n\n");
+        return h + "()";
+    }
+
     // ------------------------------------------------------------------ equality of values holding a Value (M2c, D6)
 
     /**
@@ -2207,11 +2233,17 @@ final class AikenEmitter {
                     String pa = v.fields().isEmpty() ? c : c + " { " + String.join(", ", xa) + " }";
                     String pb = v.fields().isEmpty() ? c : c + " { " + String.join(", ", xb) + " }";
                     String same = parts.isEmpty() ? "True" : String.join(" && ", parts);
+                    // One variant: destructuring lets (Aiken warns on a one-clause when; review r1 on #236, C5). It holds a Value,
+                    // so it has a field.
+                    if (vs.size() == 1) {
+                        cases = new StringBuilder("let " + pa + " = a\n  let " + pb + " = b\n  " + same);
+                        break;
+                    }
                     cases.append("    ").append(pa).append(" ->\n      when b is {\n        ").append(pb).append(" -> ").append(same).append("\n");
                     if (vs.size() > 1) cases.append("        _ -> False\n");
                     cases.append("      }\n");
                 }
-                yield cases.append("  }").toString();
+                yield vs.size() == 1 ? cases.toString() : cases.append("  }").toString();
             }
             case Ty.ListT l -> "when a is {\n    [] -> b == []\n    [x, ..xs] ->\n      when b is {\n        [] -> False\n        [y, ..ys] -> "
                     + elemEq(l.elem(), "x", "y") + " && " + h + "(xs, ys)\n      }\n  }";
@@ -2258,17 +2290,34 @@ final class AikenEmitter {
         String rec = own(type(new Ty.DepositT(memo)));
         String claim = lib("joust/funds", "DepositClaim");
         String body = "when ds is {\n    [] -> []\n    [d, ..rest] -> {\n      let tail = " + h + "(rest, k)\n      expect j__seq(tail)\n"
-                + "      let memo = " + decode(memo, "d.memo") + "\n      [" + rec + " { value: d.value, memo }, ..tail]\n    }\n  }";
+                // Forced (review r1 on #236, M4): a memo the action never reads is still decoded; else Aiken folds
+                // b_data(un_b_data(m)) in the record it builds back to m, and a Bytes or Int memo of another kind passes.
+                + "      let memo = " + decode(memo, "d.memo") + "\n      expect j__seq(memo)\n      [" + rec + " { value: d.value, memo }, ..tail]\n    }\n  }";
         helpers.put(h, "/// (generated) A receiving action's deposits, each memo decoded as " + Ty.show(memo) + " (ADR-0011 D3).\nfn " + h
                 + "(ds: List<" + claim + ">, k: String) -> List<" + rec + "> {\n  " + body + "\n}\n\n");
+        return h;
+    }
+
+    /**
+     * An Int or Bytes leaf of a decoder: {@code d}'s kind checked on the data itself ({@code choose_data}), then unpacked.
+     * Review r1 on #236 (I7, P1): a bare {@code un_i_data(d)}/{@code un_b_data(d)} whose result flows back into data (a
+     * record field, a Some, a list element, a map value, a deposit's memo) is cancelled by Aiken's optimiser
+     * ({@code b_data(un_b_data(d))} becomes {@code d}), so a leaf of another kind, never read, would pass where the Java
+     * lowering's {@code Builtins.unBData} fails. The kind check is not a round trip and stays. It fails as the Java
+     * lowering does, without a key.
+     */
+    private String leaf(String h, String kinds, String unpack, String type) {
+        helpers.putIfAbsent(h, "/// (generated) An " + type + " leaf decoded from data: its kind checked on the data, so that the check survives\n"
+                + "/// the optimiser (ADR-0018 D5; review r1 on #236, I7).\nfn " + h + "(d: Data) -> " + type + " {\n  if " + q("builtin.choose_data")
+                + "(d, " + kinds + ") {\n    " + q(unpack) + "(d)\n  } else {\n    fail\n  }\n}\n\n");
         return h;
     }
 
     /** {@code data} decoded as {@code t}, failing with {@code k} on a shape that is not t's (the Java lowering's decode). */
     private String decode(Ty t, String data) {
         return switch (t) {
-            case Ty.Prim pr when pr.equals(Ty.INT) -> q("builtin.un_i_data") + "(" + data + ")";
-            case Ty.Prim pr when pr.equals(Ty.BYTES) -> q("builtin.un_b_data") + "(" + data + ")";
+            case Ty.Prim pr when pr.equals(Ty.INT) -> leaf("j__int", "False, False, False, True, False", "builtin.un_i_data", "Int") + "(" + data + ")";
+            case Ty.Prim pr when pr.equals(Ty.BYTES) -> leaf("j__bytes", "False, False, False, False, True", "builtin.un_b_data", "ByteArray") + "(" + data + ")";
             case Ty.Ledger l when l.equals(Ty.VALUE) -> q("jvalue.from_data") + "(" + data + ")";
             case Ty.Ledger l -> q(l.equals(Ty.ADDRESS) ? "jaddr.address_from_data" : "jaddr.credential_from_data") + "(" + data + ", k)";
             default -> decoder(t) + "(" + data + ", k)";

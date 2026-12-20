@@ -1,10 +1,12 @@
 package org.julclang.state.dsl.v2;
 
 import org.julclang.state.dsl.JscException;
+import org.julclang.state.dsl.v2.Syntax.Pos;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -44,6 +46,8 @@ class JscV2AikenGateTest {
             "StakedQueue.jsc| 8:1   | the contract option stakeSelf                | M3",
             "Steward.jsc    | 27:3  | a withdraw handler (take)                    | M3",
             "Token.jsc      | 7:1   | a BigMap (BigMap<Key, Int>)                  | M4",
+            // #236 r1: a contract importing a contract the backend refuses (Twin: owned objects) is refused at the import.
+            "TwinReader.jsc | 4:1   | the imported contract Twin is not supported  | M3",
     })
     void featuresOutsideM2AreRefusedAtTheirSite(String file, String at, String feature, String milestone) {
         var e = refusal(file);
@@ -376,6 +380,41 @@ class JscV2AikenGateTest {
         assertEquals("JSC1400", e.code);
         assertTrue(e.getMessage().contains("the type name 'Redeemer'"), e.getMessage());
         assertNotNull(JscV2.lower(src, "T.jsc").java(), "JuLC builds it");
+    }
+
+    /**
+     * Review r1 on #236 (M3): the nodes whose operation or field is a name pass the gate only when the emitter implements
+     * it. The checker makes no other today, so each refusal is of a node built here, as a later checker or an IR read
+     * from JSON could make it; and every operation the checker can make today is on the allow-lists.
+     */
+    @Test
+    void operationsTheEmitterDoesNotImplementAreRefused() {
+        Ir.Program p = JscV2.check("""
+                jsc 1
+                package t.gate
+
+                contract G {
+                  state { owner: Key, m: Map<Bytes, Int> }
+                  init() { return { owner: caller, m: Map.empty() } }
+                }
+                """, "G.jsc", (Spans) null);
+        Pos at = new Pos(3, 7);
+        var m = new Ir.MapEmpty(new Ty.MapT(Ty.BYTES, Ty.INT), at);
+        var cases = new LinkedHashMap<String, Ir.Expr>();
+        cases.put("the ledger operation stakeOf", new Ir.LedgerOp("stakeOf", List.of(), Ty.VALUE, 0, at));
+        cases.put("funds.locked", new Ir.FundsRef("locked", Ty.VALUE, at));
+        cases.put("the map operation entries", new Ir.MapOp("entries", m, List.of(), Ty.INT, 0, at));
+        cases.put("a deposit's by", new Ir.DepositField(m, "by", Ty.INT, 0, at));
+        for (var e : cases.entrySet()) {
+            var x = assertThrows(JscException.class, () -> AikenGate.expr(p, e.getValue()), e.getKey());
+            assertEquals("JSC1400", x.code, e.getKey());
+            assertTrue(x.format("G.jsc").startsWith("G.jsc:3:7: error[JSC1400]: " + e.getKey()), x.format("G.jsc"));
+        }
+        // Everything the checker can make today passes.
+        for (String op : Ir.LEDGER_OPS.keySet()) assertNotNull(AikenStd.LEDGER.get(op), "the ledger operation " + op);
+        AikenGate.expr(p, new Ir.LedgerOp("lovelace", List.of(new Ir.Lit(BigInteger.ONE, Ty.INT, at)), Ty.VALUE, 0, at));
+        for (String f : AikenGate.FUNDS) AikenGate.expr(p, new Ir.FundsRef(f, Ty.VALUE, at));
+        for (String o : AikenGate.MAP_OPS) AikenGate.expr(p, new Ir.MapOp(o, m, List.of(), Ty.INT, 0, at));
     }
 
     @Test

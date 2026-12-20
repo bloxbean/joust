@@ -758,6 +758,9 @@ class JscV2AikenCompileTest {
          * without lovelace or the contract's own policy (ADR-0007 D1).
          */
         Interpreter.ValueV valueV(boolean ledger) {
+            // Never a token name other than "" under the empty policy (issue #237): there the interpreter (the JVM adapter)
+            // and on-chain JuLC disagree on withoutLovelace, and the Aiken twin follows on-chain JuLC, the validator whose
+            // verdict it must equal (review r1 on #236, C2). JscV2AikenReviewR1Test pins that shape against on-chain JuLC.
             var m = new java.util.TreeMap<String, java.util.TreeMap<String, BigInteger>>();
             if (r.nextBoolean()) m.put("", new java.util.TreeMap<>(Map.of("", ledger ? quantity().abs() : quantity())));
             int policies = r.nextInt(3);

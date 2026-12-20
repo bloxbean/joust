@@ -4,7 +4,7 @@
   "source": "Crowdfund.jsc",
   "module": "org/julclang/state/examples/dsl/crowdfund",
   "modules": {"types": "org/julclang/state/examples/dsl/crowdfund/types", "transitions": "org/julclang/state/examples/dsl/crowdfund/transitions"},
-  "files": {"types.ak": "d379bb4648e40d5d90472963a771f072f2a4a5323e9ee2f85d52c805bf19a608", "transitions.ak": "ff6398f29db494fbd7fdebdd48507c75c38caaa9c7da1d6fc5ac1d44239143b2"},
+  "files": {"types.ak": "d379bb4648e40d5d90472963a771f072f2a4a5323e9ee2f85d52c805bf19a608", "transitions.ak": "04a63ed7c3fda88b3583b6b8d0b149cb51b9f2ff134a1d805552fdf09070010f"},
   "types": {
     "BigInteger": "Int",
     "Crowdfund.Outcome": "Outcome",

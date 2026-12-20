@@ -48,6 +48,43 @@ final class AikenGate {
         g.program();
     }
 
+    /**
+     * ADR-0026 D9 (#236 r1): a contract whose imported contract ({@code import contract}) the Aiken backend refuses is
+     * refused too, at the import, naming the imported contract's refusal: a build under {@code aiken} lowers every file
+     * of its sources, so the imported one could never build beside it. Imports of imports are checked the same way.
+     */
+    static void imports(String source, String id, JscModules modules, JavaLibraries javaLibraries) {
+        for (Syntax.Import im : Parser.parse(source, (Spans) null).imports()) {
+            if (!im.contract()) continue;
+            JscModules.Source src = modules.resolve(id, im.from());
+            if (src == null) continue;   // the checker refused it already
+            try {
+                check(JscV2.check(src.text(), src.fileName(), src.id(), modules, javaLibraries, null));
+                imports(src.text(), src.id(), modules, javaLibraries);
+            } catch (JscException e) {
+                if (!e.code.startsWith("JSC14")) throw e;
+                throw im.pos().error("JSC1400", "the imported contract " + im.names().get(0) + " is not supported by the Aiken backend yet ("
+                        + src.fileName() + ":" + e.line + ":" + e.col + ": " + e.getMessage() + "), so neither is a contract that imports it"
+                        + " (import contract { " + im.names().get(0) + " })");
+            }
+        }
+    }
+
+    /** The gate's walk of one expression of {@code p} (tests: nodes the checker does not make today, review r1 M3). */
+    static void expr(Ir.Program p, Ir.Expr e) {
+        new Walk(p).expr(e);
+    }
+
+    /**
+     * The allow-lists of the nodes whose operation or field is a name (review r1 on #236, M3): each is exactly what the
+     * emitter (and the support library) implements, so an operation added to the checker later, or read from IR JSON,
+     * is JSC1400 here rather than a crash or unchecked text in the emitter.
+     */
+    static final Set<String> MAP_OPS = Set.of("get", "has", "delete", "set", "size", "isEmpty", "keys", "values");
+    static final Set<String> MAP_HOFS = Set.of("any", "all");
+    static final Set<String> FUNDS = Set.of("policy", "self", "received", "held", "deposits");
+    static final Set<String> DEPOSIT_FIELDS = Set.of("value", "memo");
+
     /** JSC1400 at {@code pos}: {@code feature} is ported by milestone {@code m}. */
     static JscException refuse(Pos pos, String feature, int m) {
         Pos at = pos == null ? new Pos(1, 1) : pos;
@@ -392,10 +429,12 @@ final class AikenGate {
                 }
                 case Ir.MapEmpty m -> { }
                 case Ir.MapOp m -> {
+                    if (!MAP_OPS.contains(m.op())) fail(refuse(m.pos(), "the map operation " + m.op(), 4));
                     expr(m.map());
                     exprs(m.args());
                 }
                 case Ir.MapHof m -> {
+                    if (!MAP_HOFS.contains(m.kind())) fail(refuse(m.pos(), "the map operation " + m.kind(), 4));
                     expr(m.map());
                     block(m.body());
                 }
@@ -406,10 +445,18 @@ final class AikenGate {
                 }
                 case Ir.BigEmpty m -> fail(refuse(m.pos(), "a BigMap", 4));
                 case Ir.BigOp m -> fail(refuse(m.pos(), "a BigMap", 4));
-                case Ir.FundsRef f -> { }
-                case Ir.LedgerOp o -> exprs(o.args());
+                case Ir.FundsRef f -> {
+                    if (!FUNDS.contains(f.field())) fail(refuse(f.pos(), "funds." + f.field(), 4));
+                }
+                case Ir.LedgerOp o -> {
+                    if (AikenStd.LEDGER.get(o.op()) == null) fail(refuse(o.pos(), "the ledger operation " + o.op(), 4));
+                    exprs(o.args());
+                }
                 case Ir.ParamsRef r -> { }
-                case Ir.DepositField d -> expr(d.target());
+                case Ir.DepositField d -> {
+                    if (!DEPOSIT_FIELDS.contains(d.field())) fail(refuse(d.pos(), "a deposit's " + d.field(), 4));
+                    expr(d.target());
+                }
             }
         }
 

@@ -39,10 +39,10 @@ class JscV2AikenEmitterTest {
 
     /**
      * Examples ADR-0026 §8 lists under M3 whose every feature is M2's, so the gate (feature-based) builds them now: Inbox
-     * (a memo of every shape a decoder decides), Treasury (quorum, authorized, events, an invariant) and TwinReader (reads
-     * a contract with owned types: the transition reads its State only).
+     * (a memo of every shape a decoder decides) and Treasury (quorum, authorized, events, an invariant). TwinReader stays
+     * M3: the contract it imports (Twin, owned objects) is refused, so it is too (#236 r1).
      */
-    static final List<String> M2_EARLY = List.of("Inbox", "Treasury", "TwinReader");
+    static final List<String> M2_EARLY = List.of("Inbox", "Treasury");
 
     static List<String> m1() {
         return M1;
