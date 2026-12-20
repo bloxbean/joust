@@ -153,4 +153,19 @@ class AikenScriptPinTest {
             assertTrue(e.getMessage().contains("never from a given script"), e.getMessage());
         }
     }
+
+    @Test
+    void theSharedUnappliedScript_isCheckedLikeScriptFor() throws Exception {
+        // #230 r7 D31: the one operation that reads a contract's script for serving or advertising (scriptFor, the dev host).
+        try (var l = loader(aikenOut)) {
+            var spec = spec(l);
+            assertEquals(pin(l), HexUtil.encodeHexString(StateContractHandle.unappliedScript(spec).getScriptHash()));
+        }
+        try (var l = loader(julcOut)) {
+            var julc = spec(l);
+            var e = assertThrows(JoustException.class, () -> StateContractHandle.unappliedScript(julc.onchain("aiken")));
+            assertTrue(e.getMessage().contains("no t.aiken.Counter2ValidatorAiken beside it"), e.getMessage());
+            assertEquals(ValidatorScripts.load(julc.validatorClass()).getCborHex(), StateContractHandle.unappliedScript(julc).getCborHex());
+        }
+    }
 }

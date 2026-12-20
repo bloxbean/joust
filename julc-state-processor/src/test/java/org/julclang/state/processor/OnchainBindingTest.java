@@ -251,13 +251,18 @@ class OnchainBindingTest {
     }
 
     @Test
-    void aMarkOnALibrary_isJsc1405_andSoIsTheContractUsingIt() {
-        // #230 r6 D23: only a @StateContract may carry the mark; a marked library is still a class JuLC compiles.
-        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/C.java", JULC_CONTRACT), AikenTestSupport.source("t/Helper.java", HELPER)),
-                List.of(NO_COMPILER), List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
-        assertFalse(r.success());
-        assertTrue(r.hasError("error[JSC1405]: t.Helper carries @OnchainBinding, which only a @StateContract"), r.errors().toString());
-        assertTrue(r.hasError("error[JSC1405]: t.C would be compiled by JuLC, but it uses [t.Helper]"), r.errors().toString());
+    void aMarkOnALibrary_isJsc1405_inBothProcessorOrders() {
+        // #230 r6 D23: only a top-level @StateContract may carry the mark; a marked library is still a class JuLC compiles.
+        // The refusal is read from the annotations during the rounds, so the build fails there (before analysis).
+        for (boolean joustFirst : List.of(true, false)) {
+            var processors = joustFirst ? List.<javax.annotation.processing.Processor>of(new JoustProcessor(), new JulcAnnotationProcessor())
+                    : List.<javax.annotation.processing.Processor>of(new JulcAnnotationProcessor(), new JoustProcessor());
+            var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/C.java", JULC_CONTRACT), AikenTestSupport.source("t/Helper.java", HELPER)),
+                    List.of(NO_COMPILER), processors);
+            assertFalse(r.success());
+            assertTrue(r.hasError("error[JSC1405]: t.Helper carries @OnchainBinding, which only a top-level @StateContract"),
+                    (joustFirst ? "JOUST, JuLC: " : "JuLC, JOUST: ") + r.errors());
+        }
     }
 
     // ------------------------------------------------------------------ #230 r5 D16: no JuLC class refers to a marked contract
@@ -268,8 +273,16 @@ class OnchainBindingTest {
         return org.julclang.state.processor.gen.ValidatorGenerator.generate(ir);
     }
 
+    /** The options of a real Aiken build (the compile-side check runs after analysis, which a failed build never reaches). */
+    static List<String> realAiken(Path emitted) {
+        return List.of("-Ajoust.aiken.emitted=" + emitted, "-Ajoust.aiken.compiler=" + AikenTestSupport.aiken(),
+                "-Ajoust.aiken.work=" + AikenTestSupport.tempDir("joust-aiken-work-"));
+    }
+
     @Test
-    void aStaleJulcValidator_besideTheAikenLoweredContract_isJsc1405_inBothProcessorOrders() {
+    void aStaleJulcValidator_besideTheAikenLoweredContract_failsTheBuild_inBothProcessorOrders() {
+        // The stale Counter2Validator.java clashes with the holder JOUST writes under that name, so the build fails while
+        // processing (before the check after analysis); with JuLC on the path it fails there too. Never a JuLC script for it.
         String stale = staleValidator();
         assertTrue(stale.contains("@MultiValidator") && stale.contains("Counter2"), stale);
         for (boolean joustFirst : List.of(true, false)) {
@@ -278,11 +291,10 @@ class OnchainBindingTest {
             var processors = joustFirst ? List.of(new JoustProcessor(), new JulcAnnotationProcessor())
                     : List.of(new JulcAnnotationProcessor(), new JoustProcessor());
             var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Counter2.java", java),
-                    AikenTestSupport.source("t/aiken/Counter2Validator.java", stale)),
-                    List.of("-Ajoust.aiken.emitted=" + emitted, NO_COMPILER), processors);
-            assertFalse(r.success(), "the build fails");
-            assertTrue(r.hasError("error[JSC1405]: t.aiken.Counter2Validator would be compiled by JuLC, but it uses [t.aiken.Counter2]"),
-                    (joustFirst ? "JOUST, JuLC: " : "JuLC, JOUST: ") + r.errors());
+                    AikenTestSupport.source("t/aiken/Counter2Validator.java", stale)), realAiken(emitted), processors);
+            String which = joustFirst ? "JOUST, JuLC: " : "JuLC, JOUST: ";
+            assertFalse(r.success(), which + "the build fails");
+            assertTrue(r.errors().stream().anyMatch(e -> e.contains("Counter2Validator")), which + r.errors());
         }
     }
 
@@ -322,7 +334,8 @@ class OnchainBindingTest {
                 """;
         var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Counter2.java", java),
                 AikenTestSupport.source("u/V.java", validator), AikenTestSupport.source("t/aiken/L.java", library),
-                AikenTestSupport.source("u/Other.java", unrelated)), List.of("-Ajoust.aiken.emitted=" + emitted, NO_COMPILER));
+                AikenTestSupport.source("u/Other.java", unrelated)), realAiken(emitted));
+        assertFalse(r.success());
         assertTrue(r.hasError("error[JSC1405]: u.V would be compiled by JuLC"), r.errors().toString());
         assertTrue(r.hasError("error[JSC1405]: t.aiken.L would be compiled by JuLC"), r.errors().toString());
         assertFalse(r.hasError("u.Other"), r.errors().toString());
