@@ -102,34 +102,17 @@ public final class DescribedContract {
     }
 
     /**
-     * ADR-0026 D3a (#230 final pass D38): {@code spec} with the on-chain backend the description names
-     * ({@code x-joust.onchain.backend}) and the hash its build gave the script ({@code x-joust.onchain.scriptHash}). A script
-     * built by Aiken is used only with that hash: the given script is checked against it here, before anything runs, and
-     * again wherever the runtime reads it ({@link StateContractHandle#unappliedScript}). An entry that names no backend, or
-     * one that is not text, is refused rather than read as JuLC.
+     * ADR-0026 D3a, D6 (#230 D38, D48): {@code spec} with the on-chain backend the description names
+     * ({@code x-joust.onchain.backend}) and the hash its build gave the script ({@code x-joust.onchain.scriptHash}), checked
+     * by the runtime's one pairing check ({@link org.julclang.state.runtime.ScriptPairing}) before anything runs: an Aiken
+     * description runs only with the script its build hashed, and a malformed entry is refused rather than read as JuLC.
      */
     private ContractSpec<PlutusData> onchain(ContractSpec<PlutusData> spec, JsonNode x, String scriptCborHex) {
-        if (!x.has("onchain")) return spec;
-        JsonNode onchain = x.get("onchain");
-        JsonNode backend = onchain.path("backend"), hash = onchain.path("scriptHash");
-        if (!onchain.isObject() || !backend.isTextual()) {
-            throw new BadCall(name + ": the description's x-joust.onchain names no backend");
-        }
-        if (!hash.isMissingNode() && !(hash.isTextual() && isScriptHash(hash.asText()))) {
-            throw new BadCall(name + ": the description's x-joust.onchain.scriptHash is not a script hash (56 lowercase hex digits)");
-        }
-        ContractSpec<PlutusData> s = spec.onchain(backend.asText()).scriptHash(hash.isTextual() ? hash.asText() : null);
-        StateContractHandle.unappliedScript(s);   // refuses a script its build does not vouch for, now
+        var o = org.julclang.state.runtime.ScriptPairing.onchain(name, x);
+        if (o.backend() == null) return spec;
+        ContractSpec<PlutusData> s = spec.onchain(o.backend()).scriptHash(o.scriptHash());
+        org.julclang.state.runtime.ScriptPairing.check(name, x, s);
         return s;
-    }
-
-    private static boolean isScriptHash(String s) {
-        if (s.length() != 56) return false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return false;
-        }
-        return true;
     }
 
     /** The contract's fully qualified name (the description's title). */
