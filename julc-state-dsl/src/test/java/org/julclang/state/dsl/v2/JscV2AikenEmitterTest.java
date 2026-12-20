@@ -359,6 +359,90 @@ class JscV2AikenEmitterTest {
     }
 
     @Test
+    void aMatchBindingAValue_isComputedWhereItIsWritten_notInsideContainsPredicate() {
+        // Review r10 on #238 (Codex C30): the pattern's from_wire can fail, so the whole match is bound and forced at its
+        // expression position, before list.any, which would never run its predicate on an empty list. JuLC evaluates
+        // contains's argument (with the bound field's ValueAdapter.fromWire) before the call.
+        var a = JscV2.lowerAiken(JscV2AikenRawDataTest.MATCHBOX, "MatchBox.jsc");
+        String ak = a.transitionsAk();
+        var bind = java.util.regex.Pattern.compile("let (j__v\\d+) = when state\\.t is \\{").matcher(ak);
+        assertTrue(bind.find(), "the match is bound by a let\n" + ak);
+        String v = bind.group(1);
+        int forced = ak.indexOf("expect j__seq(" + v + ")", bind.end());
+        int any = ak.indexOf("list.any(", bind.end());
+        assertTrue(forced > 0 && any > forced, "forced before list.any\n" + ak);
+        assertTrue(ak.substring(any, ak.indexOf('\n', any + 1) < 0 ? ak.length() : ak.length()).contains(v), "list.any compares the bound match\n" + ak);
+        assertFalse(ak.substring(any).contains("from_wire(j__wire"), "no pattern conversion left inside the predicate\n" + ak);
+    }
+
+    /**
+     * Review r10 on #238 (C30), over every generated transition module: a pattern's conversion ({@code let v =
+     * jvalue.from_wire(j__wireN)}) sits in a match that is computed where it is written. Walking out from each conversion,
+     * every enclosing {@code when} up to the nearest fn or lambda starts its line or is bound there ({@code let x = when},
+     * {@code expect when}); a {@code when} in the middle of a line (an argument, a predicate's comparison) is the shape
+     * C30 found. Returns the offending conversions; {@code counted[0]} gets the number checked.
+     */
+    static List<String> unforcedPatternConversions(String ak, int[] counted) {
+        String[] lines = ak.split("\n", -1);
+        var out = new java.util.ArrayList<String>();
+        var conversion = java.util.regex.Pattern.compile("^\\s*let \\S+ = jvalue\\.from_wire\\(j__wire\\d+\\)$");
+        var placed = java.util.regex.Pattern.compile("^(when |expect when |let [^=]+ = when |.* -> when ).*");
+        for (int i = 0; i < lines.length; i++) {
+            if (!conversion.matcher(lines[i]).matches()) continue;
+            counted[0]++;
+            int indent = indent(lines[i]);
+            for (int j = i - 1; j >= 0 && indent > 0; j--) {
+                if (lines[j].isBlank() || indent(lines[j]) >= indent) continue;
+                indent = indent(lines[j]);
+                String o = lines[j].strip();
+                if (o.contains("when ") && !placed.matcher(o).matches()) {
+                    out.add("line " + (i + 1) + " in a match placed mid-line at line " + (j + 1) + ": " + o);
+                    break;
+                }
+                if (o.contains("fn(") || o.startsWith("pub fn ") || o.startsWith("fn ")) break;
+            }
+        }
+        return out;
+    }
+
+    private static int indent(String line) {
+        int n = 0;
+        while (n < line.length() && line.charAt(n) == ' ') n++;
+        return n;
+    }
+
+    @Test
+    void everyPatternConversion_isInAMatchComputedWhereItIsWritten() throws Exception {
+        // The check finds C30's shape (the r10 emission of MatchBox, as Codex quoted it).
+        String r10 = """
+                pub fn pick(state: State) -> State {
+                  let j__v3 = list.any(state.xs, fn(j__x2) { eq__ticket(j__x2, when state.t is {
+                    Pack { v: j__wire1 } -> {
+                      let v = jvalue.from_wire(j__wire1)
+                      expect j__seq(v)
+                      Pack { v: jvalue.to_wire(v) }
+                    }
+                    Blank -> Blank
+                  }) })
+                  expect j__seq(j__v3)
+                  state
+                }
+                """;
+        assertEquals(1, unforcedPatternConversions(r10, new int[1]).size());
+        // Every example the backend builds, MatchBox, and the random M2 programs.
+        var modules = new java.util.LinkedHashMap<String, String>();
+        for (String name : built()) modules.put(name, aiken(name).transitionsAk());
+        modules.put("MatchBox", JscV2.lowerAiken(JscV2AikenRawDataTest.MATCHBOX, "MatchBox.jsc").transitionsAk());
+        long seed = 20261220L + 2000;
+        for (int i = 0; i < 60; i++) modules.put("H" + i, JscV2.lowerAiken(RandomJsc.programM2(seed + i, i), "H" + i + ".jsc").transitionsAk());
+        int[] counted = new int[1];
+        var problems = new java.util.ArrayList<String>();
+        modules.forEach((n, ak) -> unforcedPatternConversions(ak, counted).forEach(x -> problems.add(n + ": " + x)));
+        assertEquals(List.of(), problems);
+        assertTrue(counted[0] >= 1, "MatchBox's conversion was checked");
+    }
+
+    @Test
     void theSupportLibraryHasEveryFunctionTheEmitterCalls() {
         // Without the compiler too: every support function AikenStd names is a pub fn of the shipped library (ADR-0026 D4).
         var lib = AikenResources.supportLibrary();
