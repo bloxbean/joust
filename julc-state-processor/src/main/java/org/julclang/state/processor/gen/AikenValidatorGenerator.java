@@ -65,11 +65,26 @@ public final class AikenValidatorGenerator {
      * @param calls     the constructors of {@code Calls} it declared, by index
      */
     public record Output(String name, String path, String source, Map<String, List<String>> emitted,
-                         List<AikenWireCheck.OwnedCtor> lifecycle, List<AikenWireCheck.OwnedCtor> calls) {
-        /** The blueprint name of the validator ({@code counter2.counter2}). */
+                         List<AikenWireCheck.OwnedCtor> lifecycle, List<AikenWireCheck.OwnedCtor> calls, String validator) {
+        /** The blueprint name of the validator ({@code counter2.counter2}; {@code effects.effects_validator}, see {@link #validatorId}). */
         public String blueprintName() {
-            return name + "." + name;
+            return name + "." + validator;
         }
+    }
+
+    /**
+     * Top-level names a validator module may bind besides its validator: the aliases of the modules it imports and the
+     * constants and helpers it declares. Aiken has one namespace for them, so a validator named like one of them (a
+     * contract {@code Effects}, module {@code effects}, beside {@code use joust/effects}) is renamed (found by the
+     * differential tests of review C9 on #238).
+     */
+    static final Set<String> MODULE_NAMES = Set.of("builtin", "address", "assets", "transaction", "auth", "context", "debug", "effects",
+            "funds", "instance", "payout", "reads", "value", "types", "transitions", "min_ada", "max_datum_bytes", "max_validity_ms",
+            "joust_verifiers", "output_verifier", "params", "self", "policy", "redeemer", "own_ref");
+
+    /** The validator's identifier in its module: the module's name, unless it is one of {@link #MODULE_NAMES} ({@code <name>_validator}). */
+    static String validatorId(String name) {
+        return MODULE_NAMES.contains(name) ? name + "_validator" : name;
     }
 
     private final ContractIR c;
@@ -200,7 +215,7 @@ public final class AikenValidatorGenerator {
         ti.put("resultMint", ok("mint:result (effects.mint_matches, the ByAction arm)"));
         ti.put("resultAccepted", ok("accepted, accepted:result (the redeemer's assets_in)"));
         ti.put("takesParams", ok("the transition's params argument (role params)"));
-        ti.put("quorumKeys", ok("quorum:<keys>, quorumShape:<keys>, paramsQuorum:<keys>"));
+        ti.put("quorumKeys", ok("quorum:<keys>, quorumShape:<keys>,<threshold>, paramsQuorum:<keys>,<threshold>"));
         ti.put("quorumThreshold", ok("the threshold of the quorum checks"));
         ti.put("authorizedBy", ok("authorized:<field>"));
         ti.put("resultEvents", ok("events (the redeemer's events field)"));
@@ -335,7 +350,7 @@ public final class AikenValidatorGenerator {
                     i.hasCtx() ? "ctxValid:0:" + pay(i) : "true", "run:" + i.method(), "datum", "datumFits",
                     "exactValue:" + (i.hasCtx() ? "minAda+received" : "minAda")));
             out.addAll(outputCore(c));
-            for (String keys : paramsQuorums(c).keySet()) out.add("paramsQuorum:" + keys);
+            for (String pair : paramsQuorums(c)) out.add("paramsQuorum:" + pair);
             return out;
         }
         for (TransitionIR t : c.spendTransitions()) {
@@ -377,7 +392,7 @@ public final class AikenValidatorGenerator {
             if (i.resultAccepted()) out.add("accepted");
             out.addAll(List.of("datum", "datumFits"));
             out.addAll(outputCore(c));
-            for (String keys : paramsQuorums(c).keySet()) out.add("paramsQuorum:" + keys);
+            for (String pair : paramsQuorums(c)) out.add("paramsQuorum:" + pair);
             out.add("valueExact:" + (i.hasCtx() ? "minAda+received" : "minAda") + (i.resultAccepted() ? "+accepted" : ""));
             return out;
         }
@@ -430,28 +445,34 @@ public final class AikenValidatorGenerator {
     static List<String> outputCore(ContractIR c) {
         var out = new ArrayList<String>();
         for (var inv : c.invariants()) if (inv.ownedType() == null) out.add("invariant:" + inv.method());
-        for (String keys : stateQuorums(c).keySet()) out.add("quorumShape:" + keys);
+        for (String pair : stateQuorums(c)) out.add("quorumShape:" + pair);
         return out;
     }
 
-    /** The quorums kept in the state: keys field to threshold field (the first pair per keys). */
-    static Map<String, String> stateQuorums(ContractIR c) {
-        var out = new LinkedHashMap<String, String>();
+    /**
+     * The quorums kept in the state, as {@code <keys>,<threshold>} pairs, each once, in first-use order (ValidatorGenerator's
+     * outputChecks): two thresholds over the same keys are two shape checks (review C1 on #238).
+     */
+    static List<String> stateQuorums(ContractIR c) {
+        var out = new LinkedHashSet<String>();
         for (var t : c.allTransitions()) {
             if (t.quorumKeys() != null && t.ownedType() == null && !t.quorumKeys().startsWith("params.")) {
-                out.putIfAbsent(t.quorumKeys(), t.quorumThreshold());
+                out.add(t.quorumKeys() + "," + t.quorumThreshold());
             }
         }
-        return out;
+        return List.copyOf(out);
     }
 
-    /** The quorums of the params (checked at create): keys path to threshold path. */
-    static Map<String, String> paramsQuorums(ContractIR c) {
-        var out = new LinkedHashMap<String, String>();
+    /** The quorums of the params (checked at create), as {@code <keys>,<threshold>} pairs (paramsQuorumChecks). */
+    static List<String> paramsQuorums(ContractIR c) {
+        var out = new LinkedHashSet<String>();
         for (var t : c.allTransitions()) {
-            if (t.quorumKeys() != null && t.quorumKeys().startsWith("params.")) out.putIfAbsent(t.quorumKeys(), t.quorumThreshold());
+            if (t.quorumKeys() != null && t.quorumKeys().startsWith("params.")) out.add(t.quorumKeys() + "," + t.quorumThreshold());
         }
-        return out;
+        for (var pr : c.purposes()) {
+            if (pr.quorumKeys() != null) out.add(pr.quorumKeys() + "," + pr.quorumThreshold());
+        }
+        return List.copyOf(out);
     }
 
     /** The roles the twins cover: an identifier of one of them is checked against the core exactly. */
@@ -592,7 +613,7 @@ public final class AikenValidatorGenerator {
                     + " has no params type");
             validatorParams = "(" + (used.contains("params") ? "" : "_") + "params: " + type(b.params().type()) + ")";
         }
-        body.insert(header, "validator " + name + validatorParams + " {\n");
+        body.insert(header, "validator " + validatorId(name) + validatorParams + " {\n");
 
         // ---- constants: those the arms emitted (aiken build -D denies an unused one; review V6)
         var consts = new StringBuilder();
@@ -662,7 +683,7 @@ public final class AikenValidatorGenerator {
         var calls = new ArrayList<AikenWireCheck.OwnedCtor>();
         for (TransitionIR t : spend) calls.add(new AikenWireCheck.OwnedCtor(t.variant(), ctor(t), owned(t, false)));
         return new Output(name, "validators/" + name + ".ak", out.toString(), Collections.unmodifiableMap(em), List.copyOf(lifecycle),
-                List.copyOf(calls));
+                List.copyOf(calls), validatorId(name));
     }
 
     /** A redeemer constructor's fields as declared: {@code seed} (create), the arguments, then {@code ctx}. */
@@ -1017,10 +1038,10 @@ public final class AikenValidatorGenerator {
                     } else if (id.startsWith("quorumShape:")) {
                         twin = quorumShape(CREATE, id, "initial");
                     } else if (id.startsWith("paramsQuorum:")) {
-                        String keys = id.substring("paramsQuorum:".length());
-                        String threshold = paramsQuorums(c).get(keys);
-                        if (threshold == null) throw noTwin(CREATE, id);
-                        twin = "auth.quorum_well_formed(" + path(CREATE, id, keys) + ", " + path(CREATE, id, threshold) + ")";
+                        String pair = id.substring("paramsQuorum:".length());
+                        String[] kt = pair.split(",", -1);
+                        if (!paramsQuorums(c).contains(pair) || kt.length != 2) throw noTwin(CREATE, id);
+                        twin = "auth.quorum_well_formed(" + path(CREATE, id, kt[0]) + ", " + path(CREATE, id, kt[1]) + ")";
                     } else {
                         throw noTwin(CREATE, id);
                     }
@@ -1454,11 +1475,16 @@ public final class AikenValidatorGenerator {
         return "transitions." + bi.function() + "(" + String.join(", ", args) + ")";
     }
 
-    /** {@code quorumShape:<keys>}: the quorum kept in {@code subject} is well formed (keys ascending, threshold in range). */
+    /**
+     * {@code quorumShape:<keys>,<threshold>}: the quorum kept in {@code subject} is well formed (keys ascending, threshold in
+     * range), with exactly the threshold the identifier names (review C1 on #238).
+     */
     private String quorumShape(String arm, String id, String subject) {
-        String keys = id.substring("quorumShape:".length());
-        String threshold = stateQuorums(c).get(keys);
-        if (threshold == null || keys.contains(".") || threshold.contains(".")) throw noTwin(arm, id);
+        String pair = id.substring("quorumShape:".length());
+        String[] kt = pair.split(",", -1);
+        if (!stateQuorums(c).contains(pair) || kt.length != 2) throw noTwin(arm, id);
+        String keys = kt[0], threshold = kt[1];
+        if (keys.contains(".") || threshold.contains(".")) throw noTwin(arm, id);
         return "auth.quorum_well_formed(" + subject + "." + stateField(keys) + ", " + subject + "." + stateField(threshold) + ")";
     }
 

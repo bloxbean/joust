@@ -128,8 +128,8 @@ class AikenBackendEndToEndTest {
             assertTrue(ak.contains("auth.quorum_well_formed(initial.members, initial.need)"), ak);
             assertTrue(ak.contains("auth.authorized(self, current.keeper, policy, id, 2, joust_verifiers)"), ak);
             assertTrue(ak.contains("auth.authorized(self, params.auditor, policy, id, 3, joust_verifiers)"), ak);
-            assertTrue(ak.contains("transitions.within_cap(next, params)"), ak);
-            assertTrue(ak.contains("transitions.someone(initial)"), ak);
+            assertTrue(ak.contains("transitions.invariant__within_cap(next, params)"), ak);
+            assertTrue(ak.contains("transitions.invariant__someone(initial)"), ak);
             assertTrue(ak.contains("r__events == result.events"), ak);
             assertTrue(ak.contains("CallSpend { to: r__to, amount: r__amount, events: List<Event> }")
                     || ak.contains("CallSpend { to: ByteArray, amount: Int, events: List<Event> }"), ak);
@@ -267,7 +267,10 @@ class AikenBackendEndToEndTest {
                 .replace("{\"name\": \"end\", \"aiken\": \"end\"", "{\"name\": \"end\", \"aiken\": \"start\"")
                 .replace("\"aiken\": \"@\"", "\"aiken\": \"end\""), s -> s, s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("has the fields [total, owner, start, end] in the blueprint"), b.result().errors().toString());
+        // Refused before the build since review V2 on #238 (the binding's fields against the types module's declarations);
+        // the blueprint check (I1) stays behind it (AikenWireCheckTest).
+        assertTrue(b.result().hasError("gives State the fields [total: Int, owner: ByteArray, end: Int, start: Int]"),
+                b.result().errors().toString());
         assertFalse(Files.exists(b.result().out().resolve("META-INF/plutus/TimedValidator.plutus.json")));
     }
 
@@ -276,7 +279,10 @@ class AikenBackendEndToEndTest {
         // Review C1: two Int fields swapped in types.ak (the binding's hashes updated) keep every shape the same.
         Built b = build("timed", false, s -> s, s -> s.replace("  start: Int,\n  end: Int,\n", "  end: Int,\n  start: Int,\n"), s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("has the fields [total, owner, end, start] in the blueprint"), b.result().errors().toString());
+        // Refused before the build since review V2 on #238 (the binding's fields against the types module's declarations);
+        // the blueprint check (I1) stays behind it (AikenWireCheckTest).
+        assertTrue(b.result().hasError("but its types module declares [total: Int, owner: ByteArray, end: Int, start: Int]"),
+                b.result().errors().toString());
     }
 
     @Test
@@ -345,7 +351,9 @@ class AikenBackendEndToEndTest {
     void aNestedRecordWhoseFieldsAreSwapped_isRefused() {
         Built b = build("ranged", false, s -> s, s -> s.replace("  lo: Int,\n  hi: Int,\n", "  hi: Int,\n  lo: Int,\n"), s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("Bounds has the fields [hi, lo] in the blueprint"), b.result().errors().toString());
+        // Refused before the build since review V2 on #238 (the binding's fields against the types module's declarations);
+        // the blueprint check (I1) stays behind it (AikenWireCheckTest).
+        assertTrue(b.result().hasError("gives Bounds the fields [lo: Int, hi: Int], but its types module declares [hi: Int, lo: Int]"), b.result().errors().toString());
     }
 
     @Test
@@ -356,7 +364,9 @@ class AikenBackendEndToEndTest {
                 s -> s.replace("use t/aiken/ranged/types.{Bounds, First, Pick, Second, State}", "use t/aiken/ranged/types.{First, Limits, Pick, Second, State}")
                         .replace("pub fn set(state: State, b: Bounds) -> State {", "pub fn set(state: State, b: Limits) -> State {"), null);
         assertFalse(b.result().success(), b.result().errors().toString());
-        assertTrue(b.result().hasError("is the Aiken type t/aiken/ranged/types/Limits where t/aiken/ranged/types/Bounds was expected"),
+        // Refused before the build since review C5 on #238: the binding's parameter type is not the one its types map gives
+        // Ranged.Bounds (the wire check, I1, would refuse it after the build).
+        assertTrue(b.result().hasError("gives b of set the types Ranged.Bounds -> Limits, not Ranged.Bounds -> Bounds"),
                 b.result().errors().toString());
     }
 
@@ -365,7 +375,10 @@ class AikenBackendEndToEndTest {
         Built b = build("ranged", false, s -> s.replace("{\"name\": \"n\", \"aiken\": \"n\", \"type\": \"Int\"}",
                 "{\"name\": \"n\", \"aiken\": \"n\", \"type\": \"ByteArray\"}"), s -> s, s -> s, null);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("is declared ByteArray in the binding but is Int in the blueprint"), b.result().errors().toString());
+        // Refused before the build since review C5 on #238 (the field's Java type is BigInteger); the wire check would refuse
+        // it after the build.
+        assertTrue(b.result().hasError("gives the field n of State (Ranged.State) the type ByteArray, not Int (BigInteger)"),
+                b.result().errors().toString());
     }
 
     @Test

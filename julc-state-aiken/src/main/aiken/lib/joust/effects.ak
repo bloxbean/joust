@@ -259,6 +259,11 @@ pub fn total(vs: List<Value>) -> Value {
 /// the builtin refuses a negative quantity on either side, and neither has one here (a ledger output's quantities are
 /// positive; a folded value refuses negatives), so the sign checks of `value.value_contains` are not repeated, and `o`
 /// is read in place rather than converted.
+///
+/// Trust model (review of #238, decision on 75ff212b): the transaction is one the ledger accepted, whose outputs never
+/// hold a negative quantity. A fabricated TxInfo with an output holding the requested asset and an unrelated negative
+/// one would be refused by JuLC's `valueContains` and accepted here; such a context cannot reach a validator, and I2
+/// (same verdict) is claimed over ledger-produced contexts only.
 fn ledger_covers(o: assets.Value, v: Value) -> Bool {
   list.all(
     v,
@@ -730,9 +735,10 @@ test method_value_refuses_an_out_of_range_quantity() fail {
 }
 
 test held_of_drops_lovelace_and_the_thread_token() {
+  // A canonical value (policies ascending): m2a's insert_coin checks its input, as the builtin does.
   let v: Value = [
-    Pair(#"", [Pair(#"", 5)]), Pair(pol, [Pair(thread, 1)]),
-    Pair(other, [Pair(#"01", 2)]),
+    Pair(#"", [Pair(#"", 5)]), Pair(other, [Pair(#"01", 2)]),
+    Pair(pol, [Pair(thread, 1)]),
   ]
   held_of(v, pol, thread) == [Pair(other, [Pair(#"01", 2)])]
 }

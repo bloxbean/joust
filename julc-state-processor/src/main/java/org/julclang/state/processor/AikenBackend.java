@@ -199,12 +199,23 @@ final class AikenBackend {
             var foreign = new java.util.HashMap<String, TypeElement>();
             for (var f : binding.foreign()) {
                 TypeElement fe = env.getElementUtils().getTypeElement(f.fqcn());
-                if (fe != null && fe.getSimpleName().contentEquals(f.contract())) foreign.put(f.contract(), fe);
+                // An unresolved imported contract is an error, never skipped (review C4 on #238): its state's fields are checked
+                // against its record below.
+                if (fe == null || !fe.getSimpleName().contentEquals(f.contract())) {
+                    throw new IllegalStateException("JOUST internal error (ADR-0026 D3a): the binding of " + binding.contract()
+                            + " imports " + f.contract() + " as " + f.fqcn() + ", which this build does not have");
+                }
+                foreign.put(f.contract(), fe);
             }
             AikenBindingReader.verifyFields(binding, ir, java -> {
                 String head = java.contains(".") ? java.substring(0, java.indexOf('.')) : java;
                 return components(foreign.getOrDefault(head, type), java);
             });
+            // The binding's fields against the types module's declarations (review V2 on #238); a module that failed its hash
+            // check above is already an error.
+            if (libs != null) {
+                AikenBindingReader.verifyDeclarations(binding, new String(libs.get(binding.typesPath()), java.nio.charset.StandardCharsets.UTF_8));
+            }
             out = AikenValidatorGenerator.generate(ir, binding, ValidatorGenerator.recorded(ir), traces);
         } catch (AikenException e) {
             error(type, e.code(), message(e));
@@ -230,7 +241,7 @@ final class AikenBackend {
      * {@code type}, by simple names), or null when it is not a record of the contract. A foreign type ({@code Feed.State}
      * of an imported contract, binding {@code foreign}) is looked up in that contract's type.
      */
-    private static List<String> components(TypeElement type, String java) {
+    private static List<AikenBindingReader.JavaComponent> components(TypeElement type, String java) {
         String[] parts = java.split("\\.");
         if (parts.length < 2 || !parts[0].equals(type.getSimpleName().toString())) return null;
         Element cur = type;
@@ -243,7 +254,36 @@ final class AikenBackend {
             cur = next;
         }
         if (cur.getKind() != ElementKind.RECORD) return null;
-        return Records.components((TypeElement) cur).stream().map(rc -> rc.getSimpleName().toString()).toList();
+        return Records.components((TypeElement) cur).stream()
+                .map(rc -> new AikenBindingReader.JavaComponent(rc.getSimpleName().toString(), render(rc.asType()))).toList();
+    }
+
+    /** A type as ContractReader renders it (simple names, nested types dotted, type arguments): the binding's types keys. */
+    static String render(javax.lang.model.type.TypeMirror t) {
+        return switch (t.getKind()) {
+            case BOOLEAN -> "boolean";
+            case LONG -> "long";
+            case INT -> "int";
+            case BYTE -> "byte";
+            case ARRAY -> render(((javax.lang.model.type.ArrayType) t).getComponentType()) + "[]";
+            case DECLARED -> {
+                var d = (javax.lang.model.type.DeclaredType) t;
+                var chain = new java.util.ArrayList<String>();
+                Element cur = d.asElement();
+                while (cur instanceof TypeElement te) {
+                    chain.add(0, te.getSimpleName().toString());
+                    cur = te.getEnclosingElement();
+                }
+                String text = String.join(".", chain);
+                if (!d.getTypeArguments().isEmpty()) {
+                    var args = new java.util.ArrayList<String>();
+                    for (var a : d.getTypeArguments()) args.add(render(a));
+                    text += "<" + String.join(", ", args) + ">";
+                }
+                yield text;
+            }
+            default -> t.toString();
+        };
     }
 
     /** The pinned compiler, located once; null after reporting why not (JSC1401). */

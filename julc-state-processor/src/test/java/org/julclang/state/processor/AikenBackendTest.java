@@ -256,8 +256,8 @@ class AikenBackendTest {
         // ADR-0026 M2: the plain-path checks of ADR-0009 come from the State IR too; one it does not call for is refused.
         Fixture f = fixture("board");
         for (String[] extra : List.of(new String[]{"spend:Audit", "quorum:members"}, new String[]{"spend:Audit", "authorized:keeper"},
-                new String[]{"spend:Close", "invariant:someone"}, new String[]{"spend:Close", "quorumShape:members"},
-                new String[]{"spend:Audit", "events"}, new String[]{"mint:CreateInstance", "paramsQuorum:params.auditor"},
+                new String[]{"spend:Close", "invariant:someone"}, new String[]{"spend:Close", "quorumShape:members,need"},
+                new String[]{"spend:Audit", "events"}, new String[]{"mint:CreateInstance", "paramsQuorum:params.auditor,params.boardQuorum"},
                 new String[]{"spend:Audit", "reads:got"})) {
             var recorded = new LinkedHashMap<>(ValidatorGenerator.recorded(f.ir()));
             var cs = new ArrayList<>(recorded.get(extra[0]));
@@ -294,8 +294,8 @@ class AikenBackendTest {
         Fixture f = fixture("board");
         var checks = ValidatorGenerator.checks(f.ir());
         assertTrue(checks.get("mint:CreateInstance").containsAll(List.of("invariant:withinCap", "invariant:someone",
-                "quorumShape:members", "paramsQuorum:params.board")), checks.toString());
-        assertTrue(checks.get("spend:Spend").containsAll(List.of("quorum:params.board", "invariant:withinCap", "quorumShape:members",
+                "quorumShape:members,need", "paramsQuorum:params.board,params.boardQuorum")), checks.toString());
+        assertTrue(checks.get("spend:Spend").containsAll(List.of("quorum:params.board", "invariant:withinCap", "quorumShape:members,need",
                 "events")), checks.toString());
         assertTrue(checks.get("spend:Stamp").contains("authorized:keeper"), checks.toString());
         assertTrue(checks.get("spend:Audit").contains("authorized:params.auditor"), checks.toString());
@@ -503,14 +503,14 @@ class AikenBackendTest {
     @Test
     void bindingFields_areCheckedAgainstTheJavaRecordsByPosition() throws Exception {
         Fixture f = fixture("timed");
-        AikenBindingReader.verifyFields(f.binding(), f.ir(), AikenBackendTest::outcome);
+        AikenBindingReader.verifyFieldNames(f.binding(), f.ir(), AikenBackendTest::outcome);
         var b = f.binding();
         var swapped = new ArrayList<>(b.fields().get("State"));
         java.util.Collections.swap(swapped, 2, 3);
         var fields = new LinkedHashMap<>(b.fields());
         fields.put("State", swapped);
         var bad = rebuilt(b, b.types(), fields);
-        var e = assertThrows(IllegalStateException.class, () -> AikenBindingReader.verifyFields(bad, f.ir(), AikenBackendTest::outcome));
+        var e = assertThrows(IllegalStateException.class, () -> AikenBindingReader.verifyFieldNames(bad, f.ir(), AikenBackendTest::outcome));
         assertTrue(e.getMessage().contains("[total, owner, end, start]"), e.getMessage());
         // A record other than the state is compared with its Java components.
         fields = new LinkedHashMap<>(b.fields());
@@ -518,9 +518,9 @@ class AikenBackendTest {
         var types = new LinkedHashMap<>(b.types());
         types.put("Timed.Share", "Share");
         var withShare = rebuilt(b, types, fields);
-        AikenBindingReader.verifyFields(withShare, f.ir(), java -> java.equals("Timed.Share") ? List.of("to") : outcome(java));
+        AikenBindingReader.verifyFieldNames(withShare, f.ir(), java -> java.equals("Timed.Share") ? List.of("to") : outcome(java));
         var e2 = assertThrows(IllegalStateException.class,
-                () -> AikenBindingReader.verifyFields(withShare, f.ir(), java -> java.equals("Timed.Share") ? List.of("bps") : outcome(java)));
+                () -> AikenBindingReader.verifyFieldNames(withShare, f.ir(), java -> java.equals("Timed.Share") ? List.of("bps") : outcome(java)));
         assertTrue(e2.getMessage().contains("Share"), e2.getMessage());
     }
 

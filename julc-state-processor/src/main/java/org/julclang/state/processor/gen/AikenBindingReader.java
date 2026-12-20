@@ -206,6 +206,11 @@ public final class AikenBindingReader {
             methods.add(new Method(str(mm, "method"), str(mm, "kind"), str(mm, "function"), params, hc,
                     new Returns(kind, str(r, "javaType"), str(r, "type"), record)));
         }
+        // One entry per method (review C3 on #238): a lookup by name must never pick one of two.
+        var methodNames = new java.util.HashSet<String>();
+        for (Method mm : methods) {
+            if (!methodNames.add(mm.method())) throw new IllegalArgumentException("methods names " + mm.method() + " twice");
+        }
         var fields = new LinkedHashMap<String, List<Field>>();
         obj(m, "fields").forEach((type, fs) -> {
             if (!UPNAME.matcher(type).matches()) throw new IllegalArgumentException("fields: " + type + " is not an Aiken type name");
@@ -269,9 +274,14 @@ public final class AikenBindingReader {
             invariants.add(new Invariant(str(im, "name"), str(im, "function"), ps));
         }
         var foreign = new ArrayList<Foreign>();
+        var foreignNames = new java.util.HashSet<String>();
         for (Object o : list(m, "foreign")) {
             var fm = obj(o, "an imported contract");
-            foreign.add(new Foreign(str(fm, "contract"), str(fm, "fqcn"), str(fm, "state")));
+            var f = new Foreign(str(fm, "contract"), str(fm, "fqcn"), str(fm, "state"));
+            // Review C4 on #238: one declaration per imported contract, with its state's fields.
+            if (!foreignNames.add(f.contract())) throw new IllegalArgumentException("foreign declares " + f.contract() + " twice");
+            if (!fields.containsKey(f.state())) throw new IllegalArgumentException("fields has no " + f.state() + " (the state of " + f.contract() + ")");
+            foreign.add(f);
         }
         return new Binding(str(m, "contract"), str(m, "source"), module, str(modules, "types"), str(modules, "transitions"),
                 Collections.unmodifiableMap(files), Collections.unmodifiableMap(types), List.copyOf(variants), List.copyOf(methods),
@@ -370,16 +380,26 @@ public final class AikenBindingReader {
                 fail(b, "gives invariant " + i + " as " + bi.name() + bi.params().stream().map(Param::java).toList() + ", not "
                         + inv.method() + want);
             }
+            if (!symbols("invariant__", inv.method()).contains(bi.function())) {
+                fail(b, "gives invariant " + inv.method() + " the function " + bi.function() + ", not " + symbols("invariant__", inv.method()));
+            }
+            stateType(b, c, bi.params().get(0), "invariant " + inv.method());
+            if (inv.takesParams()) paramsType(b, c, bi.params().get(1), "invariant " + inv.method());
         }
         var seen = new java.util.HashSet<String>();
-        check(b, c.init(), "init", false, seen);
-        for (TransitionIR t : c.actions()) check(b, t, "action", true, seen);
-        for (TransitionIR t : c.destroys()) check(b, t, "destroy", true, seen);
+        check(b, c, c.init(), "init", false, seen);
+        for (TransitionIR t : c.actions()) check(b, c, t, "action", true, seen);
+        for (TransitionIR t : c.destroys()) check(b, c, t, "destroy", true, seen);
         for (ViewIR v : c.views()) {
             Method m = b.method(v.method());
             if (m == null || !m.kind().equals("view")) fail(b, "has no view " + v.method());
             var names = new ArrayList<String>(List.of(STATE_PARAM));
             var roles = new ArrayList<String>(List.of("state"));
+            // A view that reads the params takes them after the state, as the .jsc lowering writes it (M2c five-way leg).
+            if (v.takesParams()) {
+                names.add(PARAMS_PARAM);
+                roles.add("params");
+            }
             for (ParamIR p : v.params()) {
                 names.add(p.name());
                 roles.add("arg");
@@ -387,7 +407,18 @@ public final class AikenBindingReader {
             if (!javaNames(m).equals(names) || !roles(m).equals(roles)) {
                 fail(b, "gives view " + v.method() + " the parameters " + javaNames(m) + roles(m) + ", not " + names + roles);
             }
+            if (m.hasCtx()) fail(b, "gives view " + v.method() + " a ctx");
             if (!m.returns().kind().equals("value")) fail(b, "gives view " + v.method() + " the result " + m.returns().kind());
+            returnsType(b, m, v.returnType(), "view " + v.method());
+            int a = 0;
+            for (Param p : m.params()) {
+                switch (p.role()) {
+                    case "state" -> stateType(b, c, p, "view " + v.method());
+                    case "params" -> paramsType(b, c, p, "view " + v.method());
+                    default -> argType(b, p, v.params().get(a++).type(), "view " + v.method());
+                }
+            }
+            function(b, m);
             seen.add(v.method());
         }
         for (Method m : b.methods()) {
@@ -395,15 +426,52 @@ public final class AikenBindingReader {
         }
     }
 
+    /** A Java record component: its name and its type, as ContractReader renders type text ({@code JulcList<byte[]>}). */
+    public record JavaComponent(String name, String type) {}
+
+    /**
+     * {@link #verifyFields(Binding, ContractIR, java.util.function.Function)} by names only: for tests whose records are not
+     * compiled (the processor always passes the types).
+     */
+    public static void verifyFieldNames(Binding b, ContractIR c, java.util.function.Function<String, List<String>> names) {
+        verifyFields(b, c, java -> {
+            List<String> ns = names.apply(java);
+            return ns == null ? null : ns.stream().map(n -> new JavaComponent(n, null)).toList();
+        });
+    }
+
     /**
      * Checks the binding's {@code fields} against the Java records (review C1): {@code State} is the state record's Aiken
      * type, and each entry is the Java record it stands for ({@code State}: the state; a record: the type the binding maps
-     * to it; a variant: its Java record), field by field in position. {@code components} answers a Java type text
-     * ({@code Pledges.Share}) with its record components in order, or null. A mismatch is a JOUST bug (IllegalStateException).
+     * to it; a variant: its Java record), field by field in position, each field's Aiken type the one the binding's types
+     * map gives the component's Java type (review C5 on #238). The same for each result record's components.
+     * {@code components} answers a Java type text ({@code Pledges.Share}) with its record components in order, or null
+     * (a component's type null: not compared). A mismatch is a JOUST bug (IllegalStateException).
      */
-    public static void verifyFields(Binding b, ContractIR c, java.util.function.Function<String, List<String>> components) {
+    /**
+     * The binding's {@code fields} are what {@code types.ak} declares (review V2 on #238): each record or constructor with its
+     * fields' Aiken names and types, in the declared order. The wire check compares the blueprint with the Java types, but
+     * a read state is decoded from a reference input and is in no blueprint.
+     */
+    public static void verifyDeclarations(Binding b, String typesAk) {
+        Map<String, List<AikenDeclarations.Decl>> declared;
+        try {
+            declared = AikenDeclarations.parse(typesAk);
+        } catch (IllegalArgumentException e) {
+            fail(b, "has a types module that cannot be read: " + e.getMessage());
+            return;
+        }
+        for (var e : b.fields().entrySet()) {
+            var d = declared.get(e.getKey());
+            if (d == null) fail(b, "has fields for " + e.getKey() + ", which its types module does not declare");
+            var want = e.getValue().stream().map(f -> new AikenDeclarations.Decl(f.aiken(), f.type().replaceAll("\\s+", ""))).toList();
+            if (!want.equals(d)) fail(b, "gives " + e.getKey() + " the fields " + want + ", but its types module declares " + d);
+        }
+    }
+
+    public static void verifyFields(Binding b, ContractIR c, java.util.function.Function<String, List<JavaComponent>> components) {
         if (!"State".equals(b.aikenType(c.stateType()))) fail(b, "maps the state " + c.stateType() + " to " + b.aikenType(c.stateType()));
-        var state = c.stateComponents().stream().map(ParamIR::name).toList();
+        var state = c.stateComponents().stream().map(p -> new JavaComponent(p.name(), p.type())).toList();
         for (var e : b.fields().entrySet()) {
             String key = e.getKey();
             String java;
@@ -416,22 +484,41 @@ public final class AikenBindingReader {
                 if (java == null) fail(b, "has fields for " + key + ", which no Java record maps to");
             }
             var names = e.getValue().stream().map(Field::name).toList();
-            List<String> want = key.equals("State") ? state : components.apply(java);
+            List<JavaComponent> want = key.equals("State") ? state : components.apply(java);
             if (want == null) fail(b, "has fields for " + key + " (" + java + "), which is not a record of the contract");
-            if (!names.equals(want)) fail(b, "gives " + key + " (" + java + ") the fields " + names + ", not " + want + " in that order");
+            var wantNames = want.stream().map(JavaComponent::name).toList();
+            if (!names.equals(wantNames)) fail(b, "gives " + key + " (" + java + ") the fields " + names + ", not " + wantNames + " in that order");
+            for (int i = 0; i < want.size(); i++) {
+                String jt = want.get(i).type();
+                String at = e.getValue().get(i).type();
+                if (jt != null && !at.equals(b.aikenType(jt))) {
+                    fail(b, "gives the field " + names.get(i) + " of " + key + " (" + java + ") the type " + at + ", not " + b.aikenType(jt)
+                            + " (" + jt + ")");
+                }
+            }
         }
-        // Each result record's components, in the Java record's order.
+        // Each result record's components, in the Java record's order, with their types.
         for (var e : b.results().entrySet()) {
             String java = null;
             for (var t : b.types().entrySet()) if (t.getValue().equals(e.getKey())) java = t.getKey();
             if (java == null) fail(b, "has results for " + e.getKey() + ", which no Java record maps to");
             var names = e.getValue().stream().map(Component::name).toList();
-            List<String> want = components.apply(java);
-            if (!names.equals(want)) fail(b, "gives the result " + e.getKey() + " (" + java + ") the components " + names + ", not " + want);
+            List<JavaComponent> want = components.apply(java);
+            if (want == null) fail(b, "has results for " + e.getKey() + " (" + java + "), which is not a record of the contract");
+            var wantNames = want.stream().map(JavaComponent::name).toList();
+            if (!names.equals(wantNames)) fail(b, "gives the result " + e.getKey() + " (" + java + ") the components " + names + ", not " + wantNames);
+            for (int i = 0; i < want.size(); i++) {
+                String jt = want.get(i).type();
+                String at = e.getValue().get(i).type();
+                if (jt != null && !at.equals(b.aikenType(jt))) {
+                    fail(b, "gives the component " + names.get(i) + " of the result " + e.getKey() + " the type " + at + ", not "
+                            + b.aikenType(jt) + " (" + jt + ")");
+                }
+            }
         }
     }
 
-    private static void check(Binding b, TransitionIR t, String kind, boolean takesState, Set<String> seen) {
+    private static void check(Binding b, ContractIR c, TransitionIR t, String kind, boolean takesState, Set<String> seen) {
         Method m = b.method(t.method());
         if (m == null) fail(b, "has no " + kind + " " + t.method());
         if (!m.kind().equals(kind)) fail(b, "gives " + t.method() + " the kind " + m.kind() + ", not " + kind);
@@ -477,19 +564,111 @@ public final class AikenBindingReader {
                 fail(b, "gives the read " + p.java() + " of " + t.method() + " the contract " + p.contract() + " and type " + p.type()
                         + ", which foreign does not declare");
             }
+            // The foreign state has the IR's field count (review V2 on #238); names, order and types are compared with the
+            // Java record (verifyFields) and with the types module's declaration (verifyDeclarations).
+            var declaredFields = f == null ? null : b.fields().get(f.state());
+            if (declaredFields == null || declaredFields.size() != rd.fields()) {
+                fail(b, "gives the read " + p.java() + " of " + t.method() + " the type " + p.type() + " with "
+                        + (declaredFields == null ? "no" : String.valueOf(declaredFields.size())) + " fields, not " + rd.fields());
+            }
+            // The read's record is the IR's (review C4 on #238): Feed.State, of contract Feed, mapped to the foreign state.
+            if (!rd.type().equals(p.javaType()) || !rd.type().equals(p.contract() + ".State") || !f.state().equals(b.aikenType(rd.type()))) {
+                fail(b, "gives the read " + p.java() + " of " + t.method() + " the type " + p.javaType() + " -> " + p.type() + " (contract "
+                        + p.contract() + "), not " + rd.type() + " -> " + f.state());
+            }
         }
         if (m.hasCtx() != t.hasCtx()) fail(b, "gives " + t.method() + " hasCtx " + m.hasCtx() + ", not " + t.hasCtx());
+        // The types, not only the names and roles (review C5 on #238): every parameter's Java type is the IR's, and its Aiken
+        // type is the one the binding's types map gives that Java type.
+        int a = 0;
+        for (Param p : m.params()) {
+            switch (p.role()) {
+                case "state" -> stateType(b, c, p, t.method());
+                case "params" -> paramsType(b, c, p, t.method());
+                case "reads" -> { }
+                case "arg" -> argType(b, p, t.params().get(a++).type(), t.method());
+                case "ctx" -> fixedType(b, p, "Ctx", "Ctx", t.method());
+                case "funds" -> fixedType(b, p, "Funds", "Funds", t.method());
+                default -> fail(b, "gives " + t.method() + " the role " + p.role());
+            }
+        }
+        function(b, m);
         String returns = switch (t.returns()) {
             case STATE -> "state";
             case RESULT, SETTLE -> "record";
             case PAYOUTS -> "payouts";
         };
+        returnsType(b, m, switch (t.returns()) {
+            case STATE -> c.stateType();
+            case RESULT, SETTLE -> t.resultType();
+            case PAYOUTS -> "JulcList<Payout>";
+        }, t.method());
         if (!m.returns().kind().equals(returns)) fail(b, "gives " + t.method() + " the result " + m.returns().kind() + ", not " + returns);
         if (returns.equals("record") && !m.returns().record().equals(b.aikenType(t.resultType()))) {
             fail(b, "gives " + t.method() + " the result record " + m.returns().record() + ", not " + b.aikenType(t.resultType())
                     + " (" + t.resultType() + ")");
         }
         if (!seen.add(t.method())) fail(b, "names " + t.method() + " twice");
+    }
+
+    /**
+     * The Aiken names a {@code .jsc} method or invariant may have in the transitions module (review C3 on #238; the dsl's
+     * AikenNames): {@code prefix} with the snake_case of a camelCase name, or with {@code u_} and its UTF-8 hex. Both forms
+     * are injective, so a function of another method or invariant is never accepted.
+     */
+    static Set<String> symbols(String prefix, String name) {
+        var out = new java.util.LinkedHashSet<String>();
+        if (name.matches("[a-z][a-z0-9]*([A-Z][a-z0-9]*)*")) {
+            var sb = new StringBuilder();
+            for (char ch : name.toCharArray()) {
+                if (Character.isUpperCase(ch)) sb.append('_').append(Character.toLowerCase(ch));
+                else sb.append(ch);
+            }
+            out.add(prefix + sb);
+        }
+        var hex = new StringBuilder("u_");
+        for (byte x : name.getBytes(StandardCharsets.UTF_8)) hex.append(String.format(java.util.Locale.ROOT, "%02x", x & 0xff));
+        out.add(prefix + hex);
+        return out;
+    }
+
+    private static void function(Binding b, Method m) {
+        if (!symbols("", m.method()).contains(m.function())) {
+            fail(b, "gives " + m.method() + " the function " + m.function() + ", not one of " + symbols("", m.method()));
+        }
+    }
+
+    /** {@code p}'s Java type is {@code java}, and its Aiken type the one the binding's types map gives it. */
+    private static void argType(Binding b, Param p, String java, String where) {
+        if (!java.equals(p.javaType()) || p.type() == null || !p.type().equals(b.aikenType(java))) {
+            fail(b, "gives " + p.java() + " of " + where + " the types " + p.javaType() + " -> " + p.type() + ", not " + java + " -> "
+                    + b.aikenType(java));
+        }
+    }
+
+    private static void stateType(Binding b, ContractIR c, Param p, String where) {
+        argType(b, p, c.stateType(), where);
+        if (!"State".equals(p.type())) fail(b, "gives the state of " + where + " the Aiken type " + p.type());
+    }
+
+    private static void paramsType(Binding b, ContractIR c, Param p, String where) {
+        if (b.params() == null) fail(b, "gives " + where + " params, but has no params type");
+        argType(b, p, c.paramsType(), where);
+        if (!b.params().type().equals(p.type())) fail(b, "gives the params of " + where + " the Aiken type " + p.type());
+    }
+
+    private static void fixedType(Binding b, Param p, String java, String aiken, String where) {
+        if (!java.equals(p.javaType()) || !aiken.equals(p.type())) {
+            fail(b, "gives " + p.java() + " of " + where + " the types " + p.javaType() + " -> " + p.type() + ", not " + java + " -> " + aiken);
+        }
+    }
+
+    /** The result's Java type is {@code java}, and its Aiken type the one the types map gives it. */
+    private static void returnsType(Binding b, Method m, String java, String where) {
+        if (!java.equals(m.returns().javaType()) || !m.returns().type().equals(b.aikenType(java))) {
+            fail(b, "gives the result of " + where + " the types " + m.returns().javaType() + " -> " + m.returns().type() + ", not " + java
+                    + " -> " + b.aikenType(java));
+        }
     }
 
     private static List<String> javaNames(Method m) {

@@ -1,0 +1,208 @@
+package org.julclang.state.processor;
+
+import org.julclang.state.aiken.Json;
+import org.julclang.state.aiken.Blueprint;
+import org.julclang.state.processor.gen.AikenBindingReader;
+import org.julclang.state.processor.gen.AikenDeclarations;
+import org.julclang.state.processor.ir.ContractIR;
+import org.junit.jupiter.api.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.UnaryOperator;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * ADR-0026 M2, review r1 on #238 (Codex C3-C5, C8): the binding fails closed. A duplicate method entry, a method or an
+ * invariant mapped to another function, a read whose imported contract is unresolved or whose declaration is missing,
+ * and parameter, result or component types that contradict the Java are each refused; so is a blueprint with two
+ * handlers of one name.
+ */
+class AikenBindingReviewTest {
+
+    private static final String SHA = "0".repeat(64);
+
+    private static String board() {
+        return AikenTestSupport.resource("aiken/board/binding.json.txt").replace("@TYPES@", SHA).replace("@TRANSITIONS@", SHA);
+    }
+
+    private static String reader() {
+        return AikenTestSupport.resource("aiken/reader/binding.json.txt").replace("@TYPES@", SHA).replace("@TRANSITIONS@", SHA);
+    }
+
+    private static AikenBindingReader.Binding parse(String text) {
+        return AikenBindingReader.parse(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static ContractIR boardIr() {
+        return AikenTestSupport.ir("t/aiken/Board.java", AikenTestSupport.marked(AikenTestSupport.resource("aiken/board/Board.java.txt"), null));
+    }
+
+    private static void refusedByTheIr(String binding, UnaryOperator<String> edit, ContractIR ir, String fragment) {
+        String edited = edit.apply(binding);
+        assertFalse(edited.equals(binding), "the edit applies");
+        var b = parse(edited);
+        var e = assertThrows(IllegalStateException.class, () -> AikenBindingReader.verify(b, ir));
+        assertTrue(e.getMessage().contains(fragment), e.getMessage());
+    }
+
+    @Test
+    void theBoardFixture_verifies() {
+        AikenBindingReader.verify(parse(board()), boardIr());
+    }
+
+    @Test
+    void aDuplicateMethodEntry_isRefused() {
+        // C3: a second "spend" entry, first, targeting stamp's function: a lookup by name would pick it.
+        String dup = "{\"method\": \"spend\", \"kind\": \"action\", \"function\": \"stamp\",\n"
+                + "     \"params\": [{\"java\": \"s__\", \"javaType\": \"Board.State\", \"aiken\": \"state\", \"type\": \"State\", \"role\": \"state\"}],\n"
+                + "     \"hasCtx\": false, \"returns\": {\"kind\": \"state\", \"javaType\": \"Board.State\", \"type\": \"State\"}},\n    ";
+        String text = board().replace("{\"method\": \"spend\",", dup + "{\"method\": \"spend\",");
+        var e = assertThrows(IllegalArgumentException.class, () -> parse(text));
+        assertTrue(e.getMessage().contains("methods names spend twice"), e.getMessage());
+    }
+
+    @Test
+    void aMethodOrInvariantMappedToAnotherFunction_isRefused() {
+        // C3: an alias, two swapped functions, and an invariant redirected to the other invariant's predicate.
+        refusedByTheIr(board(), s -> s.replace("\"function\": \"stamp\"", "\"function\": \"audit\""), boardIr(),
+                "gives stamp the function audit");
+        refusedByTheIr(board(), s -> s.replace("\"function\": \"set_members\"", "\"function\": \"setmembers\""), boardIr(),
+                "gives setMembers the function setmembers");
+        refusedByTheIr(board(), s -> s.replace("\"function\": \"invariant__within_cap\"", "\"function\": \"invariant__someone\""), boardIr(),
+                "gives invariant withinCap the function invariant__someone");
+        // The hex form of the same name is the same symbol.
+        AikenBindingReader.verify(parse(board().replace("\"function\": \"stamp\"", "\"function\": \"u_7374616d70\"")), boardIr());
+    }
+
+    @Test
+    void contradictoryParameterAndResultTypes_areRefused() {
+        // C5: names and order kept, types changed (Codex's mutations of the Board binding).
+        refusedByTheIr(board(), s -> s.replaceFirst("\"javaType\": \"Board.Config\", \"aiken\": \"_params\"",
+                "\"javaType\": \"BigInteger\", \"aiken\": \"_params\""), boardIr(), "the types BigInteger -> Config, not Board.Config -> Config");
+        refusedByTheIr(board(), s -> s.replaceFirst("\"aiken\": \"_params\", \"type\": \"Config\"", "\"aiken\": \"_params\", \"type\": \"Int\""),
+                boardIr(), "-> Int, not Board.Config -> Config");
+        refusedByTheIr(board(), s -> s.replace("{\"java\": \"amount\", \"javaType\": \"BigInteger\", \"aiken\": \"amount\", \"type\": \"Int\"",
+                "{\"java\": \"amount\", \"javaType\": \"BigInteger\", \"aiken\": \"amount\", \"type\": \"ByteArray\""), boardIr(),
+                "gives amount of spend the types BigInteger -> ByteArray");
+        refusedByTheIr(board(), s -> s.replaceFirst("\"returns\": \\{\"kind\": \"state\", \"javaType\": \"Board.State\", \"type\": \"State\"\\}",
+                "\"returns\": {\"kind\": \"state\", \"javaType\": \"Board.State\", \"type\": \"Int\"}"), boardIr(), "gives the result of");
+        // A result record's component retyped: refused against the Java record's components.
+        var b = parse(board().replace("\"Outcome\": [{\"name\": \"state\", \"type\": \"State\"}, {\"name\": \"payouts\", \"type\": \"List<Payout>\"}",
+                "\"Outcome\": [{\"name\": \"state\", \"type\": \"State\"}, {\"name\": \"payouts\", \"type\": \"Int\"}"));
+        var e = assertThrows(IllegalStateException.class, () -> AikenBindingReader.verifyFields(b, boardIr(),
+                java -> java.equals("Board.Outcome") ? List.of(new AikenBindingReader.JavaComponent("state", "Board.State"),
+                        new AikenBindingReader.JavaComponent("payouts", "JulcList<Payout>"),
+                        new AikenBindingReader.JavaComponent("events", "JulcList<Board.Event>")) : names(b, java)));
+        assertTrue(e.getMessage().contains("gives the component payouts of the result Outcome the type Int, not List<Payout>"), e.getMessage());
+    }
+
+    /** The binding's own field names of the record or variant the binding maps {@code java} to (types not compared). */
+    private static List<AikenBindingReader.JavaComponent> names(AikenBindingReader.Binding b, String java) {
+        String key = b.aikenType(java);
+        for (var v : b.variants()) if (v.java().equals(java)) key = v.constructor();
+        var fs = key == null ? null : b.fields().get(key);
+        if (fs == null) {
+            var rs = key == null ? null : b.results().get(key);
+            return rs == null ? null : rs.stream().map(r -> new AikenBindingReader.JavaComponent(r.name(), null)).toList();
+        }
+        return fs.stream().map(f -> new AikenBindingReader.JavaComponent(f.name(), null)).toList();
+    }
+
+    @Test
+    void aReadWithoutItsDeclaration_orRetyped_isRefused() {
+        ContractIR readerIr = AikenTestSupport.irs(List.of(
+                AikenTestSupport.source("t/aiken/Reader.java", AikenTestSupport.marked(AikenTestSupport.resource("aiken/reader/Reader.java.txt"), null)),
+                AikenTestSupport.source("t/aiken/Feed.java", AikenTestSupport.marked(AikenTestSupport.resource("aiken/feed/Feed.java.txt"), null))))
+                .get("Reader");
+        AikenBindingReader.verify(parse(reader()), readerIr);
+        // C4: the foreign state's fields removed: refused when parsed.
+        var e = assertThrows(IllegalArgumentException.class, () -> parse(reader().replaceFirst(
+                "\"Feed_State\": \\[\\{\"name\": \"publisher\", \"aiken\": \"publisher\", \"type\": \"ByteArray\"\\}, "
+                        + "\\{\"name\": \"price\", \"aiken\": \"price\", \"type\": \"Int\"\\}\\]", "\"Other\": []")));
+        assertTrue(e.getMessage().contains("fields has no Feed_State"), e.getMessage());
+        // A second declaration of the same contract.
+        var d = assertThrows(IllegalArgumentException.class, () -> parse(reader().replace(
+                "\"foreign\": [{\"contract\": \"Feed\", \"fqcn\": \"t.aiken.Feed\", \"state\": \"Feed_State\"}]",
+                "\"foreign\": [{\"contract\": \"Feed\", \"fqcn\": \"t.aiken.Feed\", \"state\": \"Feed_State\"}, "
+                        + "{\"contract\": \"Feed\", \"fqcn\": \"t.aiken.Feed\", \"state\": \"Feed_State\"}]")));
+        assertTrue(d.getMessage().contains("foreign declares Feed twice"), d.getMessage());
+        // The read's Java type is not the IR's.
+        refusedByTheIr(reader(), s -> s.replace("{\"java\": \"got\", \"javaType\": \"Feed.State\"", "{\"java\": \"got\", \"javaType\": \"Feed.Last\""),
+                readerIr, "gives the read got of");
+    }
+
+    @Test
+    void anUnresolvedImportedContract_isAnError() {
+        // C4: the foreign class is not in the build: an error, never skipped.
+        var built = AikenBackendEndToEndTest.build("reader", false, s -> s.replace("\"fqcn\": \"t.aiken.Feed\"", "\"fqcn\": \"absent.Feed\""),
+                s -> s, s -> s, null, List.of(AikenTestSupport.source("t/aiken/Feed.java",
+                        AikenTestSupport.marked(AikenTestSupport.resource("aiken/feed/Feed.java.txt"), null))));
+        assertFalse(built.result().success());
+        assertTrue(built.result().hasError("imports Feed as absent.Feed, which this build does not have"), built.result().errors().toString());
+    }
+
+    @Test
+    void aReadStateDeclaredInAnotherOrder_isRefused() {
+        // V2: Feed_State's two fields swapped in types.ak, the binding left alone (and rehashed): every other static check
+        // passed this; the declaration check refuses it before the Aiken build.
+        var built = AikenBackendEndToEndTest.build("reader", false, s -> s,
+                t -> t.replace("  publisher: ByteArray,\n  price: Int,\n", "  price: Int,\n  publisher: ByteArray,\n"), s -> s, null,
+                List.of(AikenTestSupport.source("t/aiken/Feed.java", AikenTestSupport.marked(AikenTestSupport.resource("aiken/feed/Feed.java.txt"), null))));
+        assertFalse(built.result().success());
+        assertTrue(built.result().errors().toString().contains("gives Feed_State the fields"), built.result().errors().toString());
+    }
+
+    @Test
+    void theDeclarationsOfATypesModule_areReadInOrder() {
+        var d = AikenDeclarations.parse("""
+                //// header
+                use joust/funds.{ForeignInstance}
+
+                /// The state.
+                pub type State {
+                  last: Int,
+                  // a comment
+                  source: ForeignInstance,
+                  m: Pairs<ByteArray, List<Int>>,
+                }
+
+                pub type Alias = Int
+
+                pub type Event {
+                  Spent { to: ByteArray, amount: Int }
+                  Joined {
+                    member: ByteArray,
+                  }
+                  Closed
+                }
+                """);
+        assertEquals(List.of(new AikenDeclarations.Decl("last", "Int"), new AikenDeclarations.Decl("source", "ForeignInstance"),
+                new AikenDeclarations.Decl("m", "Pairs<ByteArray,List<Int>>")), d.get("State"));
+        assertEquals(List.of(new AikenDeclarations.Decl("to", "ByteArray"), new AikenDeclarations.Decl("amount", "Int")), d.get("Spent"));
+        assertEquals(List.of(new AikenDeclarations.Decl("member", "ByteArray")), d.get("Joined"));
+        assertEquals(List.of(), d.get("Closed"));
+        assertFalse(d.containsKey("Alias"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aBlueprintWithTwoHandlersOfOneName_isRefused() {
+        // C8: both orders (the duplicate first or last).
+        var handler = new LinkedHashMap<String, Object>(Map.of("title", "board.board.mint", "compiledCode", "4100", "hash", "4a3a920b351d616471143f01c6f03bd506ac15ff3e76faaf6cbc0439"));
+        var other = new LinkedHashMap<String, Object>(Map.of("title", "board.board.spend", "compiledCode", "4100", "hash", "4a3a920b351d616471143f01c6f03bd506ac15ff3e76faaf6cbc0439"));
+        for (var order : List.of(List.of(handler, handler, other), List.of(other, handler, handler))) {
+            var bp = new LinkedHashMap<String, Object>(Map.of("preamble", Map.of("title", "joust/contracts", "plutusVersion", "v3"),
+                    "validators", new ArrayList<>(order), "definitions", Map.of()));
+            var e = assertThrows(IllegalArgumentException.class, () -> Blueprint.parse(Json.write(bp)).validator("board.board"));
+            assertTrue(e.getMessage().contains("has two handlers board.board.mint"), e.getMessage());
+        }
+    }
+}

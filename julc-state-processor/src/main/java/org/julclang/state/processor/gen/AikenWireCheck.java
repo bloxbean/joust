@@ -133,11 +133,14 @@ public final class AikenWireCheck {
         for (Object o : (List<Object>) desc.get("validators")) {
             var v = (Map<String, Object>) o;
             String title = (String) v.get("title");
-            descHandlers.put(title.substring(title.lastIndexOf('.') + 1), v);
+            // One entry per handler (review C8 on #238): a later duplicate must never replace the one checked.
+            if (descHandlers.put(title.substring(title.lastIndexOf('.') + 1), v) != null) throw mismatch(title, "is twice in the description");
         }
         var bpHandlers = new LinkedHashMap<String, Map<String, Object>>();
         for (Blueprint.Handler h : blueprint.handlers()) {
-            if (h.title().startsWith(validator + ".")) bpHandlers.put(h.title().substring(validator.length() + 1), h.entry());
+            if (h.title().startsWith(validator + ".") && bpHandlers.put(h.title().substring(validator.length() + 1), h.entry()) != null) {
+                throw mismatch(h.title(), "is twice in the Aiken blueprint");
+            }
         }
         for (String handler : List.of("mint", "spend")) {
             var d = descHandlers.get(handler);
