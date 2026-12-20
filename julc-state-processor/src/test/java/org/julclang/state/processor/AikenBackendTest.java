@@ -464,7 +464,7 @@ class AikenBackendTest {
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
         AikenTestSupport.counter2(emitted);
         var r = compileCounter2(AikenTestSupport.counter2Java(null), "-Ajoust.aiken.emitted=" + emitted);
-        assertTrue(r.hasError("error[JSC1405]") && r.hasError("has no Aiken marker"), r.errors().toString());
+        assertTrue(r.hasError("error[JSC1405]") && r.hasError("is not annotated @OnchainBinding"), r.errors().toString());
         // The unmarked contract is a JuLC one: its validator is generated as always.
         assertTrue(r.out().resolve("t/aiken/Counter2Validator.java").toFile().exists());
     }
@@ -575,7 +575,7 @@ class AikenBackendTest {
         assertTrue(lowered.contains("GENERATED from Counter2.jsc by julc-state-dsl"), lowered);
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
         var r = compileCounter2(lowered, "-Ajoust.onchain=aiken", "-Ajoust.aiken.emitted=" + emitted, NO_COMPILER);
-        assertTrue(r.hasError("error[JSC1405]") && r.hasError("without the Aiken marker"), r.errors().toString());
+        assertTrue(r.hasError("error[JSC1405]") && r.hasError("without @OnchainBinding"), r.errors().toString());
         // Without -Ajoust.onchain=aiken, the same Java is a JuLC contract.
         var julc = compileCounter2(lowered);
         assertTrue(julc.success(), julc.errors().toString());
@@ -584,16 +584,11 @@ class AikenBackendTest {
     }
 
     @Test
-    void theMarker_isTheDsls() throws Exception {
+    void theAnnotation_isTheDsls() throws Exception {
+        // ADR-0026 D3a (r9): the dsl writes the annotation the processor reads.
         Class<?> dsl = Class.forName("org.julclang.state.dsl.v2.JscV2");
-        java.lang.reflect.Field f;
-        try {
-            f = dsl.getField("AIKEN_MARKER");
-        } catch (NoSuchFieldException e) {
-            Assumptions.abort("julc-state-dsl has no AIKEN_MARKER yet (ADR-0026 M1 dsl PR not merged)");
-            return;
-        }
-        assertEquals(f.get(null), AikenBackend.AIKEN_MARKER);
+        assertEquals(OnchainBindings.ANNOTATION, dsl.getField("ONCHAIN_BINDING").get(null));
+        assertEquals(OnchainBindings.ANNOTATION, Class.forName(OnchainBindings.ANNOTATION).getName());
     }
 
     @Test

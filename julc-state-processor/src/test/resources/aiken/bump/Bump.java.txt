@@ -5,7 +5,6 @@ import org.julclang.state.api.*;
 
 /**
  * Test fixture (ADR-0026 M1, review C6): one action without arguments (named apart from the contract, so it has a JuLC twin) (a single redeemer constructor without fields).
- * @MARKER@
  */
 @StateContract
 public class Bump {

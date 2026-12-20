@@ -15,7 +15,6 @@ import org.julclang.state.api.View;
 
 /**
  * GENERATED from Counter2.jsc by julc-state-dsl (ADR-0018, .jsc). Do not edit: change the .jsc file.
- * @MARKER@
  */
 // Counter2.jsc:5:1
 @StateContract(maxDatumBytes = 128)

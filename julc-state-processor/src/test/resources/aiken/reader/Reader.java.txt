@@ -14,7 +14,6 @@ import t.aiken.Feed;
  * Test fixture (ADR-0026 M2, ADR-0011 D2): StashReader's and Kiosk's shape. Reads another contract's instance (Feed)
  * from a reference input, named by a params field (the trusted script is fixed at deploy); a ForeignInstance in the
  * state too (on the wire).
- * @MARKER@
  */
 @StateContract
 public class Reader {

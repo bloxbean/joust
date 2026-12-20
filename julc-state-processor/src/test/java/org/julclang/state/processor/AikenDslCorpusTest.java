@@ -17,6 +17,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -73,7 +74,26 @@ class AikenDslCorpusTest {
             spendPreambleIsJulcsBoundary(c, gen.source());
             ownValueBeforeFunds(c, gen.source());
         }
+        // Fable V23 on #238: this is the default (deployable) build. StateContractHandle.scriptFor refuses an *applied*
+        // script over 15,000 bytes; what is measured here is the script before its params are applied (Codex, r10). A
+        // contract without params is deployed as measured, so it must fit the bound itself. One with params is held to
+        // PARAMS_ROOM less, the room its params take when applied (a constant of their data: an Instance is about 70
+        // bytes, a key 30, an Int up to 9), so a deployment with params of ordinary size fits; a deployment with very
+        // large params (hundreds of keys) is checked by scriptFor itself. A traced build is not held to either bound.
+        var over = new ArrayList<String>();
+        for (var e : AikenCorpusSizeReport.sizes(r).entrySet()) {
+            boolean params = irs.get(e.getKey()).paramsType() != null;
+            int bound = MAX_SCRIPT_BYTES - (params ? PARAMS_ROOM : 0);
+            if (e.getValue() > bound) over.add(e.getKey() + " " + e.getValue() + " (bound " + bound + ")");
+        }
+        assertTrue(over.isEmpty(), "default builds over their bound: " + over);
     }
+
+    /** StateContractHandle.scriptFor refuses a larger applied script (ADR-0009 r2). */
+    static final int MAX_SCRIPT_BYTES = 15_000;
+
+    /** The room left for a parameterised contract's params, applied (see theCorpus_buildsWithAiken). */
+    static final int PARAMS_ROOM = 1_000;
 
     /**
      * #243 C8/R7: every contract of examples/dsl the Aiken backend lowers (the purpose contracts included), through
@@ -251,10 +271,6 @@ class AikenDslCorpusTest {
         }
     }
 
-    /** M3: an object's or a keyed node's state destructured from the arm's typed Holding. */
-    static final String HELD_STATE = "(let|expect) (Holding(_[A-Z]\\w*)?|Keyed_[A-Z]\\w*) \\{ instance: (held_instance|_), "
-            + "(next: _, linked_at: _, )?value: current \\} = held";
-
     /** The names a state, or the result a state is projected from, is bound to. */
     static final List<String> PROTECTED = List.of("current", "next", "initial", "result");
 
@@ -267,31 +283,154 @@ class AikenDslCorpusTest {
      */
     static void protectedNamesAreBoundOnlyTheirWay(String contract, String ak) {
         String code = withoutComments(ak);
-        var lines = java.util.regex.Pattern.compile("(?m)^\\s*((let|expect)\\s+(.+?)\\s+=\\s+(.*))$").matcher(code);
-        while (lines.find()) {
-            String line = lines.group(1).strip(), pattern = lines.group(3);
-            String plain = pattern.replaceAll("^([a-z_][a-z0-9_]*)\\s*:.*$", "$1");   // `x: Type` binds x
-            var names = new ArrayList<String>();
-            var id = java.util.regex.Pattern.compile("(?<![A-Za-z0-9_.])([a-z_][a-z0-9_]*)\\b(?!\\s*:)").matcher(
-                    plain.equals(pattern) ? pattern : plain);
-            while (id.find()) names.add(id.group(1));
+        for (Binding b : bindings(code)) {
             for (String name : PROTECTED) {
-                if (!names.contains(name)) continue;
-                String where = contract + ": `" + line + "`";
+                if (!b.binders().contains(name)) continue;
+                String where = contract + ": `" + b.text() + "`";
                 // M3: an owned object's or a keyed node's state, destructured from the arm's typed Holding (`held`, whose
                 // binding m3StateBinding checks at each transition call): the one pattern that may bind `current`.
-                if (name.equals("current") && line.matches(HELD_STATE)) continue;
-                assertEquals(name, plain, where + " binds " + name + " by a pattern");
+                if (name.equals("current") && b.text().matches(heldState("current"))) continue;
+                assertTrue(b.pattern().equals(name) || b.pattern().matches(name + ": \\S.*"), where + " binds " + name + " by a pattern");
                 boolean ok = switch (name) {
-                    case "current" -> line.equals(OWN_STATE);
+                    case "current" -> b.text().equals(OWN_STATE);
                     // M3: an owned object's next state has its own type.
-                    case "next" -> line.matches("let next: (State|[A-Z]\\w*) = (transitions\\.\\w+\\(.*|result\\.state)");
-                    case "initial" -> line.matches("let " + name + ": State = (transitions\\.\\w+\\(.*|result\\.state)");
-                    default -> line.matches("let result(: [A-Za-z_][\\w.]*)? = transitions\\.\\w+\\(.*");
+                    case "next" -> b.text().matches("let next: (State|[A-Z]\\w*) = (transitions\\.\\w+\\(.*|result\\.state)");
+                    case "initial" -> b.text().matches("let " + name + ": State = (transitions\\.\\w+\\(.*|result\\.state)");
+                    default -> b.text().matches("let result(: [A-Za-z_][\\w.]*)? = transitions\\.\\w+\\(.*");
                 };
                 assertTrue(ok, where + " binds " + name + " only in its typed form");
             }
         }
+        // Nor as a lambda's parameter or a `when` arm's pattern (the generator binds a protected name only by let/expect).
+        for (String where : otherBinders(code)) {
+            for (String name : PROTECTED) {
+                assertFalse(identifiers(where).contains(name), contract + ": `" + where + "` binds " + name);
+            }
+        }
+    }
+
+    /**
+     * A {@code let} or {@code expect} binding (Codex C33): its pattern scanned whole, through balanced delimiters and any
+     * whitespace or line breaks, up to the assignment's {@code =}; {@code text} is the binding with its whitespace
+     * collapsed, {@code value} the rest of its first line at depth 0.
+     */
+    record Binding(int start, String keyword, String pattern, String value, List<String> binders) {
+        String text() {
+            return keyword + " " + pattern + " = " + value;
+        }
+    }
+
+    /** Every {@code let}/{@code expect} binding of {@code code} (comments removed); an {@code expect} with no pattern is none. */
+    static List<Binding> bindings(String code) {
+        var out = new ArrayList<Binding>();
+        var kw = java.util.regex.Pattern.compile("(?<![A-Za-z0-9_.])(let|expect)(?![A-Za-z0-9_])").matcher(code);
+        while (kw.find()) {
+            int depth = 0, eq = -1;
+            scan:
+            for (int i = kw.end(); i < code.length(); i++) {
+                char ch = code.charAt(i);
+                switch (ch) {
+                    case '(', '[', '{' -> depth++;
+                    case ')', ']', '}' -> {
+                        if (depth == 0) break scan;   // the enclosing block ends: an expect with no pattern
+                        depth--;
+                    }
+                    case '=' -> {
+                        char before = code.charAt(i - 1), after = i + 1 < code.length() ? code.charAt(i + 1) : ' ';
+                        if (depth == 0 && after != '=' && before != '=' && before != '!' && before != '<' && before != '>') {
+                            eq = i;
+                            break scan;
+                        }
+                    }
+                    default -> {
+                        // At depth 0, the next statement starts: no assignment for this keyword.
+                        if (depth == 0 && Character.isLetter(ch) && (code.startsWith("let", i) || code.startsWith("expect", i))
+                                && !Character.isLetterOrDigit(code.charAt(i - 1)) && code.charAt(i - 1) != '_') {
+                            String w = code.substring(i).split("[^A-Za-z0-9_]", 2)[0];
+                            if (w.equals("let") || w.equals("expect")) break scan;
+                        }
+                    }
+                }
+            }
+            if (eq < 0) continue;
+            String pattern = collapse(code.substring(kw.end(), eq));
+            int v = eq + 1;
+            while (v < code.length() && Character.isWhitespace(code.charAt(v))) v++;
+            int e = v, d = 0;
+            while (e < code.length()) {
+                char ch = code.charAt(e);
+                if (ch == '(' || ch == '[' || ch == '{') d++;
+                else if ((ch == ')' || ch == ']' || ch == '}') && d > 0) d--;
+                else if (ch == '\n' && d == 0) break;
+                e++;
+            }
+            String value = collapse(code.substring(v, e));
+            var typed = java.util.regex.Pattern.compile("^([a-z_][a-z0-9_]*) ?: ?\\S.*$").matcher(pattern);
+            List<String> binders = typed.matches() ? List.of(typed.group(1)) : identifiers(pattern);
+            out.add(new Binding(kw.start(), kw.group(1), pattern, value, binders));
+        }
+        return out;
+    }
+
+    static String collapse(String s) {
+        return s.strip().replaceAll("\\s+", " ");
+    }
+
+    /** The lower-case identifiers of a pattern that it binds (not a field label `f:`, a module member `m.x`, nor `_`). */
+    static List<String> identifiers(String pattern) {
+        var names = new ArrayList<String>();
+        var id = java.util.regex.Pattern.compile("(?<![A-Za-z0-9_.])([a-z_][a-z0-9_]*)\\b(?!\\s*[:.(])").matcher(pattern);
+        while (id.find()) if (!id.group(1).equals("_")) names.add(id.group(1));
+        return names;
+    }
+
+    /**
+     * Every binding position other than {@code let}/{@code expect} (Fable V24, Codex C33), collapsed: each function's and
+     * lambda's parameters ({@code fn name(..)}, {@code fn(..)}, a validator handler's {@code spend(..)}, their types
+     * dropped), each {@code when} clause's pattern (before {@code ->}) and each {@code if … is} pattern (up to its type
+     * annotation or block).
+     */
+    static List<String> otherBinders(String code) {
+        var out = new ArrayList<String>();
+        var fn = java.util.regex.Pattern.compile("(?<![A-Za-z0-9_])(fn(\\s+[a-z_][a-z0-9_]*)?|(?m:^\\s*(spend|mint|withdraw|publish|vote|propose|else)))\\s*\\(")
+                .matcher(code);
+        while (fn.find()) {
+            // The generator's settlement takes the next state as its parameter `next`: every call's argument is checked by
+            // statesHandedOnAreTyped. No other function or lambda binds a protected name.
+            if (fn.group().matches("fn\\s+j__settle\\s*\\(")) continue;
+            var params = new ArrayList<String>();
+            for (String a : arguments(code, fn.end())) params.add(a.replaceAll("^([a-z_][a-z0-9_]*)\\s*:.*$", "$1").replaceAll("\\s*:.*$", ""));
+            out.add(collapse(String.join(", ", params)));
+        }
+        var ifIs = java.util.regex.Pattern.compile("(?<![A-Za-z0-9_])if(?![A-Za-z0-9_])").matcher(code);
+        while (ifIs.find()) {
+            int depth = 0, is = -1, end = -1;
+            for (int k = ifIs.end(); k < code.length(); k++) {
+                char ch = code.charAt(k);
+                if (ch == '(' || ch == '[') depth++;
+                else if ((ch == ')' || ch == ']') && depth > 0) depth--;
+                else if (depth == 0 && ch == '{') { end = k; break; }
+                else if (depth == 0 && is < 0 && code.startsWith("is", k) && !Character.isLetterOrDigit(code.charAt(k - 1))
+                        && code.charAt(k - 1) != '_' && k + 2 < code.length() && !Character.isLetterOrDigit(code.charAt(k + 2))
+                        && code.charAt(k + 2) != '_') { is = k + 2; }
+                else if (depth == 0 && is >= 0 && ch == ':') { end = k; break; }
+            }
+            if (is >= 0 && end > is) out.add(collapse(code.substring(is, end)));
+        }
+        var arrow = java.util.regex.Pattern.compile("->").matcher(code);
+        while (arrow.find()) {
+            int depth = 0, k = arrow.start() - 1;
+            for (; k >= 0; k--) {
+                char ch = code.charAt(k);
+                if (ch == ')' || ch == ']' || ch == '}') depth++;
+                else if (ch == '(' || ch == '[' || ch == '{') { if (depth == 0) break; depth--; }
+                else if (ch == '\n' && depth == 0) break;
+            }
+            String pat = collapse(code.substring(k + 1, arrow.start()));
+            if (pat.isEmpty() || pat.matches(".*(?<![A-Za-z0-9_])fn(?![A-Za-z0-9_]).*")) continue;   // a fn's return type
+            out.add(pat);
+        }
+        return out;
     }
 
     /**
@@ -304,11 +443,12 @@ class AikenDslCorpusTest {
         String code = withoutComments(ak);
         int[] block = blocks(code);
         int[] parent = parents(code);
-        var bindings = java.util.regex.Pattern.compile("(?m)^\\s*((?:let|expect) (current|next|initial)\\b.*)$").matcher(code);
-        while (bindings.find()) {
-            String line = bindings.group(1).strip(), name = bindings.group(2);
-            assertTrue(acceptedStateBinding(code, block, parent, line, name, bindings.start(1)),
-                    contract + ": `" + line + "` binds a state by its typed decode or a transition");
+        for (Binding b : bindings(code)) {
+            for (String name : List.of("current", "next", "initial")) {
+                if (!b.binders().contains(name)) continue;
+                assertTrue(acceptedStateBinding(code, block, parent, b.text(), name, b.start()),
+                        contract + ": `" + b.text() + "` binds a state by its typed decode or a transition");
+            }
         }
         var handed = java.util.regex.Pattern.compile("\\b(instance\\.continues|j__settle)\\(").matcher(code);
         while (handed.find()) {
@@ -374,35 +514,41 @@ class AikenDslCorpusTest {
     }
 
     /**
-     * M3 (ADR-0003/0012/0016, ADR-0004): {@code name}'s most recent visible binding before {@code at} is a destructuring of
-     * the arm's Holding ({@code expect|let <Holding ctor> { .., value: <name> } = held}, after
-     * {@code expect held: Holding = instance.inline_datum(own.output)}, and later than any plain binding of the name), or
-     * {@code name} is the {@code State} parameter of the batch step {@code j__step} the call is in (AikenTypedReads checks
-     * that every j__step call passes a state read by {@code expect current: State} and an intent by {@code expect it: Intent}).
+     * M3 (ADR-0003/0012/0016, ADR-0004): {@code name}'s most recent visible binding before {@code at} ({@link
+     * #visibleBinding}, scanned whole) is a destructuring of the arm's Holding ({@link #heldState}), where {@code held}'s
+     * own most recent visible binding is {@code expect held: Holding = instance.inline_datum(own.output)}; or {@code name}
+     * is the {@code State} parameter of the batch step {@code j__step} the call is in (AikenTypedReads checks that every
+     * j__step call passes a state read by {@code expect current: State} and an intent by {@code expect it: Intent}).
      */
     static boolean m3StateBinding(String code, int[] block, int[] parent, String name, int at) {
         int step = code.lastIndexOf("\nfn j__step(", at);
         if (step >= 0 && code.indexOf("\n}\n", step) > at && code.startsWith("\nfn j__step(" + name + ": State,", step)) return true;
         var visible = new java.util.HashSet<Integer>();
         for (int k = block[at]; k >= 0; k = parent[k]) visible.add(k);
-        var d = java.util.regex.Pattern.compile("(?m)^\\s*(?:let|expect) [A-Z]\\w* \\{[^}\n]*\\bvalue: " + name + " \\} = held$").matcher(code);
-        int found = -1;
-        while (d.find() && d.start() < at) if (visible.contains(block[d.start()])) found = d.start();
-        if (found < 0) return false;
-        var plain = java.util.regex.Pattern.compile("(?m)^\\s*(?:let|expect) " + name + "(?::[^=]+)? = ").matcher(code);
-        while (plain.find() && plain.start() < at) if (visible.contains(block[plain.start()]) && plain.start() > found) return false;
-        String held = visibleBinding(code, block, parent, "held", found);
-        return "expect held: Holding = instance.inline_datum(own.output)".equals(held);
+        Binding last = null;
+        for (Binding b : bindings(code)) {
+            if (b.start() < at && b.binders().contains(name) && visible.contains(block[b.start()])) last = b;
+        }
+        if (last == null || !last.text().matches(heldState(name))) return false;
+        return "expect held: Holding = instance.inline_datum(own.output)".equals(visibleBinding(code, block, parent, "held", last.start()));
     }
 
-    /** The most recent binding of {@code name} ({@code let} or {@code expect}, one line) before {@code at} visible from it. */
+    /** M3: {@code name} destructured as the value of the arm's Holding (a Holding, a sealed Holding_T or a keyed node). */
+    static String heldState(String name) {
+        return "(let|expect) (Holding(_[A-Z]\\w*)?|Keyed_[A-Z]\\w*) \\{ instance: (held_instance|_), (next: _, linked_at: _, )?value: "
+                + name + " \\} = held";
+    }
+
+    /**
+     * The most recent binding of {@code name} before {@code at} visible from it: any {@code let} or {@code expect} whose
+     * pattern binds it, however formatted ({@link #bindings}, C33), as its collapsed text.
+     */
     static String visibleBinding(String code, int[] block, int[] parent, String name, int at) {
         var visible = new java.util.HashSet<Integer>();
         for (int k = block[at]; k >= 0; k = parent[k]) visible.add(k);
-        var m = java.util.regex.Pattern.compile("(?m)^\\s*((?:let|expect) " + name + "(?::[^=]+)? = .*)$").matcher(code);
         String last = null;
-        while (m.find() && m.start(1) < at) {
-            if (visible.contains(block[m.start(1)])) last = m.group(1).strip();
+        for (Binding b : bindings(code)) {
+            if (b.start() < at && b.binders().contains(name) && visible.contains(block[b.start()])) last = b.text();
         }
         return last;
     }
@@ -581,6 +727,41 @@ class AikenDslCorpusTest {
     }
 
     @Test
+    void theStructuralCheck_readsBindingsWhateverTheirFormatting() {
+        // Codex C33: the shadowing binding formatted without spaces round `=`, or its pattern broken over lines (both
+        // accepted by the pinned formatter), after the correct typed extraction.
+        String typed = "expect current: State = instance.inline_datum(own.output)";
+        Map<String, Integer> spend = Map.of("bump", 0, "close", 0);
+        for (String extra : List.of("expect Some(current)=datum", "expect Some(\n      current,\n    ) = datum",
+                "expect Some(\n      current,\n    )\n      = datum", "let current=datum", "let (\n      result,\n      x,\n    ) = (datum, 1)")) {
+            String mutated = arms(typed + "\n    " + extra, "", "current");
+            org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> protectedNamesAreBoundOnlyTheirWay("mutated", mutated),
+                    extra);
+            if (!extra.contains("result")) {
+                org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> spendStatesAreTheOwnState("mutated", spend, mutated),
+                        extra);
+                org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> statesBound("mutated", ARM_FNS, mutated), extra);
+            }
+        }
+        // Fable V24: a protected name bound in a when clause, a lambda's parameter, an `if … is` pattern, or a fn's parameter.
+        for (String extra : List.of("expect list.all([], fn(current) { True })",
+                "expect when datum is {\n      Some(current) -> True\n      None -> True\n    }",
+                "let n =\n      when datum is {\n        Some(current) -> {\n          1\n        }\n        None -> 0\n      }",
+                "let f =\n      fn(current: State) {\n        current\n      }",
+                "let g =\n      if datum is Some(current): Option<State> {\n        1\n      } else {\n        0\n      }",
+                "let h =\n      fn(\n        x: Int,\n        next: State,\n      ) -> Int {\n        x\n      }")) {
+            org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
+                    () -> protectedNamesAreBoundOnlyTheirWay("mutated", arms(typed + "\n    " + extra, "", "current")), extra);
+        }
+        // The scanner takes a multi-line binding as one, and a plain expect as none.
+        var bs = bindings(withoutComments(arms(typed + "\n    expect j__seq(policy)\n    let x =\n      foo(\n        1,\n      )", "", "current")));
+        assertTrue(bs.stream().anyMatch(b -> b.text().equals(typed)), bs.toString());
+        assertTrue(bs.stream().anyMatch(b -> b.pattern().equals("x") && b.value().equals("foo( 1, )")), bs.toString());
+        assertTrue(bs.stream().noneMatch(b -> b.pattern().startsWith("j__seq")), bs.toString());
+        protectedNamesAreBoundOnlyTheirWay("ok", arms(typed, "", "current"));
+    }
+
+    @Test
     void theStructuralCheck_respectsArmScope() {
         // The decode in the Bump arm does not reach the Close arm.
         org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
@@ -605,6 +786,14 @@ class AikenDslCorpusTest {
         int own = body.indexOf("expect Some(own) = ");
         int policy = body.indexOf("let policy = instance.credential_hash(own.output.address)\n");
         assertTrue(check >= 0 && ok > check && own > ok && policy > own, contract + ": the spend preamble\n" + body.substring(0, Math.min(800, body.length())));
+        // Fable V21 on #238: JuLC's preamble computes inLovelace as a statement after the token, before the arm, on every
+        // spend: Aiken reads it there and forces it at once, ahead of the own state's extraction and every arm.
+        var lovelace = java.util.regex.Pattern.compile("\n *expect j__seq\\(id\\)\n *let in_lovelace = instance\\.ledger_lovelace\\(own\\.output\\.value\\)\n"
+                + " *expect j__seq\\(in_lovelace\\)\n").matcher(body);
+        assertTrue(lovelace.find() && lovelace.start() > policy, contract + ": in_lovelace read and forced in the preamble\n"
+                + body.substring(0, Math.min(1200, body.length())));
+        int current = body.indexOf("expect current: State = ");
+        assertTrue(current < 0 || current > lovelace.end(), contract + ": in_lovelace before the own state");
         assertTrue(!ak.contains("payment_credential"), contract + ": no address read by Aiken's two-way match");
         assertTrue(!ak.contains("reference_script == None"), contract + ": the reference script read by tag");
     }

@@ -28,7 +28,6 @@ import org.julclang.stdlib.lib.CryptoLib;
  * Test fixture (ADR-0026 M2, the asset path of ADR-0007): examples/dex's shape. Funds at create, accepted assets (the
  * redeemer's assetsIn), sends of the own policy's and another policy's tokens through the output registry, a user mint
  * and burn (ByAction), payouts, and a destroy settling payouts with a send of what is held.
- * @MARKER@
  */
 @StateContract(maxDatumBytes = 256, assetSlots = 2)
 public class Dex {

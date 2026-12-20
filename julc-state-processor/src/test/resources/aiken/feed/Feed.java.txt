@@ -16,7 +16,6 @@ import org.julclang.state.api.StateContract;
  * Test fixture (I8 order, review of #230): every arm's transition can fail a `require` while a check before it fails
  * too, as Oracle's post (a price of 0, signed by a stranger). JuLC computes the transition before its conjunction, so
  * the require's trace wins; the Aiken validator must trace the same.
- * @MARKER@
  */
 @StateContract
 public class Feed {

@@ -214,8 +214,7 @@ pub fn continues_value(
 ) -> Bool {
   let output = instance.unique_output_with(self.outputs, policy, id)
   expect InlineDatum(actual) = output.datum
-  // JuLC's strict datumOk reads the inline datum's field (getInlineDatum) whatever the address: forced here, so an
-  // InlineDatum without its field fails as there (review V20 on #238; M1 round 5 and #238 r10 carry the same fix).
+  // The datum's field is read here, as JuLC's strict datumOk reads it (an `expect` checks only the tag; #238 r8 V20).
   expect builtin.choose_data(actual, True, True, True, True, True)
   // As instance.continues: JuLC's continuesValue computes each conjunct as a local, strictly, then joins them, so the
   // reference script's constructor is read (tag only, `isEmpty`; a non-constructor fails) whatever the address. Read
@@ -719,6 +718,9 @@ fn made_all(
           hit || found
         },
       )
+      // JuLC's `claimed` is a statement (its loop reads the registry) before `ok && distinct && spent && claimed`, so
+      // a claim it cannot read fails even where an earlier condition is already False (#238 r10, C31).
+      expect seq_bool(claimed)
       let not_self = !(d.policy == policy && d.instance == id)
       made_all(
         self,
