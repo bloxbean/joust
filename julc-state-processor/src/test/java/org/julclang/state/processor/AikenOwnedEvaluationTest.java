@@ -62,7 +62,13 @@ class AikenOwnedEvaluationTest {
     /** D10: every generated conjunct of Bank's validator is killed by a vector here, but the open ones (d10-pending.txt). */
     @AfterAll
     static void noSurvivingMutant() throws Exception {
-        AikenMutants.assertNoSurvivor(built, "Bank", true, AikenMutants.vectors(aiken), p -> true, AikenMutants.pending("bank"));
+        var dead = java.util.Set.of("mint:Open: builtin.length_of_bytearray(r__instance) == 32");
+        var listed = new java.util.HashSet<>(AikenMutants.pending("bank"));
+        listed.addAll(dead);
+        AikenMutants.assertNoSurvivor(built, "Bank", true, AikenMutants.vectors(aiken), p -> true, listed);
+        // underInstance is DEAD (pr-notes): its group with objects.shared_state made lenient on the id's length
+        // (statement:mint:Open: objects.shared_state lenient) is killed by a verdict on a boundary vector.
+        AikenMutants.assertGroupKilled(built, "Bank", true, AikenMutants.vectors(aiken), dead, AikenMutants::lenientSharedState);
     }
 
     @BeforeAll
@@ -185,6 +191,19 @@ class AikenOwnedEvaluationTest {
     /** Lifecycle.Open (constructor 2): the seed, the instance, the ctx. */
     static PlutusData open(byte[] instance, long received) {
         return PlutusData.constr(2, ref(SEED), b(instance), ctx(ALICE, received, 0));
+    }
+
+    /**
+     * Boundary vectors for underInstance (DEAD): an account opened under an instance id of 31 or 33 bytes, with a reference
+     * input holding that token at the state address and an unpaused bank's datum. Both validators refuse.
+     */
+    @Test
+    void open_underAnInstanceIdOfAnotherLength_isRefusedByBoth() {
+        for (int len : new int[] {31, 33}) {
+            byte[] x = AikenEvaluationOrderTest.fill(len, 0x1D);
+            refused(ctx(new Opening(open(x, 2_000_000), true, true, List.of(new TxInInfo(BANK_REF, at(x, bankState(false, LIMIT), minAda))),
+                    at(objectId, holding(x, account(ALICE, 2_000_000)), minAda + 2_000_000), ALICE)), null);
+        }
     }
 
     record Opening(PlutusData redeemer, boolean seeded, boolean minted, List<TxInInfo> refs, TxOut out, byte[] signer) {}

@@ -62,7 +62,14 @@ class AikenGuildEvaluationTest {
     /** D10: every generated conjunct of Guild's validator is killed by a vector here, but the open ones (d10-pending.txt). */
     @AfterAll
     static void noSurvivingMutant() throws Exception {
-        AikenMutants.assertNoSurvivor(built, "Guild", true, AikenMutants.vectors(aiken), p -> true, AikenMutants.pending("guild"));
+        var dead = java.util.Set.of("mint:Recruit: builtin.length_of_bytearray(r__instance) == 32",
+                "mint:Forge: builtin.length_of_bytearray(r__instance) == 32");
+        var listed = new java.util.HashSet<>(AikenMutants.pending("guild"));
+        listed.addAll(dead);
+        AikenMutants.assertNoSurvivor(built, "Guild", true, AikenMutants.vectors(aiken), p -> true, listed);
+        // underInstance is DEAD (pr-notes): its group, both checks removed and objects.shared_state made lenient on the id's
+        // length (statement:mint:Recruit/Forge: objects.shared_state lenient), is killed by a verdict on a boundary vector.
+        AikenMutants.assertGroupKilled(built, "Guild", true, AikenMutants.vectors(aiken), dead, AikenMutants::lenientSharedState);
     }
 
     @BeforeAll
@@ -122,6 +129,29 @@ class AikenGuildEvaluationTest {
                 .referenceInput(new TxInInfo(A_REF, at(GUILD_A, guildState, minAda)))
                 .mint(AikenOwnedEvaluationTest.token(POLICY, heroId, 1))
                 .output(at(heroId, datum, lovelace)).signer(new PubKeyHash(ALICE)).buildPlutusData();
+    }
+
+    /**
+     * Boundary vectors for underInstance (DEAD): a hero or item made under an instance id of 31 or 33 bytes, with a
+     * reference input holding that token at the state address and an open guild's datum. Both validators refuse.
+     */
+    @Test
+    void recruitAndForge_underAnInstanceIdOfAnotherLength_areRefusedByBoth() {
+        for (int len : new int[] {31, 33}) {
+            byte[] x = AikenEvaluationOrderTest.fill(len, 0x1A);
+            for (boolean hero : new boolean[] {true, false}) {
+                PlutusData redeemer = hero ? PlutusData.constr(2, ref(SEED), b(x), ctx(ALICE, 0, 0))
+                        : PlutusData.constr(3, ref(SEED), b(x), i(7), ctx(ALICE, 0, 0));
+                PlutusData datum = hero ? hero(x, ALICE, 1) : item(x, ALICE, 7);
+                PlutusData ctx = ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(redeemer).validRange(window())
+                        .input(new TxInInfo(SEED, new TxOut(wallet(ALICE), Value.lovelace(BigInteger.valueOf(20_000_000)),
+                                new OutputDatum.NoOutputDatum(), Optional.empty())))
+                        .referenceInput(new TxInInfo(A_REF, at(x, guild(true, 0, 1), minAda)))
+                        .mint(AikenOwnedEvaluationTest.token(POLICY, heroId, 1))
+                        .output(at(heroId, datum, minAda)).signer(new PubKeyHash(ALICE)).buildPlutusData();
+                refused(ctx, null);
+            }
+        }
     }
 
     @Test

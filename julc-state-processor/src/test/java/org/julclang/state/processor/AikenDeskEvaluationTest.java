@@ -94,6 +94,10 @@ class AikenDeskEvaluationTest {
         // fails on any instance id that is not 32 bytes, as JuLC's sharedState does: underInstance can never be false alone).
         AikenMutants.assertNoSurvivor(built, "Desk", true, AikenMutants.vectors(aiken), p -> true, java.util.Set.of(
                 "mint:Start: ok__1", "mint:Start: builtin.length_of_bytearray(r__instance) == 32"));
+        // underInstance is DEAD: its group (the check removed and objects.shared_state made lenient on the id's length,
+        // mutant statement:mint:Start: objects.shared_state lenient) is killed by a verdict on the 31-byte boundary vector.
+        AikenMutants.assertGroupKilled(built, "Desk", true, AikenMutants.vectors(aiken),
+                java.util.Set.of("mint:Start: builtin.length_of_bytearray(r__instance) == 32"), AikenMutants::lenientSharedState);
     }
 
     // ------------------------------------------------------------------ data
@@ -252,6 +256,25 @@ class AikenDeskEvaluationTest {
                 folder(ALICE, 1))), Optional.empty());
         refused(build(start(5, 0).with(s -> new Start(5, 5, 0, s.ctx(), s.instance(), s.policy(), true, 1, true, atWallet, ALICE))),
                 "createStart: shapeOk");
+    }
+
+    /**
+     * Boundary vectors for underInstance (DEAD): a folder opened under an instance id of 31 or 33 bytes, with a reference
+     * input holding that token at the state address and a well-formed desk datum. Both validators refuse (shared_state /
+     * JuLC's sharedState fail on the length before the conjunction).
+     */
+    @Test
+    void start_underAnInstanceIdOfAnotherLength_isRefusedByBoth() {
+        for (int len : new int[] {31, 33}) {
+            byte[] x = AikenEvaluationOrderTest.fill(len, 0x1A);
+            PlutusData ctx = ScriptContextTestBuilder.minting(new PolicyId(POLICY)).validRange(window())
+                    .redeemer(PlutusData.constr(2, ref(SEED), b(x), b(TP), b(TN), i(5), ctx(ALICE, 0, 0), offered(5)))
+                    .input(new TxInInfo(SEED, new TxOut(wallet(ALICE), value(20_000_000, null, 10), new OutputDatum.NoOutputDatum(), Optional.empty())))
+                    .referenceInput(new TxInInfo(A_REF, at(x, desk(0), minAda, 0)))
+                    .mint(token(POLICY, folderIdOf(), 1)).output(folderOut(x, folder(ALICE, 1), minAda, 5)).signer(new PubKeyHash(ALICE))
+                    .buildPlutusData();
+            refused(ctx, null);
+        }
     }
 
     // ------------------------------------------------------------------ the folder's actions and destroy

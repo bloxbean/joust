@@ -11,14 +11,12 @@ mint:CreateInstance: instance.exact_value(output.value, policy, id, min_ada + ct
 mint:BurnInstance: instance.only_burns(self.mint, policy)
 mint:Recruit: instance.seed_consumed(self.inputs, seed)
 mint:Recruit: instance.mints_exactly_one(self.mint, policy, id)
-mint:Recruit: builtin.length_of_bytearray(r__instance) == 32
 mint:Recruit: instance.is_state_address_of(output.address, policy, False) && output.reference_script == None
 mint:Recruit: context.verify(ctx, self, 0, False, max_validity_ms)
 mint:Recruit: instance.exact_value(output.value, policy, id, min_ada + ctx.received)
 mint:Recruit: ok__2
 mint:Forge: instance.seed_consumed(self.inputs, seed)
 mint:Forge: instance.mints_exactly_one(self.mint, policy, id)
-mint:Forge: builtin.length_of_bytearray(r__instance) == 32
 mint:Forge: instance.is_state_address_of(output.address, policy, False) && output.reference_script == None
 mint:Forge: context.verify(ctx, self, 0, False, max_validity_ms)
 mint:Forge: ok__1

@@ -1191,6 +1191,8 @@ class AikenKeyedEvaluationTest {
         same.redeemers.put(new ScriptPurpose.Spending(NODE), link());
         same.mint = mint(E_TOK, -1);
         same.outputs.add(at(E_TOK, node(E_NODE, new byte[0], LATE, ALICE_ENTRY), NODE_ADA));
+        // distinct is DEAD (pr-notes): this is its boundary vector, a remove whose anchor and removed node coincide (both
+        // refuse); its group with relinkOk and burned is killed by a verdict (noSurvivingMutant).
         refused(same.minting(remove(NODE, NODE)), "remove_Entry: distinct");
         Tx rm = removeTx().with(t -> t.outputs.set(1, payout(ALICE, NODE_ADA - 1, NODE)));
         refused(spend(rm, rm.inputs.get(1).resolved(), PlutusData.constr(RELEASE, ctx(ALICE, 0, NODE_ADA - 1))), "Release: ctxOk");

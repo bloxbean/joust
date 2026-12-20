@@ -92,6 +92,15 @@ final class AikenMutants {
      */
     static void assertGroupKilled(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors,
                                   Set<String> group, String... others) throws Exception {
+        assertGroupKilled(b, contract, traces, vectors, group, null, others);
+    }
+
+    /**
+     * A DEAD check's group mutant (coordinator's D10 rule): the points of {@code group} removed and the masking statement
+     * mutated by {@code statement} (a source edit of the mutated validator, which must change it), killed by a verdict.
+     */
+    static void assertGroupKilled(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors,
+                                  Set<String> group, java.util.function.UnaryOperator<String> statement, String... others) throws Exception {
         var sources = new ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
         for (String o : others) {
             String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
@@ -111,11 +120,30 @@ final class AikenMutants {
         AikenEvaluationOrderTest.copyTree(b.project(), copy);
         Program original = build(copy);
         var m = AikenValidatorGenerator.mutant(ir, binding, traces, indices);
-        Files.writeString(copy.resolve(m.output().path()), m.output().source());
+        String source = m.output().source();
+        if (statement != null) {
+            String edited = statement.apply(source);
+            assertTrue(!edited.equals(source), contract + ": the statement mutation of " + group + " changes nothing");
+            source = edited;
+        }
+        Files.writeString(copy.resolve(m.output().path()), source);
         Program p = build(copy);
         boolean killed = false;
         for (int k = 0; k < vectors.size() && !killed; k++) killed = eval(p, vectors.get(k)) != eval(original, vectors.get(k));
         assertTrue(killed, contract + ": the group mutant " + group + " survives");
+    }
+
+    /**
+     * The statement mutation that masks underInstance (DEAD): {@code objects.shared_state} on an owned init's instance,
+     * replaced by its loop without the 32-byte failure (the first reference input holding the token at the state address).
+     * Mutant id: {@code statement:<arm>: objects.shared_state lenient}.
+     */
+    static String lenientSharedState(String source) {
+        return java.util.regex.Pattern.compile("expect shared: State = objects\\.shared_state\\(self, policy, r__instance, (True|False)\\)")
+                .matcher(source).replaceAll(m -> java.util.regex.Matcher.quoteReplacement(
+                        "expect Some(lenient__) =\n    list.foldl(self.reference_inputs, None, fn(i, r) { when r is { None -> if "
+                        + "instance.ledger_quantity(i.output.value, policy, r__instance) == 1 && instance.is_state_address_of(i.output.address, "
+                        + "policy, " + m.group(1) + ") { Some(i) } else { None }\n _ -> r } })\n  expect shared: State = instance.inline_datum(lenient__.output)"));
     }
 
     /** A scope: the mutation points of these arms ("mint:Adopt", "spend:Batch", ...). */

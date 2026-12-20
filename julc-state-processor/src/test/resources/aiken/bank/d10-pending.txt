@@ -9,7 +9,6 @@ mint:CreateInstance: ok__1
 mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)
 mint:CreateInstance: instance.exact_value(output.value, policy, id, min_ada + ctx.received)
 mint:BurnInstance: instance.only_burns(self.mint, policy)
-mint:Open: builtin.length_of_bytearray(r__instance) == 32
 spend:SetPaused: ok__1
 spend:SetLimit: context.signed_by(self, current.admin)
 spend:SetLimit: ok__1
