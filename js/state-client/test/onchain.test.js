@@ -6,7 +6,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { onchainOf, checkScriptPairing, deploymentProblems, verifyPrepared, verifyKeyed, verifyComposed, JoustContract } from '../src/index.js';
-import { fixtureInputs } from './sends-world.js';
+import { fixtureInputs, recorded, deploymentOf, walletOf, chainOf as sendsChainOf } from './sends-world.js';
+import { verifyIntent, verifyCancel, verifyBatch } from '../src/intents.js';
+import { verifyPurpose } from '../src/purposes.js';
 
 const H = 'ab'.repeat(28);
 const titled = (x) => ({ preamble: { title: 't.C' }, 'x-joust': x });
@@ -86,5 +88,50 @@ test('verifyComposed refuses a step whose description and deployment are of diff
     assert.equal(mixed.problems.length, 1, JSON.stringify(mixed.problems));
     assert.match(mixed.problems[0], /^step 2 \(deposit\): /);
     assert.match(mixed.problems[0], refused);
+  }
+});
+
+// #230 D64: the intent and purpose verifiers check the description against the deployment at their entry. With the
+// description naming the deployment's policy the verdict is the recorded call's, unchanged; with another build's hash or
+// none, the one problem is the pairing. A parameterized contract (staking) keeps the applied-policy distinction: its
+// policy is the applied script's, so another hash is not compared, and a missing one is still refused.
+test('verifyIntent, verifyCancel, verifyBatch and verifyPurpose check the description against the deployment (#230 D64)', async () => {
+  const withOnchain = (d, scriptHash) => {
+    const c = structuredClone(d);
+    c['x-joust'].onchain = scriptHash === undefined ? { backend: 'aiken' } : { backend: 'aiken', scriptHash };
+    return c;
+  };
+  const cases = [];
+  for (const [file, verify, callOf] of [
+    ['pool/005-buy.json', verifyIntent, (r) => ({ ...r.x.call, meta: r.description['x-joust'].intents.calls.find((m) => m.name === r.x.call.method) })],
+    ['pool/017-cancelIntent.json', verifyCancel, (r) => r.x.call],
+    ['pool/018-batch.json', verifyBatch, (r) => ({ instance: r.x.call.instance })],
+  ]) {
+    const r = recorded(file);
+    const deployment = deploymentOf(r.x, r.description);
+    cases.push({ file, params: false, deployment, description: r.description,
+      run: (description) => verify({ description, deployment, txHex: r.cbor, call: callOf(r), wallet: walletOf(r.x), chain: sendsChainOf(r.x) }) });
+  }
+  {
+    const r = recorded('staking/017-collect.json');
+    const deployment = { policy: 'ef'.repeat(28), networkId: r.x.networkId, referenceScripts: r.x.call.referenceScripts ?? [] };
+    cases.push({ file: 'staking/017-collect.json', params: true, deployment, description: r.description,
+      run: (description) => verifyPurpose({ op: 'collect', amount: 0n, args: {}, cosignerKeys: [], description, deployment,
+        wallet: walletOf(r.x), txHex: r.cbor, chain: sendsChainOf(r.x) }) });
+  }
+  for (const k of cases) {
+    assert.equal(k.description['x-joust'].params !== undefined, k.params, k.file);
+    const genuine = (await k.run(k.description)).problems;
+    if (k.file !== 'staking/017-collect.json') assert.deepEqual(genuine, [], `${k.file}: the recorded call`);
+    assert.deepEqual((await k.run(withOnchain(k.description, k.deployment.policy))).problems, genuine, `${k.file}: matching`);
+    const other = (await k.run(withOnchain(k.description, H))).problems;
+    if (k.params) assert.deepEqual(other, genuine, `${k.file}: a parameterized contract's policy is the applied script's`);
+    else {
+      assert.equal(other.length, 1, `${k.file}: ${other}`);
+      assert.match(other[0], /not one build/);
+    }
+    const missing = (await k.run(withOnchain(k.description, undefined))).problems;
+    assert.equal(missing.length, 1, `${k.file}: ${missing}`);
+    assert.match(missing[0], /gives no script hash/);
   }
 });
