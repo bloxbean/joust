@@ -197,9 +197,24 @@ final class AikenTestSupport {
         return marked(resource("aiken/" + name + "/" + contract + ".java.txt"), sha(binding));
     }
 
-    /** {@code java} with its {@code @MARKER@} line replaced by the Aiken marker and {@code sha} (null: removed). */
+    /**
+     * {@code java} annotated as julc-state-dsl annotates a contract lowered for the Aiken backend (ADR-0026 D3a, r9): its
+     * class carries {@code @OnchainBinding(backend = "aiken", sha256 = sha)}, imported (null: unchanged).
+     */
     static String marked(String java, String sha) {
-        return sha == null ? java.replace(" * @MARKER@\n", "") : java.replace("@MARKER@", AikenBackend.AIKEN_MARKER + " " + sha);
+        return sha == null ? java : annotated(java, "@OnchainBinding(backend = \"aiken\", sha256 = \"" + sha + "\")");
+    }
+
+    /**
+     * {@code java} with {@code annotation} on its contract class and OnchainBinding imported, where julc-state-dsl writes it:
+     * right after the class's Javadoc (else just before {@code @StateContract}).
+     */
+    static String annotated(String java, String annotation) {
+        int at = java.indexOf("\n@StateContract"), imp = java.indexOf("\nimport "), doc = java.indexOf("\n */\n");
+        if (at < 0 || imp < 0) throw new IllegalStateException("no @StateContract class with imports");
+        int where = doc >= 0 && doc < at ? doc + "\n */".length() : at;
+        return java.substring(0, imp) + "\nimport org.julclang.state.api.OnchainBinding;" + java.substring(imp, where)
+                + "\n" + annotation + java.substring(where);
     }
 
     static String sha(String text) {

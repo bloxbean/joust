@@ -32,8 +32,9 @@ import java.util.*;
  *       {@code type}: its Aiken type), {@code hasCtx}, and {@code returns} ({@code kind}: {@code state}, {@code outcome},
  *       {@code payouts} or {@code value}; {@code javaType}; {@code type}).</li>
  * </ul>
- * The SHA-256 of the file's bytes is written into the generated Java's Javadoc after {@link JscV2#AIKEN_MARKER}, only
- * when the Aiken backend is selected (JuLC builds stay byte-identical).
+ * The SHA-256 of the file's bytes is written on the generated contract class as {@code @OnchainBinding(backend =
+ * "aiken", sha256 = ...)} ({@link JscV2#ONCHAIN_BINDING}), only when the Aiken backend is selected (JuLC builds stay
+ * byte-identical).
  */
 final class AikenBinding {
     private AikenBinding() {}

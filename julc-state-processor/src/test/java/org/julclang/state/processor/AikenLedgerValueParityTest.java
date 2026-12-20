@@ -647,6 +647,39 @@ class AikenLedgerValueParityTest {
         assertTrue(r.traces().contains("Post: continues"), r.traces().toString());
     }
 
+    /** {@code ctx} with output {@code index}'s datum replaced (raw). */
+    static PlutusData withOutputDatum(PlutusData ctx, int index, PlutusData datum) {
+        var outputs = list(ctx, OUTPUTS);
+        outputs.set(index, with(constr(outputs.get(index)), 2, datum));
+        return withList(ctx, OUTPUTS, outputs);
+    }
+
+    @Test
+    void aFieldlessInlineDatum_onTheContinuingOutput_failsAsJulcsStrictLocalFails_crossedWithEachOtherRefusal() {
+        // #238 r8 (Fable), V20: JuLC's continues computes datumOk = equalsData(getInlineDatum(out), next) as a strict local,
+        // which reads the inline datum's field (HeadList on `Constr 2 []`) whatever else is wrong with the output; Aiken's
+        // `expect InlineDatum(actual)` checked only the tag, so with another refusal ahead of the datum comparison traced
+        // Aiken named `Post: continues` where JuLC failed untraced.
+        PlutusData fieldless = PlutusData.constr(2);
+        PlutusData cred = PlutusData.constr(1, b(POLICY));
+        PlutusData restaked = PlutusData.constr(0, cred, PlutusData.constr(0, PlutusData.constr(0, PlutusData.constr(0, b(PUBLISHER)))));
+        var crossed = java.util.List.of(
+                withOutputDatum(post(), 0, fieldless),                                                       // alone
+                withOutputAddress(withOutputDatum(post(), 0, fieldless), 0, 0, PlutusData.constr(1, b(OTHER))), // another address
+                withOutputRefScript(withOutputDatum(post(), 0, fieldless), 0, PlutusData.constr(0, b(POLICY))), // a reference script
+                withOwnAddressData(withOutputDatum(post(), 0, fieldless), restaked));                        // a restaked own input
+        for (PlutusData ctx : crossed) {
+            EvalResult r = same(ctx, false);
+            assertTrue(r.traces() == null || r.traces().isEmpty(), "untraced on both: " + r);
+        }
+        // The controls: each other refusal with a well-formed datum is named `Post: continues` on both.
+        for (PlutusData ctx : java.util.List.of(withOutputAddress(post(), 0, 0, PlutusData.constr(1, b(OTHER))),
+                withOutputRefScript(post(), 0, PlutusData.constr(0, b(POLICY))), withOwnAddressData(post(), restaked))) {
+            EvalResult r = same(ctx, false);
+            assertTrue(r.traces().contains("Post: continues"), r.traces().toString());
+        }
+    }
+
     /** {@code ctx} with output {@code index}'s whole address replaced (raw). */
     static PlutusData withOutputAddressData(PlutusData ctx, int index, PlutusData address) {
         var outputs = list(ctx, OUTPUTS);
