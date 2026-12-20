@@ -62,6 +62,7 @@ which `bloxbean-maven.sh discover` counts on top of the projects (ADR-0017 D1).
 | `julc-state-host` | the JVM stdio dev host (ADR-0022) |
 | `julc-state-server` | the prepare service |
 | `julc-state-gradle-plugin` | the Gradle plugin `org.julclang.joust` (+ its plugin marker) |
+| `julc-state-aiken` | the optional Aiken on-chain backend: support library, vendored stdlib, compiler runner (ADR-0026) |
 
 The examples, `julc-state-toolchain`, `julc-state-runtime-wasm` and `julc-state-cli` are built but never published to Maven;
 `verifyMavenReleasePublicationScope` (run by CI and gating `nmcpZipAggregation` and the portal uploads) fails if the
@@ -395,7 +396,7 @@ version bump's commit before approving its tag.
 V=$(./gradlew -q properties | awk '/^version:/ {print $2; exit}')
 bash -c "python3 .github/scripts/verify-maven-staging.py build/r2-maven none org/julclang $V \
   julc-state-api julc-state-dsl julc-state-processor julc-state-runtime julc-state-serve julc-state-host julc-state-server julc-state-testkit \
-  julc-state-verifier"
+  julc-state-verifier julc-state-aiken"
 MAVEN_USERNAME=x MAVEN_PASSWORD=x ./gradlew nmcpZipAggregation -PskipSigning=true    # build/nmcp/zip/aggregation.zip
 for p in state-client joust-runtime joust create-joust; do (cd js/$p && npm pack --dry-run); done
 ```
