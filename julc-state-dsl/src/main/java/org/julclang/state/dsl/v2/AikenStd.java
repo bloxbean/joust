@@ -38,10 +38,9 @@ final class AikenStd {
             Map.entry("jbits", "joust/bits as jbits"),
             // M3: the certs twins (std/certs), the ledger's governance types (constructors qualified, so no name of the
             // contract's own can meet one), LedgerMap reads, and the opaque Rational's accessors.
-            Map.entry("jcerts", "joust/certs as jcerts"),
+            Map.entry("j__certs", "joust/certs as j__certs"),
             // M3 (review F19 on #226): JOUST's own certificate types, JuLC's TxCert (the processor's module).
-            Map.entry("jledger", "joust/ledger as jledger"),
-            Map.entry("certificate", "cardano/certificate"),
+            Map.entry("j__ledger", "joust/ledger as j__ledger"),
             Map.entry("governance", "cardano/governance"),
             Map.entry("pairs", "aiken/collection/pairs"),
             Map.entry("j__rat", "aiken/math/rational as j__rat"));
@@ -55,7 +54,7 @@ final class AikenStd {
             case "jaddr" -> "address";
             case "jmap" -> "map";
             case "jbits" -> "bits";
-            case "jcerts" -> "certs";
+            case "j__certs" -> "certs";
             default -> alias;
         };
     }
@@ -135,9 +134,9 @@ final class AikenStd {
         row("std/address", "paymentKey", "jaddr.payment_key", false, false);
         row("std/address", "paymentScript", "jaddr.payment_script", false, false);
         // ---- std/certs (M3): julc-state-api's Certs, each testing one constructor exactly (the dsl's joust/certs).
-        row("std/certs", "isRegistration", "jcerts.is_registration", false, false);
-        row("std/certs", "delegatesOnlyTo", "jcerts.delegates_only_to", false, false);
-        row("std/certs", "isDRepLifecycle", "jcerts.is_drep_lifecycle", false, false);
+        row("std/certs", "isRegistration", "j__certs.is_registration", false, false);
+        row("std/certs", "delegatesOnlyTo", "j__certs.delegates_only_to", false, false);
+        row("std/certs", "isDRepLifecycle", "j__certs.is_drep_lifecycle", false, false);
 
         // ---- the prelude
         PRELUDE.put("min", new Twin("math.min", false, false, List.of()));
@@ -237,8 +236,8 @@ final class AikenStd {
         out.add("payout.add");
         out.addAll(List.of(QUOTIENT, REMAINDER, BYTES_LESS, BYTES_LESS_EQ));
         for (String k : List.of("any", "all", "fold", "filter", "map")) out.add("jlist.range_" + k);
-        out.removeIf(f -> f.startsWith("builtin.") || f.startsWith("list.") || f.startsWith("pairs.") || f.startsWith("j__rat.") || f.startsWith("jledger.")
-                || f.startsWith("certificate.") || f.startsWith("governance."));
+        out.removeIf(f -> f.startsWith("builtin.") || f.startsWith("list.") || f.startsWith("pairs.") || f.startsWith("j__rat.") || f.startsWith("j__ledger.")
+                || f.startsWith("governance."));
         return List.copyOf(out);
     }
 }

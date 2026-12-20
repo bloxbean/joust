@@ -4,7 +4,7 @@
   "source": "Vouch.jsc",
   "module": "org/julclang/state/examples/dsl/vouch",
   "modules": {"types": "org/julclang/state/examples/dsl/vouch/types", "transitions": "org/julclang/state/examples/dsl/vouch/transitions"},
-  "files": {"types.ak": "a1763be9284287f6116dacbf9e969f8363b1aac3c11b28224e6c3bdfa7addd81", "transitions.ak": "88cfc0fbbf0cf6241ca11a98512131688435b4232d5ca32fa6e04bcdf05bda5c"},
+  "files": {"types.ak": "a1763be9284287f6116dacbf9e969f8363b1aac3c11b28224e6c3bdfa7addd81", "transitions.ak": "e5024d45dcf97222f334709c0b77739e43ee83790dfc5ee3f34bdd8dec4c02df"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",

@@ -219,7 +219,9 @@ final class RandomJsc {
                 import contract { P%d } from "./P%d.jsc"
                 import { take, length } from "std/bytes"
                 import { div } from "std/math"
-                import { isRegistration, isDRepLifecycle } from "std/certs"
+                import { isRegistration, isDRepLifecycle, delegatesOnlyTo } from "std/certs"
+
+                type Pt = { a: Int, b: Bool }
 
                 fn chkA(z: Int): Int {
                   require(z != 3, "fA")
@@ -232,12 +234,23 @@ final class RandomJsc {
                 fn ignore(a: Int, b: Int): Int = 42
                 fn first(a: Int, b: Int): Int = a
                 fn pick(k: Bool, a: Int, b: Int): Int = k ? a : b
+                fn ancestor(a: GovernanceAction): Option<GovernanceActionId> = match a {
+                  ParameterChange { id } => id,
+                  HardForkInitiation { id } => id,
+                  NoConfidence { id } => id,
+                  UpdateCommittee { id } => id,
+                  NewConstitution { id } => id,
+                  _ => None
+                }
+                fn ids(o: Option<GovernanceActionId>): List<GovernanceActionId> = match o { Some(a) => [a], None => [] }
+                fn recent(xs: List<GovernanceActionId>, bound: Int): Bool = xs.all(a => a.govActionIx < bound)
 
                 """.formatted(index, index));
         out.append("contract G").append(index).append(keyed ? "(maxDatumBytes = 2048, maxValidityMs = 600000)" : "").append(" {\n");
         out.append("  params { previous: Hash, council: List<Key>, needed: Int, gov: Credential, pool: Key }\n");
         out.append("  state { owner: Key, n: Int, flag: Bool }\n");
-        out.append("  owned Seat { owner: Key, n: Int, flag: Bool }\n");
+        // Review R4 on #243: an owned type holding Bytes, an Option, a List and a record beside the M1 kinds.
+        out.append("  owned Seat { owner: Key, n: Int, flag: Bool, tag: Bytes, best: Option<Int>, marks: List<Int>, pt: Pt }\n");
         if (keyed) out.append("  owned Tag keyed by code (linkCooldownMs = 0, linkWindowMs = 30000) { owner: Key, code: Bytes, n: Int, flag: Bool }\n");
         out.append("\n  init() {\n    return { owner: caller, n: 0, flag: false }\n  }\n");
 
@@ -254,22 +267,27 @@ final class RandomJsc {
 
         // The owned type: an init reading the shared state, an action reading a move's destination (or not), an admitted
         // object's action, a destroy.
+        // Review R4 on #243: the owned actions pay (an Outcome, an Exchanged for the move) and read and write every field.
         payMode = "none";
         out.append("\n  owned init Seat.issue(f: shared, ").append(ARGS).append(") {\n");
         v = m3body("    ", "f.n", "|", "f.flag");
-        out.append("    return { owner: caller, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
-        out.append("\n  owned action Seat.s0(").append(ARGS).append(") only owner {\n");
-        v = m3body("    ", "n", "|", "flag");
-        out.append("    return { ...state, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
-        out.append("\n  owned action Seat.s1(to: into, ").append(ARGS).append(") only owner {\n");
-        v = m3body("    ", "n", "to.n", "|", "flag", "to.flag");
-        out.append("    return { ...state, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
+        out.append("    return { owner: caller, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(", tag: f.flag ? #0a0b : #")
+                .append(", best: c ? Some(x) : None, marks: [x, y], pt: Pt { a: y, b: c } }\n  }\n");
         payMode = "pay";
+        out.append("\n  owned action Seat.s0(").append(ARGS).append(") only owner {\n");
+        v = m3body("    ", "n", "length(tag)", "(best ?? 0)", "marks.length", "pt.a", "|", "flag", "pt.b");
+        out.append("    return { ...state, n: ").append(v).append(", flag: ").append(boolExpr(1))
+                .append(", best: c ? Some(x) : best, marks: c ? marks : [x], pt: Pt { a: x, b: pt.b } }\n  }\n");
+        out.append("\n  owned action Seat.s1(to: into, ").append(ARGS).append(") only owner {\n");
+        // The destination (into) is the instance's State: its own fields; the object's new ones beside them.
+        v = m3body("    ", "n", "to.n", "length(tag)", "(best ?? 0)", "pt.a", "|", "flag", "to.flag", "pt.b");
+        out.append("    return { ...state, n: ").append(v).append(", flag: ").append(boolExpr(1))
+                .append(", tag: to.flag ? tag : #0c, marks: [to.n, ...marks] }\n  }\n");
         out.append("\n  action admitSeat(id: Bytes, s: Seat, ").append(ARGS).append(") admits Seat open {\n");
-        v = m3body("    ", "n", "s.n", "|", "flag", "s.flag");
+        v = m3body("    ", "n", "s.n", "length(s.tag)", "(s.best ?? 1)", "s.marks.length", "s.pt.a", "|", "flag", "s.flag", "s.pt.b");
         out.append("    return { ...state, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
         out.append("\n  owned destroy Seat.leave(").append(ARGS).append(") only owner {\n");
-        v = m3body("    ", "n", "|", "flag");
+        v = m3body("    ", "n", "length(tag)", "|", "flag");
         // The escape hatch pays out the balance (JSC1216); the body's value is still computed, its checks with it.
         out.append("    pay(owner, balance + 0 * (").append(v).append("))\n  }\n");
 
@@ -284,23 +302,19 @@ final class RandomJsc {
             out.append("\n  owned destroy Tag.drop() only owner retire {\n    pay(owner, balance)\n  }\n");
         }
 
-        // The purposes' handlers: the ledger's values read, with divisions (by a constant that may be zero) and std/certs.
+        // The purposes' handlers (review R4 on #243): bodies generated over the ledger's values, every constructor's fields
+        // bound (a Voter's too), LedgerMap's get, has, any, all, fold, size, isEmpty and keys, the helpers over nested
+        // ledger types (C2), std/certs, and divisions by a constant or a ledger field that may be zero (a refusal path).
         out.append("\n  certify ce(cert: TxCert) authorized params.gov {\n    return ").append(r.nextBoolean() ? "isRegistration(cert) || " : "")
-                .append(r.nextBoolean() ? "isDRepLifecycle(cert) || " : "").append("match cert {\n")
-                .append("      RegStaking { deposit } => (deposit ?? ").append(small()).append(") / ").append(divisor()).append(" == ").append(small()).append(",\n")
-                .append("      UnRegStaking { refund } => match refund { Some(rf) => rf > ").append(small()).append(", None => ").append(bool()).append(" },\n")
-                .append("      DelegStaking { delegatee } => match delegatee {\n        Stake { poolId } => poolId == params.pool,\n        _ => ")
-                .append(bool()).append("\n      },\n      _ => ").append(bool()).append("\n    }\n  }\n");
+                .append(r.nextBoolean() ? "isDRepLifecycle(cert) || " : "").append(arms("cert", CERT_ARMS)).append("\n  }\n");
         out.append("\n  vote vo(voter: Voter, action: GovernanceActionId, choice: Vote) quorum params.council params.needed {\n")
-                .append("    return match voter { DRepVoter => ").append(bool()).append(", _ => ").append(bool()).append(" } ")
-                .append(r.nextBoolean() ? "&&" : "||").append(" action.govActionIx / ").append(divisor()).append(" < ").append(small())
-                .append(" && match choice { VoteYes => ").append(bool()).append(", VoteNo => ").append(bool()).append(", _ => ").append(bool())
-                .append(" }\n  }\n");
-        out.append("\n  propose pr(p: ProposalProcedure) {\n    return p.deposit / ").append(divisor()).append(" > ").append(small())
-                .append(" && match p.governanceAction {\n")
-                .append("      UpdateCommittee { newQuorum } => newQuorum.numerator * ").append(small()).append(" > newQuorum.denominator,\n")
-                .append("      TreasuryWithdrawals { withdrawals } => withdrawals.fold(0, (acc, k, w) => acc + w / ").append(divisor())
-                .append(") <= ").append(small()).append(",\n      _ => ").append(bool()).append("\n    }\n  }\n");
+                .append("    return ").append(arms("voter", VOTER_ARMS)).append(r.nextBoolean() ? " && " : " || ")
+                .append(fill(pickOf(List.of("action.govActionIx / <D> < <S>", "length(action.txId) == 32", "action.govActionIx >= <S>"))))
+                .append(r.nextBoolean() ? " && " : " || ").append(arms("choice", VOTE_ARMS)).append("\n  }\n");
+        out.append("\n  propose pr(p: ProposalProcedure) {\n    return ")
+                .append(fill(pickOf(List.of("p.deposit / <D> > <S>", "p.returnAddress == params.gov", "p.returnAddress != params.gov",
+                        "recent(ids(ancestor(p.governanceAction)), <S>)"))))
+                .append(r.nextBoolean() ? " && " : " || ").append(arms("p.governanceAction", ACTION_ARMS)).append("\n  }\n");
 
         out.append("}\n");
         return out.toString();
@@ -352,6 +366,104 @@ final class RandomJsc {
         out.append("    return { owner: old.owner, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
         out.append("}\n");
         return out.toString();
+    }
+
+    /** A constructor arm: its name, then its terms, each a Bool over the fields it names ("term|field,field"). */
+    private record Arm(String ctor, List<String> terms) {}
+
+    private static Arm arm(String ctor, String... terms) {
+        return new Arm(ctor, List.of(terms));
+    }
+
+    private static final List<Arm> CERT_ARMS = List.of(
+            arm("RegStaking", "credential == params.gov|credential", "(deposit ?? <S>) / <D> == <S>|deposit", "deposit != None|deposit"),
+            arm("UnRegStaking", "credential != params.gov|credential", "match refund { Some(rf) => rf > <S>, None => <B> }|refund"),
+            arm("DelegStaking", "credential == params.gov|credential", "delegatesOnlyTo(cert, params.pool)|",
+                    "match delegatee { Stake { poolId } => poolId == params.pool, Vote { dRep } => match dRep { DRepCredential { credential } => credential == params.gov, AlwaysAbstain => <B>, AlwaysNoConfidence => <B> }, StakeVote { poolId, dRep } => poolId != params.pool || match dRep { DRepCredential => <B>, _ => <B> } }|delegatee"),
+            arm("RegDeleg", "deposit / <D> > <S>|deposit", "match delegatee { Stake => <B>, _ => <B> }|delegatee"),
+            arm("RegDRep", "deposit > <S>|deposit", "isDRepLifecycle(cert)|"),
+            arm("UpdateDRep", "credential == params.gov|credential"),
+            arm("UnRegDRep", "refund >= <S>|refund", "!isRegistration(cert)|"),
+            arm("PoolRegister", "poolId == params.pool|poolId", "poolVfr != params.pool|poolVfr"),
+            arm("PoolRetire", "pubKeyHash == params.pool|pubKeyHash", "<S> / epoch > <S>|epoch"),
+            arm("AuthHotCommittee", "cold == hot|cold,hot", "hot == params.gov|hot"),
+            arm("ResignColdCommittee", "cold != params.gov|cold"));
+
+    private static final List<Arm> VOTER_ARMS = List.of(
+            arm("CommitteeVoter", "credential == params.gov|credential", "<B>|"),
+            arm("DRepVoter", "credential != params.gov|credential", "<B>|"),
+            arm("StakePoolVoter", "pubKeyHash == params.pool|pubKeyHash", "<B>|"));
+
+    private static final List<Arm> VOTE_ARMS = List.of(arm("VoteNo", "<B>|"), arm("VoteYes", "<B>|"), arm("Abstain", "<B>|"));
+
+    private static final List<Arm> ACTION_ARMS = List.of(
+            arm("ParameterChange", "constitutionScript != None|constitutionScript", "match id { Some(a) => a.govActionIx > <S>, None => <B> }|id"),
+            arm("HardForkInitiation", "protocolVersion.major / <D> > <S>|protocolVersion", "protocolVersion.minor >= <S>|protocolVersion",
+                    "match id { None => <B>, _ => <B> }|id"),
+            arm("TreasuryWithdrawals", "(withdrawals.get(params.gov) ?? <S>) > <S>|withdrawals", "withdrawals.has(params.gov)|withdrawals",
+                    "withdrawals.any((k, v) => k == params.gov && v > <S>)|withdrawals", "withdrawals.all((k, v) => v / <D> > <S>)|withdrawals",
+                    "withdrawals.fold(0, (acc, k, v) => acc + v / <D>) <= <S>|withdrawals", "withdrawals.size <= <S>|withdrawals",
+                    "withdrawals.isEmpty|withdrawals", "withdrawals.keys.length > <S>|withdrawals"),
+            arm("NoConfidence", "match id { None => <B>, Some(a) => a.govActionIx == <S> }|id", "recent(ids(id), <S>)|id"),
+            arm("UpdateCommittee", "removedMembers.contains(params.gov)|removedMembers", "removedMembers.any(m => m == params.gov)|removedMembers",
+                    "addedMembers.all((k, v) => <S> / v >= 0)|addedMembers", "newQuorum.numerator * <S> > newQuorum.denominator|newQuorum",
+                    "(addedMembers.get(params.gov) ?? 0) > <S>|addedMembers", "recent(ids(id), <S>)|id"),
+            arm("NewConstitution", "constitution.script == None|constitution", "recent(ids(id), <S>)|id"),
+            arm("InfoAction", "<B>|"));
+
+    /**
+     * A match over {@code subject}: a random proper subset of the arms (all of them, without a wildcard, for a small sum),
+     * in a random order, each binding only the fields its terms read, one or two terms joined by && or ||.
+     */
+    private String arms(String subject, List<Arm> all) {
+        var order = new ArrayList<>(all);
+        java.util.Collections.shuffle(order, r);
+        boolean every = all.size() <= 3 && r.nextBoolean();
+        int n = every ? all.size() : 1 + r.nextInt(Math.min(all.size() - 1, 5));
+        var out = new ArrayList<String>();
+        for (Arm a : order.subList(0, n)) {
+            // DelegStaking's delegatee term binds a credential of its own: alone in its arm.
+            int k = a.terms().size() > 1 && !a.ctor().equals("DelegStaking") && r.nextBoolean() ? 2 : 1;
+            var terms = new ArrayList<>(a.terms());
+            java.util.Collections.shuffle(terms, r);
+            var fields = new java.util.LinkedHashSet<String>();
+            var body = new ArrayList<String>();
+            for (String t : terms.subList(0, k)) {
+                // The fields after the last "|" (a term may hold "||").
+                int bar = t.lastIndexOf('|');
+                body.add(fill(t.substring(0, bar)));
+                for (String f : t.substring(bar + 1).split(",")) if (!f.isEmpty()) fields.add(f);
+            }
+            String pattern = fields.isEmpty() ? a.ctor() : a.ctor() + " { " + String.join(", ", fields) + " }";
+            out.add(pattern + " => " + String.join(r.nextBoolean() ? " && " : " || ", body));
+        }
+        if (!every) out.add("_ => " + bool());
+        return "match " + subject + " { " + String.join(", ", out) + " }";
+    }
+
+    private String pickOf(List<String> options) {
+        return options.get(r.nextInt(options.size()));
+    }
+
+    /** A term's placeholders filled: {@code <S>} a small Int, {@code <D>} a divisor (maybe 0), {@code <B>} a Bool. */
+    private String fill(String term) {
+        var sb = new StringBuilder();
+        int i = 0;
+        while (i < term.length()) {
+            if (term.startsWith("<S>", i)) {
+                sb.append(small());
+                i += 3;
+            } else if (term.startsWith("<D>", i)) {
+                sb.append(divisor());
+                i += 3;
+            } else if (term.startsWith("<B>", i)) {
+                sb.append(bool());
+                i += 3;
+            } else {
+                sb.append(term.charAt(i++));
+            }
+        }
+        return sb.toString();
     }
 
     private String small() {

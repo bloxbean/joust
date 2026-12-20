@@ -8,8 +8,13 @@
 //// `TxCert.RegStaking(Credential, Optional<BigInteger>)` and `TxCert.UnRegStaking(Credential, Optional<BigInteger>)` do.
 
 use aiken/builtin
+use aiken/crypto.{ScriptHash}
+use aiken/math/rational.{Rational}
 use cardano/address.{Credential}
 use cardano/assets.{Lovelace}
+use cardano/governance.{
+  Constitution, GovernanceActionId, Mandate, ProtocolVersion,
+}
 
 /// JuLC's `TxCert` (Plutus V3 `TxCert`), in its constructor order.
 pub type TxCert {
@@ -40,6 +45,51 @@ pub type DRep {
   AlwaysNoConfidence
 }
 
+/// JuLC's `ProposalProcedure` (review C3 on #243): the stdlib's record, with JOUST's `GovernanceAction`.
+pub type ProposalProcedure {
+  deposit: Lovelace,
+  return_address: Credential,
+  governance_action: GovernanceAction,
+}
+
+/// JuLC's `GovernanceAction`: the stdlib's constructors, fields and names, but a `ParameterChange`'s parameters, which
+/// JuLC holds as opaque `PlutusData` (`ParameterChange(Optional<GovernanceActionId>, PlutusData, Optional<ScriptHash>)`),
+/// are `Data`. The stdlib types them as its opaque `ProtocolParametersUpdate` (a map), so a typed decode with it would
+/// walk a field JuLC never inspects (review C3 on #243).
+pub type GovernanceAction {
+  ProtocolParameters {
+    ancestor: Option<GovernanceActionId>,
+    new_parameters: Data,
+    guardrails: Option<ScriptHash>,
+  }
+  HardFork {
+    ancestor: Option<GovernanceActionId>,
+    new_version: ProtocolVersion,
+  }
+  TreasuryWithdrawal {
+    beneficiaries: Pairs<Credential, Lovelace>,
+    guardrails: Option<ScriptHash>,
+  }
+  NoConfidence { ancestor: Option<GovernanceActionId> }
+  ConstitutionalCommittee {
+    ancestor: Option<GovernanceActionId>,
+    evicted_members: List<Credential>,
+    added_members: Pairs<Credential, Mandate>,
+    quorum: Rational,
+  }
+  NewConstitution {
+    ancestor: Option<GovernanceActionId>,
+    constitution: Constitution,
+  }
+  NicePoll
+}
+
+/// A proposal's data as JOUST's `ProposalProcedure` (the script info's proposal, upcast to its data).
+pub fn proposal(raw: Data) -> ProposalProcedure {
+  expect p: ProposalProcedure = raw
+  p
+}
+
 /// A certificate's data as JOUST's `TxCert` (the script info's certificate, upcast to its data).
 pub fn tx_cert(raw: Data) -> TxCert {
   expect cert: TxCert = raw
@@ -67,5 +117,25 @@ test registration_with_a_deposit_decodes() {
     tx_cert(unreg) == UnRegStaking(address.Script(#"00"), Some(2000000)),
     cert_tag(unreg) == 1,
     cert_credential(raw) == address.Script(#"00"),
+  }
+}
+
+test a_parameter_change_with_opaque_parameters_decodes() {
+  // JuLC holds the parameters as opaque data: a constructor (d87980) decodes as well as a map.
+  let action: Data = builtin.constr_data(
+    0,
+    [
+      builtin.constr_data(1, []),
+      builtin.constr_data(0, []),
+      builtin.constr_data(1, []),
+    ],
+  )
+  let raw: Data = builtin.constr_data(
+    0,
+    [builtin.i_data(1), builtin.constr_data(0, [builtin.b_data(#"01")]), action],
+  )
+  when proposal(raw).governance_action is {
+    ProtocolParameters { ancestor: None, guardrails: None, .. } -> True
+    _ -> False
   }
 }

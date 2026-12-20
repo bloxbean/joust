@@ -8,6 +8,7 @@ use aiken/builtin
 use aiken/collection/list
 use cardano/governance
 use joust/context.{Ctx}
+use joust/ledger as j__ledger
 use joust/payout.{Payout}
 use org/julclang/state/examples/dsl/relay_v1/types.{Config, Oracle_State, State}
 
@@ -57,7 +58,7 @@ pub fn decide(_params: Config, _voter: governance.Voter, _action: governance.Gov
 }
 
 /// RelayV1.jsc:33:3 `propose guard(p: ProposalProcedure)`
-pub fn guard(_params: Config, _p: governance.ProposalProcedure) -> Bool {
+pub fn guard(_params: Config, _p: j__ledger.ProposalProcedure) -> Bool {
   True
 }
 

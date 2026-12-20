@@ -4,15 +4,18 @@
   "source": "Steward.jsc",
   "module": "org/julclang/state/examples/dsl/steward",
   "modules": {"types": "org/julclang/state/examples/dsl/steward/types", "transitions": "org/julclang/state/examples/dsl/steward/transitions"},
-  "files": {"types.ak": "02e2bf12340b9a16f9ea64df46945c6e8384682d6d620115b6c7ba88487c958e", "transitions.ak": "e143abf226507f64696ebdc0248275f2e71e9ca24f8a4d0cda69496c7ff7867f"},
+  "files": {"types.ak": "02e2bf12340b9a16f9ea64df46945c6e8384682d6d620115b6c7ba88487c958e", "transitions.ak": "e011023fe8f388c39428b0de14ec17b1f0feb01ca56d18b13b907930c54d298f"},
   "types": {
     "BigInteger": "Int",
     "Credential": "Credential",
     "Ctx": "Ctx",
+    "DRep": "DRep",
+    "Delegatee": "Delegatee",
     "GovernanceActionId": "GovernanceActionId",
     "JulcList<Payout>": "List<Payout>",
     "JulcList<Send>": "List<Send>",
     "JulcList<byte[]>": "List<ByteArray>",
+    "Optional<BigInteger>": "Option<Int>",
     "Steward.Config": "Config",
     "Steward.State": "State",
     "TxCert": "TxCert",
@@ -21,7 +24,7 @@
     "boolean": "Bool",
     "byte[]": "ByteArray"
   },
-  "typeModules": {"Credential": "cardano/address", "Ctx": "joust/context", "GovernanceActionId": "cardano/governance", "Payout": "joust/payout", "Send": "joust/funds", "TxCert": "joust/ledger", "Vote": "cardano/governance", "Voter": "cardano/governance"},
+  "typeModules": {"Credential": "cardano/address", "Ctx": "joust/context", "DRep": "joust/ledger", "Delegatee": "joust/ledger", "GovernanceActionId": "cardano/governance", "Payout": "joust/payout", "Send": "joust/funds", "TxCert": "joust/ledger", "Vote": "cardano/governance", "Voter": "cardano/governance"},
   "variants": [],
   "fields": {
     "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}],

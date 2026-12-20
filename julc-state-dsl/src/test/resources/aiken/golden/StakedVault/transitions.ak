@@ -10,10 +10,10 @@ use aiken/collection/list
 use aiken/collection/pairs
 use cardano/governance
 use joust/address as jaddr
-use joust/certs as jcerts
+use joust/certs as j__certs
 use joust/context.{Ctx}
 use joust/funds.{Send} as jfunds
-use joust/ledger as jledger
+use joust/ledger as j__ledger
 use joust/payout.{Payout}
 use joust/value as jvalue
 use org/julclang/state/examples/dsl/staked_vault/types.{Config, State}
@@ -75,10 +75,10 @@ pub fn collect(params: Config, amount: Int) -> List<Send> {
 }
 
 /// StakedVault.jsc:35:3 `certify certificate(cert: TxCert) quorum params.council params.quorum`
-pub fn u_6365727469666963617465(params: Config, cert: jledger.TxCert) -> Bool {
+pub fn u_6365727469666963617465(params: Config, cert: j__ledger.TxCert) -> Bool {
   let params__pool = j__bytes(params.pool)
   expect j__seq(params__pool)
-  jcerts.is_registration(cert) || jcerts.delegates_only_to(cert, params.pool) || jcerts.is_drep_lifecycle(cert)
+  j__certs.is_registration(cert) || j__certs.delegates_only_to(cert, params.pool) || j__certs.is_drep_lifecycle(cert)
 }
 
 /// StakedVault.jsc:39:3 `vote vote(voter: Voter, action: GovernanceActionId, choice: Vote) quorum params.council params.quorum`
@@ -87,11 +87,11 @@ pub fn vote(_params: Config, _voter: governance.Voter, _action: governance.Gover
 }
 
 /// StakedVault.jsc:42:3 `propose proposal(p: ProposalProcedure)`
-pub fn proposal(params: Config, p: governance.ProposalProcedure) -> Bool {
+pub fn proposal(params: Config, p: j__ledger.ProposalProcedure) -> Bool {
   let params__cap = j__int(params.cap)
   expect j__seq(params__cap)
   when p.governance_action is {
-    governance.TreasuryWithdrawal { beneficiaries: withdrawals, .. } -> list.foldl(pairs.values(withdrawals), 0, fn(j__x7, j__acc8) { j__acc8 + j__x7 }) <= params.cap
+    j__ledger.TreasuryWithdrawal { beneficiaries: withdrawals, .. } -> list.foldl(pairs.values(withdrawals), 0, fn(j__x7, j__acc8) { j__acc8 + j__x7 }) <= params.cap
     _ -> True
   }
 }

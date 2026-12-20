@@ -4,7 +4,7 @@
   "source": "Bank.jsc",
   "module": "org/julclang/state/examples/dsl/bank",
   "modules": {"types": "org/julclang/state/examples/dsl/bank/types", "transitions": "org/julclang/state/examples/dsl/bank/transitions"},
-  "files": {"types.ak": "437e4c720569332623ed48c2e56883fa0c0cdd76cad083167de9835b7c6a8664", "transitions.ak": "97fcb4574081f0ffc8817f72689d13f6422aadde19a49b1a6f5fcb4ffbcb7a06"},
+  "files": {"types.ak": "437e4c720569332623ed48c2e56883fa0c0cdd76cad083167de9835b7c6a8664", "transitions.ak": "fc402e51625dfa10588949be9326efdea485ef1f160a493c01dc2eb0d3ebcb1d"},
   "types": {
     "Bank.Account": "Account",
     "Bank.AccountOutcome": "AccountOutcome",

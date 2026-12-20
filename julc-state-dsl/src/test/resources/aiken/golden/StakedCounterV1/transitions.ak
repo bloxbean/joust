@@ -8,10 +8,10 @@
 use aiken/builtin
 use aiken/collection/list
 use joust/address as jaddr
-use joust/certs as jcerts
+use joust/certs as j__certs
 use joust/context.{Ctx}
 use joust/funds.{Send} as jfunds
-use joust/ledger as jledger
+use joust/ledger as j__ledger
 use joust/payout.{Payout}
 use joust/value as jvalue
 use org/julclang/state/examples/dsl/staked_counter_v1/types.{Config, State}
@@ -65,10 +65,10 @@ pub fn collect(params: Config, amount: Int) -> List<Send> {
 }
 
 /// StakedCounterV1.jsc:35:3 `certify certificate(cert: TxCert) quorum params.council params.quorum`
-pub fn u_6365727469666963617465(params: Config, cert: jledger.TxCert) -> Bool {
+pub fn u_6365727469666963617465(params: Config, cert: j__ledger.TxCert) -> Bool {
   let params__pool = j__bytes(params.pool)
   expect j__seq(params__pool)
-  jcerts.is_registration(cert) || jcerts.delegates_only_to(cert, params.pool)
+  j__certs.is_registration(cert) || j__certs.delegates_only_to(cert, params.pool)
 }
 
 /// (generated) True, after `x` is evaluated: binding a value and expecting this keeps it computed where it is

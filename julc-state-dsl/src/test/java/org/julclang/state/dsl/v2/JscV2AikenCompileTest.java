@@ -613,7 +613,7 @@ class JscV2AikenCompileTest {
                     Interpreter.Tx tx = m.kind() == Ir.Kind.VIEW ? null : gen.tx(m);
                     // The params a call is made under: checked by an init (#params:), the deployment's otherwise.
                     Interpreter.Rec params = p.params() == null ? null
-                            : (Interpreter.Rec) (m.kind().createsInstance() ? gen.value(new Ty.Rec(Ir.PARAMS), 2) : gen.trusted(new Ty.Rec(Ir.PARAMS), 2));
+                            : (Interpreter.Rec) (m.kind().createsInstance() ? gen.value(new Ty.Rec(Ir.PARAMS), 2) : gen.decoded(new Ty.Rec(Ir.PARAMS), 2));
                     var interp = params == null ? interp0 : interp0.withParams(params);
                     String expected;
                     Interpreter.Refused refusal = null;
@@ -750,11 +750,20 @@ class JscV2AikenCompileTest {
         final Interpreter.Bytes policy, self;
         /** While true, values are as a state holds them: canonical maps (a state is not a checked input). */
         private boolean trusted;
+
+        /**
+         * Review R3 on #243: whether the value being generated is one the transition decodes at entry beyond what JuLC
+         * checks (the deployment's params a method reads, #params:, which refuse a Key or credential hash of 27 bytes and
+         * a pointer address: a mis-deployment, pinned by JscV2AikenM3RawDataTest). Only there are such values left out;
+         * states and every other input keep them, so both sides meet them.
+         */
+        private boolean decoded;
         static final long[] INTS = {-1, 0, 1, 2, 3, 5, 7, 10, 28, 31, 64, 99, 100, 1000, 10000, 1_000_000, 2_000_000, -7, -100};
 
         /** The library modules a test module's literals name, by the alias they are written with. */
         static final Map<String, String> LIBS = new java.util.LinkedHashMap<>(Map.of("jf", "joust/funds", "caddr", "cardano/address",
-                "ctx", "cardano/transaction", "bi", "aiken/builtin", "jledger", "joust/ledger", "governance", "cardano/governance"));
+                "ctx", "cardano/transaction", "bi", "aiken/builtin", "j__ledger", "joust/ledger", "governance", "cardano/governance",
+                "cb", "aiken/cbor"));
 
         Gen(Ir.Program p, Random r) {
             this.p = p;
@@ -790,6 +799,17 @@ class JscV2AikenCompileTest {
             return Interpreter.Bytes.of(b);
         }
 
+        /** {@code t}'s value as the entry decode of the params accepts it (no 27-byte Key or credential, no pointer). */
+        Object decoded(Ty t, int depth) {
+            boolean before = decoded;
+            decoded = true;
+            try {
+                return trusted(t, depth);
+            } finally {
+                decoded = before;
+            }
+        }
+
         /** {@code t}'s value as a state holds it (canonical maps). */
         Object trusted(Ty t, int depth) {
             boolean before = trusted;
@@ -807,10 +827,9 @@ class JscV2AikenCompileTest {
                     case "Int" -> integer();
                     case "Bool" -> r.nextBoolean();
                     case "Bytes" -> !trusted && r.nextInt(20) == 0 ? Interpreter.Bytes.of(new byte[65]) : bytesValue();
-                    // A key of 27 bytes only where a checked input may hold one: a trusted value (a state, the deployment's
-                    // params, which its init checked) never does (M3: a purpose handler reads such params, and the
-                    // entry decode refuses a malformed deployment input by design, review r3 on #236).
-                    default -> !trusted && r.nextInt(12) == 0 ? Interpreter.Bytes.of(new byte[27]) : (r.nextInt(4) == 0 ? caller : key());
+                    // A key of 27 bytes anywhere but in the params a method decodes at entry (R3 on #243: a mis-deployment,
+                    // refused there by design, review r3 on #236; R1 pins the class).
+                    default -> !decoded && r.nextInt(12) == 0 ? Interpreter.Bytes.of(new byte[27]) : (r.nextInt(4) == 0 ? caller : key());
                 };
                 case Ty.ListT l -> {
                     int len = depth <= 0 ? 0 : r.nextInt(4);
@@ -910,18 +929,14 @@ class JscV2AikenCompileTest {
             return q.signum() == 0 ? BigInteger.ONE : q;
         }
 
-        /**
-         * A credential; its hash of 27 bytes only where a checked input may hold one (as a Key's): a trusted value (an own
-         * state, which M3 decodes at entry, #state:; the deployment's params) never does, since every address or
-         * credential reaches it through a checked input.
-         */
+        /** A credential; its hash of 27 bytes now and then, but in the params a method decodes at entry (R3 on #243). */
         Interpreter.CredV cred() {
-            return new Interpreter.CredV(r.nextBoolean(), !trusted && r.nextInt(12) == 0 ? Interpreter.Bytes.of(new byte[27]) : key());
+            return new Interpreter.CredV(r.nextBoolean(), !decoded && r.nextInt(12) == 0 ? Interpreter.Bytes.of(new byte[27]) : key());
         }
 
-        /** An address: a staking hash, a pointer (a checked input refuses it, so a trusted value holds none) or none. */
+        /** An address: a staking hash, a pointer (but in the params a method decodes at entry, R3 on #243) or none. */
         Interpreter.AddrV addr() {
-            int k = trusted ? r.nextInt(7) : r.nextInt(8);
+            int k = decoded ? r.nextInt(7) : r.nextInt(8);
             Interpreter.Opt stake = k < 4 ? Interpreter.Opt.NONE : k < 7 ? Interpreter.Opt.some(new Interpreter.StakeHash(cred()))
                     : Interpreter.Opt.some(new Interpreter.StakePtr(BigInteger.valueOf(r.nextInt(100)), BigInteger.ONE, BigInteger.TWO));
             return new Interpreter.AddrV(cred(), stake);
@@ -1178,7 +1193,9 @@ class JscV2AikenCompileTest {
                     for (int i = 0; i < x.keys().size(); i++) out.add("Pair(" + govData(x.keys().get(i), m.key()) + ", " + govData(x.values().get(i), m.val()) + ")");
                     yield "bi.map_data([" + String.join(", ", out) + "])";
                 }
-                case Ty.Gov g when g.equals(Gov.DATA) -> "bi.map_data([])";
+                // Review C3 on #243: the opaque field's own data (a ParameterChange's parameters), whatever it is.
+                case Ty.Gov g when g.equals(Gov.DATA) -> "(fn() -> Data {\n    expect Some(x) = cb.deserialise(#\"" + ((Interpreter.DataV) v).cborHex()
+                        + "\")\n    x\n  })()";
                 case Ty.Gov g -> {
                     var x = (Interpreter.GovV) v;
                     Gov.Ctor c = Gov.isSum(t) ? Gov.ctor(g.name(), x.ctor()) : Gov.RECORDS.get(g.name());
@@ -1195,7 +1212,8 @@ class JscV2AikenCompileTest {
          * and an unregistration's refund Some or None (Some from protocol version 10 on, review F19 on #226).
          */
         Object gov(Ty t, int depth) {
-            if (t.equals(Gov.DATA)) return new Interpreter.DataV("a0");   // {} (the encoding govData writes)
+            // An opaque field's data: a map, a constructor (the FourWay vector's d87980), an integer (review C3 on #243).
+            if (t.equals(Gov.DATA)) return new Interpreter.DataV(List.of("a0", "d87980", "a10102", "01").get(r.nextInt(4)));
             var g = (Ty.Gov) t;
             Gov.Ctor c;
             if (Gov.isSum(t)) {

@@ -8,7 +8,7 @@ use aiken/builtin
 use aiken/collection/list
 use cardano/governance
 use joust/context.{Ctx}
-use joust/ledger as jledger
+use joust/ledger as j__ledger
 use joust/payout.{Payout}
 use org/julclang/state/examples/dsl/mixed/types.{Badge, Config, Oracle_State, Slot, State}
 
@@ -39,15 +39,11 @@ pub fn claim(ctx: Ctx) -> Slot {
 
 /// Mixed.jsc:18:3 `owned action Slot.bump() only key`
 pub fn bump(state: Slot) -> Slot {
-  let state__checked = dec__slot(state, @"#state:spend2.1")
-  expect j__seq(state__checked)
   Slot { key: state.key, count: state.count + 1 }
 }
 
 /// Mixed.jsc:19:3 `owned destroy Slot.leave() only key retire`
 pub fn leave(state: Slot, ctx: Ctx) -> List<Payout> {
-  let state__checked = dec__slot(state, @"#state:spend4.1")
-  expect j__seq(state__checked)
   // Mixed.jsc:19:48
   let j__amount1 = ctx.balance
   expect or {
@@ -69,17 +65,11 @@ pub fn award(ctx: Ctx) -> Badge {
 
 /// Mixed.jsc:21:3 `owned action Badge.go(to: into) only owner`
 pub fn go(state: Badge, to: State, _ctx: Ctx) -> Badge {
-  let state__checked = dec__badge(state, @"#state:spend3.1")
-  expect j__seq(state__checked)
-  let to__checked = dec__state(to, @"#state:spend3.3")
-  expect j__seq(to__checked)
   Badge { owner: state.owner, level: state.level + to.count }
 }
 
 /// Mixed.jsc:22:3 `owned destroy Badge.drop() only owner`
 pub fn drop(state: Badge, ctx: Ctx) -> List<Payout> {
-  let state__checked = dec__badge(state, @"#state:spend5.1")
-  expect j__seq(state__checked)
   // Mixed.jsc:22:43
   let j__amount3 = ctx.balance
   expect or {
@@ -96,13 +86,11 @@ pub fn drop(state: Badge, ctx: Ctx) -> List<Payout> {
 
 /// Mixed.jsc:23:3 `action admit(id: Bytes) only admin admits Badge`
 pub fn admit(state: State, _id: ByteArray, arriving: Badge, _ctx: Ctx) -> State {
-  let arriving__checked = dec__badge(arriving, @"#state:spend1.4")
-  expect j__seq(arriving__checked)
   State { admin: state.admin, count: state.count + arriving.level }
 }
 
 /// Mixed.jsc:26:3 `certify register(cert: TxCert) quorum params.council params.threshold`
-pub fn register(_params: Config, _cert: jledger.TxCert) -> Bool {
+pub fn register(_params: Config, _cert: j__ledger.TxCert) -> Bool {
   True
 }
 
@@ -112,7 +100,7 @@ pub fn choose(_params: Config, _voter: governance.Voter, _action: governance.Gov
 }
 
 /// Mixed.jsc:28:3 `propose guard(p: ProposalProcedure)`
-pub fn guard(_params: Config, _p: governance.ProposalProcedure) -> Bool {
+pub fn guard(_params: Config, _p: j__ledger.ProposalProcedure) -> Bool {
   True
 }
 
@@ -205,88 +193,4 @@ fn j__int(d: Data) -> Int {
   } else {
     fail
   }
-}
-
-/// (generated) Decodes a Slot checked input, failing with k on another shape (ADR-0018 D5).
-fn dec__slot(d: Data, k: String) -> Slot {
-  let Pair(t, fs) = builtin.un_constr_data(d)
-  expect or {
-    t == 0,
-    fail k,
-  }
-  expect or {
-    !builtin.null_list(fs),
-    fail k,
-  }
-  let v0 = dec__key(builtin.head_list(fs), k)
-  expect j__seq(v0)
-  let f1 = builtin.tail_list(fs)
-  expect or {
-    !builtin.null_list(f1),
-    fail k,
-  }
-  let v1 = j__int(builtin.head_list(f1))
-  expect j__seq(v1)
-  let f2 = builtin.tail_list(f1)
-  expect or {
-    builtin.null_list(f2),
-    fail k,
-  }
-  Slot { key: v0, count: v1 }
-}
-
-/// (generated) Decodes a Badge checked input, failing with k on another shape (ADR-0018 D5).
-fn dec__badge(d: Data, k: String) -> Badge {
-  let Pair(t, fs) = builtin.un_constr_data(d)
-  expect or {
-    t == 0,
-    fail k,
-  }
-  expect or {
-    !builtin.null_list(fs),
-    fail k,
-  }
-  let v0 = dec__key(builtin.head_list(fs), k)
-  expect j__seq(v0)
-  let f1 = builtin.tail_list(fs)
-  expect or {
-    !builtin.null_list(f1),
-    fail k,
-  }
-  let v1 = j__int(builtin.head_list(f1))
-  expect j__seq(v1)
-  let f2 = builtin.tail_list(f1)
-  expect or {
-    builtin.null_list(f2),
-    fail k,
-  }
-  Badge { owner: v0, level: v1 }
-}
-
-/// (generated) Decodes a State checked input, failing with k on another shape (ADR-0018 D5).
-fn dec__state(d: Data, k: String) -> State {
-  let Pair(t, fs) = builtin.un_constr_data(d)
-  expect or {
-    t == 0,
-    fail k,
-  }
-  expect or {
-    !builtin.null_list(fs),
-    fail k,
-  }
-  let v0 = dec__key(builtin.head_list(fs), k)
-  expect j__seq(v0)
-  let f1 = builtin.tail_list(fs)
-  expect or {
-    !builtin.null_list(f1),
-    fail k,
-  }
-  let v1 = j__int(builtin.head_list(f1))
-  expect j__seq(v1)
-  let f2 = builtin.tail_list(f1)
-  expect or {
-    builtin.null_list(f2),
-    fail k,
-  }
-  State { admin: v0, count: v1 }
 }

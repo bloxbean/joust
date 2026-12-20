@@ -9,9 +9,9 @@ use aiken/collection/list
 use aiken/collection/pairs
 use aiken/math/rational as j__rat
 use cardano/address.{Credential}
-use cardano/governance
 use joust/address as jaddr
 use joust/context.{Ctx}
+use joust/ledger as j__ledger
 use joust/payout.{Payout}
 use org/julclang/state/examples/dsl/guardrail/types.{Config, State}
 
@@ -41,19 +41,19 @@ pub fn close(state: State, ctx: Ctx) -> List<Payout> {
 }
 
 /// Guardrail.jsc:19:3 `propose rail(p: ProposalProcedure)`
-pub fn rail(params: Config, p: governance.ProposalProcedure) -> Bool {
+pub fn rail(params: Config, p: j__ledger.ProposalProcedure) -> Bool {
   let params__payee = dec__key(params.payee, @"#params:propose0.0")
   expect j__seq(params__payee)
   let params__cap = j__int(params.cap)
   expect j__seq(params__cap)
   if p.deposit > 0 {
     let j__v6 = when p.governance_action is {
-      governance.ProtocolParameters { ancestor: id, guardrails: constitution_script, .. } -> (constitution_script != None) && (when id is {
+      j__ledger.ProtocolParameters { ancestor: id, guardrails: constitution_script, .. } -> (constitution_script != None) && (when id is {
             None -> True
             Some(_) -> False
           })
-      governance.HardFork { new_version: protocol_version, .. } -> (protocol_version.major <= 11) && (protocol_version.minor >= 0)
-      governance.TreasuryWithdrawal { beneficiaries: withdrawals, .. } -> {
+      j__ledger.HardFork { new_version: protocol_version, .. } -> (protocol_version.major <= 11) && (protocol_version.minor >= 0)
+      j__ledger.TreasuryWithdrawal { beneficiaries: withdrawals, .. } -> {
         let j__v3 = total(withdrawals)
         expect j__seq(j__v3)
         ((((j__v3 <= params.cap) && list.all(withdrawals, fn(j__entry4) {
@@ -61,13 +61,13 @@ pub fn rail(params: Config, p: governance.ProposalProcedure) -> Bool {
             v > 0
           })) && (!pairs.has_key(withdrawals, jaddr.key_cred(params.payee)))) && (list.length(withdrawals) <= 3)) && (!list.is_empty(withdrawals))
       }
-      governance.NoConfidence { .. } -> False
-      governance.ConstitutionalCommittee { evicted_members: removed_members, added_members, quorum: new_quorum, .. } -> (((list.length(removed_members) <= 1) && (list.length(pairs.keys(added_members)) <= 2) && (list.any(added_members, fn(j__entry5) {
+      j__ledger.NoConfidence { .. } -> False
+      j__ledger.ConstitutionalCommittee { evicted_members: removed_members, added_members, quorum: new_quorum, .. } -> (((list.length(removed_members) <= 1) && (list.length(pairs.keys(added_members)) <= 2) && (list.any(added_members, fn(j__entry5) {
             let Pair(_c, e) = j__entry5
             e > 100
           }) == False)) && (j__rat.denominator(new_quorum) > 0)) && ((j__rat.numerator(new_quorum) * 3) >= (j__rat.denominator(new_quorum) * 2))
-      governance.NewConstitution { constitution, .. } -> constitution.guardrails != None
-      governance.NicePoll -> (p.return_address == jaddr.key_cred(params.payee)) == False
+      j__ledger.NewConstitution { constitution, .. } -> constitution.guardrails != None
+      j__ledger.NicePoll -> (p.return_address == jaddr.key_cred(params.payee)) == False
     }
     expect j__seq(j__v6)
     j__v6

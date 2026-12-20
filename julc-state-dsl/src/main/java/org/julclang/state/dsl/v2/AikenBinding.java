@@ -66,8 +66,8 @@ final class AikenBinding {
      * {@code reads} and {@code contract}, as a read state), {@code amount}, {@code cert}, {@code voter}, {@code action},
      * {@code vote}, {@code proposal}; the result kinds {@code sends} (a withdraw's) and {@code bool} (certify, vote,
      * propose); each invariant's {@code owned} (null, or the owned record's Aiken type); the purposes' ledger types in
-     * {@code types} and {@code typeModules} (the stdlib's names: {@code TxCert} is {@code Certificate},
-     * {@code cardano/certificate}).
+     * {@code types} and {@code typeModules}, those of the signatures, the bodies and the helpers (a certificate's types
+     * are joust/ledger's, JuLC's names, review F19 on #226; the governance types are the stdlib's, cardano/governance).
      */
     static final String SCHEMA3 = "joust.aiken.binding/3";
 
@@ -193,6 +193,22 @@ final class AikenBinding {
             invariants.add("    {\"name\": " + q(inv.name()) + ", \"function\": " + q(inv.function()) + ", \"params\": [" + String.join(", ", params) + "]"
                     + (v3 ? ", \"owned\": " + (inv.owned() == null ? "null" : q(inv.owned())) : "") + "}");
         }
+        // M3 (review C4 on #243): every ledger type the handlers and helpers can name, not only their signatures': a body
+        // reaches a ledger value only through a signature's fields (p.governanceAction, its Rational, a LedgerMap and its
+        // Credential, a delegation's Delegatee and DRep), so the closure over the methods' and helpers' signatures holds
+        // each type a body or helper names. M1 and M2 contracts have none: their bindings are unchanged.
+        var ledger = new LinkedHashSet<Ty>();
+        if (v3) {
+            for (AikenEmitter.Function f : e.functions()) {
+                for (AikenEmitter.Param prm : f.params()) if (prm.type() != null) ledgerTypes(prm.type(), false, ledger);
+                if (f.result() != null) ledgerTypes(f.result(), false, ledger);
+            }
+            for (Ir.Fn f : p.fns()) {
+                for (Ir.Local l : f.params()) ledgerTypes(l.type, false, ledger);
+                ledgerTypes(f.ret(), false, ledger);
+            }
+            for (Ty t : ledger) addType(types, c, t);
+        }
         var ts = new ArrayList<String>();
         types.forEach((k, v) -> ts.add("    " + q(k) + ": " + q(v)));
         out.append("  \"types\": {\n").append(String.join(",\n", ts)).append("\n  },\n");
@@ -205,6 +221,7 @@ final class AikenBinding {
         }
         // M3: the purposes' ledger types the methods name, by their stdlib modules (from the types, never by text).
         for (AikenEmitter.Function f : e.functions()) for (AikenEmitter.Param prm : f.params()) if (prm.type() != null) govModules(prm.type(), modules);
+        for (Ty t : ledger) govModules(t, modules);
         var tm = new ArrayList<String>();
         modules.forEach((k, v) -> tm.add(q(k) + ": " + q(v)));
         out.append("  \"typeModules\": {").append(String.join(", ", tm)).append("},\n");
@@ -316,6 +333,37 @@ final class AikenBinding {
             }
             default -> { }
         }
+    }
+
+    /**
+     * Adds to {@code into} each type in {@code t} that is or holds a ledger type, and, transitively, the types of every
+     * ledger type's fields (its constructors' for a sum); {@code inside}: {@code t} is such a field, so it is added as
+     * well (a ProposalProcedure's Credential, a ProtocolVersion's Int). Whether {@code t} holds a ledger type.
+     */
+    private static boolean ledgerTypes(Ty t, boolean inside, Set<Ty> into) {
+        boolean holds = switch (t) {
+            case Ty.Gov g when g.equals(Gov.DATA) -> false;
+            case Ty.Gov g -> {
+                if (!into.contains(t)) {
+                    into.add(t);
+                    var ctors = new ArrayList<Gov.Ctor>();
+                    if (Gov.SUMS.containsKey(g.name())) ctors.addAll(Gov.SUMS.get(g.name()));
+                    if (Gov.RECORDS.containsKey(g.name())) ctors.add(Gov.RECORDS.get(g.name()));
+                    for (Gov.Ctor k : ctors) for (Gov.Field f : k.fields()) ledgerTypes(f.type(), true, into);
+                }
+                yield true;
+            }
+            case Ty.LedgerMapT m -> {
+                ledgerTypes(m.key(), true, into);
+                ledgerTypes(m.val(), true, into);
+                yield true;
+            }
+            case Ty.ListT l -> ledgerTypes(l.elem(), inside, into);
+            case Ty.OptT o -> ledgerTypes(o.elem(), inside, into);
+            default -> false;
+        };
+        if (holds || inside && !(t instanceof Ty.Prim)) into.add(t);
+        return holds;
     }
 
     /** The stdlib modules of the purposes' ledger types in {@code t} (M3). */

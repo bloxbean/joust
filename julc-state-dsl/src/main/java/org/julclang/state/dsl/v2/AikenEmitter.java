@@ -61,6 +61,13 @@ import java.util.regex.Pattern;
  *       another length read in an action (JuLC checks params Keys only in an init). On read states: a list copied whole
  *       with a leaf of another kind; a field the method never reads; an extra field; a wrong constructor tag. A params
  *       field never read is not decoded (as JuLC).</li>
+ *   <li><b>Refuse-more classes (D12; review R1 on #243), each pinned by a direction test
+ *       (JscV2AikenM3RawDataTest.theRefuseMoreClasses_areRefusedByAikenAndAcceptedByTheReference).</b> (1) The contract's
+ *       own states are not decoded here: the composed validator's typed {@code expect} reads each datum first and walks
+ *       all of it, so a datum with a part of the wrong kind that the method never reads (a destination's owner an Int) is
+ *       refused, where JuLC's accessors check only the leaves they reach. (2) A purpose handler's params are decoded at
+ *       entry like an action's ({@code #params:}): a Key params field of another length (27 bytes) is refused where JuLC
+ *       answers; it arises only from a mis-deployment (the params are the deployer's).</li>
  * </ul>
  */
 final class AikenEmitter {
@@ -451,7 +458,7 @@ final class AikenEmitter {
 
     /**
      * The Aiken type of a {@code .jsc} type (the gate refused the others); {@code qualified}: a purposes' ledger type by
-     * its module's alias ({@code jledger.TxCert}, {@code governance.Voter}), as the transitions write it (M3, {@link AikenGov}).
+     * its module's alias ({@code j__ledger.TxCert}, {@code governance.Voter}), as the transitions write it (M3, {@link AikenGov}).
      */
     static String type(Ty t, boolean qualified) {
         return switch (t) {
@@ -534,11 +541,19 @@ final class AikenEmitter {
     /** {@link #type}, each of the contract's types (and the library's) in it recorded for the imports. */
     private String ty(Ty t) {
         switch (t) {
-            case Ty.ListT l -> ty(l.elem());
-            case Ty.OptT o -> ty(o.elem());
+            // Containers from their elements as ty renders them (review C2 on #243: a ledger type inside, such as an
+            // Option<GovernanceActionId>, keeps its module's qualification; every other element renders as type does).
+            case Ty.ListT l -> {
+                return "List<" + ty(l.elem()) + ">";
+            }
+            case Ty.OptT o -> {
+                return "Option<" + ty(o.elem()) + ">";
+            }
+            case Ty.MapT m -> {
+                return "Pairs<ByteArray, " + ty(m.val()) + ">";
+            }
             case Ty.Rec r -> own(AikenNames.typeName(r.name()));
             case Ty.EnumT e -> own(AikenNames.typeName(e.name()));
-            case Ty.MapT m -> ty(m.val());
             case Ty.DepositT d -> {
                 if (d.memo() != null) own(type(t));
             }
@@ -1091,36 +1106,15 @@ final class AikenEmitter {
         return call.substring(0, call.length() - ", k)".length()) + ", @" + str(k) + ")";
     }
 
-    /**
-     * M3 (the coordinator's decision 1, after the raw vectors of JscV2AikenM3RawDataTest): the contract's own states an
-     * M3 method takes (an owned method's object, the shared state, a move's destination, an admitted object) are trusted,
-     * as the M1/M2 state is: the validator checks every datum it writes. Yet the Java lowering rebuilds a record through
-     * its accessors, so JuLC kind-checks each Int or Bytes leaf it copies ({@code unIData}/{@code unBData}), where Aiken
-     * folds {@code b_data(un_b_data(d))} back to {@code d} and copies a leaf of another kind; an owned object whose copied
-     * owner is an integer was accepted by Aiken and refused by JuLC. Each such state the method uses is therefore decoded
-     * in full here, with the checked decoders read states use, and forced: a check only, the body reading the original
-     * data (#state:, counting these states from 1 in the parameter order). Deliberately stricter than JuLC, whose
-     * accessors check only the leaves reached (an unread field of another kind, an extra field, another tag): safe,
-     * since an honest state always decodes, and a malformed one cannot be on chain (I8 exception for malformed own
-     * states only). The M1/M2 state of a plain action is left as M1/M2 emit it.
+    /*
+     * No entry decode of the contract's own states (review R2 on #243, measured): the composed validator reads each one
+     * with a typed expect before the transition runs (expect current: State, held: Holding, shared, destination__,
+     * arriving__, the batch's current), and Aiken's typed expect walks the whole datum (kinds, tags, field counts). Over
+     * the ill-typed vectors of JscV2AikenM3RawDataTest and the plain state's, against both composed validators, Aiken's
+     * never accepted what JuLC's refused (0 of 618: m3b's processor for owned, admitting and batched arms, m2b's for the
+     * plain state), so a second walk here was redundant; it cost 1.5 KB of script (Keys 14.9 KB) and doubled a
+     * transition's CPU. The validator's expect is the first line; JscV2AikenM3RawDataTest runs each transition behind it.
      */
-    private void trustedStates(Ir.Method m, boolean stateUsed, Seq s) {
-        var states = new ArrayList<Map.Entry<String, Ty>>();
-        boolean ownedSubject = m.kind() == Ir.Kind.OWNED_ACTION || m.kind() == Ir.Kind.OWNED_DESTROY;
-        states.add(ownedSubject && stateUsed ? Map.entry("state", new Ty.Rec(m.on())) : null);
-        Ir.Owned o = m.owned();
-        for (Ir.Local l : o == null ? new Ir.Local[3] : new Ir.Local[]{o.shared(), o.into(), o.arriving()}) {
-            states.add(l == null || local(l).startsWith("_") ? null : Map.entry(local(l), l.type));
-        }
-        int n = 0;
-        for (var e : states) {
-            n++;
-            if (e == null) continue;
-            String k = MessageKeys.key("state", redeemer, n);
-            messages.add(k);
-            force(s, decoder(e.getValue()) + "(" + e.getKey() + ", @" + str(k) + ")", e.getKey() + "__checked");
-        }
-    }
 
     private Function method(Ir.Method m, StringBuilder out) {
         branchesSoFar = 0;
@@ -1206,7 +1200,6 @@ final class AikenEmitter {
             messages.add(k);
             force(s, depositsIn(rv.type()) + "(" + funds() + ".deposits, @" + str(k) + ")", DEPOSITS);
         }
-        trustedStates(m, free.state, s);
         // The effects the method threads (D4): each kind it reaches, plus payouts for a destroy; a creation only what it
         // accepts; a view none (the Java lowering's).
         var kinds = new ArrayList<String>();
@@ -2367,7 +2360,7 @@ final class AikenEmitter {
 
     /**
      * M3: a ledger constructor's pattern ({@link AikenGov}), qualified by its module: {@code governance.DelegateRepresentative(c)}
-     * (a positional field), {@code jledger.DelegStaking { delegatee: d, .. }}. A certificate is {@code joust/ledger}'s
+     * (a positional field), {@code j__ledger.DelegStaking { delegatee: d, .. }}. A certificate is {@code joust/ledger}'s
      * TxCert, whose deposit and refund are {@code Option<Int>}, as JuLC's (review F19 on #226).
      */
     private String govPattern(Ir.Arm a, String type, String c) {

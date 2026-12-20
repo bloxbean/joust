@@ -8,14 +8,17 @@ import java.util.Map;
  * M3 (ADR-0026, the M3 interface note): the purposes' ledger types ({@link Gov}, JuLC's {@code org.julclang.ledger}
  * records) as Aiken declares them. Same constructors in the same tag order and the same fields in the same order (I1:
  * the processor's wire check compares them). In the generated transitions every type and constructor is written
- * qualified by its module ({@code jledger.RegStaking}, {@code governance.Yes}), so no name of the contract's own can meet
+ * qualified by its module ({@code j__ledger.RegStaking}, {@code governance.Yes}), so no name of the contract's own can meet
  * one; the binding names the types unqualified, with their modules in {@code typeModules}.
  * <p>
  * A certificate ({@code TxCert}, {@code Delegatee}, {@code DRep}) is JOUST's own declaration, the processor's
  * {@code joust/ledger} (review F19 on #226): JuLC's names, and {@code RegStaking.deposit} and {@code UnRegStaking.refund}
  * as {@code Option<Int>}, as JuLC holds them. The stdlib's {@code Certificate} types those two fields {@code Never}, while
  * the ledger passes {@code Some(deposit)} and {@code Some(refund)} from protocol version 10 on: decoding with it would
- * refuse certificates JuLC accepts. The governance types are the stdlib's ({@code cardano/governance});
+ * refuse certificates JuLC accepts. A proposal ({@code ProposalProcedure}, {@code GovernanceAction}) is JOUST's as well
+ * (review C3 on #243): the stdlib's shape, a {@code ParameterChange}'s parameters {@code Data} (JuLC's opaque PlutusData,
+ * where the stdlib's {@code ProtocolParametersUpdate} would walk it). The other governance types are the stdlib's
+ * ({@code cardano/governance});
  * {@code Rational} is opaque there, and its fields are read through {@code numerator}/{@code denominator}, which return
  * them as they are.
  */
@@ -60,8 +63,10 @@ final class AikenGov {
         type("Voter", "Voter", gov);
         type("Vote", "Vote", gov);
         type("GovernanceActionId", "GovernanceActionId", gov);
-        type("ProposalProcedure", "ProposalProcedure", gov);
-        type("GovernanceAction", "GovernanceAction", gov);
+        // Review C3 on #243: a proposal and its action are JOUST's (joust/ledger), the stdlib's shape with a ParameterChange's
+        // parameters as Data, as JuLC holds them (opaque PlutusData), so no decode walks them.
+        type("ProposalProcedure", "ProposalProcedure", cert);
+        type("GovernanceAction", "GovernanceAction", cert);
         type("ProtocolVersion", "ProtocolVersion", gov);
         type("Constitution", "Constitution", gov);
         type("Rational", "Rational", "aiken/math/rational");
@@ -124,7 +129,12 @@ final class AikenGov {
         }
     }
 
-    /** The unqualified Aiken name of a ledger type ({@code Certificate}); {@code Data} for a PlutusData field. */
+    /** Whether the emitter has a declaration for the ledger type {@code gov} (the gate's allow-list, review C7 on #243). */
+    static boolean supported(String gov) {
+        return TYPES.containsKey(gov);
+    }
+
+    /** The unqualified Aiken name of a ledger type ({@code TxCert}, {@code ProposalProcedure}); {@code Data} for a PlutusData field. */
     static String name(String gov) {
         if (gov.equals("Data")) return "Data";
         return TYPES.get(gov)[0];
@@ -138,7 +148,7 @@ final class AikenGov {
     /** The alias a ledger type's module is called by in the transitions ({@link AikenStd#MODULES}). */
     static String alias(String gov) {
         return switch (module(gov)) {
-            case "joust/ledger" -> "jledger";
+            case "joust/ledger" -> "j__ledger";
             case "cardano/governance" -> "governance";
             default -> "j__rat";
         };

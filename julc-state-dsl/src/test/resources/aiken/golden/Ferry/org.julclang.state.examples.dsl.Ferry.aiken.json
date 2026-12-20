@@ -4,7 +4,7 @@
   "source": "Ferry.jsc",
   "module": "org/julclang/state/examples/dsl/ferry",
   "modules": {"types": "org/julclang/state/examples/dsl/ferry/types", "transitions": "org/julclang/state/examples/dsl/ferry/transitions"},
-  "files": {"types.ak": "a2adfa6aea81b4634abaf942cdac5fc6a859030474e4a7a5ba5f25fad2b944b7", "transitions.ak": "17566cf989572bec9dbd70d8d0774e5b6c23602e906011bf7373c8672119ca7e"},
+  "files": {"types.ak": "a2adfa6aea81b4634abaf942cdac5fc6a859030474e4a7a5ba5f25fad2b944b7", "transitions.ak": "161165df1b85a6e7f4fad3fb12385f613652618c92fb4ea48f3bfb9e7c5ef3f9"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",

@@ -8,10 +8,10 @@ use aiken/builtin
 use aiken/collection/list
 use cardano/governance
 use joust/address as jaddr
-use joust/certs as jcerts
+use joust/certs as j__certs
 use joust/context.{Ctx}
 use joust/funds.{Send} as jfunds
-use joust/ledger as jledger
+use joust/ledger as j__ledger
 use joust/payout.{Payout}
 use joust/time
 use joust/value as jvalue
@@ -90,32 +90,32 @@ pub fn take(params: Config, amount: Int, to: ByteArray, tip: Int, ctx: Ctx) -> L
 }
 
 /// Steward.jsc:40:3 `certify anything(cert: TxCert) authorized params.gov`
-pub fn anything(params: Config, cert: jledger.TxCert) -> Bool {
+pub fn anything(params: Config, cert: j__ledger.TxCert) -> Bool {
   let params__pool = j__bytes(params.pool)
   expect j__seq(params__pool)
   when cert is {
-    jledger.RegStaking { deposit, .. } -> (when deposit is {
+    j__ledger.RegStaking { deposit, .. } -> (when deposit is {
         Some(j__some11) -> j__some11
         None -> 0
       }) >= 0
-    jledger.UnRegStaking { .. } -> True
-    jledger.DelegStaking { delegatee, .. } -> {
+    j__ledger.UnRegStaking { .. } -> True
+    j__ledger.DelegStaking { delegatee, .. } -> {
       let j__v12 = delegatee_ok(delegatee, params.pool)
       expect j__seq(j__v12)
-      j__v12 || jcerts.delegates_only_to(cert, params.pool)
+      j__v12 || j__certs.delegates_only_to(cert, params.pool)
     }
-    jledger.RegDeleg { delegatee, deposit, .. } -> {
+    j__ledger.RegDeleg { delegatee, deposit, .. } -> {
       let j__v13 = delegatee_ok(delegatee, params.pool)
       expect j__seq(j__v13)
       j__v13 && (deposit >= 0)
     }
-    jledger.RegDRep { deposit, .. } -> deposit > 0
-    jledger.UpdateDRep { .. } -> True
-    jledger.UnRegDRep { .. } -> True
-    jledger.PoolRegister { .. } -> True
-    jledger.PoolRetire { .. } -> True
-    jledger.AuthHotCommittee { .. } -> True
-    jledger.ResignColdCommittee { .. } -> True
+    j__ledger.RegDRep { deposit, .. } -> deposit > 0
+    j__ledger.UpdateDRep { .. } -> True
+    j__ledger.UnRegDRep { .. } -> True
+    j__ledger.PoolRegister { .. } -> True
+    j__ledger.PoolRetire { .. } -> True
+    j__ledger.AuthHotCommittee { .. } -> True
+    j__ledger.ResignColdCommittee { .. } -> True
   }
 }
 
@@ -132,14 +132,14 @@ pub fn judge(params: Config, _voter: governance.Voter, action: governance.Govern
 }
 
 /// Steward.jsc:60:3 `fn delegateeOk`
-pub fn delegatee_ok(d: jledger.Delegatee, pool: ByteArray) -> Bool {
+pub fn delegatee_ok(d: j__ledger.Delegatee, pool: ByteArray) -> Bool {
   when d is {
-    jledger.Stake { pool_id } -> pool_id == pool
-    jledger.Vote { d_rep } -> when d_rep is {
-        jledger.AlwaysAbstain -> True
+    j__ledger.Stake { pool_id } -> pool_id == pool
+    j__ledger.Vote { d_rep } -> when d_rep is {
+        j__ledger.AlwaysAbstain -> True
         _ -> False
       }
-    jledger.StakeVote { .. } -> False
+    j__ledger.StakeVote { .. } -> False
   }
 }
 

@@ -482,7 +482,7 @@ final class AikenGate {
         /**
          * The types M1 to M3 port: Int, Bool, Bytes, Key, Hash, records, enums, Option and List of them (M1); inline
          * maps, Value, Address, Credential, instances, deposits and imported contracts' types (M2); the purposes' ledger
-         * types and LedgerMaps (M3, the stdlib's cardano/certificate and cardano/governance).
+         * types and LedgerMaps (M3: joust/ledger's certificate types, review F19 on #226, and the stdlib's cardano/governance).
          */
         void type(Ty t, Pos pos) {
             if (t == null) return;
@@ -503,8 +503,9 @@ final class AikenGate {
                 }
                 case Ty.BigMapT m -> fail(refuse(pos, "a BigMap (" + Ty.show(t) + ")", 4));
                 case Ty.Gov g -> {
-                    // The checker never binds a PlutusData field (JSC1320); the rest are the stdlib's types.
-                    if (g.equals(Gov.DATA)) fail(refuse(pos, "the ledger type " + g.name(), 4));
+                    // An allow-list (review C7 on #243): the ledger types the emitter has a declaration for (AikenGov's
+                    // table). The checker never binds a PlutusData field (JSC1320), and no other name reaches here today.
+                    if (g.equals(Gov.DATA) || !AikenGov.supported(g.name())) fail(refuse(pos, "the ledger type " + g.name(), 4));
                 }
                 case Ty.LedgerMapT m -> {
                     type(m.key(), pos);

@@ -127,13 +127,13 @@ class JscV2AikenEmitterTest {
         var java = a.lowered().messages().stream().map(JscV2.Site::message).collect(Collectors.toCollection(TreeSet::new));
         // Review r3 on #236: beyond the Java lowering's keys, only the entry decode's (#params: of a method that reads the
         // params, #read: of a read state, M3's #old: of a migrate's prior state): a malformed deployment input's trace
-        // class, an I8 exception for those inputs; and M3's #state: of an own state an M3 method decodes (an owned
-        // object, the shared state, a move's destination, an admitted object), which cannot be malformed on chain.
+        // class, an I8 exception for those inputs. No #state: (review R2 on #243): an own state is read by the validator's
+        // typed expect, not decoded again here.
         var extra = new TreeSet<>(a.messages());
         extra.removeAll(java);
         assertTrue(new TreeSet<>(a.messages()).containsAll(java), name + ": " + java + " vs " + a.messages());
-        assertTrue(extra.stream().allMatch(k -> k.startsWith("#params:") || k.startsWith("#read:") || k.startsWith("#old:")
-                || k.startsWith("#state:")), name + ": " + extra);
+        assertTrue(extra.stream().allMatch(k -> k.startsWith("#params:") || k.startsWith("#read:") || k.startsWith("#old:")),
+                name + ": " + extra);
         // And every one of them is in the Aiken source, as a literal or in a support function the source calls.
         for (String m : a.messages()) {
             // A require's literal, or (M2) a checked input's key handed to its decoder (#memo:).
@@ -292,6 +292,58 @@ class JscV2AikenEmitterTest {
         assertEquals(List.of(), binding("Jar").get("owned"));
     }
 
+    /**
+     * Review C5 on #243: M3 adds no reservation an M1 or M2 contract can meet. Its module aliases have {@code __} in them
+     * ({@code j__ledger}, {@code j__certs}), which no .jsc name becomes, so a state field named {@code jledger} or
+     * {@code jcerts} keeps its plain name, as on m2a; every M1/M2 golden is byte-identical to m2a's (checked at r1: 72 of 72).
+     */
+    @Test
+    void anM1NameLikeAnM3ModuleKeepsItsPlainName() {
+        assertEquals("jledger", AikenNames.value("jledger"));
+        assertEquals("jcerts", AikenNames.value("jcerts"));
+        var a = JscV2.lowerAiken("""
+                jsc 1
+                package t
+                contract N {
+                  state { owner: Key, jledger: Int, jcerts: Int }
+                  init() { return { owner: caller, jledger: 0, jcerts: 0 } }
+                  action bump() only owner { return { ...state, jledger: jledger + 1, jcerts: jcerts + 2 } }
+                }
+                """, "N.jsc");
+        assertTrue(a.typesAk().contains("  jledger: Int,\n") && a.typesAk().contains("  jcerts: Int,\n"), a.typesAk());
+        assertFalse(a.transitionsAk().contains("j__"), a.transitionsAk());
+    }
+
+    /**
+     * Review C5 on #243: the imported contracts are emitted in name order. The checker holds them in {@code Map.copyOf},
+     * whose iteration order changes from one JVM to the next, so with two or more imports m2a's output was not the same
+     * bytes on every build; with one (every M1/M2 golden) the order is moot, and the output is m2a's.
+     */
+    @Test
+    void importedContractsAreEmittedInNameOrderWhateverTheMapsOrder() throws Exception {
+        String id = Examples.DIR + "Kiosk.jsc";
+        Ir.Program p = JscV2.check(source("Kiosk"), "Kiosk.jsc", id, Examples.modules(), JavaLibraries.NONE, null);
+        Ir.Foreign oracle = p.contracts().values().iterator().next();
+        var twin = new Ir.Foreign("Aardvark", oracle.pkg(), oracle.state(), oracle.records(), oracle.enums(), oracle.timeFields(),
+                oracle.receives(), oracle.bigMaps());
+        var ab = new java.util.LinkedHashMap<String, Ir.Foreign>();
+        ab.put(twin.name(), twin);
+        ab.put(oracle.name(), oracle);
+        var ba = new java.util.LinkedHashMap<String, Ir.Foreign>();
+        ba.put(oracle.name(), oracle);
+        ba.put(twin.name(), twin);
+        var outs = new java.util.ArrayList<String>();
+        for (var contracts : List.of(ab, ba)) {
+            var q = new Ir.Program(p.pkg(), p.fileName(), p.name(), p.options(), p.records(), p.enums(), p.state(), p.methods(), p.fns(),
+                    p.timeFields(), p.recursiveFns(), p.warnings(), p.params(), p.invariants(), contracts, p.library(), p.libraries(),
+                    p.javaLibraries(), p.owned(), p.keyed());
+            AikenEmitter.Emitted e = AikenEmitter.emit(q);
+            outs.add(e.typesAk() + e.transitionsAk() + AikenBinding.json(q, e));
+            assertEquals(List.of("Aardvark", oracle.name()), AikenEmitter.foreign(q).stream().map(Ir.Foreign::name).toList());
+        }
+        assertEquals(outs.get(0), outs.get(1));
+    }
+
     @Test
     void theM3BindingNamesThePurposesAndThePriorState() throws Exception {
         var b = binding("Steward");
@@ -316,12 +368,35 @@ class JscV2AikenEmitterTest {
         assertEquals("cardano/governance", modules.get("Voter"));
         assertEquals("cardano/governance", modules.get("GovernanceActionId"));
         assertEquals(List.of("params", "proposal"), roles(method(binding("Guardrail"), "rail")));
+        // Review C4 on #243: the ledger types the bodies and helpers name too, not only the signatures'. Steward's
+        // certificate arms read a delegation's Delegatee and its DRep; Guardrail's body matches the GovernanceAction,
+        // reads a Rational and a ProtocolVersion, and its helper takes a LedgerMap<Credential, Int>.
+        @SuppressWarnings("unchecked")
+        var stewardTypes = (Map<String, Object>) b.get("types");
+        for (String ty : List.of("TxCert", "Delegatee", "DRep")) {
+            assertEquals(ty, stewardTypes.get(ty), ty);
+            assertEquals("joust/ledger", modules.get(ty), ty);
+        }
+        var g = binding("Guardrail");
+        @SuppressWarnings("unchecked")
+        var gTypes = (Map<String, Object>) g.get("types");
+        @SuppressWarnings("unchecked")
+        var gModules = (Map<String, Object>) g.get("typeModules");
+        for (String ty : List.of("ProposalProcedure", "GovernanceAction", "Rational", "ProtocolVersion", "Constitution", "GovernanceActionId")) {
+            assertEquals(ty, gTypes.get(ty), ty);
+        }
+        assertEquals("Pairs<Credential, Int>", gTypes.get("JulcMap<Credential, BigInteger>"));
+        assertEquals("joust/ledger", gModules.get("ProposalProcedure"));
+        assertEquals("joust/ledger", gModules.get("GovernanceAction"));
+        assertEquals("aiken/math/rational", gModules.get("Rational"));
+        assertEquals("cardano/governance", gModules.get("ProtocolVersion"));
+        assertEquals("cardano/address", gModules.get("Credential"));
         // The transitions name the stdlib's types by module; the certificate twins are the support library's joust/certs.
         String t = aiken("Steward").transitionsAk();
-        assertTrue(t.contains("pub fn anything(params: Config, cert: jledger.TxCert) -> Bool {"), t);
-        assertTrue(t.contains("use joust/ledger as jledger\n") && !t.contains("cardano/certificate"), t);
-        assertTrue(t.contains("jledger.RegStaking { deposit, .. } ->"), t);
-        assertTrue(t.contains("use joust/certs as jcerts\n") && t.contains("jcerts.delegates_only_to(cert, params.pool)"), t);
+        assertTrue(t.contains("pub fn anything(params: Config, cert: j__ledger.TxCert) -> Bool {"), t);
+        assertTrue(t.contains("use joust/ledger as j__ledger\n") && !t.contains("cardano/certificate"), t);
+        assertTrue(t.contains("j__ledger.RegStaking { deposit, .. } ->"), t);
+        assertTrue(t.contains("use joust/certs as j__certs\n") && t.contains("j__certs.delegates_only_to(cert, params.pool)"), t);
 
         // init migrate: params, then the prior state (role prior, with the params field and contract), as a read state.
         var c = binding("CounterV2");

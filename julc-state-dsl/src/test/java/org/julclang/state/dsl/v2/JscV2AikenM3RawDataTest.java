@@ -91,7 +91,7 @@ class JscV2AikenM3RawDataTest {
 
               certify cert(c: TxCert) authorized params.gov {
                 return match c {
-                  RegStaking { deposit } => (deposit ?? 0) == 5,
+                  RegStaking { credential, deposit } => credential == params.gov && (deposit ?? 0) == 5,
                   UnRegStaking { refund } => match refund { Some(r) => r == 7, None => false },
                   DelegStaking { delegatee } => match delegatee {
                     Stake { poolId } => poolId == params.pool,
@@ -107,12 +107,24 @@ class JscV2AikenM3RawDataTest {
               }
 
               propose rail(p: ProposalProcedure) {
-                return p.deposit > 0 && match p.governanceAction {
+                return p.deposit > 0 && recent(ids(ancestor(p.governanceAction))) && match p.governanceAction {
                   UpdateCommittee { newQuorum } => newQuorum.numerator * 2 > newQuorum.denominator,
                   TreasuryWithdrawals { withdrawals } => withdrawals.fold(0, (acc, k, v) => acc + v) <= 100,
                   _ => true
                 }
               }
+
+              // Review C2 on #243: helpers taking and returning nested ledger types (Option, List of GovernanceActionId).
+              fn ancestor(a: GovernanceAction): Option<GovernanceActionId> = match a {
+                ParameterChange { id } => id,
+                HardForkInitiation { id } => id,
+                NoConfidence { id } => id,
+                UpdateCommittee { id } => id,
+                NewConstitution { id } => id,
+                _ => None
+              }
+              fn ids(o: Option<GovernanceActionId>): List<GovernanceActionId> = match o { Some(x) => [x], None => [] }
+              fn recent(xs: List<GovernanceActionId>): Bool = xs.all(x => x.govActionIx < 5)
             }
             """;
 
@@ -179,6 +191,10 @@ class JscV2AikenM3RawDataTest {
                 return { owner: s.owner, tag: s.tag, seats: s.level, live: s.live, note: s.note, xs: s.xs }
               }
 
+              action donate(k: Int) batched {
+                return { ...state, seats: seats + k }
+              }
+
               owned destroy Seat.leave() only owner {
                 pay(owner, balance)
               }
@@ -229,9 +245,9 @@ class JscV2AikenM3RawDataTest {
         var qc = JscV2.lowerAiken(Q, "Q.jsc");
         String probes = """
                 use cardano/address as caddr
-                use cardano/governance.{GovernanceActionId, ProposalProcedure, Vote, Voter}
+                use cardano/governance.{GovernanceActionId, Vote, Voter}
                 use joust/context.{Ctx}
-                use joust/ledger.{TxCert}
+                use joust/ledger.{ProposalProcedure, TxCert}
                 use %V2%/transitions as v2
                 use %V2%/types.{Config, V1_State}
                 use %G%/transitions as g
@@ -251,8 +267,9 @@ class JscV2AikenM3RawDataTest {
                   Ctx { caller: own, received: 0, balance: 0, valid_from: 0, valid_to: 10 }
                 }
 
+                // The deployment's params, the same fixture the Java side builds (gParams; review C6 on #243).
                 fn gp() -> g_t.Config {
-                  g_t.Config { pool, banned: #"bb", gov: caddr.Script(own) }
+                  g_t.Config { pool, banned: #"bb", gov: caddr.Script(#"01010101010101010101010101010101010101010101010101010101") }
                 }
 
                 fn id1() -> GovernanceActionId {
@@ -269,8 +286,8 @@ class JscV2AikenM3RawDataTest {
                   d
                 }
 
-                pub fn g_cert(c: TxCert) -> Bool {
-                  g.cert(gp(), c)
+                pub fn g_cert(prm: g_t.Config, c: TxCert) -> Bool {
+                  g.cert(prm, c)
                 }
 
                 pub fn g_judge(v: Voter) -> Bool {
@@ -285,8 +302,8 @@ class JscV2AikenM3RawDataTest {
                   g.judge(gp(), drep(), id1(), v)
                 }
 
-                // A proposal holds opaque types (ProtocolParametersUpdate, Rational): no export boundary may name it, so the
-                // probe takes its data and decodes it with the stdlib's type, as the validator's script context does.
+                // A proposal holds an opaque type (Rational): no export boundary may name it, so the probe takes its data and
+                // decodes it with JOUST's type (joust/ledger: a ParameterChange's parameters as Data, review C3 on #243).
                 pub fn g_rail(d: Data) -> Bool {
                   expect p: ProposalProcedure = d
                   g.rail(gp(), p)
@@ -298,25 +315,31 @@ class JscV2AikenM3RawDataTest {
                   d
                 }
 
-                pub fn o_issue(f: o_t.State) -> Data {
+                // Review R2 on #243: each datum behind the typed expect the composed validator reads it with (expect
+                // shared: State, held: Holding, destination__: State, arriving__: Seat, current: State), as on chain.
+                pub fn o_issue(d: Data) -> Data {
+                  expect f: o_t.State = d
                   let s = o.issue(f, 2, ctx())
                   let d: Data = s
                   d
                 }
 
-                pub fn o_raise(s: o_t.Seat) -> Data {
+                pub fn o_raise(d: Data) -> Data {
+                  expect s: o_t.Seat = d
                   let r = o.raise(s, o_t.State { owner: own, seats: 3 }, 1, ctx())
                   let d: Data = r
                   d
                 }
 
-                pub fn o_raise_into(to: o_t.State) -> Data {
+                pub fn o_raise_into(d: Data) -> Data {
+                  expect to: o_t.State = d
                   let r = o.raise(o_t.Seat { owner: own, level: 1 }, to, 1, ctx())
                   let d: Data = r
                   d
                 }
 
-                pub fn o_leave(s: o_t.Seat) -> Data {
+                pub fn o_leave(d: Data) -> Data {
+                  expect s: o_t.Seat = d
                   let r = o.leave(s, Ctx { caller: own, received: 0, balance: 5, valid_from: 0, valid_to: 10 })
                   let d: Data = r
                   d
@@ -330,31 +353,54 @@ class JscV2AikenM3RawDataTest {
                   p_t.Seat { owner: own, tag: #"07", level: 3, live: True, note: Some(4), xs: [1, 2] }
                 }
 
-                pub fn p_issue(f: p_t.State) -> Data {
+                pub fn p_issue(d: Data) -> Data {
+                  expect f: p_t.State = d
                   let r = pc.issue(f, ctx())
                   let d: Data = r
                   d
                 }
 
-                pub fn p_raise_into(to: p_t.State) -> Data {
+                pub fn p_raise_into(d: Data) -> Data {
+                  expect to: p_t.State = d
                   let r = pc.raise(p_seat(), to, ctx())
                   let d: Data = r
                   d
                 }
 
-                pub fn p_keep(s: p_t.Seat) -> Data {
+                pub fn p_keep(d: Data) -> Data {
+                  expect s: p_t.Seat = d
                   let r = pc.keep(s)
                   let d: Data = r
                   d
                 }
 
-                pub fn p_take(s: p_t.Seat) -> Data {
+                pub fn p_take(d: Data) -> Data {
+                  expect s: p_t.Seat = d
                   let r = pc.take(p_state(), #"01", s, ctx())
                   let d: Data = r
                   d
                 }
 
-                pub fn p_leave(s: p_t.Seat) -> Data {
+                pub fn p_take_state(d: Data) -> Data {
+                  expect st: p_t.State = d
+                  let r = pc.take(st, #"01", p_seat(), ctx())
+                  let d: Data = r
+                  d
+                }
+                pub fn p_donate(d: Data) -> Data {
+                  expect st: p_t.State = d
+                  let r = pc.donate(st, 2, ctx())
+                  let d: Data = r
+                  d
+                }
+                pub fn o_take_state(d: Data) -> Data {
+                  expect st: o_t.State = d
+                  let r = o.take(st, #"01", o_t.Seat { owner: own, level: 4 }, ctx())
+                  let d: Data = r
+                  d
+                }
+                pub fn p_leave(d: Data) -> Data {
+                  expect s: p_t.Seat = d
                   let r = pc.leave(s, Ctx { caller: own, received: 0, balance: 5, valid_from: 0, valid_to: 10 })
                   let d: Data = r
                   d
@@ -408,7 +454,8 @@ class JscV2AikenM3RawDataTest {
                   d
                 }
 
-                pub fn o_seat(s: o_t.Seat) -> Data {
+                pub fn o_seat(d: Data) -> Data {
+                  expect s: o_t.Seat = d
                   let r = o.take(o_t.State { owner: own, seats: 3 }, #"01", s, ctx())
                   let d: Data = r
                   d
@@ -438,19 +485,21 @@ class JscV2AikenM3RawDataTest {
         });
     }
 
-    static EvalResult eval(String fn, PlutusData arg) {
-        return VM.evaluate(Program.plutusV3(Term.apply(fn(fn).term(), Term.const_(Constant.data(arg)))));
+    static EvalResult eval(String fn, PlutusData... args) {
+        Term t = fn(fn).term();
+        for (PlutusData a : args) t = Term.apply(t, Term.const_(Constant.data(a)));
+        return VM.evaluate(Program.plutusV3(t));
     }
 
     /** "ok" or "refused". */
-    static String run(String fn, PlutusData arg) {
-        return eval(fn, arg) instanceof EvalResult.Success ? "ok" : "refused";
+    static String run(String fn, PlutusData... args) {
+        return eval(fn, args) instanceof EvalResult.Success ? "ok" : "refused";
     }
 
     /** The value of a call that succeeds, as data (a Bool as constr 0 or 1, a record as its data). */
-    static Object value(String fn, PlutusData arg) {
-        var r = eval(fn, arg);
-        assertInstanceOf(EvalResult.Success.class, r, fn + " on " + arg);
+    static Object value(String fn, PlutusData... args) {
+        var r = eval(fn, args);
+        assertInstanceOf(EvalResult.Success.class, r, fn + " on " + java.util.Arrays.toString(args));
         Term t = ((EvalResult.Success) r).resultTerm();
         if (t instanceof Term.Const k && k.value() instanceof Constant.DataConst d) return d.value();
         if (t instanceof Term.Const k && k.value() instanceof Constant.BoolConst bc) return bc.value() ? TRUE : FALSE;
@@ -497,12 +546,30 @@ class JscV2AikenM3RawDataTest {
      * certificate is decoded as joust/ledger's TxCert (Option fields, as JuLC's {@code Optional<BigInteger>}). Each vector's
      * verdict is the interpreter's (the reference both backends must equal), computed on the same certificate here.
      */
+    /** G's params, one fixture for both sides (review C6 on #243): the interpreter's record and the data the probe takes. */
+    static final byte[] G_POOL = fill(28, 0x0c), G_GOV = fill(28, 1);
+
+    static Interpreter.Rec gParams(byte[] pool) {
+        return new Interpreter.Rec(Ir.PARAMS, List.of(Interpreter.Bytes.of(pool), Interpreter.Bytes.of(new byte[]{(byte) 0xbb}),
+                new Interpreter.CredV(true, Interpreter.Bytes.of(G_GOV))));
+    }
+
+    static PlutusData gParamsData(byte[] pool) {
+        return c(0, b(pool), b(new byte[]{(byte) 0xbb}), c(1, b(G_GOV)));
+    }
+
     @Test
     void aCertificate_withSomeDepositOrSomeRefund_getsJulcsVerdict() {
         PlutusData cred = script(1);
         Interpreter.CredV credV = new Interpreter.CredV(true, Interpreter.Bytes.of(fill(28, 1)));
+        Interpreter.CredV otherCred = new Interpreter.CredV(true, Interpreter.Bytes.of(fill(28, 2)));
         Interpreter.Bytes pool = Interpreter.Bytes.of(fill(28, 0x0c)), other = Interpreter.Bytes.of(fill(28, 0x0d));
         var vectors = new LinkedHashMap<String, Object[]>();
+        // The certificate's credential compared with params.gov (C6): the params' credential, another one, a key.
+        vectors.put("RegStaking Some(5) of another credential", new Object[]{c(0, script(2), c(0, i(5))),
+                gov("RegStaking", otherCred, Interpreter.Opt.some(java.math.BigInteger.valueOf(5)))});
+        vectors.put("RegStaking Some(5) of a key", new Object[]{c(0, c(0, b(fill(28, 1))), c(0, i(5))),
+                gov("RegStaking", new Interpreter.CredV(false, Interpreter.Bytes.of(fill(28, 1))), Interpreter.Opt.some(java.math.BigInteger.valueOf(5)))});
         // RegStaking (tag 0): deposit Option<Int>.
         vectors.put("RegStaking Some(5)", new Object[]{c(0, cred, c(0, i(5))), gov("RegStaking", credV, Interpreter.Opt.some(java.math.BigInteger.valueOf(5)))});
         vectors.put("RegStaking Some(4)", new Object[]{c(0, cred, c(0, i(4))), gov("RegStaking", credV, Interpreter.Opt.some(java.math.BigInteger.valueOf(4)))});
@@ -522,19 +589,23 @@ class JscV2AikenM3RawDataTest {
         vectors.put("PoolRegister", new Object[]{c(7, b(fill(28, 1)), b(fill(28, 2))),
                 new Interpreter.GovV("TxCert", "PoolRegister", List.of(Interpreter.Bytes.of(fill(28, 1)), Interpreter.Bytes.of(fill(28, 2))))});
         Ir.Program p = JscV2.check(G, "G.jsc", null);
-        var params = new Interpreter.Rec(Ir.PARAMS, List.of(pool, Interpreter.Bytes.of(new byte[]{(byte) 0xbb}), credV));
-        var interp = new Interpreter(p, Interpreter.JDK_HASHES).withParams(params);
-        int some = 0;
+        var interp = new Interpreter(p, Interpreter.JDK_HASHES).withParams(gParams(G_POOL));
+        PlutusData prm = gParamsData(G_POOL);
+        int some = 0, trues = 0;
         for (var e : vectors.entrySet()) {
             boolean julc = (Boolean) interp.transition("cert", null, List.of(e.getValue()[1]), null).value();
-            assertEquals(julc ? TRUE : FALSE, value("g_cert", (PlutusData) e.getValue()[0]), e.getKey() + ": the interpreter's verdict");
+            assertEquals(julc ? TRUE : FALSE, value("g_cert", prm, (PlutusData) e.getValue()[0]), e.getKey() + ": the interpreter's verdict");
             if (e.getKey().contains("Some")) some++;
+            if (julc) trues++;
         }
-        assertEquals(4, some);
-        assertEquals(TRUE, value("g_cert", c(0, cred, c(0, i(5)))), "Some(deposit) decodes and is read");
-        assertEquals(TRUE, value("g_cert", c(1, cred, c(0, i(7)))), "Some(refund) decodes and is read");
-        refuses("g_cert", Map.of("a deposit that is not an option", c(0, cred, b(new byte[]{5})),
-                "a refund that is not an option", c(1, cred, i(7))));
+        assertEquals(6, some);
+        assertTrue(trues >= 3 && trues < vectors.size(), "both verdicts occur: " + trues);
+        assertEquals(TRUE, value("g_cert", prm, c(0, cred, c(0, i(5)))), "Some(deposit) decodes and is read, the credential is params.gov");
+        assertEquals(FALSE, value("g_cert", prm, c(0, script(2), c(0, i(5)))), "another credential");
+        assertEquals(TRUE, value("g_cert", prm, c(1, cred, c(0, i(7)))), "Some(refund) decodes and is read");
+        for (var e : Map.of("a deposit that is not an option", c(0, cred, b(new byte[]{5})), "a refund that is not an option", c(1, cred, i(7))).entrySet()) {
+            assertEquals("refused", run("g_cert", prm, e.getValue()), e.getKey());
+        }
     }
 
     static Interpreter.GovV gov(String ctor, Object... fields) {
@@ -566,6 +637,18 @@ class JscV2AikenM3RawDataTest {
         assertEquals(TRUE, value("g_rail", c(0, i(1), ret, c(2, pmap(script(1), i(60), script(2), i(40)), c(1)))));
         assertEquals(FALSE, value("g_rail", c(0, i(1), ret, c(2, pmap(script(1), i(60), script(1), i(41)), c(1)))), "duplicates kept");
         assertEquals(TRUE, value("g_rail", c(0, i(1), ret, c(6))), "InfoAction (NicePoll)");
+        // Review C2 on #243: the ancestor through the helpers (Option and List of GovernanceActionId, module-qualified).
+        PlutusData version = c(0, i(10), i(0));
+        assertEquals(TRUE, value("g_rail", c(0, i(1), ret, c(1, c(1), version))), "HardFork without an ancestor");
+        assertEquals(TRUE, value("g_rail", c(0, i(1), ret, c(1, c(0, c(0, b(fill(32, 0x0d)), i(4))), version))), "ancestor ix 4");
+        assertEquals(FALSE, value("g_rail", c(0, i(1), ret, c(1, c(0, c(0, b(fill(32, 0x0d)), i(5))), version))), "ancestor ix 5");
+        assertEquals(FALSE, value("g_rail", c(0, i(1), ret, c(3, c(0, c(0, b(fill(32, 0x0d)), i(9)))))), "NoConfidence, ancestor ix 9");
+        // Review C3 on #243: the FourWay test's accepted Guardrail vector, unchanged: a ParameterChange (tag 0) whose
+        // parameters are a constructor (d87980), opaque to JuLC, decodes and is accepted; so do a map and an integer.
+        PlutusData script = c(0, b(fill(28, 0x5c)));
+        for (PlutusData params : List.of(c(0), pmap(), i(1))) {
+            assertEquals(TRUE, value("g_rail", c(0, i(1), ret, c(0, c(1), params, script))), "ParameterChange with parameters " + params);
+        }
     }
 
     @Test
@@ -650,9 +733,41 @@ class JscV2AikenM3RawDataTest {
     }
 
     /**
+     * Review R1 on #243: the two classes where Aiken refuses what the reference accepts, each pinned in its direction.
+     * <ol>
+     * <li>The composed validator's typed expect of a datum (ADR-0026 D12): it walks the whole datum, where JuLC's
+     * accessors check only the fields read, so an unread field of another kind is refused (unreachable for a datum the
+     * validator wrote).</li>
+     * <li>A purpose handler's params, decoded at entry (#params:, review r3 on #236): a Key of 27 bytes is refused where
+     * the interpreter answers. A handler runs with no instance, so no init checked the params; only a mis-deployed
+     * contract (whose init refuses the same params on both backends) meets this. Kept as a documented refuse-more.</li>
+     * </ol>
+     */
+    @Test
+    void theRefuseMoreClasses_areRefusedByAikenAndAcceptedByTheReference() {
+        // 1. A destination whose owner (never read by raise) is an integer.
+        PlutusData into = c(0, i(1), i(4));
+        assertEquals("refused", run("o_raise_into", into), "the validator's typed expect walks the whole datum");
+        assertTrue(julcRun(O, "raise", c(0, key(0x0a), i(1)), into, java.math.BigInteger.ONE, ctxData(0)).startsWith("ok:"),
+                "JuLC reads only to.seats");
+        // 2. Params whose pool is a Key of 27 bytes, and a delegation to that pool.
+        byte[] shortPool = fill(27, 0x0c);
+        PlutusData cert = c(2, script(1), c(0, b(shortPool)));
+        var interp = new Interpreter(JscV2.check(G, "G.jsc", null), Interpreter.JDK_HASHES).withParams(gParams(shortPool));
+        Object reference = interp.transition("cert", null, List.of(gov("DelegStaking", new Interpreter.CredV(true, Interpreter.Bytes.of(fill(28, 1))),
+                new Interpreter.GovV("Delegatee", "Stake", List.of(Interpreter.Bytes.of(shortPool))))), null).value();
+        assertEquals(Boolean.TRUE, reference, "the interpreter compares the pools");
+        assertEquals("refused", run("g_cert", gParamsData(shortPool), cert), "the params' entry decode refuses a Key of 27 bytes (#params:)");
+        assertEquals(TRUE, value("g_cert", gParamsData(G_POOL), c(2, script(1), c(0, b(G_POOL)))), "and accepts the well-formed deployment");
+    }
+
+    /**
      * The coordinator's rule for the same contract's datums (an owned object, the shared state, a move's destination, an
-     * admitted object): whatever ill-typed data reaches the generated transition, it accepts only what the Java lowering
-     * (compiled by JuLC) accepts, with the same result. Each position is mutated in read and unread fields alike (Seat's
+     * admitted object, the instance state of an admitting or batched action): whatever ill-typed data the composed validator
+     * hands the generated transition, it accepts only what the Java lowering (compiled by JuLC) accepts, with the same
+     * result. Each probe reads its datum with the typed expect the validator uses (review R2 on #243: the transitions no
+     * longer decode own states again; m3b's processor tests run the same vectors through both composed validators).
+     * Each position is mutated in read and unread fields alike (Seat's
      * owner is copied, its level read; State's owner unread or copied, its seats read).
      */
     @Test
@@ -675,7 +790,13 @@ class JscV2AikenM3RawDataTest {
                 new Position("P.raise's destination (into)", P, "p_raise_into", full, d -> new Object[]{pState, d, ctxData(0)}, "raise"),
                 new Position("P.keep's object", P, "p_keep", full, d -> new Object[]{d}, "keep"),
                 new Position("P.take's arriving object", P, "p_take", full, d -> new Object[]{pState, new byte[]{1}, d, ctxData(0)}, "take"),
-                new Position("P.leave's object", P, "p_leave", full, d -> new Object[]{d, ctxData(5)}, "leave"));
+                new Position("P.leave's object", P, "p_leave", full, d -> new Object[]{d, ctxData(5)}, "leave"),
+                // Review C1 on #243: the instance state of an admitting action, mutated while the arriving object is honest,
+                // and a batched action's instance state.
+                new Position("O.take's instance state (admits)", O, "o_take_state", state,
+                        d -> new Object[]{d, new byte[]{1}, c(0, key(0x0a), i(4)), ctxData(0)}, "take"),
+                new Position("P.take's instance state (admits)", P, "p_take_state", full, d -> new Object[]{d, new byte[]{1}, pState, ctxData(0)}, "take"),
+                new Position("P.donate's instance state (batched)", P, "p_donate", full, d -> new Object[]{d, java.math.BigInteger.TWO, ctxData(0)}, "donate"));
         var problems = new java.util.ArrayList<String>();
         int vectors = 0, bothRefuse = 0;
         for (Position p : positions) {

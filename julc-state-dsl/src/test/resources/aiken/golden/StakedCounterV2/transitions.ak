@@ -9,10 +9,10 @@ use aiken/builtin
 use aiken/collection/list
 use cardano/governance
 use joust/address as jaddr
-use joust/certs as jcerts
+use joust/certs as j__certs
 use joust/context.{Ctx}
 use joust/funds.{Send} as jfunds
-use joust/ledger as jledger
+use joust/ledger as j__ledger
 use joust/payout.{Payout}
 use joust/value as jvalue
 use org/julclang/state/examples/dsl/staked_counter_v2/types.{Config, StakedCounterV1_State, State}
@@ -82,8 +82,8 @@ pub fn collect(params: Config, amount: Int) -> List<Send> {
 }
 
 /// StakedCounterV2.jsc:36:3 `certify certificate(cert: TxCert) quorum params.council params.quorum`
-pub fn u_6365727469666963617465(_params: Config, cert: jledger.TxCert) -> Bool {
-  jcerts.is_registration(cert)
+pub fn u_6365727469666963617465(_params: Config, cert: j__ledger.TxCert) -> Bool {
+  j__certs.is_registration(cert)
 }
 
 /// StakedCounterV2.jsc:38:3 `vote decide(voter: Voter, action: GovernanceActionId, choice: Vote) quorum params.council params.quorum`
@@ -92,7 +92,7 @@ pub fn decide(_params: Config, _voter: governance.Voter, _action: governance.Gov
 }
 
 /// StakedCounterV2.jsc:40:3 `propose guard(p: ProposalProcedure)`
-pub fn guard(_params: Config, _p: governance.ProposalProcedure) -> Bool {
+pub fn guard(_params: Config, _p: j__ledger.ProposalProcedure) -> Bool {
   True
 }
 

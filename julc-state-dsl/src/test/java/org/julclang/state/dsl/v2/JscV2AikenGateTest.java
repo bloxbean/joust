@@ -116,6 +116,43 @@ class JscV2AikenGateTest {
         assertTrue(f.contains("uses ctx") && f.contains("build with onchain = julc"), f);
     }
 
+    /**
+     * Review C7 on #243: the gate allows only the ledger types the emitter declares. An IR with a governance type the
+     * emitter has no declaration for (the checker never makes one today) is refused at the type's position, not at emission.
+     */
+    @Test
+    void aLedgerTypeTheEmitterDoesNotDeclareIsRefused() {
+        String src = """
+                jsc 1
+                package t
+                fn fresh(x: Option<GovernanceActionId>): Bool = match x { None => true, _ => false }
+                contract F {
+                  params { cap: Int }
+                  state { owner: Key }
+                  init() { return { owner: caller } }
+                  propose rail(p: ProposalProcedure) = fresh(None) && p.deposit <= params.cap
+                }
+                """;
+        assertNotNull(JscV2.lowerAiken(src, "F.jsc"));
+        Ir.Program p = JscV2.check(src, "F.jsc", null);
+        var fns = new ArrayList<Ir.Fn>();
+        for (Ir.Fn f : p.fns()) {
+            var params = new ArrayList<Ir.Local>();
+            for (Ir.Local l : f.params()) {
+                params.add(new Ir.Local(l.name, new Ty.OptT(new Ty.Gov("FutureType")), l.taint, l.pos, l.seq, l.fieldTaints));
+            }
+            fns.add(new Ir.Fn(f.name(), params, f.ret(), f.body(), f.pos()));
+        }
+        var forced = new Ir.Program(p.pkg(), p.fileName(), p.name(), p.options(), p.records(), p.enums(), p.state(), p.methods(), fns,
+                p.timeFields(), p.recursiveFns(), p.warnings(), p.params(), p.invariants(), p.contracts(), p.library(), p.libraries(),
+                p.javaLibraries(), p.owned(), p.keyed());
+        var g = assertThrows(JscException.class, () -> AikenGate.check(forced));
+        String f = g.format("F.jsc");
+        assertEquals("JSC1400", g.code, f);
+        assertTrue(f.contains("the ledger type FutureType") && f.contains("build with onchain = julc"), f);
+        assertTrue(f.startsWith("F.jsc:3:"), "at the helper's parameter: " + f);
+    }
+
     @Test
     void indexOfOverATypeHoldingAValueIsRefused() {
         // std/list's index_of compares by structural equality; D6 compares a record's Values made canonical.

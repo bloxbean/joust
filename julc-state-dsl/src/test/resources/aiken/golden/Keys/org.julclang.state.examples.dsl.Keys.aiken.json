@@ -4,7 +4,7 @@
   "source": "Keys.jsc",
   "module": "org/julclang/state/examples/dsl/keys",
   "modules": {"types": "org/julclang/state/examples/dsl/keys/types", "transitions": "org/julclang/state/examples/dsl/keys/transitions"},
-  "files": {"types.ak": "a89ff8c8fcbcb53679b6a6ed51aaeb6eda5fc09f7d35d0c557041274e848affc", "transitions.ak": "8364b20bdc65f84337c952a9114a4e97b53da5dba1a93433cc672d2634868cfa"},
+  "files": {"types.ak": "a89ff8c8fcbcb53679b6a6ed51aaeb6eda5fc09f7d35d0c557041274e848affc", "transitions.ak": "af38b1ce578485753a965c6edee022abaa27be65fa4cff151456b4167156fec6"},
   "types": {
     "BigInteger": "Int",
     "Credential": "Credential",
