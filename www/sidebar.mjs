@@ -91,6 +91,7 @@ export const SIDEBAR = [
       { label: '.jsc', slug: 'languages/jsc', badge: { text: 'Preview', variant: 'caution' } },
       { label: '.jsc reference', slug: 'languages/jsc-reference' },
       { label: '.jsc standard library', slug: 'languages/jsc-std' },
+      { label: 'The Aiken backend', slug: 'languages/aiken-backend', badge: { text: 'Preview', variant: 'caution' } },
       { label: 'TypeScript', slug: 'languages/typescript' },
       { label: 'Editors', slug: 'languages/editors' },
     ],

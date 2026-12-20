@@ -1,0 +1,131 @@
+---
+title: The Aiken backend
+description: Build a .jsc contract's validator with the Aiken compiler instead of JuLC - same clients, same wire format, smaller scripts - and what it builds today.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+By default JuLC compiles every contract's on-chain validator. For a `.jsc` contract you can choose
+[Aiken](https://aiken-lang.org) instead. JOUST then lowers the contract to Aiken source, compiles it with a pinned Aiken
+compiler, and hands the script to the same build. Nothing off-chain changes. The generated client, the description,
+the datum and redeemer shapes and the transactions are the ones the JuLC build produces. Only the script and its hash
+differ. Java `@StateContract`s always keep JuLC.
+
+<Aside type="caution" title="Preview">
+JOUST is pre-release software, and the Aiken backend is newer still. It is optional and builds a subset of `.jsc` for
+now (see [What it builds](#what-it-builds)). A contract outside that subset is refused at build time with `JSC1400`, naming the
+feature. JOUST never falls back to JuLC on its own.
+</Aside>
+
+## Turn it on
+
+```groovy
+plugins { id 'org.julclang.joust' version '<version>' }
+
+joust {
+    onchain = 'aiken'          // or -Pjoust.onchain=aiken; the default is 'julc'
+}
+```
+
+The build needs **Aiken v1.1.23**, exactly. The version may carry a commit (`aiken v1.1.23+…`). A release candidate or any
+other version is refused. Install it with either:
+
+```bash
+aikup install v1.1.23
+npm i -D @aiken-lang/aiken@1.1.23
+```
+
+The plugin looks for the compiler in this order: `-Pjoust.aiken=<path>`, the `JOUST_AIKEN` environment variable,
+`aiken` on `PATH`, then aikup's `~/.aiken/bin/aiken`. It reads `PATH` only when an Aiken task runs. It runs
+`aiken --version`, which must exit 0 within 30 seconds and print the pinned version. A missing compiler, a wrong
+version or a failing probe fails the build with `JSC1401`. The binary itself is a build input, so replacing it with
+another build of v1.1.23 rebuilds the contracts.
+
+The Aiken standard library is not downloaded. JOUST ships a vendored copy (aiken-lang/stdlib v3.0.0) and checks its
+tree hash before and after every compile (`JSC1403`). Builds run offline.
+
+## What changes and what does not
+
+| | Under `onchain = 'aiken'` |
+|---|---|
+| Generated client, description, events, message maps | The same as under JuLC (only the description's backend field differs) |
+| Datum, redeemer and parameter shapes | The same Plutus data, field for field |
+| The script | One script per contract, Aiken's, with Aiken's hash. Policy ids and addresses differ from a JuLC build |
+| The checks | The same validator checks as JuLC's, written as a support library in Aiken (`lib/joust/`) |
+| Refusals with `-Pjoust.traces` | A failing check traces the same check name, and a `require` the same key, as under JuLC |
+| Reproducibility | The same sources, compiler and stdlib give the same script hash |
+
+Each contract also gets a build record at `META-INF/joust/onchain/<package>.<Contract>.json`. It lists the backend, the
+compiler version and its SHA-256, the stdlib version and tree hash, the support library's tree hash, the trace level
+and the script hash. Moving the compiler or the stdlib pin moves every Aiken script hash.
+
+With `-Pjoust.traces` the scripts are compiled at Aiken's `compact` trace level, otherwise at `silent`. Traced scripts
+are for debugging only: they are larger and have other hashes.
+
+## What it builds
+
+Today the backend builds single-instance `.jsc` contracts: state, `init`, actions, destroys and views; the
+`payable`, `open`, `only`, `after` and `before` modifiers; `require`; `pay`; `Ctx` and its time and balance facts; records, enums,
+options and lists; and the `.jsc` standard library's pure functions.
+
+These are refused with `JSC1400` for now. The message names the milestone that adds each one.
+
+- params (`Config`), invariants, events and `emit`;
+- `send`, `mint`, `burn`, `accept` and deposits;
+- inline `Map`s, `BigMap`s and ledger types;
+- owned and keyed objects;
+- the modifiers `quorum`, `authorized`, `receives`, `batched`, `admits`, `migrates` and `retire`;
+- `reads` and other contracts' types or instances, and `init migrate`;
+- withdraw, certify, vote and propose handlers;
+- importing a `.jsc` library or another contract.
+
+Some things will not be supported:
+
+- **`java:` imports** (`JSC1402`). A Java body has no Aiken twin.
+- **`std/math`'s `expMod`.** Aiken v1.1.23 has no builtin for it. A loop would cost one step per exponent bit, so a
+  call that JuLC's validator accepts within the ledger budget could exhaust it. Build such a contract with
+  `onchain = 'julc'`.
+
+Aiken itself has limits on the shape of a program. The backend refuses past them with `JSC1400` ("nesting too deep" or
+"too large"), instead of letting the compiler crash:
+
+| Limit | Value |
+|---|---|
+| Nesting depth of a generated function | 128 |
+| Statements per function | 250 |
+| `if`/`else if` branches per function, over all its chains | 200 |
+| Levels of grouping parentheses | 12 |
+
+## Where the output goes
+
+| Path | What it is |
+|---|---|
+| `build/generated/aiken/lib/…` | The Aiken modules generated from your contracts: `types.ak`, `transitions.ak` and the validator |
+| `build/generated/aiken/bindings/<package>.<Contract>.aiken.json` | How each `.jsc` name maps to Aiken (schema `joust.aiken.binding/1`), with each generated file's SHA-256 |
+| `build/aiken/project-<random>/` | The hermetic Aiken project of the last build, with its `plutus.json`. Emptied before each build |
+| `META-INF/joust/onchain/…` | The build records above, in your jar |
+
+JOUST never deletes `build/generated/aiken` recursively. A manifest beside the output, `.joust-aiken-out`, lists the files
+the last run wrote, and only those are removed. A non-empty directory without a manifest is refused, and so is a
+malformed manifest. Nothing is deleted then, and the message asks you to empty the directory by hand. A symbolic link
+in the way is refused, never followed.
+
+## How it is checked
+
+`examples/dsl-aiken` builds eight of the `.jsc` examples with the Aiken backend. Every scenario evaluates each
+transaction on both validators, the Aiken one and JuLC's, and the verdicts must be equal: about 4,600 evaluations,
+with no disagreement. A mutation test switches off each check of the Aiken validators and of the support library in
+turn, and every switch must change a verdict or be justified as unable to. Counter2, Oracle, Vault and Escrow also ran
+on Yaci DevKit, where the node evaluated the Aiken scripts. On those eight contracts the Aiken scripts are about 32 %
+smaller, and most calls cost less CPU and memory. The module's README has the tables.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `JSC1401` | No compiler found, or not v1.1.23, or `aiken --version` failed. Install the pinned version, or point `-Pjoust.aiken` at it |
+| `JSC1400 … is not supported by the Aiken backend yet` | A feature outside the subset above. Build that contract with `onchain = 'julc'` until the named milestone |
+| `JSC1402` | A `java:` import. Build with `onchain = 'julc'` |
+| `JSC1403` | The vendored stdlib does not match its pinned tree hash: a modified or partial JOUST installation |
+| `JSC1404` | `aiken build`, `check` or `export` failed or warned. Please report it with the contract |
+| `.joust-aiken-out is malformed; nothing was deleted` | The output was written by another JOUST version. Empty `build/generated/aiken` and build again |
