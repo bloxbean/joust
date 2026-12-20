@@ -474,8 +474,11 @@ asserts the direction (Aiken refuses, JuLC accepts):
    non-canonical builder reaches it and the canonical form is always available.
 3. **A deposit claim with a malformed `by`.** *Reason:* the OutputVerifier's own `spends(tx, d.by())` refuses the
    transaction anyway.
-4. **Malformed certificate shapes** (an extra field, an Int deposit, an Int delegatee) **(M3, provisional)**.
-   *Reason:* the script info's certificate is built by the ledger (`transTxCert`, F31), always well-formed.
+4. **Malformed ledger-built purpose values** **(M3, provisional)**: certificate shapes (an extra field, an Int
+   deposit, an Int delegatee); *(r8)* a voter credential with an extra field, and a governance action id of another
+   shape, which the purpose handlers decode before the transition (#243 C10). *Reason:* the script info's certificate,
+   voter and votes map are built by the ledger (`transTxCert`, F31; the votes map from the transaction body), always
+   well-formed.
 5. **A Key params field of another length in a purpose handler**, which runs without an init **(M3, provisional)**.
    *Reason:* only a mis-deployed contract meets it.
 
