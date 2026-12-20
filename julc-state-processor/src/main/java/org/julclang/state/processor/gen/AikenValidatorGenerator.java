@@ -1649,7 +1649,10 @@ public final class AikenValidatorGenerator {
                             if (l == null || !l.startsWith("min_ada")) throw noTwin(CREATE, id);
                             // Canonical operands (lovelace, a method value): the unchecked builtins (m2a's precondition).
                             String in = accepted ? "value.union_value_unchecked(value.lovelace(" + l + "), accepted_v)" : "value.lovelace(" + l + ")";
-                            a.conjLast(ch, "effects.holds_exactly(output.value, value.insert_coin_unchecked(policy, id, 1, " + in + "))", false);
+                            // F24: JuLC computes `expected` as a statement before its conjunction, and insertCoin fails at
+                            // |quantity| >= 2^127 (ctx.received is the redeemer's): bound and forced here, at its record position.
+                            a.bind("expected__", "Value", "value.insert_coin_unchecked(policy, id, 1, " + in + ")");
+                            a.conjLast(ch, "effects.holds_exactly(output.value, expected__)", false);
                             continue;
                         }
                         if (id.equals("true") || id.startsWith("exactValue:")) throw noTwin(CREATE, id);
