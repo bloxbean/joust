@@ -915,6 +915,112 @@ class JscV2AikenM3RawDataTest {
     }
 
     /**
+     * Review r11 C34 in M3's shapes: the operands run in JuLC's order in an owned action, an owned destroy's effect, and the
+     * withdraw, certify and vote handlers (their sends and Bool results), as in Shop's actions (JscV2AikenEmitterTest's
+     * aComparisonsOperands_runInJulcsOrder). JavaEmitter lowers bytes {@code a > b} and {@code a >= b} as
+     * {@code lessThan(b, a)} and {@code lessThanEquals(b, a)}, so JuLC runs the right operand first; everything else runs left
+     * to right (Int comparisons, bytes {@code <}, a send's address then its lovelace, pay's recipient then its amount). Each
+     * operand can fail, so each is bound and forced where it runs: the first one's binding is written first.
+     * (AikenOperandOrderM3DifferentialTest, on #244, runs the owned rows on both backends.)
+     */
+    @Test
+    void theOperandsOfM3Bodies_runInJulcsOrder() {
+        String helpers = """
+                jsc 1
+                package t.m3order
+                fn lb(i: Int, v: Bytes): Bytes {
+                  require(i >= 0, "lhs")
+                  v
+                }
+                fn rb(i: Int, v: Bytes): Bytes {
+                  require(i >= 0, "rhs")
+                  v
+                }
+                fn li(i: Int, v: Int): Int {
+                  require(i >= 0, "lhs")
+                  v
+                }
+                fn ri(i: Int, v: Int): Int {
+                  require(i >= 0, "rhs")
+                  v
+                }
+                fn lk(i: Int): Key {
+                  require(i >= 0, "lhs")
+                  asKey(#0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a)
+                }
+                """;
+        // Two contracts: a withdraw handler is not supported beside owned objects (K42).
+        String owned = helpers + """
+                contract M3Owned {
+                  state { owner: Key }
+                  owned Seat { owner: Key, a: Int, b: Int }
+                  init() { return { owner: caller } }
+                  owned init Seat.issue(f: shared) { return { owner: caller, a: 0, b: 0 } }
+                  owned action Seat.ogt() only owner {
+                    require(lb(a, #02) > rb(b, #01), "found")
+                    return state
+                  }
+                  owned action Seat.oge() only owner {
+                    require(lb(a, #02) >= rb(b, #01), "found")
+                    return state
+                  }
+                  owned action Seat.olt() only owner {
+                    require(lb(a, #01) < rb(b, #02), "found")
+                    return state
+                  }
+                  owned action Seat.oigt() only owner {
+                    require(li(a, 2) > ri(b, 1), "found")
+                    return state
+                  }
+                  owned destroy Seat.leave() only owner {
+                    pay(lk(a), ri(b, balance))
+                  }
+                }
+                """;
+        String purposes = helpers + """
+                contract M3Purposes {
+                  params { gov: Credential }
+                  state { owner: Key }
+                  init() { return { owner: caller } }
+                  withdraw take(amount: Int) authorized params.gov {
+                    require(lb(amount, #02) > rb(amount, #01), "found")
+                    send(wallet(lk(amount)), Value.lovelace(ri(amount, amount)))
+                  }
+                  certify cert(c: TxCert) authorized params.gov {
+                    return lb(0, #02) >= rb(0, #01)
+                  }
+                  vote judge(voter: Voter, action: GovernanceActionId, choice: Vote) authorized params.gov {
+                    return li(action.govActionIx, 1) < ri(action.govActionIx, 2)
+                  }
+                }
+                """;
+        String t = JscV2.lowerAiken(owned, "M3Owned.jsc").transitionsAk() + "\n" + JscV2.lowerAiken(purposes, "M3Purposes.jsc").transitionsAk();
+        // fn name -> the pairs (first, second) in the order JuLC runs them
+        var rows = new LinkedHashMap<String, List<String[]>>();
+        rows.put("ogt", List.<String[]>of(new String[]{"rb(", "lb("}));
+        rows.put("oge", List.<String[]>of(new String[]{"rb(", "lb("}));
+        rows.put("olt", List.<String[]>of(new String[]{"lb(", "rb("}));
+        rows.put("oigt", List.<String[]>of(new String[]{"li(", "ri("}));
+        rows.put("leave", List.<String[]>of(new String[]{"lk(", "ri("}));
+        rows.put("take", List.<String[]>of(new String[]{"rb(", "lb("}, new String[]{"lk(", "ri("}));
+        rows.put("cert", List.<String[]>of(new String[]{"rb(", "lb("}));
+        rows.put("judge", List.<String[]>of(new String[]{"li(", "ri("}));
+        for (var row : rows.entrySet()) {
+            int at = t.indexOf("pub fn " + row.getKey() + "(");
+            assertTrue(at >= 0, row.getKey() + "\n" + t);
+            int end = t.indexOf("\npub fn ", at + 1);
+            String body = t.substring(at, end < 0 ? t.length() : end);
+            int from = 0;
+            for (String[] pair : row.getValue()) {
+                int first = body.indexOf(pair[0], from), second = body.indexOf(pair[1], from);
+                assertTrue(first > 0 && second > 0, row.getKey() + ": " + pair[0] + " and " + pair[1] + "\n" + body);
+                assertTrue(first < second, row.getKey() + ": " + pair[0] + " runs before " + pair[1] + " (JuLC's order)\n" + body);
+                from = Math.max(first, second);
+            }
+        }
+    }
+
+    /**
      * Review C9 on #243: in a program with certify, vote or propose handlers, ledger values reach the transition through
      * the validator's {@code let} (no decode), so its equalities read a credential and an option as JuLC does, never as
      * whole data. The emitted views call those readings; each reading, on raw data (a field more, another index), gives

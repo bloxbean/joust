@@ -2134,9 +2134,13 @@ final class AikenEmitter {
                 };
             }
             case Ir.Compare c -> {
-                // Both operands' checks in source order first (C5): what is left cannot fail, so the order Aiken evaluates
-                // them in (a > b is b < a) is not observable.
-                String l = ex(c.left(), s), r = ex(c.right(), s);
+                // Both operands' checks first (C5), in the order JuLC runs them: what is left cannot fail. Java's order for
+                // Int (compareTo, left then right) and bytes < and <=; bytes > and >= are JavaEmitter's lessThan(b, a), so
+                // the right operand runs first there (review r11 C34).
+                boolean swapped = !c.left().type().equals(Ty.INT) && (c.op().equals(">") || c.op().equals(">="));
+                String r = swapped ? ex(c.right(), s) : null;
+                String l = ex(c.left(), s);
+                if (!swapped) r = ex(c.right(), s);
                 if (c.left().type().equals(Ty.INT)) yield paren(c.left(), l) + " " + c.op() + " " + paren(c.right(), r);
                 yield switch (c.op()) {
                     case "<" -> q(AikenStd.BYTES_LESS) + "(" + l + ", " + r + ")";
