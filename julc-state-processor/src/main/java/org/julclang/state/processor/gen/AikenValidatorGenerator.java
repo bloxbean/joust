@@ -1739,6 +1739,17 @@ public final class AikenValidatorGenerator {
     }
 
     /**
+     * An object creation's shared state (ValidatorGenerator's createObject: {@code S shared = sharedState(tx, policy,
+     * o.instance())}, run whether or not the method reads it). Read by the method: a typed {@code expect} (the refuse-more
+     * list's item 1). Not read: JuLC's cast decodes nothing, so only the lookup and the inline datum are forced, by
+     * {@code j__seq} (an unused {@code expect shared} would run too, but warns under {@code -D}).
+     */
+    private String sharedStatement(TransitionIR t) {
+        String lookup = "objects.shared_state(self, policy, r__instance, " + bool(c.stakeSelf()) + ")";
+        return t.shared() ? "expect shared: State = " + lookup : force(lookup);
+    }
+
+    /**
      * {@code Init<Variant> { … } -> { … }}: an object's creation (ValidatorGenerator's createObject). Its locals in the JuLC
      * order: the id; the instance's state from a reference input (fails without one, whether or not the method reads it);
      * the unique output; the method's result; the output's inline datum (read in datumOk). Then the conjunction.
@@ -1754,7 +1765,7 @@ public final class AikenValidatorGenerator {
         if (t.hasCtx()) pattern.add("ctx");
         if (t.hasFunds() || t.resultEvents() || t.returns() != TransitionIR.Returns.STATE) throw noTwin(arm, "run:" + t.method());
         a.bind("id", null, "objects.object_id(seed)");
-        a.stmts.add("expect shared: State = objects.shared_state(self, policy, r__instance, " + bool(c.stakeSelf()) + ")");
+        a.stmts.add(sharedStatement(t));
         a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
         String received = t.hasCtx() ? " + ctx.received" : "";
         var invariants = new ArrayList<ValidatorGenerator.Check>();
@@ -1836,7 +1847,7 @@ public final class AikenValidatorGenerator {
         a.conj(take.apply("check:seedSpent"), "instance.seed_consumed(self.inputs, seed)", false);
         a.conj(take.apply("check:mintOk"), "instance.mints_exactly_one(self.mint, policy, id)", false);
         a.conj(take.apply("check:underInstance"), "builtin.length_of_bytearray(r__instance) == 32", false);
-        a.stmts.add("expect shared: State = objects.shared_state(self, policy, r__instance, " + bool(c.stakeSelf()) + ")");
+        a.stmts.add(sharedStatement(t));
         a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
         a.conj(take.apply("check:shapeOk"), "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf())
                 + ") && output.reference_script == None", false);
@@ -2426,13 +2437,22 @@ public final class AikenValidatorGenerator {
         k("max_validity_ms");
         var sb = new StringBuilder();
         sb.append("/// Whether the batched action an intent asks for is payable (ValidatorGenerator's intentPayable).\n");
-        sb.append("fn j__payable(call: IntentCall) -> Bool {\n  when call is {\n");
-        for (TransitionIR t : c.batched()) {
-            sb.append("    ").append(t.intentVariant()).append(t.params().isEmpty() ? "" : " { .. }").append(" -> ").append(bool(t.payable())).append("\n");
+        // One batched action: Aiken refuses a single-clause `when` under -D (review C6); IntentCall has one constructor, so
+        // the call (decoded with its type where the intent's datum is read) is not inspected again.
+        boolean one = c.batched().size() == 1;
+        if (one) {
+            sb.append("fn j__payable(_call: IntentCall) -> Bool {\n  ").append(bool(c.batched().get(0).payable())).append("\n}\n\n");
+        } else {
+            sb.append("fn j__payable(call: IntentCall) -> Bool {\n  when call is {\n");
+            for (TransitionIR t : c.batched()) {
+                sb.append("    ").append(t.intentVariant()).append(t.params().isEmpty() ? "" : " { .. }").append(" -> ").append(bool(t.payable())).append("\n");
+            }
+            sb.append("  }\n}\n\n");
         }
-        sb.append("  }\n}\n\n");
         sb.append("/// One step of a batch: the batched action on `s`, with Ctx `cx`; its next state and payouts (ValidatorGenerator's step).\n");
-        sb.append("fn j__step(s: State, call: IntentCall, cx: Ctx) -> (State, List<Payout>) {\n  when call is {\n");
+        boolean bound = one && !c.batched().get(0).params().isEmpty();
+        sb.append("fn j__step(s: State, ").append(one && !bound ? "_call" : "call").append(": IntentCall, cx: Ctx) -> (State, List<Payout>) {\n")
+                .append(one ? "" : "  when call is {\n");
         for (TransitionIR t : c.batched()) {
             AikenBindingReader.Method m = method(t);
             var args = new ArrayList<String>();
@@ -2459,9 +2479,14 @@ public final class AikenValidatorGenerator {
                         + ")\n}";
                 default -> throw noTwin(BATCH, "run:" + t.method());
             };
-            sb.append(indent(head + " -> " + body + "\n", 4));
+            if (one) {
+                String inner = body.substring(2, body.length() - 2);   // the block's statements, without its braces
+                sb.append(indent((pattern.isEmpty() ? "" : "let " + head + " = call\n") + inner.replace("\n  ", "\n").strip() + "\n", 2));
+            } else {
+                sb.append(indent(head + " -> " + body + "\n", 4));
+            }
         }
-        sb.append("  }\n}\n\n");
+        sb.append(one ? "}\n\n" : "  }\n}\n\n");
         sb.append("/// SPEND Batch (ValidatorGenerator's onBatch): folds the batched actions over this instance's intents, in ledger order.\n");
         sb.append("fn j__batch(\n  self: Transaction,\n  own: Input,\n  policy: PolicyId,\n  id: ByteArray,\n  current: State,\n  from: Int,\n  to: Int,\n")
                 .append(") -> Bool {\n");
