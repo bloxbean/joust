@@ -122,13 +122,13 @@ public final class ClientGenerator {
                 + (init.payable() ? "payLovelace" : "BigInteger.ZERO") + ", " + init.hasCtx() + ",");
         if (c.assetAware()) {
             w.line("        null,");
-            w.line("        (seed, ctx) -> new " + V + ".CreateInstance(" + redeemerArgs(init, "seed") + "),");
+            w.line("        (j$seed, j$ctx) -> new " + V + ".CreateInstance(" + redeemerArgs(init, "j$seed") + "),");
             w.line("        " + assetsArg(init) + ",");
-            w.line("        (ctx, funds) -> { var r = " + X + "." + init.method() + "(" + callArgs(init, List.of()) + "); return "
-                    + transitionExpr(init, "r") + "; }));");
+            w.line("        (j$ctx, j$funds) -> { var j$r = " + X + "." + init.method() + "(" + callArgs(init, List.of()) + "); return "
+                    + transitionExpr(init, "j$r") + "; }));");
         } else {
-            w.line("        ctx -> " + st(X + "." + init.method() + "(" + callArgs(init, List.of()) + ")", null) + ",");
-            w.line("        (seed, ctx) -> new " + V + ".CreateInstance(" + redeemerArgs(init, "seed") + ")));");
+            w.line("        j$ctx -> " + st(X + "." + init.method() + "(" + callArgs(init, List.of()) + ")", null) + ",");
+            w.line("        (j$seed, j$ctx) -> new " + V + ".CreateInstance(" + redeemerArgs(init, "j$seed") + ")));");
         }
         w.line("return new " + C + "(result.instance()" + (P != null ? ", params" : "") + ");");
         w.close("}").blank();
@@ -160,7 +160,7 @@ public final class ClientGenerator {
             ps.addAll(decls(t.params()));
             var run = new ArrayList<String>(List.of("params", "priorState"));
             t.params().forEach(p -> run.add(p.name()));
-            if (t.hasCtx()) run.add("ctx");
+            if (t.hasCtx()) run.add("j$ctx");
             w.line("/**");
             w.line(" * Adopts {@code prior}, an instance of the previous version (ADR-0011 D4). Call inside a Compose together with");
             w.line(" * the old instance's @MigrateTo destroy.");
@@ -169,8 +169,8 @@ public final class ClientGenerator {
             w.line(old.type() + " priorState = prior.state();");
             w.line("var result = contract(runtime, params).adopt(new Deploy<" + S + ">(callerAccount, BigInteger.ZERO, " + t.hasCtx()
                     + ",");
-            w.line("        ctx -> " + X + "." + t.method() + "(" + String.join(", ", run) + "),");
-            w.line("        (seed, ctx) -> new " + V + ".Adopt(" + redeemerArgs(t, "seed") + ")), prior.utxo());");
+            w.line("        j$ctx -> " + X + "." + t.method() + "(" + String.join(", ", run) + "),");
+            w.line("        (j$seed, j$ctx) -> new " + V + ".Adopt(" + redeemerArgs(t, "j$seed") + ")), prior.utxo());");
             w.line("return new " + C + "(result.instance(), params);");
             w.close("}").blank();
         }
@@ -186,13 +186,13 @@ public final class ClientGenerator {
 
         // ---- views
         for (ViewIR v : c.views()) {
-            var args = new ArrayList<String>(List.of("s"));
+            var args = new ArrayList<String>(List.of("j$s"));
             // ADR-0009 D1 (#84 review C3): a view that takes the params gets this deployment's.
             if (v.takesParams()) args.add("this.params");
             for (ParamIR p : v.params()) args.add(p.name());
             w.line("/** {@link " + X + "#" + v.method() + "} on the current state (off-chain, no transaction). */");
             w.open("public " + v.returnType() + " " + v.method() + "(" + String.join(", ", decls(v.params())) + ") {");
-            w.line("return instance.view(s -> " + X + "." + v.method() + "(" + String.join(", ", args) + "));");
+            w.line("return instance.view(j$s -> " + X + "." + v.method() + "(" + String.join(", ", args) + "));");
             w.close("}").blank();
         }
 
@@ -252,21 +252,21 @@ public final class ClientGenerator {
         if (t.migrateTo() != null) w.line(".migrates()");
         if (t.receives()) w.line(".receives()");
         if (t.payable()) w.line(".received(payLovelace)");
-        for (String f : t.signedBy()) w.line(".signedBy(\"" + f + "\", s -> s." + f + "())");
-        for (String f : t.validAfter()) w.line(".validAfter(\"" + f + "\", s -> s." + f + "())");
-        for (String f : t.validBefore()) w.line(".validBefore(\"" + f + "\", s -> s." + f + "())");
-        String invoke = X + "." + t.method() + "(" + callArgs(t, List.of("s")) + ")";
+        for (String f : t.signedBy()) w.line(".signedBy(\"" + f + "\", j$s -> j$s." + f + "())");
+        for (String f : t.validAfter()) w.line(".validAfter(\"" + f + "\", j$s -> j$s." + f + "())");
+        for (String f : t.validBefore()) w.line(".validBefore(\"" + f + "\", j$s -> j$s." + f + "())");
+        String invoke = X + "." + t.method() + "(" + callArgs(t, List.of("j$s")) + ")";
         if (c.assetAware()) {
-            assetCall(t, invoke, "s");
+            assetCall(t, invoke, "j$s");
         } else switch (t.returns()) {
-            case STATE -> w.line(".run((s, ctx) -> Transition.of(" + st(invoke, null) + "))");
-            case RESULT -> w.line(".run((s, ctx) -> { var r = " + invoke + "; return Transition.of(" + st("r.state()", null)
-                    + ", " + (t.resultPayouts() ? "r.payouts()" : "org.julclang.core.types.JulcList.empty()") + ")"
+            case STATE -> w.line(".run((j$s, j$ctx) -> Transition.of(" + st(invoke, null) + "))");
+            case RESULT -> w.line(".run((j$s, j$ctx) -> { var j$r = " + invoke + "; return Transition.of(" + st("j$r.state()", null)
+                    + ", " + (t.resultPayouts() ? "j$r.payouts()" : "org.julclang.core.types.JulcList.empty()") + ")"
                     + events(t) + "; })");
-            case PAYOUTS -> w.line(".run((s, ctx) -> Transition.end(" + invoke + "))");
+            case PAYOUTS -> w.line(".run((j$s, j$ctx) -> Transition.end(" + invoke + "))");
             // An explicit type argument: a chained withEvents leaves end() no target type to infer it from.
-            case SETTLE -> w.line(".run((s, ctx) -> { var r = " + invoke + "; return Transition.<" + S + ">end("
-                    + (t.resultPayouts() ? "r.payouts()" : "org.julclang.core.types.JulcList.empty()") + ")" + events(t) + "; })");
+            case SETTLE -> w.line(".run((j$s, j$ctx) -> { var j$r = " + invoke + "; return Transition.<" + S + ">end("
+                    + (t.resultPayouts() ? "j$r.payouts()" : "org.julclang.core.types.JulcList.empty()") + ")" + events(t) + "; })");
         }
         extraCalls(t);
         redeemerLine(t);
@@ -311,7 +311,7 @@ public final class ClientGenerator {
         String V = c.validatorName();
         for (var o : c.keyedTypes()) {
             var k = o.keyed();
-            String remove = c.removals(o).isEmpty() ? "null" : "(anchor, removed) -> new " + V + ".Remove_" + o.simple() + "(anchor, removed)";
+            String remove = c.removals(o).isEmpty() ? "null" : "(j$anchor, j$removed) -> new " + V + ".Remove_" + o.simple() + "(j$anchor, j$removed)";
             w.line("/** Keyed type " + o.simple() + " (ADR-0016): key '" + k.keyField() + "', its list's constructor tags, cooldown and window. */");
             w.line("public static final org.julclang.state.runtime.KeyedType<" + o.type() + "> " + typeConstant(o)
                     + " = new org.julclang.state.runtime.KeyedType<>(\"" + o.simple() + "\", " + k.headTag() + ", " + k.keyIndex() + ", "
@@ -355,20 +355,20 @@ public final class ClientGenerator {
             params.addAll(decls(t.params()));
             if (t.payable()) params.add("BigInteger payLovelace");
             var runArgs = new ArrayList<String>();
-            if (t.shared()) runArgs.add("(" + S + ") sh");
+            if (t.shared()) runArgs.add("(" + S + ") j$sh");
             if (t.takesParams()) runArgs.add("params");
             t.params().forEach(p -> runArgs.add(p.name()));
-            if (t.hasCtx()) runArgs.add("ctx");
-            var redArgs = new ArrayList<String>(List.of("inst", "anchor"));
+            if (t.hasCtx()) runArgs.add("j$ctx");
+            var redArgs = new ArrayList<String>(List.of("j$inst", "j$anchor"));
             t.params().forEach(p -> redArgs.add(p.name()));
-            if (t.hasCtx()) redArgs.add("ctx");
+            if (t.hasCtx()) redArgs.add("j$ctx");
             w.line("/** Inserts a " + simple + " with {@link " + X + "#" + t.method() + "}, after its predecessor (ADR-0016 D4). */");
             w.open("public " + handle + " " + t.method() + "(" + String.join(", ", params) + ") {");
             w.line("return new " + handle + "(" + lookup + "List().insert(new org.julclang.state.runtime.KeyedList.Insert<" + R + ">(\""
                     + t.method() + "\", callerAccount, " + (t.payable() ? "payLovelace" : "BigInteger.ZERO") + ", " + t.hasCtx() + ", "
                     + t.shared() + ",");
-            w.line("        (sh, ctx) -> " + st(X + "." + t.method() + "(" + String.join(", ", runArgs) + ")", R) + ",");
-            w.line("        (inst, anchor, ctx) -> new " + V + "." + t.variant() + "(" + String.join(", ", redArgs) + "))));");
+            w.line("        (j$sh, j$ctx) -> " + st(X + "." + t.method() + "(" + String.join(", ", runArgs) + ")", R) + ",");
+            w.line("        (j$inst, j$anchor, j$ctx) -> new " + V + "." + t.variant() + "(" + String.join(", ", redArgs) + "))));");
             w.close("}").blank();
         }
 
@@ -406,15 +406,15 @@ public final class ClientGenerator {
             w.indent();
             w.line(".usesCtx(" + t.hasCtx() + ")");
             if (t.payable()) w.line(".received(payLovelace)");
-            for (String f : t.signedBy()) w.line(".signedBy(\"" + f + "\", o -> o." + f + "())");
-            for (String f : t.validAfter()) w.line(".validAfter(\"" + f + "\", o -> o." + f + "())");
-            for (String f : t.validBefore()) w.line(".validBefore(\"" + f + "\", o -> o." + f + "())");
-            var callArgs = new ArrayList<String>(List.of("o"));
-            if (t.shared()) callArgs.add("(" + S + ") sh");
+            for (String f : t.signedBy()) w.line(".signedBy(\"" + f + "\", j$o -> j$o." + f + "())");
+            for (String f : t.validAfter()) w.line(".validAfter(\"" + f + "\", j$o -> j$o." + f + "())");
+            for (String f : t.validBefore()) w.line(".validBefore(\"" + f + "\", j$o -> j$o." + f + "())");
+            var callArgs = new ArrayList<String>(List.of("j$o"));
+            if (t.shared()) callArgs.add("(" + S + ") j$sh");
             if (t.takesParams()) callArgs.add("params");
             for (var rd : t.reads()) callArgs.add("read_" + rd.name() + ".state()");
             t.params().forEach(p -> callArgs.add(p.name()));
-            if (t.hasCtx()) callArgs.add("ctx");
+            if (t.hasCtx()) callArgs.add("j$ctx");
             String invoke = X + "." + t.method() + "(" + String.join(", ", callArgs) + ")";
             String body = switch (t.returns()) {
                 case STATE -> "Transition.of(" + st(invoke, R) + ")";
@@ -424,11 +424,11 @@ public final class ClientGenerator {
                         + ")" + (t.resultEvents() ? ".withEvents(" + invoke + ".events())" : "");
             };
             if (body == null) {
-                String lam = "{ var r = " + invoke + "; return Transition.of(" + st("r.state()", R) + ", "
-                        + (t.resultPayouts() ? "r.payouts()" : "org.julclang.core.types.JulcList.empty()") + ")" + events(t) + "; }";
-                w.line(t.shared() ? ".runShared((o, sh, ctx) -> " + lam + ")" : ".run((o, ctx) -> " + lam + ")");
+                String lam = "{ var j$r = " + invoke + "; return Transition.of(" + st("j$r.state()", R) + ", "
+                        + (t.resultPayouts() ? "j$r.payouts()" : "org.julclang.core.types.JulcList.empty()") + ")" + events(t) + "; }";
+                w.line(t.shared() ? ".runShared((j$o, j$sh, j$ctx) -> " + lam + ")" : ".run((j$o, j$ctx) -> " + lam + ")");
             } else {
-                w.line(t.shared() ? ".runShared((o, sh, ctx) -> " + body + ")" : ".run((o, ctx) -> " + body + ")");
+                w.line(t.shared() ? ".runShared((j$o, j$sh, j$ctx) -> " + body + ")" : ".run((j$o, j$ctx) -> " + body + ")");
             }
             extraCalls(t);
             if (!t.reads().isEmpty()) {
@@ -456,7 +456,7 @@ public final class ClientGenerator {
 
         w.line("/** How " + HD + " wraps a " + simple + " (ADR-0003 D2). */");
         w.line("public static final OwnedObject.Codec<" + R + "> " + codec + " = new OwnedObject.Codec<>(" + HD + ".class,");
-        w.line("        h -> ((" + HD + ") h).value(), (inst, v) -> new " + HD + "(inst, v), " + R + ".class);").blank();
+        w.line("        j$h -> ((" + HD + ") j$h).value(), (j$inst, j$v) -> new " + HD + "(j$inst, j$v), " + R + ".class);").blank();
 
         for (TransitionIR t : c.ownedInits()) {
             if (!t.ownedType().equals(R)) continue;
@@ -465,14 +465,14 @@ public final class ClientGenerator {
             if (t.payable()) params.add("BigInteger payLovelace");
             if (ValidatorGenerator.takesAssets(t)) params.add("org.julclang.ledger.Value payAssets");
             var runArgs = new ArrayList<String>();
-            if (t.shared()) runArgs.add("(" + S + ") sh");
+            if (t.shared()) runArgs.add("(" + S + ") j$sh");
             if (t.takesParams()) runArgs.add("params");
             t.params().forEach(p -> runArgs.add(p.name()));
-            if (t.hasCtx()) runArgs.add("ctx");
-            if (t.hasFunds()) runArgs.add("funds");
-            var redArgs = new ArrayList<String>(List.of("seed", "inst"));
+            if (t.hasCtx()) runArgs.add("j$ctx");
+            if (t.hasFunds()) runArgs.add("j$funds");
+            var redArgs = new ArrayList<String>(List.of("j$seed", "j$inst"));
             t.params().forEach(p -> redArgs.add(p.name()));
-            if (t.hasCtx()) redArgs.add("ctx");
+            if (t.hasCtx()) redArgs.add("j$ctx");
             if (ValidatorGenerator.takesAssets(t)) redArgs.add("payAssets.toPlutusData()");
             w.line("/** Creates a " + simple + " under this instance with {@link " + X + "#" + t.method() + "}. */");
             w.open("public " + handle + " " + t.method() + "(" + String.join(", ", params) + ") {");
@@ -481,13 +481,13 @@ public final class ClientGenerator {
                     + t.shared() + ",");
             if (c.assetAware()) {
                 w.line("        null,");
-                w.line("        (seed, inst, ctx) -> new " + V + "." + t.variant() + "(" + String.join(", ", redArgs) + "),");
+                w.line("        (j$seed, j$inst, j$ctx) -> new " + V + "." + t.variant() + "(" + String.join(", ", redArgs) + "),");
                 w.line("        " + assetsArg(t) + ",");
-                w.line("        (sh, ctx, funds) -> { var r = " + X + "." + t.method() + "(" + String.join(", ", runArgs)
-                        + "); return " + transitionExpr(t, "r") + "; }), " + codec + "));");
+                w.line("        (j$sh, j$ctx, j$funds) -> { var j$r = " + X + "." + t.method() + "(" + String.join(", ", runArgs)
+                        + "); return " + transitionExpr(t, "j$r") + "; }), " + codec + "));");
             } else {
-                w.line("        (sh, ctx) -> " + st(X + "." + t.method() + "(" + String.join(", ", runArgs) + ")", R) + ",");
-                w.line("        (seed, inst, ctx) -> new " + V + "." + t.variant() + "(" + String.join(", ", redArgs) + ")), "
+                w.line("        (j$sh, j$ctx) -> " + st(X + "." + t.method() + "(" + String.join(", ", runArgs) + ")", R) + ",");
+                w.line("        (j$seed, j$inst, j$ctx) -> new " + V + "." + t.variant() + "(" + String.join(", ", redArgs) + ")), "
                         + codec + "));");
             }
             w.close("}").blank();
@@ -535,18 +535,18 @@ public final class ClientGenerator {
             w.line(".usesCtx(" + t.hasCtx() + ")");
             if (t.receives()) w.line(".receives()");
             if (t.payable()) w.line(".received(payLovelace)");
-            for (String f : t.signedBy()) w.line(".signedBy(\"" + f + "\", o -> o." + f + "())");
-            for (String f : t.validAfter()) w.line(".validAfter(\"" + f + "\", o -> o." + f + "())");
-            for (String f : t.validBefore()) w.line(".validBefore(\"" + f + "\", o -> o." + f + "())");
+            for (String f : t.signedBy()) w.line(".signedBy(\"" + f + "\", j$o -> j$o." + f + "())");
+            for (String f : t.validAfter()) w.line(".validAfter(\"" + f + "\", j$o -> j$o." + f + "())");
+            for (String f : t.validBefore()) w.line(".validBefore(\"" + f + "\", j$o -> j$o." + f + "())");
             if (t.moves()) w.line(".movesTo(destination.instanceId())");
-            var callArgs = new ArrayList<String>(List.of("o"));
-            if (t.shared()) callArgs.add("(" + S + ") sh");
+            var callArgs = new ArrayList<String>(List.of("j$o"));
+            if (t.shared()) callArgs.add("(" + S + ") j$sh");
             if (t.moves()) callArgs.add("destination_state");
             if (t.takesParams()) callArgs.add("params");
             for (var rd : t.reads()) callArgs.add("read_" + rd.name() + ".state()");
             t.params().forEach(p -> callArgs.add(p.name()));
-            if (t.hasCtx()) callArgs.add("ctx");
-            if (t.hasFunds()) callArgs.add("funds");
+            if (t.hasCtx()) callArgs.add("j$ctx");
+            if (t.hasFunds()) callArgs.add("j$funds");
             String invoke = X + "." + t.method() + "(" + String.join(", ", callArgs) + ")";
             String body = switch (t.returns()) {
                 case STATE -> "Transition.of(" + st(invoke, R) + ")";
@@ -556,14 +556,14 @@ public final class ClientGenerator {
                         + ")" + (t.resultEvents() ? ".withEvents(" + invoke + ".events())" : "");
             };
             if (c.assetAware()) {
-                assetCall(t, invoke, "o");
+                assetCall(t, invoke, "j$o");
             } else if (t.returns() == TransitionIR.Returns.RESULT) {
                 body = null;
-                String lam = "{ var r = " + invoke + "; return Transition.of(" + st("r.state()", R) + ", "
-                        + (t.resultPayouts() ? "r.payouts()" : "org.julclang.core.types.JulcList.empty()") + ")" + events(t) + "; }";
-                w.line(t.shared() ? ".runShared((o, sh, ctx) -> " + lam + ")" : ".run((o, ctx) -> " + lam + ")");
+                String lam = "{ var j$r = " + invoke + "; return Transition.of(" + st("j$r.state()", R) + ", "
+                        + (t.resultPayouts() ? "j$r.payouts()" : "org.julclang.core.types.JulcList.empty()") + ")" + events(t) + "; }";
+                w.line(t.shared() ? ".runShared((j$o, j$sh, j$ctx) -> " + lam + ")" : ".run((j$o, j$ctx) -> " + lam + ")");
             } else {
-                w.line(t.shared() ? ".runShared((o, sh, ctx) -> " + body + ")" : ".run((o, ctx) -> " + body + ")");
+                w.line(t.shared() ? ".runShared((j$o, j$sh, j$ctx) -> " + body + ")" : ".run((j$o, j$ctx) -> " + body + ")");
             }
             extraCalls(t);
             redeemerLine(t);
@@ -614,31 +614,31 @@ public final class ClientGenerator {
         w.line("/** How " + V + "'s intent types are built and read; the batch fold's steps (ADR-0004). */");
         w.open("public static final IntentCodec<" + S + "> INTENTS = new IntentCodec<>() {");
         w.line("@Override public Class<?> intentClass() { return " + V + ".Intent.class; }");
-        w.open("@Override public IntentData read(Object o) {");
-        w.line("var i = (" + V + ".Intent) o;");
+        w.open("@Override public IntentData read(Object j$o) {");
+        w.line("var i = (" + V + ".Intent) j$o;");
         w.line("return new IntentData(i.instance(), i.owner(), i.refund(), i.deadline(), i.received(), i.call());");
         w.close("}");
         w.line("@Override public Object intent(byte[] instance, byte[] owner, org.julclang.ledger.Address refund,"
                 + " BigInteger deadline, BigInteger received, Object call) {");
         w.line("    return new " + V + ".Intent(instance, owner, refund, deadline, received, (" + V + ".IntentCall) call);");
         w.line("}");
-        w.line("@Override public Object create(org.julclang.ledger.TxOutRef seed, Object intent) { return new " + V
-                + ".CreateIntent(seed, (" + V + ".Intent) intent); }");
+        w.line("@Override public Object create(org.julclang.ledger.TxOutRef j$seed, Object intent) { return new " + V
+                + ".CreateIntent(j$seed, (" + V + ".Intent) intent); }");
         w.line("@Override public Object batch(BigInteger from, BigInteger to) { return new " + V + ".Batch(from, to); }");
         w.line("@Override public Object inBatch() { return new " + V + ".InBatch(); }");
         w.line("@Override public Object cancel() { return new " + V + ".CancelIntent(); }");
         w.line("@Override public Object burn() { return new " + V + ".BurnInstance(); }");
-        w.line("@Override public Object refundTag(org.julclang.ledger.TxOutRef ref) { return new " + V + ".IntentRefund(ref); }");
-        w.open("@Override public Transition<" + S + "> step(" + S + " s, Object call, org.julclang.state.api.Ctx ctx) {");
+        w.line("@Override public Object refundTag(org.julclang.ledger.TxOutRef j$ref) { return new " + V + ".IntentRefund(j$ref); }");
+        w.open("@Override public Transition<" + S + "> step(" + S + " j$s, Object call, org.julclang.state.api.Ctx j$ctx) {");
         for (TransitionIR t : c.batched()) {
-            var args = new ArrayList<String>(List.of("s"));
+            var args = new ArrayList<String>(List.of("j$s"));
             for (ParamIR p : t.params()) args.add("a." + p.name() + "()");
-            args.add("ctx");
+            args.add("j$ctx");
             String invoke = X + "." + t.method() + "(" + String.join(", ", args) + ")";
             w.open("if (call instanceof " + V + "." + t.intentVariant() + " a) {");
             if (t.returns() == TransitionIR.Returns.RESULT) {
-                w.line("var r = " + invoke + ";");
-                w.line("return Transition.of(r.state(), r.payouts());");
+                w.line("var j$r = " + invoke + ";");
+                w.line("return Transition.of(j$r.state(), j$r.payouts());");
             } else {
                 w.line("return Transition.of(" + invoke + ");");
             }
@@ -683,9 +683,9 @@ public final class ClientGenerator {
     private void assetCall(TransitionIR t, String invoke, String subject) {
         String V = c.validatorName();
         if (ValidatorGenerator.takesAssets(t)) w.line(".receivedAssets(payAssets)");
-        w.line(".runAssets(" + t.shared() + ", (" + subject + ", sh, ctx, funds) -> { var r = " + invoke + "; return "
-                + transitionExpr(t, "r") + "; })");
-        if (t.resultMint()) w.line(".byAction(ref -> new " + V + ".ByAction(ref))");
+        w.line(".runAssets(" + t.shared() + ", (" + subject + ", j$sh, j$ctx, j$funds) -> { var j$r = " + invoke + "; return "
+                + transitionExpr(t, "j$r") + "; })");
+        if (t.resultMint()) w.line(".byAction(j$ref -> new " + V + ".ByAction(j$ref))");
     }
 
     // ------------------------------------------------------------------ ADR-0009
@@ -703,7 +703,7 @@ public final class ClientGenerator {
     }
 
     private static String events(TransitionIR t) {
-        return t.resultEvents() ? ".withEvents(r.events())" : "";
+        return t.resultEvents() ? ".withEvents(j$r.events())" : "";
     }
 
     private void invariantHelpers() {
@@ -716,12 +716,12 @@ public final class ClientGenerator {
             String T = subject != null ? subject : c.stateType();
             String name = checkedName(subject);
             w.line("/** {@code s}, after checking every @Invariant on the JVM (the validator checks them again; ADR-0009 D4). */");
-            w.open("static " + T + " " + name + "(" + T + " s" + (c.hasParams() ? ", " + c.paramsType() + " params" : "") + ") {");
+            w.open("static " + T + " " + name + "(" + T + " j$s" + (c.hasParams() ? ", " + c.paramsType() + " params" : "") + ") {");
             for (var inv : invs) {
-                w.line("if (!" + c.name() + "." + inv.method() + "(s" + (inv.takesParams() ? ", params" : "")
+                w.line("if (!" + c.name() + "." + inv.method() + "(j$s" + (inv.takesParams() ? ", params" : "")
                         + ")) throw new org.julclang.state.api.RequireException(\"invariant " + inv.method() + "\");");
             }
-            w.line("return s;");
+            w.line("return j$s;");
             w.close("}").blank();
         }
     }
@@ -760,9 +760,9 @@ public final class ClientGenerator {
         if (t.resultEvents()) {
             String args = redeemerArgs(t, null);
             args = args.isEmpty() ? "" : args + ", ";
-            w.line(".redeemerWith((ctx, tr) -> new " + V + "." + t.variant() + "(" + args + "(" + t.eventsType() + ") tr.events()))");
+            w.line(".redeemerWith((j$ctx, j$tr) -> new " + V + "." + t.variant() + "(" + args + "(" + t.eventsType() + ") j$tr.events()))");
         } else {
-            w.line(".redeemer(ctx -> new " + V + "." + t.variant() + "(" + redeemerArgs(t, null) + "))");
+            w.line(".redeemer(j$ctx -> new " + V + "." + t.variant() + "(" + redeemerArgs(t, null) + "))");
         }
     }
 
@@ -800,8 +800,8 @@ public final class ClientGenerator {
             out.add(t.params().get(i).name());
             if (i == 0 && t.arriving() != null) out.add(t.arriving());
         }
-        if (t.hasCtx()) out.add("ctx");
-        if (t.hasFunds()) out.add("funds");
+        if (t.hasCtx()) out.add("j$ctx");
+        if (t.hasFunds()) out.add("j$funds");
         return String.join(", ", out);
     }
 
@@ -811,7 +811,7 @@ public final class ClientGenerator {
         if (seed != null) out.add(seed);
         if (t.moves()) out.add("com.bloxbean.cardano.client.util.HexUtil.decodeHexString(destination.instanceId())");
         for (ParamIR p : t.params()) out.add(p.name());
-        if (t.hasCtx()) out.add("ctx");
+        if (t.hasCtx()) out.add("j$ctx");
         if (ValidatorGenerator.takesAssets(t)) out.add("payAssets.toPlutusData()");
         return String.join(", ", out);
     }
