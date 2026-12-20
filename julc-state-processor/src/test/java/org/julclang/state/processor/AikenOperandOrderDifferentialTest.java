@@ -14,9 +14,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -117,6 +117,10 @@ class AikenOperandOrderDifferentialTest {
             new Op("reqs", "require(li(a, 1) == 1, \"first\")\n    ", "ri(b, 1) == 1"));
 
     static String order() {
+        return order(OPS);
+    }
+
+    static String order(List<Op> ops) {
         var out = new StringBuilder("""
                 jsc 1
                 package t.dsl
@@ -143,7 +147,7 @@ class AikenOperandOrderDifferentialTest {
             out.append("fn ").append(side).append("v(i: Int): Value {\n").append(req).append(side.equals("l") ? "  Value.lovelace(2)\n}\n" : "  Value.lovelace(1)\n}\n");
         }
         out.append("fn two(x: Int, y: Int): Int = x + y\n\ncontract Order {\n  state { a: Int, b: Int }\n  init() { return { a: 0, b: 0 } }\n");
-        for (Op op : OPS) {
+        for (Op op : ops) {
             out.append("  action ").append("on").append(Character.toUpperCase(op.name().charAt(0))).append(op.name().substring(1)).append("() open {\n    ").append(op.before()).append("require(").append(op.check())
                     .append(", \"found\")\n    return state\n  }\n");
         }
@@ -287,20 +291,151 @@ class AikenOperandOrderDifferentialTest {
     }
 
     /**
-     * Order covers every expression of the IR with two operands or more (a record of {@code Ir.Expr} with two or more
-     * expression components, or a list of them), read from the IR itself, so a new one is either added to Order or
-     * listed here with the reason it is not.
+     * A designated site (Codex C40, r12): action {@code action} of {@code contract} holds an IR node or statement
+     * {@code kind} (its {@code key} equal to {@code value} when given, inside a statement {@code within} when given) whose
+     * operands, in evaluation order, include a call failing on the state field {@code a} and, in a later operand, one
+     * failing on {@code b}.
+     */
+    record Site(String contract, String action, String kind, String key, Object value, String within) {
+        static Site of(String action, String kind) {
+            return new Site("Order", action, kind, null, null, null);
+        }
+
+        static Site of(String action, String kind, String key, Object value) {
+            return new Site("Order", action, kind, key, value, null);
+        }
+
+        String family() {
+            return kind + (key == null ? "" : " " + key + "=" + value) + (within == null ? "" : " in " + within);
+        }
+    }
+
+    /** Each node's (or statement's) operand fields, in the order the Java lowering evaluates them; a list is several. */
+    static final Map<String, List<String>> OPERANDS = Map.ofEntries(
+            Map.entry("Arith", List.of("left", "right")), Map.entry("Compare", List.of("left", "right")),
+            Map.entry("Equals", List.of("left", "right")), Map.entry("Logic", List.of("left", "right")),
+            Map.entry("Concat", List.of("left", "right")), Map.entry("Contains", List.of("list", "value")),
+            Map.entry("ListArg", List.of("list", "arg")), Map.entry("Fold", List.of("list", "init")),
+            Map.entry("Range", List.of("from", "to")), Map.entry("ListLit", List.of("items", "rest")),
+            Map.entry("MapOp", List.of("map", "args")), Map.entry("MapFold", List.of("map", "init")),
+            Map.entry("New", List.of("values")), Map.entry("Variant", List.of("values")),
+            Map.entry("CallFn", List.of("args")), Map.entry("CallStd", List.of("args")), Map.entry("Prelude", List.of("args")),
+            Map.entry("LedgerOp", List.of("args")), Map.entry("Body", List.of("stmts")),
+            Map.entry("Pay", List.of("to", "amount")), Map.entry("Send", List.of("to", "value", "datum")),
+            Map.entry("Mint", List.of("name", "qty")), Map.entry("Deposit", List.of("target", "value", "memo")));
+
+    /**
+     * Every operation whose operands' order the backends must agree on, each with the one action that runs it with two
+     * independently failing operands. A fixed list: removing or rewriting an action of Order or Effects fails
+     * {@link #everyFamily_isRunByItsDesignatedAction}, whatever else the program still contains.
+     */
+    static final List<Site> SITES = List.of(
+            Site.of("add", "Arith", "op", "+"), Site.of("sub", "Arith", "op", "-"), Site.of("mul", "Arith", "op", "*"),
+            Site.of("quot", "Arith", "op", "/"), Site.of("rem", "Arith", "op", "%"),
+            Site.of("ilt", "Compare", "op", "<"), Site.of("ile", "Compare", "op", "<="), Site.of("igt", "Compare", "op", ">"),
+            Site.of("ige", "Compare", "op", ">="),
+            Site.of("blt", "Compare", "op", "<"), Site.of("ble", "Compare", "op", "<="), Site.of("bgt", "Compare", "op", ">"),
+            Site.of("bge", "Compare", "op", ">="), Site.of("bgtNested", "Compare", "op", ">"),
+            Site.of("ieq", "Equals", "negate", false), Site.of("ine", "Equals", "negate", true),
+            Site.of("beq", "Equals", "negate", false), Site.of("bne", "Equals", "negate", true),
+            Site.of("oeq", "Equals", "negate", false), Site.of("bone", "Equals", "negate", true),
+            Site.of("meq", "Equals", "negate", false), Site.of("vne", "Equals", "negate", true),
+            Site.of("both", "Logic", "op", "&&"), Site.of("either", "Logic", "op", "||"),
+            Site.of("concat", "Concat"), Site.of("contains", "Contains"),
+            Site.of("take", "ListArg", "op", "take"), Site.of("drop", "ListArg", "op", "drop"),
+            Site.of("fold", "Fold"), Site.of("range", "Range"), Site.of("items", "ListLit"), Site.of("spread", "ListLit"),
+            Site.of("get", "MapOp", "op", "get"), Site.of("has", "MapOp", "op", "has"), Site.of("delete", "MapOp", "op", "delete"),
+            Site.of("put", "MapOp", "op", "set"), Site.of("mfold", "MapFold"),
+            Site.of("min", "Prelude", "op", "min"), Site.of("max", "Prelude", "op", "max"),
+            Site.of("div", "CallStd", "name", "div"), Site.of("bcat", "CallStd", "name", "concat"),
+            Site.of("btake", "CallStd", "name", "take"), Site.of("nth", "CallStd", "name", "nth"),
+            Site.of("scale", "CallStd", "name", "scale"),
+            Site.of("vadd", "LedgerOp", "op", "add"), Site.of("vsub", "LedgerOp", "op", "sub"),
+            Site.of("covers", "LedgerOp", "op", "covers"), Site.of("asset", "LedgerOp", "op", "asset"),
+            Site.of("qty", "LedgerOp", "op", "of"),
+            Site.of("call", "CallFn", "fn", "two"), Site.of("fields", "New"), Site.of("variant2", "Variant"),
+            Site.of("reqs", "Body"),
+            new Site("Effects", "pay", "Pay", null, null, null), new Site("Effects", "send", "Send", null, null, null),
+            new Site("Effects", "sendDatum", "Send", null, null, null), new Site("Effects", "mint", "Mint", "burn", false, null),
+            new Site("Effects", "burn", "Mint", "burn", true, null),
+            new Site("Effects", "accept", "LedgerOp", "op", "asset", "Accept"),
+            new Site("Effects", "acceptQty", "LedgerOp", "op", "asset", "Accept"),
+            new Site("Effects", "emit", "Variant", null, null, "Emit"), new Site("Effects", "deposit", "Deposit", null, null, null));
+
+    /** The expression records outside SITES, each with its reason. */
+    static final Map<String, String> OUTSIDE = Map.of(
+            "Cond", "lazy: the condition, then one branch (Java's ?:)",
+            "Coalesce", "lazy: the default runs only on None (JavaEmitter's helper)",
+            "IfValue", "lazy: a branch runs only when its condition holds",
+            "Match", "lazy: the scrutinee, then one arm",
+            "CallJava", "not ported to the Aiken backend (refused by the gate)",
+            "BigOp", "not ported to the Aiken backend (refused by the gate)",
+            "Hof", "one operand: the lambda is a value, its body runs per element in both",
+            "MapHof", "one operand: the lambda is a value, its body runs per entry in both");
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> method(String irJson, String action) {
+        String name = "on" + Character.toUpperCase(action.charAt(0)) + action.substring(1);
+        for (Object m : (List<Object>) org.julclang.state.aiken.Json.object(irJson).get("methods")) {
+            var mm = (Map<String, Object>) m;
+            if (name.equals(mm.get("name"))) return mm;
+        }
+        return null;
+    }
+
+    /** Whether {@code x} holds a call to an operand helper of {@code side} ({@code l} or {@code r}) on state field {@code field}. */
+    @SuppressWarnings("unchecked")
+    static boolean fails(Object x, String side, String field) {
+        if (x instanceof Map<?, ?> m) {
+            if ("CallFn".equals(m.get("node")) && String.valueOf(m.get("fn")).matches(".*\\b" + side + "[a-z]")
+                    && m.get("args") instanceof List<?> args && !args.isEmpty() && args.get(0) instanceof Map<?, ?> a0
+                    && "StateField".equals(a0.get("node")) && field.equals(a0.get("field"))) return true;
+            return m.values().stream().anyMatch(v -> fails(v, side, field));
+        }
+        return x instanceof List<?> l && l.stream().anyMatch(v -> fails(v, side, field));
+    }
+
+    /** Whether some node of {@code x} (under a {@code within} statement when given) is the site, its operands l first, then r. */
+    @SuppressWarnings("unchecked")
+    static boolean holds(Object x, Site site, boolean inside) {
+        if (x instanceof List<?> l) return l.stream().anyMatch(v -> holds(v, site, inside));
+        if (!(x instanceof Map<?, ?> m)) return false;
+        boolean in = inside || site.within() == null || site.within().equals(m.get("stmt"));
+        Object kind = m.containsKey("node") ? m.get("node") : m.containsKey("stmt") ? m.get("stmt") : m.containsKey("stmts") ? "Body" : null;
+        if (in && site.kind().equals(kind) && (site.key() == null || site.value().equals(m.get(site.key())))) {
+            var operands = new ArrayList<Object>();
+            for (String f : OPERANDS.get(site.kind())) {
+                Object v = m.get(f);
+                if (v instanceof List<?> vs) operands.addAll(vs);
+                else if (v != null) operands.add(v);
+            }
+            int l = -1, r = -1;
+            for (int i = 0; i < operands.size(); i++) {
+                if (l < 0 && fails(operands.get(i), "l", "a")) l = i;
+                if (r < 0 && fails(operands.get(i), "r", "b")) r = i;
+            }
+            if (l >= 0 && r > l) return true;
+        }
+        return m.values().stream().anyMatch(v -> holds(v, site, in));
+    }
+
+    /**
+     * Codex C40 (r12): each family of SITES is run by its designated action, with two independently failing operands in
+     * that operation itself (not anywhere else in the program). Every expression record of the IR with more than one
+     * operand (read by reflection: two {@code Expr} components, an {@code Expr} list, a block) is a family of SITES or is
+     * listed in OUTSIDE with its reason, so a new record fails here until it is placed. Codex's removal of eleven actions
+     * (fields, items, spread, put, call, ilt, ile, igt, ige, blt, ble) fails, as {@link #sites_failWithoutTheirActions}
+     * checks.
      */
     @Test
-    void order_coversEveryExpressionWithMoreThanOneOperand() throws Exception {
-        var outside = Map.of(
-                "Cond", "lazy: the condition, then one branch (Java's ?:)",
-                "Coalesce", "lazy: the default runs only on None (JavaEmitter's helper)",
-                "IfValue", "lazy: a branch runs only when its condition holds",
-                "CallJava", "not ported to the Aiken backend (refused by the gate)",
-                "BigOp", "not ported to the Aiken backend (refused by the gate)",
-                "Hof", "one operand: the lambda is a value, its body runs per element in both",
-                "MapHof", "one operand: the lambda is a value, its body runs per entry in both");
+    void everyFamily_isRunByItsDesignatedAction() throws Exception {
+        var irs = irs(OPS);
+        for (Site site : SITES) {
+            var m = method(irs.get(site.contract()), site.action());
+            assertTrue(m != null, site.contract() + " has no action " + site.action() + " for " + site.family());
+            assertTrue(holds(m.get("body"), site, false), site.contract() + "." + site.action() + " runs no " + site.family()
+                    + " with operands failing on a, then b");
+        }
         var many = new TreeSet<String>();
         for (Class<?> c : Class.forName("org.julclang.state.dsl.v2.Ir$Expr").getPermittedSubclasses()) {
             int operands = 0;
@@ -313,15 +448,40 @@ class AikenOperandOrderDifferentialTest {
         }
         assertTrue(many.containsAll(Set.of("Arith", "Compare", "Equals", "Logic", "Concat", "Contains", "Fold", "MapOp", "MapFold",
                 "ListArg", "ListLit", "LedgerOp", "CallStd", "Prelude", "CallFn", "New", "Variant", "Range")), many.toString());
-        String ir = org.julclang.state.dsl.v2.JscV2.lower(order(), "Order.jsc").irJson();
-        Set<String> used = new TreeSet<>();
-        var m = Pattern.compile("\"node\":\\s*\"([A-Za-z]+)\"").matcher(ir);
-        while (m.find()) used.add(m.group(1));
+        var placed = new TreeSet<String>();
+        for (Site site : SITES) placed.add(site.kind());
+        placed.addAll(OUTSIDE.keySet());
         var missing = new TreeSet<>(many);
-        missing.removeAll(used);
-        missing.removeAll(outside.keySet());
-        assertEquals(Set.of(), missing, "an expression with more than one operand that Order does not run: " + many + " used " + used);
-        assertTrue(used.contains("Range") && used.contains("ListLit") && used.contains("Variant"), used.toString());
+        missing.removeAll(placed);
+        assertEquals(Set.of(), missing, "an expression record with more than one operand that no designated action runs");
+    }
+
+    /** Codex's data case for C40: Order without eleven of its actions no longer satisfies the designated sites. */
+    @Test
+    void sites_failWithoutTheirActions() throws Exception {
+        var removed = Set.of("fields", "items", "spread", "put", "call", "ilt", "ile", "igt", "ige", "blt", "ble");
+        var irs = irs(OPS.stream().filter(op -> !removed.contains(op.name())).toList());
+        var unmet = new TreeSet<String>();
+        for (Site site : SITES) {
+            var m = method(irs.get(site.contract()), site.action());
+            if (m == null || !holds(m.get("body"), site, false)) unmet.add(site.action());
+        }
+        assertEquals(removed, unmet);
+        // A rewritten action is caught too: ilt with its operands swapped runs r before l.
+        var swapped = new ArrayList<>(OPS);
+        swapped.replaceAll(op -> op.name().equals("ilt") ? new Op("ilt", "ri(b, 0) < li(a, 1)") : op);
+        var m = method(irs(swapped).get("Order"), "ilt");
+        assertFalse(holds(m.get("body"), Site.of("ilt", "Compare", "op", "<"), false));
+    }
+
+    /** Order (from {@code ops}) and Effects, each lowered to its IR. */
+    static Map<String, String> irs(List<Op> ops) {
+        var modules = new java.util.HashMap<String, String>();
+        modules.put("t/dsl/Jar.jsc", JAR);
+        modules.put("t/dsl/Effects.jsc", effects());
+        return Map.of("Order", org.julclang.state.dsl.v2.JscV2.lower(order(ops), "Order.jsc").irJson(),
+                "Effects", org.julclang.state.dsl.v2.JscV2.lower(effects(), "Effects.jsc", "t/dsl/Effects.jsc",
+                        org.julclang.state.dsl.v2.JscModules.of(modules)).irJson());
     }
 
     /** Effects's params: the Jar instance. */

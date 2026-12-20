@@ -253,7 +253,7 @@ class AikenToolchainPhasesTest {
         for (Toolchain.Result r : new Toolchain.Result[]{Toolchain.build(Map.of(file, marked), Map.of()), AikenToolchain.build(Map.of(file, marked), Map.of()).result()}) {
             assertFalse(r.ok(), r.diagnostics().toString());
             assertTrue(r.validators().isEmpty(), r.validators().toString());
-            assertTrue(r.diagnostics().stream().anyMatch(d -> "JSC1405".equals(d.code()) && d.message().contains("a plain validator (@WithdrawValidator)")),
+            assertTrue(r.diagnostics().stream().anyMatch(d -> "JSC1405".equals(d.code()) && d.message().contains("carries @OnchainBinding, which only a @StateContract that is neither a validator nor an on-chain library may carry")),
                     r.diagnostics().toString());
         }
         String note = "package org.julclang.state.examples.dsl;\n\n@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \""
@@ -261,7 +261,7 @@ class AikenToolchainPhasesTest {
         for (Toolchain.Result r : new Toolchain.Result[]{Toolchain.build(Map.of(PKG + "Note.java", note), Map.of()),
                 AikenToolchain.build(Map.of(PKG + "Note.java", note), Map.of()).result()}) {
             assertFalse(r.ok(), r.diagnostics().toString());
-            assertTrue(r.diagnostics().stream().anyMatch(d -> "JSC1405".equals(d.code()) && d.message().contains("not a @StateContract")),
+            assertTrue(r.diagnostics().stream().anyMatch(d -> "JSC1405".equals(d.code()) && d.message().contains("carries @OnchainBinding, which only a @StateContract that is neither a validator nor an on-chain library may carry")),
                     r.diagnostics().toString());
         }
     }
@@ -418,6 +418,10 @@ class AikenToolchainPhasesTest {
         assertTrue(ok.result().ok(), ok.result().diagnostics().toString());
         assertFalse(ok.resources().isEmpty());
         String ownHash = ok.result().contracts().get(0).scriptHash();
+        // #230 r6 (item 1): the script's pin is handed off with it, naming its hash.
+        assertEquals(java.util.Set.of(PKG + "Counter2ValidatorAiken.java"), ok.sources().keySet());
+        assertTrue(ok.sources().get(PKG + "Counter2ValidatorAiken.java").contains("public static final String SCRIPT_HASH = \"" + ownHash + "\";"),
+                ok.sources().toString());
 
         // Codex's mixed input: Counter2 with another guard (by > 1000: the same name, the same wire types). Its phase one
         // with the original's compiled result, and the original with the edited one's: refused, nothing attached.
@@ -559,6 +563,7 @@ class AikenToolchainPhasesTest {
     static void assertMismatch(AikenToolchain.Attached a, String fragment) {
         assertFalse(a.result().ok());
         assertTrue(a.resources().isEmpty(), "no resources from a result of another build");
+        assertTrue(a.sources().isEmpty(), "no pin from a result of another build");
         var d = a.result().diagnostics().stream().filter(x -> AikenException.BUILD.equals(x.code())).findFirst()
                 .orElseThrow(() -> new AssertionError("no JSC1404: " + a.result().diagnostics()));
         assertTrue(d.message().contains(fragment), d.message());

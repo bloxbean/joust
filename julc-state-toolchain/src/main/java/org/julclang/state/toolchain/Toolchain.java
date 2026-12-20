@@ -151,6 +151,14 @@ public final class Toolchain {
          * manifest, written over the script once it is known.
          */
         void pending(JoustGenerators.Generated g, java.util.function.Function<String, String> manifest);
+
+        /**
+         * Whether this backend builds a contract marked {@code @OnchainBinding} (only the Aiken backend's); a JuLC build
+         * refuses every marked type before dispatch.
+         */
+        default boolean buildsMarked() {
+            return false;
+        }
     }
 
     /**
@@ -698,19 +706,14 @@ public final class Toolchain {
             }
             if (!attribution.result().isAccepted() || attribution.trees() == null) return false;
             var env = new AttributedEnvironment(attribution.elements(), attribution.types(), attribution.trees(), options, diagnostics);
-            // ADR-0026 D3a (r9): a class marked @OnchainBinding is built only by the Aiken backend (AikenToolchain's
-            // onchain): the JuLC onchain refuses a marked contract (JULC.generate), a marked plain validator or non-contract
-            // is refused before dispatch (#230 r5 D18), and so is every class JuLC would compile that refers to a marked
-            // contract (D16), each as a JSC1405 diagnostic.
-            var marked = new ArrayList<TypeElement>();
-            for (CompilationUnitTree unit : attribution.roots()) {
-                for (Tree decl : unit.getTypeDecls()) {
-                    if (decl instanceof ClassTree && attribution.trees().getElement(new TreePath(new TreePath(unit), decl)) instanceof TypeElement t
-                            && OnchainBindings.read(t).present()) {
-                        marked.add(t);
-                    }
-                }
-            }
+            // ADR-0026 D3a (r9): a class marked @OnchainBinding is built only by the Aiken backend (AikenToolchain's onchain),
+            // so in a JuLC build every marked type is refused before any dispatch. In either build, a misplaced mark is
+            // refused: one on a plain validator, an on-chain library or a class that is not a @StateContract (#230 r5 D18,
+            // D23). So is every class JuLC would compile whose resolved references reach a marked type, through the library
+            // pool too (the dependency closure: r6 D22, D23, D25, D26), and every @StateContract that is not top-level
+            // (reviews C23, C30 on #242). Each is a JSC1405 diagnostic, given before any validator or transition program is
+            // compiled.
+            int before = diagnostics.size();
             for (CompilationUnitTree unit : attribution.roots()) {
                 // A @StateContract on a type that is not top-level (a member, a local class in a method) is refused, as the
                 // processor's ContractReader refuses it, never left out of a build that then succeeds (reviews C23, C30).
@@ -718,25 +721,31 @@ public final class Toolchain {
                 for (Tree decl : unit.getTypeDecls()) {
                     if (!(decl instanceof ClassTree)) continue;
                     var element = attribution.trees().getElement(new TreePath(new TreePath(unit), decl));
-                    // ADR-0026 D3a (M1 round 6, D18): a class annotated @OnchainBinding is checked before the plain
-                    // validators are dispatched: only a @StateContract, built by the chosen backend, may carry the mark; a
-                    // plain validator (or any other class) that carries it is refused, never compiled by JuLC.
-                    if (element instanceof TypeElement markedType && org.julclang.state.processor.OnchainBindings.read(markedType).present()
-                            && (validatorPurpose(markedType) != null || !isStateContract(markedType))) {
-                        env.report(env.diagnostic(Severity.ERROR, markedType.getQualifiedName() + " is annotated @OnchainBinding, but it is "
-                                + (validatorPurpose(markedType) != null ? "a plain validator (@" + validatorAnnotation(markedType) + ")" : "not a @StateContract")
-                                + ": the mark belongs only on a contract generateJsc lowered for the Aiken backend, and JuLC never builds"
-                                + " a marked class", markedType, "joust", BINDING));
-                        continue;
-                    }
-                    if (element instanceof TypeElement type && !marked.isEmpty() && OnchainBindings.julcCompiles(type)) {
-                        var refs = OnchainBindings.references(unit, marked);
-                        if (!refs.isEmpty()) {
-                            diagnostics.add(new Diagnostic(Severity.ERROR, OnchainBindings.referenceMessage(type, refs),
-                                    unit.getSourceFile().getName(), line(attribution.trees(), unit, decl), -1, "joust", "JSC1405"));
-                            continue;
+                    if (element instanceof TypeElement type && OnchainBindings.read(type).present()) {
+                        String message = OnchainBindings.misplaced(type) ? OnchainBindings.misplacedMessage(type)
+                                : onchain.buildsMarked() ? null
+                                : "error[JSC1405]: " + type.getQualifiedName() + " is annotated @OnchainBinding: it was lowered for the"
+                                + " Aiken backend (ADR-0026 D3a), and this build compiles validators with JuLC; build it with onchain ="
+                                + " aiken, or regenerate its Java with onchain = julc";
+                        if (message != null) {
+                            diagnostics.add(new Diagnostic(Severity.ERROR, message, unit.getSourceFile().getName(),
+                                    line(attribution.trees(), unit, decl), -1, "joust", "JSC1405"));
                         }
                     }
+                    if (element instanceof TypeElement type && OnchainBindings.julcCompiles(type)) {
+                        var chains = OnchainBindings.reach(attribution.trees(), type);
+                        if (!chains.isEmpty()) {
+                            diagnostics.add(new Diagnostic(Severity.ERROR, OnchainBindings.reachMessage(type, chains),
+                                    unit.getSourceFile().getName(), line(attribution.trees(), unit, decl), -1, "joust", "JSC1405"));
+                        }
+                    }
+                }
+            }
+            if (diagnostics.size() > before) return false;
+            for (CompilationUnitTree unit : attribution.roots()) {
+                for (Tree decl : unit.getTypeDecls()) {
+                    if (!(decl instanceof ClassTree)) continue;
+                    var element = attribution.trees().getElement(new TreePath(new TreePath(unit), decl));
                     if (element instanceof TypeElement type && validatorPurpose(type) != null) {
                         String qualified = type.getQualifiedName().toString();
                         try {
@@ -911,17 +920,6 @@ public final class Toolchain {
             String n = ((TypeElement) a.getAnnotationType().asElement()).getQualifiedName().toString();
             if (n.startsWith(VALIDATOR_PACKAGE) && VALIDATORS.containsKey(n.substring(VALIDATOR_PACKAGE.length()))) {
                 return VALIDATORS.get(n.substring(VALIDATOR_PACKAGE.length()));
-            }
-        }
-        return null;
-    }
-
-    /** The simple name of {@code type}'s plain-validator annotation, or null. */
-    private static String validatorAnnotation(TypeElement type) {
-        for (var a : type.getAnnotationMirrors()) {
-            String n = ((TypeElement) a.getAnnotationType().asElement()).getQualifiedName().toString();
-            if (n.startsWith(VALIDATOR_PACKAGE) && VALIDATORS.containsKey(n.substring(VALIDATOR_PACKAGE.length()))) {
-                return n.substring(VALIDATOR_PACKAGE.length());
             }
         }
         return null;

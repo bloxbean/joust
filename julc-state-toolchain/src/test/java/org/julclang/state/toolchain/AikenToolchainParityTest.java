@@ -114,6 +114,23 @@ class AikenToolchainParityTest {
                 problems.add(path + ": " + e);
             }
         });
+        // #230 r6 (item 1): each script's pin <Holder>Aiken, the same source the processor wrote beside the Gradle build's
+        // holder (its generated sources: build/generated/sources/annotationProcessor/java/main), naming the script's hash.
+        Path generatedSources = gradle.resolve("../../../generated/sources/annotationProcessor/java/main").normalize();
+        assertEquals(attached.result().contracts().size(), attached.sources().size(), "one pin per contract: " + attached.sources().keySet());
+        attached.sources().forEach((path, text) -> {
+            try {
+                if (!Files.readString(generatedSources.resolve(path)).equals(text)) problems.add(path + " differs from the processor's pin");
+            } catch (Exception e) {
+                problems.add(path + ": " + e);
+            }
+            if (!Files.isRegularFile(gradle.resolve(path.replaceFirst("\\.java$", ".class")))) problems.add(path + ": not compiled by the Gradle build");
+        });
+        for (Toolchain.Contract c : attached.result().contracts()) {
+            String pin = attached.sources().get((c.packageName() + "." + c.validatorName()).replace('.', '/') + "Aiken.java");
+            String expectHash = BuildRecord.parse(Files.readString(gradle.resolve("META-INF/joust/onchain/" + c.packageName() + "." + c.name() + ".json"))).scriptHash();
+            if (pin == null || !pin.contains("SCRIPT_HASH = \"" + expectHash + "\";")) problems.add(c.name() + ": no pin naming " + expectHash);
+        }
         for (Toolchain.Contract c : attached.result().contracts()) {
             String fq = c.packageName() + "." + c.name();
             String record = Files.readString(gradle.resolve("META-INF/joust/onchain/" + fq + ".json"));
@@ -128,7 +145,8 @@ class AikenToolchainParityTest {
         }
         assertEquals(List.of(), problems);
         System.out.println("[M2c toolchain] " + attached.result().contracts().size() + " contracts (trace level " + levels.first() + "): "
-                + attached.resources().size() + " hand-off files and build records byte-identical to examples:dsl-aiken's");
+                + attached.resources().size() + " hand-off files and build records, and " + attached.sources().size()
+                + " pins, byte-identical to examples:dsl-aiken's");
     }
 
     /**

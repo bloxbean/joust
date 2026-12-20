@@ -60,7 +60,7 @@ class AikenPlainPathEvaluationTest {
     static void build() throws Exception {
         var built = AikenBackendEndToEndTest.build("board", true);
         assertTrue(built.result().success(), built.result().errors().toString());
-        aiken = AikenEvaluationOrderTest.load(built.result().out(), "t.aiken.BoardValidator");
+        aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.BoardValidator");
         String java = AikenTestSupport.marked(AikenTestSupport.resource("aiken/board/Board.java.txt"), null);
         var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Board.java", java)), List.of("-Ajoust.traces=true"),
                 List.of(new JoustProcessor(), new JulcAnnotationProcessor()));

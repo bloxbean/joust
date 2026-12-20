@@ -50,7 +50,7 @@ class AikenReadsEvaluationTest {
     static void build() throws Exception {
         var built = AikenBackendEndToEndTest.buildWith("reader", true, "feed");
         assertTrue(built.result().success(), built.result().errors().toString());
-        aiken = AikenEvaluationOrderTest.load(built.result().out(), "t.aiken.ReaderValidator");
+        aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.ReaderValidator");
         var sources = List.of(
                 AikenTestSupport.source("t/aiken/Reader.java", AikenTestSupport.marked(AikenTestSupport.resource("aiken/reader/Reader.java.txt"), null)),
                 AikenTestSupport.source("t/aiken/Feed.java", AikenTestSupport.marked(AikenTestSupport.resource("aiken/feed/Feed.java.txt"), null)));

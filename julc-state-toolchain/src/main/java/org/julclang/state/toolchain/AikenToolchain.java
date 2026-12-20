@@ -171,12 +171,20 @@ public final class AikenToolchain {
     /**
      * Phase two's result: the toolchain's result with the scripts attached, and the resources the processor writes into
      * {@code CLASS_OUTPUT} for them (the hand-off files {@code META-INF/plutus/…plutus.json} and the build records
-     * {@code META-INF/joust/onchain/<pkg>.<Name>.json}), path to text.
+     * {@code META-INF/joust/onchain/<pkg>.<Name>.json}), path to text; and the sources to compile with them, path to text:
+     * each script's pin {@code <pkg>/<Holder>Aiken.java} (#230 r6, item 1), written in the same step as the script, which
+     * the runtime requires before it loads an Aiken contract's script (the processor writes the same pin, from the shared
+     * {@link AikenContracts.Attached#pinSource}). A build with an error hands off neither.
      */
-    public record Attached(Toolchain.Result result, Map<String, String> resources) {
+    public record Attached(Toolchain.Result result, Map<String, String> resources, Map<String, String> sources) {
         public Attached {
             result = immutable(result);
             resources = java.util.Collections.unmodifiableMap(new TreeMap<>(resources));
+            sources = java.util.Collections.unmodifiableMap(new TreeMap<>(sources));
+        }
+
+        Attached(Toolchain.Result result) {
+            this(result, Map.of(), Map.of());
         }
     }
 
@@ -385,7 +393,7 @@ public final class AikenToolchain {
      */
     public static Attached attachScripts(Built built, Compiled compiled) {
         Toolchain.Result r = built.result();
-        if (!r.ok() || built.pending().isEmpty()) return new Attached(r, Map.of());
+        if (!r.ok() || built.pending().isEmpty()) return new Attached(r);
         String mismatch = null;
         if (compiled == null) {
             mismatch = "nothing was compiled";
@@ -406,6 +414,7 @@ public final class AikenToolchain {
         var contracts = new ArrayList<Toolchain.Contract>();
         var diagnostics = new ArrayList<>(r.diagnostics());
         var resources = new TreeMap<String, String>();
+        var sources = new TreeMap<String, String>();
         for (Toolchain.Contract c : r.contracts()) {
             Pending p = byFqcn.get(c.packageName().isEmpty() ? c.name() : c.packageName() + "." + c.name());
             if (p == null) {
@@ -420,6 +429,13 @@ public final class AikenToolchain {
                 contracts.add(c);
                 continue;
             }
+            try {
+                sources.put(a.pinClass().replace('.', '/') + ".java", a.pinSource());
+            } catch (IllegalStateException e) {
+                diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, e.getMessage(), p.jscFile(), 1, 1, "aiken", AikenException.BUILD));
+                contracts.add(c);
+                continue;
+            }
             resources.putAll(a.resources());
             String cborHex = a.handOff().cborHex();
             int size = a.handOff().sizeBytes();
@@ -430,8 +446,11 @@ public final class AikenToolchain {
             if (warning != null) diagnostics.add(warning);
         }
         boolean ok = diagnostics.stream().noneMatch(d -> d.severity() == Toolchain.Severity.ERROR);
-        if (!ok) resources.clear();   // fail closed: a build with an error hands nothing off
-        return new Attached(new Toolchain.Result(ok, contracts, r.validators(), diagnostics, r.generated(), r.libraries()), resources);
+        if (!ok) {   // fail closed: a build with an error hands nothing off
+            resources.clear();
+            sources.clear();
+        }
+        return new Attached(new Toolchain.Result(ok, contracts, r.validators(), diagnostics, r.generated(), r.libraries()), resources, sources);
     }
 
     /** D7: the size limits measure the script actually deployed, here the Aiken one (I9): JSC9015, or null under the limit. */
@@ -446,7 +465,7 @@ public final class AikenToolchain {
         Toolchain.Result r = built.result();
         var diagnostics = new ArrayList<>(r.diagnostics());
         diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, message, built.pending().get(0).jscFile(), 1, 1, "aiken", code));
-        return new Attached(new Toolchain.Result(false, r.contracts(), r.validators(), diagnostics, r.generated(), r.libraries()), Map.of());
+        return new Attached(new Toolchain.Result(false, r.contracts(), r.validators(), diagnostics, r.generated(), r.libraries()));
     }
 
     /**
@@ -455,7 +474,7 @@ public final class AikenToolchain {
      * Nothing to build: phase one's result, unchanged.
      */
     public static Attached compileAndAttach(Built built, AikenCompiler compiler, Path parent) {
-        if (!built.ok() || built.pending().isEmpty()) return new Attached(built.result(), Map.of());
+        if (!built.ok() || built.pending().isEmpty()) return new Attached(built.result());
         Compiled compiled;
         try {
             compiled = compile(built, compiler, java.util.Objects.requireNonNull(parent, "parent"));
@@ -535,6 +554,11 @@ public final class AikenToolchain {
         @Override
         public void pending(JoustGenerators.Generated g, Function<String, String> manifest) {
             manifests.put(g.packageName() + "." + g.contractName(), manifest);
+        }
+
+        @Override
+        public boolean buildsMarked() {
+            return true;   // its generate refuses a marked contract that is not verified (AikenContracts.verifyBinding)
         }
     }
 }

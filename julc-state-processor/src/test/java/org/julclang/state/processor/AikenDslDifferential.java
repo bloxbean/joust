@@ -85,7 +85,7 @@ final class AikenDslDifferential {
         for (String fqcn : validators) {
             String simple = fqcn.substring(fqcn.lastIndexOf('.') + 1);
             julc.put(simple, AikenEvaluationOrderTest.load(j.out(), fqcn + "Validator"));
-            aik.put(simple, AikenEvaluationOrderTest.load(a.out(), fqcn + "Validator"));
+            aik.put(simple, AikenEvaluationOrderTest.loadAiken(a.out(), fqcn + "Validator"));
         }
         return new Built(julc, aik, AikenTestSupport.irs(javaSources(javaJ)), work);
     }

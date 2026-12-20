@@ -35,7 +35,7 @@ class AikenRedeemerBoundaryTest {
     static void build() throws Exception {
         var built = AikenBackendEndToEndTest.build("bump", true);
         assertTrue(built.result().success(), built.result().errors().toString());
-        aiken = load(built.result().out());
+        aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.BumpValidator");
         String java = AikenTestSupport.marked(AikenTestSupport.resource("aiken/bump/Bump.java.txt"), null);
         // JuLC resolves explicit imports only (the fixture's wildcard serves the Aiken build).
         java = java.replace("import org.julclang.state.api.*;", "import org.julclang.state.api.Action;\n"
