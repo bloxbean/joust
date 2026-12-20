@@ -80,7 +80,7 @@ class AikenPurposesEvaluationTest {
                 // DEAD-tautology (a contract constant; JuLC computes the same): collect returns Sends.none() for 0 (the
                 // empty value on both sides) and Sends.of(payee, lovelace(amount)) otherwise, whose total is
                 // lovelace(amount) (boundary: withdraw_toThePayee_isAccepted's zero withdrawal).
-                "purpose:WITHDRAW: value.data(sent_v) == value.data(allocated_v__)"));
+                "purpose:WITHDRAW: ok__4"));
         AikenMutants.assertNoSurvivor(built, "Staked", true, AikenMutants.vectors(aiken), p -> true, listed);
         // datumFits' group (DEAD, F24): with the create's value computed without ctx.received (so it never fails), a state
         // over maxDatumBytes whose output holds min ADA is accepted; the validator refuses it (insertCoin).
@@ -97,7 +97,7 @@ class AikenPurposesEvaluationTest {
         AikenMutants.assertMaskBroken(built, "Staked", true, java.util.Set.of("mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)"),
                 lib, AikenMutants.inFn("open", "State { deposits: ctx.received }", "State { deposits: ctx.received + " + q + " }"),
                 List.of(new AikenMutants.Vector(PARAMS, createWith(true, thread(1), small, K1, ctxOf(K1, 0, 0, false)))));
-        AikenMutants.assertMaskBroken(built, "Staked", true, java.util.Set.of("purpose:WITHDRAW: value.data(sent_v) == value.data(allocated_v__)"),
+        AikenMutants.assertMaskBroken(built, "Staked", true, java.util.Set.of("purpose:WITHDRAW: ok__4"),
                 lib, AikenMutants.inFn("collect", "value: value.lovelace(amount)", "value: value.lovelace(amount - 1)"),
                 List.of(new AikenMutants.Vector(PARAMS, withdrawal(rewards(74, REWARDS), REWARDS, true, paid(PAYEE, REWARDS - 1),
                         registry(rewardRef(), 0)))));

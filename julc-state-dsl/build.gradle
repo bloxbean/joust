@@ -48,6 +48,8 @@ dependencies {
     testImplementation project(':julc-state-testkit')
     // ADR-0026 M3: julc-state-api's on-chain sources, so JuLC's testkit (JulcEval) compiles a .jsc's Java lowering and
     // runs its transitions on raw data, the reference for the same contract's datums (JscV2AikenM3RawDataTest).
+    // Review r7 on #238 (C19): JOUST's on-chain API sources, as JuLC library sources, so that JscV2AikenEnumCheckTest can
+    // compile the Java lowering's init with JuLC beside the Aiken init.
     testRuntimeOnly project(path: ':julc-state-api', configuration: 'onchainSources')
 }
 apply from: rootProject.file('gradle/jazzer-fuzz.gradle')

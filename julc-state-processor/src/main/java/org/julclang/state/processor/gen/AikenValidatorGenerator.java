@@ -1218,7 +1218,7 @@ public final class AikenValidatorGenerator {
         String arm = "purpose:" + pr.kind();
         String id = ch.id();
         if (id.equals("check:quorum") && pr.quorumKeys() != null) {
-            a.conj(ch, "auth.quorum_of(self, " + path(arm, id, pr.quorumKeys()) + ", " + path(arm, id, pr.quorumThreshold()) + ")", false);
+            a.conj(ch, "auth.quorum_of(self, " + path(arm, id, pr.quorumKeys()) + ", " + path(arm, id, pr.quorumThreshold()) + ")", true);
             return true;
         }
         if (id.startsWith("check:authorized_")) {
@@ -1247,11 +1247,11 @@ public final class AikenValidatorGenerator {
             String id = ch.id();
             switch (id) {
                 case "purpose:withdraw" -> a.covered(id);
-                case "check:marked" -> a.conj(ch, "r.marker == 74", false);
+                case "check:marked" -> a.conj(ch, "r.marker == 74", true);
                 case "check:amountOk" -> {
                     // The ledger requires the whole balance; the redeemer states it exactly (I37).
                     a.stmts.add("expect Some(balance) = pairs.get_first(self.withdrawals, account)");
-                    a.conj(ch, "r.amount == balance", false);
+                    a.conj(ch, "r.amount == balance", true);
                 }
                 case "check:ctxOk" -> {
                     if (!pr.hasCtx()) throw noTwin(arm, id);
@@ -1266,7 +1266,7 @@ public final class AikenValidatorGenerator {
                     // Fully allocated, lovelace only (I37). F24: JuLC's `allocated` is a statement, and its lovelaceValue(amount)
                     // fails at |amount| >= 2^127 before the conjunction: bound here, after the sends' total, as JuLC computes it.
                     a.bind("allocated_v__", "Value", "value.lovelace(r.amount)");
-                    a.conj(ch, "value.data(sent_v) == value.data(allocated_v__)", false);
+                    a.conj(ch, "value.data(sent_v) == value.data(allocated_v__)", true);
                 }
                 case "check:sent" -> a.conj(ch, "effects.sends_claimed(self, purposes.reward_ref(policy), sends, sent_each, "
                         + k("output_verifier") + ")", true);
@@ -1324,7 +1324,7 @@ public final class AikenValidatorGenerator {
                 case "check:any" -> {
                     // Exactly this voter's votes; every one must be allowed (fails if there are none).
                     a.stmts.add("expect Some(mine) = pairs.get_first(self.votes, voter)");
-                    a.conj(ch, "mine != []", false);
+                    a.conj(ch, "mine != []", true);
                 }
                 // JuLC: for (var id : mine.keys()) all = all && T(params, voter, id, mine.get(id)). The vote is the first
                 // entry of the id (JulcMap.get, EqualsData on the key), so duplicate ids see the first vote (review C11 on
@@ -1646,7 +1646,7 @@ public final class AikenValidatorGenerator {
                     case "accepted" -> {
                         if (!init.resultAccepted() || !offers) throw noTwin(CREATE, id);
                         a.bind("accepted_v", "Value", "effects.method_value(result.accepted, policy, 1)");
-                        a.conj(ch, "value.data(accepted_v) == value.data(offered_in)", false);
+                        a.conj(ch, "value.data(accepted_v) == value.data(offered_in)", true);
                         continue;
                     }
                     case "datum" -> {
@@ -1669,7 +1669,7 @@ public final class AikenValidatorGenerator {
                             // F24: JuLC computes `expected` as a statement before its conjunction, and insertCoin fails at
                             // |quantity| >= 2^127 (ctx.received is the redeemer's): bound and forced here, at its record position.
                             a.bind("expected__", "Value", "value.insert_coin_unchecked(policy, id, 1, " + in + ")");
-                            a.conjLast(ch, "effects.holds_exactly(output.value, expected__)", false);
+                            a.conjLast(ch, "effects.holds_exactly(output.value, expected__)", true);
                             continue;
                         }
                         if (id.equals("true") || id.startsWith("exactValue:")) throw noTwin(CREATE, id);
@@ -1764,7 +1764,11 @@ public final class AikenValidatorGenerator {
                     }
                 }
             }
-            if (twin != null) a.conj(ch, twin, strict);
+            // JuLC's create computes every check as a local, in its recorded order, before its conjunction (seedSpent,
+            // mintOk, shapeOk, ctxOk, the initializer, datumOk, valueOk, ...): every conjunct is bound and forced at its
+            // position (I8; m1c's Arm.conj; review r7 on #238 C20: a shape that cannot be read fails before the
+            // initializer, untraced, as JuLC's does).
+            if (twin != null) a.conj(ch, twin, true);
         }
         return "CreateInstance { " + String.join(", ", pattern) + " } -> {\n" + indent(a.body(), 2) + "}\n";
     }
@@ -1837,11 +1841,12 @@ public final class AikenValidatorGenerator {
                     invariants.add(ch);
                 }
             }
-            if (twin != null) a.conj(ch, twin, strict);
+            // JuLC's createObject computes every check as a local, in its recorded order (review r7 on #238, C20): forced here.
+            if (twin != null) a.conj(ch, twin, true);
         }
         for (var ch : invariants) {
             if (ch.id().startsWith("invariant:")) a.conjLast(ch, invariant(arm, ch.id(), "made"), true);
-            else a.conjLast(ch, ownedQuorumShape(arm, ch.id(), c.ownedOf(t), "made"), false);
+            else a.conjLast(ch, ownedQuorumShape(arm, ch.id(), c.ownedOf(t), "made"), true);
         }
         return initCtor(t) + " { " + String.join(", ", pattern) + " } -> {\n" + indent(a.body(), 2) + "}\n";
     }
@@ -1882,9 +1887,9 @@ public final class AikenValidatorGenerator {
             return ch;
         };
         a.bind("id", null, "objects.object_id(seed)");
-        a.conj(take.apply("check:seedSpent"), "instance.seed_consumed(self.inputs, seed)", false);
-        a.conj(take.apply("check:mintOk"), "instance.mints_exactly_one(self.mint, policy, id)", false);
-        a.conj(take.apply("check:underInstance"), "builtin.length_of_bytearray(r__instance) == 32", false);
+        a.conj(take.apply("check:seedSpent"), "instance.seed_consumed(self.inputs, seed)", true);
+        a.conj(take.apply("check:mintOk"), "instance.mints_exactly_one(self.mint, policy, id)", true);
+        a.conj(take.apply("check:underInstance"), "builtin.length_of_bytearray(r__instance) == 32", true);
         a.stmts.add(sharedStatement(t));
         a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
         a.conj(take.apply("check:shapeOk"), "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf())
@@ -1914,12 +1919,12 @@ public final class AikenValidatorGenerator {
             if (!offers) throw noTwin(arm, "accepted");
             var ch = take.apply("accepted");
             a.bind("accepted_v", "Value", "effects.method_value(result.accepted, policy, 1)");
-            a.conj(ch, "value.data(accepted_v) == value.data(offered_in)", false);
+            a.conj(ch, "value.data(accepted_v) == value.data(offered_in)", true);
         }
         for (String id : ownedOutputCore(c, t.ownedType())) {
             var ch = take.apply(id);
             if (id.startsWith("invariant:")) a.conj(ch, invariant(arm, id, "made"), true);
-            else a.conj(ch, ownedQuorumShape(arm, id, c.ownedOf(t), "made"), false);
+            else a.conj(ch, ownedQuorumShape(arm, id, c.ownedOf(t), "made"), true);
         }
         a.stmts.add("let held: Data = " + holdingOf(t, "r__instance", "made"));
         // As JuLC's OutputLib.getInlineDatum: an output without an inline datum fails rather than answering False.
@@ -1930,7 +1935,7 @@ public final class AikenValidatorGenerator {
         String in = t.resultAccepted() ? "value.union_value_unchecked(value.lovelace(" + l + "), accepted_v)" : "value.lovelace(" + l + ")";
         // F24: JuLC's `expected` is a statement before its conjunction (insertCoin fails at |quantity| >= 2^127): bound here.
         a.bind("expected__", "Value", "value.insert_coin_unchecked(policy, id, 1, " + in + ")");
-        a.conj(take.apply("check:valueOk"), "effects.holds_exactly(output.value, expected__)", false);
+        a.conj(take.apply("check:valueOk"), "effects.holds_exactly(output.value, expected__)", true);
         for (String id : recorded.keySet()) if (!handled.contains(id)) throw noTwin(arm, id);
         return initCtor(t) + " { " + String.join(", ", pattern) + " } -> {\n" + indent(a.body(), 2) + "}\n";
     }
@@ -1981,8 +1986,8 @@ public final class AikenValidatorGenerator {
         // As JuLC's Builtins.constrTag: data that is not a constructor fails rather than answering False.
         a.conj(recordedCheck(ADOPT, "check:shapeOk"), "builtin.fst_pair(builtin.un_constr_data(prior_data__)) == 0 && purposes.field_count("
                 + "prior_data__) == " + old.fields(), true);
-        a.conj(recordedCheck(ADOPT, "check:priorBurned"), "instance.ledger_quantity(self.mint, previous__, prior_id__) == -1", false);
-        a.conj(recordedCheck(ADOPT, "check:mintOk"), "instance.mints_exactly_one(self.mint, policy, id)", false);
+        a.conj(recordedCheck(ADOPT, "check:priorBurned"), "instance.ledger_quantity(self.mint, previous__, prior_id__) == -1", true);
+        a.conj(recordedCheck(ADOPT, "check:mintOk"), "instance.mints_exactly_one(self.mint, policy, id)", true);
         a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
         a.conj(recordedCheck(ADOPT, "check:addressOk"), "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf())
                 + ") && instance.has_no_reference_script(output)", true);
@@ -1996,15 +2001,15 @@ public final class AikenValidatorGenerator {
                 + k("max_datum_bytes") + ")", true);
         a.stmts.add("let lovelace__ = instance.ledger_lovelace(prior_out__.value)");
         a.conj(recordedCheck(ADOPT, "check:valueOk"), "lovelace__ >= " + k("min_ada") + " && instance.exact_value(output.value, policy, id,"
-                + " lovelace__)", false);
+                + " lovelace__)", true);
         for (String id : outputCore(c)) {
             if (id.startsWith("invariant:")) a.conj(recordedCheck(ADOPT, id), invariant(ADOPT, id, "initial"), true);
-            else a.conj(recordedCheck(ADOPT, id), quorumShape(ADOPT, id, "initial"), false);
+            else a.conj(recordedCheck(ADOPT, id), quorumShape(ADOPT, id, "initial"), true);
         }
         for (String pair : paramsQuorums(c)) {
             String id = "paramsQuorum:" + pair;
             String[] kt = pair.split(",", -1);
-            a.conj(recordedCheck(ADOPT, id), "auth.quorum_well_formed(" + path(ADOPT, id, kt[0]) + ", " + path(ADOPT, id, kt[1]) + ")", false);
+            a.conj(recordedCheck(ADOPT, id), "auth.quorum_well_formed(" + path(ADOPT, id, kt[0]) + ", " + path(ADOPT, id, kt[1]) + ")", true);
         }
         return "Adopt { " + String.join(", ", pattern) + " } -> {\n" + indent(a.body(), 2) + "}\n";
     }
@@ -2081,7 +2086,7 @@ public final class AikenValidatorGenerator {
             // I53: the key is a 28-byte key hash that signed the insert.
             String key = "made." + b.field(ownedType(o), k.keyField());
             a.conj(recordedCheck(arm, "check:keySigned"), "builtin.length_of_bytearray(" + key + ") == 28 && context.signed_by(self, " + key
-                    + ")", false);
+                    + ")", true);
         }
         ownedOutputs(a, arm, o, "made");
         return initCtor(t) + " { " + String.join(", ", pattern) + " } -> {\n" + indent(a.body(), 2) + "}\n";
@@ -2091,7 +2096,7 @@ public final class AikenValidatorGenerator {
     private void ownedOutputs(Arm a, String arm, ContractIR.OwnedIR o, String subject) {
         for (String id : ownedOutputCore(c, o.type())) {
             if (id.startsWith("invariant:")) a.conj(recordedCheck(arm, id), invariant(arm, id, subject), true);
-            else a.conj(recordedCheck(arm, id), ownedQuorumShape(arm, id, o, subject), false);
+            else a.conj(recordedCheck(arm, id), ownedQuorumShape(arm, id, o, subject), true);
         }
     }
 
@@ -2119,7 +2124,7 @@ public final class AikenValidatorGenerator {
         }
         a.covered("remove");
         String staked = bool(c.stakeSelf());
-        a.conj(recordedCheck(arm, "check:distinct"), "anchor != removed", false);
+        a.conj(recordedCheck(arm, "check:distinct"), "anchor != removed", true);
         a.bind("prev", null, "purposes.spent_output(self.inputs, anchor)");
         a.bind("gone", null, "purposes.spent_output(self.inputs, removed)");
         a.bind("pd", "Data", "instance.inline_datum(prev)");
@@ -2136,10 +2141,10 @@ public final class AikenValidatorGenerator {
                 + staked + ")");
         a.conj(recordedCheck(arm, "check:adjacent"), "builtin.un_b_data(keyed.field_at(pd, 1)) == removed_key", true);
         a.bind("upper", null, "keyed.link_upper(self.validity_range, pd, " + k.cooldownMs() + ", " + k.windowMs() + ")");
-        a.conj(recordedCheck(arm, "check:burnOk"), "keyed.mints_exactly(self.mint, policy, removed_tok, -1)", false);
+        a.conj(recordedCheck(arm, "check:burnOk"), "keyed.mints_exactly(self.mint, policy, removed_tok, -1)", true);
         a.conj(recordedCheck(arm, "check:relinkOk"), "keyed.relinked(self, policy, prev, pd, prev_tok, builtin.un_b_data(keyed.field_at(nd, 1)),"
                 + " upper)", true);
-        a.conj(recordedCheck(arm, "check:burned"), "keyed.no_output_with(self.outputs, policy, removed_tok)", false);
+        a.conj(recordedCheck(arm, "check:burned"), "keyed.no_output_with(self.outputs, policy, removed_tok)", true);
         return "Remove_" + o.simple() + " { anchor, removed } -> {\n" + indent(a.body(), 2) + "}\n";
     }
 
@@ -2166,13 +2171,13 @@ public final class AikenValidatorGenerator {
         for (String id : List.of("ownInput", "instanceId", "kind:node:" + o.simple(), "inlineDatum")) a.covered(id);
         for (var rd : t.reads()) a.stmt("reads:" + rd.name(), readStmt(t, arm, "reads:" + rd.name()));
         for (String f : t.signedBy()) {
-            a.conj(recordedCheck(arm, "signed:" + f), "context.signed_by(self, current." + subjectField(t, f) + ")", false);
+            a.conj(recordedCheck(arm, "signed:" + f), "context.signed_by(self, current." + subjectField(t, f) + ")", true);
         }
         for (String f : t.validAfter()) {
-            a.conj(recordedCheck(arm, "after:" + f), "context.starts_at_or_after(self.validity_range, current." + subjectField(t, f) + ")", false);
+            a.conj(recordedCheck(arm, "after:" + f), "context.starts_at_or_after(self.validity_range, current." + subjectField(t, f) + ")", true);
         }
         for (String f : t.validBefore()) {
-            a.conj(recordedCheck(arm, "before:" + f), "context.ends_at_or_before(self.validity_range, current." + subjectField(t, f) + ")", false);
+            a.conj(recordedCheck(arm, "before:" + f), "context.ends_at_or_before(self.validity_range, current." + subjectField(t, f) + ")", true);
         }
         String received = t.hasCtx() ? " + ctx.received" : "";
         if (t.hasCtx()) {
@@ -2182,7 +2187,7 @@ public final class AikenValidatorGenerator {
         if (t.quorumKeys() != null) {
             String id = "quorum:" + t.quorumKeys();
             a.conj(recordedCheck(arm, id), "auth.quorum_of(self, " + subjectPath(t, arm, id, t.quorumKeys()) + ", "
-                    + subjectPath(t, arm, id, t.quorumThreshold()) + ")", false);
+                    + subjectPath(t, arm, id, t.quorumThreshold()) + ")", true);
         }
         for (String f : t.authorizedBy()) {
             String id = "authorized:" + f;
@@ -2208,7 +2213,7 @@ public final class AikenValidatorGenerator {
                 used.add("j__keyed_continues");
                 a.conj(recordedCheck(arm, "check:continues"), "j__keyed_continues(" + node + ", next, " + zeros(o) + ", " + lovelace + ")", true);
                 if (t.returns() == TransitionIR.Returns.RESULT) {
-                    a.conj(recordedCheck(arm, "check:paid"), "payout.paid(self.outputs, own_ref, payouts)", false);
+                    a.conj(recordedCheck(arm, "check:paid"), "payout.paid(self.outputs, own_ref, payouts)", true);
                 }
                 ownedOutputs(a, arm, o, "next");
             }
@@ -2221,22 +2226,22 @@ public final class AikenValidatorGenerator {
                 }
                 if (t.retire()) {
                     // I55: everything but the deposit is paid out; the node stays, retired, with its token and deposit.
-                    a.conj(recordedCheck(arm, "check:allocated"), "payout.total(payouts) == " + in + " - " + k("min_ada"), false);
-                    a.conj(recordedCheck(arm, "check:paid"), "payout.paid(self.outputs, own_ref, payouts)", false);
+                    a.conj(recordedCheck(arm, "check:allocated"), "payout.total(payouts) == " + in + " - " + k("min_ada"), true);
+                    a.conj(recordedCheck(arm, "check:paid"), "payout.paid(self.outputs, own_ref, payouts)", true);
                     used.add("j__retires");
                     a.conj(recordedCheck(arm, "check:continues"), "j__retires(" + node + ")", true);
                 } else {
-                    a.conj(recordedCheck(arm, "check:bound"), "keyed.key_bound(id, " + typeId(o) + ", held, " + k.keyIndex() + ")", false);
-                    a.conj(recordedCheck(arm, "check:allocated"), "payout.total(payouts) == " + in + received, false);
-                    a.conj(recordedCheck(arm, "check:burned"), "instance.ledger_quantity(self.mint, policy, id) == -1", false);
-                    a.conj(recordedCheck(arm, "check:paid"), "payout.paid(self.outputs, own_ref, payouts)", false);
+                    a.conj(recordedCheck(arm, "check:bound"), "keyed.key_bound(id, " + typeId(o) + ", held, " + k.keyIndex() + ")", true);
+                    a.conj(recordedCheck(arm, "check:allocated"), "payout.total(payouts) == " + in + received, true);
+                    a.conj(recordedCheck(arm, "check:burned"), "instance.ledger_quantity(self.mint, policy, id) == -1", true);
+                    a.conj(recordedCheck(arm, "check:paid"), "payout.paid(self.outputs, own_ref, payouts)", true);
                     // I49: only Remove_T naming this input burns it; fails when the transaction runs no mint of the policy.
                     a.conj(recordedCheck(arm, "check:viaRemove"), "keyed.removed_by(self, policy, " + lifecycleTag("Remove_" + o.simple())
                             + ", own_ref)", true);
                 }
             }
         }
-        if (t.resultEvents()) a.conj(recordedCheck(arm, "events"), "r__events == result.events", false);
+        if (t.resultEvents()) a.conj(recordedCheck(arm, "events"), "r__events == result.events", true);
         return new SpendArm(ctor(t), pattern.isEmpty() ? null : String.join(", ", pattern), a.body());
     }
 
@@ -2301,15 +2306,15 @@ public final class AikenValidatorGenerator {
                     + "let upper = keyed.link_upper(self.validity_range, ad, cooldown, window)\n" + force("upper") + "\n"
                     + "let key = builtin.un_b_data(keyed.field_at(value, key_index))\n" + force("key") + "\n"
                     + "let after = builtin.un_b_data(keyed.field_at(ad, 1))\n" + force("after") + "\n"
-                    + "let place_ok = keyed.placed(anchor_key, key, after, max_key)\n"
+                    + "let place_ok = keyed.placed(anchor_key, key, after, max_key)\n" + forceBool("place_ok") + "\n"
                     + "let id = keyed.key_id(of, type_id, key)\n"
-                    + "let mint_ok = instance.mints_exactly_one(self.mint, policy, id)\n"
+                    + "let mint_ok = instance.mints_exactly_one(self.mint, policy, id)\n" + forceBool("mint_ok") + "\n"
                     + "let relink_ok = keyed.relinked(self, policy, anchor, ad, anchor_tok, key, upper)\n" + forceBool("relink_ok") + "\n"
                     + "let out = instance.unique_output_with(self.outputs, policy, id)\n" + force("out") + "\n"
                     + "let shape_ok = instance.is_state_address_of(out.address, policy, " + staked + ") && instance.has_no_reference_script(out)\n" + forceBool("shape_ok") + "\n"
                     + "let datum_ok = instance.inline_datum(out) == keyed.keyed_datum(node, of, after, upper, value) && instance.datum_fits(\n"
                     + "  keyed.keyed_datum(node, of, zeros, keyed.time_placeholder, value),\n  max_datum_bytes,\n)\n" + forceBool("datum_ok") + "\n"
-                    + "let value_ok = instance.exact_value(out.value, policy, id, lovelace)\n"
+                    + "let value_ok = instance.exact_value(out.value, policy, id, lovelace)\n" + forceBool("value_ok") + "\n"
                     + helperConj("inserted", List.of("place_ok", "placeOk", "mint_ok", "mintOk", "relink_ok", "relinkOk", "shape_ok", "shapeOk",
                     "datum_ok", "datumOk", "value_ok", "valueOk"));
             sb.append("fn j__inserted(\n  self: Transaction,\n  policy: PolicyId,\n  ref: OutputReference,\n  of: ByteArray,\n  type_id: ByteArray,\n")
@@ -2324,14 +2329,14 @@ public final class AikenValidatorGenerator {
                     .append("/// value replaced by `next`, which keeps the key; its envelope fits (I13 amended).\n");
             String body = "let of = builtin.un_b_data(keyed.field_at(held, 0))\n"
                     + "let tag = builtin.fst_pair(builtin.un_constr_data(held))\n"
-                    + "let key_kept = keyed.field_at(next, key_index) == keyed.field_at(keyed.field_at(held, 3), key_index)\n"
+                    + "let key_kept = keyed.field_at(next, key_index) == keyed.field_at(keyed.field_at(held, 3), key_index)\n" + forceBool("key_kept") + "\n"
                     + "let datum = keyed.keyed_datum(tag, of, builtin.un_b_data(keyed.field_at(held, 1)), builtin.un_i_data(keyed.field_at(held, 2)), next)\n"
                     + "let out = instance.unique_output_with(self.outputs, policy, id)\n" + force("out") + "\n"
-                    + "let same_address = out.address == own.output.address\n"
+                    + "let same_address = out.address == own.output.address\n" + forceBool("same_address") + "\n"
                     + "let datum_ok = instance.inline_datum(out) == datum\n" + forceBool("datum_ok") + "\n"
                     + "let no_ref = instance.has_no_reference_script(out)\n" + forceBool("no_ref") + "\n"
-                    + "let fits = instance.datum_fits(keyed.keyed_datum(tag, of, zeros, keyed.time_placeholder, next), max_datum_bytes)\n"
-                    + "let value_ok = lovelace >= min_ada && instance.exact_value(out.value, policy, id, lovelace)\n"
+                    + "let fits = instance.datum_fits(keyed.keyed_datum(tag, of, zeros, keyed.time_placeholder, next), max_datum_bytes)\n" + forceBool("fits") + "\n"
+                    + "let value_ok = lovelace >= min_ada && instance.exact_value(out.value, policy, id, lovelace)\n" + forceBool("value_ok") + "\n"
                     + "let bound = keyed.key_bound(id, type_id, held, key_index)\n"
                     + helperConj("keyedContinues", List.of("bound", "keyBound(id, typeId, held, keyIndex)", "key_kept", "keyKept", "same_address",
                     "sameAddress", "datum_ok", "datumOk", "no_ref", "noRefScript", "fits", "fits", "value_ok", "valueOk"));
@@ -2348,10 +2353,10 @@ public final class AikenValidatorGenerator {
                     + "      keyed.field_at(held, 1),\n      keyed.field_at(held, 2),\n      keyed.field_at(keyed.field_at(held, 3), key_index),\n    ],\n  )\n"
                     + "let out = instance.unique_output_with(self.outputs, policy, id)\n" + force("out") + "\n"
                     + "let lovelace = instance.ledger_lovelace(out.value)\n"
-                    + "let same_address = out.address == own.output.address\n"
+                    + "let same_address = out.address == own.output.address\n" + forceBool("same_address") + "\n"
                     + "let datum_ok = instance.inline_datum(out) == retired\n" + forceBool("datum_ok") + "\n"
                     + "let no_ref = instance.has_no_reference_script(out)\n" + forceBool("no_ref") + "\n"
-                    + "let value_ok = lovelace >= min_ada && instance.exact_value(out.value, policy, id, lovelace)\n"
+                    + "let value_ok = lovelace >= min_ada && instance.exact_value(out.value, policy, id, lovelace)\n" + forceBool("value_ok") + "\n"
                     + "let bound = keyed.key_bound(id, type_id, held, key_index)\n"
                     + helperConj("retires", List.of("bound", "keyBound(id, typeId, held, keyIndex)", "same_address", "sameAddress", "datum_ok",
                     "datumOk", "no_ref", "noRefScript", "value_ok", "valueOk"));
@@ -2419,16 +2424,16 @@ public final class AikenValidatorGenerator {
         a.stmts.add("let id = intents.intent_id(seed)");
         a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
         a.stmts.add("let intent_data: Data = intent");
-        a.conj(ch, "instance.seed_consumed(self.inputs, seed)", false);
-        a.conj(ch, "instance.mints_exactly_one(self.mint, policy, id)", false);
-        a.conj(ch, "instance.is_instance_token(intent.instance)", false);
-        a.conj(ch, "builtin.length_of_bytearray(intent.owner) == 28 && context.signed_by(self, intent.owner)", false);
+        a.conj(ch, "instance.seed_consumed(self.inputs, seed)", true);
+        a.conj(ch, "instance.mints_exactly_one(self.mint, policy, id)", true);
+        a.conj(ch, "instance.is_instance_token(intent.instance)", true);
+        a.conj(ch, "builtin.length_of_bytearray(intent.owner) == 28 && context.signed_by(self, intent.owner)", true);
         a.conj(ch, "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf()) + ") && instance.has_no_reference_script(output)", true);
         // As JuLC's OutputLib.getInlineDatum: an output without an inline datum fails rather than answering False.
         a.conj(ch, "instance.inline_datum(output) == intent_data && instance.datum_fits(intent_data, " + k("max_datum_bytes") + ")", true);
         a.stmts.add("let lovelace__ = instance.ledger_lovelace(output.value)");
-        a.conj(ch, "instance.exact_value(output.value, policy, id, lovelace__) && lovelace__ >= intent.received + intents.intent_deposit", false);
-        a.conj(ch, "if j__payable(intent.call) {\n  intent.received >= 0\n} else {\n  intent.received == 0\n}", false);
+        a.conj(ch, "instance.exact_value(output.value, policy, id, lovelace__) && lovelace__ >= intent.received + intents.intent_deposit", true);
+        a.conj(ch, "if j__payable(intent.call) {\n  intent.received >= 0\n} else {\n  intent.received == 0\n}", true);
         return "CreateIntent { seed, intent } -> {\n" + indent(a.body(), 2) + "}\n";
     }
 
@@ -2457,8 +2462,12 @@ public final class AikenValidatorGenerator {
         for (var ch : recordedFor(CANCEL_INTENT)) {
             if (!ch.id().equals("cancelIntent")) throw noTwin(CANCEL_INTENT, ch.id());
             // I23: the owner signs and the intent token burns.
-            cancel.conj(ch, "context.signed_by(self, intents.owner_of(instance.inline_datum(own.output))) && instance.ledger_quantity(self.mint,"
-                    + " policy, id) == -1", false);
+            // JuLC's cancelIntent computes signed and burned as locals before `signed && burned` (C20): both forced.
+            cancel.stmts.add("let signed__ = context.signed_by(self, intents.owner_of(instance.inline_datum(own.output)))");
+            cancel.stmts.add(forceBool("signed__"));
+            cancel.stmts.add("let burned__ = instance.ledger_quantity(self.mint, policy, id) == -1");
+            cancel.stmts.add(forceBool("burned__"));
+            cancel.conj(ch, "signed__ && burned__", false);
         }
         out.add(new BatchClause("CancelIntent", "intents.is_intent_token(id)", cancel.body()));
         return out;
@@ -2853,7 +2862,11 @@ public final class AikenValidatorGenerator {
             } else {
                 throw noTwin(armName, id);
             }
-            if (twin != null) a.conj(ch, twin, strict);
+            // JuLC's arm computes every check as a local, in its recorded order (signatures, bounds, ctxOk, the
+            // transition, continues, allocated, burned, paid, ...), then returns their conjunction: every conjunct is
+            // bound and forced at its position (I8, as m1c's Arm.conj does; review r7 on #238, Fable V15: a check that
+            // fails rather than answering False, such as paid on an unreadable credential, fails untraced, as JuLC's).
+            if (twin != null) a.conj(ch, twin, true);
         }
         return new SpendArm(ctor(t), pattern.isEmpty() ? null : String.join(", ", pattern), a.body());
     }
@@ -2926,15 +2939,11 @@ public final class AikenValidatorGenerator {
                 // JuLC computes ctxOk as a local before the method runs: forced here, at its recorded position (M1 round 4).
                 strict = true;
             } else if (id.equals("run:" + t.method())) {
-                if (t.migrateTo() != null) {
-                    // A migration settles nothing: the value is still decoded (and refused when malformed), as JuLC's inValue.
-                    a.bind("in_value", null, "effects.ledger(own.output.value)");
-                } else {
-                    a.stmts.add("let in_value = effects.ledger(own.output.value)");
-                }
+                // JuLC's `inValue = unValueData(..)` is a statement before the transition: decoded (and forced) here.
+                a.bind("in_value", null, "effects.ledger(own.output.value)");
                 if (t.hasFunds()) {
-                    a.stmts.add("let funds = Funds { policy: policy, self: id, received: " + (offers ? "offered_in" : "value.none()")
-                            + ", held: effects.held_of(in_value, policy, id), deposits: " + (receiving ? "deposits_in" : "[]") + " }");
+                    a.stmts.add("let funds = effects.funds_of(policy, id, " + (offers ? "offered_in" : "value.none()") + ", in_value, "
+                            + (receiving ? "deposits_in" : "[]") + ")");
                 }
                 String call = call(t, "current");
                 switch (t.returns()) {
@@ -2989,7 +2998,9 @@ public final class AikenValidatorGenerator {
             } else {
                 throw noTwin(armName, id);
             }
-            if (twin != null) a.conj(ch, twin, strict);
+            // Every check a local computed in its recorded order, as in the plain arm (Fable V15), except the settlement:
+            // JuLC calls `settle(..)` inside its returned conjunction, so it runs only when every check before it holds.
+            if (twin != null) a.conj(ch, twin, !id.startsWith("settle:"));
         }
         return new SpendArm(ctor(t), pattern.isEmpty() ? null : String.join(", ", pattern), a.body());
     }
@@ -3098,6 +3109,7 @@ public final class AikenValidatorGenerator {
         body.add(forceBool("value_ok"));
         checks.add(new String[]{"value_ok", "valueOk"});
         body.add("let paid = payouts == [] || payout.paid(self.outputs, own.output_reference, payouts)");
+        body.add(forceBool("paid"));
         checks.add(new String[]{"paid", "paid"});
         if (sends) {
             body.add("let sent = effects.sends_claimed(self, own.output_reference, sends, sent_each, " + k("output_verifier") + ")");
@@ -3107,6 +3119,7 @@ public final class AikenValidatorGenerator {
         if (mints) {
             body.add("let minted = !mints || effects.mint_matches(self, policy, own.output_reference, mint_v, destroy, id, "
                     + lifecycleTag("ByAction") + ")");
+            body.add(forceBool("minted"));
             checks.add(new String[]{"minted", "minted"});
         }
         if (deposits) {

@@ -1293,23 +1293,23 @@ class AikenKeyedEvaluationTest {
         AikenMutants.assertNoSurvivor(traced, "Registry", true, AikenMutants.vectors(aiken), p -> true, java.util.Set.of(
                 // anchor == removed: prev and gone are one input, so relinked needs an output holding the removed token
                 // (uniqueOutput fails without one) and burned refuses one: refused either way.
-                "mint:Remove_Entry: anchor != removed",
+                "mint:Remove_Entry: ok__1",
                 // Every Registry action copies its key field (change, upgrade, withdraw, recover keep voter / name).
                 "keyed:keyedContinues: key_kept",
                 // grant makes tier 0: its invariant (0 <= tier <= 3) always holds.
                 "mint:Insert_grant: ok__3",
                 // release pays ctx.balance to the owner, and ctxOk pins ctx.balance to the input's lovelace (received is 0).
-                "spend:Release: payout.total(payouts) == in_lovelace + ctx.received"));
+                "spend:Release: ok__4"));
         // The checks those reasons lean on, removed together, are killed (F21/F22).
         AikenMutants.assertGroupKilled(traced, "Registry", true, AikenMutants.vectors(aiken), java.util.Set.of(
-                "mint:Remove_Entry: anchor != removed", "mint:Remove_Entry: ok__3",
-                "mint:Remove_Entry: keyed.no_output_with(self.outputs, policy, removed_tok)"));
+                "mint:Remove_Entry: ok__1", "mint:Remove_Entry: ok__5",
+                "mint:Remove_Entry: ok__6"));
         AikenMutants.assertGroupKilled(traced, "Registry", true, AikenMutants.vectors(aiken), java.util.Set.of(
-                "spend:Release: payout.total(payouts) == in_lovelace + ctx.received",
-                "spend:Release: ok__1"));
+                "spend:Release: ok__4",
+                "spend:Release: ok__2"));
         // F33: the contract-masked entries, each with the contract code that masks it mutated (member by member).
         String lib = "lib/t/aiken/registry/transitions.ak";
-        AikenMutants.assertMaskBroken(traced, "Registry", true, java.util.Set.of("spend:Release: payout.total(payouts) == in_lovelace + ctx.received"),
+        AikenMutants.assertMaskBroken(traced, "Registry", true, java.util.Set.of("spend:Release: ok__4"),
                 lib, AikenMutants.inFn("release", "s__.owner, ctx.balance)", "s__.owner, ctx.balance - 1)"), AikenMutants.vectors(aiken));
         // grant makes tier 4 (its invariant: 0..3): refused with the invariant, accepted without it.
         AikenMutants.assertMaskBroken(traced, "Registry", true, java.util.Set.of("mint:Insert_grant: ok__3"), lib,

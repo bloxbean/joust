@@ -62,17 +62,17 @@ class AikenOwnedEvaluationTest {
     /** D10: every generated conjunct of Bank's validator is killed by a vector here, but the listed DEAD/equivalent ones. */
     @AfterAll
     static void noSurvivingMutant() throws Exception {
-        var dead = java.util.Set.of("mint:Open: builtin.length_of_bytearray(r__instance) == 32");
+        var dead = java.util.Set.of("mint:Open: ok__3");
         var listed = new java.util.HashSet<>(dead);
         // close pays ctx.balance to the owner, and ctxOk pins ctx.balance to the input's lovelace (received is 0), as
         // Registry's Release (group below).
-        listed.add("spend:Close: payout.total(payouts) == in_lovelace + ctx.received");
+        listed.add("spend:Close: ok__3");
         AikenMutants.assertNoSurvivor(built, "Bank", true, AikenMutants.vectors(aiken), p -> true, listed);
         AikenMutants.assertGroupKilled(built, "Bank", true, AikenMutants.vectors(aiken), java.util.Set.of(
-                "spend:Close: payout.total(payouts) == in_lovelace + ctx.received",
-                "spend:Close: ok__1"));
+                "spend:Close: ok__3",
+                "spend:Close: ok__2"));
         // F33: the contract code that masks allocated (close pays ctx.balance), mutated to leave a lovelace unallocated.
-        AikenMutants.assertMaskBroken(built, "Bank", true, java.util.Set.of("spend:Close: payout.total(payouts) == in_lovelace + ctx.received"),
+        AikenMutants.assertMaskBroken(built, "Bank", true, java.util.Set.of("spend:Close: ok__3"),
                 "lib/t/aiken/bank/transitions.ak", AikenMutants.inFn("close", "s__.owner, ctx.balance)", "s__.owner, ctx.balance - 1)"),
                 AikenMutants.vectors(aiken));
         // underInstance is DEAD (pr-notes): its group with objects.shared_state made lenient on the id's length

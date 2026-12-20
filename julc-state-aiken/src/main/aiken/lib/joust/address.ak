@@ -280,17 +280,16 @@ fn not_own_script_data(a: Data, policy: ByteArray) -> Bool {
 
 /// A checked input: the ledger's encoding of a credential (`Constr 0` or `1` with one field), holding a 28-byte hash.
 /// JuLC twin: `AddressAdapter.credentialOk`.
-pub fn credential_ok(c: Credential) -> Bool {
-  let d: Data = c
-  credential_data(builtin.un_constr_data(d))
+pub fn credential_ok(c: Data) -> Bool {
+  credential_data(builtin.un_constr_data(c))
 }
 
 /// A checked input: the ledger's encoding of an address (`Constr 0 [payment, staking]`), a checked payment credential,
 /// and a staking part that is none (`Constr 1 []`) or a staking hash (`Constr 0 [Constr 0 [credential]]`) with a
-/// checked credential; a pointer is refused. JuLC twin: `AddressAdapter.addressOk`.
-pub fn address_ok(a: Address) -> Bool {
-  let d: Data = a
-  let Pair(tag, fields) = builtin.un_constr_data(d)
+/// checked credential; a pointer is refused. JuLC twin: `AddressAdapter.addressOk`. Taken as data: a check's input is
+/// data nothing decoded (a typed address is upcast).
+pub fn address_ok(a: Data) -> Bool {
+  let Pair(tag, fields) = builtin.un_constr_data(a)
   if tag == 0 {
     when fields is {
       [p, s] ->

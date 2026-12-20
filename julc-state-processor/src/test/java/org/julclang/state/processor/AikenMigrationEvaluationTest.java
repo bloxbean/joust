@@ -113,20 +113,20 @@ class AikenMigrationEvaluationTest {
         var scope = AikenMutants.arms("mint:Adopt", "spend:Upgrade").or(p -> p.contains("seed_of_previous"));
         // Upgrade pays nothing (Payouts.none()), so its payouts are paid in every context.
         AikenMutants.assertNoSurvivor(elder, "Elder", true, AikenMutants.vectors(elderAiken), scope,
-                java.util.Set.of("spend:Upgrade: payout.paid(self.outputs, own_ref, payouts)"));
+                java.util.Set.of("spend:Upgrade: ok__5"));
         // ok__2 is shapeOk (constructor 0, the field count; ok__1 is priorOk, strict since its credential can fail): the typed expect of the prior state checks both again, so
         // dropping it changes no verdict (a malformed prior still fails there; the traces differ, refuse-more item 6).
         AikenMutants.assertNoSurvivor(heir, "Heir", true, AikenMutants.vectors(heirAiken), scope, java.util.Set.of("mint:Adopt: ok__2"), "elder");
         AikenMutants.assertNoSurvivor(drifter, "Drifter", true, AikenMutants.vectors(drifterAiken), scope,
-                java.util.Set.of("spend:Upgrade: payout.paid(self.outputs, own_ref, payouts)"));
+                java.util.Set.of("spend:Upgrade: ok__5"));
         AikenMutants.assertNoSurvivor(settler, "Settler", true, AikenMutants.vectors(settlerAiken), scope, java.util.Set.of("mint:Adopt: ok__2"),
                 "drifter");
         // F33: Upgrade's paid is contract-masked (upgrade pays nothing): upgrade paying a lovelace, the successor holding a
         // lovelace less (so allocated holds), is refused by paid and accepted without it.
         String pay = "  payout.add(payout.none(), #\"abababababababababababababababababababababababababababab\", 1)";
-        AikenMutants.assertMaskBroken(elder, "Elder", true, java.util.Set.of("spend:Upgrade: payout.paid(self.outputs, own_ref, payouts)"),
+        AikenMutants.assertMaskBroken(elder, "Elder", true, java.util.Set.of("spend:Upgrade: ok__5"),
                 "lib/t/aiken/elder/transitions.ak", AikenMutants.inFn("upgrade", "  []", pay), AikenMutants.vectors(elderAiken));
-        AikenMutants.assertMaskBroken(drifter, "Drifter", true, java.util.Set.of("spend:Upgrade: payout.paid(self.outputs, own_ref, payouts)"),
+        AikenMutants.assertMaskBroken(drifter, "Drifter", true, java.util.Set.of("spend:Upgrade: ok__5"),
                 "lib/t/aiken/drifter/transitions.ak", AikenMutants.inFn("upgrade", "  []", pay), AikenMutants.vectors(drifterAiken));
         // REDECODE (r6): Adopt's shapeOk is checked again by the typed decode of the prior state: on a prior of another
         // constructor the validator and the mutant refuse alike, with the same traces.

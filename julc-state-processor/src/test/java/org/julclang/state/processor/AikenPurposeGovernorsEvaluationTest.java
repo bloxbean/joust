@@ -66,9 +66,9 @@ class AikenPurposeGovernorsEvaluationTest {
                 "mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)",
                 // collect returns Sends.of(payee, lovelace(amount)), whose total is lovelace(amount) for every amount
                 // (boundary: withdraw_markerAmountAndSends_eachAlone's amounts 0 and -1, refused alike elsewhere).
-                "purpose:WITHDRAW: value.data(sent_v) == value.data(allocated_v__)",
+                "purpose:WITHDRAW: ok__5",
                 // vote returns true for every vote, so `all` holds whenever the votes are read (boundary: the accepted votes).
-                "purpose:VOTE: ok__2"));
+                "purpose:VOTE: ok__3"));
         // F33: each is contract-masked; the contract code mutated, member by member.
         String lib = "lib/t/aiken/rewarder/transitions.ak";
         java.math.BigInteger q = java.math.BigInteger.ONE.shiftLeft(4800);
@@ -78,10 +78,10 @@ class AikenPurposeGovernorsEvaluationTest {
         AikenMutants.assertMaskBroken(built, "Rewarder", true, java.util.Set.of("mint:CreateInstance: instance.datum_fits(initial, max_datum_bytes)"),
                 lib, AikenMutants.inFn("open", "State { n: 0 }", "State { n: " + q + " }"),
                 List.of(new AikenMutants.Vector(KEY, create(big, true, AikenOwnedEvaluationTest.token(SCRIPT, ID, 1)))));
-        AikenMutants.assertMaskBroken(built, "Rewarder", true, java.util.Set.of("purpose:WITHDRAW: value.data(sent_v) == value.data(allocated_v__)"),
+        AikenMutants.assertMaskBroken(built, "Rewarder", true, java.util.Set.of("purpose:WITHDRAW: ok__5"),
                 lib, AikenMutants.inFn("collect", "value: value.lovelace(amount),", "value: value.lovelace(amount - 1),"), AikenMutants.vectors(aiken));
         // vote's answer has no reader but the check: the pair alone (Staked kills the same generated check alone).
-        AikenMutants.assertMaskPair(built, "Rewarder", true, "purpose:VOTE: ok__2", lib, AikenMutants.inFn("vote", "  True", "  False"),
+        AikenMutants.assertMaskPair(built, "Rewarder", true, "purpose:VOTE: ok__3", lib, AikenMutants.inFn("vote", "  True", "  False"),
                 List.of(new AikenMutants.Vector(KEY, voting(AUDITOR, null))));
     }
 

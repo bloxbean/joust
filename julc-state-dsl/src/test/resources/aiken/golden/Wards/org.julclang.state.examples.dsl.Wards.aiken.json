@@ -4,7 +4,7 @@
   "source": "Wards.jsc",
   "module": "org/julclang/state/examples/dsl/wards",
   "modules": {"types": "org/julclang/state/examples/dsl/wards/types", "transitions": "org/julclang/state/examples/dsl/wards/transitions"},
-  "files": {"types.ak": "139d04d71c77b4447c694afedc142712be9d468cdfa076e8216e92afd78a0505", "transitions.ak": "6b3c17022ace899f558d4a570020f3d2372909ade29e6f84b863fb68efa0f376"},
+  "files": {"types.ak": "139d04d71c77b4447c694afedc142712be9d468cdfa076e8216e92afd78a0505", "transitions.ak": "49fdc6a5616b6c5d697bf9b347a15bebd83b7317546b5c3edac29536bd47d796"},
   "types": {
     "Address": "Address",
     "BigInteger": "Int",

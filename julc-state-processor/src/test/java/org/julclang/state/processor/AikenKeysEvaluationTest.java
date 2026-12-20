@@ -699,21 +699,21 @@ class AikenKeysEvaluationTest {
         AikenMutants.assertNoSurvivor(built, "Keys", true, AikenMutants.vectors(aiken), p -> true, java.util.Set.of(
                 // DEAD: objects.shared_state fails on an instance id that is not 32 bytes before the conjunction (group
                 // below; boundary vectors jot_underAnInstanceIdOfAnotherLength_isRefusedByBoth).
-                "mint:Jot: builtin.length_of_bytearray(r__instance) == 32",
+                "mint:Jot: ok__3",
                 // DEAD (tautology): Touched has no payouts component, so the payouts are the literal [] and paid([]) holds
                 // for every context, in JuLC too (payoutsPaid over an empty list); as Elder's and Drifter's Upgrade.
-                "spend:Touch: payout.paid(self.outputs, own_ref, payouts)",
-                "spend:Rename: payout.paid(self.outputs, own_ref, payouts)",
+                "spend:Touch: ok__3",
+                "spend:Rename: ok__3",
                 // tear pays ctx.balance to the owner, and ctxOk pins ctx.balance to the input's lovelace (received is 0),
                 // as Registry's Release (group below).
-                "spend:Tear: payout.total(payouts) == in_lovelace + ctx.received"));
+                "spend:Tear: ok__3"));
         AikenMutants.assertGroupKilled(built, "Keys", true, AikenMutants.vectors(aiken),
-                java.util.Set.of("mint:Jot: builtin.length_of_bytearray(r__instance) == 32"), AikenMutants.lenientSharedStateIn("InitJot {"));
+                java.util.Set.of("mint:Jot: ok__3"), AikenMutants.lenientSharedStateIn("InitJot {"));
         AikenMutants.assertGroupKilled(built, "Keys", true, AikenMutants.vectors(aiken), java.util.Set.of(
-                "spend:Tear: payout.total(payouts) == in_lovelace + ctx.received",
-                "spend:Tear: ok__1"));
+                "spend:Tear: ok__3",
+                "spend:Tear: ok__2"));
         // F33: the contract code that masks allocated (tear pays ctx.balance), mutated to leave a lovelace unallocated.
-        AikenMutants.assertMaskBroken(built, "Keys", true, java.util.Set.of("spend:Tear: payout.total(payouts) == in_lovelace + ctx.received"),
+        AikenMutants.assertMaskBroken(built, "Keys", true, java.util.Set.of("spend:Tear: ok__3"),
                 "lib/t/aiken/keys/transitions.ak", AikenMutants.inFn("tear", "s__.owner, ctx.balance)", "s__.owner, ctx.balance - 1)"),
                 AikenMutants.vectors(aiken));
     }

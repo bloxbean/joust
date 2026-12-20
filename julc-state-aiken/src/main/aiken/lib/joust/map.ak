@@ -134,6 +134,33 @@ pub fn keys_ok(m: Pairs<ByteArray, v>, key_ok: fn(ByteArray) -> Bool) -> Bool {
   }
 }
 
+/// `keys_ok` on the map as data (review r7 on #238, C19): a params value or a read state reaches a check as data nothing
+/// decoded, and JuLC's `mapKeys__K(v.keys())` decodes each key as bytes when it reaches it (a key that is not bytes fails
+/// there, and not before a key that is already refused). JuLC twin: the generated `mapKeys__K` / `mapKeysFrom__K`.
+pub fn keys_ok_data(m: Data, key_ok: fn(ByteArray) -> Bool) -> Bool {
+  when builtin.un_map_data(m) is {
+    [] -> True
+    [p, ..rest] -> {
+      let k = builtin.un_b_data(builtin.fst_pair(p))
+      key_ok(k) && keys_data_from(k, rest, key_ok)
+    }
+  }
+}
+
+fn keys_data_from(
+  prev: ByteArray,
+  m: Pairs<Data, Data>,
+  key_ok: fn(ByteArray) -> Bool,
+) -> Bool {
+  when m is {
+    [] -> True
+    [p, ..rest] -> {
+      let k = builtin.un_b_data(builtin.fst_pair(p))
+      key_ok(k) && before(prev, k) && keys_data_from(k, rest, key_ok)
+    }
+  }
+}
+
 fn keys_from(
   prev: ByteArray,
   m: Pairs<ByteArray, v>,
@@ -198,4 +225,35 @@ test a_key_over_64_bytes_fails() fail {
     #"0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
     1,
   ) == [] || True
+}
+
+test keys_ok_data_reads_keys_one_by_one() {
+  let any = fn(_k) { True }
+  let short = fn(k) { builtin.length_of_bytearray(k) <= 1 }
+  let m = builtin.map_data(
+    [
+      Pair(builtin.b_data(#"01"), builtin.i_data(1)),
+      Pair(builtin.b_data(#"0100"), builtin.i_data(2)),
+    ],
+  )
+  // A key refused before a key that is not bytes: False, the second never decoded (JuLC's mapKeys__K).
+  let refused_first = builtin.map_data(
+    [
+      Pair(builtin.b_data(#"0100"), builtin.i_data(1)),
+      Pair(builtin.i_data(5), builtin.i_data(2)),
+    ],
+  )
+  keys_ok_data(m, any) && !keys_ok_data(m, short) && !keys_ok_data(
+    refused_first,
+    short,
+  ) && keys_ok_data(builtin.map_data([]), short)
+}
+
+test keys_ok_data_decodes_a_key_it_reaches() fail {
+  let m = builtin.map_data([Pair(builtin.i_data(5), builtin.i_data(1))])
+  keys_ok_data(m, fn(_k) { True }) || True
+}
+
+test keys_ok_data_needs_a_map() fail {
+  keys_ok_data(builtin.list_data([]), fn(_k) { True }) || True
 }
