@@ -1192,7 +1192,9 @@ public final class AikenValidatorGenerator {
 
     private String purposeHandlers() {
         var sb = new StringBuilder();
+        var typed = new ArrayList<PurposeArm>();
         var governed = new ArrayList<PurposeArm>();
+        PurposeArm propose = null;
         for (var pr : c.purposes()) {
             PurposeArm h = switch (pr.kind()) {
                 case "WITHDRAW" -> withdrawHandler(pr);
@@ -1203,14 +1205,28 @@ public final class AikenValidatorGenerator {
                         + " yet; build with onchain = julc");
             };
             if (!pr.authorizedBy().isEmpty()) governed.add(h);
-            else sb.append("\n").append(indent(h.typed(), 2));
+            else typed.add(h);
+            if (pr.kind().equals("PROPOSE")) propose = h;
         }
+        // Review r3 V103 (Fable): with all six handlers typed, Aiken emits no fallback and its dispatch runs the last
+        // handler (propose) for a script info tag no ledger writes (6, 7, 8...), where JuLC's dispatch fails. Then the
+        // propose arm is a branch of the fallback instead, whose other branches fail.
+        if (governed.isEmpty() && c.purposes().size() == 4) {
+            typed.remove(propose);
+            governed.add(new PurposeArm(propose.header(), "Proposing { proposal_procedure, .. }",
+                    "let proposal: Data = proposal_procedure\n", propose.body()));
+        }
+        for (PurposeArm h : typed) sb.append("\n").append(indent(h.typed(), 2));
         if (!governed.isEmpty()) {
-            var e = new StringBuilder("else(ctx: ScriptContext) {\n  let self = ctx.transaction\n  let raw__info: Data = ctx.info\n"
-                    + "  when ctx.info is {\n");
+            var branches = new StringBuilder();
             for (PurposeArm h : governed) {
-                e.append("    ").append(h.branch()).append(" -> {\n").append(indent(h.prelude() + h.body(), 6)).append("    }\n");
+                branches.append("    ").append(h.branch()).append(" -> {\n").append(indent(h.prelude() + h.body(), 6)).append("    }\n");
             }
+            // Only what a branch reads is bound (aiken build -D denies an unused variable).
+            var e = new StringBuilder("else(ctx: ScriptContext) {\n");
+            if (Pattern.compile("\\bself\\b").matcher(branches).find()) e.append("  let self = ctx.transaction\n");
+            if (branches.indexOf("raw__info") >= 0) e.append("  let raw__info: Data = ctx.info\n");
+            e.append("  when ctx.info is {\n").append(branches);
             // Every other purpose fails, as JuLC's dispatch does (spend and mint have their own handlers).
             e.append("    _ -> fail\n  }\n}\n");
             governedElse = e.toString();
@@ -1375,7 +1391,8 @@ public final class AikenValidatorGenerator {
         // so a whole-value comparison never sees a shape JuLC's switches read otherwise (refuse-more 12).
         a.stmts.add(0, "let proposal__: ProposalProcedure = j__ledger.proposal(proposal)");
         a.stmts.add(1, force("proposal__"));
-        // A propose handler has no governors (its recorded checks are the handler's answer alone): never a fallback branch.
+        // A propose handler has no governors (its recorded checks are the handler's answer alone); it is a fallback branch only
+        // when every purpose has a handler (V103, purposeHandlers).
         return new PurposeArm("propose(_redeemer: Data, proposal: Data, _self: Transaction)", null, "", a.body());
     }
 
@@ -3383,7 +3400,7 @@ public final class AikenValidatorGenerator {
         std.put("cardano/assets", List.of("PolicyId"));
         std.put("cardano/certificate", List.of("Certificate"));
         std.put("cardano/governance", List.of("GovernanceActionId", "Vote", "Voter"));
-        std.put("cardano/script_context", List.of("Publishing", "ScriptContext", "Voting", "Withdrawing"));
+        std.put("cardano/script_context", List.of("Proposing", "Publishing", "ScriptContext", "Voting", "Withdrawing"));
         std.put("cardano/transaction", List.of("InlineDatum", "Input", "Output", "OutputReference", "Transaction"));
         std.put("joust/auth", List.of());
         std.put("joust/context", List.of("Ctx"));

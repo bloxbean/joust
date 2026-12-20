@@ -356,6 +356,22 @@ class AikenPurposesEvaluationTest {
         refused(proposing(treasury(60, 41)), null);
     }
 
+    /**
+     * Review r3 V103 (Fable): Staked has all six handlers, so Aiken's dispatch would run the last one (propose) for a script
+     * info tag no ledger writes; JuLC's entry switch has no arm for it. Propose is a branch of the fallback, whose other
+     * branches fail: tags 6, 7 and 8 (the accepted context's fields unchanged) are refused by both, untraced.
+     */
+    @Test
+    void propose_aScriptInfoTagAboveFive_isRefusedByBoth() {
+        PlutusData ok = proposing(new GovernanceAction.InfoAction());
+        same(ok, true);
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) ok).fields().get(2);
+        for (int tag = 6; tag <= 8; tag++) {
+            PlutusData odd = AikenPurposeGovernorsEvaluationTest.withScriptInfo(ok, PlutusData.constr(tag, info.fields().toArray(PlutusData[]::new)));
+            refused(odd, null);
+        }
+    }
+
     // ------------------------------------------------------------------ the staked state address (I36)
 
     static PlutusData ctx(long received) {
