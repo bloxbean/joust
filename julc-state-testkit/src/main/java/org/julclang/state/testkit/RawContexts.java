@@ -427,43 +427,61 @@ public final class RawContexts {
                 return es;
             }))));
             if (!(p.value() instanceof MapData tokens) || tokens.entries().isEmpty()) continue;
-            out.add(new Variant(list, name + " first token repeated", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
-                int i = indexOf(es, k.apply(key));
-                if (i >= 0) es.set(i, new Pair(es.get(i).key(), mapEdit(es.get(i).value(), ts -> {
-                    ts.add(ts.get(0));
-                    return ts;
-                })));
-                return es;
-            }))));
-            out.add(new Variant(list, name + " first quantity replaced by " + describe(J_SHORT), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
-                int i = indexOf(es, k.apply(key));
-                if (i >= 0) es.set(i, new Pair(es.get(i).key(), mapEdit(es.get(i).value(), ts -> {
-                    ts.set(0, new Pair(ts.get(0).key(), J_SHORT));
-                    return ts;
-                })));
-                return es;
-            }))));
-            // Out-of-range quantities (D12: equal on any data): the first one negated, and zero (a ledger value holds neither).
-            if (tokens.entries().get(0).value() instanceof IntData q && q.value().signum() != 0) {
-                for (var nq : List.of(q.value().negate(), java.math.BigInteger.ZERO)) {
-                    out.add(new Variant(list, name + " first quantity " + (nq.signum() == 0 ? "zero" : "negated"), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
-                        int i = indexOf(es, k.apply(key));
-                        if (i >= 0) es.set(i, new Pair(es.get(i).key(), mapEdit(es.get(i).value(), ts -> {
-                            ts.set(0, new Pair(ts.get(0).key(), new IntData(nq)));
-                            return ts;
-                        })));
-                        return es;
-                    }))));
-                }
+            // A malformed token entry before and after the policy's tokens (a reader stopping at its match must still read it).
+            for (boolean front : new boolean[]{true, false}) {
+                out.add(new Variant(list, name + " malformed token entry " + (front ? "first" : "last"), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                    int i = indexOf(es, k.apply(key));
+                    if (i >= 0) es.set(i, new Pair(es.get(i).key(), mapEdit(es.get(i).value(), ts -> {
+                        if (front) ts.add(0, new Pair(J_INT, J_INT));
+                        else ts.add(new Pair(J_INT, J_INT));
+                        return ts;
+                    })));
+                    return es;
+                }))));
             }
-            out.add(new Variant(list, name + " first token name replaced by " + describe(J_INT), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
-                int i = indexOf(es, k.apply(key));
-                if (i >= 0) es.set(i, new Pair(es.get(i).key(), mapEdit(es.get(i).value(), ts -> {
-                    ts.set(0, new Pair(J_INT, ts.get(0).value()));
-                    return ts;
-                })));
-                return es;
-            }))));
+            // Every token entry of the policy (#234 final pass D44: not only the first): repeated, its quantity malformed,
+            // negated and zero, its name malformed.
+            for (int ti = 0; ti < tokens.entries().size(); ti++) {
+                int t = ti;
+                String tok = name + " token " + t;
+                out.add(new Variant(list, tok + " repeated", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                    int i = indexOf(es, k.apply(key));
+                    if (i >= 0) es.set(i, new Pair(es.get(i).key(), mapEdit(es.get(i).value(), ts -> {
+                        ts.add(t + 1, ts.get(t));
+                        return ts;
+                    })));
+                    return es;
+                }))));
+                out.add(new Variant(list, tok + " quantity replaced by " + describe(J_SHORT), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                    int i = indexOf(es, k.apply(key));
+                    if (i >= 0) es.set(i, new Pair(es.get(i).key(), mapEdit(es.get(i).value(), ts -> {
+                        ts.set(t, new Pair(ts.get(t).key(), J_SHORT));
+                        return ts;
+                    })));
+                    return es;
+                }))));
+                // Out-of-range quantities (D12: equal on any data): negated, and zero (a ledger value holds neither).
+                if (tokens.entries().get(t).value() instanceof IntData q && q.value().signum() != 0) {
+                    for (var nq : List.of(q.value().negate(), java.math.BigInteger.ZERO)) {
+                        out.add(new Variant(list, tok + " quantity " + (nq.signum() == 0 ? "zero" : "negated"), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                            int i = indexOf(es, k.apply(key));
+                            if (i >= 0) es.set(i, new Pair(es.get(i).key(), mapEdit(es.get(i).value(), ts -> {
+                                ts.set(t, new Pair(ts.get(t).key(), new IntData(nq)));
+                                return ts;
+                            })));
+                            return es;
+                        }))));
+                    }
+                }
+                out.add(new Variant(list, tok + " name replaced by " + describe(J_INT), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                    int i = indexOf(es, k.apply(key));
+                    if (i >= 0) es.set(i, new Pair(es.get(i).key(), mapEdit(es.get(i).value(), ts -> {
+                        ts.set(t, new Pair(J_INT, ts.get(t).value()));
+                        return ts;
+                    })));
+                    return es;
+                }))));
+            }
             if (tokens.entries().size() > 1) {
                 out.add(new Variant(list, name + " tokens reversed", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
                     int i = indexOf(es, k.apply(key));

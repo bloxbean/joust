@@ -25,7 +25,9 @@ LISTS = ('inputs', 'reference inputs', 'outputs', 'signatories', 'mint', 'withdr
 def raw(who):
     return (f'[aiken {who}] raw: 1100 edited contexts over 40 arms of 7 contracts; 0 accepted by the Aiken validator alone; 2 refused by it'
             ' alone in a D12 refuse-more class; 0 problems\n'
-            + ''.join(f'[aiken {who}]   raw list {l}: 100 edits, 99 equal, 0 accepted by Aiken alone, 1 refused by Aiken alone\n' for l in LISTS))
+            + ''.join(f'[aiken {who}]   raw list {l}: 100 edits, 99 equal, 0 accepted by Aiken alone, 1 refused by Aiken alone\n' for l in LISTS)
+            + f'[aiken {who}] raw coverage: 40 expected arms of 7 contracts (from their descriptions), 40 covered, 0 missing\n'
+            + ''.join(f'[aiken {who}]   raw arm kind {k} list {l}: 50 edits\n' for k in ('MINT', 'SPEND') for l in LISTS))
 
 
 RULE9 = '[aiken parity] rule 9: 49 reader sites, 49 allow-list entries, 0 problems\n'
@@ -149,6 +151,28 @@ class ParityTest(unittest.TestCase):
         self.assertTrue(any('Kiosk' in p for p in self.run_with(out=LEGS + MUTANTS + problem)))
         # The leg's lines do not stand in for the parity run's.
         self.assertTrue(any('raw-context' in p for p in self.run_with(out=LEGS.replace(raw('parity'), raw('leg')) + MUTANTS)))
+
+    def test_rule8_coverage_isTheInventorysArms_andEveryListPerArmKind(self):
+        # #234 final pass D44: one edit per list but no arm and no contract passes nothing.
+        synthetic = ('[aiken parity] raw: 11 edited contexts over 0 arms of 0 contracts; 0 accepted by the Aiken validator alone; 0 refused'
+                     ' by it alone in a D12 refuse-more class; 0 problems\n'
+                     + ''.join(f'[aiken parity]   raw list {l}: 1 edits, 1 equal, 0 accepted by Aiken alone, 0 refused by Aiken alone\n' for l in LISTS))
+        problems, _ = check.check_raw(synthetic, 'parity')
+        self.assertTrue(any('coverage line is missing' in p for p in problems), problems)
+        line = '[aiken parity] raw coverage: 40 expected arms of 7 contracts (from their descriptions), 40 covered, 0 missing\n'
+        # A missing arm, edited arms or contracts that are not the inventory's, an empty inventory.
+        for bad, why in [(line.replace('40 covered, 0 missing', '39 covered, 1 missing'), 'expected arms covered'),
+                         (line.replace('40 expected arms', '41 expected arms'), 'edited arms'),
+                         (line.replace('of 7 contracts', 'of 8 contracts'), 'contracts'),
+                         (line.replace('40 expected arms of 7 contracts', '0 expected arms of 0 contracts'), 'empty arm inventory')]:
+            problems, _ = check.check_raw(LEGS.replace(line, bad), 'parity')
+            self.assertTrue(any(why in p for p in problems), (why, problems))
+        # A list without edits under one arm kind (the aggregate count still non-zero).
+        problems, _ = check.check_raw(LEGS.replace('[aiken parity]   raw arm kind MINT list votes: 50 edits\n', ''), 'parity')
+        self.assertTrue(any('MINT/votes' in p for p in problems), problems)
+        problems, _ = check.check_raw(LEGS + '[aiken parity]   RAW COVERAGE: rule 8: no edited context for the arm Counter2 MINT #1\n', 'parity')
+        self.assertTrue(any('coverage problems' in p for p in problems), problems)
+        self.assertEqual([], check.check_raw(LEGS, 'parity')[0])
 
     def test_rule9_needsItsLine_andNoProblem(self):
         self.assertTrue(any('rule 9' in p for p in self.run_with(out=LEGS.replace(RULE9, '') + MUTANTS)))

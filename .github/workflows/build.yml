@@ -127,6 +127,12 @@ jobs:
         with:
           node-version: '22'
 
+      # #226 F22 (#234 final pass D47): the milestone exits with every D10 pending list empty; the gate's own tests first.
+      - name: Check the parity gate's tests, and that no D10 pending list has an entry (milestone exit)
+        run: |
+          python3 scripts/test/aiken_parity_test.py
+          python3 .github/ci/check-aiken-parity.py --milestone-exit
+
       # The pinned compiler (AikenPins.COMPILER_NPM): .github/ci/install-aiken.sh sets AIKEN_BIN.
       - name: Install Aiken v1.1.23
         run: .github/ci/install-aiken.sh
