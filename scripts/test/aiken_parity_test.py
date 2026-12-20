@@ -119,7 +119,7 @@ class ParityTest(unittest.TestCase):
                                                                                                           '2 killed by a verdict'))))
         problem = '[aiken mutants]   D10 PROBLEM: F21: the kind #funds has no kill (12 mutants)\n'
         self.assertTrue(any('#funds has no kill' in p for p in self.run_with(out=LEGS + MUTANTS + problem)))
-        self.assertEqual([], self.run_with(out=LEGS + MUTANTS, mutants=True))
+        self.assertEqual([], self.run_with(out=LEGS + MUTANTS + SITES, mutants=True))
 
 
     def test_rule8_needsItsLine_everyList_noAikenOnlyAccept_andNoProblem(self):

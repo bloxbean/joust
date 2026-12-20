@@ -65,68 +65,47 @@ Counter2.jsc through `joust { onchain = 'aiken' }` and checks its hash against `
 it in the `aiken` job (`.github/ci/check-aiken-parity.py` checks that it ran and prints the leg count), and the DevKit
 tests in a DevKit shard.
 
-## Results (2026-12-20, review round 4 on #230: default builds keep the require keys (D7), create's shape in one local (D8), interval bounds as JuLC's switch (D10), recorded inputs whatever the filter (D11); round 5: the `@OnchainBinding` mark, the continuing datum read as JuLC reads it (V20); with m2b's generator at 33c59542 (#238 r8: one datumOk; r10))
+## Results (2026-12-21, m2c round r4 on #242: m2b 714513b2 with #230 rounds 4-6 and M1 rounds 5-6, the @OnchainBinding mark; m1e f3dad9c6 with D10 rules 8 and 9)
 
-- **Verdict equality: 4,806 evaluations, 0 mismatches.** Branches 713, Counter2 98, Escrow 112, Guards 408, Oracle 122,
-  Pledges 178, Probe 327, Vault 125, Vectors 2,723. Every contract has accepted and refused transactions. Transactions a
+- **Verdict equality: 4,971 evaluations, 0 mismatches.** Branches 728, Counter2 110, Escrow 124, Guards 417, Oracle 131,
+  Pledges 193, Probe 387, Vault 137, Vectors 2,744. Every contract has accepted and refused transactions. Transactions a
   test built out of ledger order were evaluated again in ledger order, with the same verdict. Refusals are compared by
   their list of traces in both builds (#230 review round 4, D7: the default build keeps the transition `require` keys,
   as JuLC's does, and names no check):
-  - Default build (deployed): of 3,919 refusals, 225 traced a `require` or `pay` key on both validators, all equal, each
+  - Default build (deployed): of 4,065 refusals, 227 traced a `require` or `pay` key on both validators, all equal, each
     tied to its one `.jsc` site in the called method, and 196 refusals were checked against the key the JVM refused
-    with; the other 3,694 are untraced on both (a failed check, which the default builds do not name, or a failing
+    with; the other 3,838 are untraced on both (a failed check, which the default builds do not name, or a failing
     `expect` or builtin).
-  - `-Pjoust.traces` (both validators also name the failing check): the same 4,806 evaluations, 0 mismatches; 2,776
+  - `-Pjoust.traces` (both validators also name the failing check): the same 4,971 evaluations, 0 mismatches; 2,788
     refusals compared by trace class, all equal, and every traced name other than a key is a check of the called arm
-    (read from the traced validator); the other 1,143 are untraced on both legs. The mutants give the same result on the
+    (read from the traced validator); the other 1,277 are untraced on both legs. The mutants give the same result on the
     traced validators.
-- **Four-way leg (`aikenLegTest`): 967 contexts, 0 mismatches.** Branches 48, Counter2 22, Escrow 264, Oracle 75,
-  Pledges 86, Vault 180, Vectors 292; 25 four-way tests (JscV2FourWayTest 7, JscV2M1cFourWayTest 6,
+- **D10 rule 8 (raw contexts):** 8,216 edited contexts over 53 arms of 9 contracts, none accepted by the Aiken validator
+  alone and none refused by it alone in a refuse-more class (5,475 more over 36 arms on the leg below). **Rule 9:** the 14
+  transaction readers of the support modules the M1 contracts reach, and of their generated modules, are each on
+  `AikenReaderAllowListTest.ALLOW` with a reason.
+- **Four-way leg (`aikenLegTest`): 978 contexts, 0 mismatches.** Branches 48, Counter2 22, Escrow 270, Oracle 77,
+  Pledges 86, Vault 183, Vectors 292; 25 four-way tests (JscV2FourWayTest 7, JscV2M1cFourWayTest 6,
   JscV2M2cFourWayTest 9, JscV2M1eR2BuildTest 3), none aborted or skipped.
-- **Mutants: 306 (163 validator checks, 91 support-library checks, 52 transition requires).** 251 were killed and 55
-  survived, all justified as equivalent in `AikenMutationTest.EQUIVALENT`. No run broke, none failed to compile. 17
-  adapter checks sit in functions no M1 contract calls (`bytes.take`, `drop`, `as_hash`, the comparisons, `crypto`,
-  `list.nth`, `drop`, the ranges, `math.div`, `mod`) and are listed, not run. The equivalent ones:
-  - The generated `#pay` requires (19 mutants). `payout.paid` refuses every payout that is not positive.
-  - Destroy arms of the M1 contracts, `allocated:in+received` (7 mutants). Each of them pays exactly `ctx.balance`, and
-    `context.verify` binds the balance to the input's lovelace and `received` to 0 on a destroy. The check is killed on
-    `Probe.split`, which can leave funds unallocated.
-  - (Since m2b's #238 r8 an output's datum and its size are JuLC's one local `datumOk`, one forced check and one mutant:
-    the four `datumFits` equivalents of the inits without arguments are gone, killed with the datum check; `datum_fits`
-    at its exact limit is still killed on `Probe.store`, a 128-byte state accepted, 129 refused.)
-  - `payout.paid`'s `p.lovelace > 0` and `bytearray.length(p.to) == 28` (2 mutants). The transitions never return a
-    payout that is not positive (`pay` skips 0, `#pay` refuses a negative amount). A key is checked to be 28 bytes
-    where it enters (`Key` in the redeemer and the datum), and no output on a ledger pays a key hash of another length.
-  - `instance.mints_exactly_one` for any quantity (1 mutant): the arm's `unique_output_with` and `exact_value` put
-    exactly 1 of the fresh id (blake2b of the spent seed) in one output, and the ledger's balance allows no other mint.
-  - Four weakening rewrites of ledger invariants: `instance.id_of` with `quantity >= 1`, `instance.only_burns` with
-    `q < 0`, `instance.unique_output_with` with `[output, ..]` and `instance.is_instance_token` with a length of 30 or
-    more. They would differ only on a transaction the ledger does not admit: a second instance token, a mint the policy
-    did not approve, or an instance name that is not 32 bytes (the policy mints no other).
-  - Six refusal guards that only a constructor no ledger builds reaches (6 mutants): those of
-    `instance.credential_is` (two: the guard and its condition), `credential_hash_of` and `credential_tag` for a
-    credential other than key or script, and `payout.datum_tagged`'s for a datum other than none, hash or inline and
-    for a datum hash that is not bytes. JuLC's switch fails on each, and both validators are compared on those
-    hand-built contexts in `AikenLedgerValueParityTest` (#230: before and after the paying output, on the own input,
-    11 credential and 8 stake shapes on the state address). `tagged_with`'s inline arm is killed on a ledger-legal
-    transaction, the payee's change without a datum beside its payout, and each conjunct of `is_state_address` on a
-    carrier at a key address with the policy's bytes or at another script's (`ProbeAikenTest`).
-  - The credential helpers no M1 validator calls (4 mutants): `is_key_credential`, `is_script_credential`,
-    `is_script_address` and `has_no_stake_credential`, shared with M2 and M3. M1 reads credentials through
-    `credential_is` and `credential_hash`, and a stake credential through `is_none_data`.
-  - `instance.datum_option_ok` taking None as Some (1 mutant). On a ledger the spend datum argument is Some(the inline
-    datum) for every UTxO holding a thread token, and a UTxO without one is refused by `id_of` anyway. The argument's
-    shapes (Codex's seven rows, Some of data that is not a state) are compared on hand-built contexts in
-    `AikenLedgerValueParityTest` and `AikenRedeemerBoundaryTest` (#230).
-  - The bound-type dispatch (7 mutants): `is_finite(c)` in each of the four bound predicates, and `is_finite`'s own
-    test and guards. Taking an unbounded bound as Finite fails reading a time that is not there where JuLC answers False
-    (a refusal either way: an unbounded validity bound never passes), and answering an unknown constructor False where
-    JuLC's switch fails differs only on a bound no ledger writes. Compared on hand-built contexts in
-    `AikenBuildModesParityTest` (#230 review round 4, D10).
-  - `context.forced` (1 mutant): forcing the two bound reads before the `and` matters only when a read fails, on a
-    bound no ledger writes (`AikenBuildModesParityTest`).
-  - `bytes.byte_at`'s three guards (3 mutants). `builtin.index_bytearray` refuses the same indices; the guards only name
-    the refusal, which the traced runs compare.
+- **Mutants: 308.** 284 were killed and 24 survived. Every survivor is explained under ADR-0026 D10 (`D10.java`,
+  `D10Lists.java`): every check kind is killed at least once, and each survivor is an exact listed equivalent whose
+  reasons rely only on checks killed by a verdict in the same run. No run broke, none failed to compile. Kills: 269 by a
+  verdict, 8 by a trace, 7 by a support-library unit test; the 3 group mutants (checks that mask one another, removed
+  together) are each killed by a verdict. The survivors:
+  - Destroy arms, `allocated:in+received` (7 mutants). Each destroy pays exactly `ctx.balance`, and `context.verify`
+    binds the balance to the input's lovelace and `received` to 0 on a destroy. The check is killed on `Probe.split`,
+    which can leave funds unallocated.
+  - The generated `#pay` requires (14 mutants). Here the amount is never negative. The kind is killed by the confirmed
+    pair on `Probe.take` (group `pay-Probe`).
+  - `context.forced` (1 mutant). Forcing the two bound reads changes no verdict on any context.
+  - `instance.is_script_credential` and `is_script_address` (2 mutants). No M1 validator calls them; they are shared
+    with M2 and M3.
+  - Since m2b's #238 r8, an output's datum and its size are JuLC's one local `datumOk`: one forced check and one mutant,
+    killed with the datum check. The M1 equivalents for `datumFits` alone are therefore not listed on m2c.
+    `datum_fits` at its exact limit is still killed on `Probe.store` (128 bytes accepted, 129 refused).
+  - Exempt kinds (D10 F21.1, each with the boundary vector that decides it): `bytes.byte_at`'s three guards (BUILTIN,
+    killed by a trace), `context.forced` and `context.is_finite`'s guard (LEDGER), and the credential helpers no M1
+    validator calls (DEAD).
 - **DevKit.** Counter2 (deploy, two increments, reset, close) and Oracle (deploy, post, close) ran through
   `AikenDevnetTest`. Vault and Escrow ran through their examples' own DevKit flows. The node evaluated the Aiken scripts.
 
