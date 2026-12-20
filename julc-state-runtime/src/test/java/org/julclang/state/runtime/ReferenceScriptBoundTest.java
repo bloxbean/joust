@@ -9,11 +9,11 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The reference-script bound and its test-only opt-in ({@code allowOversizeTracedScripts}, ADR-0026 D10): the default
- * refuses a script over 15,000 bytes; the opt-in lets only a traced build (one calling the Trace builtin) past the bound,
- * and refuses an untraced script outright, oversized or not.
+ * The reference-script bound holds whatever the script: the runtime refuses an applied script over 15,000 bytes, traced
+ * (it calls the Trace builtin, as every JOUST build does for its require keys) or not. There is no opt-in: a traced build
+ * that the parity harnesses must evaluate past the bound is applied by the testkit's {@code EvaluationScripts}.
  */
-class OversizeTracedScriptTest {
+class ReferenceScriptBoundTest {
 
     /** A script holding a {@code bytes}-byte constant, traced (it calls Trace) or not. */
     static String script(int bytes, boolean traced) {
@@ -29,26 +29,21 @@ class OversizeTracedScriptTest {
     }
 
     @Test
-    void theDefault_refusesAnOversizedScript_tracedOrNot() {
+    void anOversizedScript_isRefused_tracedOrNot() {
         for (boolean traced : new boolean[]{false, true}) {
             var e = assertThrows(JoustException.class, () -> StateContractHandle.scriptFor(spec(script(16_000, traced)), null));
             assertTrue(e.getMessage().contains("a reference script must fit"), e.getMessage());
         }
         assertNotNull(StateContractHandle.scriptFor(spec(script(1_000, false)), null));
+        assertNotNull(StateContractHandle.scriptFor(spec(script(1_000, true)), null));
     }
 
     @Test
-    void theOptIn_refusesAnUntracedScript_oversizedOrNot() {
-        for (int bytes : new int[]{1_000, 16_000}) {
-            var e = assertThrows(JoustException.class, () -> StateContractHandle.scriptFor(spec(script(bytes, false)), null, true));
-            assertTrue(e.getMessage().contains("allowOversizeTracedScripts is for traced"), e.getMessage());
+    void theRuntime_offersNoWayPastTheBound() {
+        for (var m : StateContractHandle.class.getDeclaredMethods()) {
+            if (m.getName().equals("scriptFor")) {
+                assertEquals(2, m.getParameterCount(), "scriptFor takes the spec and the params only: " + m);
+            }
         }
-    }
-
-    @Test
-    void theOptIn_letsOnlyATracedBuildPastTheBound() {
-        assertNotNull(StateContractHandle.scriptFor(spec(script(16_000, true)), null, true));
-        assertTrue(StateContractHandle.traced(script(10, true)));
-        assertFalse(StateContractHandle.traced(script(10, false)));
     }
 }

@@ -708,7 +708,10 @@ final class AikenLeg {
             try {
                 var aikenSpec = new ContractSpec<>(spec.name(), spec.validatorClass(), spec.stateClass(), spec.minAda(), spec.maxDatumBytes(),
                         spec.maxValidityMs(), spec.stakeSelf(), cborHex, spec.mapFields(), spec.keyed());
-                var s = StateContractHandle.scriptFor(aikenSpec, params, TRACES);
+                // A traced build is applied for evaluation only (it may exceed the reference-script bound); a default build
+                // through the runtime, held to the bound.
+                var s = TRACES ? org.julclang.state.testkit.EvaluationScripts.forEvaluationOnly(aikenSpec, params)
+                        : StateContractHandle.scriptFor(aikenSpec, params);
                 return new Script(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(s.getCborHex()))), s.getScriptHash(), s.getCborHex());
             } catch (Exception e) {
                 throw new IllegalStateException(e);

@@ -70,13 +70,14 @@ ADR-0026 D10 (r6) adds these:
   as vectors.
 - **Rule 9, the static reader allow-list (`AikenReaderAllowListTest`).**
 
-Two harness opt-ins exist only for these runs. Both are off by default, and neither is a deploy setting:
+Two harness facilities exist only for these runs (test code; neither is reachable from a deployment):
 - `StateHarness.unpaidNegativePayouts`.
-- `StateContractHandle.scriptFor(spec, params, allowOversizeTracedScripts)`. This one lets a traced (debug) Aiken build,
-  one that calls the Trace builtin, exceed the 15,000-byte reference-script bound. The traced compact Coins script is
-  15,259 bytes after m2b r7. With the flag set, a script without a trace is refused outright, so an untraced
-  (deployable) build always stays under the bound. Only the Aiken legs set it, and only in traced runs.
-  `OversizeTracedScriptTest` covers it.
+- `EvaluationScripts.forEvaluationOnly(spec, params)` (julc-state-testkit). It applies a traced (debug) Aiken build's
+  params with no size bound, so the harness can evaluate a script over the 15,000-byte reference-script bound: the traced
+  compact Coins script is 15,610 bytes after m2b r8. The runtime has no such way: `StateContractHandle.scriptFor` refuses
+  every applied script over the bound (`ReferenceScriptBoundTest`). Only the Aiken legs use the helper, and only in
+  traced runs; a default build, and every JuLC leg, is applied through the runtime and held to the bound. Every default
+  script is under it, the largest Coins at 13,967 bytes.
 
 Outside this module, `:julc-state-toolchain:aikenLegTest` runs the M1 contracts' four- and five-way tests with the Aiken
 validator evaluated on every context the JuLC validator evaluates, and the plugin's `AikenConsumerTest` builds

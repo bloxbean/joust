@@ -7,6 +7,7 @@ import org.julclang.core.Program;
 import org.julclang.core.flat.UplcFlatDecoder;
 import org.julclang.state.runtime.ContractSpec;
 import org.julclang.state.runtime.StateContractHandle;
+import org.julclang.state.testkit.EvaluationScripts;
 import org.julclang.state.testkit.RawContexts;
 import org.julclang.state.testkit.ScriptContexts;
 import org.julclang.state.testkit.StateHarness;
@@ -508,11 +509,12 @@ public final class AikenLegs {
     }
 
     /**
-     * {@code oversize}: the traced Aiken build may exceed the reference-script bound (the runtime's test-only opt-in, which
-     * refuses an untraced script); the JuLC leg never takes it.
+     * {@code traced}: a traced Aiken build, applied for evaluation only ({@link EvaluationScripts}: it may exceed the
+     * reference-script bound); otherwise the runtime applies the params and holds the script to the bound. The JuLC leg
+     * and every default build go through the runtime.
      */
-    private static Leg leg(ContractSpec<?> spec, Object params, boolean oversize) {
-        var script = StateContractHandle.scriptFor(spec, params, oversize);
+    private static Leg leg(ContractSpec<?> spec, Object params, boolean traced) {
+        var script = traced ? EvaluationScripts.forEvaluationOnly(spec, params) : StateContractHandle.scriptFor(spec, params);
         try {
             return new Leg(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(script.getCborHex()))), script.getScriptHash());
         } catch (Exception e) {
