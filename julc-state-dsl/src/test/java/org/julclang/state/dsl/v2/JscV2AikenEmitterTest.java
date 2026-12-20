@@ -62,17 +62,20 @@ class JscV2AikenEmitterTest {
 
     @ParameterizedTest
     @MethodSource("m1")
-    void theJavaIsTheJulcLoweringPlusTheMarker(String name) throws Exception {
+    void theJavaIsTheJulcLoweringPlusTheAnnotation(String name) throws Exception {
         var a = aiken(name);
         var julc = JscV2.lower(source(name), name + ".jsc");
-        String line = " * " + JscV2.AIKEN_MARKER + " " + a.bindingSha256() + "\n";
-        assertTrue(a.lowered().java().contains(line), "the marker line");
-        assertEquals(julc.java(), a.lowered().java().replace(line, ""), "only the marker line differs from the JuLC lowering");
-        assertFalse(julc.java().contains(JscV2.AIKEN_MARKER), "a JuLC build's Java has no marker");
-        assertEquals(AikenBinding.sha256(a.bindingJson()), a.bindingSha256());
-        // The marker is in the Javadoc, before the class.
+        // ADR-0026 D3a (r9): three lines differ from the JuLC lowering: the annotation on the class, its import, and the
+        // Javadoc's line for readers.
+        String imp = "import org.julclang.state.api.OnchainBinding;\n";
+        String note = " * Built with the Aiken on-chain backend (ADR-0026 D3a): see its @OnchainBinding.\n";
+        String ann = "@OnchainBinding(backend = \"aiken\", sha256 = \"" + a.bindingSha256() + "\")\n";
         String java = a.lowered().java();
-        assertTrue(java.indexOf(line) < java.indexOf(" */\n") + 1 && java.indexOf(line) > java.indexOf("/**"));
+        assertTrue(java.contains(imp) && java.contains(note + " */\n" + ann), java);
+        assertEquals(julc.java(), java.replace(imp, "").replace(note, "").replace(ann, ""), "only those lines differ from the JuLC lowering");
+        assertFalse(julc.java().contains("OnchainBinding"), "a JuLC build's Java is not annotated");
+        assertEquals(AikenBinding.sha256(a.bindingJson()), a.bindingSha256());
+        assertTrue(a.bindingSha256().matches("[0-9a-f]{64}"));
         assertEquals(julc.abiJson(), a.lowered().abiJson());
         assertEquals(julc.irJson(), a.lowered().irJson());
         assertEquals(julc.messages(), a.lowered().messages());

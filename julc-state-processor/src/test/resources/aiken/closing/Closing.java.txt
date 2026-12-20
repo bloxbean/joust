@@ -5,7 +5,6 @@ import org.julclang.state.api.*;
 
 /**
  * Test fixture (ADR-0026 M1, review C6): one destroy (a single redeemer constructor), no action.
- * @MARKER@
  */
 @StateContract
 public class Closing {
