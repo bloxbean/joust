@@ -46,6 +46,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   <li>missed lovelace placed after a policy (a payout's, the own input's), and refused what JuLC accepts.</li>
  * </ul>
  *
+ * The same holds for data JuLC reads that a ledger never writes (#238 review follow-up): JuLC's loops over the inputs,
+ * outputs, signatories and burns read every element, and its by-key searches compare keys as data. A malformed element
+ * (an integer where a constructor or a byte string is read) is placed after the match and before it. Before, Aiken stopped
+ * at the match (list.any, list.has, transaction.find_input, which also took the first of two inputs with the own reference
+ * where JuLC takes the last), compared an output's credential and datum whole as data, and decoded keys JuLC compares as
+ * data.
+ *
  * Every case asserts the same verdict and the same traces from both validators (traces on).
  */
 class AikenLedgerValueParityTest {
@@ -149,6 +156,28 @@ class AikenLedgerValueParityTest {
     static PlutusData withMint(PlutusData ctx, PlutusData v) {
         return withTxInfo(ctx, with(txInfo(ctx), 4, v));
     }
+
+    /** The TxInfo's list at {@code field} (0 inputs, 2 outputs, 8 signatories). */
+    static ArrayList<PlutusData> list(PlutusData ctx, int field) {
+        return new ArrayList<>(((PlutusData.ListData) txInfo(ctx).fields().get(field)).items());
+    }
+
+    /** {@code ctx} with the TxInfo's list at {@code field} replaced by {@code items} (raw data, as given). */
+    static PlutusData withList(PlutusData ctx, int field, java.util.List<PlutusData> items) {
+        return withTxInfo(ctx, with(txInfo(ctx), field, new PlutusData.ListData(items)));
+    }
+
+    /** {@code ctx} with {@code extra} inserted into the TxInfo's list at {@code field}, at {@code index}. */
+    static PlutusData inserting(PlutusData ctx, int field, int index, PlutusData extra) {
+        var items = list(ctx, field);
+        items.add(index, extra);
+        return withList(ctx, field, items);
+    }
+
+    static final int INPUTS = 0, OUTPUTS = 2, SIGNATORIES = 8;
+
+    /** An element no list of a ledger transaction holds: an integer where a constructor or a byte string is read. */
+    static final PlutusData MALFORMED = PlutusData.integer(7);
 
     // ------------------------------------------------------------------ Feed transactions (accepted as built)
 
@@ -297,5 +326,94 @@ class AikenLedgerValueParityTest {
         same(withInputValue(close(LOVELACE), 0, value(policy(POLICY, token(ID, 1)), ada(LOVELACE))), true);
         // The action continues from the lovelace read by key as well: both accept.
         same(withInputValue(post(), 0, value(policy(POLICY, token(ID, 1)), ada(LOVELACE))), true);
+    }
+
+    // ------------------------------------------------------------------ every element read where JuLC reads every element
+
+    // JuLC's loops over the transaction's lists read every element (no early exit); the Aiken validator reads them the
+    // same way (a fold, never list.any / list.has / list.find / transaction.find_input, which stop at the first match). An
+    // element JuLC cannot read, after the match, made JuLC fail and Aiken accept; before the match, both failed.
+
+    @Test
+    void theSeed_withAMalformedInputAfterOrBeforeIt_isRefusedByBoth() {
+        // seedConsumed: a loop over every input (EqualsData on each one's reference). Aiken's list.any stopped at the seed.
+        same(inserting(create(), INPUTS, 1, MALFORMED), false);
+        same(inserting(create(), INPUTS, 0, MALFORMED), false);
+    }
+
+    @Test
+    void theOwnInput_withAMalformedInputAfterOrBeforeIt_isRefusedByBoth() {
+        // ContextsLib.findOwnInput: a loop over every input. transaction.find_input stopped at the own input.
+        same(inserting(post(), INPUTS, 1, MALFORMED), false);
+        same(inserting(post(), INPUTS, 0, MALFORMED), false);
+        same(inserting(close(LOVELACE), INPUTS, 1, MALFORMED), false);
+    }
+
+    @Test
+    void theOwnInput_givenTwice_isTheLastOne_forBoth() {
+        // findOwnInput keeps the last input with the own reference; transaction.find_input took the first. The other one
+        // holds 1 ADA more: the continuing output's exact value is right for the first only.
+        PlutusData datum = state(10);
+        PlutusData other = AikenEvaluationOrderTest.stateOut(datum, LOVELACE + 1_000_000).toPlutusData();
+        PlutusData dup = PlutusData.constr(0, PlutusData.constr(0, b(OWN.txId().hash()), PlutusData.integer(OWN.index())), other);
+        // The other one last: JuLC reads it and refuses (Aiken accepted, reading the first).
+        same(inserting(post(), INPUTS, 1, dup), false);
+        // The other one first: JuLC reads the right one, last, and accepts (Aiken refused, reading the first).
+        same(inserting(post(), INPUTS, 0, dup), true);
+    }
+
+    @Test
+    void theSigner_withAMalformedSignatoryAfterOrBeforeIt_isRefusedByBoth() {
+        // ContextsLib.signedBy: a loop over every signatory (EqualsByteString on each). list.has stopped at the signer.
+        assertEquals(java.util.List.of(b(PUBLISHER)), list(post(), SIGNATORIES));
+        same(inserting(post(), SIGNATORIES, 1, MALFORMED), false);
+        same(inserting(post(), SIGNATORIES, 0, MALFORMED), false);
+    }
+
+    @Test
+    void aBurn_withAMalformedQuantityAfterOrBeforeIt_isRefusedByBoth() {
+        // onlyBurns: every quantity decoded. (Aiken's list.all read them all too while each was -1: both refused.)
+        same(withMint(burn(), value(policy(POLICY, token(ID, -1), new PlutusData.Pair(b(TN), b(TN))))), false);
+        same(withMint(burn(), value(policy(POLICY, new PlutusData.Pair(b(TN), b(TN)), token(ID, -1)))), false);
+    }
+
+    @Test
+    void aPayout_withAnOutputWhoseKeyHashIsMalformed_isRefusedByBoth() {
+        // payoutsTagged reads every output, and paysKey decodes a key credential's hash (ByteStringLib.equals). Aiken compared
+        // the whole credential as data (no match: skipped) and accepted.
+        PlutusData bad = PlutusData.constr(0, PlutusData.constr(0, PlutusData.constr(0, MALFORMED), PlutusData.constr(1)),
+                value(ada(2_000_000)), PlutusData.constr(0), PlutusData.constr(1));
+        same(inserting(close(LOVELACE), OUTPUTS, 1, bad), false);
+        same(inserting(close(LOVELACE), OUTPUTS, 0, bad), false);
+    }
+
+    @Test
+    void aPayout_withAnOutputWhoseInlineDatumIsMalformed_isRefusedByBoth() {
+        // taggedWith reads an inline datum's field (an inline datum without one fails). Aiken compared the whole datum as
+        // data (no match: skipped) and accepted.
+        PlutusData address = PlutusData.constr(0, PlutusData.constr(0, b(PUBLISHER)), PlutusData.constr(1));
+        PlutusData bad = PlutusData.constr(0, address, value(ada(2_000_000)), PlutusData.constr(2), PlutusData.constr(1));
+        same(inserting(close(LOVELACE), OUTPUTS, 1, bad), false);
+        same(inserting(close(LOVELACE), OUTPUTS, 0, bad), false);
+    }
+
+    // ------------------------------------------------------------------ keys compared as data (EqualsData), not decoded
+
+    @Test
+    void aMalformedKey_beforeOrAfterTheMatch_getsTheSameVerdictFromBoth() {
+        // _assetOf compares each policy key and token name as data: a key that is not a byte string is passed over. Aiken
+        // decoded it (UnBData) and failed, refusing what JuLC accepts.
+        PlutusData.Pair badPolicy = new PlutusData.Pair(MALFORMED, PlutusData.map(token(TN, 1)));
+        // An output without the thread token, a malformed policy key first: both accept.
+        same(withOutputValue(post(walletOut()), 1, value(badPolicy, ada(2_000_000))), true);
+        // A malformed token name before the thread token's name under the own policy... in an output: both count it.
+        same(withOutputValue(post(walletOut()), 1, value(ada(2_000_000), policy(POLICY,
+                new PlutusData.Pair(MALFORMED, PlutusData.integer(1)), token(ID, 1)))), false);
+        // ... and in an output without it: both accept.
+        same(withOutputValue(post(walletOut()), 1, value(ada(2_000_000), policy(POLICY,
+                new PlutusData.Pair(MALFORMED, PlutusData.integer(1))))), true);
+        // A second carrier with the malformed key before or after its policy: both count it, and refuse.
+        same(withOutputValue(post(walletOut()), 1, value(badPolicy, ada(2_000_000), policy(POLICY, token(ID, 1)))), false);
+        same(withOutputValue(post(walletOut()), 1, value(ada(2_000_000), policy(POLICY, token(ID, 1)), badPolicy)), false);
     }
 }
