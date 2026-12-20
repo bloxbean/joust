@@ -1532,6 +1532,19 @@ public final class AikenValidatorGenerator {
             tail.add(conjunct(ch, expr, strict));
         }
 
+        /**
+         * A strict check computed here (a JuLC local, in JuLC's statement order), its conjunct returned for {@link #place}
+         * at its place in JuLC's conjunction, which may come later (review r3 C17: statement order is not conjunction order).
+         */
+        String early(ValidatorGenerator.Check ch, String expr) {
+            return conjunct(ch, expr, true);
+        }
+
+        /** A conjunct {@link #early} computed, at its place in the conjunction. */
+        void place(String conjunct) {
+            conjs.add(conjunct);
+        }
+
         private String conjunct(ValidatorGenerator.Check ch, String expr, boolean strict) {
             String v = expr;
             if (strict) {
@@ -1838,9 +1851,23 @@ public final class AikenValidatorGenerator {
         }
         if (t.hasCtx()) pattern.add("ctx");
         if (t.hasFunds() || t.resultEvents() || t.returns() != TransitionIR.Returns.STATE) throw noTwin(arm, "run:" + t.method());
+        // JuLC's createObject locals, in order (review r3 C17): id, seedSpent, mintOk, underInstance, the shared state, the
+        // output, shapeOk, ctxOk, then the method (its requires trace only after the transaction checks), the datum and value.
         a.bind("id", null, "objects.object_id(seed)");
-        a.stmts.add(sharedStatement(t));
-        a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
+        boolean[] looked = {false}, made = {false};
+        Runnable lookup = () -> {
+            if (looked[0]) return;
+            looked[0] = true;
+            a.stmts.add(sharedStatement(t));
+            a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
+        };
+        Runnable run = () -> {
+            if (made[0]) return;
+            made[0] = true;
+            lookup.run();
+            a.bind("made", resultType(t, ownedType(c.ownedOf(t))), call(t, null));
+            a.stmts.add("let held: Data = " + holdingOf(t, "r__instance", "made"));
+        };
         String received = t.hasCtx() ? " + ctx.received" : "";
         var invariants = new ArrayList<ValidatorGenerator.Check>();
         for (var ch : recordedFor(arm)) {
@@ -1848,11 +1875,13 @@ public final class AikenValidatorGenerator {
             String twin = null;
             boolean strict = false;
             switch (id) {
-                case "ownedInit" -> {
-                    a.bind("made", resultType(t, ownedType(c.ownedOf(t))), call(t, null));
-                    a.stmts.add("let held: Data = " + holdingOf(t, "r__instance", "made"));
-                    a.covered(id);
+                case "check:shapeOk", "check:valueOk" -> lookup.run();
+                case "check:datumOk" -> run.run();
+                default -> {
                 }
+            }
+            switch (id) {
+                case "ownedInit" -> a.covered(id);
                 case "check:seedSpent" -> twin = "instance.seed_consumed(self.inputs, seed)";
                 case "check:mintOk" -> twin = "instance.mints_exactly_one(self.mint, policy, id)";
                 case "check:underInstance" -> twin = "builtin.length_of_bytearray(r__instance) == 32";
@@ -1882,7 +1911,9 @@ public final class AikenValidatorGenerator {
             }
             // JuLC's createObject computes every check as a local, in its recorded order (review r7 on #238, C20): forced here.
             if (twin != null) a.conj(ch, twin, true);
+            if (id.equals("check:ctxOk")) run.run();
         }
+        run.run();
         for (var ch : invariants) {
             if (ch.id().startsWith("invariant:")) a.conjLast(ch, invariant(arm, ch.id(), "made"), true);
             else a.conjLast(ch, ownedQuorumShape(arm, ch.id(), c.ownedOf(t), "made"), true);
@@ -2111,16 +2142,17 @@ public final class AikenValidatorGenerator {
         for (String id : recordedIds) if (!core.contains(id)) throw noTwin(arm, id);
         a.covered("keyedInit");
         if (t.shared()) a.stmts.add("expect shared: State = objects.shared_state(self, policy, r__instance, " + bool(c.stakeSelf()) + ")");
+        // JuLC's insertObject computes ctxOk before the method and the insertion (review r3 C17); its conjunction checks
+        // insertOk first.
+        String ctxOk = t.hasCtx() ? a.early(recordedCheck(arm, "check:ctxOk"), "context.verify(ctx, self, 0, " + bool(t.payable()) + ", "
+                + k("max_validity_ms") + ")") : null;
         a.bind("made", resultType(t, ownedType(o)), call(t, null));
         used.add("j__inserted");
         String lovelace = k("min_ada") + (t.hasCtx() ? " + ctx.received" : "");
         a.conj(recordedCheck(arm, "check:insertOk"), "j__inserted(self, policy, r__anchor, r__instance, " + typeId(o) + ", " + k.nodeTag()
                 + ", " + k.keyIndex() + ", " + k.maxKeyBytes() + ", " + zeros(o) + ", " + k.cooldownMs() + ", " + k.windowMs() + ", made, "
                 + lovelace + ")", true);
-        if (t.hasCtx()) {
-            a.conj(recordedCheck(arm, "check:ctxOk"), "context.verify(ctx, self, 0, " + bool(t.payable()) + ", " + k("max_validity_ms") + ")",
-                    true);
-        }
+        if (ctxOk != null) a.place(ctxOk);
         if (k.signedKey()) {
             // I53: the key is a 28-byte key hash that signed the insert.
             String key = "made." + b.field(ownedType(o), k.keyField());
@@ -2583,9 +2615,11 @@ public final class AikenValidatorGenerator {
         sb.append("fn j__batch(\n  self: Transaction,\n  own: Input,\n  policy: PolicyId,\n  id: ByteArray,\n  batch_state: State,\n  from: Int,\n  to: Int,\n")
                 .append(") -> Bool {\n");
         String staked = bool(c.stakeSelf());
-        String body = "let from_ok = context.starts_at(self.validity_range, from)\n"
-                + "let to_ok = context.ends_at(self.validity_range, to)\n"
-                + "let narrow = to - from <= max_validity_ms\n"
+        // JuLC's onBatch computes fromOk, toOk and narrow as locals before the loop, and every step's checks as locals
+        // before combining them (review r3 C18): each is forced where JuLC computes it.
+        String body = "let from_ok = context.starts_at(self.validity_range, from)\n" + forceBool("from_ok") + "\n"
+                + "let to_ok = context.ends_at(self.validity_range, to)\n" + forceBool("to_ok") + "\n"
+                + "let narrow = to - from <= max_validity_ms\n" + forceBool("narrow") + "\n"
                 + "let start = instance.ledger_lovelace(own.output.value) - min_ada\n"
                 + "let (state, balance, applied, ok) =\n"
                 + "  list.foldl(\n"
@@ -2603,14 +2637,19 @@ public final class AikenValidatorGenerator {
                 + "          let next_balance = b + it.received - payout.total(payouts)\n"
                 + "          let rd = intents.redeemer_of(self, input)\n"
                 + "          expect j__seq(rd)\n"
-                + "          let step_ok = and {\n"
-                + "              " + mutable(BATCH, "builtin.fst_pair(builtin.un_constr_data(rd)) == " + (batchTag() + 1) + "") + ",\n"
-                + "              " + mutable(BATCH, "to <= it.deadline") + ",\n"
-                + "              " + mutable(BATCH, "instance.ledger_quantity(self.mint, policy, tok) == -1") + ",\n"
-                + "              " + mutable(BATCH, "intents.refunded(self.outputs, it.refund, input.output_reference, instance.ledger_lovelace(input.output.value) - it.received)") + ",\n"
-                + "              " + mutable(BATCH, "payout.paid(self.outputs, input.output_reference, payouts)") + ",\n"
-                + "              " + mutable(BATCH, "next_balance >= 0") + ",\n"
-                + "            }\n"
+                + "          let via_in_batch = " + mutable(BATCH, "builtin.fst_pair(builtin.un_constr_data(rd)) == " + (batchTag() + 1) + "") + "\n"
+                + "          " + forceBool("via_in_batch") + "\n"
+                + "          let in_time = " + mutable(BATCH, "to <= it.deadline") + "\n"
+                + "          " + forceBool("in_time") + "\n"
+                + "          let burned = " + mutable(BATCH, "instance.ledger_quantity(self.mint, policy, tok) == -1") + "\n"
+                + "          " + forceBool("burned") + "\n"
+                + "          let refunded = " + mutable(BATCH, "intents.refunded(self.outputs, it.refund, input.output_reference, instance.ledger_lovelace(input.output.value) - it.received)") + "\n"
+                + "          " + forceBool("refunded") + "\n"
+                + "          let paid = " + mutable(BATCH, "payout.paid(self.outputs, input.output_reference, payouts)") + "\n"
+                + "          " + forceBool("paid") + "\n"
+                + "          let solvent = " + mutable(BATCH, "next_balance >= 0") + "\n"
+                + "          " + forceBool("solvent") + "\n"
+                + "          let step_ok = via_in_batch && in_time && burned && refunded && paid && solvent\n"
                 + "          (stepped, next_balance, n + 1, good && step_ok)\n"
                 + "        } else {\n"
                 + "          acc\n"

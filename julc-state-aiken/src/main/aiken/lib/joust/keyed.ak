@@ -170,22 +170,27 @@ pub fn relinked(
     [first, builtin.b_data(next), builtin.i_data(upper), ..rest],
   )
   let lovelace = instance.ledger_lovelace(out.value)
+  expect builtin.choose_data(lovelace, True, True, True, True, True)
+  // JuLC computes each conjunct as a local, strictly and in order (sameAddress, datumOk, noRefScript, valueOk), then
+  // their conjunction (review r3 C18). datumOk reads the inline datum's field strictly (getInlineDatum), whatever the
+  // address (review V20 on #238); noRefScript reads the reference script's constructor; valueOk reads X's lovelace
+  // (its `&&` short-circuits inside, as JuLC's does).
   expect InlineDatum(actual) = out.datum
-  // JuLC's datumOk reads the inline datum's field strictly (getInlineDatum), whatever the address: an InlineDatum
-  // constructor without its field fails here, as there (review V20 on #238), not only when `actual == expected` is reached.
   expect builtin.choose_data(actual, True, True, True, True, True)
-  // JuLC computes each conjunct as a local, strictly: the reference script's constructor is read (and fails when it is
-  // not one) whatever the address. No other conjunct can fail or trace, so it is read first.
+  let no_ref_script = instance.has_no_reference_script(out)
+  expect builtin.if_then_else(no_ref_script, True, True)
+  let value_ok = lovelace >= instance.ledger_lovelace(x.value) && instance.exact_value(
+    out.value,
+    policy,
+    tok,
+    lovelace,
+  )
+  expect builtin.if_then_else(value_ok, True, True)
   and {
-    instance.has_no_reference_script(out),
     out.address == x.address,
     actual == expected,
-    lovelace >= instance.ledger_lovelace(x.value) && instance.exact_value(
-      out.value,
-      policy,
-      tok,
-      lovelace,
-    ),
+    no_ref_script,
+    value_ok,
   }
 }
 
