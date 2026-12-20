@@ -75,8 +75,8 @@ class AikenClassificationTest {
 
     @Test
     void componentsUnderARefusedOne_areNeverReachedSupported() {
-        // OwnedIR, KeyedIR and PurposeIR occur only under components refused in M2 (InvariantIR and ReadIR are M2's).
-        for (var r : List.of(ContractIR.OwnedIR.class, ContractIR.KeyedIR.class, ContractIR.PurposeIR.class)) {
+        // OwnedIR and KeyedIR occur only under components still refused (InvariantIR and ReadIR are M2's, PurposeIR M3's).
+        for (var r : List.of(ContractIR.OwnedIR.class, ContractIR.KeyedIR.class)) {
             for (var rule : AikenValidatorGenerator.COMPONENTS.get(r).values()) {
                 assertTrue(rule instanceof AikenValidatorGenerator.Refused f && f.underRefused(), r.getSimpleName() + ": " + rule);
             }
