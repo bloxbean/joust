@@ -168,10 +168,42 @@ class AikenContractsModulesTest {
         assertTrue(stale.startsWith("JSC1405 ") && stale.contains("is not the one the generated Java of t.aiken.Counter2 was written with"), stale);
         String newerJava = generate(old.java(), edited.bindingBytes(), edited.modules(), Map.of("newer", same)).get("newer");
         assertTrue(newerJava.startsWith("JSC1405 "), newerJava);
+        // Reviews C26/C27 (ADR-0026 r9): the mark is @OnchainBinding, read through javac's model. A digest that is not
+        // exactly 64 lower-case hex characters (the original's with something glued to it, upper case, an invisible
+        // character, a second backend) is refused (JSC1405) with either binding.
+        String oldSha = AikenTestSupport.sha(new String(old.bindingBytes(), StandardCharsets.UTF_8));
+        String newSha = AikenTestSupport.sha(new String(edited.bindingBytes(), StandardCharsets.UTF_8));
+        String newMark = "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + newSha + "\")";
+        assertTrue(edited.java().contains(newMark), "the edited Java's own mark");
+        for (String mark : List.of(
+                "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "x\")",
+                "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "\u00e9\")",
+                "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "\u200bx\")",
+                "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha + "-extra\")",
+                "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + oldSha.toUpperCase(java.util.Locale.ROOT) + "\")",
+                "@org.julclang.state.api.OnchainBinding(backend = \"julc\", sha256 = \"" + oldSha + "\")")) {
+            String java = edited.java().replace(newMark, mark);
+            for (Fixture f : List.of(old, edited)) {
+                String r = generate(java, f.bindingBytes(), f.modules(), Map.of("malformed", same)).get("malformed");
+                assertTrue(r.startsWith("JSC1405 ") && r.contains("@OnchainBinding of t.aiken.Counter2"), mark + ": " + r);
+            }
+        }
+        // The Javadoc no longer counts: the old text marker naming the original's binding, formatted in any way (HTML
+        // entities, inline tags, a zero-width space; Codex's C26 cases) or plain, changes nothing. The edited pair still
+        // prepares, and the original's binding is still refused.
+        String oldText = "Built with the Aiken on-chain backend (ADR-0026 D3a), binding sha256: " + oldSha;
+        int doc = edited.java().indexOf("/**");
+        for (String text : List.of(oldText, oldText.replace("Built with", "Built&#32;with").replace("binding sha256", "binding&#32;sha256"),
+                oldText.replace("Built with", "{@code Built} with").replace("binding sha256", "{@code binding} sha256"),
+                oldText.replace("Built with", "Built\u200b with").replace("binding sha256", "binding\u200b sha256"))) {
+            String java = edited.java().substring(0, doc + 3) + "\n * " + text + "\n *" + edited.java().substring(doc + 3);
+            assertEquals("ok", generate(java, edited.bindingBytes(), edited.modules(), Map.of("doc", same)).get("doc"), text);
+            assertTrue(generate(java, old.bindingBytes(), old.modules(), Map.of("stale", same)).get("stale").startsWith("JSC1405 "), text);
+        }
         // Unmarked Java has no binding at all.
         String unmarked = generate(AikenTestSupport.marked(AikenTestSupport.resource("aiken/counter2/Counter2.java.txt"), null),
                 old.bindingBytes(), old.modules(), Map.of("unmarked", same)).get("unmarked");
-        assertTrue(unmarked.startsWith("JSC1405 ") && unmarked.contains("carries no Aiken marker"), unmarked);
+        assertTrue(unmarked.startsWith("JSC1405 ") && unmarked.contains("is not annotated @OnchainBinding"), unmarked);
     }
 
     @Test
@@ -210,7 +242,7 @@ class AikenContractsModulesTest {
         AikenContracts.Prepared p = prepared.get(0);
         // The prepared contract's own modules assemble.
         var project = AikenContracts.project(List.of(p));
-        assertArrayEquals(f.modules().get(f.binding().typesPath()), project.files().get(f.binding().typesPath()));
+        assertArrayEquals(f.modules().get(f.binding().typesPath()), project.aikenProject().files().get(f.binding().typesPath()));
         // A Prepared built by hand with a stale module, or a file of its own, never reaches the project.
         var stale = copy(p.libFiles());
         stale.put(f.binding().typesPath(), "pub type State {\n  count: Int,\n}\n".getBytes(StandardCharsets.UTF_8));
@@ -224,8 +256,10 @@ class AikenContractsModulesTest {
         assertEquals("JSC1405", e.code(), e.getMessage());
         // The modules a Prepared holds are the checked copy: changing the caller's map afterwards changes nothing.
         var mine = copy(f.modules());
-        assertThrows(UnsupportedOperationException.class, () -> p.libFiles().put("x", new byte[0]));
+        p.libFiles().put("x", new byte[0]);
+        p.libFiles().values().forEach(b -> java.util.Arrays.fill(b, (byte) 0));
         mine.clear();
         assertEquals(2, p.libFiles().size());
+        assertArrayEquals(f.modules().get(f.binding().typesPath()), p.libFiles().get(f.binding().typesPath()));
     }
 }

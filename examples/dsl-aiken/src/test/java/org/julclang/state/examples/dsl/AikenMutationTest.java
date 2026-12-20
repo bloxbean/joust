@@ -76,10 +76,10 @@ class AikenMutationTest {
 
     enum Kind { CONJUNCT, SUPPORT, REQUIRE, GROUP }
 
-    /** One mutant: what it switches off, the file it rewrites, and the contracts whose validator it can change. */
     /**
-     * A mutant. {@code allBut}, for a group mutant (ADR-0026 D10 rule 3, r6): per member, the sources with every other
-     * member removed and this one kept (the member's confirmation compares that build with the group's on one vector).
+     * One mutant: what it switches off, the file it rewrites, and the contracts whose validator it can change. {@code allBut},
+     * for a group mutant (ADR-0026 D10 rule 3, r6): per member, the sources with every other member removed and this one
+     * kept (the member's confirmation compares that build with the group's on one vector).
      */
     record Mutant(Kind kind, String id, String file, String source, List<String> contracts, String text, Map<String, String> sources,
                   Map<String, Map<String, String>> allBut) {
@@ -127,7 +127,8 @@ class AikenMutationTest {
     /** Per arm (as {@link #armOf} names them), each forced check's binding name and its trace name in a traced source. */
     static Map<String, Map<String, String>> traceNames(String traced) {
         var out = new LinkedHashMap<String, Map<String, String>>();
-        // A forced check's name is keyed by its local (ok__N); a check in the conjunction as it is, by its expression.
+        // A forced check's name is keyed by its local (ok__N); a check in the conjunction as it is, by its expression (m2b's
+        // generator leaves a check that cannot fail in place, #230 V11).
         Pattern name = Pattern.compile("debug\\.check\\((.+), @\"([^\"]*)\"\\),?$");
         String[] where = {"?", "?"};
         for (String l : traced.split("\n", -1)) {
@@ -534,6 +535,7 @@ class AikenMutationTest {
                 "time.after: ctx.valid_from >= t", "time.before: ctx.valid_to <= t", "instance.exact_value: actual == wanted",
                 "instance.is_state_address_data: credential_is(builtin.head_list(fields), 1, policy)",
                 "instance.is_state_address_data: is_none_data(builtin.head_list(builtin.tail_list(fields)))",
+                "instance.continues: has_no_reference_script(output)",
                 // #234 review C12: the adapters' refusal guards.
                 "bytes.as_key: guard builtin.length_of_bytearray(b) == 28", "bytes.slice: guard start < 0", "bytes.slice: guard start >= two_31",
                 "bytes.slice: guard n < 0", "bytes.slice: guard n >= two_31", "math.pow: guard e < 0", "math.pow: guard e > 1024",
@@ -774,6 +776,13 @@ class AikenMutationTest {
                 if (arm.equals("mint:CreateInstance") && address >= 0 && refScript == address + 1) {
                     ids.set(address, "stateAddress&&noRefScript");
                     ids.remove(refScript);
+                }
+                // #238 review r8 (m2b 5d81ce05): the output's datum and its size are JuLC's one local datumOk, one forced
+                // conjunct for both ids.
+                int datum = ids.indexOf("datum"), fits = ids.indexOf("datumFits");
+                if (datum >= 0 && fits == datum + 1) {
+                    ids.set(datum, "datum&&datumFits");
+                    ids.remove(fits);
                 }
                 if (ids.size() != armLines.getValue().size()) {
                     SHAPE.add(c + " " + arm + ": " + armLines.getValue().size() + " checks " + armLines.getValue().stream().map(Site::expr).toList()
@@ -1194,9 +1203,10 @@ class AikenMutationTest {
             }
         }
         for (var f : m.sources().entrySet()) Files.writeString(dir.resolve(f.getKey()), f.getValue());
-        // Without -D: a mutant may leave an argument unused (a warning), which is not what is being tested. At the legs'
-        // trace level: a traced run's mutants trace as the validator they replace (#234 review C3).
-        var run = cc.run(dir, List.of("build", "-t", "compact"));   // both builds (#230 review round 4, D7)
+        // Without -D: a mutant may leave an argument unused (a warning), which is not what is being tested. At the builds'
+        // trace level, compact (#230 review round 4, D7): a mutant traces as the validator it replaces (#234 review C3);
+        // the traced project's validators name their checks, the default one's do not.
+        var run = cc.run(dir, List.of("build", "-t", "compact"));
         if (run.exitCode() != 0) throw new IllegalStateException("aiken build failed (exit " + run.exitCode() + ") in " + dir + "\n" + run.stderr());
         Blueprint bp = Blueprint.parse(Files.readString(dir.resolve("plutus.json")));
         var out = new LinkedHashMap<String, String>();

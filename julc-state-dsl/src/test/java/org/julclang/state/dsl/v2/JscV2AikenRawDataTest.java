@@ -386,7 +386,30 @@ class JscV2AikenRawDataTest {
                   }
                 }
                 """);
+        // Review r10 on #238 (Codex C30): a match binding a stored Value, as structural contains's argument.
+        R3.put("Mb", JscV2AikenRawDataTest.MATCHBOX);
     }
+
+    static final String MATCHBOX = """
+            jsc 1
+            package t.raw
+
+            enum Ticket { Pack { v: Value }, Blank }
+
+            contract MatchBox {
+              state { t: Ticket, xs: List<Ticket> }
+
+              init() { return { t: Blank, xs: [] } }
+
+              action pick() open {
+                require(!xs.contains(match t {
+                  Pack { v } => Pack { v },
+                  Blank => Blank
+                }), "found")
+                return state
+              }
+            }
+            """;
 
     /** Review r1 on #236 (I7): every Int and Bytes leaf in a position the action never reads. */
     static final Map<String, String> LEAVES = new LinkedHashMap<>();
@@ -761,6 +784,12 @@ class JscV2AikenRawDataTest {
                   d
                 }
 
+                // Review r10 on #238 (C30): the state as its datum holds it.
+                pub fn r11_mb_pick(s: mb_t.State) -> Data {
+                  let d: Data = mb.pick(s)
+                  d
+                }
+
                 pub fn p_init(params: p_t.Config) -> Data {
                   let s = p.init(params, ctx(0))
                   let d: Data = s
@@ -1103,6 +1132,40 @@ class JscV2AikenRawDataTest {
         pick.put("honest None", with(t, 3, c(1)));
         pick.put("a read state's pattern-bound Some(v) of bytes", with(t, 3, c(0, b1)));
         verdicts.accept("rr_pick", pick);
+        assertEquals(List.of(), problems);
+    }
+
+    @Test
+    void aMatchBindingAStoredValue_readsItWhateverTheList() {
+        // Review r10 on #238 (Codex C30): `!xs.contains(match t { Pack { v } => Pack { v }, Blank => Blank })`. JuLC
+        // evaluates the argument first, its bound field through ValueAdapter.fromWire, so a stored Value it cannot make
+        // canonical is refused even when xs is empty (the composed validators are compared on #238's
+        // AikenMatchBoxDifferentialTest). The emitter computes the match before list.any.
+        PlutusData blank = c(1);
+        java.util.function.Function<PlutusData, PlutusData> pack = v -> c(0, v);
+        PlutusData empty = pmap(), one = pmap(b(new byte[0]), pmap(b(new byte[0]), i(1)));
+        PlutusData zero = pmap(b(new byte[0]), pmap(b(new byte[0]), i(0))), noTokens = pmap(b(TP), pmap());
+        var cases = new LinkedHashMap<String, Boolean>();
+        var states = new LinkedHashMap<String, PlutusData>();
+        for (var xs : Map.of("xs = []", plist(), "xs = [Blank]", plist(blank)).entrySet()) {
+            states.put("Blank, " + xs.getKey(), c(0, blank, xs.getValue()));
+            cases.put("Blank, " + xs.getKey(), xs.getKey().equals("xs = []"));   // Blank in [Blank]: found
+            states.put("Pack {}, " + xs.getKey(), c(0, pack.apply(empty), xs.getValue()));
+            cases.put("Pack {}, " + xs.getKey(), true);
+            states.put("Pack {\"\": 1}, " + xs.getKey(), c(0, pack.apply(one), xs.getValue()));
+            cases.put("Pack {\"\": 1}, " + xs.getKey(), true);
+            states.put("Pack {\"\": 0}, " + xs.getKey(), c(0, pack.apply(zero), xs.getValue()));
+            cases.put("Pack {\"\": 0}, " + xs.getKey(), false);
+            states.put("Pack {TP: {}}, " + xs.getKey(), c(0, pack.apply(noTokens), xs.getValue()));
+            cases.put("Pack {TP: {}}, " + xs.getKey(), false);
+        }
+        // Found: the require refuses (the control on a populated list).
+        states.put("Pack {\"\": 1}, xs = [Pack {\"\": 1}]", c(0, pack.apply(one), plist(pack.apply(one))));
+        cases.put("Pack {\"\": 1}, xs = [Pack {\"\": 1}]", false);
+        var problems = new ArrayList<String>();
+        cases.forEach((what, ok) -> {
+            if (run("r11_mb_pick", states.get(what)).equals("ok") != ok) problems.add(what + (ok ? " is refused" : " is accepted (JuLC refuses it)"));
+        });
         assertEquals(List.of(), problems);
     }
 

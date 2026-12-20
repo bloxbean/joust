@@ -790,7 +790,7 @@ final class AikenEmitter {
             }
             case Ir.Hof h -> mayFail(h.list()) || mayFail(h.body());
             case Ir.Fold f -> mayFail(f.list()) || mayFail(f.init()) || mayFail(f.body());
-            case Ir.Match m -> mayFail(m.scrutinee()) || m.arms().stream().anyMatch(a -> mayFail(a.body()));
+            case Ir.Match m -> mayFail(m.scrutinee()) || m.arms().stream().anyMatch(a -> armFails(a, m.scrutinee().type()));
             // M2: Map.set refuses a key over 64 bytes; the other map operations read.
             case Ir.MapEmpty m -> false;
             case Ir.MapOp m -> m.op().equals("set") || anyFails(children(e));
@@ -804,6 +804,24 @@ final class AikenEmitter {
             case Ir.BigEmpty m -> throw new IllegalStateException("not ported");
             case Ir.BigOp m -> throw new IllegalStateException("not ported");
         };
+    }
+
+    /**
+     * Whether running match arm {@code a} can fail: its body, or its pattern. A variant pattern binding a Value field makes
+     * it canonical ({@code jvalue.from_wire}, which fails on a malformed one, as the Java lowering's {@code fromWire} in
+     * its arm helper's arguments does; {@link #pattern}). Review r10 on #238 (C30): a match counted only its bodies, so a
+     * match binding a Value was left unforced and, as structural {@code contains}'s argument, moved into {@code list.any}'s
+     * predicate, never run on an empty list.
+     */
+    boolean armFails(Ir.Arm a, Ty scrutinee) {
+        return patternFails(a, scrutinee) || mayFail(a.body());
+    }
+
+    /** Whether {@code a}'s pattern runs a conversion that can fail ({@link #pattern}: a bound Value field, read via from_wire). */
+    static boolean patternFails(Ir.Arm a, Ty scrutinee) {
+        if (a.ctors().size() > 1 || scrutinee instanceof Ty.OptT || scrutinee.equals(Ty.CREDENTIAL)) return false;
+        for (Ir.Local l : a.binds()) if (l.type.equals(Ty.VALUE)) return true;
+        return false;
     }
 
     /** Whether a value of {@code t} holds a Value in a record or variant field (its equality then compares values, D6). */
@@ -1904,9 +1922,13 @@ final class AikenEmitter {
                 };
             }
             case Ir.Compare c -> {
-                // Both operands' checks in source order first (C5): what is left cannot fail, so the order Aiken evaluates
-                // them in (a > b is b < a) is not observable.
-                String l = ex(c.left(), s), r = ex(c.right(), s);
+                // Both operands' checks first (C5), in the order JuLC runs them: what is left cannot fail. Java's order for
+                // Int (compareTo, left then right) and bytes < and <=; bytes > and >= are JavaEmitter's lessThan(b, a), so
+                // the right operand runs first there (review r11 C34).
+                boolean swapped = !c.left().type().equals(Ty.INT) && (c.op().equals(">") || c.op().equals(">="));
+                String r = swapped ? ex(c.right(), s) : null;
+                String l = ex(c.left(), s);
+                if (!swapped) r = ex(c.right(), s);
                 if (c.left().type().equals(Ty.INT)) yield paren(c.left(), l) + " " + c.op() + " " + paren(c.right(), r);
                 yield switch (c.op()) {
                     case "<" -> q(AikenStd.BYTES_LESS) + "(" + l + ", " + r + ")";
@@ -2005,7 +2027,8 @@ final class AikenEmitter {
             }
             case Ir.Match m -> {
                 String scrutinee = scrutinee(m.scrutinee(), s);
-                boolean fails = m.arms().stream().anyMatch(a -> mayFail(a.body()));
+                // A pattern's from_wire counts (C30): the whole match is then computed here, as Java computes it.
+                boolean fails = m.arms().stream().anyMatch(a -> armFails(a, m.scrutinee().type()));
                 if (m.arms().size() == 1) {
                     // One clause: a destructuring let (Aiken warns on a one-clause when, C7).
                     Ir.Arm a = m.arms().get(0);

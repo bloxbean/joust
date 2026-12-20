@@ -71,22 +71,22 @@ class AikenToolchainParityTest {
         long jsc = files.keySet().stream().filter(f -> f.endsWith(".jsc")).count();
         assertTrue(jsc >= 9, files.keySet().toString());
 
-        // The producer's trace level (review C6 on #242): every build record of examples:dsl-aiken names the one it was
-        // built at, which must be the one aikenLegTest forwards (-Pjoust.traces), and phase one is asked for it.
+        // The producer's build (review C6 on #242; #230 round 4, D7): every build record of examples:dsl-aiken names compact,
+        // the level of every JOUST build; traced or not is the flag aikenLegTest forwards (-Pjoust.traces), which phase one
+        // is given, and which the script hashes compared below tell apart (the traced validator names its checks).
         var levels = new TreeSet<String>();
         try (Stream<Path> s = Files.list(gradle.resolve("META-INF/joust/onchain"))) {
             for (Path p : s.filter(f -> f.toString().endsWith(".json")).toList()) levels.add(BuildRecord.parse(Files.readString(p)).traceLevel());
         }
-        // Every build is -t compact (#230 review round 4, D7): the records cannot tell a traced build, whose validators name
-        // their checks, from a default one; the forwarded flag does, and the script hashes compared below check it.
         assertEquals(java.util.Set.of(org.julclang.state.aiken.AikenCompiler.TraceLevel.COMPACT.flag()), levels,
-                "examples:dsl-aiken's build records name the compact trace level");
+                "examples:dsl-aiken's build records name the compact level");
         String forwarded = System.getProperty("joust.aiken.traces");
-        assertNotNull(forwarded, "aikenLegTest forwards the producer's trace level (joust.aiken.traces)");
+        assertNotNull(forwarded, "aikenLegTest forwards the producer's trace flag (joust.aiken.traces)");
         boolean traces = Boolean.parseBoolean(forwarded);
 
         // Phase one: everything but the scripts.
         AikenToolchain.Built built = AikenToolchain.build(files, traces ? Map.of("joust.traces", "true") : Map.of());
+        assertEquals(traces, built.traces());
         assertEquals(levels.first(), built.traceLevel().flag());
         assertTrue(built.ok(), built.result().diagnostics().toString());
         assertEquals(jsc, built.pending().size(), "every .jsc contract waits for its Aiken script");
@@ -114,6 +114,23 @@ class AikenToolchainParityTest {
                 problems.add(path + ": " + e);
             }
         });
+        // #230 r6 (item 1): each script's pin <Holder>Aiken, the same source the processor wrote beside the Gradle build's
+        // holder (its generated sources: build/generated/sources/annotationProcessor/java/main), naming the script's hash.
+        Path generatedSources = gradle.resolve("../../../generated/sources/annotationProcessor/java/main").normalize();
+        assertEquals(attached.result().contracts().size(), attached.sources().size(), "one pin per contract: " + attached.sources().keySet());
+        attached.sources().forEach((path, text) -> {
+            try {
+                if (!Files.readString(generatedSources.resolve(path)).equals(text)) problems.add(path + " differs from the processor's pin");
+            } catch (Exception e) {
+                problems.add(path + ": " + e);
+            }
+            if (!Files.isRegularFile(gradle.resolve(path.replaceFirst("\\.java$", ".class")))) problems.add(path + ": not compiled by the Gradle build");
+        });
+        for (Toolchain.Contract c : attached.result().contracts()) {
+            String pin = attached.sources().get((c.packageName() + "." + c.validatorName()).replace('.', '/') + "Aiken.java");
+            String expectHash = BuildRecord.parse(Files.readString(gradle.resolve("META-INF/joust/onchain/" + c.packageName() + "." + c.name() + ".json"))).scriptHash();
+            if (pin == null || !pin.contains("SCRIPT_HASH = \"" + expectHash + "\";")) problems.add(c.name() + ": no pin naming " + expectHash);
+        }
         for (Toolchain.Contract c : attached.result().contracts()) {
             String fq = c.packageName() + "." + c.name();
             String record = Files.readString(gradle.resolve("META-INF/joust/onchain/" + fq + ".json"));
@@ -128,7 +145,8 @@ class AikenToolchainParityTest {
         }
         assertEquals(List.of(), problems);
         System.out.println("[M2c toolchain] " + attached.result().contracts().size() + " contracts (trace level " + levels.first() + "): "
-                + attached.resources().size() + " hand-off files and build records byte-identical to examples:dsl-aiken's");
+                + attached.resources().size() + " hand-off files and build records, and " + attached.sources().size()
+                + " pins, byte-identical to examples:dsl-aiken's");
     }
 
     /**

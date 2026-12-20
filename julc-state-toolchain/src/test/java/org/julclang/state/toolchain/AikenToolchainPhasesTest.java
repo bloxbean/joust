@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -35,6 +36,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  *   changes nothing;</li>
  *   <li>C14: the committed ABI manifests are checked as generateJsc checks them (JSC0003, JSC0002), on both paths;</li>
  *   <li>R5: a script over the runtime's limit is warned (JSC9015), measured on the Aiken script.</li>
+ *   <li>Round r3: C18 (phase one's result is its own and immutable), C19 (a reflowed marker or provenance line is still
+ *   one), C20 (the compiler reads a fresh snapshot; the blueprint is captured once and its digest checked at attach), C21
+ *   (exactly one well-formed marker), C22 (ABI paths with either separator), C23 (nested contracts are refused), C24
+ *   (javac's own association of a comment with the declaration).</li>
  * </ul>
  */
 class AikenToolchainPhasesTest {
@@ -79,21 +84,24 @@ class AikenToolchainPhasesTest {
         return r.generated().stream().filter(x -> x.javaFile().endsWith("Counter2.java")).findFirst().orElseThrow();
     }
 
-    // ------------------------------------------------------------------ the marker rules (C1/R3, C11/R14, C15)
+    // ------------------------------------------------------------------ the mark (C1/R3, C11/R14, C15; r9: @OnchainBinding)
+
+    static final String MARK = "OnchainBinding(backend = \"aiken\"";
+    static final String ANNOTATED = "is annotated @OnchainBinding";
 
     @Test
     void markedDslJava_givenAsJava_isJsc1405() throws Exception {
         Toolchain.Generated g = lowered(true);
-        assertTrue(org.julclang.state.processor.OnchainMarker.marked(g.java()), "the lowered Java carries the marker");
-        assertRefused(AikenToolchain.build(Map.of(g.javaFile(), g.java()), Map.of()), "carries the Aiken marker");
+        assertTrue(g.java().contains(MARK), "the lowered Java carries @OnchainBinding");
+        assertRefused(AikenToolchain.build(Map.of(g.javaFile(), g.java()), Map.of()), ANNOTATED);
     }
 
     @Test
     void markedJava_inTheJulcBuild_isJsc1405_byDefaultAndUnderOnchainJulc() throws Exception {
         Toolchain.Generated g = lowered(true);
-        assertRefused(Toolchain.build(Map.of(g.javaFile(), g.java()), Map.of()), "carries the Aiken marker");
-        assertRefused(Toolchain.build(Map.of(g.javaFile(), g.java()), Map.of(Toolchain.ONCHAIN, "julc")), "carries the Aiken marker");
-        // The JuLC lowering's Java (no marker) builds there.
+        assertRefused(Toolchain.build(Map.of(g.javaFile(), g.java()), Map.of()), ANNOTATED);
+        assertRefused(Toolchain.build(Map.of(g.javaFile(), g.java()), Map.of(Toolchain.ONCHAIN, "julc")), ANNOTATED);
+        // The JuLC lowering's Java (no mark) builds there.
         Toolchain.Generated julc = lowered(false);
         Toolchain.Result r = Toolchain.build(Map.of(julc.javaFile(), julc.java()), Map.of(Toolchain.ONCHAIN, "julc"));
         assertTrue(r.ok(), r.diagnostics().toString());
@@ -103,19 +111,19 @@ class AikenToolchainPhasesTest {
     @Test
     void unmarkedDslJava_givenAsJava_isJsc1405() throws Exception {
         Toolchain.Generated g = lowered(false);
-        assertFalse(org.julclang.state.processor.OnchainMarker.marked(g.java()));
+        assertFalse(g.java().contains("OnchainBinding"));
         assertTrue(g.java().contains("GENERATED from Counter2.jsc by julc-state-dsl"), "the provenance line");
-        assertRefused(AikenToolchain.build(Map.of(g.javaFile(), g.java()), Map.of()), "without the Aiken marker");
+        assertRefused(AikenToolchain.build(Map.of(g.javaFile(), g.java()), Map.of()), "without @OnchainBinding");
         // The same Java with its provenance line edited away is hand-written Java: JuLC's validator, as in the processor.
         String handWritten = g.java().replace("GENERATED from Counter2.jsc by julc-state-dsl", "Written by hand");
         assertHandWrittenBuilds(g.javaFile(), handWritten);
     }
 
     /**
-     * Review C15: only the contract's own documentation counts. Counter2's Java without its class Javadoc (hand-written)
-     * builds with JuLC, under {@code aiken} and {@code julc}, with the provenance line or the marker in a comment after
-     * the class, in a string literal, in a nested declaration's Javadoc, or in a line comment before the class; in the
-     * class's own Javadoc it is refused.
+     * Review C15 and ADR-0026 r9: the provenance line counts only in the contract's own Javadoc (refuse-only, under
+     * {@code aiken}); the old text marker counts nowhere. Counter2's Java without its class Javadoc (hand-written) builds
+     * with JuLC, with the provenance line or the text marker in a comment after the class, in a string literal, in a
+     * nested declaration's Javadoc, in a line comment before the class, and the text marker in its own Javadoc.
      */
     @Test
     void onlyTheContractsOwnJavadocDecides() throws Exception {
@@ -127,7 +135,7 @@ class AikenToolchainPhasesTest {
         String bare = java.substring(0, doc) + java.substring(end);
         assertFalse(bare.contains("GENERATED from"), "the class Javadoc removed");
         String provenance = "GENERATED from Other.jsc by julc-state-dsl";
-        String marker = org.julclang.state.processor.OnchainMarker.AIKEN_MARKER + " " + "ab".repeat(32);
+        String marker = OLD_MARKER + " " + "ab".repeat(32);
         int close = bare.lastIndexOf('}');
         int classStart = bare.indexOf("@StateContract");
         assertTrue(classStart > 0, "the contract's annotation");
@@ -137,12 +145,14 @@ class AikenToolchainPhasesTest {
         assertHandWrittenBuilds(g.javaFile(), bare.substring(0, close) + "    static final String NOTE = \"" + provenance + "\";\n"
                 + "    /** " + provenance + " " + marker + " */\n    public record Note(java.math.BigInteger n) {}\n}\n");
         assertHandWrittenBuilds(g.javaFile(), bare.substring(0, classStart) + "// " + provenance + "\n" + bare.substring(classStart));
-        // In the contract's own Javadoc it decides.
+        // In the contract's own Javadoc the provenance line refuses; the text marker is just text.
         String own = bare.substring(0, classStart) + "/** " + provenance + " */\n" + bare.substring(classStart);
-        assertRefused(AikenToolchain.build(Map.of(g.javaFile(), own), Map.of()), "without the Aiken marker");
-        String ownMarked = bare.substring(0, classStart) + "/**\n * " + marker + "\n */\n" + bare.substring(classStart);
-        assertRefused(Toolchain.build(Map.of(g.javaFile(), ownMarked), Map.of()), "carries the Aiken marker");
+        assertRefused(AikenToolchain.build(Map.of(g.javaFile(), own), Map.of()), "without @OnchainBinding");
+        assertHandWrittenBuilds(g.javaFile(), bare.substring(0, classStart) + "/**\n * " + marker + "\n */\n" + bare.substring(classStart));
     }
+
+    /** The text marker of ADR-0026 before r9 (no longer read anywhere). */
+    static final String OLD_MARKER = "Built with the Aiken on-chain backend (ADR-0026 D3a), binding sha256:";
 
     static void assertHandWrittenBuilds(String file, String java) {
         AikenToolchain.Built hand = AikenToolchain.build(Map.of(file, java), Map.of());
@@ -153,13 +163,162 @@ class AikenToolchainPhasesTest {
         assertTrue(julc.ok(), julc.diagnostics().toString());
     }
 
+    /** Counter2's Julc-lowered Java without its class Javadoc (hand-written Java), and where its class starts. */
+    static String bareJava() throws Exception {
+        String java = lowered(false).java();
+        int doc = java.indexOf("/**\n * GENERATED from");
+        int end = java.indexOf("*/", doc) + 2;
+        return java.substring(0, doc) + java.substring(end);
+    }
+
+    /** Review C24: a Javadoc inside another comment is not the contract's (the provenance line there refuses nothing). */
     @Test
-    void leadingDocComments_readOnlyTheCommentsBeforeTheDeclaration() {
-        String text = "package p;\n/** other */\nclass A {}\n\n/** one */\n// a line\n/* block */\n/** two */\n@X\nclass B {}";
-        assertEquals("/** one */\n/** two */", AttributedEnvironment.leadingDocComments(text, text.indexOf("@X")));
-        assertNull(AttributedEnvironment.leadingDocComments("class A {} class B {}", "class A {} ".length()));
-        String literal = "String s = \"/** x */\"; class B {}";
-        assertNull(AttributedEnvironment.leadingDocComments(literal, literal.indexOf("class B")));
+    void aJavadocInsideAnotherComment_isNotTheContracts() throws Exception {
+        String file = lowered(false).javaFile();
+        String bare = bareJava();
+        int classStart = bare.indexOf("@StateContract");
+        assertHandWrittenBuilds(file, bare.substring(0, classStart) + "// /** GENERATED from Other.jsc by julc-state-dsl */\n" + bare.substring(classStart));
+        assertHandWrittenBuilds(file, bare.substring(0, classStart) + "/* GENERATED from Other.jsc by julc-state-dsl */\n"
+                + bare.substring(classStart));
+    }
+
+    /**
+     * Review C26 (ADR-0026 r9): the mark is the annotation, so Javadoc formatting has no effect either way. The lowered
+     * Java with its Javadoc's text marker spelled with HTML entities, inline tags or a zero-width space, or removed, is
+     * still marked (refused by both JuLC entry points and by the Aiken build given the Java); hand-written Java with any
+     * of those texts in its own Javadoc is not marked, and builds with JuLC.
+     */
+    @Test
+    void javadocFormatting_hasNoEffect_theAnnotationDecides() throws Exception {
+        Toolchain.Generated g = lowered(true);
+        String java = g.java();
+        int doc = java.indexOf("/**\n * GENERATED from");
+        int end = java.indexOf("*/", doc) + 2;
+        String head = java.substring(0, doc), tail = java.substring(end);
+        String sha = "ab".repeat(32);
+        var texts = List.of(OLD_MARKER + " " + sha,
+                OLD_MARKER.replace("Built with", "Built&#32;with").replace("binding sha256", "binding&#32;sha256") + " " + sha,
+                OLD_MARKER.replace("Built with", "{@code Built} with").replace("binding sha256", "{@code binding} sha256") + " " + sha,
+                OLD_MARKER.replace("Built with", "Built\u200b with").replace("binding sha256", "binding\u200b sha256") + " " + sha,
+                "GENERATED&#32;from Counter2.jsc by julc-state-dsl");
+        for (String text : texts) {
+            String annotated = head + "/**\n * " + text + "\n */" + tail;
+            assertTrue(annotated.contains(MARK));
+            assertRefused(Toolchain.build(Map.of(g.javaFile(), annotated), Map.of()), ANNOTATED);
+            assertRefused(Toolchain.build(Map.of(g.javaFile(), annotated), Map.of(Toolchain.ONCHAIN, "julc")), ANNOTATED);
+            assertRefused(AikenToolchain.build(Map.of(g.javaFile(), annotated), Map.of()), ANNOTATED);
+            String bare = bareJava();
+            int classStart = bare.indexOf("@StateContract");
+            assertHandWrittenBuilds(g.javaFile(), bare.substring(0, classStart) + "/**\n * " + text + "\n */\n" + bare.substring(classStart));
+        }
+        assertRefused(Toolchain.build(Map.of(g.javaFile(), head + tail), Map.of()), ANNOTATED);
+    }
+
+    /**
+     * Reviews C21/C27 (fail closed): an @OnchainBinding whose digest is not exactly 64 lower-case hex characters (something
+     * glued to it, short, upper case, an accented or invisible character), or that names another backend, is still a
+     * mark: refused everywhere (JSC1405), never built with JuLC.
+     */
+    @Test
+    void aMalformedMark_isRefused() throws Exception {
+        String file = lowered(false).javaFile();
+        String bare = bareJava();
+        int classStart = bare.indexOf("@StateContract");
+        String a = "ab".repeat(32);
+        for (String value : new String[]{"backend = \"aiken\", sha256 = \"" + a + "x\"", "backend = \"aiken\", sha256 = \"" + a.substring(1) + "\"",
+                "backend = \"aiken\", sha256 = \"" + a.toUpperCase(java.util.Locale.ROOT) + "\"",
+                "backend = \"aiken\", sha256 = \"" + a + "\u00e9\"", "backend = \"aiken\", sha256 = \"" + a + "\u200bx\"",
+                "backend = \"aiken\", sha256 = \"" + a + "-extra\"", "backend = \"julc\", sha256 = \"" + a + "\""}) {
+            String java = bare.substring(0, classStart) + "@org.julclang.state.api.OnchainBinding(" + value + ")\n" + bare.substring(classStart);
+            assertRefused(Toolchain.build(Map.of(file, java), Map.of()), ANNOTATED);
+            assertRefused(AikenToolchain.build(Map.of(file, java), Map.of()), ANNOTATED);
+        }
+    }
+
+    /**
+     * M1 round 6, D18: a class annotated @OnchainBinding is checked before the plain validators are dispatched. A plain
+     * validator (a withdraw-zero governor) or a class that is not a contract carrying the mark is refused (JSC1405) by
+     * both toolchain hosts, never compiled by JuLC; the same validator unmarked compiles.
+     */
+    @Test
+    void aMarkedPlainValidator_isRefused_beforeDispatch() throws Exception {
+        String guardian = Files.readString(Path.of("../examples/dsl/src/main/java/" + PKG + "TreasuryGuardian.java"));
+        String file = PKG + "TreasuryGuardian.java";
+        Toolchain.Result plain = Toolchain.build(Map.of(file, guardian), Map.of());
+        assertTrue(plain.ok(), plain.diagnostics().toString());
+        assertEquals(1, plain.validators().size());
+        String marked = guardian.replace("@WithdrawValidator\n", "@WithdrawValidator\n@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \""
+                + "ab".repeat(32) + "\")\n");
+        assertNotEquals(guardian, marked);
+        for (Toolchain.Result r : new Toolchain.Result[]{Toolchain.build(Map.of(file, marked), Map.of()), AikenToolchain.build(Map.of(file, marked), Map.of()).result()}) {
+            assertFalse(r.ok(), r.diagnostics().toString());
+            assertTrue(r.validators().isEmpty(), r.validators().toString());
+            assertTrue(r.diagnostics().stream().anyMatch(d -> "JSC1405".equals(d.code()) && d.message().contains("carries @OnchainBinding, which only a @StateContract that is neither a validator nor an on-chain library may carry")),
+                    r.diagnostics().toString());
+        }
+        String note = "package org.julclang.state.examples.dsl;\n\n@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \""
+                + "ab".repeat(32) + "\")\npublic class Note {\n}\n";
+        for (Toolchain.Result r : new Toolchain.Result[]{Toolchain.build(Map.of(PKG + "Note.java", note), Map.of()),
+                AikenToolchain.build(Map.of(PKG + "Note.java", note), Map.of()).result()}) {
+            assertFalse(r.ok(), r.diagnostics().toString());
+            assertTrue(r.diagnostics().stream().anyMatch(d -> "JSC1405".equals(d.code()) && d.message().contains("carries @OnchainBinding, which only a @StateContract that is neither a validator nor an on-chain library may carry")),
+                    r.diagnostics().toString());
+        }
+    }
+
+    /**
+     * Review C23: a @StateContract nested in another class is refused (the processor's top-level rule), marked or not,
+     * alone or beside a valid top-level contract in another file; never left out of a build that succeeds.
+     */
+    @Test
+    void aNestedContract_isRefused() throws Exception {
+        for (boolean marked : new boolean[]{true, false}) {
+            Toolchain.Generated g = lowered(marked);
+            String java = g.java();
+            int doc = java.indexOf("/**\n * GENERATED from");
+            String wrapper = java.substring(0, doc) + "public class Wrapper {\n"
+                    + java.substring(doc).replace("public class Counter2", "public static class Counter2") + "\n}\n";
+            String file = PKG + "Wrapper.java";
+            Map<String, String> alone = Map.of(file, wrapper);
+            Map<String, String> beside = Map.of(file, wrapper, PKG + "Other.java", bareJava().replace("public class Counter2", "public class Other"));
+            for (Map<String, String> files : List.of(alone, beside)) {
+                for (Toolchain.Result r : new Toolchain.Result[]{Toolchain.build(files, Map.of()), AikenToolchain.build(files, Map.of()).result()}) {
+                    assertFalse(r.ok(), r.diagnostics().toString());
+                    assertTrue(r.diagnostics().stream().anyMatch(d -> d.severity() == Toolchain.Severity.ERROR
+                            && d.message().contains("@StateContract must be on a top-level class")
+                            && d.message().contains("Wrapper.Counter2")), r.diagnostics().toString());
+                }
+            }
+        }
+    }
+
+    /**
+     * Review C30: a @StateContract declared inside a method (a local class, marked or not; Codex's case) is refused on both
+     * paths as a member is, alone and beside a top-level contract, never a build that succeeds without it.
+     */
+    @Test
+    void aLocalContract_isRefused() throws Exception {
+        for (boolean marked : new boolean[]{true, false}) {
+            Toolchain.Generated g = lowered(marked);
+            String java = g.java();
+            int doc = java.indexOf("/**\n * GENERATED from");
+            String local = java.substring(doc).replace("public class Counter2", "class Counter2");
+            for (String body : List.of("    void m() {\n" + local + "\n    }\n", "    static {\n" + local + "\n    }\n",
+                    "    Object o = new Object() {\n        void m() {\n" + local + "\n        }\n    };\n")) {
+                String wrapper = java.substring(0, doc) + "public class Wrapper {\n" + body + "}\n";
+                String file = PKG + "Wrapper.java";
+                Map<String, String> alone = Map.of(file, wrapper);
+                Map<String, String> beside = Map.of(file, wrapper, PKG + "Other.java", bareJava().replace("public class Counter2", "public class Other"));
+                for (Map<String, String> files : List.of(alone, beside)) {
+                    for (Toolchain.Result r : new Toolchain.Result[]{Toolchain.build(files, Map.of()), AikenToolchain.build(files, Map.of()).result()}) {
+                        assertFalse(r.ok(), r.diagnostics().toString());
+                        assertTrue(r.diagnostics().stream().anyMatch(d -> d.severity() == Toolchain.Severity.ERROR
+                                && d.message().contains("@StateContract must be on a top-level class: Counter2 is a local class")
+                                && (!marked || "JSC1405".equals(d.code()))), marked + " " + body + ": " + r.diagnostics());
+                    }
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ the committed ABI (C14)
@@ -182,6 +341,46 @@ class AikenToolchainPhasesTest {
         assertTrue(good.ok(), good.result().diagnostics().toString());
         assertEquals(1, good.pending().size());
         assertEquals(0, jscMain(work.resolve("good"), jsc, counter2Abi));
+        // Review C22: either separator, in the .jsc path or the manifest's; the stale sibling is the one checked, whatever
+        // else is given; one path given twice is refused.
+        String back = PKG.replace('/', '\\');
+        assertTrue(AikenToolchain.build(Map.of(back + "Counter2.jsc", jsc, back + "Counter2.abi.json", counter2Abi), Map.of()).ok());
+        assertTrue(AikenToolchain.build(Map.of(back + "Counter2.jsc", jsc, PKG + "Counter2.abi.json", counter2Abi), Map.of()).ok());
+        assertTrue(AikenToolchain.build(Map.of(PKG + "Counter2.jsc", jsc, back + "Counter2.abi.json", counter2Abi), Map.of()).ok());
+        assertAbiRefused(AikenToolchain.build(Map.of(back + "Counter2.jsc", jsc, "Counter2.abi.json", counter2Abi), Map.of()), "JSC0003");
+        assertAbiRefused(AikenToolchain.build(Map.of(back + "Counter2.jsc", jsc, back + "Counter2.abi.json", vault, "Counter2.abi.json",
+                counter2Abi), Map.of()), "JSC0002");
+        assertAbiRefused(AikenToolchain.build(Map.of(PKG + "Counter2.jsc", jsc, PKG + "Counter2.abi.json", counter2Abi,
+                back + "Counter2.abi.json", counter2Abi), Map.of()), "JSC0002");
+        // Review C28: one lexical identity for sources and manifests (dot segments, doubled separators, backslashes). Codex's
+        // aliases: the source's directory spelled x/./, x//, x/t/../ (and x\.\), with the right manifest at that spelling
+        // and a stale one at x/Counter2.abi.json, is two manifests for one contract; the alias alone finds x's manifest.
+        for (String dir : List.of("x/./", "x//", "x/t/../", "x\\.\\", "./x/")) {
+            assertAbiRefused(AikenToolchain.build(Map.of(dir + "Counter2.jsc", jsc, dir + "Counter2.abi.json", counter2Abi,
+                    "x/Counter2.abi.json", vault), Map.of()), "JSC0002");
+            AikenToolchain.Built alias = AikenToolchain.build(Map.of(dir + "Counter2.jsc", jsc, "x/Counter2.abi.json", counter2Abi), Map.of());
+            assertTrue(alias.ok(), dir + ": " + alias.result().diagnostics());
+            assertEquals(1, alias.pending().size(), dir);
+            assertAbiRefused(AikenToolchain.build(Map.of(dir + "Counter2.jsc", jsc, "x/Counter2.abi.json", vault), Map.of()), "JSC0002");
+        }
+        assertEquals("x/Counter2.jsc", Toolchain.canonicalPath("/x//t/..\\./Counter2.jsc"));
+        assertNull(Toolchain.canonicalPath("../x/Counter2.jsc"));
+        assertNull(Toolchain.canonicalPath("x/../../Counter2.jsc"));
+        assertNull(Toolchain.canonicalPath("./"));
+        // The same source under two spellings is one source given twice; a path out of the build is refused.
+        for (Toolchain.Result r : new Toolchain.Result[]{
+                Toolchain.build(Map.of("x/Counter2.jsc", jsc, "x/./Counter2.jsc", jsc), Map.of()),
+                AikenToolchain.build(Map.of("x/Counter2.jsc", jsc, "x//Counter2.jsc", jsc, "x/Counter2.abi.json", counter2Abi), Map.of()).result()}) {
+            assertFalse(r.ok(), r.diagnostics().toString());
+            assertTrue(r.diagnostics().stream().anyMatch(d -> d.message().contains("both produce x/Counter2.java")), r.diagnostics().toString());
+        }
+        for (Toolchain.Result r : new Toolchain.Result[]{Toolchain.build(Map.of("../Counter2.jsc", jsc), Map.of()),
+                AikenToolchain.build(Map.of("x/../../Counter2.jsc", jsc), Map.of()).result()}) {
+            assertFalse(r.ok(), r.diagnostics().toString());
+            assertTrue(r.diagnostics().stream().anyMatch(d -> d.message().contains("is not a relative path inside the build")), r.diagnostics().toString());
+        }
+        assertAbiRefused(AikenToolchain.build(Map.of(PKG + "Counter2.jsc", jsc, PKG + "Counter2.abi.json", counter2Abi,
+                "../" + PKG + "Counter2.abi.json", counter2Abi), Map.of()), "JSC0002");
         // Generation only (the fuzzer's programs) checks none, and takes no manifest.
         assertTrue(AikenToolchain.buildGeneratedForTests(Map.of(PKG + "Counter2.jsc", jsc), Map.of()).ok());
         assertThrows(IllegalArgumentException.class, () -> AikenToolchain.buildGeneratedForTests(counter2(), Map.of()));
@@ -206,7 +405,7 @@ class AikenToolchainPhasesTest {
                 dir.resolve("aiken").toString()});
     }
 
-    // ------------------------------------------------------------------ phase two's provenance (C8/R9, C12/R13)
+    // ------------------------------------------------------------------ phase two's provenance (C8/R9, C12/R13, C18, C20)
 
     @Test
     void phaseTwo_attachesOnlyWhatWasCompiledFromPhaseOnesOwnProject(@TempDir Path work) throws Exception {
@@ -219,6 +418,10 @@ class AikenToolchainPhasesTest {
         assertTrue(ok.result().ok(), ok.result().diagnostics().toString());
         assertFalse(ok.resources().isEmpty());
         String ownHash = ok.result().contracts().get(0).scriptHash();
+        // #230 r6 (item 1): the script's pin is handed off with it, naming its hash.
+        assertEquals(java.util.Set.of(PKG + "Counter2ValidatorAiken.java"), ok.sources().keySet());
+        assertTrue(ok.sources().get(PKG + "Counter2ValidatorAiken.java").contains("public static final String SCRIPT_HASH = \"" + ownHash + "\";"),
+                ok.sources().toString());
 
         // Codex's mixed input: Counter2 with another guard (by > 1000: the same name, the same wire types). Its phase one
         // with the original's compiled result, and the original with the edited one's: refused, nothing attached.
@@ -227,12 +430,18 @@ class AikenToolchainPhasesTest {
         AikenToolchain.Built edited = AikenToolchain.build(editedFiles, Map.of());
         assertTrue(edited.ok(), edited.result().diagnostics().toString());
         assertNotEquals(built.projectTreeHash(), edited.projectTreeHash());
-        assertMismatch(AikenToolchain.attachScripts(edited, own), "another Aiken project");
+        assertMismatch(AikenToolchain.attachScripts(edited, own), "another phase one");
         AikenToolchain.Compiled theirs = AikenToolchain.compile(edited, compiler, work.resolve("edited"));
         assertNotEquals(own.blueprintSha256(), theirs.blueprintSha256());
-        assertMismatch(AikenToolchain.attachScripts(built, theirs), "another Aiken project");
+        assertMismatch(AikenToolchain.attachScripts(built, theirs), "another phase one");
         assertTrue(AikenToolchain.attachScripts(edited, theirs).result().ok());
         assertMismatch(AikenToolchain.attachScripts(built, null), "nothing was compiled");
+
+        // Review C18: a result is bound to the very Built it was compiled for. Phase one run again over the same files has
+        // the same project (the same tree hash), and still does not take the first one's result.
+        AikenToolchain.Built again = AikenToolchain.build(counter2(), Map.of());
+        assertEquals(built.projectTreeHash(), again.projectTreeHash());
+        assertMismatch(AikenToolchain.attachScripts(again, own), "another phase one");
 
         // A default compiled result on a traced phase one, and the reverse: refused (both compact, D7; the traced project's
         // validators differ).
@@ -240,24 +449,68 @@ class AikenToolchainPhasesTest {
         AikenToolchain.Compiled tracedCompiled = AikenToolchain.compile(traced, compiler, work.resolve("traced"));
         assertEquals(AikenCompiler.TraceLevel.COMPACT, tracedCompiled.traceLevel());
         assertEquals(AikenCompiler.TraceLevel.COMPACT.flag(), tracedCompiled.record().traceLevel());
-        assertMismatch(AikenToolchain.attachScripts(traced, own), "another Aiken project");
-        assertMismatch(AikenToolchain.attachScripts(built, tracedCompiled), "another Aiken project");
+        assertMismatch(AikenToolchain.attachScripts(traced, own), "another phase one");
+        assertMismatch(AikenToolchain.attachScripts(built, tracedCompiled), "another phase one");
         assertTrue(AikenToolchain.attachScripts(traced, tracedCompiled).result().ok());
 
-        // A reused directory: the original compiled into a directory, which is then emptied and used for the edited
-        // build. The retained result still attaches the original's script, and the edited one's never attaches to it.
+        // Review C20, a directory modified after the build: every compile gets a fresh directory of its own under the
+        // parent; the parent's directories emptied, rewritten with the edited project's files, and filled with junk change
+        // nothing a result captured: it attaches the original's script, as before.
         Path shared = work.resolve("shared");
         AikenToolchain.Compiled first = AikenToolchain.compile(built, compiler, shared);
-        deleteContents(shared);
         AikenToolchain.Compiled second = AikenToolchain.compile(edited, compiler, shared);
-        AikenToolchain.Attached again = AikenToolchain.attachScripts(built, first);
-        assertTrue(again.result().ok(), again.result().diagnostics().toString());
-        assertEquals(ownHash, again.result().contracts().get(0).scriptHash(), "the retained result is the original's");
-        assertEquals(ok.resources(), again.resources());
-        assertMismatch(AikenToolchain.attachScripts(built, second), "another Aiken project");
+        java.util.List<Path> dirs;
+        try (Stream<Path> l = Files.list(shared)) {
+            dirs = l.toList();
+        }
+        assertEquals(2, dirs.size(), "a fresh directory per compile: " + dirs);
+        if (java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            for (Path d : dirs) assertEquals("rwx------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(d)));
+        }
+        for (Path d : dirs) {
+            deleteContents(d);
+            edited.project().writeTo(d);
+            Files.writeString(d.resolve("plutus.json"), "{}");
+            Files.writeString(d.resolve("validators/junk.ak"), "junk");
+        }
+        AikenToolchain.Attached kept = AikenToolchain.attachScripts(built, first);
+        assertTrue(kept.result().ok(), kept.result().diagnostics().toString());
+        assertEquals(ownHash, kept.result().contracts().get(0).scriptHash(), "the retained result is the original's");
+        assertEquals(ok.resources(), kept.resources());
+        assertTrue(AikenToolchain.attachScripts(edited, second).result().ok());
 
-        // compileAndAttach: the same path.
+        // compileAndAttach, and compile in a temporary directory of its own: the same resources.
         assertEquals(ok.resources(), AikenToolchain.compileAndAttach(built, compiler, work.resolve("both")).resources());
+        assertEquals(ok.resources(), AikenToolchain.attachScripts(built, AikenToolchain.compile(built, compiler)).resources());
+    }
+
+    /**
+     * Reviews C20, C25, C31: phase two's compile is the shared one (AikenContracts.compile, whose checks of the project
+     * directory are AikenContractsCompileTest's), its blueprint digest is the bytes the compiler integration read once
+     * (the plutus.json in the kept directory), and a compilation of another phase one's project is refused at attach
+     * even when it is placed inside this phase one's Compiled (only reflection can).
+     */
+    @Test
+    void compile_isTheSharedCompile_ofPhaseOnesOwnProject(@TempDir Path work) throws Exception {
+        AikenCompiler compiler = compiler();
+        AikenToolchain.Built built = AikenToolchain.build(counter2(), Map.of());
+        assertTrue(built.ok(), built.result().diagnostics().toString());
+        AikenToolchain.Compiled compiled = AikenToolchain.compile(built, compiler, work.resolve("own"));
+        Path ownDir;
+        try (Stream<Path> l = Files.list(work.resolve("own"))) {
+            ownDir = l.findFirst().orElseThrow();
+        }
+        assertEquals(org.julclang.state.aiken.AikenResources.sha256Hex(Files.readAllBytes(ownDir.resolve("plutus.json"))), compiled.blueprintSha256());
+        assertTrue(AikenToolchain.attachScripts(built, compiled).result().ok());
+
+        Map<String, String> editedFiles = new HashMap<>(counter2());
+        editedFiles.put(PKG + "Counter2.jsc", editedFiles.get(PKG + "Counter2.jsc").replace("require(by > 0,", "require(by > 1000,"));
+        AikenToolchain.Built edited = AikenToolchain.build(editedFiles, Map.of());
+        AikenToolchain.Compiled editedCompiled = AikenToolchain.compile(edited, compiler, work.resolve("edited"));
+        var field = AikenToolchain.Compiled.class.getDeclaredField("compilation");
+        field.setAccessible(true);
+        field.set(compiled, field.get(editedCompiled));
+        assertMismatch(AikenToolchain.attachScripts(built, compiled), "another Aiken project");
     }
 
     static void deleteContents(Path dir) throws Exception {
@@ -266,9 +519,52 @@ class AikenToolchainPhasesTest {
         }
     }
 
+    /** Writes {@code text} to {@code file} (appended or new), writable first: the staging sources are read-only. */
+    static void write(Path file, String text, boolean append) {
+        try {
+            if (Files.exists(file)) file.toFile().setWritable(true, true);
+            else file.getParent().toFile().setWritable(true, true);
+            if (append) Files.writeString(file, text, java.nio.file.StandardOpenOption.APPEND);
+            else Files.writeString(file, text);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * Review C18: phase one's result, its pending contracts and a compiled result are made only by the toolchain, and
+     * what they return cannot be changed.
+     */
+    @Test
+    void phaseOnesResult_isItsOwn_andImmutable() throws Exception {
+        for (Class<?> k : new Class<?>[]{AikenToolchain.Built.class, AikenToolchain.Pending.class, AikenToolchain.Compiled.class}) {
+            for (var c : k.getDeclaredConstructors()) {
+                assertTrue(java.lang.reflect.Modifier.isPrivate(c.getModifiers()), k.getSimpleName() + ": " + c);
+            }
+            assertFalse(k.isRecord(), k.getSimpleName());
+        }
+        assertFalse(java.lang.reflect.Modifier.isPublic(AikenToolchain.class.getDeclaredMethod("buildGeneratedForTests", Map.class,
+                Map.class).getModifiers()));
+        AikenToolchain.Built built = AikenToolchain.build(counter2(), Map.of());
+        assertTrue(built.ok(), built.result().diagnostics().toString());
+        Toolchain.Result r = built.result();
+        Toolchain.Contract c = r.contracts().get(0);
+        assertThrows(UnsupportedOperationException.class, () -> r.contracts().add(c));
+        assertThrows(UnsupportedOperationException.class, () -> r.contracts().set(0, c));
+        assertThrows(UnsupportedOperationException.class, () -> r.diagnostics().clear());
+        assertThrows(UnsupportedOperationException.class, () -> r.generated().clear());
+        assertThrows(UnsupportedOperationException.class, () -> r.validators().clear());
+        assertThrows(UnsupportedOperationException.class, () -> built.pending().clear());
+        if (c.transitions() != null) assertThrows(UnsupportedOperationException.class, () -> c.transitions().clear());
+        // The project returns copies.
+        built.project().sources().clear();
+        assertFalse(built.project().sources().isEmpty());
+    }
+
     static void assertMismatch(AikenToolchain.Attached a, String fragment) {
         assertFalse(a.result().ok());
         assertTrue(a.resources().isEmpty(), "no resources from a result of another build");
+        assertTrue(a.sources().isEmpty(), "no pin from a result of another build");
         var d = a.result().diagnostics().stream().filter(x -> AikenException.BUILD.equals(x.code())).findFirst()
                 .orElseThrow(() -> new AssertionError("no JSC1404: " + a.result().diagnostics()));
         assertTrue(d.message().contains(fragment), d.message());
@@ -284,41 +580,32 @@ class AikenToolchainPhasesTest {
 
     // ------------------------------------------------------------------ the size warning (R5), test-only injection
 
+    /**
+     * D7: the size limit measures the Aiken script (I9). No .jsc contract the Aiken backend admits compiles past 15,000
+     * bytes, and no public or package boundary takes a hand-made blueprint any more (review C25), so the warning itself is
+     * checked here, and phase two is checked to measure each attached script (its size is the hand-off's) and to leave a
+     * script under the limit unwarned.
+     */
     @Test
     void anAikenScriptOverTheRuntimesLimit_isWarnedAtBuildTime(@TempDir Path work) throws Exception {
-        // No .jsc contract the Aiken backend admits compiles past 15,000 bytes, so phase two is handed, through the
-        // package-private test-only boundary (attachUnchecked: no public caller can do this), Counter2's own blueprint with
-        // its program padded past the limit and its hash recomputed. The project and the trace level are phase one's.
+        int size = JscV2.RUNTIME_SCRIPT_LIMIT + 200;
+        Toolchain.Diagnostic w = AikenToolchain.sizeWarning("Counter2", size, "t/Counter2.jsc");
+        assertNotNull(w);
+        assertEquals(Toolchain.Severity.WARNING, w.severity());
+        assertEquals("JSC9015", w.code());
+        assertEquals("t/Counter2.jsc", w.file());
+        assertTrue(w.message().contains("Counter2") && w.message().contains(size + " bytes"), w.message());
+        assertNull(AikenToolchain.sizeWarning("Counter2", JscV2.RUNTIME_SCRIPT_LIMIT, "t/Counter2.jsc"));
+
         AikenCompiler compiler = compiler();
         AikenToolchain.Built built = AikenToolchain.build(counter2(), Map.of());
         assertTrue(built.ok(), built.result().diagnostics().toString());
-        AikenToolchain.Compiled own = AikenToolchain.compile(built, compiler, work.resolve("own"));
-        String json = Files.readString(work.resolve("own/plutus.json"));
-        Blueprint.Validator v = Blueprint.parse(json).validator(built.pending().get(0).prepared().validator().blueprintName());
-        String code = v.compiledCode(), hash = v.hash();
-        byte[] flat = flat(HexFormat.of().parseHex(code));
-        int size = JscV2.RUNTIME_SCRIPT_LIMIT + 200;
-        byte[] padded = java.util.Arrays.copyOf(flat, size);
-        byte[] cbor = new byte[3 + size];
-        cbor[0] = 0x59;
-        cbor[1] = (byte) (size >> 8);
-        cbor[2] = (byte) size;
-        System.arraycopy(padded, 0, cbor, 3, size);
-        byte[] tagged = new byte[cbor.length + 1];
-        tagged[0] = 0x03;
-        System.arraycopy(cbor, 0, tagged, 1, cbor.length);
-        String bigCode = HexFormat.of().formatHex(cbor), bigHash = HexFormat.of().formatHex(Blake2bUtil.blake2bHash224(tagged));
-        Blueprint big = Blueprint.parse(json.replace(code, bigCode).replace(hash, bigHash));
-        AikenToolchain.Attached a = AikenToolchain.attachUnchecked(built, big, own.record());
-        assertTrue(a.result().ok(), "a warning, not an error: " + a.result().diagnostics());
-        var w = a.result().diagnostics().stream().filter(d -> "JSC9015".equals(d.code())).findFirst()
-                .orElseThrow(() -> new AssertionError("no JSC9015: " + a.result().diagnostics()));
-        assertEquals(Toolchain.Severity.WARNING, w.severity());
-        assertTrue(w.message().contains("Counter2") && w.message().contains(size + " bytes"), w.message());
-        assertEquals(size, a.result().contracts().get(0).scriptSizeBytes());
-        // Its own script, under the limit, is not warned.
-        AikenToolchain.Attached small = AikenToolchain.attachScripts(built, own);
+        AikenToolchain.Attached small = AikenToolchain.attachScripts(built, AikenToolchain.compile(built, compiler, work.resolve("own")));
+        assertTrue(small.result().ok(), small.result().diagnostics().toString());
         assertTrue(small.result().diagnostics().stream().noneMatch(d -> "JSC9015".equals(d.code())), small.result().diagnostics().toString());
+        var c = small.result().contracts().get(0);
+        assertEquals(HexFormat.of().parseHex(c.scriptCborHex()).length > 0, true);
+        assertTrue(c.scriptSizeBytes() > 0 && c.scriptSizeBytes() < JscV2.RUNTIME_SCRIPT_LIMIT, String.valueOf(c.scriptSizeBytes()));
     }
 
     /** The content of one CBOR byte string. */

@@ -1,11 +1,8 @@
 package org.julclang.state.toolchain;
 
-import org.julclang.state.aiken.AikenBuild;
 import org.julclang.state.aiken.AikenCompiler;
 import org.julclang.state.aiken.AikenException;
 import org.julclang.state.aiken.AikenProject;
-import org.julclang.state.aiken.AikenResources;
-import org.julclang.state.aiken.Blueprint;
 import org.julclang.state.aiken.BuildRecord;
 import org.julclang.state.dsl.JscMain;
 import org.julclang.state.dsl.v2.JavaLibraries;
@@ -32,7 +29,7 @@ import java.util.function.Function;
  * holder, client, description and transition programs generated as the processor generates them, and the Aiken validator
  * generated from the State IR; the result has everything but the scripts ({@code scriptCborHex}, {@code scriptHash},
  * size and manifest empty), and the Aiken project. Its caller builds the project with the pinned compiler (D5) and calls
- * {@link #attachScripts}, phase two: the script hand-off files and build records the processor writes
+ * {@link #compile} and {@link #attachScripts}, phase two: the script hand-off files and build records the processor writes
  * ({@link AikenContracts#attach}, the same code), the scripts, their hashes and sizes, the size warning (D7) and the
  * ADR-0020 manifest over each attached script.
  * <p>
@@ -47,23 +44,88 @@ public final class AikenToolchain {
     private AikenToolchain() {
     }
 
-    /** A contract whose script phase two attaches: what the processor queues, and its manifest over the script. */
-    public record Pending(String fqcn, String jscFile, AikenContracts.Prepared prepared, Function<String, String> manifest) {}
+    /**
+     * A contract whose script phase two attaches: what the processor queues, and its manifest over the script. Made only by
+     * phase one; the prepared contract and the manifest writer stay inside this package (review C18 on #242).
+     */
+    public static final class Pending {
+        private final String fqcn;
+        private final String jscFile;
+        private final AikenContracts.Prepared prepared;
+        private final Function<String, String> manifest;
+
+        private Pending(String fqcn, String jscFile, AikenContracts.Prepared prepared, Function<String, String> manifest) {
+            this.fqcn = fqcn;
+            this.jscFile = jscFile;
+            this.prepared = prepared;
+            this.manifest = manifest;
+        }
+
+        public String fqcn() {
+            return fqcn;
+        }
+
+        public String jscFile() {
+            return jscFile;
+        }
+
+        AikenContracts.Prepared prepared() {
+            return prepared;
+        }
+
+        Function<String, String> manifest() {
+            return manifest;
+        }
+    }
 
     /**
      * Phase one's result: the toolchain's result (contracts built with Aiken have no script yet), the Aiken project of
      * every such contract (null when the build failed), the contracts pending a script, and whether the build asked for
-     * traces ({@code joust.traces}: the project is then built {@code -t compact}).
+     * traces ({@code joust.traces}: the project is then built {@code -t compact}). Made only by phase one, and immutable,
+     * its result's collections included (review C18 on #242): the pending contracts are the ones that generated the
+     * project, and a {@link Compiled} is bound to this very instance.
      */
-    public record Built(Toolchain.Result result, AikenProject project, List<Pending> pending, boolean traces) {
+    public static final class Built {
+        private final Toolchain.Result result;
+        private final AikenContracts.Project project;
+        private final List<Pending> pending;
+        private final boolean traces;
+        private final String projectTreeHash;
+
+        private Built(Toolchain.Result result, AikenContracts.Project project, List<Pending> pending, boolean traces) {
+            this.result = immutable(result);
+            this.project = project;
+            this.pending = List.copyOf(pending);
+            this.traces = traces;
+            this.projectTreeHash = project == null ? null : project.treeHash();
+        }
+
+        public Toolchain.Result result() {
+            return result;
+        }
+
+        /** The Aiken project (immutable: {@link AikenProject#sources} and {@link AikenProject#files} return copies). */
+        public AikenProject project() {
+            return project == null ? null : project.aikenProject();
+        }
+
+        /** The contracts pending a script (unmodifiable). */
+        public List<Pending> pending() {
+            return pending;
+        }
+
+        public boolean traces() {
+            return traces;
+        }
+
         public boolean ok() {
             return result.ok();
         }
 
         /**
-         * The trace level the project is built with: compact in every build (#230 review round 4, D7: the transitions'
-         * {@code require} keys are kept, as JuLC keeps them); a traced build differs in its validators' sources, which name
-         * their checks.
+         * The trace level the project is built with: {@code compact} in every build, as the processor builds it (#230 review
+         * round 4, D7: the transitions' require keys are kept, as JuLC keeps them); a traced build ({@link #traces}) differs
+         * in its generated validator, which names its checks (debug.check), and so in its project and script.
          */
         public AikenCompiler.TraceLevel traceLevel() {
             return AikenCompiler.TraceLevel.COMPACT;
@@ -75,16 +137,56 @@ public final class AikenToolchain {
          * C8/R9 on #242); null without a project.
          */
         public String projectTreeHash() {
-            return project == null ? null : AikenResources.treeHash(project.sources());
+            return projectTreeHash;
         }
+    }
+
+    /** {@code r} with every collection, its contracts' and validators' included, unmodifiable. */
+    static Toolchain.Result immutable(Toolchain.Result r) {
+        var contracts = new ArrayList<Toolchain.Contract>();
+        for (Toolchain.Contract c : r.contracts()) {
+            contracts.add(new Toolchain.Contract(c.name(), c.packageName(), c.validatorName(), c.validatorSource(), c.scriptCborHex(),
+                    c.scriptHash(), c.scriptSizeBytes(), c.descriptionJson(), c.transitionsSource(),
+                    c.transitions() == null ? null : java.util.Collections.unmodifiableMap(new LinkedHashMap<>(c.transitions())),
+                    c.manifestJson()));
+        }
+        var validators = new ArrayList<Toolchain.Validator>();
+        for (Toolchain.Validator v : r.validators()) {
+            validators.add(new Toolchain.Validator(v.name(), v.packageName(), v.purpose(), v.scriptCborHex(), v.scriptHash(),
+                    v.scriptSizeBytes(), v.params() == null ? null : unmodifiable(v.params())));
+        }
+        var generated = new ArrayList<Toolchain.Generated>();
+        for (Toolchain.Generated g : r.generated()) {
+            generated.add(new Toolchain.Generated(g.jscFile(), g.javaFile(), g.java(), g.sourceMapJson(), g.abiJson(), g.irJson(),
+                    g.libraries() == null ? null : unmodifiable(g.libraries())));
+        }
+        return new Toolchain.Result(r.ok(), unmodifiable(contracts), unmodifiable(validators), unmodifiable(r.diagnostics()),
+                unmodifiable(generated), r.libraries() == null ? null : unmodifiable(r.libraries()));
+    }
+
+    private static <T> List<T> unmodifiable(List<T> l) {
+        return java.util.Collections.unmodifiableList(new ArrayList<>(l));
     }
 
     /**
      * Phase two's result: the toolchain's result with the scripts attached, and the resources the processor writes into
      * {@code CLASS_OUTPUT} for them (the hand-off files {@code META-INF/plutus/…plutus.json} and the build records
-     * {@code META-INF/joust/onchain/<pkg>.<Name>.json}), path to text.
+     * {@code META-INF/joust/onchain/<pkg>.<Name>.json}), path to text; and the sources to compile with them, path to text:
+     * each script's pin {@code <pkg>/<Holder>Aiken.java} (#230 r6, item 1), written in the same step as the script, which
+     * the runtime requires before it loads an Aiken contract's script (the processor writes the same pin, from the shared
+     * {@link AikenContracts.Attached#pinSource}). A build with an error hands off neither.
      */
-    public record Attached(Toolchain.Result result, Map<String, String> resources) {}
+    public record Attached(Toolchain.Result result, Map<String, String> resources, Map<String, String> sources) {
+        public Attached {
+            result = immutable(result);
+            resources = java.util.Collections.unmodifiableMap(new TreeMap<>(resources));
+            sources = java.util.Collections.unmodifiableMap(new TreeMap<>(sources));
+        }
+
+        Attached(Toolchain.Result result) {
+            this(result, Map.of(), Map.of());
+        }
+    }
 
     /**
      * Phase one over {@code files} (name to text: {@code .jsc}, {@code .java}, and each {@code .jsc} contract's committed
@@ -107,7 +209,7 @@ public final class AikenToolchain {
      * Phase one without the committed-ABI check, for generated programs that have no committed manifest (the five-way
      * fuzzer's {@code JscGen} programs): generation only, never a build to deploy. {@code .abi.json} entries are refused.
      */
-    public static Built buildGeneratedForTests(Map<String, String> files, Map<String, String> options) {
+    static Built buildGeneratedForTests(Map<String, String> files, Map<String, String> options) {
         if (files.keySet().stream().anyMatch(n -> n.endsWith(".abi.json"))) {
             throw new IllegalArgumentException("buildGeneratedForTests checks no ABI manifest: give committed manifests to build");
         }
@@ -144,8 +246,8 @@ public final class AikenToolchain {
                 pending.add(new Pending(e.getKey(), aiken.files.get(e.getKey()), e.getValue(), manifest));
             }
         }
-        AikenProject project = ok && !pending.isEmpty() ? AikenContracts.project(pending.stream().map(Pending::prepared).toList()) : null;
-        return new Built(result, project, List.copyOf(pending), Boolean.parseBoolean(options.getOrDefault("joust.traces", "false")));
+        AikenContracts.Project project = ok && !pending.isEmpty() ? AikenContracts.project(pending.stream().map(Pending::prepared).toList()) : null;
+        return new Built(result, project, pending, Boolean.parseBoolean(options.getOrDefault("joust.traces", "false")));
     }
 
     /**
@@ -154,12 +256,35 @@ public final class AikenToolchain {
      */
     static List<Toolchain.Diagnostic> abiRefusals(List<Toolchain.Generated> generated, Map<String, String> manifests) {
         var out = new ArrayList<Toolchain.Diagnostic>();
+        // Paths compared '/'-separated, whatever separators the build was given (review C22 on #242); two manifests at one
+        // path are refused, never one of them picked.
+        var byPath = new TreeMap<String, String>();
+        var given = new TreeMap<String, String>();
+        for (var e : new TreeMap<>(manifests).entrySet()) {
+            String path = Toolchain.canonicalPath(e.getKey());
+            if (path == null) {
+                out.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, "error[JSC0002]: the ABI manifest " + e.getKey() + " is not a relative"
+                        + " path inside the build", e.getKey(), 1, 1, "jsc", "JSC0002"));
+                continue;
+            }
+            String other = given.putIfAbsent(path, e.getKey());
+            if (other != null) {
+                out.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, "error[JSC0002]: two ABI manifests were given for " + path + " (" + other + " and "
+                        + e.getKey() + "): give one", e.getKey(), 1, 1, "jsc", "JSC0002"));
+                continue;
+            }
+            byPath.put(path, e.getValue());
+        }
+        if (!out.isEmpty()) return out;
         for (Toolchain.Generated g : generated) {
             if (g.abiJson() == null || g.jscFile() == null) continue;
-            String dir = g.jscFile().contains("/") ? g.jscFile().substring(0, g.jscFile().lastIndexOf('/') + 1) : "";
-            String javaName = g.javaFile().substring(g.javaFile().lastIndexOf('/') + 1);
+            String jsc = Toolchain.canonicalPath(g.jscFile());
+            if (jsc == null) continue;   // refused by the build (an invalid source path)
+            String dir = jsc.contains("/") ? jsc.substring(0, jsc.lastIndexOf('/') + 1) : "";
+            String java = Toolchain.canonicalPath(g.javaFile());
+            String javaName = java.substring(java.lastIndexOf('/') + 1);
             String path = dir + javaName.replaceAll("\\.java$", ".abi.json");
-            String committed = manifests.get(path);
+            String committed = byPath.get(path);
             String refusal = JscMain.abiRefusal(committed, g.abiJson(), g.jscFile(), path);
             if (refusal != null) {
                 out.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, refusal, g.jscFile(), 1, 1, "jsc", committed == null ? "JSC0003" : "JSC0002"));
@@ -168,123 +293,128 @@ public final class AikenToolchain {
         return out;
     }
 
+
     /**
-     * What the caller's step between the phases produced, bound to one phase one (review C12/R13 on #242): the tree hash
-     * of the project as the compiler left it (which {@link #compile} requires to be phase one's own project), the trace
-     * level it was compiled at, and the blueprint and build record it wrote, with the SHA-256 of the blueprint's text. Made
-     * only by {@link #compile}; immutable. {@link #attachScripts} takes nothing else, so no blueprint of another build, of
-     * another trace level, or read back from a directory after it changed, can be attached.
+     * What the caller's step between the phases produced, bound to one phase one (reviews C12/R13, C18, C20, C25, C31 on
+     * #242): the {@link Built} it was compiled for (this very instance) and the shared {@link AikenContracts.Compilation}
+     * of its project (the tree hash of the sources the compiler read, the trace level, the blueprint read once with its
+     * SHA-256, the build record). Made only by {@link #compile}; immutable, and nothing in it is read from a directory
+     * later.
      */
     public static final class Compiled {
-        private final String projectTreeHash;
-        private final AikenCompiler.TraceLevel traceLevel;
-        private final Blueprint blueprint;
-        private final String blueprintSha256;
-        private final BuildRecord record;
+        private final Built built;
+        private final AikenContracts.Compilation compilation;
 
-        private Compiled(String projectTreeHash, AikenCompiler.TraceLevel traceLevel, Blueprint blueprint, String blueprintSha256,
-                         BuildRecord record) {
-            this.projectTreeHash = projectTreeHash;
-            this.traceLevel = traceLevel;
-            this.blueprint = blueprint;
-            this.blueprintSha256 = blueprintSha256;
-            this.record = record;
+        private Compiled(Built built, AikenContracts.Compilation compilation) {
+            this.built = built;
+            this.compilation = compilation;
         }
 
         /** The tree hash of the project's sources the compiler built ({@link Built#projectTreeHash} of its phase one). */
         public String projectTreeHash() {
-            return projectTreeHash;
+            return compilation.treeHash();
         }
 
         public AikenCompiler.TraceLevel traceLevel() {
-            return traceLevel;
+            return compilation.traceLevel();
         }
 
-        /** The SHA-256 of the blueprint's {@code plutus.json} as the compiler wrote it. */
+        /** The SHA-256 of the blueprint's {@code plutus.json}, the bytes read once after the build. */
         public String blueprintSha256() {
-            return blueprintSha256;
+            return compilation.blueprintSha256();
         }
 
         public BuildRecord record() {
-            return record;
+            return compilation.record();
         }
     }
 
     /**
-     * The caller's step between the phases, for a JVM caller: writes {@code built}'s project into {@code dir} (absent or
-     * empty), builds it with {@code compiler} at {@code built}'s trace level, and captures the result at once: the tree
-     * hash of the sources as they are after the build (they must be phase one's project, every file of it, and no other
-     * file under {@code lib/} or {@code validators/}), the trace level, the blueprint and its SHA-256, and the record.
-     * Throws {@link AikenException} (JSC1403, JSC1404) when the build or that check fails. Nothing is read from
-     * {@code dir} later, so a directory reused afterwards changes nothing that was captured.
+     * The caller's step between the phases, for a JVM caller, in a fresh staging directory of its own under the system's
+     * temporary directory, deleted afterwards; see {@link #compile(Built, AikenCompiler, Path)}.
      */
-    public static Compiled compile(Built built, AikenCompiler compiler, Path dir) {
-        if (!built.ok() || built.project() == null || built.pending().isEmpty()) {
+    public static Compiled compile(Built built, AikenCompiler compiler) {
+        return compile(built, compiler, null);
+    }
+
+    /**
+     * The caller's step between the phases, for a JVM caller (review C20 on #242): {@code built}'s project is compiled by
+     * the shared {@link AikenContracts#compile} (the processor's own) in a fresh directory that this call creates under
+     * {@code parent} (created if absent; a new directory with a random name, on a POSIX file system readable by its owner
+     * only), at {@code built}'s trace level. The directory is kept, for inspection; with a null {@code parent} it is a
+     * temporary one, deleted afterwards. Throws {@link AikenException} (JSC1403, JSC1404) when the build or a check fails.
+     * <p>
+     * What a process of the same user does inside the directory while the compiler runs, and undoes before it returns,
+     * no check after the build can see; the fresh, owner-only directory is what keeps other writers out.
+     */
+    public static Compiled compile(Built built, AikenCompiler compiler, Path parent) {
+        if (!built.ok() || built.project == null || built.pending().isEmpty()) {
             throw new IllegalArgumentException("phase one did not build an Aiken project: " + built.result().diagnostics());
         }
-        Pending first = built.pending().get(0);
-        AikenBuild.Result r = AikenBuild.build(compiler, built.project(), dir, first.prepared().validator().blueprintName(),
-                first.prepared().holder(), built.traceLevel());
-        String tree = compiledTreeHash(built, r.projectDir());
-        if (tree == null || !tree.equals(built.projectTreeHash())) {
-            throw new AikenException(AikenException.BUILD, "the Aiken project in " + r.projectDir() + " is not phase one's after its build (tree"
-                    + " hash " + tree + ", phase one's " + built.projectTreeHash() + "): a file was changed or added while it was built");
-        }
-        if (!built.traceLevel().flag().equals(r.record().traceLevel())) {
-            throw new AikenException(AikenException.BUILD, "the Aiken project was built at the trace level " + r.record().traceLevel()
-                    + ", but phase one asked for " + built.traceLevel().flag());
-        }
-        String blueprintSha;
+        Path staging = staging(parent);
         try {
-            blueprintSha = AikenResources.sha256Hex(java.nio.file.Files.readAllBytes(r.projectDir().resolve("plutus.json")));
-        } catch (java.io.IOException e) {
-            throw new AikenException(AikenException.BUILD, "the Aiken build wrote no readable plutus.json: " + e.getMessage(), e);
+            AikenContracts.Compilation c = AikenContracts.compile(built.project, compiler, staging, built.traceLevel());
+            return new Compiled(built, c);
+        } finally {
+            if (parent == null) deleteTree(staging);
         }
-        return new Compiled(tree, built.traceLevel(), r.blueprint(), blueprintSha, r.record());
+    }
+
+    /** A new, empty directory, owner-only where the file system has POSIX permissions: under {@code parent}, or the system's. */
+    private static Path staging(Path parent) {
+        try {
+            boolean posix = java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+            var attrs = posix
+                    ? new java.nio.file.attribute.FileAttribute<?>[]{java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                            java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))}
+                    : new java.nio.file.attribute.FileAttribute<?>[0];
+            if (parent == null) return java.nio.file.Files.createTempDirectory("joust-aiken-", attrs);
+            java.nio.file.Files.createDirectories(parent);
+            return java.nio.file.Files.createTempDirectory(parent, "aiken-", attrs);
+        } catch (java.io.IOException e) {
+            throw new AikenException(AikenException.BUILD, "no staging directory for the Aiken build: " + e.getMessage(), e);
+        }
+    }
+
+    private static void deleteTree(Path dir) {
+        try (var paths = java.nio.file.Files.walk(dir)) {
+            for (Path p : paths.sorted(java.util.Comparator.reverseOrder()).toList()) java.nio.file.Files.deleteIfExists(p);
+        } catch (java.io.IOException | java.io.UncheckedIOException e) {
+            // A temporary directory left behind is not a failed build.
+        }
     }
 
     /**
      * Phase two: attaches each pending contract's script from {@code compiled} ({@link #compile}), as the processor does
-     * after its build: the hand-off files and build records ({@link AikenContracts#attach}, with the static wire check, I1),
-     * the scripts, hashes, sizes, the size warning (D7) and the manifests. {@code compiled} must be of {@code built}'s
-     * own project at {@code built}'s trace level (review C12/R13 on #242): otherwise JSC1404, and nothing is attached.
+     * after its build (the shared {@link AikenContracts#attach}: the hand-off files and build records, with the static wire
+     * check, I1), the scripts, hashes, sizes, the size warning (D7) and the manifests. {@code compiled} must have been
+     * compiled for this very {@code built} (review C18 on #242), of its project at its trace level: otherwise JSC1404, and
+     * nothing is attached.
      */
     public static Attached attachScripts(Built built, Compiled compiled) {
         Toolchain.Result r = built.result();
-        if (!r.ok() || built.pending().isEmpty()) return new Attached(r, Map.of());
+        if (!r.ok() || built.pending().isEmpty()) return new Attached(r);
         String mismatch = null;
         if (compiled == null) {
             mismatch = "nothing was compiled";
-        } else if (built.project() == null || !built.projectTreeHash().equals(compiled.projectTreeHash())) {
+        } else if (compiled.built != built) {
+            mismatch = "the blueprint was compiled for another phase one (AikenToolchain.compile binds its result to the Built it was given)";
+        } else if (built.project == null || compiled.compilation.project() != built.project
+                || !built.projectTreeHash().equals(compiled.projectTreeHash())) {
             mismatch = "the blueprint was compiled from another Aiken project (tree hash " + compiled.projectTreeHash() + ") than phase one's ("
                     + built.projectTreeHash() + ")";
         } else if (built.traceLevel() != compiled.traceLevel() || !built.traceLevel().flag().equals(compiled.record().traceLevel())) {
             mismatch = "the blueprint was compiled at the trace level " + compiled.traceLevel().flag() + ", but phase one asked for "
-                    + built.traceLevel().flag() + " (joust.traces)";
+                    + built.traceLevel().flag();
         }
-        if (mismatch != null) {
-            var diagnostics = new ArrayList<>(r.diagnostics());
-            diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, AikenException.BUILD + ": " + mismatch
-                    + "; compile phase one's own project (AikenToolchain.compile)", built.pending().get(0).jscFile(), 1, 1, "aiken",
-                    AikenException.BUILD));
-            return new Attached(new Toolchain.Result(false, r.contracts(), r.validators(), diagnostics, r.generated(), r.libraries()), Map.of());
-        }
-        return attachUnchecked(built, compiled.blueprint, compiled.record());
-    }
-
-    /**
-     * Phase two's attachment of {@code blueprint} and {@code build}, with no check of where they came from: the test-only
-     * boundary (package-private) through which a test hands phase two a blueprint no compiler wrote (the size warning's
-     * test). Every other caller goes through {@link #attachScripts}.
-     */
-    static Attached attachUnchecked(Built built, Blueprint blueprint, BuildRecord build) {
-        Toolchain.Result r = built.result();
-        if (!r.ok() || built.pending().isEmpty()) return new Attached(r, Map.of());
+        if (mismatch != null) return refused(built, AikenException.BUILD + ": " + mismatch + "; compile phase one's own project"
+                + " (AikenToolchain.compile)", AikenException.BUILD);
         var byFqcn = new HashMap<String, Pending>();
         for (Pending p : built.pending()) byFqcn.put(p.fqcn(), p);
         var contracts = new ArrayList<Toolchain.Contract>();
         var diagnostics = new ArrayList<>(r.diagnostics());
         var resources = new TreeMap<String, String>();
+        var sources = new TreeMap<String, String>();
         for (Toolchain.Contract c : r.contracts()) {
             Pending p = byFqcn.get(c.packageName().isEmpty() ? c.name() : c.packageName() + "." + c.name());
             if (p == null) {
@@ -293,9 +423,16 @@ public final class AikenToolchain {
             }
             AikenContracts.Attached a;
             try {
-                a = AikenContracts.attach(p.prepared(), blueprint, build);
+                a = AikenContracts.attach(p.prepared(), compiled.compilation);
             } catch (AikenException e) {
                 diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, e.getMessage(), p.jscFile(), 1, 1, "aiken", e.code()));
+                contracts.add(c);
+                continue;
+            }
+            try {
+                sources.put(a.pinClass().replace('.', '/') + ".java", a.pinSource());
+            } catch (IllegalStateException e) {
+                diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, e.getMessage(), p.jscFile(), 1, 1, "aiken", AikenException.BUILD));
                 contracts.add(c);
                 continue;
             }
@@ -305,58 +442,44 @@ public final class AikenToolchain {
             contracts.add(new Toolchain.Contract(c.name(), c.packageName(), c.validatorName(), c.validatorSource(), cborHex,
                     a.handOff().parameterized() ? "" : a.handOff().scriptHash(), size, c.descriptionJson(), c.transitionsSource(),
                     c.transitions(), p.manifest().apply(cborHex)));
-            // D7: the size limits measure the script actually deployed, here the Aiken one (I9).
-            String warning = JscV2.scriptSizeWarning(size);
-            if (warning != null) {
-                diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.WARNING, c.name() + ": " + warning, p.jscFile(), 1, 1, "toolchain",
-                        "JSC9015"));
-            }
+            Toolchain.Diagnostic warning = sizeWarning(c.name(), size, p.jscFile());
+            if (warning != null) diagnostics.add(warning);
         }
         boolean ok = diagnostics.stream().noneMatch(d -> d.severity() == Toolchain.Severity.ERROR);
-        if (!ok) resources.clear();   // fail closed: a build with an error hands nothing off
-        return new Attached(new Toolchain.Result(ok, contracts, r.validators(), diagnostics, r.generated(), r.libraries()), resources);
-    }
-
-    /**
-     * The tree hash of the sources in {@code dir} at the paths of {@code built}'s project, after its build: every source
-     * file of the project as it is there now, and any other source file under {@code lib/} and {@code validators/}
-     * (which the compiler would have built too) included, so that a directory that differs in any of them gives another
-     * hash. Null when {@code dir} cannot be read.
-     */
-    private static String compiledTreeHash(Built built, Path dir) {
-        if (built.project() == null || dir == null) return null;
-        var files = new TreeMap<String, byte[]>();
-        try {
-            for (String p : built.project().sources().keySet()) {
-                Path f = dir.resolve(p);
-                if (java.nio.file.Files.isRegularFile(f, java.nio.file.LinkOption.NOFOLLOW_LINKS)) files.put(p, java.nio.file.Files.readAllBytes(f));
-            }
-            for (String sub : List.of("lib", "validators")) {
-                Path d = dir.resolve(sub);
-                if (!java.nio.file.Files.isDirectory(d, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
-                AikenResources.readDir(d).forEach((p, b) -> files.putIfAbsent(sub + "/" + p, b));
-            }
-        } catch (java.io.IOException | RuntimeException e) {
-            return null;
+        if (!ok) {   // fail closed: a build with an error hands nothing off
+            resources.clear();
+            sources.clear();
         }
-        return AikenResources.treeHash(files);
+        return new Attached(new Toolchain.Result(ok, contracts, r.validators(), diagnostics, r.generated(), r.libraries()), resources, sources);
+    }
+
+    /** D7: the size limits measure the script actually deployed, here the Aiken one (I9): JSC9015, or null under the limit. */
+    static Toolchain.Diagnostic sizeWarning(String contract, int size, String jscFile) {
+        String warning = JscV2.scriptSizeWarning(size);
+        return warning == null ? null : new Toolchain.Diagnostic(Toolchain.Severity.WARNING, contract + ": " + warning, jscFile, 1, 1,
+                "toolchain", "JSC9015");
+    }
+
+    /** Phase one's result refused with {@code message} ({@code code}), nothing attached. */
+    private static Attached refused(Built built, String message, String code) {
+        Toolchain.Result r = built.result();
+        var diagnostics = new ArrayList<>(r.diagnostics());
+        diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, message, built.pending().get(0).jscFile(), 1, 1, "aiken", code));
+        return new Attached(new Toolchain.Result(false, r.contracts(), r.validators(), diagnostics, r.generated(), r.libraries()));
     }
 
     /**
-     * The caller's step and phase two, for a JVM caller: {@link #compile} into {@code dir} (absent or empty), then
-     * {@link #attachScripts}. A failed compile is a diagnostic (its code) with nothing attached. Nothing to build: phase
-     * one's result, unchanged.
+     * The caller's step and phase two, for a JVM caller: {@link #compile(Built, AikenCompiler, Path)} in a fresh directory
+     * under {@code parent}, then {@link #attachScripts}. A failed compile is a diagnostic (its code) with nothing attached.
+     * Nothing to build: phase one's result, unchanged.
      */
-    public static Attached compileAndAttach(Built built, AikenCompiler compiler, Path dir) {
-        if (!built.ok() || built.pending().isEmpty()) return new Attached(built.result(), Map.of());
+    public static Attached compileAndAttach(Built built, AikenCompiler compiler, Path parent) {
+        if (!built.ok() || built.pending().isEmpty()) return new Attached(built.result());
         Compiled compiled;
         try {
-            compiled = compile(built, compiler, dir);
+            compiled = compile(built, compiler, java.util.Objects.requireNonNull(parent, "parent"));
         } catch (AikenException e) {
-            Toolchain.Result r = built.result();
-            var diagnostics = new ArrayList<>(r.diagnostics());
-            diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, e.getMessage(), built.pending().get(0).jscFile(), 1, 1, "aiken", e.code()));
-            return new Attached(new Toolchain.Result(false, r.contracts(), r.validators(), diagnostics, r.generated(), r.libraries()), Map.of());
+            return refused(built, e.getMessage(), e.code());
         }
         return attachScripts(built, compiled);
     }
@@ -386,10 +509,10 @@ public final class AikenToolchain {
             JscV2.AikenLowered a = lowered.get(fqcn);
             if (a == null) {
                 // A contract this build did not lower for Aiken: the processor's rule (AikenContracts.refuseUnlowered), so
-                // that dsl-generated Java given as a .java file, marked or not, is refused (JSC1405) and never built with
+                // that dsl-generated Java given as a .java file, annotated @OnchainBinding or not, is refused (JSC1405) and never built with
                 // JuLC (I7; review C1/R3 on #242). Only hand-written Java keeps JuLC's validator.
                 try {
-                    AikenContracts.refuseUnlowered(env.docComment(type), fqcn);
+                    AikenContracts.refuseUnlowered(type, env.docComment(type));
                 } catch (AikenException e) {
                     diagnostics.add(env.diagnostic(Toolchain.Severity.ERROR, e.getMessage(), type, "aiken", e.code()));
                     return Optional.empty();
@@ -397,7 +520,7 @@ public final class AikenToolchain {
                 return JoustGenerators.generate(env, type, options);
             }
             try {
-                // The binding verified against the attributed contract's own marker (review C13 on #242), not the lowering's
+                // The binding verified against the attributed contract's own @OnchainBinding (review C13 on #242), not the lowering's
                 // word for it.
                 var verified = AikenContracts.verifyBinding(env, type, a.bindingJson().getBytes(StandardCharsets.UTF_8), a.bindingPath());
                 var binding = verified.binding();
@@ -431,6 +554,11 @@ public final class AikenToolchain {
         @Override
         public void pending(JoustGenerators.Generated g, Function<String, String> manifest) {
             manifests.put(g.packageName() + "." + g.contractName(), manifest);
+        }
+
+        @Override
+        public boolean buildsMarked() {
+            return true;   // its generate refuses a marked contract that is not verified (AikenContracts.verifyBinding)
         }
     }
 }

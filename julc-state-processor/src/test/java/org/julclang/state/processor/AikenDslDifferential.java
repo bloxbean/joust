@@ -54,6 +54,11 @@ final class AikenDslDifferential {
      * names whose validators are loaded.
      */
     static Built build(Map<String, String> sources, List<String> validators) throws Exception {
+        return build(sources, validators, true);
+    }
+
+    /** As {@link #build(Map, List)}; {@code traces} false: both backends' default (deployable) builds. */
+    static Built build(Map<String, String> sources, List<String> validators, boolean traces) throws Exception {
         Path aiken = AikenTestSupport.aiken();
         Path dir = AikenTestSupport.tempDir("joust-aiken-dsl-diff-");
         Path src = dir.resolve("src");
@@ -67,10 +72,12 @@ final class AikenDslDifferential {
         assertEquals(0, JscMain.run(new String[]{src.toString(), javaA.toString(), "--accept-abi", "--onchain", "aiken", "--aiken-out",
                 emitted.toString()}), "jsc --onchain aiken");
         assertEquals(0, JscMain.run(new String[]{src.toString(), javaJ.toString()}), "jsc --onchain julc");
-        var a = AikenTestSupport.compile(javaSources(javaA), List.of("-Ajoust.onchain=aiken", "-Ajoust.aiken.emitted=" + emitted,
-                "-Ajoust.aiken.compiler=" + aiken, "-Ajoust.aiken.work=" + work, "-Ajoust.traces=true"));
+        var aOpts = new ArrayList<>(List.of("-Ajoust.onchain=aiken", "-Ajoust.aiken.emitted=" + emitted,
+                "-Ajoust.aiken.compiler=" + aiken, "-Ajoust.aiken.work=" + work));
+        if (traces) aOpts.add("-Ajoust.traces=true");
+        var a = AikenTestSupport.compile(javaSources(javaA), aOpts);
         assertTrue(a.success(), String.join("\n", a.errors()));
-        var j = AikenTestSupport.compile(javaSources(javaJ), List.of("-Ajoust.traces=true"),
+        var j = AikenTestSupport.compile(javaSources(javaJ), traces ? List.of("-Ajoust.traces=true") : List.of(),
                 List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
         assertTrue(j.success(), String.join("\n", j.errors()));
         var julc = new LinkedHashMap<String, Program>();
@@ -78,7 +85,7 @@ final class AikenDslDifferential {
         for (String fqcn : validators) {
             String simple = fqcn.substring(fqcn.lastIndexOf('.') + 1);
             julc.put(simple, AikenEvaluationOrderTest.load(j.out(), fqcn + "Validator"));
-            aik.put(simple, AikenEvaluationOrderTest.load(a.out(), fqcn + "Validator"));
+            aik.put(simple, AikenEvaluationOrderTest.loadAiken(a.out(), fqcn + "Validator"));
         }
         return new Built(julc, aik, AikenTestSupport.irs(javaSources(javaJ)), work);
     }

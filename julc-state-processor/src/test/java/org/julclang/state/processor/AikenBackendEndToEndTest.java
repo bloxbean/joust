@@ -242,10 +242,12 @@ class AikenBackendEndToEndTest {
         // forced at its position, then traced in the conjunction.
         assertTrue(ak.contains("let ok__1 = instance.seed_consumed(self.inputs, seed)\n        expect j__bool(ok__1)\n"), ak);
         assertTrue(ak.contains("debug.check(ok__1, @\"create: seedSpent\")"), ak);
-        var datum = java.util.regex.Pattern.compile("let (ok__\\d+) = instance\\.inline_datum\\(output\\) == initial_data\n        expect j__bool\\(\\1\\)\n")
-                .matcher(ak);
+        // JuLC's one `datumOk = equalsData(..) && datumFits(..)` local (Codex C29): one forced conjunct, one name.
+        var datum = java.util.regex.Pattern.compile("let (ok__\\d+) = instance\\.inline_datum\\(output\\) == initial_data && "
+                + "instance\\.datum_fits\\(initial, max_datum_bytes\\)\n        expect j__bool\\(\\1\\)\n").matcher(ak);
         assertTrue(datum.find(), ak);
         assertTrue(ak.contains("debug.check(" + datum.group(1) + ", @\"create: datumOk\")"), ak);
+        assertEquals(1, ak.split("@\"create: datumOk\"", -1).length - 1, ak);
         assertTrue(ak.contains("@\"Reset: signed_owner\""), ak);
         assertTrue(ak.contains("@\"Close: paid\""), ak);
         var record = BuildRecord.parse(Files.readString(b.result().out().resolve(BuildRecord.resourcePath("t.aiken", "Counter2"))));

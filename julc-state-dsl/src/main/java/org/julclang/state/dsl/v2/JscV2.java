@@ -214,14 +214,15 @@ public final class JscV2 {
     }
 
     /**
-     * ADR-0026 D3a: the words before the SHA-256 of a contract's binding file in its generated Java's Javadoc, written only
-     * when the contract is built with the Aiken backend (a JuLC build's Java is unchanged). The processor builds an Aiken
-     * validator for exactly the contracts so marked ({@code JoustProcessor} mirrors this text; a test keeps them equal).
+     * ADR-0026 D3a (r9): the annotation that marks a contract lowered for the Aiken backend, written on its class with the
+     * SHA-256 of its binding file ({@code @OnchainBinding(backend = "aiken", sha256 = "<hex>")}), only when the contract is
+     * built with the Aiken backend (a JuLC build's Java is unchanged). The processor reads it through javac's model and
+     * builds an Aiken validator for exactly the contracts so annotated; the Javadoc says so for readers, and nothing reads it.
      */
-    public static final String AIKEN_MARKER = "Built with the Aiken on-chain backend (ADR-0026 D3a), binding sha256:";
+    public static final String ONCHAIN_BINDING = "org.julclang.state.api.OnchainBinding";
 
     /**
-     * A contract lowered for the Aiken backend (ADR-0026 D2, D3): its Java lowering (marked with the binding's hash), the
+     * A contract lowered for the Aiken backend (ADR-0026 D2, D3): its Java lowering (annotated with the binding's hash), the
      * Aiken module path, {@code types.ak}, {@code transitions.ak}, the binding file and its SHA-256, and every message
      * the Aiken code can trace (the generated keys, the requires' and the adapters' messages).
      */
@@ -246,8 +247,8 @@ public final class JscV2 {
     /**
      * Checks and lowers a contract for the Aiken backend (ADR-0026 D2): the gate first ({@link AikenGate}: JSC1400 for a
      * feature not ported yet, JSC1402 for a {@code java:} import), so a refused contract produces nothing; then the Aiken
-     * modules and the binding file from the same checked IR as the Java lowering, whose Java carries the binding's hash
-     * ({@link #AIKEN_MARKER}). The JuLC lowering ({@link #lower}) is unchanged.
+     * modules and the binding file from the same checked IR as the Java lowering, whose contract class carries the binding's
+     * hash ({@link #ONCHAIN_BINDING}). The JuLC lowering ({@link #lower}) is unchanged.
      */
     public static AikenLowered lowerAiken(String source, String fileName) {
         return lowerAiken(source, fileName, null, JscModules.NONE, JavaLibraries.NONE);
@@ -258,25 +259,40 @@ public final class JscV2 {
         Ir.Program p = check(source, fileName, id, modules, javaLibraries, null);
         AikenGate.check(p);
         AikenGate.imports(source, id, modules, javaLibraries);
+        AikenGate.markable(p, source);
         AikenEmitter.Emitted e = AikenEmitter.emit(p);
         String binding = AikenBinding.json(p, e);
         String sha = AikenBinding.sha256(binding);
-        Lowered l = lowered(p, source, fileName, AIKEN_MARKER + " " + sha);
+        Lowered l = lowered(p, source, fileName, sha);
         return new AikenLowered(l, p.pkg() + "." + p.name(), e.modulePath(), e.typesAk(), e.transitionsAk(), binding, sha, e.messages());
     }
 
-    /** The JuLC lowering's Java with {@code marker} as the last line of its Javadoc (null: unchanged). */
-    static String marked(String java, String marker) {
-        if (marker == null) return java;
-        int end = java.indexOf("\n */\n");
-        if (end < 0) throw new IllegalStateException("the generated Java has no Javadoc");
-        return java.substring(0, end) + "\n * " + marker + java.substring(end);
+    /**
+     * The JuLC lowering's Java annotated for the Aiken backend with the binding's SHA-256 {@code sha} (null: unchanged):
+     * {@code @org.julclang.state.api.OnchainBinding(backend = "aiken", sha256 = sha)} on the contract class, fully
+     * qualified (no import, so any contract name stays legal, OnchainBinding included: #230 r5 D19), and a line in the
+     * Javadoc for readers (nothing reads it).
+     */
+    static String marked(String java, String sha) {
+        if (sha == null) return java;
+        if (!sha.matches("[0-9a-f]{64}")) throw new IllegalStateException("not a SHA-256: " + sha);
+        int end = java.indexOf("\n */\n"), at = java.indexOf("\n@StateContract");
+        if (end < 0 || at < 0 || java.indexOf("\n@StateContract", at + 1) >= 0) {
+            throw new IllegalStateException("the generated Java has no single @StateContract class with a Javadoc");
+        }
+        // The annotation right after the Javadoc, ahead of the source-map comment that names @StateContract's line: the two
+        // lines come before every mapped line, so the source map's Java lines all move down by two.
+        int after = end + "\n */\n".length();
+        if (after > at) throw new IllegalStateException("the contract's Javadoc is not before its @StateContract");
+        return java.substring(0, end) + "\n * Built with the Aiken on-chain backend (ADR-0026 D3a): see its @OnchainBinding."
+                + java.substring(end, after) + "@" + ONCHAIN_BINDING + "(backend = \"aiken\", sha256 = \"" + sha + "\")\n"
+                + java.substring(after);
     }
 
-    private static Lowered lowered(Ir.Program p, String source, String fileName, String marker) {
+    private static Lowered lowered(Ir.Program p, String source, String fileName, String sha) {
         var warnings = p.warnings().stream().map(w -> new Warning(w.line(), w.col(), w.code(), w.message())).toList();
         JavaEmitter.Emitted raw = JavaEmitter.emit(p);
-        JavaEmitter.Emitted e = marker == null ? raw : new JavaEmitter.Emitted(marked(raw.java(), marker), raw.checks());
+        JavaEmitter.Emitted e = sha == null ? raw : new JavaEmitter.Emitted(marked(raw.java(), sha), raw.checks());
         String javaPath = p.pkg().replace('.', '/') + "/" + p.name() + ".java";
         var sites = new java.util.ArrayList<Site>();
         for (JavaEmitter.Check c : e.checks()) sites.add(new Site(c.message(), c.kind(), c.pos().line(), c.pos().col(), c.in(), c.what(), c.file()));

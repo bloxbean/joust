@@ -16,6 +16,7 @@ import org.julclang.compiler.frontend.javac.JavacFrontend;
 import org.julclang.state.dsl.JscMain;
 import org.julclang.state.dsl.v2.AbiCheck;
 import org.julclang.state.processor.JoustGenerators;
+import org.julclang.state.processor.OnchainBindings;
 import org.julclang.state.processor.SubsetLint;
 import org.julclang.stdlib.StdlibRegistry;
 
@@ -150,6 +151,54 @@ public final class Toolchain {
          * manifest, written over the script once it is known.
          */
         void pending(JoustGenerators.Generated g, java.util.function.Function<String, String> manifest);
+
+        /**
+         * Whether this backend builds a contract marked {@code @OnchainBinding} (only the Aiken backend's); a JuLC build
+         * refuses every marked type before dispatch.
+         */
+        default boolean buildsMarked() {
+            return false;
+        }
+    }
+
+    /**
+     * Reports every class declared in {@code unit} that is not top-level (a member at any depth, a local class, record or
+     * interface in a method or initializer) and carries {@code @StateContract}: the processor's rule, "@StateContract must
+     * be on a top-level class" ({@code ContractReader}), with the Aiken mark's refusal named too when it carries
+     * one (reviews C23, C30 on #242). Walks the attributed trees, so local declarations are found as members are.
+     */
+    static void refuseNonTopLevelContracts(AttributedEnvironment env, com.sun.source.util.Trees trees, CompilationUnitTree unit) {
+        new com.sun.source.util.TreePathScanner<Void, Void>() {
+            @Override
+            public Void visitClass(ClassTree node, Void unused) {
+                if (trees.getElement(getCurrentPath()) instanceof TypeElement t && t.getNestingKind() != javax.lang.model.element.NestingKind.TOP_LEVEL
+                        && isStateContract(t)) {
+                    String name = t.getQualifiedName().isEmpty() ? t.getSimpleName().toString() : t.getQualifiedName().toString();
+                    String refusal = julcRefusal(t);
+                    env.report(env.diagnostic(Severity.ERROR, "@StateContract must be on a top-level class: " + name + " is "
+                            + (t.getNestingKind() == javax.lang.model.element.NestingKind.MEMBER ? "a member" : "a local class") + " of "
+                            + t.getEnclosingElement() + (refusal == null ? "" : " (and " + refusal + ")"), t, "joust",
+                            refusal == null ? null : BINDING));
+                }
+                return super.visitClass(node, unused);
+            }
+        }.scan(new TreePath(unit), null);
+    }
+
+    /** A refused contract lowered for Aiken, or one marked where nothing builds a mark (ADR-0026 D3a). */
+    static final String BINDING = "JSC1405";
+
+    /**
+     * Why a JuLC build refuses {@code type}, or null: it is annotated {@code @OnchainBinding} (well formed or not), so it was
+     * lowered for the Aiken backend (ADR-0026 r9 D3a: the mark is read through javac's model, never from the Javadoc).
+     */
+    static String julcRefusal(TypeElement type) {
+        var mark = org.julclang.state.processor.OnchainBindings.read(type);
+        if (!mark.present()) return null;
+        return type.getQualifiedName() + " is annotated @OnchainBinding (it was lowered for the Aiken backend"
+                + (mark.problem() == null ? "" : "; the annotation " + mark.problem()) + "), but this build compiles validators with"
+                + " JuLC: its Java is output of generateJsc with onchain = aiken; build it with onchain = aiken, or regenerate it"
+                + " with onchain = julc";
     }
 
     /** JuLC's backend: every validator compiled by JuLC; a build that asks for another backend is refused at each file. */
@@ -162,12 +211,13 @@ public final class Toolchain {
 
         @Override
         public java.util.Optional<JoustGenerators.Generated> generate(AttributedEnvironment env, TypeElement type, JoustGenerators.Options options) {
-            // ADR-0026 I7 (reviews C11/R14 on #242): a contract lowered for Aiken (its Java carries the marker) never builds
-            // with JuLC, under the default as under onchain = julc: the processor's rule, read through the backend-neutral
-            // OnchainMarker so that the Web Image reaches no Aiken class.
-            String refusal = org.julclang.state.processor.OnchainMarker.julcRefusal(env.docComment(type), type.getQualifiedName().toString());
+            // ADR-0026 I7 (reviews C11/R14 on #242; r9 D3a): a contract annotated @OnchainBinding was lowered for Aiken and
+            // never builds with JuLC, under the default as under onchain = julc: the processor's rule, read through the
+            // backend-neutral OnchainBindings (javac's model, inside the attribute query) so that the Web Image reaches no
+            // Aiken class. JoustGenerators.generate refuses it too; this reports it with its code.
+            String refusal = julcRefusal(type);
             if (refusal != null) {
-                env.report(env.diagnostic(Severity.ERROR, refusal, type, "joust", org.julclang.state.processor.OnchainMarker.BINDING));
+                env.report(env.diagnostic(Severity.ERROR, refusal, type, "joust", BINDING));
                 return java.util.Optional.empty();
             }
             return JoustGenerators.generate(env, type, options);
@@ -470,10 +520,17 @@ public final class Toolchain {
         //    java: imports name certified Java libraries (M4b), certified once, when the first one is needed.
         // A lowered file and a handwritten one must never compete for the same sources entry (#199).
         // Check before lowering so neither input order can leave an accepted manifest or a partial build.
-        var origins = new java.util.HashMap<java.nio.file.Path, String>();
+        // One lexical identity for a file name, the ABI manifests' too (review C28 on #242): canonicalPath.
+        var origins = new java.util.HashMap<String, String>();
         for (String name : new java.util.TreeSet<>(files.keySet())) {
             if (!name.endsWith(".java") && !name.endsWith(".jsc")) continue;
-            var unit = java.nio.file.Path.of(name.replace('\\', '/').replaceFirst("\\.jsc$", ".java")).normalize();
+            String canonical = canonicalPath(name);
+            if (canonical == null) {
+                diagnostics.add(new Diagnostic(Severity.ERROR, name + " is not a relative path inside the build (a '..' leads out of it, or"
+                        + " the name is empty).", name, 1, 1, "toolchain", null));
+                continue;
+            }
+            var unit = canonical.replaceFirst("\\.jsc$", ".java");
             String previous = origins.putIfAbsent(unit, name);
             if (previous != null) {
                 diagnostics.add(new Diagnostic(Severity.ERROR, previous + " and " + name
@@ -649,6 +706,42 @@ public final class Toolchain {
             }
             if (!attribution.result().isAccepted() || attribution.trees() == null) return false;
             var env = new AttributedEnvironment(attribution.elements(), attribution.types(), attribution.trees(), options, diagnostics);
+            // ADR-0026 D3a (r9): a class marked @OnchainBinding is built only by the Aiken backend (AikenToolchain's onchain),
+            // so in a JuLC build every marked type is refused before any dispatch. In either build, a misplaced mark is
+            // refused: one on a plain validator, an on-chain library or a class that is not a @StateContract (#230 r5 D18,
+            // D23). So is every class JuLC would compile whose resolved references reach a marked type, through the library
+            // pool too (the dependency closure: r6 D22, D23, D25, D26), and every @StateContract that is not top-level
+            // (reviews C23, C30 on #242). Each is a JSC1405 diagnostic, given before any validator or transition program is
+            // compiled.
+            int before = diagnostics.size();
+            for (CompilationUnitTree unit : attribution.roots()) {
+                // A @StateContract on a type that is not top-level (a member, a local class in a method) is refused, as the
+                // processor's ContractReader refuses it, never left out of a build that then succeeds (reviews C23, C30).
+                refuseNonTopLevelContracts(env, attribution.trees(), unit);
+                for (Tree decl : unit.getTypeDecls()) {
+                    if (!(decl instanceof ClassTree)) continue;
+                    var element = attribution.trees().getElement(new TreePath(new TreePath(unit), decl));
+                    if (element instanceof TypeElement type && OnchainBindings.read(type).present()) {
+                        String message = OnchainBindings.misplaced(type) ? OnchainBindings.misplacedMessage(type)
+                                : onchain.buildsMarked() ? null
+                                : "error[JSC1405]: " + type.getQualifiedName() + " is annotated @OnchainBinding: it was lowered for the"
+                                + " Aiken backend (ADR-0026 D3a), and this build compiles validators with JuLC; build it with onchain ="
+                                + " aiken, or regenerate its Java with onchain = julc";
+                        if (message != null) {
+                            diagnostics.add(new Diagnostic(Severity.ERROR, message, unit.getSourceFile().getName(),
+                                    line(attribution.trees(), unit, decl), -1, "joust", "JSC1405"));
+                        }
+                    }
+                    if (element instanceof TypeElement type && OnchainBindings.julcCompiles(type)) {
+                        var chains = OnchainBindings.reach(attribution.trees(), type);
+                        if (!chains.isEmpty()) {
+                            diagnostics.add(new Diagnostic(Severity.ERROR, OnchainBindings.reachMessage(type, chains),
+                                    unit.getSourceFile().getName(), line(attribution.trees(), unit, decl), -1, "joust", "JSC1405"));
+                        }
+                    }
+                }
+            }
+            if (diagnostics.size() > before) return false;
             for (CompilationUnitTree unit : attribution.roots()) {
                 for (Tree decl : unit.getTypeDecls()) {
                     if (!(decl instanceof ClassTree)) continue;
@@ -865,6 +958,30 @@ public final class Toolchain {
     private static boolean isStateContract(TypeElement type) {
         return type.getAnnotationMirrors().stream().anyMatch(a ->
                 ((TypeElement) a.getAnnotationType().asElement()).getQualifiedName().contentEquals(STATE_CONTRACT));
+    }
+
+    /**
+     * The canonical form of a file name of the build, the one identity sources and ABI manifests are compared by (review
+     * C28 on #242): '/'-separated (a '\\' is a separator), no leading '/', no empty or "." segment, each ".." resolved
+     * against the segment before it. Null when a ".." leads out of the build or nothing is left.
+     */
+    static String canonicalPath(String name) {
+        var segments = new java.util.ArrayDeque<String>();
+        for (String seg : name.replace('\\', '/').split("/", -1)) {
+            if (seg.isEmpty() || seg.equals(".")) continue;
+            if (seg.equals("..")) {
+                if (segments.isEmpty()) return null;
+                segments.removeLast();
+                continue;
+            }
+            segments.addLast(seg);
+        }
+        return segments.isEmpty() ? null : String.join("/", segments);
+    }
+
+    private static long line(com.sun.source.util.Trees trees, CompilationUnitTree unit, Tree decl) {
+        long pos = trees.getSourcePositions().getStartPosition(unit, decl);
+        return pos < 0 ? -1 : unit.getLineMap().getLineNumber(pos);
     }
 
     private static boolean hasErrors(List<Diagnostic> diagnostics) {

@@ -192,6 +192,14 @@ public final class AikenCompiler {
      * error, or a warning under {@code -D}) is JSC1404 with the diagnostics.
      */
     public Blueprint build(Path project, TraceLevel level) {
+        return buildSnapshot(project, level).blueprint();
+    }
+
+    /**
+     * As {@link #build}, with the blueprint's bytes: {@code plutus.json} is read once, and the blueprint parsed from the
+     * bytes read (review C31 on #242), so that a caller hashes what was parsed.
+     */
+    public BlueprintSnapshot buildSnapshot(Path project, TraceLevel level) {
         Path out = project.resolve("plutus.json");
         try {
             Files.deleteIfExists(out);   // never read a blueprint left by an earlier or a failed run
@@ -199,14 +207,14 @@ public final class AikenCompiler {
             throw new UncheckedIOException(e);
         }
         runOrFail(project, List.of("build", "-D", "-t", level.flag()));
-        String text;
+        byte[] bytes;
         try {
-            text = Files.readString(out);
+            bytes = Files.readAllBytes(out);
         } catch (IOException e) {
             throw new AikenException(AikenException.BUILD, "aiken build succeeded in " + project + " but wrote no plutus.json", e);
         }
         try {
-            return Blueprint.parse(text);
+            return BlueprintSnapshot.of(bytes);
         } catch (IllegalArgumentException e) {
             throw new AikenException(AikenException.BUILD, "the blueprint aiken build wrote in " + project + " is malformed: " + e.getMessage(), e);
         }

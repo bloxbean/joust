@@ -50,7 +50,7 @@ class AikenReadsEvaluationTest {
     static void build() throws Exception {
         var built = AikenBackendEndToEndTest.buildWith("reader", true, "feed");
         assertTrue(built.result().success(), built.result().errors().toString());
-        aiken = AikenEvaluationOrderTest.load(built.result().out(), "t.aiken.ReaderValidator");
+        aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.ReaderValidator");
         var sources = List.of(
                 AikenTestSupport.source("t/aiken/Reader.java", AikenTestSupport.marked(AikenTestSupport.resource("aiken/reader/Reader.java.txt"), null)),
                 AikenTestSupport.source("t/aiken/Feed.java", AikenTestSupport.marked(AikenTestSupport.resource("aiken/feed/Feed.java.txt"), null)));
@@ -119,6 +119,19 @@ class AikenReadsEvaluationTest {
         // M1 fix (the transition deciding on the read state's data, #read:).
         PlutusData listDatum = PlutusData.list(PlutusData.integer(1), PlutusData.integer(42));
         same(peek(at(FEED, FEED, FEED_ID, listDatum), 42), false);
+    }
+
+    @Test
+    void c26_aReadStateWithAnUnreadFieldOfAnotherKind_isRefusedFirstByItsTypedDecode() {
+        // Codex C26 (ADR-0026 r8's crossed class-2 exception, read states): the publisher, never read, holds an Int, and
+        // the price is 0. Aiken's typed decode of the Feed state fails untraced; JuLC reads only the price and traces its
+        // require. The well-typed control (feedState(0)) traces the require on both, below.
+        PlutusData ctx = peek(at(FEED, FEED, FEED_ID, PlutusData.constr(0, PlutusData.integer(1), PlutusData.integer(0))), 7);
+        EvalResult j = ValidatorTest.evaluate(julc, PARAMS, ctx), a = ValidatorTest.evaluate(aiken, PARAMS, ctx);
+        assertTrue(!j.isSuccess() && j.traces().contains("a positive price"), "JuLC: " + j);
+        assertTrue(!a.isSuccess() && a.traces().isEmpty(), "Aiken refuses first, untraced: " + a);
+        EvalResult control = same(peek(at(FEED, FEED, FEED_ID, feedState(0)), 7), false);
+        assertTrue(control.traces().contains("a positive price"), control.traces().toString());
     }
 
     @Test

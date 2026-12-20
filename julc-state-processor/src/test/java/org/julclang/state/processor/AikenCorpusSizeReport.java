@@ -41,8 +41,8 @@ class AikenCorpusSizeReport {
         assertEquals(0, JscMain.run(new String[]{dir.resolve("src").toString(), javaJ.toString()}));
         Map<String, Integer> julc = sizes(AikenTestSupport.compile(sources(javaJ), List.of(),
                 List.of(new JoustProcessor(), new JulcAnnotationProcessor())));
-        Map<String, Integer> plain = sizes(aikenBuild(javaA, emitted, aiken, dir.resolve("work-default"), false));
-        Map<String, Integer> traced = sizes(aikenBuild(javaA, emitted, aiken, dir.resolve("work-traced"), true));
+        Map<String, Integer> plain = aikenSizes(aikenBuild(javaA, emitted, aiken, dir.resolve("work-default"), false));
+        Map<String, Integer> traced = aikenSizes(aikenBuild(javaA, emitted, aiken, dir.resolve("work-traced"), true));
         var sb = new StringBuilder("[aiken] corpus sizes (bytes)\n| contract | JuLC default | Aiken default | Aiken traced |\n|---|---:|---:|---:|\n");
         for (String c : AikenDslCorpusTest.CORPUS) {
             sb.append("| ").append(c).append(" | ").append(julc.get(c)).append(" | ").append(plain.get(c)).append(" | ")
@@ -82,6 +82,16 @@ class AikenCorpusSizeReport {
             }
         }
         return out;
+    }
+
+    /**
+     * An Aiken build's sizes ({@link #sizes}), each contract first loaded as a client loads it, through its spec and
+     * scriptFor, which checks the pin of the Aiken build (#230 r6).
+     */
+    static Map<String, Integer> aikenSizes(AikenTestSupport.Result r) throws Exception {
+        assertTrue(r.success(), String.join("\n", r.errors()));
+        for (String c : AikenDslCorpusTest.CORPUS) AikenEvaluationOrderTest.loadAiken(r.out(), "org.julclang.state.examples.dsl." + c + "Validator");
+        return sizes(r);
     }
 
     /** Each contract's validator: its script's CBOR (as ValidatorScripts serves it), in bytes. */

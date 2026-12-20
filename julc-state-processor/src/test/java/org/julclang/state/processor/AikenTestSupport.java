@@ -197,13 +197,33 @@ final class AikenTestSupport {
         return marked(resource("aiken/" + name + "/" + contract + ".java.txt"), sha(binding));
     }
 
-    /** {@code java} with its {@code @MARKER@} line replaced by the Aiken marker and {@code sha} (null: removed). */
+    /**
+     * {@code java} annotated as julc-state-dsl annotates a contract lowered for the Aiken backend (ADR-0026 D3a, r9): its
+     * class carries {@code @org.julclang.state.api.OnchainBinding(backend = "aiken", sha256 = sha)}, fully qualified, right
+     * after its Javadoc (null: unchanged).
+     */
     static String marked(String java, String sha) {
-        return sha == null ? java.replace(" * @MARKER@\n", "") : java.replace("@MARKER@", AikenBackend.AIKEN_MARKER + " " + sha);
+        return sha == null ? java : annotated(java, "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + sha + "\")");
     }
 
+    /** {@code java} with {@code annotation} on its contract class, where julc-state-dsl writes it: right after the class's Javadoc (else just before {@code @StateContract}). */
+    static String annotated(String java, String annotation) {
+        int at = java.indexOf("\n@StateContract"), doc = java.indexOf("\n */\n");
+        if (at < 0) throw new IllegalStateException("no @StateContract class");
+        int where = doc >= 0 && doc < at ? doc + "\n */".length() : at;
+        return java.substring(0, where) + "\n" + annotation + java.substring(where);
+    }
+
+    /**
+     * The SHA-256 of {@code text}'s UTF-8 bytes, by the JDK's MessageDigest: independent of AikenBindingReader, which the
+     * tests exercise (#230 r5 D20).
+     */
     static String sha(String text) {
-        return AikenBindingReader.sha256(text.getBytes(StandardCharsets.UTF_8));
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     static void write(Path file, String text) {

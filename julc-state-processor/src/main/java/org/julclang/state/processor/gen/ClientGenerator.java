@@ -27,12 +27,28 @@ public final class ClientGenerator {
     private final ContractIR c;
     private final SourceWriter w = new SourceWriter();
 
-    private ClientGenerator(ContractIR c) {
+    /** The spec's on-chain backend (null: JuLC; ADR-0026 D3a, #230 r6). */
+    private final String onchain;
+
+    private ClientGenerator(ContractIR c, String onchain) {
         this.c = c;
+        this.onchain = onchain;
     }
 
     public static String generate(ContractIR contract) {
-        return new ClientGenerator(contract).render();
+        return new ClientGenerator(contract, null).render();
+    }
+
+    /**
+     * The client of a contract built by the Aiken backend: the same, but for its spec's {@code .onchain("aiken")}, which
+     * makes the runtime load its script only when the pin of the Aiken build vouches for it (#230 r6).
+     */
+    public static String generateAiken(ContractIR contract) {
+        return new ClientGenerator(contract, "aiken").render();
+    }
+
+    private String onchainSuffix() {
+        return onchain == null ? "" : ".onchain(\"" + onchain + "\")";
     }
 
     private String render() {
@@ -80,11 +96,11 @@ public final class ClientGenerator {
             var names = c.keyedTypes().stream().map(o -> typeConstant(o)).toList();
             w.line("public static final ContractSpec<" + S + "> SPEC = ContractSpec.keyed(\"" + X + "\", " + V + ".class, "
                     + S + ".class, " + c.minAda() + "L, " + c.maxDatumBytes() + ", " + c.maxValidityMs() + "L, " + c.stakeSelf()
-                    + ", java.util.List.of(" + String.join(", ", names) + "));").blank();
+                    + ", java.util.List.of(" + String.join(", ", names) + "))" + onchainSuffix() + ";").blank();
         } else {
             w.line("public static final ContractSpec<" + S + "> SPEC = new ContractSpec<>(\"" + X + "\", " + V + ".class, "
                     + S + ".class, " + c.minAda() + "L, " + c.maxDatumBytes() + ", " + c.maxValidityMs() + "L"
-                    + (c.stakeSelf() ? ", true" : "") + ");").blank();
+                    + (c.stakeSelf() ? ", true" : "") + ")" + onchainSuffix() + ";").blank();
         }
         String P = c.paramsType();
         w.line("private final StateInstance<" + S + "> instance;");
