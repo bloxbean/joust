@@ -1322,8 +1322,17 @@ class AikenKeyedEvaluationTest {
         // node tag is REDECODE: dropped, Change's sealed expect still refuses a retired ballot and a ballot head.
         PlutusData change = PlutusData.constr(CHANGE, i(7));
         TxOut bRet = at(keyId(INSTANCE, T_BALLOT, ALICE), retired(B_RETIRED, new byte[0], 0, ALICE), minAda);
-        AikenMutants.assertKinds(traced, "Registry", true, AikenMutants.vectors(aiken), java.util.Set.of(
-                "kind:spend:SetOpen: kind.instance", "kind:spend:Link: kind.keyed"), java.util.Set.of("kind:spend:Change: kind.node"), List.of(
+        // Exempt (#244 r4 C42): a keyed action's key-kind guard is implied by the key's binding. key_bound recomputes the id
+        // as 0x4B ++ blake2b_224(instance ++ type ++ key), 29 bytes, so is_key_token holds whenever bound does: each guard is
+        // a D10 group with its arm's bound (keyed_continues', retires' or the release's), killed by a verdict (a token of
+        // another kind) and confirmed member by member. Link has no bound: its guard is killed alone.
+        var continues = java.util.Set.of("keyed:keyedContinues: bound");
+        var retires = java.util.Set.of("keyed:retires: bound");
+        AikenMutants.assertKinds(traced, "Registry", true, AikenMutants.vectors(aiken), java.util.Map.of(
+                "kind:spend:Change: kind.keyed", continues, "kind:spend:Recover: kind.keyed", continues,
+                "kind:spend:Upgrade: kind.keyed", continues, "kind:spend:Withdraw: kind.keyed", continues,
+                "kind:spend:Leave: kind.keyed", retires, "kind:spend:Retire: kind.keyed", retires,
+                "kind:spend:Release: kind.keyed", java.util.Set.of("spend:Release: check:bound")), List.of(
                         new AikenMutants.Vector(null, spend(nodeTx(bRet, change).with(t -> t.signers.add(ALICE)), bRet, change))));
         // The checks those reasons lean on, removed together, are killed (F21/F22).
         AikenMutants.assertGroupKilled(traced, "Registry", true, AikenMutants.vectors(aiken), java.util.Set.of(

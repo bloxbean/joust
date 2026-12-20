@@ -43,6 +43,16 @@ final class AikenMutants {
         VECTORS.computeIfAbsent(aiken, k -> Collections.synchronizedList(new ArrayList<>())).add(new Vector(params, ctx));
     }
 
+    /** The vectors the raw-context gate recorded (D10 rule 8), by identity: a mutation run must consume them. */
+    private static final Map<Vector, String> RAW = Collections.synchronizedMap(new IdentityHashMap<>());
+
+    /** Notes an edited context of the raw-context gate (the edit {@code name}) as a vector of {@code aiken} (#244 r4 C43). */
+    static void recordRaw(Program aiken, PlutusData params, PlutusData ctx, String name) {
+        var v = new Vector(params, ctx);
+        RAW.put(v, name);
+        VECTORS.computeIfAbsent(aiken, k -> Collections.synchronizedList(new ArrayList<>())).add(v);
+    }
+
     static List<Vector> vectors(Program aiken) {
         return List.copyOf(VECTORS.getOrDefault(aiken, List.of()));
     }
@@ -70,6 +80,10 @@ final class AikenMutants {
         Program original = build(copy);
         var verdicts = new ArrayList<Boolean>();
         for (Vector v : vectors) verdicts.add(eval(original, v));
+        // D10 rule 8 (#244 r4 C43): the raw-context gate's edits are among the vectors every mutant runs.
+        long raw = vectors.stream().filter(RAW::containsKey).count();
+        assertTrue(raw > 0, contract + ": the mutation run has none of the raw-context gate's edited contexts");
+        System.out.println("D10 " + contract + ": " + vectors.size() + " vectors, " + raw + " of them the raw-context gate's edits");
         var survivors = new ArrayList<String>();
         int built = 0;
         for (int i = 0; i < base.points().size(); i++) {
@@ -340,20 +354,61 @@ final class AikenMutants {
         assertTrue(s.isEmpty(), contract + ": the checks " + ids + " have surviving mutants " + s);
     }
 
+    /** The constructor index of {@code arm} ("spend:Name") in the emitted Calls type of {@code project}. */
+    static int callsTag(Path project, String arm) throws java.io.IOException {
+        String name = arm.substring(arm.indexOf(':') + 1);
+        try (var files = Files.walk(project)) {
+            for (Path f : files.filter(x -> x.toString().endsWith(".ak") && !x.toString().contains("/build/")).toList()) {
+                String s = Files.readString(f);
+                int at = s.indexOf("pub type Calls {\n");
+                if (at < 0) continue;
+                String body = s.substring(at + "pub type Calls {\n".length(), s.indexOf("\n}", at));
+                int k = 0, depth = 0;
+                for (String line : body.split("\n")) {
+                    String t = line.trim();
+                    if (t.isEmpty() || t.startsWith("//")) continue;
+                    if (depth == 0) {
+                        String ctor = t.split("[ {(]", 2)[0];
+                        if (ctor.equals(name) || ctor.equals("Call" + name)) return k;   // Call<Variant>; Batch, InBatch, CancelIntent, Link bare
+                        k++;
+                    }
+                    depth += t.chars().filter(c -> c == '{' || c == '(').count() - t.chars().filter(c -> c == '}' || c == ')').count();
+                }
+                throw new AssertionError("no " + name + " in the Calls of " + f);
+            }
+        }
+        throw new AssertionError("no Calls type under " + project);
+    }
+
+    /** The redeemer's constructor tag of a script context, or -1. */
+    static int redeemerTag(PlutusData ctx) {
+        if (ctx instanceof PlutusData.ConstrData sc && sc.fields().size() > 1 && sc.fields().get(1) instanceof PlutusData.ConstrData r) return (int) r.tag();
+        return -1;
+    }
+
     /** The token kinds a spend arm's guard checks ("kind:<arm>: kind.<k>"); a Holding or node tag may be re-decoded. */
     private static final Set<String> TAGS = Set.of("kind.holding", "kind.node");
 
+    private static String kindOf(String id) {
+        return id.substring(id.lastIndexOf(": ") + 2);
+    }
+
     /**
-     * Review r3 C20, ADR-0026 r12: a token-kind check is one D12 requires on any data, so every kind a contract's guards
-     * check has a verdict kill: on one designated arm per kind ({@code killed}: "kind:<arm>: kind.<k>"), a token of
-     * another kind standing where the right one was, refused by the validator and accepted by the mutant without that
-     * guard. A Holding or node tag may instead be REDECODE ({@code redecoded}): its guard dropped, the sealed
-     * {@code expect} still refuses each of {@code tagged} (a datum of another constructor under the arm, refused by the
-     * validator), and the mutant gives the validator's verdict on every recorded vector. Fails when a kind the contract
-     * checks has neither.
+     * Review r3 C20 and r4 C42, ADR-0026 r12: a token-kind check is one D12 requires on any data, so every generated guard
+     * instance ("kind:<arm>: kind.<k>", every arm) is accounted for alone:
+     * <ul>
+     *   <li>killed by a verdict on the recorded vectors (the raw-context gate's own-token family puts a token of every
+     *   other kind where each arm's was, so every arm with an accepted context gets one);</li>
+     *   <li>or, a Holding or node tag only, REDECODE: its mutant gives the validator's verdict and traces on every recorded
+     *   vector (the gate's own-datum family retags each arm's datum), and on each of {@code tagged} (a datum of another
+     *   constructor, refused by the validator) both trace lists are equal;</li>
+     *   <li>or exempt, exactly as {@code exempt} names it: the guard with the checks that imply it (each "arm: id" or a
+     *   point), a D10 group killed by a verdict and confirmed member by member.</li>
+     * </ul>
+     * And per kind: each token kind the contract checks has at least one guard killed by a verdict alone.
      */
-    static void assertKinds(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors, Set<String> killed,
-                            Set<String> redecoded, List<Vector> tagged, String... others) throws Exception {
+    static void assertKinds(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors,
+                            Map<String, Set<String>> exempt, List<Vector> tagged, String... others) throws Exception {
         var sources = new ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
         for (String o : others) {
             String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
@@ -363,40 +418,85 @@ final class AikenMutants {
         ContractIR ir = AikenTestSupport.irs(sources).get(contract);
         var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken." + contract))));
         var base = AikenValidatorGenerator.mutant(ir, binding, traces, -1);
+        var guards = new TreeSet<String>();
+        for (String id : base.ids()) if (id.startsWith("kind:")) guards.add(id);
+        assertTrue(!guards.isEmpty(), contract + ": no kind guard");
+        for (String id : guards) assertEquals(base.ids().indexOf(id), base.ids().lastIndexOf(id), contract + ": the guard id " + id + " twice");
+        var pointToId = new java.util.HashMap<String, String>();
+        for (int i = 0; i < base.ids().size(); i++) pointToId.put(base.points().get(i), base.ids().get(i));
+        // Every guard instance, alone.
+        var survived = new TreeSet<String>();
+        for (String p : survivors(b, contract, traces, vectors, x -> x.startsWith("kind:"), others)) survived.add(pointToId.get(p));
+        var killed = new TreeSet<>(guards);
+        killed.removeAll(survived);
+        // The per-kind minimum.
         var kinds = new TreeSet<String>();
-        for (String id : base.ids()) if (id.startsWith("kind:")) kinds.add(id.substring(id.lastIndexOf(": ") + 2));
-        assertTrue(!kinds.isEmpty(), contract + ": no kind guard");
+        for (String g : guards) kinds.add(kindOf(g));
         for (String k : kinds) {
-            boolean kill = killed.stream().anyMatch(i -> i.endsWith(": " + k));
-            boolean redecode = TAGS.contains(k) && redecoded.stream().anyMatch(i -> i.endsWith(": " + k));
-            assertTrue(kill || redecode, contract + ": the kind " + k + " has no designated kill" + (TAGS.contains(k) ? " or re-decode pin" : "")
-                    + " (its guards: " + base.ids().stream().filter(i -> i.startsWith("kind:") && i.endsWith(": " + k)).toList() + ")");
+            if (TAGS.contains(k)) continue;
+            assertTrue(killed.stream().anyMatch(g -> kindOf(g).equals(k)), contract + ": no guard of the kind " + k + " is killed alone");
         }
-        for (String r : redecoded) {
-            assertTrue(TAGS.contains(r.substring(r.lastIndexOf(": ") + 2)), contract + ": only a Holding or node tag may be REDECODE: " + r);
+        var redecoded = new TreeSet<String>();
+        var unaccounted = new TreeSet<String>();
+        for (String g : survived) {
+            if (exempt.containsKey(g)) continue;
+            if (TAGS.contains(kindOf(g))) redecoded.add(g);
+            else unaccounted.add(g);
         }
-        System.out.println("D10 " + contract + " kinds " + kinds + ": killed " + new TreeSet<>(killed) + ", REDECODE " + new TreeSet<>(redecoded));
-        if (!killed.isEmpty()) assertKilled(b, contract, traces, vectors, killed, others);
+        assertTrue(unaccounted.isEmpty(), contract + ": guards neither killed nor exempt " + unaccounted);
+        var staleExempt = new TreeSet<>(exempt.keySet());
+        staleExempt.removeAll(survived);
+        assertTrue(staleExempt.isEmpty(), contract + ": exempt but killed alone (or no such guard) " + staleExempt);
+        System.out.println("D10 " + contract + " kind guards: " + guards.size() + " (kinds " + kinds + "), killed alone " + killed.size()
+                + ", REDECODE " + redecoded + ", exempt " + new TreeSet<>(exempt.keySet()));
+        // Exempt: the guard with the checks that imply it, a group killed by a verdict, member by member.
+        for (var e : exempt.entrySet()) {
+            var group = new TreeSet<String>();
+            group.add(base.points().get(base.ids().indexOf(e.getKey())));
+            for (String m : e.getValue()) {
+                int i = base.ids().indexOf(m);
+                group.add(i >= 0 ? base.points().get(i) : m);
+            }
+            assertGroup(b, contract, traces, vectors, group, List.of(), others);
+        }
         if (redecoded.isEmpty()) return;
+        // REDECODE: the same verdicts and traces as the validator on every vector; both trace lists equal on each tagged one.
         assertTrue(!tagged.isEmpty(), contract + ": REDECODE without a vector of another constructor");
         Path copy = AikenTestSupport.tempDir("joust-aiken-redecode-");
         AikenEvaluationOrderTest.copyTree(b.project(), copy);
         Program original = build(copy);
-        for (Vector v : tagged) assertTrue(!eval(original, v), contract + ": the validator accepts a vector of another constructor");
-        var verdicts = new ArrayList<Boolean>();
-        for (Vector v : vectors) verdicts.add(eval(original, v));
+        var results = new ArrayList<org.julclang.vm.EvalResult>();
+        for (Vector v : vectors) results.add(run(original, v));
         for (String id : redecoded) {
             int i = base.ids().indexOf(id);
-            assertTrue(i >= 0 && base.ids().lastIndexOf(id) == i, contract + ": no single mutation point with the id " + id + " in " + base.ids());
             var m = AikenValidatorGenerator.mutant(ir, binding, traces, i);
             Files.writeString(copy.resolve(m.output().path()), m.output().source());
             Program p = build(copy);
-            for (Vector v : tagged) assertTrue(!eval(p, v), contract + ": " + id + " dropped, the sealed expect accepts a datum of another constructor");
             for (int k = 0; k < vectors.size(); k++) {
-                assertEquals(verdicts.get(k), eval(p, vectors.get(k)), contract + ": " + id + " dropped changes the verdict on vector #" + k);
+                var r = run(p, vectors.get(k));
+                assertEquals(results.get(k).isSuccess(), r.isSuccess(), contract + ": " + id + " dropped changes the verdict on vector #" + k);
+                assertEquals(results.get(k).traces(), r.traces(), contract + ": " + id + " dropped changes the traces on vector #" + k);
             }
-            System.out.println("D10 " + contract + " " + id + " = " + base.points().get(i) + ": REDECODE (" + tagged.size() + " vectors of another constructor)");
+            for (Vector v : tagged) {
+                var o = run(original, v);
+                var r = run(p, v);
+                assertTrue(!o.isSuccess() && !r.isSuccess(), contract + ": REDECODE " + id + ": both must refuse a datum of another constructor");
+                assertEquals(o.traces(), r.traces(), contract + ": REDECODE " + id + ": the same traces");
+            }
+            // On its own arm (#244 r4 V110): the gate's edits retagging a spent datum under this arm's redeemer, refused by
+            // the validator; the mutant gave the same verdict and traces on each (above).
+            String arm = id.substring("kind:".length(), id.lastIndexOf(": "));
+            int tag = callsTag(b.project(), arm);
+            int own = 0;
+            for (int k = 0; k < vectors.size(); k++) {
+                String name = RAW.get(vectors.get(k));
+                if (name != null && name.contains("resolved datum tag") && redeemerTag(vectors.get(k).ctx()) == tag && !results.get(k).isSuccess()) own++;
+            }
+            assertTrue(own > 0, contract + ": REDECODE " + id + ": no vector of another constructor on its own arm (" + arm + ")");
+            System.out.println("D10 " + contract + " " + id + " = " + base.points().get(i) + ": REDECODE (" + vectors.size()
+                    + " vectors alike, " + own + " on its arm of another constructor, " + tagged.size() + " designated, the same traces)");
         }
+        Files.writeString(copy.resolve(base.output().path()), base.output().source());
     }
 
     /**

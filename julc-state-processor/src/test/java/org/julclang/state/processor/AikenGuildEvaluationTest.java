@@ -82,8 +82,7 @@ class AikenGuildEvaluationTest {
         AikenMutants.assertNoSurvivor(built, "Guild", true, AikenMutants.vectors(aiken), p -> true, listed);
         // ADR r12: the instance and object kinds killed on SetOpen and LevelUp (aTokenOfAnotherKind_isRefusedByTheKindGuard);
         // the Holding tag is REDECODE: dropped, LevelUp's `expect Holding_Hero` still refuses an item.
-        AikenMutants.assertKinds(built, "Guild", true, AikenMutants.vectors(aiken), java.util.Set.of(
-                "kind:spend:SetOpen: kind.instance", "kind:spend:LevelUp: kind.object"), java.util.Set.of("kind:spend:LevelUp: kind.holding"),
+        AikenMutants.assertKinds(built, "Guild", true, AikenMutants.vectors(aiken), java.util.Map.of(),
                 List.of(new AikenMutants.Vector(null, spendObject(PlutusData.constr(3), item(GUILD_A, ALICE, 1),
                         at(heroId, item(GUILD_A, ALICE, 1), minAda), ALICE))));
         // The contract-masked invariants: each mask broken in the transitions module (recruit makes level 0; forge drops

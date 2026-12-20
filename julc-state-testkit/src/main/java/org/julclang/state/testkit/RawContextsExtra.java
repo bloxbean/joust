@@ -133,7 +133,93 @@ public final class RawContextsExtra {
                         }));
             }
         }
+        ownTokenAndDatum(out, sc, info);
         return out;
+    }
+
+    /** The token kinds by name (ADR-0016's table): an instance 32 bytes; an object, intent or key 29 bytes after its tag byte. */
+    static final String[] KINDS = {"an instance's", "an object's", "an intent's", "a key's"};
+
+    static int kindOf(byte[] name) {
+        if (name.length == 32) return 0;
+        if (name.length != 29) return -1;
+        return switch (name[0]) {
+            case 0x4F -> 1;
+            case 0x49 -> 2;
+            case 0x4B -> 3;
+            default -> -1;
+        };
+    }
+
+    static byte[] nameOfKind(int k) {
+        if (k == 0) return filled(32, 0x77);
+        byte[] n = filled(29, 0x77);
+        n[0] = (byte) (k == 1 ? 0x4F : k == 2 ? 0x49 : 0x4B);
+        return n;
+    }
+
+    /**
+     * #244 r4 C42 (D10: every kind guard and tag check on every arm): on a spend, the own token (each token of the own policy
+     * in the spent output) as a token of each other kind, every byte string equal to its name replaced (values, mints,
+     * datums, redeemers); and the spent output's inline datum under each other constructor 0..5, wherever it occurs (the
+     * input and the script info's datum).
+     */
+    private static void ownTokenAndDatum(List<RawContexts.Variant> out, ConstrData sc, ConstrData info) {
+        if (!(sc.fields().get(2) instanceof ConstrData si) || si.tag() != 1 || si.fields().isEmpty()) return;
+        if (info.fields().isEmpty() || !(info.fields().get(0) instanceof ListData ins)) return;
+        PlutusData ref = si.fields().get(0);
+        for (int i = 0; i < ins.items().size(); i++) {
+            if (!(ins.items().get(i) instanceof ConstrData in) || in.fields().size() != 2 || !in.fields().get(0).equals(ref)) continue;
+            if (!(in.fields().get(1) instanceof ConstrData o) || o.fields().size() != 4) return;
+            if (!(o.fields().get(0) instanceof ConstrData address) || address.fields().isEmpty()
+                    || !(address.fields().get(0) instanceof ConstrData cred) || cred.tag() != 1 || cred.fields().isEmpty()
+                    || !(cred.fields().get(0) instanceof BytesData hash)) return;
+            if (o.fields().get(1) instanceof MapData value) {
+                for (var e : value.entries()) {
+                    if (!(e.key() instanceof BytesData policy) || !java.util.Arrays.equals(policy.value(), hash.value())
+                            || !(e.value() instanceof MapData tokens)) continue;
+                    for (var t : tokens.entries()) {
+                        if (!(t.key() instanceof BytesData name)) continue;
+                        int own = kindOf(name.value());
+                        for (int k = 0; k < KINDS.length; k++) {
+                            if (k == own) continue;
+                            byte[] to = nameOfKind(k);
+                            add(out, "own token", "the own token as " + KINDS[k] + " (" + to.length + " bytes)", c -> swap(c, name.value(), to));
+                        }
+                    }
+                }
+            }
+            if (o.fields().get(2) instanceof ConstrData od && od.tag() == 2 && od.fields().size() == 1 && od.fields().get(0) instanceof ConstrData d) {
+                for (int t = 0; t <= 5; t++) {
+                    if (t == d.tag()) continue;
+                    PlutusData retagged = new ConstrData(t, d.fields());
+                    add(out, "inputs", "inputs " + i + ": resolved datum tag " + t, c -> replace(c, d, retagged));
+                }
+            }
+            return;
+        }
+    }
+
+    /** {@code d} with every byte string equal to {@code from} replaced by {@code to}. */
+    static PlutusData swap(PlutusData d, byte[] from, byte[] to) {
+        return switch (d) {
+            case BytesData x -> java.util.Arrays.equals(x.value(), from) ? new BytesData(to) : x;
+            case ConstrData c -> new ConstrData(c.tag(), c.fields().stream().map(f -> swap(f, from, to)).toList());
+            case ListData l -> new ListData(l.items().stream().map(f -> swap(f, from, to)).toList());
+            case MapData m -> new MapData(m.entries().stream().map(e -> new PlutusData.Pair(swap(e.key(), from, to), swap(e.value(), from, to))).toList());
+            default -> d;
+        };
+    }
+
+    /** {@code d} with every node equal to {@code from} replaced by {@code to}. */
+    static PlutusData replace(PlutusData d, PlutusData from, PlutusData to) {
+        if (d.equals(from)) return to;
+        return switch (d) {
+            case ConstrData c -> new ConstrData(c.tag(), c.fields().stream().map(f -> replace(f, from, to)).toList());
+            case ListData l -> new ListData(l.items().stream().map(f -> replace(f, from, to)).toList());
+            case MapData m -> new MapData(m.entries().stream().map(e -> new PlutusData.Pair(replace(e.key(), from, to), replace(e.value(), from, to))).toList());
+            default -> d;
+        };
     }
 
     // ------------------------------------------------------------------ data

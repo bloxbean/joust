@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -61,7 +62,7 @@ class AikenPurposeGovernorsEvaluationTest {
     @AfterAll
     static void noSurvivingMutant() throws Exception {
         // ADR r12: the spend's instance kind, killed by bump with its state token 29 bytes long (aTokenOfAnotherKind_isRefused).
-        AikenMutants.assertKinds(built, "Rewarder", true, AikenMutants.vectors(aiken), java.util.Set.of("kind:spend: kind.instance"), java.util.Set.of(), List.of());
+        AikenMutants.assertKinds(built, "Rewarder", true, AikenMutants.vectors(aiken), java.util.Map.of(), List.of());
         AikenMutants.assertNoSurvivor(built, "Rewarder", true, AikenMutants.vectors(aiken), p -> true, java.util.Set.of(
                 // collect returns Sends.of(payee, lovelace(amount)), whose total is lovelace(amount) for every amount
                 // (boundary: withdraw_markerAmountAndSends_eachAlone's amounts 0 and -1, refused alike elsewhere).
@@ -386,6 +387,25 @@ class AikenPurposeGovernorsEvaluationTest {
             } else {
                 lines.add(agree(e.getKey(), KEY, ctx, accepted));
             }
+        }
+        // Well-typed controls for each crossed family (#244 r4 C45): the same constructors with the ledger's fields, where
+        // both decode the certificate and run the method. A DelegStaking and an UpdateDRep are not allowed by Rewarder:
+        // both refuse with `certify: allowed`, as JuLC does on the malformed shapes above.
+        var controls = new java.util.LinkedHashMap<String, PlutusData>();
+        controls.put("DelegStaking, well formed (Stake pool)", PlutusData.constr(2, cred, pool));
+        controls.put("DelegStaking, well formed (Vote AlwaysAbstain)", PlutusData.constr(2, cred, PlutusData.constr(1, PlutusData.constr(1))));
+        controls.put("DelegStaking, well formed (StakeVote)", PlutusData.constr(2, cred, PlutusData.constr(2, b(AikenEvaluationOrderTest.fill(28, 0x50)),
+                PlutusData.constr(2))));
+        controls.put("UpdateDRep, well formed", PlutusData.constr(5, cred));
+        for (var e : controls.entrySet()) {
+            PlutusData ctx = withScriptInfo(base, PlutusData.constr(3, i(1), e.getValue()));
+            EvalResult j = AikenRawContextGate.evaluate(julc, KEY, ctx), a = AikenRawContextGate.evaluate(aiken, KEY, ctx);
+            AikenMutants.record(aiken, KEY, ctx);
+            assertEquals(j.isSuccess(), a.isSuccess(), e.getKey() + ": JuLC " + j + " / Aiken " + a);
+            assertEquals(j.traces(), a.traces(), e.getKey() + ": JuLC " + j + " / Aiken " + a);
+            assertFalse(j.isSuccess(), e.getKey() + ": JuLC " + j);
+            assertEquals(List.of("certify: allowed"), j.traces(), e.getKey() + ": JuLC " + j);
+            lines.add(e.getKey() + " (control): both " + j.isSuccess() + j.traces());
         }
         System.out.println("CERTS\n" + String.join("\n", lines));
         assertTrue(accepted.contains("tag 0 [cred, None]") && accepted.contains("RegStaking, credential script"), accepted.toString());

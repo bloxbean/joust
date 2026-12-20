@@ -73,8 +73,7 @@ class AikenBatchEvaluationTest {
         AikenMutants.assertKilled(traced, "Pool", true, AikenMutants.vectors(aiken), java.util.Set.of(
                 "spend:CancelIntent: cancelIntent.signed", "spend:CancelIntent: cancelIntent.burned"));
         // ADR r12: every kind Pool's guards check (each clause's), killed by a token of another kind.
-        AikenMutants.assertKinds(traced, "Pool", true, AikenMutants.vectors(aiken), java.util.Set.of(
-                "kind:spend:Batch: kind.instance", "kind:spend:InBatch: kind.intent", "kind:spend:CancelIntent: kind.intent"), java.util.Set.of(), List.of());
+        AikenMutants.assertKinds(traced, "Pool", true, AikenMutants.vectors(aiken), java.util.Map.of(), List.of());
         AikenMutants.assertNoSurvivor(traced, "Pool", true, AikenMutants.vectors(aiken), AikenMutants.arms("mint:CreateIntent",
                 "spend:Batch", "spend:InBatch", "spend:CancelIntent"), java.util.Set.of(
                 // No batched Pool action pays out more than it receives (a purchase's change is received - price).
@@ -269,6 +268,74 @@ class AikenBatchEvaluationTest {
         Intent stray = donation(9, 1_500_000);
         batch(mixed(2), b -> b.extraInputs.add(new TxInInfo(stray.ref(), new TxOut(wallet(BOB), stray.out().value(), stray.out().datum(),
                 Optional.empty()))), true);
+    }
+
+    /**
+     * #244 r4 C45 (C13's regression): in a batch of eight intents, an output at the refund's address with the refund's value
+     * and a malformed refund wrapper (a field more, another constructor, no field, the out-ref's fields only, not a
+     * constructor, the out-ref an integer) placed just before, or just after, the valid refund of intent 3 or of intent 7.
+     * JuLC's taggedWith reads the datum's constructor fields; Aiken's paid_to shares datum_tagged: the same verdicts and
+     * traces from both on every placement.
+     */
+    @Test
+    void malformedRefundWrappers_besideAValidRefund_inABatchOfEight_sameVerdicts() {
+        var wrappers = new java.util.LinkedHashMap<String, java.util.function.Function<PlutusData, PlutusData>>();
+        wrappers.put("a field more", r -> PlutusData.constr(0, r, i(0)));
+        wrappers.put("constructor 1", r -> PlutusData.constr(1, r));
+        wrappers.put("constructor 2 [r, I 0]", r -> PlutusData.constr(2, r, i(0)));
+        wrappers.put("no field", r -> PlutusData.constr(0));
+        wrappers.put("the out-ref's fields only", r -> r);
+        wrappers.put("not a constructor", r -> i(0));
+        wrappers.put("the out-ref an integer", r -> PlutusData.constr(0, i(0)));
+        int accepted = 0, n = 0;
+        for (int k : new int[] {3, 7}) {
+            for (boolean before : new boolean[] {true, false}) {
+                for (var w : wrappers.entrySet()) {
+                    Batch b = new Batch(mixed(8));
+                    TxOut valid = b.refunds.get(k);
+                    TxOut junk = new TxOut(valid.address(), valid.value(),
+                            new OutputDatum.OutputDatumInline(w.getValue().apply(ref(b.intents.get(k).ref()))), Optional.empty());
+                    b.refunds.add(before ? k : k + 1, junk);
+                    PlutusData ctx = b.build();
+                    boolean ok = AikenRawContextGate.evaluate(julc, ctx).isSuccess();
+                    same(julc, aiken, null, ctx, ok, true);
+                    if (ok) accepted++;
+                    n++;
+                }
+            }
+        }
+        System.out.println("[C45] malformed refund wrappers in a batch of 8: " + n + " placements, " + accepted + " accepted by both");
+    }
+
+    /** A direct spend of Pool's state (Calls 0..2: Donate, Withdraw, Close) with {@code outs} and {@code mint}. */
+    static PlutusData direct(PlutusData call, byte[] signer, Value mint, TxOut... outs) {
+        var sb = ScriptContextTestBuilder.spending(OWN, START.data()).redeemer(call).validRange(window()).signer(new PubKeyHash(signer))
+                .input(new TxInInfo(OWN, at(POOL, ID, START.data(), IN)));
+        for (TxOut o : outs) sb.output(o);
+        if (mint != null) sb.mint(mint);
+        return sb.buildPlutusData();
+    }
+
+    /**
+     * The direct spends beside the batch (#244 r4 C42: each arm's kind guard needs an accepted context for the raw-context
+     * gate's own-token edits): a donation, a withdrawal by the admin, and the admin's close, each accepted by both, each
+     * refused by both with its signature or Ctx off.
+     */
+    @Test
+    void directSpends_donateWithdrawClose() {
+        long bal = IN - minAda;
+        PlutusData donate = PlutusData.constr(0, ctx(BOB, 2_000_000, bal));
+        TxOut donated = at(POOL, ID, new PoolState(2_000_000, 0, START.price(), START.step()).data(), IN + 2_000_000);
+        same(julc, aiken, null, direct(donate, BOB, null, donated), true, true);
+        same(julc, aiken, null, direct(PlutusData.constr(0, ctx(BOB, 2_000_000, bal - 1)), BOB, null, donated), false, true);
+        PlutusData withdraw = PlutusData.constr(1, i(1_000_000), ctx(ADMIN, 0, bal));
+        TxOut paid = new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(1_000_000)), new OutputDatum.OutputDatumInline(ref(OWN)), Optional.empty());
+        same(julc, aiken, null, direct(withdraw, ADMIN, null, at(POOL, ID, START.data(), IN - 1_000_000), paid), true, true);
+        same(julc, aiken, null, direct(withdraw, BOB, null, at(POOL, ID, START.data(), IN - 1_000_000), paid), false, true);
+        PlutusData close = PlutusData.constr(2, ctx(ADMIN, 0, IN));
+        TxOut all = new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(IN)), new OutputDatum.OutputDatumInline(ref(OWN)), Optional.empty());
+        same(julc, aiken, null, direct(close, ADMIN, token(POOL, ID, -1), all), true, true);
+        same(julc, aiken, null, direct(close, ADMIN, null, all), false, true);
     }
 
     @Test

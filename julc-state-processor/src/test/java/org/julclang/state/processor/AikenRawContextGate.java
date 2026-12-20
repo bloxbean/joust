@@ -124,6 +124,8 @@ final class AikenRawContextGate {
             boolean j = (params == null ? ValidatorTest.evaluate(julc, e) : ValidatorTest.evaluate(julc, params, e)).isSuccess();
             EvalResult ar = params == null ? ValidatorTest.evaluate(aiken, e) : ValidatorTest.evaluate(aiken, params, e);
             boolean a = ar.isSuccess();
+            // D10 rule 8 (#244 r4 C43): every edited context is a vector of the mutation run on this validator and params.
+            AikenMutants.recordRaw(aiken, params, e, v.name());
             edits++;
             String what = test.replaceAll(".*\\.", "") + " [" + arm + "] [" + v.list() + ": " + v.name() + "]";
             if (j == a) {
@@ -177,7 +179,7 @@ final class AikenRawContextGate {
             boolean own = scriptInfo.tag() == 4 && scriptInfo.fields().get(0).equals(voter);
             return own ? "D12 class 4: this voter's action ids, decoded at entry" : null;
         }
-        var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag 3|field replaced by .*)$")
+        var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag \\d+|field replaced by .*)$")
                 .matcher(v.name());
         if (!m.matches()) return null;
         if (m.group(1).equals("reference inputs")) return "D12 class 1/2: a read state decoded at entry";

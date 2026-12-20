@@ -764,9 +764,14 @@ class AikenKeysEvaluationTest {
         TxOut odd = at(NOTE_ID, node(H_NODE, new byte[0], 0, handle(ALICE, BOBH, vk(CAROL), 0)), minAda);
         PlutusData r = touch(used(BOBH, 3));
         PlutusData bump = PlutusData.constr(K_BUMP);
-        AikenMutants.assertKinds(built, "Keys", true, AikenMutants.vectors(aiken), java.util.Set.of(
-                "kind:spend:SetOpen: kind.instance", "kind:spend:Bump: kind.object", "kind:spend:Link: kind.keyed"),
-                java.util.Set.of("kind:spend:Touch: kind.node", "kind:spend:Bump: kind.holding"), List.of(
+        // Exempt (#244 r4 C42): a keyed action's key-kind guard is implied by the key's binding. key_bound recomputes the id
+        // as 0x4B ++ blake2b_224(instance ++ type ++ key), 29 bytes, so is_key_token holds whenever bound does: each guard is
+        // a D10 group with its arm's bound (keyed_continues', retires' or the release's), killed by a verdict (a token of
+        // another kind) and confirmed member by member. Link has no bound: its guard is killed alone.
+        var continues = java.util.Set.of("keyed:keyedContinues: bound");
+        AikenMutants.assertKinds(built, "Keys", true, AikenMutants.vectors(aiken), java.util.Map.of(
+                "kind:spend:Rename: kind.keyed", continues, "kind:spend:Reset: kind.keyed", continues,
+                "kind:spend:Touch: kind.keyed", continues, "kind:spend:Retire: kind.keyed", java.util.Set.of("keyed:retires: bound")), List.of(
                         new AikenMutants.Vector(null, spend(touchTx(head, r, head), head, r)),
                         new AikenMutants.Vector(null, spend(touchTx(ret, r, ret), ret, r)),
                         new AikenMutants.Vector(null, spend(nodeTx(odd, bump).with(t -> t.signers.add(ALICE)), odd, bump))));

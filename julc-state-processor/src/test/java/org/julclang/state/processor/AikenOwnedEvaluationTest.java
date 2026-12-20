@@ -53,7 +53,7 @@ class AikenOwnedEvaluationTest {
     static final BigInteger WINDOW = AikenEvaluationOrderTest.WINDOW;
     static final long LIMIT = 5_000_000;
 
-    static Program julc, aiken;
+    static Program julc, aiken, julcQuiet, aikenQuiet;
     static long minAda;
     static byte[] objectId;
 
@@ -69,8 +69,7 @@ class AikenOwnedEvaluationTest {
         listed.add("spend:Close: ok__3");
         AikenMutants.assertNoSurvivor(built, "Bank", true, AikenMutants.vectors(aiken), p -> true, listed);
         // Review r3 C20, ADR r12: every kind Bank's guards check, killed on a designated arm by a token of the other kind.
-        AikenMutants.assertKinds(built, "Bank", true, AikenMutants.vectors(aiken), java.util.Set.of(
-                "kind:spend:Deposit: kind.object", "kind:spend:SetLimit: kind.instance"), java.util.Set.of(), List.of());
+        AikenMutants.assertKinds(built, "Bank", true, AikenMutants.vectors(aiken), java.util.Map.of(), List.of());
         AikenMutants.assertGroupKilled(built, "Bank", true, AikenMutants.vectors(aiken), java.util.Set.of(
                 "spend:Close: ok__3",
                 "spend:Close: ok__2"));
@@ -98,6 +97,15 @@ class AikenOwnedEvaluationTest {
         assertTrue(r.success(), r.errors().toString());
         julc = AikenEvaluationOrderTest.load(r.out(), "t.aiken.BankValidator");
         objectId = objectId(SEED);
+        // The default builds (traces off), for the crossed regressions that must hold in both (#244 r4 C45).
+        var quiet = AikenBackendEndToEndTest.build("bank", false);
+        assertTrue(quiet.result().success(), quiet.result().errors().toString());
+        AikenBackendEndToEndTest.assertCheckParity(quiet, "Bank");
+        aikenQuiet = AikenEvaluationOrderTest.loadAiken(quiet.result().out(), "t.aiken.BankValidator");
+        var q = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Bank.java", java)), List.of("-Ajulc.blueprint=false"),
+                List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
+        assertTrue(q.success(), q.errors().toString());
+        julcQuiet = AikenEvaluationOrderTest.load(q.out(), "t.aiken.BankValidator");
     }
 
     // ------------------------------------------------------------------ data

@@ -80,15 +80,17 @@ class AikenStrictLocalsM3Test {
         var ok = AikenOwnedEvaluationTest.opening(3_000_000);
         var paused = new AikenOwnedEvaluationTest.Opening(ok.redeemer(), true, true,
                 List.of(AikenOwnedEvaluationTest.bank(AikenOwnedEvaluationTest.bankState(true, AikenOwnedEvaluationTest.LIMIT))), ok.out(), ok.signer());
-        acceptedAlike(AikenOwnedEvaluationTest.julc, AikenOwnedEvaluationTest.aiken, AikenOwnedEvaluationTest.ctx(ok));
-        // Each failure alone: the method's require, and the bound (untraced).
-        assertEquals(List.of("the bank is paused"), refusedAlike(AikenOwnedEvaluationTest.julc, AikenOwnedEvaluationTest.aiken,
-                AikenOwnedEvaluationTest.ctx(paused)).traces());
-        assertEquals(List.of(), refusedAlike(AikenOwnedEvaluationTest.julc, AikenOwnedEvaluationTest.aiken,
-                unknownLowerBound(AikenOwnedEvaluationTest.ctx(ok))).traces());
-        // Crossed: JuLC's ctxOk fails first.
-        assertEquals(List.of(), refusedAlike(AikenOwnedEvaluationTest.julc, AikenOwnedEvaluationTest.aiken,
-                unknownLowerBound(AikenOwnedEvaluationTest.ctx(paused))).traces());
+        // Traced and default builds (#244 r4 C45: the crossed row held only in the traced build before).
+        for (boolean traced : new boolean[]{true, false}) {
+            Program j = traced ? AikenOwnedEvaluationTest.julc : AikenOwnedEvaluationTest.julcQuiet;
+            Program a = traced ? AikenOwnedEvaluationTest.aiken : AikenOwnedEvaluationTest.aikenQuiet;
+            acceptedAlike(j, a, AikenOwnedEvaluationTest.ctx(ok));
+            // Each failure alone: the method's require (traced in the default build too), and the bound (untraced).
+            assertEquals(List.of("the bank is paused"), refusedAlike(j, a, AikenOwnedEvaluationTest.ctx(paused)).traces());
+            assertEquals(List.of(), refusedAlike(j, a, unknownLowerBound(AikenOwnedEvaluationTest.ctx(ok))).traces());
+            // Crossed: JuLC's ctxOk fails first.
+            assertEquals(List.of(), refusedAlike(j, a, unknownLowerBound(AikenOwnedEvaluationTest.ctx(paused))).traces());
+        }
     }
 
     @Test

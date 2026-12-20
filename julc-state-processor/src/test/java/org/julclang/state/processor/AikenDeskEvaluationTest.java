@@ -96,8 +96,7 @@ class AikenDeskEvaluationTest {
         AikenMutants.assertNoSurvivor(built, "Desk", true, AikenMutants.vectors(aiken), p -> true, java.util.Set.of(
                 "mint:Start: ok__7", "mint:Start: ok__3"));
         // ADR r12: the instance and object kinds, killed on File and Add (aTokenOfAnotherKind_isRefusedByTheKindGuard).
-        AikenMutants.assertKinds(built, "Desk", true, AikenMutants.vectors(aiken), java.util.Set.of(
-                "kind:spend:File: kind.instance", "kind:spend:Add: kind.object"), java.util.Set.of(), List.of());
+        AikenMutants.assertKinds(built, "Desk", true, AikenMutants.vectors(aiken), java.util.Map.of(), List.of());
         // underInstance is DEAD: its group (the check removed and objects.shared_state made lenient on the id's length,
         // mutant statement:mint:Start: objects.shared_state lenient) is killed by a verdict on the 31-byte boundary vector.
         AikenMutants.assertGroupKilled(built, "Desk", true, AikenMutants.vectors(aiken),
