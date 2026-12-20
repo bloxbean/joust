@@ -142,6 +142,62 @@ class JscV2AikenRawDataTest {
             }
             """;
 
+    /**
+     * #236 (the author's address helpers): params addresses and a credential read in actions (each decoded where the
+     * action reads it, before the helpers see it).
+     */
+    static final String PA = """
+            jsc 1
+            package t.raw
+
+            import { paymentKey } from "std/address"
+
+            contract PA {
+              params { treasury: Address, other: Address, guard: Credential }
+              state { owner: Key, k: Option<Key>, n: Int }
+              init() { return { owner: caller, k: None, n: 0 } }
+
+              action keyOf() open { return { ...state, k: paymentKey(params.treasury) } }
+              action same() open {
+                require(params.treasury == params.other, "the same address")
+                return state
+              }
+              action kind() open {
+                return match params.guard {
+                  KeyCred => ({ ...state, n: 0 })
+                  ScriptCred => ({ ...state, n: 1 })
+                }
+              }
+            }
+            """;
+
+    /** #236: a read state's address, read after the read state's check (#read:). */
+    static final String SA = """
+            jsc 1
+            package t.raw
+
+            contract SA {
+              state { owner: Key, place: Address }
+              init(place: Address) { return { owner: caller, place } }
+            }
+            """;
+
+    static final String RA = """
+            jsc 1
+            package t.raw
+
+            import { paymentKey } from "std/address"
+            import contract { SA } from "./SA.jsc"
+
+            contract RA {
+              params { src: Instance<SA> }
+              state { owner: Key, k: Option<Key> }
+              init() { return { owner: caller, k: None } }
+
+              action look(t: reads params.src) open { return { ...state, k: paymentKey(t.place) } }
+            }
+            """;
+
     static final String RR = """
             jsc 1
             package t.raw
@@ -424,6 +480,10 @@ class JscV2AikenRawDataTest {
         var kiosk = JscV2AikenEmitterTest.aiken("Kiosk");
         var tipper = JscV2AikenEmitterTest.aiken("Tipper");
         var p = JscV2.lowerAiken(P, "P.jsc");
+        var pa = JscV2.lowerAiken(PA, "PA.jsc");
+        var m9 = JscModules.of(Map.of("t/raw/SA.jsc", SA, "t/raw/RA.jsc", RA));
+        var sa = JscV2.lowerAiken(SA, "SA.jsc", "t/raw/SA.jsc", m9, JavaLibraries.NONE);
+        var ra = JscV2.lowerAiken(RA, "RA.jsc", "t/raw/RA.jsc", m9, JavaLibraries.NONE);
         var l = JscV2.lowerAiken(leaves(), "L.jsc");
         var q = JscV2.lowerAiken(Q, "Q.jsc");
         var kk = JscV2.lowerAiken(kept(), "K.jsc");
@@ -451,6 +511,10 @@ class JscV2AikenRawDataTest {
                 use %TIPPER%/types as tipper_t
                 use %P%/transitions as p
                 use %P%/types as p_t
+                use %PA%/transitions as pa
+                use %PA%/types as pa_t
+                use %RA%/transitions as ra
+                use %RA%/types as ra_t
                 use %L%/transitions as l
                 use %L%/types as l_t
                 use %Q%/transitions as q
@@ -672,15 +736,40 @@ class JscV2AikenRawDataTest {
                   d
                 }
 
+                fn pa_state() -> pa_t.State {
+                  pa_t.State { owner: own, k: None, n: 0 }
+                }
+
+                pub fn pa_key_of(params: pa_t.Config) -> Data {
+                  let d: Data = pa.key_of(pa_state(), params)
+                  d
+                }
+
+                pub fn pa_same(params: pa_t.Config) -> Data {
+                  let d: Data = pa.same(pa_state(), params)
+                  d
+                }
+
+                pub fn pa_kind(params: pa_t.Config) -> Data {
+                  let d: Data = pa.kind(pa_state(), params)
+                  d
+                }
+
+                pub fn ra_look(t: ra_t.SA_State) -> Data {
+                  let cfg = ra_t.Config { src: ForeignInstance { policy: jar_pol, instance: inst } }
+                  let d: Data = ra.look(ra_t.State { owner: own, k: None }, cfg, t)
+                  d
+                }
+
                 pub fn p_init(params: p_t.Config) -> Data {
                   let s = p.init(params, ctx(0))
                   let d: Data = s
                   d
                 }
                 """.replace("%TIPS%", module(tips)).replace("%INBOX%", module(inbox)).replace("%KIOSK%", module(kiosk))
-                .replace("%TIPPER%", module(tipper)).replace("%P%", module(p)).replace("%L%", module(l)).replace("%Q%", module(q)).replace("%K%", module(kk)).replace("%R3USE%", r3Uses(r3)).replace("%RR%", module(rr)).replace("%RV%", module(rv)).replace("%LEAVES%", leafProbes());
+                .replace("%TIPPER%", module(tipper)).replace("%P%", module(p)).replace("%PA%", module(pa)).replace("%RA%", module(ra)).replace("%L%", module(l)).replace("%Q%", module(q)).replace("%K%", module(kk)).replace("%R3USE%", r3Uses(r3)).replace("%RR%", module(rr)).replace("%RV%", module(rv)).replace("%LEAVES%", leafProbes());
         dir = tmp.resolve("raw");
-        JscV2AikenCompileTest.project(dir, concat(List.of(tips, inbox, kiosk, tipper, p, l, q, src, rr, kk, sv, rv), r3.values()), Map.of("lib/raw/probes.ak", probes));
+        JscV2AikenCompileTest.project(dir, concat(List.of(tips, inbox, kiosk, tipper, p, pa, sa, ra, l, q, src, rr, kk, sv, rv), r3.values()), Map.of("lib/raw/probes.ak", probes));
     }
 
     @org.junit.jupiter.api.AfterAll
@@ -1160,5 +1249,60 @@ class JscV2AikenRawDataTest {
         assertEquals(2, accepted);
         String shortAdmin = run("p_init", c(0, c(0, c(0, h), c(1)), b(new byte[27])));
         assertTrue(shortAdmin.startsWith("refused"), "a 27-byte admin: " + shortAdmin);
+    }
+
+    // ---- params and read-state addresses (#236, the author's address helpers) ---------------------------------------
+
+    /**
+     * An action's params addresses and credential are decoded in full where the action reads them (checkParams,
+     * {@code jaddr.address_from_data} / {@code credential_from_data} with the #params: key), before any address helper
+     * sees them: so the helpers only ever read checked addresses here. The verdicts JuLC gives (AddressAdapter as JuLC
+     * compiles it, julc-state-aiken's AddressParityTest on the same shapes) are noted per row: where JuLC refuses, Aiken
+     * refuses; where JuLC accepts a malformed deployment input (an address's tag never read, a trailing field, a
+     * Constr 2 [] staking part), Aiken refuses at entry, the deliberate difference of
+     * {@code malformedFieldsNeverRead_areRefusedAtEntry_aDeliberateDifference} (I2's safe direction).
+     */
+    @Test
+    void paramsAddressesReadInActions_areDecodedBeforeTheHelpersReadThem() {
+        PlutusData h = b(fill(28, 0x44));
+        PlutusData key = c(0, h), honest = c(0, key, c(1));
+        java.util.function.BiFunction<PlutusData, PlutusData, PlutusData> params = (t, o) -> c(0, t, o, key);
+        assertEquals("ok", run("pa_key_of", params.apply(honest, honest)), "the ledger's address");
+        assertEquals("ok", run("pa_same", params.apply(honest, honest)), "the same address");
+        assertEquals("ok", run("pa_kind", c(0, honest, honest, c(1, h))), "a script credential");
+        var keyOf = new LinkedHashMap<String, PlutusData>();
+        keyOf.put("an address of tag 5 (JuLC: accepts, its tag never read)", params.apply(c(5, key, c(1)), honest));
+        keyOf.put("a credential's trailing field (JuLC: accepts)", params.apply(c(0, c(0, h, i(1)), c(1)), honest));
+        keyOf.put("a credential of tag 7 (JuLC: refuses, no branch)", params.apply(c(0, c(7, h), c(1)), honest));
+        keyOf.put("a script hash that is no bytes (JuLC: refuses, decoded)", params.apply(c(0, c(1, i(5)), c(1)), honest));
+        refuses("pa_key_of", keyOf);
+        PlutusData odd = c(0, c(7, h), c(1));
+        var same = new LinkedHashMap<String, PlutusData>();
+        same.put("two equal data with a credential of tag 7 (JuLC: refuses)", params.apply(odd, odd));
+        same.put("Constr 2 [] against None (JuLC: accepts, not present and empty)", params.apply(c(0, key, c(2)), honest));
+        same.put("a pointer whose slot is bytes, against a hash (JuLC: refuses, decoded)",
+                params.apply(c(0, key, c(0, c(1, h, i(2), i(3)))), c(0, key, c(0, c(0, key)))));
+        refuses("pa_same", same);
+        var kind = new LinkedHashMap<String, PlutusData>();
+        kind.put("a guard of tag 7 (JuLC: refuses, no branch)", c(0, honest, honest, c(7, h)));
+        kind.put("a guard key whose hash is no bytes (JuLC: refuses, decoded in its branch)", c(0, honest, honest, c(0, i(5))));
+        refuses("pa_kind", kind);
+    }
+
+    /**
+     * A read state's address is checked before it is read (#read:, AddressAdapter.addressOk's rule on both sides), so a
+     * malformed one never reaches paymentKey: refused by both, whatever paymentKey would make of it.
+     */
+    @Test
+    void readStateAddresses_areCheckedBeforeTheyAreRead() {
+        PlutusData h = b(fill(28, 0x44));
+        PlutusData owner = b(fill(28, 0x0A));
+        assertEquals("ok", run("ra_look", c(0, owner, c(0, c(0, h), c(1)))), "the ledger's address");
+        var bad = new LinkedHashMap<String, PlutusData>();
+        bad.put("an address of tag 5 (paymentKey would accept it)", c(0, owner, c(5, c(0, h), c(1))));
+        bad.put("a credential of tag 7", c(0, owner, c(0, c(7, h), c(1))));
+        bad.put("a credential with a trailing field (paymentKey would accept it)", c(0, owner, c(0, c(0, h, i(1)), c(1))));
+        bad.put("a None with a field", c(0, owner, c(0, c(0, h), c(1, i(3)))));
+        refuses("ra_look", bad);
     }
 }

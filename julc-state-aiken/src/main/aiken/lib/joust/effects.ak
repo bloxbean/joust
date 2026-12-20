@@ -193,10 +193,13 @@ pub fn continues_value(
 ) -> Bool {
   let output = instance.unique_output_with(self.outputs, policy, id)
   expect InlineDatum(actual) = output.datum
+  // As instance.continues: JuLC's continuesValue computes each conjunct as a local, strictly, then joins them, so the
+  // reference script's constructor is read (tag only, `isEmpty`; a non-constructor fails) whatever the address. Read
+  // first, ahead of the lazy `and` (m1a 6b2fd4e0, review D5).
   and {
+    instance.has_no_reference_script(output),
     output.address == own.output.address,
     actual == next,
-    output.reference_script == None,
     instance.datum_fits(next, max_datum_bytes),
     // `expected` is a sum of canonical values (the own ledger value, method values, lovelace).
     value.lookup_coin_unchecked(#"", #"", expected) >= min_ada,
@@ -310,14 +313,17 @@ fn is_tag(d: Datum, ref: OutputReference) -> Bool {
 /// script's credential (so never a continuing output) and never a JOUST tag (I30).
 ///
 /// JuLC twin: ValidatorGenerator's `sendMatches(tx, o, s, policy)`.
+///
+/// Read as JuLC reads it (#238 r7): the reference script by its constructor only (`isEmpty`), and `isScriptAddress` as a
+/// local, strictly, its switch dispatching on the credential's tag and decoding the hash (another constructor fails).
 fn send_matches(self: Transaction, o: Output, s: Send, folded: Value) -> Bool {
-  let shape = o.address == s.to && o.datum == s.datum && o.reference_script == None
+  let shape = o.address == s.to && o.datum == s.datum && instance.has_no_reference_script(
+    o,
+  )
   let covers = ledger_covers(o.value, folded)
   expect seq_bool(covers)
-  let script = when o.address.payment_credential is {
-    Script(_) -> True
-    _ -> False
-  }
+  let script = instance.credential_tag(o.address.payment_credential) == 1
+  expect seq_bool(script)
   let fresh = list.all(
     self.inputs,
     fn(i) {
@@ -475,7 +481,12 @@ pub fn index_with(self: Transaction, policy: ByteArray, token: ByteArray) -> Int
     fn(o, acc) {
       let (k, at, count) = acc
       if instance.ledger_quantity(o.value, policy, token) > 0 {
-        let home = o.address.payment_credential == Script(policy)
+        // As JuLC's `isScriptAddress(a) && equals(credentialHash(a), policy)`: one dispatch, the hash decoded (#238 r7).
+        let home = instance.credential_is(
+          o.address.payment_credential,
+          1,
+          policy,
+        )
         (
           k + 1,
           k,
