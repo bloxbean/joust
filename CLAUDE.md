@@ -286,14 +286,15 @@ annotation catalogue is `docs/research/annotation-catalog.md`.
   (`bindings/<pkg>.<C>.aiken.json`, schema `joust.aiken.binding/1`) tell the processor the Aiken names. Refused with
   JSC1400: features of later milestones (the message names it), `std/math.expMod` (no builtin; a loop's cost is
   unbounded), and Aiken's size limits (depth 128, 250 statements or 200 if/else-if branches per function, 12 levels of
-  parentheses); `java:` imports are JSC1402. Aiken inlines a single-use `let` lazily: the emitter forces evaluation
+  parentheses); `java:` imports are JSC1402; `aiken build/check/export` failing or warning under `-D` is JSC1404; a
+  missing or stale binding, or `.jsc`-generated Java built for the other backend, is JSC1405. Aiken inlines a single-use `let` lazily: the emitter forces evaluation
   order with `expect j__seq(...)`, and the validator arm must force `next`/payouts at JuLC's position, or traced
   refusals name a different check (I8). Tests: julc-state-aiken (support library, `aiken check`), julc-state-dsl goldens
   (`aiken/golden`), `examples/dsl-aiken` (`AikenLegs` evaluates every harness transaction on both validators, in
   ledger order, with `ScriptContexts.retarget` at typed hash positions only; `AikenMutationTest`; the test-only
   `src/probe` contract; DevKit), `:julc-state-toolchain:aikenLegTest`, the plugin's `AikenConsumerTest` and
   `JoustAikenScriptTest`. `fixtures/aiken/m1.json` pins the hashes at `silent` and `compact`
-  (`-Djoust.aiken.writeFixtures=true` rewrites it). An action's harness Ctx balance is the funds (input minus min-ADA);
+  (`AikenHashFixtureTest`; `-Djoust.aiken.writeFixtures=true` rewrites both levels from one silent run). An action's harness Ctx balance is the funds (input minus min-ADA);
   a destroy's is the whole input.
 - **Never use `byte[].equals` or `==` in shared code.** On-chain it compares bytes; on the JVM it compares references.
   Use `ByteStringLib.equals`. The processor should lint for this.

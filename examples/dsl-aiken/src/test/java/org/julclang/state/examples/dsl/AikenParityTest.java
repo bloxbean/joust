@@ -26,7 +26,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -46,8 +45,8 @@ import static org.junit.jupiter.api.Assertions.*;
  *       both; each accepted scenario transaction is the Aiken validator decoding and producing that data.</li>
  *   <li><b>I5</b> one script per contract: the script ValidatorScripts loads beside the holder is the Aiken blueprint's
  *       (same hash), the only one, not the JuLC script; the build record is present and states the pins.</li>
- *   <li><b>I4</b> reproducible: the kept project rebuilt in two fresh directories, offline, gives the recorded hashes;
- *       and they equal {@code fixtures/aiken/m1.json} (rewrite with {@code -Djoust.aiken.writeFixtures=true}).</li>
+ *   <li><b>I4</b> reproducible: the kept project rebuilt in two fresh directories, offline, gives the recorded hashes
+ *       (the pinned hashes of {@code fixtures/aiken/m1.json}, at both trace levels, are {@link AikenHashFixtureTest}'s).</li>
  *   <li>the <b>verdict summary</b>: every contract's scenarios ran on both legs, none disagreed (runs last).</li>
  * </ul>
  */
@@ -283,7 +282,6 @@ class AikenParityTest {
     }
 
     // ------------------------------------------------------------------ I4
-
 
     @Test
     @Order(6)
