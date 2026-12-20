@@ -10,11 +10,16 @@
 //// first key above the one they look for: on a value out of order (a hand-built context; the ledger never makes one)
 //// they miss an entry that JuLC finds, and a validator that counts carriers or reads "no mint" would accept what JuLC
 //// refuses (#238, the author follow-up on Fable's F20). Read by key, both validators see the same quantities on any value.
+//// Keys are compared as data (`EqualsData`, never decoded), and only what JuLC decodes is decoded.
+////
+//// Lists of the transaction (inputs, outputs, a token map) are read as JuLC's loops read them: every element where JuLC
+//// reads every element (a fold, never `list.any` or `list.find`, which stop at the first match: an element after it that
+//// JuLC cannot read would make JuLC fail and Aiken accept), and up to the first match only where JuLC stops there too
+//// (the by-key searches above, `ValuesLib._tokensOf` / `_assetOf`).
 
+use aiken/builtin
 use aiken/cbor
-use aiken/collection/dict
 use aiken/collection/list
-use aiken/collection/pairs
 use aiken/crypto.{blake2b_256}
 use aiken/primitive/bytearray
 use cardano/address.{Address, Inline, Script, VerificationKey}
@@ -26,43 +31,55 @@ use cardano/transaction.{
 
 // ------------------------------------------------------------------------------------------------ ledger values, by key
 
-/// The token map of `policy` in the ledger value `v` (an input's or output's value, or the mint): the first entry of
-/// `policy`, wherever it is, else empty. Any order.
+/// The token map of `policy` in the ledger value `v` (an input's or output's value, or the mint), as data: the second
+/// component of the first entry whose key equals `B policy` as data, wherever it is, else the empty map. Keys are
+/// compared as data, never decoded (a key that is not a byte string is passed over, as `EqualsData` passes it), and the
+/// map found is returned as it is. Any order.
 ///
 /// JuLC twin: ValidatorGenerator's `ledgerTokensOf(v, policy)` (`ValuesLib._tokensOf(unMapData(v), bData(policy))`).
-pub fn ledger_tokens(v: Value, policy: ByteArray) -> Pairs<ByteArray, Int> {
-  tokens_in(dict.to_pairs(assets.to_dict(v)), policy)
+pub fn ledger_tokens_data(v: Value, policy: ByteArray) -> Data {
+  let d: Data = v
+  tokens_data_in(builtin.un_map_data(d), builtin.b_data(policy))
 }
 
-fn tokens_in(
-  ps: Pairs<ByteArray, dict.Dict<ByteArray, Int>>,
-  policy: ByteArray,
-) -> Pairs<ByteArray, Int> {
+fn tokens_data_in(ps: Pairs<Data, Data>, policy: Data) -> Data {
   when ps is {
-    [] -> []
+    [] -> builtin.map_data([])
     [Pair(p, ts), ..rest] ->
       if p == policy {
-        dict.to_pairs(ts)
+        ts
       } else {
-        tokens_in(rest, policy)
+        tokens_data_in(rest, policy)
       }
   }
 }
 
-/// The quantity of `(policy, name)` in the ledger value `v`: in the first entry of `policy`, the first entry of `name`,
-/// else 0. Any order.
-///
-/// JuLC twin: `ValuesLib.assetOf(v, policy, name)` (and `_assetOf`, `Value.assetOf`).
-pub fn ledger_quantity(v: Value, policy: ByteArray, name: ByteArray) -> Int {
-  quantity_in(ledger_tokens(v, policy), name)
+/// The token map of `policy` in the ledger value `v`, decoded: `ledger_tokens_data`, then every name checked to be a byte
+/// string and every quantity an integer (fails otherwise). Any order. No M1 check reads a token map whole: they use
+/// `ledger_tokens_data` and `ledger_quantity`, which read the data as their JuLC twins read it.
+pub fn ledger_tokens(v: Value, policy: ByteArray) -> Pairs<ByteArray, Int> {
+  expect ts: Pairs<ByteArray, Int> = ledger_tokens_data(v, policy)
+  ts
 }
 
-fn quantity_in(ts: Pairs<ByteArray, Int>, name: ByteArray) -> Int {
+/// The quantity of `(policy, name)` in the ledger value `v`: in the first entry of `policy`, the first entry of `name`
+/// (keys compared as data), only that quantity decoded, else 0. Any order.
+///
+/// JuLC twin: `ValuesLib.assetOf(v, policy, name)` (and `_assetOf`, `Value.assetOf`: `EqualsData` on each key until one
+/// matches, `UnIData` on the matching quantity only).
+pub fn ledger_quantity(v: Value, policy: ByteArray, name: ByteArray) -> Int {
+  quantity_in(
+    builtin.un_map_data(ledger_tokens_data(v, policy)),
+    builtin.b_data(name),
+  )
+}
+
+fn quantity_in(ts: Pairs<Data, Data>, name: Data) -> Int {
   when ts is {
     [] -> 0
     [Pair(n, q), ..rest] ->
       if n == name {
-        q
+        builtin.un_i_data(q)
       } else {
         quantity_in(rest, name)
       }
@@ -101,22 +118,50 @@ pub fn is_instance_token(id: ByteArray) -> Bool {
 ///
 /// JuLC twin: ValidatorGenerator's `seedConsumed(inputs, seed)`.
 pub fn seed_consumed(inputs: List<Input>, seed: OutputReference) -> Bool {
-  list.any(inputs, fn(input) { input.output_reference == seed })
+  // Every input is read, as JuLC's loop reads it: no early exit, so an input after the seed that cannot be read fails.
+  let s: Data = seed
+  list.foldl(
+    inputs,
+    False,
+    fn(input, found) {
+      let o: Data = input.output_reference
+      o == s || found
+    },
+  )
 }
 
 /// Under `policy` the transaction mints exactly (`id`, 1) and nothing else (I1).
 ///
 /// JuLC twin: ValidatorGenerator's `mintsExactlyOne(mint, policy, id)`.
 pub fn mints_exactly_one(mint: Value, policy: PolicyId, id: ByteArray) -> Bool {
-  ledger_tokens(mint, policy) == [Pair(id, 1)]
+  // Compared as data, the token map not decoded (`EqualsData`, as JuLC compares it).
+  let one = [Pair(builtin.b_data(id), builtin.i_data(1))]
+  ledger_tokens_data(mint, policy) == builtin.map_data(one)
 }
 
 /// Under `policy` the transaction only burns, one token per name (I9).
 ///
 /// JuLC twin: ValidatorGenerator's `onlyBurns(mint, policy)` (M1: no reserved or keyed tokens).
 pub fn only_burns(mint: Value, policy: PolicyId) -> Bool {
-  let quantities = pairs.values(ledger_tokens(mint, policy))
-  quantities != [] && list.all(quantities, fn(q) { q == -1 })
+  // Every quantity is decoded, as JuLC's loop decodes it: no early exit on the first one that is not -1.
+  let tokens = builtin.un_map_data(ledger_tokens_data(mint, policy))
+  let all_burn = list.foldl(
+    tokens,
+    True,
+    fn(t, ok) {
+      if burns_one(t) {
+        ok
+      } else {
+        False
+      }
+    },
+  )
+  tokens != [] && all_burn
+}
+
+/// One token of a mint burned once: its quantity decoded and -1.
+fn burns_one(t: Pair<Data, Data>) -> Bool {
+  builtin.un_i_data(builtin.snd_pair(t)) == -1
 }
 
 /// The name of the single thread token (quantity 1) under `policy` in a state UTxO; fails otherwise. Only a UTxO
@@ -124,9 +169,10 @@ pub fn only_burns(mint: Value, policy: PolicyId) -> Bool {
 ///
 /// JuLC twin: ValidatorGenerator's `instanceIdOf(value, policy)`.
 pub fn id_of(value: Value, policy: PolicyId) -> ByteArray {
-  expect [Pair(id, quantity)] = ledger_tokens(value, policy)
-  expect quantity == 1
-  id
+  // As JuLC reads it: exactly one entry, its quantity decoded and 1, then its name decoded.
+  expect [t] = builtin.un_map_data(ledger_tokens_data(value, policy))
+  expect builtin.un_i_data(builtin.snd_pair(t)) == 1
+  builtin.un_b_data(builtin.fst_pair(t))
 }
 
 /// The single output carrying the thread token; fails unless there is exactly one.
@@ -544,4 +590,37 @@ test ledger_reads_by_key() {
     ledger_tokens(v, key) == [],
     ledger_lovelace(assets.from_asset(policy, thread, 1)) == 0,
   }
+}
+
+// The by-key searches on raw data (a value out of the ledger's form exists only as data): keys compared as data, a key
+// that is not a byte string passed over (as EqualsData passes it), the search stopping at the first match (as JuLC's
+// _tokensOf and _assetOf stop), and only the matching quantity decoded.
+test by_key_searches_compare_keys_as_data() {
+  let ts = builtin.map_data([Pair(builtin.b_data(thread), builtin.i_data(1))])
+  let ps = [
+    Pair(builtin.i_data(5), builtin.i_data(0)),
+    Pair(builtin.b_data(policy), ts),
+    Pair(builtin.b_data(policy), builtin.i_data(0)),
+  ]
+  and {
+    tokens_data_in(ps, builtin.b_data(policy)) == ts,
+    tokens_data_in(ps, builtin.b_data(key)) == builtin.map_data([]),
+    quantity_in(builtin.un_map_data(ts), builtin.b_data(thread)) == 1,
+    quantity_in(
+      [
+        Pair(builtin.i_data(7), builtin.b_data(#"00")),
+        Pair(builtin.b_data(#"01"), builtin.i_data(3)),
+        Pair(builtin.b_data(#"01"), builtin.b_data(#"00")),
+      ],
+      builtin.b_data(#"01"),
+    ) == 3,
+    quantity_in([], builtin.b_data(#"01")) == 0,
+  }
+}
+
+test by_key_quantity_decodes_the_matching_quantity() fail {
+  quantity_in(
+    [Pair(builtin.b_data(#"01"), builtin.b_data(#"00"))],
+    builtin.b_data(#"01"),
+  ) == 0 || True
 }

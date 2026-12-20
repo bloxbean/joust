@@ -24,7 +24,9 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -256,6 +258,45 @@ class AikenPlainPathEvaluationTest {
         PlutusData p = params(1, script(GOVERNOR));
         EvalResult j = same(p, audit(p, approvals(2)), false);
         assertTrue(j.traces().contains("Audit: authorized_0"), j.traces().toString());
+    }
+
+    /**
+     * A governor's Rewarding redeemer in 13 shapes around the approval {@code match} = (policy, target, action), with
+     * JuLC's verdict for each (ValidatorGenerator's approves(): the cast checks nothing; field 0 is read as a list; every
+     * element is read, its policy, then its target only if the policy matches, then its action). {@code other} is a
+     * policy that is not {@code policy}. Shared by the contracts that use @AuthorizedBy (ADR-0026 F23).
+     */
+    static LinkedHashMap<String, Map.Entry<PlutusData, Boolean>> approvalShapes(byte[] policy, byte[] target, long action, byte[] other) {
+        PlutusData match = PlutusData.constr(0, b(policy), b(target), i(action));
+        PlutusData bad = PlutusData.integer(0);
+        var cases = new LinkedHashMap<String, Map.Entry<PlutusData, Boolean>>();
+        cases.put("malformed after the match", Map.entry(PlutusData.constr(0, PlutusData.list(match, bad)), false));
+        cases.put("malformed before the match", Map.entry(PlutusData.constr(0, PlutusData.list(bad, match)), false));
+        cases.put("other policy, int target, before", Map.entry(PlutusData.constr(0, PlutusData.list(PlutusData.constr(0, b(other), i(1), i(2)), match)), true));
+        cases.put("other policy, int target, after", Map.entry(PlutusData.constr(0, PlutusData.list(match, PlutusData.constr(0, b(other), i(1), i(2)))), true));
+        cases.put("same policy, int target, after", Map.entry(PlutusData.constr(0, PlutusData.list(match, PlutusData.constr(0, b(policy), i(1), i(2)))), false));
+        cases.put("bytes action, after", Map.entry(PlutusData.constr(0, PlutusData.list(match, PlutusData.constr(0, b(policy), b(target), b(target)))), false));
+        cases.put("approval with an extra field", Map.entry(PlutusData.constr(0, PlutusData.list(PlutusData.constr(0, b(policy), b(target), i(action), i(9)))), true));
+        cases.put("approval with a missing field, after", Map.entry(PlutusData.constr(0, PlutusData.list(match, PlutusData.constr(0, b(other), b(target)))), true));
+        cases.put("approval of tag 1", Map.entry(PlutusData.constr(0, PlutusData.list(PlutusData.constr(1, b(policy), b(target), i(action)))), true));
+        cases.put("approvals with an extra field", Map.entry(PlutusData.constr(0, PlutusData.list(match), i(0)), true));
+        cases.put("approvals of tag 1", Map.entry(PlutusData.constr(1, PlutusData.list(match)), true));
+        cases.put("not a list", Map.entry(PlutusData.constr(0, i(0)), false));
+        cases.put("an integer", Map.entry(bad, false));
+        return cases;
+    }
+
+    /** The 13 shapes on Audit (the params governor approves Audit = 3 on the instance): JuLC's verdict and traces, both. */
+    @Test
+    void audit_governorRedeemerOfEveryShape_sameVerdictsAndTraces() {
+        PlutusData p = params(1, script(GOVERNOR));
+        for (var e : approvalShapes(POLICY, ID, 3, GOVERNOR).entrySet()) {
+            PlutusData ctx = audit(p, e.getValue().getKey());
+            EvalResult j = ValidatorTest.evaluate(julc, p, ctx), a = ValidatorTest.evaluate(aiken, p, ctx);
+            assertEquals(e.getValue().getValue(), j.isSuccess(), e.getKey() + ", JuLC: " + j);
+            assertEquals(j.isSuccess(), a.isSuccess(), e.getKey() + ", Aiken: " + a);
+            assertEquals(j.traces(), a.traces(), e.getKey() + ": the Aiken validator traces as the JuLC one does");
+        }
     }
 
     @Test

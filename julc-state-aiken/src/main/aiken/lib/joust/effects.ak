@@ -44,14 +44,16 @@ fn seq_bool(b: Bool) -> Bool {
 /// JuLC twin: ValidatorGenerator's `lifecycleTokenOf(v, policy)` (`isReserved`: no keyed kind, which the Aiken backend
 /// does not support yet).
 pub fn lifecycle_token_of(v: assets.Value, policy: PolicyId) -> ByteArray {
+  // As JuLC reads it (keys as data in the search, `instance.ledger_tokens_data`): every name decoded, a quantity only
+  // for a reserved name.
   let (entries, name, ok) = list.foldl(
-    instance.ledger_tokens(v, policy),
+    builtin.un_map_data(instance.ledger_tokens_data(v, policy)),
     (0, #"", True),
-    fn(p, acc) {
-      let Pair(n, q) = p
+    fn(t, acc) {
       let (e, nm, good) = acc
+      let n = builtin.un_b_data(builtin.fst_pair(t))
       if value.reserved(n) {
-        (e + 1, n, good && q == 1)
+        (e + 1, n, good && builtin.un_i_data(builtin.snd_pair(t)) == 1)
       } else {
         (e, nm, good)
       }
@@ -68,14 +70,23 @@ pub fn lifecycle_token_of(v: assets.Value, policy: PolicyId) -> ByteArray {
 ///
 /// JuLC twin: ValidatorGenerator's `onlyBurns(mint, policy)` of an asset-aware contract.
 pub fn only_burns_reserved(mint: assets.Value, policy: PolicyId) -> Bool {
-  let ts = instance.ledger_tokens(mint, policy)
-  !list.is_empty(ts) && list.all(
-    ts,
-    fn(p) {
-      let Pair(n, q) = p
-      q == -1 && value.reserved(n)
+  // As JuLC's loop reads it: every quantity decoded (no early answer before a malformed one, I8; #238 r5), a name only
+  // for a burn of one (`q != -1 || !isReserved(n)`).
+  let tokens = builtin.un_map_data(instance.ledger_tokens_data(mint, policy))
+  let all_burn = list.foldl(
+    tokens,
+    True,
+    fn(t, ok) {
+      if builtin.un_i_data(builtin.snd_pair(t)) != -1 || !value.reserved(
+        builtin.un_b_data(builtin.fst_pair(t)),
+      ) {
+        False
+      } else {
+        ok
+      }
     },
   )
+  !builtin.null_list(tokens) && all_burn
 }
 
 /// A ledger value (an input's or output's, canonical) as `joust/value`'s.
@@ -394,8 +405,11 @@ pub fn mint_matches(
   id: ByteArray,
   by_action: Int,
 ) -> Bool {
-  let minted = instance.ledger_tokens(self.mint, policy)
-  let any = !list.is_empty(minted)
+  // The policy's mint as data, as JuLC reads it (`_tokensOf`, keys as data, the map not decoded).
+  let minted = instance.ledger_tokens_data(self.mint, policy)
+  // JuLC's form, `!nullList(unMapData(minted))` (VG:2121). A comparison `!= []` would be compiled as one of data, and
+  // the optimiser drops the `un_map_data` round trip: a policy entry that is not a map would pass (#238 r6, V13).
+  let any = !builtin.null_list(builtin.un_map_data(minted))
   let o: Data = own
   let by_own = any && when pairs.get_first(self.redeemers, Mint(policy)) is {
     Some(r) -> r == builtin.constr_data(by_action, [o])
@@ -407,9 +421,9 @@ pub fn mint_matches(
   } else {
     declared
   }
-  let single: Value = [Pair(policy, minted)]
+  let single = builtin.map_data([Pair(builtin.b_data(policy), minted)])
   if by_own {
-    value.data(expected) == value.data(single)
+    value.data(expected) == single
   } else {
     list.is_empty(declared)
   }
@@ -615,12 +629,16 @@ fn made_all(
         more,
         fn(e) { e.policy == d.policy && e.instance == d.instance },
       )
-      let spent = list.any(
+      // Every input is read, as JuLC's loop reads every one (a `list.any` would stop at the first holder and skip a
+      // malformed input after it, which JuLC refuses: #238 r5, V8 / C14). The hit first, so it is always evaluated.
+      let spent = list.foldl(
         self.inputs,
-        fn(i) {
-          instance.ledger_quantity(i.output.value, d.policy, d.instance) == 1
+        False,
+        fn(i, found) {
+          instance.ledger_quantity(i.output.value, d.policy, d.instance) == 1 || found
         },
       )
+      expect seq_bool(spent)
       let at = index_with(self, d.policy, d.instance)
       expect seq(at)
       let v = value.data(method_value(d.value, policy, 0))
@@ -778,4 +796,49 @@ test ledger_covers_refuses_a_negative_quantity_beside_the_send() fail {
 test ledger_covers_refuses_a_negative_send() fail {
   let o = assets.from_lovelace(2) |> assets.add(pol, #"01", 5)
   ledger_covers(o, [Pair(pol, [Pair(#"01", -1)])]) || True
+}
+
+// ADR-0026 D10 (#226 F21) boundary vectors: mint_matches' missing Mint redeemer (a context no ledger builds: the ledger
+// runs a policy only with its redeemer), and lifecycle_token_of on a value with no reserved name, which makes by_action's
+// non-empty token test dead by construction.
+test mint_matches_fails_without_its_mint_redeemer() fail {
+  let tx = Transaction {
+    ..transaction.placeholder,
+    mint: assets.from_asset(pol, thread, -1),
+  }
+  let own = OutputReference { transaction_id: #"00", output_index: 0 }
+  mint_matches(tx, pol, own, value.none(), True, thread, 2) || True
+}
+
+test lifecycle_token_refuses_a_value_without_a_reserved_name() fail {
+  let v = assets.from_lovelace(5) |> assets.add(pol, #"01", 1)
+  builtin.length_of_bytearray(lifecycle_token_of(v, pol)) == 0 || True
+}
+
+// ADR-0026 D10 (#226 F21) boundary vectors for seq and seq_bool: Aiken applies an argument before the body, so a value
+// that fails refuses where seq stands whether or not seq inspects it (their mutants are BUILTIN exemptions). The value
+// carries its own constructor test, as the dsl's decoders do: a bare cast round trip (i_data(un_i_data(d))) is removed
+// by Aiken's optimiser and checks nothing.
+test seq_keeps_a_failing_value_evaluated() fail {
+  let must_int = fn(d: Data) -> Int {
+    if builtin.choose_data(d, False, False, False, True, False) {
+      builtin.un_i_data(d)
+    } else {
+      fail
+    }
+  }
+  expect seq(builtin.i_data(must_int(builtin.b_data(#"01"))))
+  True
+}
+
+test seq_bool_keeps_a_failing_value_evaluated() fail {
+  let must_int = fn(d: Data) -> Int {
+    if builtin.choose_data(d, False, False, False, True, False) {
+      builtin.un_i_data(d)
+    } else {
+      fail
+    }
+  }
+  expect seq_bool(must_int(builtin.b_data(#"01")) == 0)
+  True
 }

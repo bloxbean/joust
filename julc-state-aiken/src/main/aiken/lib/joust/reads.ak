@@ -6,7 +6,7 @@
 use aiken/builtin
 use aiken/collection/list
 use aiken/primitive/bytearray
-use cardano/address.{Address, Script}
+use cardano/address.{Address, Script, VerificationKey}
 use cardano/assets
 use cardano/transaction.{InlineDatum, Output, Transaction}
 use joust/instance as joust_instance
@@ -22,12 +22,29 @@ pub fn foreign_state(
   instance: ByteArray,
   fields: Int,
 ) -> Data {
-  expect Some(input) = list.find(
+  // JuLC's loop reads `ref.resolved()` (field 1) of every reference input before its `!found &&` (VG:1211): the field
+  // is read on each, the condition only until the first match, which is kept (#238 r6, C16 / V11).
+  let found = list.foldl(
     self.reference_inputs,
-    fn(i) { holds_instance(i.output, policy, instance) },
+    None,
+    fn(i, r) {
+      let o = i.output
+      let d: Data = o
+      expect seq(d)
+      when r is {
+        Some(_) -> r
+        None ->
+          if holds_instance(o, policy, instance) {
+            Some(o)
+          } else {
+            None
+          }
+      }
+    },
   )
+  expect Some(output) = found
   // As JuLC's getInlineDatum: a datum hash or no datum fails.
-  expect InlineDatum(datum) = input.output.datum
+  expect InlineDatum(datum) = output.datum
   let shape = builtin.un_constr_data(datum)
   expect and {
       bytearray.length(instance) == 32,
@@ -37,14 +54,34 @@ pub fn foreign_state(
   datum
 }
 
+/// True, after `x` is evaluated (a constant cost: the value is wrapped as data, never walked).
+fn seq(x: Data) -> Bool {
+  builtin.choose_data(x, True, True, True, True, True)
+}
+
+/// The output is at `policy`'s script (any stake credential) and its tokens under `policy` are exactly `instance` once.
+/// Read as JuLC's condition reads it, on every reference input before the instance's (#238 r5): the credential's
+/// constructor decided on the data (a tag other than 0 and 1 fails, as JuLC's `isScriptAddress` switch fails), and the
+/// hash read as bytes, a key's as well (that switch decodes the fields of the case it binds; `credentialHash`). A
+/// comparison as data would skip such an input, where JuLC refuses.
+///
+/// JuLC twin: the condition of ValidatorGenerator's `foreignState` loop (after `!found`).
 fn holds_instance(
   output: Output,
   policy: ByteArray,
   instance: ByteArray,
 ) -> Bool {
-  and {
-    output.address.payment_credential == Script(policy),
-    joust_instance.ledger_tokens(output.value, policy) == [Pair(instance, 1)],
+  let d: Data = output.address.payment_credential
+  let tag = builtin.fst_pair(builtin.un_constr_data(d))
+  expect tag == 0 || tag == 1
+  when output.address.payment_credential is {
+    Script(hash) ->
+      // The token map compared as data, as JuLC compares it (`equalsData(ledgerTokensOf(..), one)`), never decoded.
+      hash == policy && joust_instance.ledger_tokens_data(output.value, policy) == builtin.map_data(
+        [Pair(builtin.b_data(instance), builtin.i_data(1))],
+      )
+    // False, after the hash is read as bytes (JuLC's isScriptAddress switch decodes the case it binds).
+    VerificationKey(hash) -> builtin.length_of_bytearray(hash) < 0
   }
 }
 

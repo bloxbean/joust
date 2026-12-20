@@ -200,6 +200,46 @@ class AikenAssetsEvaluationTest {
         refused(create(token(POLICY, new byte[]{0x01}, 1)), "create: valueOk");
     }
 
+    /** A create whose ctx says {@code received} (Dex's init takes no payment: only 0 passes ctxOk). */
+    static PlutusData createReceiving(BigInteger received, boolean seeded) {
+        var seed = AikenEvaluationOrderTest.SEED;
+        byte[] id = AikenEvaluationOrderTest.seededId();
+        byte[] lpName = com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash224(id);
+        Value thread = token(POLICY, id, 1);
+        var sb = ScriptContextTestBuilder.minting(new PolicyId(POLICY))
+                .redeemer(PlutusData.constr(0, ref(seed), b(TP), b(TN), PlutusData.constr(0, b(ADMIN), PlutusData.integer(received), i(0),
+                        PlutusData.integer(T0), PlutusData.integer(T0.add(WINDOW)))));
+        if (seeded) {
+            sb.input(new TxInInfo(seed, new TxOut(wallet(ADMIN), lovelace(50_000_000), new OutputDatum.NoOutputDatum(), Optional.empty())));
+        }
+        return sb.mint(thread).signer(new PubKeyHash(ADMIN)).validRange(window())
+                .output(new TxOut(script(), lovelace(minAda).merge(thread), new OutputDatum.OutputDatumInline(pool(lpName, 0)), Optional.empty()))
+                .buildPlutusData();
+    }
+
+    /**
+     * F24: JuLC computes the create's exact value (insertCoin of MIN_ADA + ctx.received) as a statement before its
+     * conjunction, and insertCoin fails at |quantity| >= 2^127: there it fails untraced, whatever else is wrong (here the
+     * seed unspent, or ctxOk). The Aiken create computes it at the same place: the same verdicts and traces.
+     */
+    @Test
+    void create_aQuantityInsertCoinRefuses_failsUntraced_asJuLC() {
+        BigInteger big = BigInteger.ONE.shiftLeft(127);
+        for (BigInteger q : List.of(big.subtract(BigInteger.valueOf(minAda + 1)), big.subtract(BigInteger.valueOf(minAda)), big, big.shiftLeft(73),
+                big.negate().subtract(BigInteger.valueOf(minAda)), big.negate().subtract(BigInteger.valueOf(minAda + 1)), big.shiftLeft(73).negate())) {
+            BigInteger quantity = q.add(BigInteger.valueOf(minAda));
+            boolean fails = quantity.compareTo(big) >= 0 || quantity.compareTo(big.negate()) < 0;
+            for (boolean seeded : new boolean[] {true, false}) {
+                EvalResult j = same(createReceiving(q, seeded), false);
+                if (fails) {
+                    assertEquals(List.of(), j.traces(), "JuLC fails at insertCoin, untraced (" + q + ")");
+                } else {
+                    assertTrue(j.traces().contains(seeded ? "create: ctxOk" : "create: seedSpent"), q + ": " + j.traces());
+                }
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ addLiquidity: accepted, mint, send
 
     static PlutusData add(long offered, Value kept, PlutusData registry, PlutusData mintRedeemer) {
