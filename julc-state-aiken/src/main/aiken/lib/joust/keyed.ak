@@ -171,10 +171,12 @@ pub fn relinked(
   )
   let lovelace = instance.ledger_lovelace(out.value)
   expect InlineDatum(actual) = out.datum
+  // JuLC computes each conjunct as a local, strictly: the reference script's constructor is read (and fails when it is
+  // not one) whatever the address. No other conjunct can fail or trace, so it is read first.
   and {
+    instance.has_no_reference_script(out),
     out.address == x.address,
     actual == expected,
-    out.reference_script == None,
     lovelace >= instance.ledger_lovelace(x.value) && instance.exact_value(
       out.value,
       policy,

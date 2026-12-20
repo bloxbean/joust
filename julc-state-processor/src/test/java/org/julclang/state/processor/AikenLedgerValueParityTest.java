@@ -14,10 +14,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * ADR-0026 I2 over hand-built contexts: the Aiken validator never accepts what the JuLC one refuses, whatever the ledger
@@ -621,27 +623,99 @@ class AikenLedgerValueParityTest {
                 withItems(ok, 1, List.of(with(constr(real), 1, with(constr(realOut), 2, bad)))));
     }
 
-    @Test
-    void aStateAddressWithExtraFields_isRefusedByAikenAlone() {
-        // V12's other direction: the state input's address with a stake "none" that has a field, a third address field,
-        // or a credential with a second field. JuLC's isStateAddress reads fields by position and accepts; Aiken compares
-        // the address as data and refuses. The ledger writes none of these.
-        PlutusData ok = AikenAssetsEvaluationTest.mintFor(PlutusData.constr(0, PlutusData.integer(1),
+    // ================================================================== V12: by_action reads an address as isStateAddress does
+
+    /** The ByAction mint of a minting method (AikenAssetsEvaluationTest.mintFor), accepted by both. */
+    static PlutusData byActionMint() {
+        return AikenAssetsEvaluationTest.mintFor(PlutusData.constr(0, PlutusData.integer(1),
                 AikenAssetsEvaluationTest.ctx(USER, 1, 1), AikenAssetsEvaluationTest.assets(TP, TN, 1)));
+    }
+
+    /** {@code ctx}'s first input (the state input ByAction names) with its address replaced by {@code address}. */
+    static PlutusData stateInputAt(PlutusData ctx, PlutusData address) {
+        PlutusData own = items(ctx, 0).get(0);
+        return PlutusData.constr(0, constr(own).fields().get(0), with(constr(constr(own).fields().get(1)), 0, address));
+    }
+
+    @Test
+    void byAction_anInputRepeatingTheReference_whoseAddressJulcCannotRead_isRefusedByBoth() {
+        // Fable's V12 rows: a second input before the state input repeats its out-ref, at an address JuLC's isStateAddress
+        // cannot read (isScriptAddress's switch, credentialHash, stakingCredential().isEmpty() fail). In by_action a False
+        // moves on to the next input, so Aiken's whole-address comparison passed it over and accepted; is_state_address
+        // now reads it as JuLC does (m1a 6b2fd4e0: the credential dispatched and its hash decoded, the stake credential's
+        // constructor read when the credential is this script's), and fails alike.
+        PlutusData ok = byActionMint();
         dex(ok, true);
-        PlutusData own = items(ok, 0).get(0);
-        PlutusData ownRef = constr(own).fields().get(0);
-        PlutusData ownOut = constr(own).fields().get(1);
         PlutusData none = PlutusData.constr(1);
-        PlutusData script = PlutusData.constr(1, b(POLICY));
-        for (PlutusData address : List.of(PlutusData.constr(0, script, PlutusData.constr(1, PlutusData.integer(0))),
-                PlutusData.constr(0, script, none, PlutusData.integer(0)),
-                PlutusData.constr(0, PlutusData.constr(1, b(POLICY), PlutusData.integer(9)), none))) {
-            PlutusData input = PlutusData.constr(0, ownRef, with(constr(ownOut), 0, address));
-            var ins = new ArrayList<>(items(ok, 0));
-            ins.set(0, input);
-            refusedByAikenAlone(AikenAssetsEvaluationTest.julc, AikenAssetsEvaluationTest.aiken, null, withItems(ok, 0, ins));
+        var shapes = new LinkedHashMap<String, PlutusData>();
+        shapes.put("a key credential whose hash is I 5", PlutusData.constr(0, PlutusData.constr(0, PlutusData.integer(5)), none));
+        shapes.put("a script credential whose hash is I 5", PlutusData.constr(0, PlutusData.constr(1, PlutusData.integer(5)), none));
+        shapes.put("a credential of constructor 7", PlutusData.constr(0, PlutusData.constr(7, b(POLICY)), none));
+        shapes.put("a credential I 5", PlutusData.constr(0, PlutusData.integer(5), none));
+        shapes.put("an address I 0", PlutusData.integer(0));
+        shapes.put("the own script with a stake credential I 0", PlutusData.constr(0, PlutusData.constr(1, b(POLICY)), PlutusData.integer(0)));
+        for (var e : shapes.entrySet()) {
+            PlutusData dup = stateInputAt(ok, e.getValue());
+            var before = new ArrayList<PlutusData>();
+            before.add(dup);
+            before.addAll(items(ok, 0));
+            EvalResult j = dex(withItems(ok, 0, before), false);
+            assertTrue(j.traces().isEmpty(), e.getKey() + ": JuLC fails untraced, " + j.traces());
+            // After the state input it is never read (`!found` first), by either.
+            var after = new ArrayList<>(items(ok, 0));
+            after.add(dup);
+            dex(withItems(ok, 0, after), true);
         }
+        // Controls: a well-formed wallet or other-script address repeating the reference, before: passed over by both.
+        for (PlutusData address : List.of(walletAddress(PlutusData.constr(0, b(USER))), walletAddress(PlutusData.constr(1, b(TP))))) {
+            var before = new ArrayList<PlutusData>();
+            before.add(stateInputAt(ok, address));
+            before.addAll(items(ok, 0));
+            dex(withItems(ok, 0, before), true);
+        }
+    }
+
+    @Test
+    void byAction_aStateAddressWithAnotherTagOrExtraFields_isAcceptedByBoth() {
+        // Formerly refused by Aiken alone (V12's other direction, withdrawn in ADR r5): JuLC's isStateAddress reads the
+        // address's fields by position, never its tag or a trailing field, and the optional's tag only; so does
+        // is_state_address now. The M2 rule-8 gate's vectors: the address's constructor 1 or 7 with this script's
+        // credential and None; a third address field; None with a field; a credential with a second field.
+        PlutusData ok = byActionMint();
+        PlutusData script = PlutusData.constr(1, b(POLICY)), none = PlutusData.constr(1);
+        for (PlutusData address : List.of(PlutusData.constr(1, script, none), PlutusData.constr(7, script, none),
+                PlutusData.constr(0, script, none, PlutusData.integer(0)), PlutusData.constr(0, script, PlutusData.constr(1, PlutusData.integer(0))),
+                PlutusData.constr(0, PlutusData.constr(1, b(POLICY), PlutusData.integer(9)), none))) {
+            var ins = new ArrayList<>(items(ok, 0));
+            ins.set(0, stateInputAt(ok, address));
+            dex(withItems(ok, 0, ins), true);
+        }
+    }
+
+    @Test
+    void create_aCarrierAddressWithAnotherTagOrExtraFields_isAcceptedByBoth() {
+        // The create's stateAddress check on output 0 (every contract's CreateInstance), the M2 rule-8 gate's vectors: the
+        // address's constructor 1 or 7, a trailing address field, None with a field, a credential with a second field. JuLC
+        // reads by position and accepts; so does Aiken (before m1a 6b2fd4e0's merge it compared the whole address and refused).
+        PlutusData ok = AikenAssetsEvaluationTest.create(org.julclang.ledger.Value.lovelace(java.math.BigInteger.ZERO));
+        dex(ok, true);
+        PlutusData script = PlutusData.constr(1, b(POLICY)), none = PlutusData.constr(1);
+        for (PlutusData address : List.of(PlutusData.constr(1, script, none), PlutusData.constr(7, script, none),
+                PlutusData.constr(0, script, none, PlutusData.integer(0)), PlutusData.constr(0, script, PlutusData.constr(1, PlutusData.integer(0))),
+                PlutusData.constr(0, PlutusData.constr(1, b(POLICY), PlutusData.integer(9)), none))) {
+            dex(withOutputAddress(ok, 0, address), true);
+        }
+        // Another script's credential, or a stake credential, at output 0: refused by both, by the same check.
+        AikenAssetsEvaluationTest.refused(withOutputAddress(ok, 0, PlutusData.constr(0, PlutusData.constr(1, b(TP)), none)), null);
+        AikenAssetsEvaluationTest.refused(withOutputAddress(ok, 0, PlutusData.constr(0, script, PlutusData.constr(0,
+                PlutusData.constr(0, PlutusData.constr(0, b(USER)))))), null);
+    }
+
+    /** {@code ctx} with output {@code index}'s address replaced by {@code address} (raw data, as given). */
+    static PlutusData withOutputAddress(PlutusData ctx, int index, PlutusData address) {
+        var outputs = new ArrayList<>(items(ctx, 2));
+        outputs.set(index, with(constr(outputs.get(index)), 0, address));
+        return withItems(ctx, 2, outputs);
     }
 
     // ================================================================== V9: keys that are not bytes (now passed over alike)

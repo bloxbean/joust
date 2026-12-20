@@ -67,6 +67,8 @@ class AikenDslCorpusTest {
             for (var e : recorded.entrySet()) {
                 assertEquals(new TreeSet<>(e.getValue()), new TreeSet<>(gen.emitted().get(e.getKey())), c + " " + e.getKey());
             }
+            statesAreBoundTypedFirst(c, binding, gen.source());
+            spendPreambleIsJulcsBoundary(c, gen.source());
         }
     }
 
@@ -125,9 +127,97 @@ class AikenDslCorpusTest {
             for (var e : recorded.entrySet()) {
                 assertEquals(new TreeSet<>(e.getValue()), new TreeSet<>(gen.emitted().get(e.getKey())), c + " " + e.getKey());
             }
+            // m2b's structural gates (#238 r7) on every M3 arm: typed state reads, JuLC's spend boundary, tag-only reads.
+            statesAreBoundTypedFirst(c, binding, gen.source());
+            spendPreambleIsJulcsBoundary(c, gen.source());
         }
         System.out.println("[aiken] every example: " + bindings.size() + " bindings, " + purposes + " with purpose handlers");
         assertEquals(all.size(), bindings.size(), "a binding per contract");
         assertTrue(purposes >= 11, purposes + " with purposes");
+    }
+
+    /**
+     * Review R2 on #243: the transitions take the plain state with no entry decode of their own (AikenStateEvidencePlainTest
+     * measures that), so the composed validator must bind every state it hands to a transition by a typed {@code expect}
+     * first: the state argument of each {@code transitions.<fn>(..)} call is a name bound before it in the same handler by
+     * {@code expect <name>: State = ..}, or the result of an earlier transition (typed by Aiken). A generator change that
+     * passes the inline datum, a cast or an untyped local fails here.
+     */
+    static void statesAreBoundTypedFirst(String contract, AikenBindingReader.Binding b, String ak) {
+        var withState = new java.util.LinkedHashMap<String, Integer>();
+        for (var m : b.methods()) {
+            for (int i = 0; i < m.params().size(); i++) if (m.params().get(i).role().equals("state")) withState.put(m.function(), i);
+        }
+        for (var inv : b.invariants()) withState.put(inv.function(), 0);
+        int calls = 0;
+        for (var e : withState.entrySet()) {
+            var m = java.util.regex.Pattern.compile("transitions\\." + e.getKey() + "\\(").matcher(ak);
+            while (m.find()) {
+                List<String> args = arguments(ak, m.end());
+                String arg = args.get(e.getValue());
+                String where = contract + " " + e.getKey() + "(" + String.join(", ", args) + ")";
+                assertTrue(arg.matches("[a-z_][a-z0-9_]*"), where + ": the state argument is a name");
+                int handler = -1;
+                for (String h : List.of("spend", "mint", "withdraw", "publish", "vote", "propose")) {
+                    handler = Math.max(handler, ak.lastIndexOf("\n  " + h + "(", m.start()));
+                }
+                // ADR-0004: a batch step's state is its parameter; AikenTypedReads checks that each j__step call passes a
+                // state read with `expect current: State` (and the intent with `expect it: Intent`).
+                int step = ak.lastIndexOf("\nfn j__step(", m.start());
+                boolean inStep = step > handler;
+                if (inStep) handler = step;
+                String before = ak.substring(Math.max(handler, 0), m.start());
+                if (inStep && before.startsWith("\nfn j__step(" + arg + ": State,")) {
+                    calls++;
+                    continue;
+                }
+                // M3 (ADR-0003/0012/0016): an object's value is destructured from a Holding read with a typed expect.
+                boolean typed = before.contains("expect " + arg + ": State = ")
+                        || (before.contains("expect held: Holding = ")
+                            && java.util.regex.Pattern.compile("\\b(?:value|object): " + arg + " \\} = held\\b").matcher(before).find());
+                // A transition's result (M3: an object made by a create, typed by its own type, or its Step's state).
+                boolean result = java.util.regex.Pattern.compile("\\blet " + arg + "(?:: [A-Z]\\w*)? = (?:transitions\\.|result\\.state\\b)")
+                        .matcher(before).find()
+                        || java.util.regex.Pattern.compile("\\blet " + arg + ": State = ").matcher(before).find();
+                assertTrue(typed || result, where + ": the state is bound by a typed expect before the call\n" + before);
+                calls++;
+            }
+        }
+        if (b.methods().stream().anyMatch(m -> m.params().stream().anyMatch(p -> p.role().equals("state")))) {
+            assertTrue(calls > 0, contract + ": a transition taking the state is called");
+        }
+    }
+
+    /** The top-level arguments of a call whose opening parenthesis ends at {@code from}. */
+    static List<String> arguments(String s, int from) {
+        var out = new ArrayList<String>();
+        int depth = 0, start = from;
+        for (int i = from; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == '(' || ch == '[' || ch == '{') depth++;
+            else if ((ch == ')' || ch == ']' || ch == '}') && depth > 0) depth--;
+            else if (ch == ',' && depth == 0) { out.add(s.substring(start, i).strip()); start = i + 1; }
+            else if (ch == ')') { if (!s.substring(start, i).isBlank()) out.add(s.substring(start, i).strip()); return out; }
+        }
+        throw new IllegalStateException("unclosed call at " + from);
+    }
+
+    /**
+     * Codex D4 / review V13 (m1c 30092353, 331a1c71): the spend handler checks its datum argument's Option shape first, as
+     * JuLC's boundary does, and takes the policy by credentialHash (either kind's hash, the address read by position);
+     * the continuing output's reference script is read first (tag only).
+     */
+    static void spendPreambleIsJulcsBoundary(String contract, String ak) {
+        if (!ak.contains("  spend(\n")) return;
+        assertTrue(ak.contains("  spend(\n    datum: Option<State>,\n") || ak.contains("spend(\n  datum: Option<State>,\n"), contract + ": datum argument");
+        int sig = ak.indexOf("self: Transaction,\n", ak.indexOf("spend(\n"));
+        String body = ak.substring(sig);
+        int check = body.indexOf("let datum_argument: Data = datum\n");
+        int ok = body.indexOf("expect instance.datum_option_ok(datum_argument)\n");
+        int own = body.indexOf("expect Some(own) = ");
+        int policy = body.indexOf("let policy = instance.credential_hash(own.output.address)\n");
+        assertTrue(check >= 0 && ok > check && own > ok && policy > own, contract + ": the spend preamble\n" + body.substring(0, Math.min(800, body.length())));
+        assertTrue(!ak.contains("payment_credential"), contract + ": no address read by Aiken's two-way match");
+        assertTrue(!ak.contains("reference_script == None"), contract + ": the reference script read by tag");
     }
 }

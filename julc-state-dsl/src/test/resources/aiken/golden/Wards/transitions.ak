@@ -31,7 +31,7 @@ pub fn init(beneficiary: Address, guard: Credential, ctx: Ctx) -> State {
 /// Wards.jsc:21:3 `action tip(amount: Int) only owner`
 pub fn tip(state: State, amount: Int, funds: Funds) -> Outcome {
   // Wards.jsc:22:5
-  let j__fx5 = when state.guard is {
+  let j__fx5 = when jaddr.credential_cases(state.guard) is {
     VerificationKey(key) -> {
       // Wards.jsc:23:26
       expect or {
@@ -95,7 +95,7 @@ pub fn spread(state: State, shares: List<Share>, policy: ByteArray, name: ByteAr
   })
   expect j__seq(j__sends13)
   // Wards.jsc:37:5
-  let j__payouts16 = if list.any(shares, fn(s) { s.to == state.beneficiary }) {
+  let j__payouts16 = if list.any(shares, fn(s) { jaddr.same_address(s.to, state.beneficiary) }) {
     // Wards.jsc:38:7
     let j__amount14 = 1000000
     expect or {
@@ -127,7 +127,7 @@ pub fn rotate(state: State, to: Address, g: Credential) -> State {
     }
   // Wards.jsc:45:5
   expect or {
-      (to != state.beneficiary) || (g != state.guard),
+      (!jaddr.same_address(to, state.beneficiary)) || (!jaddr.same_credential(g, state.guard)),
       fail @"nothing changes",
     }
   // Wards.jsc:46:5
@@ -139,7 +139,7 @@ pub fn rotate(state: State, to: Address, g: Credential) -> State {
       None -> #"00"
     })
     expect j__seq(j__v18)
-    g == jaddr.script_cred(j__v18)
+    jaddr.same_credential(g, jaddr.script_cred(j__v18))
   }
   expect j__seq(j__v19)
   expect or {
@@ -203,7 +203,7 @@ pub fn beneficiary_key(state: State) -> Option<ByteArray> {
 
 /// Wards.jsc:64:3 `view guardHash(): Bytes`
 pub fn guard_hash(state: State) -> ByteArray {
-  when state.guard is {
+  when jaddr.credential_cases(state.guard) is {
     VerificationKey(key) -> key
     Script(hash) -> hash
   }

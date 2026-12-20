@@ -1691,7 +1691,7 @@ public final class AikenValidatorGenerator {
                 }
                 case "stateAddress" -> twin = (c.stakeSelf() ? "instance.is_staked_state_address" : "instance.is_state_address")
                         + "(output.address, policy)";
-                case "noRefScript" -> twin = "output.reference_script == None";
+                case "noRefScript" -> twin = "instance.has_no_reference_script(output)";
                 case "true" -> {
                     if (init.hasCtx()) throw noTwin(CREATE, id);
                     a.covered(id);
@@ -1803,7 +1803,7 @@ public final class AikenValidatorGenerator {
                 case "check:mintOk" -> twin = "instance.mints_exactly_one(self.mint, policy, id)";
                 case "check:underInstance" -> twin = "builtin.length_of_bytearray(r__instance) == 32";
                 case "check:shapeOk" -> twin = "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf())
-                        + ") && output.reference_script == None";
+                        + ") && instance.has_no_reference_script(output)";
                 case "check:ctxOk" -> twin = t.hasCtx() ? "context.verify(ctx, self, 0, " + bool(t.payable()) + ", " + k("max_validity_ms") + ")" : "True";
                 // As JuLC's OutputLib.getInlineDatum: an output without an inline datum fails rather than answering False.
                 case "check:datumOk" -> {
@@ -1870,7 +1870,7 @@ public final class AikenValidatorGenerator {
         a.stmts.add(sharedStatement(t));
         a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
         a.conj(take.apply("check:shapeOk"), "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf())
-                + ") && output.reference_script == None", false);
+                + ") && instance.has_no_reference_script(output)", false);
         if (t.hasCtx()) {
             a.conj(take.apply("check:ctxOk"), "context.verify(ctx, self, 0, " + bool(t.payable()) + ", " + k("max_validity_ms") + ")", false);
         }
@@ -1954,7 +1954,9 @@ public final class AikenValidatorGenerator {
         // JuLC's priorOk: length, then AddressLib.isScriptAddress && credentialHash == previous on the credential's data
         // (its switch: another tag or a missing or non-bytes hash fails, extra fields are not read); a local computed in
         // order, before the prior datum is read.
-        a.stmts.add("let prior_credential__: Data = prior_out__.address.payment_credential");
+        // The credential is the address's field 0, read by position (the address's tag unread), as JuLC's accessor reads it.
+        a.stmts.add("let prior_address__: Data = prior_out__.address");
+        a.stmts.add("let prior_credential__ = builtin.head_list(builtin.snd_pair(builtin.un_constr_data(prior_address__)))");
         a.conj(recordedCheck(ADOPT, "check:priorOk"), "builtin.length_of_bytearray(prior_id__) == 32 && j__ledger.credential_is_script("
                 + "prior_credential__) && j__ledger.credential_hash(prior_credential__) == previous__", true);
         a.bind("prior_data__", "Data", "instance.inline_datum(prior_out__)");
@@ -1965,7 +1967,7 @@ public final class AikenValidatorGenerator {
         a.conj(recordedCheck(ADOPT, "check:mintOk"), "instance.mints_exactly_one(self.mint, policy, id)", false);
         a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
         a.conj(recordedCheck(ADOPT, "check:addressOk"), "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf())
-                + ") && output.reference_script == None", false);
+                + ") && instance.has_no_reference_script(output)", false);
         if (t.hasCtx()) {
             a.conj(recordedCheck(ADOPT, "check:ctxOk"), "context.verify(ctx, self, 0, False, " + k("max_validity_ms") + ")", false);
         }
@@ -2286,7 +2288,7 @@ public final class AikenValidatorGenerator {
                     + "let mint_ok = instance.mints_exactly_one(self.mint, policy, id)\n"
                     + "let relink_ok = keyed.relinked(self, policy, anchor, ad, anchor_tok, key, upper)\n" + forceBool("relink_ok") + "\n"
                     + "let out = instance.unique_output_with(self.outputs, policy, id)\n" + force("out") + "\n"
-                    + "let shape_ok = instance.is_state_address_of(out.address, policy, " + staked + ") && out.reference_script == None\n"
+                    + "let shape_ok = instance.is_state_address_of(out.address, policy, " + staked + ") && instance.has_no_reference_script(out)\n"
                     + "let datum_ok = instance.inline_datum(out) == keyed.keyed_datum(node, of, after, upper, value) && instance.datum_fits(\n"
                     + "  keyed.keyed_datum(node, of, zeros, keyed.time_placeholder, value),\n  max_datum_bytes,\n)\n" + forceBool("datum_ok") + "\n"
                     + "let value_ok = instance.exact_value(out.value, policy, id, lovelace)\n"
@@ -2309,7 +2311,7 @@ public final class AikenValidatorGenerator {
                     + "let out = instance.unique_output_with(self.outputs, policy, id)\n" + force("out") + "\n"
                     + "let same_address = out.address == own.output.address\n"
                     + "let datum_ok = instance.inline_datum(out) == datum\n" + forceBool("datum_ok") + "\n"
-                    + "let no_ref = out.reference_script == None\n"
+                    + "let no_ref = instance.has_no_reference_script(out)\n" + forceBool("no_ref") + "\n"
                     + "let fits = instance.datum_fits(keyed.keyed_datum(tag, of, zeros, keyed.time_placeholder, next), max_datum_bytes)\n"
                     + "let value_ok = lovelace >= min_ada && instance.exact_value(out.value, policy, id, lovelace)\n"
                     + "let bound = keyed.key_bound(id, type_id, held, key_index)\n"
@@ -2330,7 +2332,7 @@ public final class AikenValidatorGenerator {
                     + "let lovelace = instance.ledger_lovelace(out.value)\n"
                     + "let same_address = out.address == own.output.address\n"
                     + "let datum_ok = instance.inline_datum(out) == retired\n" + forceBool("datum_ok") + "\n"
-                    + "let no_ref = out.reference_script == None\n"
+                    + "let no_ref = instance.has_no_reference_script(out)\n" + forceBool("no_ref") + "\n"
                     + "let value_ok = lovelace >= min_ada && instance.exact_value(out.value, policy, id, lovelace)\n"
                     + "let bound = keyed.key_bound(id, type_id, held, key_index)\n"
                     + helperConj("retires", List.of("bound", "keyBound(id, typeId, held, keyIndex)", "same_address", "sameAddress", "datum_ok",
@@ -2403,7 +2405,7 @@ public final class AikenValidatorGenerator {
         a.conj(ch, "instance.mints_exactly_one(self.mint, policy, id)", false);
         a.conj(ch, "instance.is_instance_token(intent.instance)", false);
         a.conj(ch, "builtin.length_of_bytearray(intent.owner) == 28 && context.signed_by(self, intent.owner)", false);
-        a.conj(ch, "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf()) + ") && output.reference_script == None", false);
+        a.conj(ch, "instance.is_state_address_of(output.address, policy, " + bool(c.stakeSelf()) + ") && instance.has_no_reference_script(output)", false);
         // As JuLC's OutputLib.getInlineDatum: an output without an inline datum fails rather than answering False.
         a.conj(ch, "instance.inline_datum(output) == intent_data && instance.datum_fits(intent_data, " + k("max_datum_bytes") + ")", true);
         a.stmts.add("let lovelace__ = instance.ledger_lovelace(output.value)");
@@ -2600,13 +2602,23 @@ public final class AikenValidatorGenerator {
         boolean single = arms.size() + batchClauses.size() == 1;
         boolean redeemerUsed = !single || arms.get(0).pattern() != null;
         var sb = new StringBuilder();
-        sb.append("spend(\n  _datum: Option<State>,\n  ").append(redeemerUsed ? "redeemer" : "_redeemer")
+        // The datum argument keeps the state's type (the blueprint's datum schema, I1) but is only ever read as data: Aiken
+        // casts no argument it is not asked to read as its type, so no State decode happens at the boundary (m1c 30092353).
+        sb.append("spend(\n  datum: Option<State>,\n  ").append(redeemerUsed ? "redeemer" : "_redeemer")
                 .append(": Calls,\n  own_ref: OutputReference,\n  self: Transaction,\n) {\n");
-        sb.append("  // The state is the own input's inline datum, read explicitly (F4): the datum argument is ignored.\n");
+        // As JuLC's compiler, which checks the entrypoint's Optional<PlutusData> datum before the handler runs
+        // (StrictBoundaryGenerator.checkOptional): Some with exactly one field, or None with none; the field is never read.
+        // The check gates the body, so the compiler cannot drop it as it drops an unused argument's cast (F30).
+        sb.append("  // As JuLC's boundary: the datum argument has an Option's shape (its field unread), checked first.\n");
+        sb.append("  let datum_argument: Data = datum\n");
+        sb.append("  expect instance.datum_option_ok(datum_argument)\n");
+        sb.append("  // The state is the own input's inline datum, read explicitly (F4), never the datum argument.\n");
         // ContextsLib.findOwnInput: every input's reference read, the LAST match kept (a `find_input` stops at the first
         // and skips a malformed input after it, which JuLC refuses; a repeated reference picks the other input; #238 r5).
         sb.append("  expect Some(own) = list.foldl(self.inputs, None, fn(i, r) { if i.output_reference == own_ref { Some(i) } else { r } })\n");
-        sb.append("  expect Script(policy) = own.output.address.payment_credential\n");
+        // As JuLC's AddressLib.credentialHash(ownOut.address()): either credential kind's hash, decoded, the address read by
+        // position (its tag unread); any other constructor fails, as the switch does (m1c 331a1c71, V13 / Codex D3).
+        sb.append("  let policy = instance.credential_hash(own.output.address)\n");
         sb.append("  // Only a UTxO holding an instance token can be spent; anything else is junk (I10).\n");
         sb.append("  let id = ").append(c.assetAware() ? "effects.lifecycle_token_of" : "instance.id_of").append("(own.output.value, policy)\n");
         sb.append("  ").append(force("id")).append("\n");
