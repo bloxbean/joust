@@ -33,10 +33,10 @@ class JscV2AikenGateTest {
             "Coins.jsc      | 10:1  | the contract option assetSlots               | M2",
             "Council.jsc    | 8:3   | params (Config)                              | M2",
             "CounterV1.jsc  | 23:3  | the modifier migrates (on upgrade)           | M3",
-            "CounterV2.jsc  | 1:1   | importing a contract                         | M2",
+            "CounterV2.jsc  | 4:1   | importing a contract                         | M2",
             "Crowdfund.jsc  | 8:1   | an inline Map (Map<Key, Int>)                | M2",
             "fees.jsc       | 1:1   | a .jsc library                               | M4",
-            "Shop.jsc       | 1:1   | importing a .jsc library (fees.jsc)          | M4",
+            "Shop.jsc       | 4:1   | importing a .jsc library (fees.jsc)          | M4",
             "Ferry.jsc      | 53:3  | an invariant (cap)                           | M2",
             "Inbox.jsc      | 14:1  | the ledger type Address                      | M2",
             "Jar.jsc        | 13:3  | the modifier batched (on tip)                | M3",
@@ -296,18 +296,20 @@ class JscV2AikenGateTest {
     }
 
     @Test
-    void anUncalledJavaImportIsJsc1402AtTheFileStart() {
+    void anUncalledJavaImportIsJsc1402AtTheImport() {
         String src = """
                 jsc 1
                 package t
                 import { twice } from "java:com.acme.L"
                 contract J {
                   state { owner: Key, n: Int }
-                  init() { return { owner: caller, n: twice(1) } }
+                  init() { return { owner: caller, n: 0 } }
                 }
                 """;
         var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "J.jsc", null, JscModules.NONE, Examples.JAVA));
         assertEquals("JSC1402", e.code);
+        // #229 final pass D46: at the import, as the parser records it.
+        assertTrue(e.format("J.jsc").startsWith("J.jsc:3:1: error[JSC1402]: the java: import of com.acme.L"), e.format("J.jsc"));
     }
 
     @Test

@@ -132,4 +132,69 @@ class OnchainBindingToolchainTest {
             assertTrue(built.validators().isEmpty(), "no validator built");
         }
     }
+
+    /**
+     * #230 final pass D41: a source-pool unit's own declarations follow the roots' placement rules. Codex's case: the
+     * validator V calls {@code L.valid}; the library L declares an otherwise unused nested record N carrying a mark (as an
+     * on-chain library, and plain). With L a root or a pooled library source, the build is refused alike, at N; an unmarked
+     * N builds both ways, and a marked N in a pool unit nothing reaches is not surveyed.
+     */
+    @Test
+    void aMisplacedMarkInAPooledLibrary_isRefusedAsInARoot() {
+        String validator = """
+                package app;
+                import java.math.BigInteger;
+                import ex.lib.L;
+                import org.julclang.core.PlutusData;
+                import org.julclang.stdlib.annotation.Entrypoint;
+                import org.julclang.stdlib.annotation.SpendingValidator;
+                @SpendingValidator
+                public class V {
+                    @Entrypoint public static boolean validate(BigInteger r, PlutusData c) { return L.valid(r); }
+                }
+                """;
+        String hash = "ab".repeat(32);
+        for (String mark : java.util.List.of(
+                "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + hash + "\")\n    @OnchainLibrary\n    ",
+                "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + hash + "\")\n    ",
+                "")) {
+            String library = """
+                    package ex.lib;
+                    import java.math.BigInteger;
+                    import org.julclang.stdlib.annotation.OnchainLibrary;
+                    @OnchainLibrary
+                    public class L {
+                        %spublic record N(BigInteger n) {}
+                        public static boolean valid(BigInteger r) { return r.signum() >= 0; }
+                    }
+                    """.formatted(mark);
+            var asRoot = Toolchain.build(Map.of("app/V.java", validator, "ex/lib/L.java", library), Map.of());
+            var asPool = Toolchain.build(Map.of("app/V.java", validator), Map.of(), Map.of("ex/lib/L.java", library));
+            for (var built : java.util.List.of(asRoot, asPool)) {
+                if (mark.isEmpty()) {
+                    assertTrue(built.ok(), built.diagnostics().toString());
+                    assertFalse(built.validators().isEmpty(), "V is built");
+                    continue;
+                }
+                assertFalse(built.ok(), mark + built.diagnostics());
+                assertTrue(built.diagnostics().stream().anyMatch(d -> jsc1405(d, "ex.lib.L.N carries @OnchainBinding, which only a top-level"
+                        + " @StateContract")), mark + built.diagnostics());
+                assertTrue(built.validators().isEmpty(), "no validator built");
+            }
+        }
+        // A pooled library nothing uses is not JuLC's to compile: its declarations are not surveyed.
+        String unused = """
+                package ex.other;
+                import java.math.BigInteger;
+                import org.julclang.stdlib.annotation.OnchainLibrary;
+                @OnchainLibrary
+                public class U {
+                    @org.julclang.state.api.OnchainBinding(backend = "aiken", sha256 = "%s")
+                    public record N(BigInteger n) {}
+                }
+                """.formatted(hash);
+        String plain = validator.replace("import ex.lib.L;\n", "").replace("return L.valid(r);", "return r.signum() >= 0;");
+        var built = Toolchain.build(Map.of("app/V.java", plain), Map.of(), Map.of("ex/other/U.java", unused));
+        assertTrue(built.ok(), built.diagnostics().toString());
+    }
 }
