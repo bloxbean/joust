@@ -49,8 +49,9 @@ import java.util.*;
  *       and the params when it reads them), as {@code methods}' parameters; the result is a Bool;</li>
  *   <li>{@code foreign}: per imported contract, its name, its fqcn and the Aiken type of its state.</li>
  * </ul>
- * The SHA-256 of the file's bytes is written into the generated Java's Javadoc after {@link JscV2#AIKEN_MARKER}, only
- * when the Aiken backend is selected (JuLC builds stay byte-identical).
+ * The SHA-256 of the file's bytes is written on the generated contract class as {@code @OnchainBinding(backend =
+ * "aiken", sha256 = ...)} ({@link JscV2#ONCHAIN_BINDING}), only when the Aiken backend is selected (JuLC builds stay
+ * byte-identical).
  */
 final class AikenBinding {
     private AikenBinding() {}

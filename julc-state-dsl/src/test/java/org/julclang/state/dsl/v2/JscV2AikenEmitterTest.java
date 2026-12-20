@@ -103,17 +103,20 @@ class JscV2AikenEmitterTest {
 
     @ParameterizedTest
     @MethodSource("built")
-    void theJavaIsTheJulcLoweringPlusTheMarker(String name) throws Exception {
+    void theJavaIsTheJulcLoweringPlusTheAnnotation(String name) throws Exception {
         var a = aiken(name);
         var julc = julc(name);
-        String line = " * " + JscV2.AIKEN_MARKER + " " + a.bindingSha256() + "\n";
-        assertTrue(a.lowered().java().contains(line), "the marker line");
-        assertEquals(julc.java(), a.lowered().java().replace(line, ""), "only the marker line differs from the JuLC lowering");
-        assertFalse(julc.java().contains(JscV2.AIKEN_MARKER), "a JuLC build's Java has no marker");
-        assertEquals(AikenBinding.sha256(a.bindingJson()), a.bindingSha256());
-        // The marker is in the Javadoc, before the class.
+        // ADR-0026 D3a (r9): three lines differ from the JuLC lowering: the annotation on the class, its import, and the
+        // Javadoc's line for readers.
+        String imp = "import org.julclang.state.api.OnchainBinding;\n";
+        String note = " * Built with the Aiken on-chain backend (ADR-0026 D3a): see its @OnchainBinding.\n";
+        String ann = "@OnchainBinding(backend = \"aiken\", sha256 = \"" + a.bindingSha256() + "\")\n";
         String java = a.lowered().java();
-        assertTrue(java.indexOf(line) < java.indexOf(" */\n") + 1 && java.indexOf(line) > java.indexOf("/**"));
+        assertTrue(java.contains(imp) && java.contains(note + " */\n" + ann), java);
+        assertEquals(julc.java(), java.replace(imp, "").replace(note, "").replace(ann, ""), "only those lines differ from the JuLC lowering");
+        assertFalse(julc.java().contains("OnchainBinding"), "a JuLC build's Java is not annotated");
+        assertEquals(AikenBinding.sha256(a.bindingJson()), a.bindingSha256());
+        assertTrue(a.bindingSha256().matches("[0-9a-f]{64}"));
         assertEquals(julc.abiJson(), a.lowered().abiJson());
         assertEquals(julc.irJson(), a.lowered().irJson());
         assertEquals(julc.messages(), a.lowered().messages());
@@ -566,6 +569,90 @@ class JscV2AikenEmitterTest {
                 }
                 """, "S.jsc");
         assertTrue(a.transitionsAk().contains("State { owner: state.owner, xs: ys }"), a.transitionsAk());
+    }
+
+    @Test
+    void aMatchBindingAValue_isComputedWhereItIsWritten_notInsideContainsPredicate() {
+        // Review r10 on #238 (Codex C30): the pattern's from_wire can fail, so the whole match is bound and forced at its
+        // expression position, before list.any, which would never run its predicate on an empty list. JuLC evaluates
+        // contains's argument (with the bound field's ValueAdapter.fromWire) before the call.
+        var a = JscV2.lowerAiken(JscV2AikenRawDataTest.MATCHBOX, "MatchBox.jsc");
+        String ak = a.transitionsAk();
+        var bind = java.util.regex.Pattern.compile("let (j__v\\d+) = when state\\.t is \\{").matcher(ak);
+        assertTrue(bind.find(), "the match is bound by a let\n" + ak);
+        String v = bind.group(1);
+        int forced = ak.indexOf("expect j__seq(" + v + ")", bind.end());
+        int any = ak.indexOf("list.any(", bind.end());
+        assertTrue(forced > 0 && any > forced, "forced before list.any\n" + ak);
+        assertTrue(ak.substring(any, ak.indexOf('\n', any + 1) < 0 ? ak.length() : ak.length()).contains(v), "list.any compares the bound match\n" + ak);
+        assertFalse(ak.substring(any).contains("from_wire(j__wire"), "no pattern conversion left inside the predicate\n" + ak);
+    }
+
+    /**
+     * Review r10 on #238 (C30), over every generated transition module: a pattern's conversion ({@code let v =
+     * jvalue.from_wire(j__wireN)}) sits in a match that is computed where it is written. Walking out from each conversion,
+     * every enclosing {@code when} up to the nearest fn or lambda starts its line or is bound there ({@code let x = when},
+     * {@code expect when}); a {@code when} in the middle of a line (an argument, a predicate's comparison) is the shape
+     * C30 found. Returns the offending conversions; {@code counted[0]} gets the number checked.
+     */
+    static List<String> unforcedPatternConversions(String ak, int[] counted) {
+        String[] lines = ak.split("\n", -1);
+        var out = new java.util.ArrayList<String>();
+        var conversion = java.util.regex.Pattern.compile("^\\s*let \\S+ = jvalue\\.from_wire\\(j__wire\\d+\\)$");
+        var placed = java.util.regex.Pattern.compile("^(when |expect when |let [^=]+ = when |.* -> when ).*");
+        for (int i = 0; i < lines.length; i++) {
+            if (!conversion.matcher(lines[i]).matches()) continue;
+            counted[0]++;
+            int indent = indent(lines[i]);
+            for (int j = i - 1; j >= 0 && indent > 0; j--) {
+                if (lines[j].isBlank() || indent(lines[j]) >= indent) continue;
+                indent = indent(lines[j]);
+                String o = lines[j].strip();
+                if (o.contains("when ") && !placed.matcher(o).matches()) {
+                    out.add("line " + (i + 1) + " in a match placed mid-line at line " + (j + 1) + ": " + o);
+                    break;
+                }
+                if (o.contains("fn(") || o.startsWith("pub fn ") || o.startsWith("fn ")) break;
+            }
+        }
+        return out;
+    }
+
+    private static int indent(String line) {
+        int n = 0;
+        while (n < line.length() && line.charAt(n) == ' ') n++;
+        return n;
+    }
+
+    @Test
+    void everyPatternConversion_isInAMatchComputedWhereItIsWritten() throws Exception {
+        // The check finds C30's shape (the r10 emission of MatchBox, as Codex quoted it).
+        String r10 = """
+                pub fn pick(state: State) -> State {
+                  let j__v3 = list.any(state.xs, fn(j__x2) { eq__ticket(j__x2, when state.t is {
+                    Pack { v: j__wire1 } -> {
+                      let v = jvalue.from_wire(j__wire1)
+                      expect j__seq(v)
+                      Pack { v: jvalue.to_wire(v) }
+                    }
+                    Blank -> Blank
+                  }) })
+                  expect j__seq(j__v3)
+                  state
+                }
+                """;
+        assertEquals(1, unforcedPatternConversions(r10, new int[1]).size());
+        // Every example the backend builds, MatchBox, and the random M2 programs.
+        var modules = new java.util.LinkedHashMap<String, String>();
+        for (String name : built()) modules.put(name, aiken(name).transitionsAk());
+        modules.put("MatchBox", JscV2.lowerAiken(JscV2AikenRawDataTest.MATCHBOX, "MatchBox.jsc").transitionsAk());
+        long seed = 20261220L + 2000;
+        for (int i = 0; i < 60; i++) modules.put("H" + i, JscV2.lowerAiken(RandomJsc.programM2(seed + i, i), "H" + i + ".jsc").transitionsAk());
+        int[] counted = new int[1];
+        var problems = new java.util.ArrayList<String>();
+        modules.forEach((n, ak) -> unforcedPatternConversions(ak, counted).forEach(x -> problems.add(n + ": " + x)));
+        assertEquals(List.of(), problems);
+        assertTrue(counted[0] >= 1, "MatchBox's conversion was checked");
     }
 
     @Test
