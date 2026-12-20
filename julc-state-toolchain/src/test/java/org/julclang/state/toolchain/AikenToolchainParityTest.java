@@ -71,21 +71,22 @@ class AikenToolchainParityTest {
         long jsc = files.keySet().stream().filter(f -> f.endsWith(".jsc")).count();
         assertTrue(jsc >= 9, files.keySet().toString());
 
-        // The producer's trace level (review C6 on #242): every build record of examples:dsl-aiken names the one it was
-        // built at, which must be the one aikenLegTest forwards (-Pjoust.traces), and phase one is asked for it.
+        // The producer's build (review C6 on #242; #230 round 4, D7): every build record of examples:dsl-aiken names compact,
+        // the level of every JOUST build; traced or not is the flag aikenLegTest forwards (-Pjoust.traces), which phase one
+        // is given, and which the script hashes compared below tell apart (the traced validator names its checks).
         var levels = new TreeSet<String>();
         try (Stream<Path> s = Files.list(gradle.resolve("META-INF/joust/onchain"))) {
             for (Path p : s.filter(f -> f.toString().endsWith(".json")).toList()) levels.add(BuildRecord.parse(Files.readString(p)).traceLevel());
         }
-        assertEquals(1, levels.size(), "examples:dsl-aiken's build records name one trace level: " + levels);
-        boolean traces = !levels.first().equals(org.julclang.state.aiken.AikenCompiler.TraceLevel.SILENT.flag());
+        assertEquals(java.util.Set.of(org.julclang.state.aiken.AikenCompiler.TraceLevel.COMPACT.flag()), levels,
+                "examples:dsl-aiken's build records name the compact level");
         String forwarded = System.getProperty("joust.aiken.traces");
-        assertNotNull(forwarded, "aikenLegTest forwards the producer's trace level (joust.aiken.traces)");
-        assertEquals(Boolean.parseBoolean(forwarded), traces, "the build records' trace level " + levels.first() + " and the forwarded"
-                + " joust.aiken.traces=" + forwarded);
+        assertNotNull(forwarded, "aikenLegTest forwards the producer's trace flag (joust.aiken.traces)");
+        boolean traces = Boolean.parseBoolean(forwarded);
 
         // Phase one: everything but the scripts.
         AikenToolchain.Built built = AikenToolchain.build(files, traces ? Map.of("joust.traces", "true") : Map.of());
+        assertEquals(traces, built.traces());
         assertEquals(levels.first(), built.traceLevel().flag());
         assertTrue(built.ok(), built.result().diagnostics().toString());
         assertEquals(jsc, built.pending().size(), "every .jsc contract waits for its Aiken script");
