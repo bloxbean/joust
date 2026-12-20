@@ -57,7 +57,10 @@ final class Scenarios {
             }
         }
         if (selectors.isEmpty()) throw new IllegalStateException("no scenario methods for " + contracts);
-        LauncherDiscoveryRequest request = LauncherDiscoveryRequestBuilder.request().selectors(selectors).build();
+        // Timeouts off for the nested run (#234 review D13): its tests then run on the calling thread, where a mutation run's
+        // AikenLegs.MUTANT is set (the build's default timeout would run each in a separate thread).
+        LauncherDiscoveryRequest request = LauncherDiscoveryRequestBuilder.request().selectors(selectors)
+                .configurationParameter("junit.jupiter.execution.timeout.mode", "disabled").build();
         var summary = new SummaryGeneratingListener();
         PrintStream out = System.out;
         if (quiet) System.setOut(new PrintStream(OutputStream.nullOutputStream()));
