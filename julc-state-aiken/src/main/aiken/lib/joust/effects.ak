@@ -19,10 +19,10 @@ use aiken/collection/pairs
 use cardano/address.{Script}
 use cardano/assets.{PolicyId}
 use cardano/transaction.{
-  Datum, InlineDatum, Input, Mint, Output, OutputReference, Spend, Transaction,
+  InlineDatum, Input, Mint, Output, OutputReference, Spend, Transaction,
   Withdraw,
 }
-use joust/funds.{Deposit, DepositClaim, Send}
+use joust/funds.{Deposit, DepositClaim, Funds, Send}
 use joust/instance
 use joust/value.{Value}
 
@@ -108,6 +108,27 @@ pub fn held_of(v: Value, policy: ByteArray, id: ByteArray) -> Value {
     0,
     value.insert_coin_unchecked(#"", #"", 0, v),
   )
+}
+
+/// A transition's `Funds` in a spend: what it was offered, what the instance holds (`held_of` the own input's ledger
+/// value `in_value`) and the deposits claimed on its output. One shared builder for every arm (a record literal in each
+/// arm costs its fields' construction each time).
+///
+/// JuLC twin: ValidatorGenerator's `fundsLocal(..)` (`new Funds(policy, id, received, heldOf(inValue, policy, id), ..)`).
+pub fn funds_of(
+  policy: ByteArray,
+  id: ByteArray,
+  received: Value,
+  in_value: Value,
+  deposits: List<DepositClaim>,
+) -> Funds {
+  Funds {
+    policy,
+    self: id,
+    received,
+    held: held_of(in_value, policy, id),
+    deposits,
+  }
 }
 
 /// The ledger value `v` is exactly `expected`, compared as data (a ledger value is canonical).
@@ -296,16 +317,32 @@ fn ledger_covers(o: assets.Value, v: Value) -> Bool {
   value.value_contains_unchecked(ledger(o), v)
 }
 
-/// A JOUST payout or refund tag: the reference `ref`, or a refund naming it, as an inline datum (I30).
+/// A JOUST payout or refund tag: the reference `ref`, or a refund naming it, as an inline datum (I30). Read as JuLC's
+/// `isTag` switch reads the datum (review r7 on #238, C21): constructor 2 (inline) compares its field; 0 (none) is not a
+/// tag, its fields unread; 1 (hash) has its hash decoded as bytes (the switch binds it) and is not a tag; any other
+/// constructor fails.
 ///
 /// JuLC twin: ValidatorGenerator's `isTag(d, ref)`.
-fn is_tag(d: Datum, ref: OutputReference) -> Bool {
-  when d is {
-    InlineDatum(x) -> {
-      let r: Data = ref
-      x == r || x == builtin.constr_data(0, [r])
-    }
-    _ -> False
+fn is_tag(d: Data, ref: Data) -> Bool {
+  let Pair(t, fs) = builtin.un_constr_data(d)
+  if t == 2 {
+    let x = builtin.head_list(fs)
+    x == ref || x == builtin.constr_data(0, [ref])
+  } else if t == 0 {
+    False
+  } else if t == 1 {
+    expect
+      builtin.choose_data(
+        builtin.head_list(fs),
+        False,
+        False,
+        False,
+        False,
+        True,
+      )
+    False
+  } else {
+    fail
   }
 }
 
@@ -314,25 +351,37 @@ fn is_tag(d: Datum, ref: OutputReference) -> Bool {
 ///
 /// JuLC twin: ValidatorGenerator's `sendMatches(tx, o, s, policy)`.
 ///
-/// Read as JuLC reads it (#238 r7): the reference script by its constructor only (`isEmpty`), and `isScriptAddress` as a
-/// local, strictly, its switch dispatching on the credential's tag and decoding the hash (another constructor fails).
+/// Read as JuLC reads it (#238 r7, r8 C21): its four locals computed strictly, in its order (`shape`, `covers`,
+/// `script`, `fresh`), before the conjunction; the reference script by its constructor only (`isEmpty`);
+/// `isScriptAddress` dispatching on the credential's tag and decoding the hash (another constructor fails); and the
+/// freshness loop visiting every input (a strict fold: an input after a disqualifying one is still read), each input's
+/// condition short-circuiting as JuLC's `(script && sameCredential) || isTag(..)` does.
 fn send_matches(self: Transaction, o: Output, s: Send, folded: Value) -> Bool {
   let shape = o.address == s.to && o.datum == s.datum && instance.has_no_reference_script(
     o,
   )
+  expect seq_bool(shape)
   let covers = ledger_covers(o.value, folded)
   expect seq_bool(covers)
   let script = instance.credential_tag(o.address.payment_credential) == 1
   expect seq_bool(script)
-  let fresh = list.all(
+  let datum: Data = o.datum
+  let fresh = list.foldl(
     self.inputs,
-    fn(i) {
-      !(script && i.output.address.payment_credential == o.address.payment_credential || is_tag(
-        o.datum,
+    True,
+    fn(i, acc) {
+      let hit = script && i.output.address.payment_credential == o.address.payment_credential || is_tag(
+        datum,
         i.output_reference,
-      ))
+      )
+      if hit {
+        False
+      } else {
+        acc
+      }
     },
   )
+  expect seq_bool(fresh)
   shape && covers && fresh
 }
 

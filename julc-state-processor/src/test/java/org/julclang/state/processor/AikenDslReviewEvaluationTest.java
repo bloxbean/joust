@@ -355,6 +355,29 @@ class AikenDslReviewEvaluationTest {
     }
 
     @Test
+    void quorums_paramsThatCannotBeRead_failBeforeTheConjunction() {
+        // Review r8: the I8 exception the PR body listed (malformed params at create) is gone. JuLC computes every check
+        // of its create as a local; its init checks the params it is made under, reading every key (C19); so params it
+        // cannot read fail the create, untraced (or at the init's #params: check), whatever was False before. Aiken's
+        // create now forces every check at its position (C20) and its params check reads what JuLC's reads (C19).
+        PlutusData shortKey = b(AikenEvaluationOrderTest.fill(27, 0x11));
+        EvalResult j = same("Quorums", PlutusData.constr(0, PlutusData.list(shortKey, i(5)), i(1), i(2)), createQuorums(1, 2), false);
+        assertEquals(List.of("#params:mint0.0"), j.traces());
+        for (PlutusData p : List.of(
+                PlutusData.constr(0, PlutusData.list(b(K2), b(K1), i(5)), i(1), i(2)),   // misordered, then unreadable
+                PlutusData.constr(0, PlutusData.list(b(K1), i(5)), i(1), i(2)),
+                PlutusData.constr(0, keys(K1, K2), b(K1), i(2)),                        // a threshold that is not an integer
+                PlutusData.constr(0, keys(K1, K2), i(1), b(K1)),
+                PlutusData.constr(0, keys(K2, K1), b(K1), i(2)),
+                PlutusData.constr(0, keys(K1, K2), i(3), b(K1)))) {                     // behind an unreachable threshold
+            assertEquals(List.of(), same("Quorums", p, createQuorums(1, 2), false).traces(), p.toString());
+        }
+        // Controls: readable params, False alone, are traced alike.
+        refused("Quorums", PlutusData.constr(0, PlutusData.list(shortKey, b(K2)), i(1), i(2)), createQuorums(1, 2), null);
+        refused("Quorums", PlutusData.constr(0, keys(K2, K1), i(1), i(2)), createQuorums(1, 2), "create: paramsQuorum_0");
+    }
+
+    @Test
     void quorums_aContinuingStateWithAnUnreachableSecondThreshold_isRefusedAlike() {
         PlutusData before = quorumState(1, 2, 0);
         for (long h : new long[]{1, 2, 3}) {

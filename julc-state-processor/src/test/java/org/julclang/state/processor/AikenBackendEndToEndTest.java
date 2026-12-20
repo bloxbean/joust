@@ -238,10 +238,14 @@ class AikenBackendEndToEndTest {
         Built b = build(true);
         assertTrue(b.result().success(), b.result().errors().toString());
         String ak = Files.readString(b.project().resolve("validators/counter2.ak"));
-        // A check that cannot fail sits in the conjunction as it is; one that can (an inline datum read) is forced first.
-        assertTrue(ak.contains("debug.check(instance.seed_consumed(self.inputs, seed), @\"create: seedSpent\")"), ak);
-        assertTrue(ak.contains("let ok__1 = instance.inline_datum(output) == initial_data\n        expect j__bool(ok__1)\n"), ak);
-        assertTrue(ak.contains("debug.check(ok__1, @\"create: datumOk\")"), ak);
+        // Every check of the create is a local JuLC computes in order (review r7 on #238, C20; m1c's Arm.conj): bound and
+        // forced at its position, then traced in the conjunction.
+        assertTrue(ak.contains("let ok__1 = instance.seed_consumed(self.inputs, seed)\n        expect j__bool(ok__1)\n"), ak);
+        assertTrue(ak.contains("debug.check(ok__1, @\"create: seedSpent\")"), ak);
+        var datum = java.util.regex.Pattern.compile("let (ok__\\d+) = instance\\.inline_datum\\(output\\) == initial_data\n        expect j__bool\\(\\1\\)\n")
+                .matcher(ak);
+        assertTrue(datum.find(), ak);
+        assertTrue(ak.contains("debug.check(" + datum.group(1) + ", @\"create: datumOk\")"), ak);
         assertTrue(ak.contains("@\"Reset: signed_owner\""), ak);
         assertTrue(ak.contains("@\"Close: paid\""), ak);
         var record = BuildRecord.parse(Files.readString(b.result().out().resolve(BuildRecord.resourcePath("t.aiken", "Counter2"))));

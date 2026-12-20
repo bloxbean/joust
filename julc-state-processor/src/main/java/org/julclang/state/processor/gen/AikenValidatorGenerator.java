@@ -966,7 +966,7 @@ public final class AikenValidatorGenerator {
                     case "accepted" -> {
                         if (!init.resultAccepted() || !offers) throw noTwin(CREATE, id);
                         a.bind("accepted_v", "Value", "effects.method_value(result.accepted, policy, 1)");
-                        a.conj(ch, "value.data(accepted_v) == value.data(offered_in)", false);
+                        a.conj(ch, "value.data(accepted_v) == value.data(offered_in)", true);
                         continue;
                     }
                     case "datum" -> {
@@ -989,7 +989,7 @@ public final class AikenValidatorGenerator {
                             // F24: JuLC computes `expected` as a statement before its conjunction, and insertCoin fails at
                             // |quantity| >= 2^127 (ctx.received is the redeemer's): bound and forced here, at its record position.
                             a.bind("expected__", "Value", "value.insert_coin_unchecked(policy, id, 1, " + in + ")");
-                            a.conjLast(ch, "effects.holds_exactly(output.value, expected__)", false);
+                            a.conjLast(ch, "effects.holds_exactly(output.value, expected__)", true);
                             continue;
                         }
                         if (id.equals("true") || id.startsWith("exactValue:")) throw noTwin(CREATE, id);
@@ -1059,7 +1059,11 @@ public final class AikenValidatorGenerator {
                     }
                 }
             }
-            if (twin != null) a.conj(ch, twin, strict);
+            // JuLC's create computes every check as a local, in its recorded order, before its conjunction (seedSpent,
+            // mintOk, shapeOk, ctxOk, the initializer, datumOk, valueOk, ...): every conjunct is bound and forced at its
+            // position (I8; m1c's Arm.conj; review r7 on #238 C20: a shape that cannot be read fails before the
+            // initializer, untraced, as JuLC's does).
+            if (twin != null) a.conj(ch, twin, true);
         }
         return "CreateInstance { " + String.join(", ", pattern) + " } -> {\n" + indent(a.body(), 2) + "}\n";
     }
@@ -1239,7 +1243,11 @@ public final class AikenValidatorGenerator {
             } else {
                 throw noTwin(armName, id);
             }
-            if (twin != null) a.conj(ch, twin, strict);
+            // JuLC's arm computes every check as a local, in its recorded order (signatures, bounds, ctxOk, the
+            // transition, continues, allocated, burned, paid, ...), then returns their conjunction: every conjunct is
+            // bound and forced at its position (I8, as m1c's Arm.conj does; review r7 on #238, Fable V15: a check that
+            // fails rather than answering False, such as paid on an unreadable credential, fails untraced, as JuLC's).
+            if (twin != null) a.conj(ch, twin, true);
         }
         return new SpendArm(ctor(t), pattern.isEmpty() ? null : String.join(", ", pattern), a.body());
     }
@@ -1280,10 +1288,11 @@ public final class AikenValidatorGenerator {
                 twin = ctxValid(id, t.hasCtx());
                 if (twin == null) throw noTwin(armName, id);
             } else if (id.equals("run:" + t.method())) {
-                a.stmts.add("let in_value = effects.ledger(own.output.value)");
+                // JuLC's `inValue = unValueData(..)` is a statement before the transition: decoded (and forced) here.
+                a.bind("in_value", null, "effects.ledger(own.output.value)");
                 if (t.hasFunds()) {
-                    a.stmts.add("let funds = Funds { policy: policy, self: id, received: " + (offers ? "offered_in" : "value.none()")
-                            + ", held: effects.held_of(in_value, policy, id), deposits: " + (receiving ? "deposits_in" : "[]") + " }");
+                    a.stmts.add("let funds = effects.funds_of(policy, id, " + (offers ? "offered_in" : "value.none()") + ", in_value, "
+                            + (receiving ? "deposits_in" : "[]") + ")");
                 }
                 String call = call(t, "current");
                 switch (t.returns()) {
@@ -1328,7 +1337,9 @@ public final class AikenValidatorGenerator {
             } else {
                 throw noTwin(armName, id);
             }
-            if (twin != null) a.conj(ch, twin, strict);
+            // Every check a local computed in its recorded order, as in the plain arm (Fable V15), except the settlement:
+            // JuLC calls `settle(..)` inside its returned conjunction, so it runs only when every check before it holds.
+            if (twin != null) a.conj(ch, twin, !id.startsWith("settle:"));
         }
         return new SpendArm(ctor(t), pattern.isEmpty() ? null : String.join(", ", pattern), a.body());
     }
@@ -1435,6 +1446,7 @@ public final class AikenValidatorGenerator {
         body.add(forceBool("value_ok"));
         checks.add(new String[]{"value_ok", "valueOk"});
         body.add("let paid = payouts == [] || payout.paid(self.outputs, own.output_reference, payouts)");
+        body.add(forceBool("paid"));
         checks.add(new String[]{"paid", "paid"});
         if (sends) {
             body.add("let sent = effects.sends_claimed(self, own.output_reference, sends, sent_each, " + k("output_verifier") + ")");
@@ -1444,6 +1456,7 @@ public final class AikenValidatorGenerator {
         if (mints) {
             body.add("let minted = !mints || effects.mint_matches(self, policy, own.output_reference, mint_v, destroy, id, "
                     + lifecycleTag("ByAction") + ")");
+            body.add(forceBool("minted"));
             checks.add(new String[]{"minted", "minted"});
         }
         if (deposits) {
