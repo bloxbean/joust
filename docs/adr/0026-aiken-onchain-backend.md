@@ -20,7 +20,7 @@ translation that drops or weakens one of the validator's checks loses funds, and
 the Java lowering). The design therefore makes the existing JuLC validator the **specification** of the Aiken one,
 recorded check by check and consumed as a set (D3a), refuses what is not ported through allow-lists (D9), and puts the
 Aiken validator under every existing differential and attack test as a new leg with verdict equality and a
-no-surviving-mutant rule (D10).
+no-unexplained-mutant rule (D10).
 
 ## 1. Context
 
@@ -482,7 +482,7 @@ the interpreter and both validators refuse).
 |---|---|---|---|
 | I1 | **Wire identity.** For every type of a contract, the Aiken validator decodes and produces exactly the Plutus data the Java lowering, the runtime and the JS codec use (ADR-0018 D5, the ABI manifest) | D2, D3 | the static blueprint-vs-description check over every type; every leg runs the generated client's data |
 | I2 | **Acceptance parity.** On well-typed data (every scenario, attack, differential and fuzz vector), the Aiken validator's verdict equals the JuLC validator's and the interpreters'. On arbitrary data, the Aiken validator accepts only what the JuLC validator accepts | D3, D10, D12 | verdict equality in `examples:dsl-aiken`, the Aiken leg of `FourWay`/`FiveWayFuzzTest`; ill-typed fuzz vectors |
-| I3 | **Check-list parity.** The checks the Aiken validator emits per arm equal, as a set, the checks `ValidatorGenerator` records for that arm; an identifier with no Aiken twin fails the build (no silent drop) | D3a, D9 | set equality over every example and fuzzed contract; the component-classification test; no surviving mutant |
+| I3 | **Check-list parity.** The checks the Aiken validator emits per arm equal, as a set, the checks `ValidatorGenerator` records for that arm; an identifier with no Aiken twin fails the build (no silent drop) | D3a, D9 | set equality over every example and fuzzed contract; the component-classification test; no unexplained surviving mutant (D10) |
 | I4 | **Pinned and reproducible.** The build makes no network access; it runs only the pinned compiler with the vendored stdlib (tree-hash-checked), with `--deny` and the trace level recorded; equal inputs give equal script hashes on any machine | D5 | a clean-directory build twice compared; an offline build test; recorded fixture hashes |
 | I5 | **One script per contract.** Under `aiken`, the runtime class path and the toolchain output hold exactly one script per `.jsc` contract, the Aiken one, in JuLC's hand-off schema; JuLC's validator for it is neither compiled nor shipped | D3, D6 | `checkPlutusResources`; a test that loads the script through `ValidatorScripts` and compares with `plutus.json`, for a contract with and without `@Params` (loaded with and without params) |
 | I6 | **Off-chain unchanged.** For the same `.jsc`, the clients, the description (except `x-joust.onchain`), the ABI and the transition programs are identical under both backends; description consumers ignore the build record | D2, D6 | a build comparison test over the examples; a consumer test |
