@@ -4,17 +4,13 @@ import org.julclang.state.aiken.AikenBuild;
 import org.julclang.state.aiken.AikenCompiler;
 import org.julclang.state.aiken.AikenException;
 import org.julclang.state.aiken.AikenProject;
-import org.julclang.state.aiken.BuildRecord;
-import org.julclang.state.aiken.ScriptHandOff;
 import org.julclang.state.processor.gen.AikenBindingReader;
 import org.julclang.state.processor.gen.AikenValidatorGenerator;
-import org.julclang.state.processor.gen.AikenWireCheck;
 import org.julclang.state.processor.gen.ValidatorGenerator;
 import org.julclang.state.processor.ir.ContractIR;
 
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.Element;
-import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.TypeElement;
 import javax.tools.Diagnostic;
 import javax.tools.StandardLocation;
@@ -77,13 +73,8 @@ final class AikenBackend {
 
     private static final Pattern MARKER = Pattern.compile(Pattern.quote(AIKEN_MARKER) + "\\s*([0-9a-fA-F]*)");
 
-    /** A contract to build in the last round. */
-    private record Queued(ContractIR ir, TypeElement origin, AikenBindingReader.Binding binding, Map<String, byte[]> libFiles,
-                          AikenValidatorGenerator.Output validator, String description) {
-        String holder() {
-            return ir.packageName().isEmpty() ? ir.validatorName() : ir.packageName() + "." + ir.validatorName();
-        }
-    }
+    /** A contract to build in the last round: prepared ({@link AikenContracts#prepare}), and where to report. */
+    private record Queued(AikenContracts.Prepared prepared, TypeElement origin) {}
 
     private final ProcessingEnvironment env;
     private final String onchain;
@@ -167,7 +158,7 @@ final class AikenBackend {
      * Prepares the marked contract {@code ir}: compiler, binding, classification, the Aiken validator and the check-list
      * parity. Reports every refusal at {@code type}; returns whether it was queued for the last round.
      */
-    boolean prepare(ContractIR ir, TypeElement type, String description) {
+    boolean prepare(ContractIR ir, TypeElement type, JoustGenerators.Generated generated) {
         boolean ok = true;
         if ("julc".equals(onchain)) {
             error(type, BINDING, fqcn(ir) + " was generated for the Aiken backend (its Javadoc has the Aiken marker), but this build"
@@ -191,21 +182,9 @@ final class AikenBackend {
             ok = false;
         }
         if (binding == null) return false;
-        AikenValidatorGenerator.Output out;
+        AikenContracts.Prepared prepared;
         try {
-            // An unsupported feature is the user's diagnostic (JSC1400), before the binding is compared with the State IR.
-            AikenValidatorGenerator.classify(ir);
-            AikenBindingReader.verify(binding, ir);
-            var foreign = new java.util.HashMap<String, TypeElement>();
-            for (var f : binding.foreign()) {
-                TypeElement fe = env.getElementUtils().getTypeElement(f.fqcn());
-                if (fe != null && fe.getSimpleName().contentEquals(f.contract())) foreign.put(f.contract(), fe);
-            }
-            AikenBindingReader.verifyFields(binding, ir, java -> {
-                String head = java.contains(".") ? java.substring(0, java.indexOf('.')) : java;
-                return components(foreign.getOrDefault(head, type), java);
-            });
-            out = AikenValidatorGenerator.generate(ir, binding, ValidatorGenerator.recorded(ir), traces);
+            prepared = AikenContracts.prepare(ir, type, env.getElementUtils(), generated, binding, libs == null ? Map.of() : libs, traces);
         } catch (AikenException e) {
             error(type, e.code(), message(e));
             return false;
@@ -214,36 +193,16 @@ final class AikenBackend {
             failed = true;
             return false;
         }
-        TypeElement other = validatorNames.putIfAbsent(out.name(), type);
+        String name = prepared.validator().name();
+        TypeElement other = validatorNames.putIfAbsent(name, type);
         if (other != null && other != type) {
-            error(type, AikenValidatorGenerator.UNSUPPORTED, "two contracts of this build have the Aiken validator name " + out.name()
+            error(type, AikenValidatorGenerator.UNSUPPORTED, "two contracts of this build have the Aiken validator name " + name
                     + " (" + other.getQualifiedName() + " and " + type.getQualifiedName() + "); rename one, or build with onchain = julc");
             return false;
         }
         if (!ok) return false;
-        queue.add(new Queued(ir, type, binding, libs, out, description));
+        queue.add(new Queued(prepared, type));
         return true;
-    }
-
-    /**
-     * The record components, in order, of the Java type {@code java} ({@code Pledges.Share}: a member of the contract
-     * {@code type}, by simple names), or null when it is not a record of the contract. A foreign type ({@code Feed.State}
-     * of an imported contract, binding {@code foreign}) is looked up in that contract's type.
-     */
-    private static List<String> components(TypeElement type, String java) {
-        String[] parts = java.split("\\.");
-        if (parts.length < 2 || !parts[0].equals(type.getSimpleName().toString())) return null;
-        Element cur = type;
-        for (int i = 1; i < parts.length; i++) {
-            Element next = null;
-            for (Element e : cur.getEnclosedElements()) {
-                if (e instanceof TypeElement te && te.getSimpleName().contentEquals(parts[i])) next = te;
-            }
-            if (next == null) return null;
-            cur = next;
-        }
-        if (cur.getKind() != ElementKind.RECORD) return null;
-        return Records.components((TypeElement) cur).stream().map(rc -> rc.getSimpleName().toString()).toList();
     }
 
     /** The pinned compiler, located once; null after reporting why not (JSC1401). */
@@ -275,16 +234,7 @@ final class AikenBackend {
         } catch (IOException e) {
             throw new AikenException(BINDING, "no binding file for " + fqcn(ir) + " (" + file + "); run generateJsc with onchain = aiken");
         }
-        String actual = AikenBindingReader.sha256(bytes);
-        if (!actual.equals(sha)) {
-            throw new AikenException(BINDING, "the binding file " + file + " (sha256 " + actual + ") is not the one the generated Java of "
-                    + fqcn(ir) + " was written with (" + sha + "): stale output of an earlier generateJsc; regenerate");
-        }
-        try {
-            return AikenBindingReader.parse(bytes);
-        } catch (IllegalArgumentException e) {
-            throw new AikenException(BINDING, "the binding file " + file + ": " + e.getMessage());
-        }
+        return AikenContracts.binding(bytes, sha, fqcn(ir), file.toString());
     }
 
     /** The dsl-emitted modules of {@code b}, checked against the hashes the binding records. */
@@ -298,12 +248,7 @@ final class AikenBackend {
             } catch (IOException e) {
                 throw new AikenException(BINDING, "no Aiken module " + file + " for " + b.contract() + "; run generateJsc with onchain = aiken");
             }
-            String want = b.files().get(p.substring(p.lastIndexOf('/') + 1));
-            // Both hashes are required (the reader refuses a binding without them; review C4): never skip the comparison.
-            if (want == null || !want.equals(AikenBindingReader.sha256(bytes))) {
-                throw new AikenException(BINDING, "the Aiken module " + file + " is not the one the binding of " + b.contract()
-                        + " was written with: stale output; regenerate");
-            }
+            AikenContracts.checkModule(b, p, bytes, file.toString());
             out.put(p, bytes);
         }
         return out;
@@ -320,27 +265,17 @@ final class AikenBackend {
         Path dir = null;
         boolean ok = false;
         try {
-            var builder = AikenProject.builder("joust/contracts");
-            for (Queued q : queue) {
-                builder.files(q.libFiles());
-                builder.file(q.validator().path(), q.validator().source());
-            }
-            AikenProject project = builder.build();
+            AikenProject project = AikenContracts.project(queue.stream().map(Queued::prepared).toList());
             dir = projectDir();
             if (dir == null) return;
             var level = traces ? AikenCompiler.TraceLevel.COMPACT : AikenCompiler.TraceLevel.SILENT;
-            Queued first = queue.get(0);
+            AikenContracts.Prepared first = queue.get(0).prepared();
             AikenBuild.Result r = AikenBuild.build(compiler, project, dir, first.validator().blueprintName(), first.holder(), level);
             for (Queued q : queue) {
                 at = q.origin();
-                var v = r.blueprint().validator(q.validator().blueprintName());
-                var handOff = ScriptHandOff.of(q.holder(), v);
-                var rec = r.record();
-                var record = new BuildRecord(rec.compilerVersion(), rec.compilerSha256(), rec.stdlibVersion(), rec.stdlibTreeHash(),
-                        rec.joustVersion(), rec.supportTreeHash(), rec.traceLevel(), v.hash());
+                AikenContracts.Attached attached;
                 try {
-                    AikenWireCheck.check(r.blueprint(), q.validator().blueprintName(), q.description(), q.binding(),
-                            q.validator().lifecycle(), q.validator().calls());
+                    attached = AikenContracts.attach(q.prepared(), r.blueprint(), r.record());
                 } catch (AikenException e) {
                     error(q.origin(), e.code(), message(e) + " (project kept in " + dir + ")");
                     continue;
@@ -350,8 +285,7 @@ final class AikenBackend {
                     env.getMessager().printMessage(Diagnostic.Kind.ERROR, e.getMessage() + " (project kept in " + dir + ")", q.origin());
                     continue;
                 }
-                for (String p : handOff.resourcePaths()) resource(p, handOff.json(), q.origin());
-                resource(BuildRecord.resourcePath(q.ir().packageName(), q.ir().name()), record.json(), q.origin());
+                attached.resources().forEach((p, text) -> resource(p, text, q.origin()));
             }
             ok = !failed;
         } catch (AikenException e) {

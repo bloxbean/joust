@@ -53,8 +53,11 @@ public final class JscMain {
         return lowered(org.julclang.state.dsl.v2.JscV2.lower(source, fileName, id, modules, javaLibraries), fileName);
     }
 
-    /** {@link JscMain.Lowered} of the dsl's lowering (as {@link #lowerWithWarnings} returns it). */
-    static Lowered lowered(org.julclang.state.dsl.v2.JscV2.Lowered r, String fileName) {
+    /**
+     * {@link JscMain.Lowered} of the dsl's lowering (as {@link #lowerWithWarnings} returns it); public for the toolchain's
+     * Aiken phase, which lowers with {@code JscV2.lowerAiken} (ADR-0026 D6).
+     */
+    public static Lowered lowered(org.julclang.state.dsl.v2.JscV2.Lowered r, String fileName) {
         return new Lowered(r.java(), r.diagnostics().stream().map(w -> new Warning(w.line(), w.col(), w.code(), w.message())).toList(),
                 fileName, r.sourceMapJson(), r.abiJson(), r.irJson(), r.libraries());
     }

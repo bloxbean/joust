@@ -6,6 +6,8 @@ sourceSets.test.java.srcDir rootProject.file('julc-state-dsl/src/testShared/java
 dependencies {
     implementation project(':julc-state-processor')
     implementation project(':julc-state-dsl')
+    // ADR-0026 D6: AikenToolchain's two phases (JVM only; the Web Image aborts if any of it is reachable, Q5).
+    implementation project(':julc-state-aiken')
     implementation libs.julc.compiler
     implementation libs.julc.stdlib
     implementation libs.julc.cardano.client.lib            // JulcScriptAdapter: script CBOR and hash, as JuLC's processor
@@ -203,6 +205,16 @@ tasks.register('toolchainWasm', Exec) {
                 // The verifiers' compiled scripts, which the generators embed (MapVerifierInfo).
                 '-H:IncludeResources=META-INF/plutus/.*\\.plutus\\.json',
                 '-H:+UnlockExperimentalVMOptions', '-H:AbortOnTypeReachable=com.github.javaparser.*',
+                // ADR-0026 Q5: no Aiken backend in the engine (no Aiken compiler in a page): the image fails to build if any
+                // of it becomes reachable (Toolchain refuses joust.onchain=aiken; AikenToolchain is JVM only).
+                '-H:AbortOnTypeReachable=org.julclang.state.aiken.*',
+                '-H:AbortOnTypeReachable=org.julclang.state.toolchain.AikenToolchain',
+                '-H:AbortOnTypeReachable=org.julclang.state.processor.AikenContracts',
+                '-H:AbortOnTypeReachable=org.julclang.state.processor.AikenBackend',
+                '-H:AbortOnTypeReachable=org.julclang.state.processor.gen.AikenValidatorGenerator',
+                '-H:AbortOnTypeReachable=org.julclang.state.processor.gen.AikenWireCheck',
+                '-H:AbortOnTypeReachable=org.julclang.state.dsl.v2.AikenEmitter',
+                '-H:AbortOnTypeReachable=org.julclang.state.dsl.v2.AikenGate',
                 '-H:+ReportExceptionStackTraces', "-Djoust.version=${project.version}", "-Djulc.version=${libs.versions.julc.get()}",
                 '-o', new File(dir, 'joust-toolchain').absolutePath,
                 'org.julclang.state.toolchain.wasm.JoustToolchainWasm'
