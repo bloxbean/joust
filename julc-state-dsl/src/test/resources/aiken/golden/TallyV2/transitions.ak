@@ -32,10 +32,10 @@ pub fn migrate(params: Config, old: TallyV1_State, bonus: Int, ctx: Ctx) -> Stat
       check__tally_v1__state(old),
       fail @"#old:mint2.1",
     }
-  let params__until = j__int(params.until)
-  expect j__seq(params__until)
   let old__checked = dec__tally_v1__state(old, @"#old:mint2.1")
   expect j__seq(old__checked)
+  let params__until = j__int(params.until)
+  expect j__seq(params__until)
   // TallyV2.jsc:19:5
   expect or {
       ctx.caller == old.admin,
@@ -107,16 +107,6 @@ fn check__tally_v1__state(v: TallyV1_State) -> Bool {
 /// (generated) A Map<Bytes, Int> input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
 fn check__map__bytes__int(v: Pairs<ByteArray, Int>) -> Bool {
   jmap.keys_ok(v, fn(k) { builtin.length_of_bytearray(k) <= 64 })
-}
-
-/// (generated) An Int leaf decoded from data: its kind checked on the data, so that the check survives
-/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
-fn j__int(d: Data) -> Int {
-  if builtin.choose_data(d, False, False, False, True, False) {
-    builtin.un_i_data(d)
-  } else {
-    fail
-  }
 }
 
 /// (generated) Decodes a TallyV1.State checked input, failing with k on another shape (ADR-0018 D5).
@@ -223,6 +213,16 @@ fn dec_items__key(xs: List<Data>, k: String) -> List<ByteArray> {
       expect j__seq(v)
       [v, ..dec_items__key(rest, k)]
     }
+  }
+}
+
+/// (generated) An Int leaf decoded from data: its kind checked on the data, so that the check survives
+/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
+fn j__int(d: Data) -> Int {
+  if builtin.choose_data(d, False, False, False, True, False) {
+    builtin.un_i_data(d)
+  } else {
+    fail
   }
 }
 

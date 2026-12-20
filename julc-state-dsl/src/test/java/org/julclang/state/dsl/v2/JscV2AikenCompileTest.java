@@ -144,11 +144,12 @@ class JscV2AikenCompileTest {
         sources.putAll(m3Sources());
         for (int i = 0; i < 10; i++) sources.put("G" + i + ".jsc", RandomJsc.program(7 + i, i));
         for (int i = 0; i < 10; i++) sources.put("H" + i + ".jsc", RandomJsc.programM2(70 + i, i));
+        for (int i = 0; i < 6; i++) sources.putAll(RandomJsc.programM3(700 + i, 100 + i));
         int n = 0;
         for (var src : sources.entrySet()) {
-            var a = lowerAiken(src.getKey(), src.getValue());
+            var a = lowerAiken(src.getKey(), src.getValue(), sources);
             lowered.add(a);
-            Ir.Program p = checked(src.getKey(), src.getValue());
+            Ir.Program p = checked(src.getKey(), src.getValue(), sources);
             var emitted = AikenEmitter.emit(p);
             var gen = new Gen(p, new Random(1));
             var body = new StringBuilder("use ").append(a.modulePath()).append("/transitions as t\n\n").append(OPAQUE);
@@ -295,6 +296,15 @@ class JscV2AikenCompileTest {
 
     /** {@code text} (the file {@code name}) lowered for Aiken: an example with the examples' modules, else on its own. */
     static JscV2.AikenLowered lowerAiken(String name, String text) {
+        return lowerAiken(name, text, Map.of());
+    }
+
+    /**
+     * M3 (RandomJsc's M3 programs, whose files import each other): a source named by its module id ({@code t/gen3/…})
+     * is lowered under the modules of {@code sources} named so; any other as {@link #lowerAiken(String, String)} lowers it.
+     */
+    static JscV2.AikenLowered lowerAiken(String name, String text, Map<String, String> sources) {
+        if (name.contains("/")) return JscV2.lowerAiken(text, base(name), name, modulesOf(sources), JavaLibraries.NONE);
         String id = Examples.DIR + name;
         if (text.equals(Examples.files().get(id))) return JscV2.lowerAiken(text, name, id, Examples.modules(), JavaLibraries.NONE);
         return JscV2.lowerAiken(text, name);
@@ -302,9 +312,27 @@ class JscV2AikenCompileTest {
 
     /** {@code text} (the file {@code name}) checked, as {@link #lowerAiken(String, String)} lowers it. */
     static Ir.Program checked(String name, String text) {
+        return checked(name, text, Map.of());
+    }
+
+    static Ir.Program checked(String name, String text, Map<String, String> sources) {
+        if (name.contains("/")) return JscV2.check(text, base(name), name, modulesOf(sources), JavaLibraries.NONE, null);
         String id = Examples.DIR + name;
         if (text.equals(Examples.files().get(id))) return JscV2.check(text, name, id, Examples.modules(), JavaLibraries.NONE, null);
         return JscV2.check(text, name, null);
+    }
+
+    private static String base(String id) {
+        return id.substring(id.lastIndexOf('/') + 1);
+    }
+
+    /** The sources named by a module id. */
+    private static JscModules modulesOf(Map<String, String> sources) {
+        var files = new LinkedHashMap<String, String>();
+        sources.forEach((k, v) -> {
+            if (k.contains("/")) files.put(k, v);
+        });
+        return JscModules.of(files);
     }
 
     /** The M2 examples (and the M3-listed ones whose features are all M2's), for the differential test. */
@@ -372,7 +400,8 @@ class JscV2AikenCompileTest {
      * ADR-0026 I8 over the M3 examples: owned methods (the object, the shared state, a move's destination, an admitted
      * object), init migrate (the prior state, a checked input: #old:), the purposes' handlers (a withdrawal's sends, a
      * certificate, a voter's vote, a proposal: the ledger's values decoded by the stdlib's types), batched and keyed
-     * objects' methods: the same refusal message, or the same value. RandomJsc has no M3 programs.
+     * objects' methods: the same refusal message, or the same value. {@link #refusalTracesAgreeOnRandomM3Programs} runs
+     * random bodies in the same methods.
      */
     @Test
     void theM3ExamplesAgreeWithTheInterpreter(@TempDir Path dir) throws Exception {
@@ -397,6 +426,27 @@ class JscV2AikenCompileTest {
         report.assertAgreement();
         assertTrue(report.refused >= 500 && report.calls - report.refused >= 150, report.toString());
         for (String k : List.of("#input:*", "#mint:*", "#send:*", "Map.set: a key has at most 64 bytes", ""))
+            assertTrue(report.byMessage.containsKey(k), k + " never compared: " + report);
+    }
+
+    /**
+     * ADR-0026 I8 on random M3 programs ({@link RandomJsc#programM3}, the coordinator's decision 3): RandomJsc's bodies in
+     * owned methods (reading the shared state, a move's destination, an admitted object), an owned destroy, keyed
+     * objects' methods or a batched action, certify, vote and propose handlers (divisions by zero, std/certs), a
+     * withdraw handler's sends and an init migrate's prior state (#old:), each against the interpreter.
+     */
+    @Test
+    void refusalTracesAgreeOnRandomM3Programs(@TempDir Path dir) throws Exception {
+        var sources = new LinkedHashMap<String, String>();
+        long seed = Long.getLong("jsc.aikenSeed", 20261220L) + 3000;
+        for (int i = 0; i < PROGRAMS / 3; i++) sources.putAll(RandomJsc.programM3(seed + i, i));
+        var report = differential(keep(dir, "random3"), sources, PROGRAM_CASES);
+        report.print(PROGRAMS / 3 + " random M3 programs (seed " + seed + ")");
+        report.assertAgreement();
+        assertTrue(report.refused >= 500 && report.calls - report.refused >= 150, report.toString());
+        // A withdrawal's sends carry no #send: check in the transition: its validator checks them (lovelace only, totalling
+        // the amount), as the Java lowering's does (M3c, ADR-0010 D1).
+        for (String k : List.of("#old:*", ""))
             assertTrue(report.byMessage.containsKey(k), k + " never compared: " + report);
     }
 
@@ -536,9 +586,9 @@ class JscV2AikenCompileTest {
         var traces = new LinkedHashMap<String, String>();   // "module.test" -> the trace a refusal must leave
         int n = 0;
         for (var src : sources.entrySet()) {
-            var a = lowerAiken(src.getKey(), src.getValue());
+            var a = lowerAiken(src.getKey(), src.getValue(), sources);
             lowered.add(a);
-            Ir.Program p = checked(src.getKey(), src.getValue());
+            Ir.Program p = checked(src.getKey(), src.getValue(), sources);
             var interp0 = new Interpreter(p, Interpreter.JDK_HASHES);
             var emitted = AikenEmitter.emit(p);
             var gen = new Gen(p, new Random(src.getKey().hashCode() ^ src.getValue().hashCode()));
@@ -860,13 +910,18 @@ class JscV2AikenCompileTest {
             return q.signum() == 0 ? BigInteger.ONE : q;
         }
 
+        /**
+         * A credential; its hash of 27 bytes only where a checked input may hold one (as a Key's): a trusted value (an own
+         * state, which M3 decodes at entry, #state:; the deployment's params) never does, since every address or
+         * credential reaches it through a checked input.
+         */
         Interpreter.CredV cred() {
-            return new Interpreter.CredV(r.nextBoolean(), r.nextInt(12) == 0 ? Interpreter.Bytes.of(new byte[27]) : key());
+            return new Interpreter.CredV(r.nextBoolean(), !trusted && r.nextInt(12) == 0 ? Interpreter.Bytes.of(new byte[27]) : key());
         }
 
-        /** An address: a staking hash, a pointer (a checked input refuses it) or none. */
+        /** An address: a staking hash, a pointer (a checked input refuses it, so a trusted value holds none) or none. */
         Interpreter.AddrV addr() {
-            int k = r.nextInt(8);
+            int k = trusted ? r.nextInt(7) : r.nextInt(8);
             Interpreter.Opt stake = k < 4 ? Interpreter.Opt.NONE : k < 7 ? Interpreter.Opt.some(new Interpreter.StakeHash(cred()))
                     : Interpreter.Opt.some(new Interpreter.StakePtr(BigInteger.valueOf(r.nextInt(100)), BigInteger.ONE, BigInteger.TWO));
             return new Interpreter.AddrV(cred(), stake);

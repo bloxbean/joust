@@ -4,7 +4,7 @@
   "source": "Market.jsc",
   "module": "org/julclang/state/examples/dsl/market",
   "modules": {"types": "org/julclang/state/examples/dsl/market/types", "transitions": "org/julclang/state/examples/dsl/market/transitions"},
-  "files": {"types.ak": "4fa900fa9690a78dab9fc75439b7ee7f09a30f86314161f2b639f68423500b8a", "transitions.ak": "be0bf319d040404850cc2fc1720cf3672dd8b787de93450b15cf0f23f47ba546"},
+  "files": {"types.ak": "4fa900fa9690a78dab9fc75439b7ee7f09a30f86314161f2b639f68423500b8a", "transitions.ak": "c6205a67732adcdedf2d15221551510c434ea026675a4d4bbc5814137133034e"},
   "types": {
     "Address": "Address",
     "BigInteger": "Int",

@@ -40,6 +40,8 @@ pub fn offer(market: State, nft_policy: ByteArray, nft_name: ByteArray, price: I
       check__key(nft_policy),
       fail @"#input:mint2.2",
     }
+  let market__checked = dec__state(market, @"#state:mint2.2")
+  expect j__seq(market__checked)
   // Market.jsc:28:5
   expect or {
       !market.paused,
@@ -72,6 +74,10 @@ pub fn offer(market: State, nft_policy: ByteArray, nft_name: ByteArray, price: I
 
 /// Market.jsc:36:3 `owned destroy Listing.buy(market: shared) payable open`
 pub fn buy(state: Listing, market: State, ctx: Ctx, funds: Funds) -> Exchanged {
+  let state__checked = dec__listing(state, @"#state:spend3.1")
+  expect j__seq(state__checked)
+  let market__checked = dec__state(market, @"#state:spend3.2")
+  expect j__seq(market__checked)
   // Market.jsc:37:5
   expect or {
       !market.paused,
@@ -143,6 +149,8 @@ pub fn buy(state: Listing, market: State, ctx: Ctx, funds: Funds) -> Exchanged {
 
 /// Market.jsc:52:3 `owned action Listing.relist(to: into, newPrice: Int) only seller`
 pub fn relist(state: Listing, _to: State, new_price: Int, _ctx: Ctx) -> Listing {
+  let state__checked = dec__listing(state, @"#state:spend2.1")
+  expect j__seq(state__checked)
   // Market.jsc:53:5
   expect or {
       new_price >= 2000000,
@@ -163,6 +171,8 @@ pub fn enlist(state: State, _listing_id: ByteArray, _ctx: Ctx) -> State {
 
 /// Market.jsc:64:3 `owned destroy Listing.cancel() only seller`
 pub fn cancel(state: Listing, ctx: Ctx, funds: Funds) -> Settled {
+  let state__checked = dec__listing(state, @"#state:spend4.1")
+  expect j__seq(state__checked)
   // Market.jsc:65:5
   let j__amount14 = ctx.balance
   expect or {
@@ -190,4 +200,135 @@ fn j__seq(x: Data) -> Bool {
 /// (generated) A Hash input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
 fn check__key(v: ByteArray) -> Bool {
   builtin.length_of_bytearray(v) == 28
+}
+
+/// (generated) Decodes a State checked input, failing with k on another shape (ADR-0018 D5).
+fn dec__state(d: Data, k: String) -> State {
+  let Pair(t, fs) = builtin.un_constr_data(d)
+  expect or {
+    t == 0,
+    fail k,
+  }
+  expect or {
+    !builtin.null_list(fs),
+    fail k,
+  }
+  let v0 = dec__key(builtin.head_list(fs), k)
+  expect j__seq(v0)
+  let f1 = builtin.tail_list(fs)
+  expect or {
+    !builtin.null_list(f1),
+    fail k,
+  }
+  let v1 = j__int(builtin.head_list(f1))
+  expect j__seq(v1)
+  let f2 = builtin.tail_list(f1)
+  expect or {
+    !builtin.null_list(f2),
+    fail k,
+  }
+  let v2 = jaddr.address_from_data(builtin.head_list(f2), k)
+  expect j__seq(v2)
+  let f3 = builtin.tail_list(f2)
+  expect or {
+    !builtin.null_list(f3),
+    fail k,
+  }
+  let v3 = j__int(builtin.head_list(f3))
+  expect j__seq(v3)
+  let f4 = builtin.tail_list(f3)
+  expect or {
+    !builtin.null_list(f4),
+    fail k,
+  }
+  let v4 = dec__bool(builtin.head_list(f4), k)
+  expect j__seq(v4)
+  let f5 = builtin.tail_list(f4)
+  expect or {
+    builtin.null_list(f5),
+    fail k,
+  }
+  State { admin: v0, fee_bps: v1, royalty_vault: v2, royalty_bps: v3, paused: v4 }
+}
+
+/// (generated) Decodes a Key checked input, failing with k on another shape (ADR-0018 D5).
+fn dec__key(d: Data, k: String) -> ByteArray {
+  let b = builtin.un_b_data(d)
+  expect or {
+    builtin.length_of_bytearray(b) == 28,
+    fail k,
+  }
+  b
+}
+
+/// (generated) An Int leaf decoded from data: its kind checked on the data, so that the check survives
+/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
+fn j__int(d: Data) -> Int {
+  if builtin.choose_data(d, False, False, False, True, False) {
+    builtin.un_i_data(d)
+  } else {
+    fail
+  }
+}
+
+/// (generated) Decodes a Bool checked input, failing with k on another shape (ADR-0018 D5).
+fn dec__bool(d: Data, k: String) -> Bool {
+  let Pair(t, fs) = builtin.un_constr_data(d)
+  expect or {
+    t <= 1 && builtin.null_list(fs),
+    fail k,
+  }
+  t == 1
+}
+
+/// (generated) Decodes a Listing checked input, failing with k on another shape (ADR-0018 D5).
+fn dec__listing(d: Data, k: String) -> Listing {
+  let Pair(t, fs) = builtin.un_constr_data(d)
+  expect or {
+    t == 0,
+    fail k,
+  }
+  expect or {
+    !builtin.null_list(fs),
+    fail k,
+  }
+  let v0 = dec__key(builtin.head_list(fs), k)
+  expect j__seq(v0)
+  let f1 = builtin.tail_list(fs)
+  expect or {
+    !builtin.null_list(f1),
+    fail k,
+  }
+  let v1 = dec__key(builtin.head_list(f1), k)
+  expect j__seq(v1)
+  let f2 = builtin.tail_list(f1)
+  expect or {
+    !builtin.null_list(f2),
+    fail k,
+  }
+  let v2 = j__bytes(builtin.head_list(f2))
+  expect j__seq(v2)
+  let f3 = builtin.tail_list(f2)
+  expect or {
+    !builtin.null_list(f3),
+    fail k,
+  }
+  let v3 = j__int(builtin.head_list(f3))
+  expect j__seq(v3)
+  let f4 = builtin.tail_list(f3)
+  expect or {
+    builtin.null_list(f4),
+    fail k,
+  }
+  Listing { seller: v0, nft_policy: v1, nft_name: v2, price: v3 }
+}
+
+/// (generated) An ByteArray leaf decoded from data: its kind checked on the data, so that the check survives
+/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
+fn j__bytes(d: Data) -> ByteArray {
+  if builtin.choose_data(d, False, False, False, False, True) {
+    builtin.un_b_data(d)
+  } else {
+    fail
+  }
 }

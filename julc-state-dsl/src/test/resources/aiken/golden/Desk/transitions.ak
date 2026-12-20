@@ -41,6 +41,8 @@ pub fn quote(state: State, _params: Config, p: Oracle_State) -> State {
 
 /// Desk.jsc:28:3 `action shelve(id: Bytes) only clerk admits Folder`
 pub fn shelve(state: State, _id: ByteArray, arriving: Folder, _ctx: Ctx) -> State {
+  let arriving__checked = dec__folder(arriving, @"#state:spend2.4")
+  expect j__seq(arriving__checked)
   State { clerk: state.clerk, credits: state.credits, price: state.price, filed: state.filed + arriving.pages }
 }
 
@@ -51,21 +53,29 @@ pub fn start(ctx: Ctx) -> Folder {
 
 /// Desk.jsc:36:3 `owned action Folder.add() only owner`
 pub fn add(state: Folder) -> Folder {
+  let state__checked = dec__folder(state, @"#state:spend3.1")
+  expect j__seq(state__checked)
   Folder { owner: state.owner, pages: state.pages + 1 }
 }
 
 /// Desk.jsc:40:3 `owned action Folder.tear() only owner`
 pub fn tear(state: Folder) -> Folder {
+  let state__checked = dec__folder(state, @"#state:spend4.1")
+  expect j__seq(state__checked)
   Folder { owner: state.owner, pages: state.pages - 1 }
 }
 
 /// Desk.jsc:44:3 `owned action Folder.pass(to: into) only owner`
 pub fn pass(state: Folder, _to: State, _ctx: Ctx) -> Folder {
+  let state__checked = dec__folder(state, @"#state:spend5.1")
+  expect j__seq(state__checked)
   state
 }
 
 /// Desk.jsc:48:3 `owned destroy Folder.shred() only owner`
 pub fn shred(state: Folder, ctx: Ctx) -> List<Payout> {
+  let state__checked = dec__folder(state, @"#state:spend6.1")
+  expect j__seq(state__checked)
   // Desk.jsc:49:5
   let j__amount1 = ctx.balance
   expect or {
@@ -167,4 +177,32 @@ fn j__int(d: Data) -> Int {
   } else {
     fail
   }
+}
+
+/// (generated) Decodes a Folder checked input, failing with k on another shape (ADR-0018 D5).
+fn dec__folder(d: Data, k: String) -> Folder {
+  let Pair(t, fs) = builtin.un_constr_data(d)
+  expect or {
+    t == 0,
+    fail k,
+  }
+  expect or {
+    !builtin.null_list(fs),
+    fail k,
+  }
+  let v0 = dec__key(builtin.head_list(fs), k)
+  expect j__seq(v0)
+  let f1 = builtin.tail_list(fs)
+  expect or {
+    !builtin.null_list(f1),
+    fail k,
+  }
+  let v1 = j__int(builtin.head_list(f1))
+  expect j__seq(v1)
+  let f2 = builtin.tail_list(f1)
+  expect or {
+    builtin.null_list(f2),
+    fail k,
+  }
+  Folder { owner: v0, pages: v1 }
 }

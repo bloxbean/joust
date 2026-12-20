@@ -1091,6 +1091,37 @@ final class AikenEmitter {
         return call.substring(0, call.length() - ", k)".length()) + ", @" + str(k) + ")";
     }
 
+    /**
+     * M3 (the coordinator's decision 1, after the raw vectors of JscV2AikenM3RawDataTest): the contract's own states an
+     * M3 method takes (an owned method's object, the shared state, a move's destination, an admitted object) are trusted,
+     * as the M1/M2 state is: the validator checks every datum it writes. Yet the Java lowering rebuilds a record through
+     * its accessors, so JuLC kind-checks each Int or Bytes leaf it copies ({@code unIData}/{@code unBData}), where Aiken
+     * folds {@code b_data(un_b_data(d))} back to {@code d} and copies a leaf of another kind; an owned object whose copied
+     * owner is an integer was accepted by Aiken and refused by JuLC. Each such state the method uses is therefore decoded
+     * in full here, with the checked decoders read states use, and forced: a check only, the body reading the original
+     * data (#state:, counting these states from 1 in the parameter order). Deliberately stricter than JuLC, whose
+     * accessors check only the leaves reached (an unread field of another kind, an extra field, another tag): safe,
+     * since an honest state always decodes, and a malformed one cannot be on chain (I8 exception for malformed own
+     * states only). The M1/M2 state of a plain action is left as M1/M2 emit it.
+     */
+    private void trustedStates(Ir.Method m, boolean stateUsed, Seq s) {
+        var states = new ArrayList<Map.Entry<String, Ty>>();
+        boolean ownedSubject = m.kind() == Ir.Kind.OWNED_ACTION || m.kind() == Ir.Kind.OWNED_DESTROY;
+        states.add(ownedSubject && stateUsed ? Map.entry("state", new Ty.Rec(m.on())) : null);
+        Ir.Owned o = m.owned();
+        for (Ir.Local l : o == null ? new Ir.Local[3] : new Ir.Local[]{o.shared(), o.into(), o.arriving()}) {
+            states.add(l == null || local(l).startsWith("_") ? null : Map.entry(local(l), l.type));
+        }
+        int n = 0;
+        for (var e : states) {
+            n++;
+            if (e == null) continue;
+            String k = MessageKeys.key("state", redeemer, n);
+            messages.add(k);
+            force(s, decoder(e.getValue()) + "(" + e.getKey() + ", @" + str(k) + ")", e.getKey() + "__checked");
+        }
+    }
+
     private Function method(Ir.Method m, StringBuilder out) {
         branchesSoFar = 0;
         fundsRead = false;
@@ -1118,6 +1149,21 @@ final class AikenEmitter {
             messages.add(k);
             require(s, check(new Ty.Rec(Ir.PARAMS), params()), k);
         }
+        // M3 (ADR-0011 D4, review A44): the adopted (prior) state is a checked input too (#old:), after the params and
+        // before the read states, in the interpreter's order (I8: a malformed prior state and a malformed read state
+        // refuse with the prior's key on both sides). It is another contract's datum (the previous version's, whichever
+        // backend built it), handed over as the processor's typed decode leaves it, so it is also decoded in full here, as
+        // a read state is, and forced (the body then reads the original data).
+        Ir.Local old = m.migration() == null ? null : m.migration().old();
+        String oldKey = old == null ? null : MessageKeys.key("old", redeemer, 1);
+        if (old != null && Ty.needsCheck(old.type, this::components)) {
+            messages.add(oldKey);
+            require(s, check(old.type, local(old)), oldKey);
+        }
+        if (old != null && !local(old).startsWith("_")) {
+            messages.add(oldKey);
+            force(s, decoder(old.type) + "(" + local(old) + ", @" + str(oldKey) + ")", local(old) + "__checked");
+        }
         // M2c: each read state is a checked input too, after the arguments; its key counts the reads from 1.
         int readNo = 0;
         for (Ir.Read r : m.reads()) {
@@ -1126,14 +1172,6 @@ final class AikenEmitter {
             String k = MessageKeys.key("read", redeemer, readNo);
             messages.add(k);
             require(s, check(r.local().type, local(r.local())), k);
-        }
-        // M3 (ADR-0011 D4, review A44): the adopted (prior) state is a checked input too, after the reads (#old:), as the
-        // Java lowering checks it.
-        Ir.Local old = m.migration() == null ? null : m.migration().old();
-        String oldKey = old == null ? null : MessageKeys.key("old", redeemer, 1);
-        if (old != null && Ty.needsCheck(old.type, this::components)) {
-            messages.add(oldKey);
-            require(s, check(old.type, local(old)), oldKey);
         }
         // Review r3 on #236 (C8-C10, Fable's seven shapes; after M5): the params and the read states are data nothing
         // decoded (Aiken validates no validator parameter; the transition gets a read state as its datum holds it). Each
@@ -1161,12 +1199,6 @@ final class AikenEmitter {
             messages.add(k);
             force(s, decoder(r.local().type) + "(" + n + ", @" + str(k) + ")", n + "__checked");
         }
-        // M3: the prior state is another contract's datum (the previous version's, whichever backend built it), handed
-        // over as the processor's typed decode leaves it, so it is decoded in full here as a read state is (#old:).
-        if (old != null && !local(old).startsWith("_")) {
-            messages.add(oldKey);
-            force(s, decoder(old.type) + "(" + local(old) + ", @" + str(oldKey) + ")", local(old) + "__checked");
-        }
         // M2c (ADR-0011 D3): receives T: every deposit's memo decoded as T, before the body runs (#memo:).
         Ir.Mod rv = m.receives();
         if (rv != null && rv.type() != null) {
@@ -1174,6 +1206,7 @@ final class AikenEmitter {
             messages.add(k);
             force(s, depositsIn(rv.type()) + "(" + funds() + ".deposits, @" + str(k) + ")", DEPOSITS);
         }
+        trustedStates(m, free.state, s);
         // The effects the method threads (D4): each kind it reaches, plus payouts for a destroy; a creation only what it
         // accepts; a view none (the Java lowering's).
         var kinds = new ArrayList<String>();

@@ -71,6 +71,51 @@ class JscV2AikenGateTest {
         assertTrue(a.transitionsAk().contains("let j__events1 = [Tipped { by: ctx.caller }]"), a.transitionsAk());
     }
 
+    /**
+     * M3 (the coordinator's decision 4): ctx in a certify, vote or propose handler fails closed. The checker already
+     * refuses each source route (caller, the window's names, funds: ADR-0010 D1) and never marks those handlers as
+     * using ctx; the gate refuses any such handler that would reach it anyway (JSC1400 at the handler, naming it), so a
+     * later change to the checker cannot build a handler without the Ctx the Java lowering reads.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "certify | certify c(cert: TxCert) authorized params.gov = caller == params.pool | caller is not available in a certify handler",
+            "vote    | vote v(voter: Voter, a: GovernanceActionId, x: Vote) authorized params.gov = validTo > 5 | validTo is not available in a vote handler",
+            "propose | propose p(pp: ProposalProcedure) = received > 0 | received is not available in a propose handler"})
+    void ctxInACertifyVoteOrProposeHandlerIsRefused(String kind, String handler, String checker) {
+        String src = """
+                jsc 1
+                package t
+                contract H {
+                  params { pool: Key, gov: Credential }
+                  state { owner: Key }
+                  init() { return { owner: caller } }
+                  %s
+                }
+                """.formatted(handler);
+        // The source route: refused by the checker, for either backend.
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "H.jsc"));
+        assertTrue(e.format("H.jsc").contains(checker), e.format("H.jsc"));
+        assertThrows(JscException.class, () -> JscV2.lower(src, "H.jsc"));
+        // Without ctx the handler builds; the same IR with ctx marked used is refused by the gate.
+        String plain = src.replace("caller == params.pool", "true").replace("validTo > 5", "true").replace("received > 0", "pp.deposit > 0");
+        assertNotNull(JscV2.lowerAiken(plain, "H.jsc"), plain);
+        Ir.Program p = JscV2.check(plain, "H.jsc", null);
+        var methods = new ArrayList<Ir.Method>();
+        for (Ir.Method m : p.methods()) {
+            methods.add(m.kind().name().equalsIgnoreCase(kind) ? new Ir.Method(m.kind(), m.name(), m.params(), m.mods(), m.checked(), true,
+                    m.pays(), m.body(), m.resultType(), m.pos(), m.reads(), m.owned(), m.migration()) : m);
+        }
+        var forced = new Ir.Program(p.pkg(), p.fileName(), p.name(), p.options(), p.records(), p.enums(), p.state(), methods, p.fns(),
+                p.timeFields(), p.recursiveFns(), p.warnings(), p.params(), p.invariants(), p.contracts(), p.library(), p.libraries(),
+                p.javaLibraries(), p.owned(), p.keyed());
+        var g = assertThrows(JscException.class, () -> AikenGate.check(forced));
+        String f = g.format("H.jsc");
+        assertEquals("JSC1400", g.code, f);
+        assertTrue(f.startsWith("H.jsc:7:3: error[JSC1400]: the " + kind + " handler "), f);
+        assertTrue(f.contains("uses ctx") && f.contains("build with onchain = julc"), f);
+    }
+
     @Test
     void indexOfOverATypeHoldingAValueIsRefused() {
         // std/list's index_of compares by structural equality; D6 compares a record's Values made canonical.

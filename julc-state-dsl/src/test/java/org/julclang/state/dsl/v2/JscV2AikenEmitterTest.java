@@ -127,11 +127,13 @@ class JscV2AikenEmitterTest {
         var java = a.lowered().messages().stream().map(JscV2.Site::message).collect(Collectors.toCollection(TreeSet::new));
         // Review r3 on #236: beyond the Java lowering's keys, only the entry decode's (#params: of a method that reads the
         // params, #read: of a read state, M3's #old: of a migrate's prior state): a malformed deployment input's trace
-        // class, an I8 exception for those inputs.
+        // class, an I8 exception for those inputs; and M3's #state: of an own state an M3 method decodes (an owned
+        // object, the shared state, a move's destination, an admitted object), which cannot be malformed on chain.
         var extra = new TreeSet<>(a.messages());
         extra.removeAll(java);
         assertTrue(new TreeSet<>(a.messages()).containsAll(java), name + ": " + java + " vs " + a.messages());
-        assertTrue(extra.stream().allMatch(k -> k.startsWith("#params:") || k.startsWith("#read:") || k.startsWith("#old:")), name + ": " + extra);
+        assertTrue(extra.stream().allMatch(k -> k.startsWith("#params:") || k.startsWith("#read:") || k.startsWith("#old:")
+                || k.startsWith("#state:")), name + ": " + extra);
         // And every one of them is in the Aiken source, as a literal or in a support function the source calls.
         for (String m : a.messages()) {
             // A require's literal, or (M2) a checked input's key handed to its decoder (#memo:).

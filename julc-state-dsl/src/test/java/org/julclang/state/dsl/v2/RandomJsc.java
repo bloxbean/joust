@@ -18,6 +18,13 @@ import java.util.Random;
  * argument that is a checked input; {@code Value} arithmetic and std/value (a quantity out of range, a negative one under
  * {@code covers}); a stored Value (its wire form); and the effects {@code emit}, {@code mint} and {@code send} beside
  * {@code pay}, in arms and loops, so that an arm threads several kinds at once.
+ * <p>
+ * ADR-0026 M3 ({@link #programM3}, the coordinator's decision 3): the same bodies in M3's methods. An owned type whose
+ * methods read the shared state, a move's destination and an admitted object; an owned destroy; either a keyed type
+ * (its init, action and retiring destroy) or a batched action (the two exclude each other, ADR-0016 D1); certify, vote
+ * and propose handlers over the ledger's values, with divisions and std/certs. A third contract (init migrate is
+ * refused beside owned objects, and a withdraw handler beside keyed types) adopts a predecessor's state (its own file,
+ * the prior state read) and has a withdraw handler that sends.
  */
 final class RandomJsc {
 
@@ -45,6 +52,31 @@ final class RandomJsc {
     private RandomJsc(Random r, boolean m2) {
         this.r = r;
         this.m2 = m2;
+    }
+
+    /** M3: how a statement's pay is written ("pay": pay(owner, …); "send": send to the handler's to; "none": a require). */
+    private String payMode = "pay";
+
+    /**
+     * An M3 program from {@code seed}: the files {@code t/gen3/P<index>.jsc} (the predecessor) and {@code t/gen3/G<index>.jsc}
+     * (keyed and a withdraw handler for an even index, batched for an odd one) and {@code t/gen3/M<index>.jsc} (its adoption), by module id.
+     */
+    static java.util.Map<String, String> programM3(long seed, int index) {
+        var files = new java.util.LinkedHashMap<String, String>();
+        files.put("t/gen3/P" + index + ".jsc", """
+                jsc 1
+                package t.gen3
+
+                contract P%d {
+                  state { owner: Key, successor: Bytes, n: Int, flag: Bool }
+                  init(n: Int, flag: Bool) { return { owner: caller, successor: #, n, flag } }
+                  action setSuccessor(next: Bytes) only owner { return { ...state, successor: next } }
+                  destroy move() only owner migrates to successor { }
+                }
+                """.formatted(index));
+        files.put("t/gen3/G" + index + ".jsc", new RandomJsc(new Random(seed), false).m3(index, index % 2 == 0));
+        files.put("t/gen3/M" + index + ".jsc", new RandomJsc(new Random(seed ^ 0x5DEECE66DL), false).migrating(index));
+        return files;
     }
 
     /** The contract {@code G<index>} of package {@code t.gen}, from {@code seed}. */
@@ -141,6 +173,199 @@ final class RandomJsc {
                 .append(", x + y + (c ? 1 : 0))\n");
     }
 
+    private void payStmt(String ind, String amount) {
+        switch (payMode) {
+            case "send" -> out.append(ind).append("send(wallet(to), Value.lovelace(").append(amount).append("))\n");
+            case "none" -> out.append(ind).append("require(").append(amount).append(" != 7777777, \"").append(msg()).append("\")\n");
+            default -> out.append(ind).append("pay(owner, ").append(amount).append(")\n");
+        }
+    }
+
+    // ------------------------------------------------------------------ M3
+
+    /** The scope of an M3 body: x, y, c, then the extra names (Int names, then Bool names after a "|"). */
+    private void scopeOf(String... extra) {
+        scope.clear();
+        scope.add(new Name("x", false, true));
+        scope.add(new Name("y", false, true));
+        scope.add(new Name("c", true, true));
+        boolean bool = false;
+        for (String e : extra) {
+            if (e.equals("|")) {
+                bool = true;
+                continue;
+            }
+            scope.add(new Name(e, bool, false));
+        }
+    }
+
+    /** A random body (its first line reads every argument), ending with the consts it declared read in {@code ret}'s Int. */
+    private String m3body(String ind, String... extra) {
+        scopeOf(extra);
+        out.append(ind).append("require(x != 1000003 || y != 1000003 || c, \"").append(msg()).append("\")\n");
+        int mark = 3;
+        int stmts = 1 + r.nextInt(4);
+        for (int i = 0; i < stmts; i++) stmt(ind, 2);
+        return intExpr(2) + uses(mark);
+    }
+
+    private static final String ARGS = "x: Int, y: Int, c: Bool";
+
+    private String m3(int index, boolean keyed) {
+        out.append("""
+                jsc 1
+                package t.gen3
+
+                import contract { P%d } from "./P%d.jsc"
+                import { take, length } from "std/bytes"
+                import { div } from "std/math"
+                import { isRegistration, isDRepLifecycle } from "std/certs"
+
+                fn chkA(z: Int): Int {
+                  require(z != 3, "fA")
+                  return z + 1
+                }
+                fn chkB(z: Int): Int {
+                  require(z > -5, "fB")
+                  return z - 1
+                }
+                fn ignore(a: Int, b: Int): Int = 42
+                fn first(a: Int, b: Int): Int = a
+                fn pick(k: Bool, a: Int, b: Int): Int = k ? a : b
+
+                """.formatted(index, index));
+        out.append("contract G").append(index).append(keyed ? "(maxDatumBytes = 2048, maxValidityMs = 600000)" : "").append(" {\n");
+        out.append("  params { previous: Hash, council: List<Key>, needed: Int, gov: Credential, pool: Key }\n");
+        out.append("  state { owner: Key, n: Int, flag: Bool }\n");
+        out.append("  owned Seat { owner: Key, n: Int, flag: Bool }\n");
+        if (keyed) out.append("  owned Tag keyed by code (linkCooldownMs = 0, linkWindowMs = 30000) { owner: Key, code: Bytes, n: Int, flag: Bool }\n");
+        out.append("\n  init() {\n    return { owner: caller, n: 0, flag: false }\n  }\n");
+
+        // A plain action and a view (the M1 kinds beside M3's), or a batched action (no params, no modifiers).
+        payMode = "pay";
+        out.append("\n  action a0(").append(ARGS).append(") open {\n");
+        String v = m3body("    ", "n", "|", "flag");
+        out.append("    return { ...state, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
+        if (!keyed) {
+            out.append("\n  action b0(").append(ARGS).append(") batched open {\n");
+            v = m3body("    ", "n", "|", "flag");
+            out.append("    return { ...state, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
+        }
+
+        // The owned type: an init reading the shared state, an action reading a move's destination (or not), an admitted
+        // object's action, a destroy.
+        payMode = "none";
+        out.append("\n  owned init Seat.issue(f: shared, ").append(ARGS).append(") {\n");
+        v = m3body("    ", "f.n", "|", "f.flag");
+        out.append("    return { owner: caller, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
+        out.append("\n  owned action Seat.s0(").append(ARGS).append(") only owner {\n");
+        v = m3body("    ", "n", "|", "flag");
+        out.append("    return { ...state, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
+        out.append("\n  owned action Seat.s1(to: into, ").append(ARGS).append(") only owner {\n");
+        v = m3body("    ", "n", "to.n", "|", "flag", "to.flag");
+        out.append("    return { ...state, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
+        payMode = "pay";
+        out.append("\n  action admitSeat(id: Bytes, s: Seat, ").append(ARGS).append(") admits Seat open {\n");
+        v = m3body("    ", "n", "s.n", "|", "flag", "s.flag");
+        out.append("    return { ...state, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
+        out.append("\n  owned destroy Seat.leave(").append(ARGS).append(") only owner {\n");
+        v = m3body("    ", "n", "|", "flag");
+        // The escape hatch pays out the balance (JSC1216); the body's value is still computed, its checks with it.
+        out.append("    pay(owner, balance + 0 * (").append(v).append("))\n  }\n");
+
+        if (keyed) {
+            payMode = "none";
+            out.append("\n  owned init Tag.mk(code: Bytes, ").append(ARGS).append(") {\n");
+            v = m3body("    ");
+            out.append("    return { owner: caller, code, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
+            out.append("\n  owned action Tag.t0(").append(ARGS).append(") only owner {\n");
+            v = m3body("    ", "n", "|", "flag");
+            out.append("    return { ...state, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
+            out.append("\n  owned destroy Tag.drop() only owner retire {\n    pay(owner, balance)\n  }\n");
+        }
+
+        // The purposes' handlers: the ledger's values read, with divisions (by a constant that may be zero) and std/certs.
+        out.append("\n  certify ce(cert: TxCert) authorized params.gov {\n    return ").append(r.nextBoolean() ? "isRegistration(cert) || " : "")
+                .append(r.nextBoolean() ? "isDRepLifecycle(cert) || " : "").append("match cert {\n")
+                .append("      RegStaking { deposit } => (deposit ?? ").append(small()).append(") / ").append(divisor()).append(" == ").append(small()).append(",\n")
+                .append("      UnRegStaking { refund } => match refund { Some(rf) => rf > ").append(small()).append(", None => ").append(bool()).append(" },\n")
+                .append("      DelegStaking { delegatee } => match delegatee {\n        Stake { poolId } => poolId == params.pool,\n        _ => ")
+                .append(bool()).append("\n      },\n      _ => ").append(bool()).append("\n    }\n  }\n");
+        out.append("\n  vote vo(voter: Voter, action: GovernanceActionId, choice: Vote) quorum params.council params.needed {\n")
+                .append("    return match voter { DRepVoter => ").append(bool()).append(", _ => ").append(bool()).append(" } ")
+                .append(r.nextBoolean() ? "&&" : "||").append(" action.govActionIx / ").append(divisor()).append(" < ").append(small())
+                .append(" && match choice { VoteYes => ").append(bool()).append(", VoteNo => ").append(bool()).append(", _ => ").append(bool())
+                .append(" }\n  }\n");
+        out.append("\n  propose pr(p: ProposalProcedure) {\n    return p.deposit / ").append(divisor()).append(" > ").append(small())
+                .append(" && match p.governanceAction {\n")
+                .append("      UpdateCommittee { newQuorum } => newQuorum.numerator * ").append(small()).append(" > newQuorum.denominator,\n")
+                .append("      TreasuryWithdrawals { withdrawals } => withdrawals.fold(0, (acc, k, w) => acc + w / ").append(divisor())
+                .append(") <= ").append(small()).append(",\n      _ => ").append(bool()).append("\n    }\n  }\n");
+
+        out.append("}\n");
+        return out.toString();
+    }
+
+    /** A successor of P{@code index} (init migrate is refused beside owned objects, JSC1334): a plain action and the adoption. */
+    private String migrating(int index) {
+        out.append("""
+                jsc 1
+                package t.gen3
+
+                import contract { P%d } from "./P%d.jsc"
+                import { take, length } from "std/bytes"
+                import { div } from "std/math"
+
+                fn chkA(z: Int): Int {
+                  require(z != 3, "fA")
+                  return z + 1
+                }
+                fn chkB(z: Int): Int {
+                  require(z > -5, "fB")
+                  return z - 1
+                }
+                fn ignore(a: Int, b: Int): Int = 42
+                fn first(a: Int, b: Int): Int = a
+                fn pick(k: Bool, a: Int, b: Int): Int = k ? a : b
+
+                contract M%d {
+                  params { previous: Hash, gov: Credential }
+                  state { owner: Key, n: Int, flag: Bool }
+
+                  init() {
+                    return { owner: caller, n: 0, flag: false }
+                  }
+                """.formatted(index, index, index));
+        payMode = "pay";
+        out.append("\n  action a0(").append(ARGS).append(") open {\n");
+        String v = m3body("    ", "n", "|", "flag");
+        out.append("    return { ...state, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
+        // A withdrawal: its body sends to the handler's to (a negative amount refuses with #send:).
+        payMode = "send";
+        out.append("\n  withdraw w(amount: Int, to: Key, ").append(ARGS).append(") authorized params.gov {\n");
+        v = m3body("    ");
+        out.append("    send(wallet(to), Value.lovelace(amount + ").append(v).append(" * 0))\n  }\n");
+        // The adoption: the prior state's fields read (a checked input, #old:).
+        payMode = "none";
+        out.append("\n  init migrate from params.previous(old: P").append(index).append(".State, ").append(ARGS).append(") {\n");
+        v = m3body("    ", "old.n", "|", "old.flag");
+        out.append("    return { owner: old.owner, n: ").append(v).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
+        out.append("}\n");
+        return out.toString();
+    }
+
+    private String small() {
+        return String.valueOf(r.nextInt(9) - 2);
+    }
+
+    private String divisor() {
+        return String.valueOf(r.nextInt(4) - 1);   // -1, 0 (a division by zero refuses), 1, 2
+    }
+
+    private String bool() {
+        return r.nextBoolean() ? "true" : "false";
+    }
+
     private String msg() {
         return "r" + (++message);
     }
@@ -187,7 +412,7 @@ final class RandomJsc {
                 scope.add(new Name(name, bool, false));
             }
             case 2 -> out.append(ind).append("require(").append(boolExpr(2)).append(", \"").append(msg()).append("\")\n");
-            case 3 -> out.append(ind).append("pay(owner, ").append(intExpr(2)).append(")\n");
+            case 3 -> payStmt(ind, intExpr(2));
             case 4, 5 -> {
                 out.append(ind).append("if ").append(boolExpr(2)).append(" {\n");
                 block(ind + "  ", depth - 1);
@@ -210,7 +435,7 @@ final class RandomJsc {
                 int mark = scope.size();
                 scope.add(new Name(i, false, false));
                 String inner = ind + "  ";
-                if (r.nextBoolean()) out.append(inner).append("pay(owner, ").append(i).append(" + ").append(intExpr(1)).append(")\n");
+                if (r.nextBoolean()) payStmt(inner, i + " + " + intExpr(1));
                 else out.append(inner).append("require(chkA(").append(i).append(") != ").append(r.nextInt(6)).append(", \"").append(msg()).append("\")\n");
                 scope.get(mark).read = true;
                 block(inner, depth - 1);

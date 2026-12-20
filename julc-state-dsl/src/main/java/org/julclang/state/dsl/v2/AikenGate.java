@@ -225,6 +225,17 @@ final class AikenGate {
             switch (m.kind()) {
                 case INIT, ACTION, DESTROY, VIEW, OWNED_INIT, OWNED_ACTION, OWNED_DESTROY, WITHDRAW, CERTIFY, VOTE, PROPOSE, MIGRATE -> { }
             }
+            // M3 (the coordinator's decision 4): fail closed on ctx in a certify, vote or propose handler. These handlers take
+            // the params and the purpose's data only (ADR-0010 D1: the checker refuses caller, the window and funds there and
+            // never marks them as using ctx), and the binding names no ctx role for them, so the processor would have no Ctx
+            // to pass. Should a later change mark one, it is refused here rather than emitted, until it is ported and tested.
+            if (m.usesCtx() && (m.kind() == Ir.Kind.CERTIFY || m.kind() == Ir.Kind.VOTE || m.kind() == Ir.Kind.PROPOSE)) {
+                Pos at = m.pos() == null ? new Pos(1, 1) : m.pos();
+                String kind = m.kind().name().toLowerCase();
+                throw new JscException(at.line(), at.col(), "JSC1400", "the " + kind + " handler " + m.name() + " uses ctx (caller, now, balance,"
+                        + " received or a time check), which the Aiken backend does not support in a " + kind + " handler yet (ADR-0026 M3"
+                        + " refuses it rather than build a handler without the Ctx the Java lowering reads); build with onchain = julc");
+            }
             for (Ir.Mod mod : m.mods()) {
                 if (MODIFIERS.contains(mod.name())) continue;
                 throw refuse(m.pos(), "the modifier " + mod.name() + " (on " + m.name() + ")", 4);
