@@ -1257,7 +1257,9 @@ public final class Interpreter {
                     Bytes to = (Bytes) eval(y.to(), env, f);
                     BigInteger amount = integer(eval(y.amount(), env, f));
                     if (amount.signum() < 0 && !skip("domain:pay")) throw Refused.domain("pay", "a payout cannot be negative");
-                    if (amount.signum() > 0) f.payouts.add(new Payment(to, amount));
+                    // A negative amount reaches here only when SKIP passes its refusal (a mutation run's would-be outcome): it
+                    // is recorded, as the call without the check (the mutant) records it.
+                    if (amount.signum() != 0) f.payouts.add(new Payment(to, amount));
                 }
                 case Ir.Send sd -> {
                     // §5.1: both arguments, left to right; a value with a negative quantity, or a reserved token name

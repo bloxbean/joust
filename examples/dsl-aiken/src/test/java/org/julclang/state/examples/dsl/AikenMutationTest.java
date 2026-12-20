@@ -334,6 +334,7 @@ class AikenMutationTest {
                     Object[] leg = legResults.get(m.id());
                     assertNotNull(leg, m.id() + ": no result from the four-way tests");
                     // A verdict on the four-way tests; else the trace kill here (r[0]); else a trace kill there.
+                    if (leg[0] == null && r[0] == null && leg[3] != null) TRACE_DETAIL.put(m.id(), (String) leg[3]);
                     r = new Object[]{leg[0] != null ? leg[0] : r[0] != null ? r[0] : leg[2] != null ? leg[2] + TRACE : null,
                             concat((List<?>) r[1], (List<?>) leg[1]), r[2], null};
                 }
@@ -342,7 +343,7 @@ class AikenMutationTest {
                 if (m.kind() == Kind.GROUP) {
                     groupVerdicts.put(m.id().substring("group ".length()), by != null && !by.endsWith(TRACE));
                     outcomes.add("[aiken mutants]   outcome " + (by == null ? "survived" : by.endsWith(TRACE) ? "trace only" : "verdict")
-                            + ": " + m.id() + (by == null ? "" : " on " + by));   // printed with the others (System.out is off here)
+                            + ": " + m.id() + (by == null ? "" : " on " + by) + detail(m.id(), by));   // printed with the others (System.out is off here)
                     @SuppressWarnings("unchecked") var gb = (List<String>) r[1];
                     broken.addAll(gb);
                     continue;
@@ -350,7 +351,7 @@ class AikenMutationTest {
                 if (by != null && by.endsWith(TRACE)) traceKilled.add(m.id());
                 else if (by != null) verdictKilled.add(m.id());
                 outcomes.add("[aiken mutants]   outcome " + (by == null ? "survived" : by.endsWith(TRACE) ? "trace" : "verdict") + ": " + m.id()
-                        + (by == null ? "" : " on " + by));
+                        + (by == null ? "" : " on " + by) + detail(m.id(), by));
                 @SuppressWarnings("unchecked") var b = (List<String>) r[1];
                 @SuppressWarnings("unchecked") var n = (List<String>) r[2];
                 broken.addAll(b);
@@ -517,7 +518,10 @@ class AikenMutationTest {
                 else broken.add(note);
             }
             if (verdict) return c;
-            if (traced == null && order.isEmpty() && sink.traces().stream().anyMatch(x -> x.startsWith(c + " "))) traced = c + TRACE;
+            if (traced == null && order.isEmpty() && sink.traces().stream().anyMatch(x -> x.startsWith(c + " "))) {
+                traced = c + TRACE;
+                TRACE_DETAIL.put(m.id(), sink.traces().stream().filter(x -> x.startsWith(c + " ")).findFirst().orElse(""));
+            }
             if (!r.failures().isEmpty()) {
                 broken.add(m.id() + " on " + c + ": " + r.failures().size() + " scenario failures without a verdict difference, first: "
                         + r.failures().get(0));
@@ -528,6 +532,14 @@ class AikenMutationTest {
 
     /** The suffix of a trace kill's contract ({@link #kill}). */
     static final String TRACE = " (trace)";
+
+    /** A trace kill's first difference (the checks the two validators named), by mutant id, for its outcome line. */
+    static final Map<String, String> TRACE_DETAIL = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static String detail(String id, String by) {
+        String d = by != null && by.endsWith(TRACE) ? TRACE_DETAIL.get(id) : null;
+        return d == null ? "" : " [" + (d.length() > 300 ? d.substring(0, 300) + "..." : d) + "]";
+    }
 
     // ------------------------------------------------------------------ enumeration
 

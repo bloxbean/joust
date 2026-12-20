@@ -130,7 +130,7 @@ public final class AikenLegMutants {
     /** The mutant's result line: the contract whose tests killed it (or null), and its broken runs. */
     static String kill(JsonNode m, Map<String, Set<String>> byContract) throws Exception {
         var broken = new ArrayList<String>();
-        String by = null, traceBy = null;
+        String by = null, traceBy = null, traceDetail = null;
         for (JsonNode cn : m.get("contracts")) {
             String c = cn.asText();
             var ids = byContract.get(c);
@@ -148,7 +148,10 @@ public final class AikenLegMutants {
                 by = c;
                 break;
             }
-            if (traceBy == null && mutant.traces().stream().anyMatch(x -> x.startsWith(c + " "))) traceBy = c;
+            if (traceBy == null && mutant.traces().stream().anyMatch(x -> x.startsWith(c + " "))) {
+                traceBy = c;
+                traceDetail = mutant.traces().stream().filter(x -> x.startsWith(c + " ")).findFirst().orElse("");
+            }
             if (!failures.isEmpty()) {
                 broken.add(m.get("id").asText() + " on " + c + ": " + failures.size() + " test failures without a verdict difference, first: "
                         + failures.get(0));
@@ -159,6 +162,8 @@ public final class AikenLegMutants {
         else r.put("by", by);
         if (traceBy == null) r.putNull("trace");
         else r.put("trace", traceBy);
+        // The first trace difference on that contract (for the report: which checks the two validators named).
+        if (traceBy != null) r.put("traceDetail", traceDetail);
         var b = r.putArray("broken");
         broken.forEach(b::add);
         return JSON.writeValueAsString(r);

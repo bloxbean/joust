@@ -182,7 +182,7 @@ final class AikenLeg {
                     // A trace kill (I8): both refuse, naming different checks, or only one names its check.
                     String at = lastTrace(a), jt = lastTrace(j);
                     if ((at == null) != (jt == null) || at != null && !traceClass(at).equals(traceClass(jt))) {
-                        mutant.traces().add(contract + " " + key + ": Aiken traces " + at + ", JuLC " + jt);
+                        mutant.traces().add(contract + " " + key + ": Aiken traces " + at + ", JuLC " + jt + " (Aiken's traces: " + a.traces() + ")");
                     }
                 }
                 return;

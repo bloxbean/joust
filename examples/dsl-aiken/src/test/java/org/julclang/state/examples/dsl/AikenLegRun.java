@@ -77,7 +77,8 @@ final class AikenLegRun {
                     continue;
                 }
                 results.put(r.get("id").asText(), new Object[]{r.get("by").isNull() ? null : r.get("by").asText(), b,
-                        r.path("trace").isTextual() ? r.get("trace").asText() : null});
+                        r.path("trace").isTextual() ? r.get("trace").asText() : null,
+                        r.path("traceDetail").isTextual() ? r.get("traceDetail").asText() : null});
             }
         }
         AikenMutationTest.deleteTree(work);
