@@ -40,6 +40,8 @@ pub fn pay(state: State, params: Config, to: ByteArray, amount: Int, ctx: Ctx) -
       check__key(to),
       fail @"#input:spend1.0",
     }
+  let params__max_payout = j__int(params.max_payout)
+  expect j__seq(params__max_payout)
   // Treasury.jsc:27:5
   expect or {
       !state.frozen,
@@ -113,6 +115,12 @@ pub fn invariant__reachable(state: State) -> Bool {
   (state.quorum > 0) && (state.quorum <= list.length(state.council))
 }
 
+/// (generated) True, after `x` is evaluated: binding a value and expecting this keeps it computed where it is
+/// written, at a constant cost (the value is wrapped as Data, not walked), whatever reads it later.
+fn j__seq(x: Data) -> Bool {
+  builtin.choose_data(x, True, True, True, True, True)
+}
+
 /// (generated) A List<Key> input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
 fn check__list__key(v: List<ByteArray>) -> Bool {
   list.all(v, fn(x) { check__key(x) })
@@ -126,4 +134,14 @@ fn check__key(v: ByteArray) -> Bool {
 /// (generated) A Config input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
 fn check__config(v: Config) -> Bool {
   jaddr.credential_ok(v.guardian)
+}
+
+/// (generated) An Int leaf decoded from data: its kind checked on the data, so that the check survives
+/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
+fn j__int(d: Data) -> Int {
+  if builtin.choose_data(d, False, False, False, True, False) {
+    builtin.un_i_data(d)
+  } else {
+    fail
+  }
 }

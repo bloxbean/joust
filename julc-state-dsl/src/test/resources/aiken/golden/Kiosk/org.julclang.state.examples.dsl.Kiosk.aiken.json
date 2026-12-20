@@ -4,7 +4,7 @@
   "source": "Kiosk.jsc",
   "module": "org/julclang/state/examples/dsl/kiosk",
   "modules": {"types": "org/julclang/state/examples/dsl/kiosk/types", "transitions": "org/julclang/state/examples/dsl/kiosk/transitions"},
-  "files": {"types.ak": "21cfd3c5ae97a1f5127595d16e8d11e222ca7639d99570d00f1d24983f6e8fbe", "transitions.ak": "51a3af5845ab9abbce90cdcfdc03946d539ef5afa5dc8695ea1e1eb56c79489b"},
+  "files": {"types.ak": "21cfd3c5ae97a1f5127595d16e8d11e222ca7639d99570d00f1d24983f6e8fbe", "transitions.ak": "6e0847cce2a4ec46d8cc7641b415534efb16c751f90920f4eca68afacf09f6c5"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",

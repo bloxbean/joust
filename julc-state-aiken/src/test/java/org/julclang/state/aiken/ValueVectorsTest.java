@@ -366,6 +366,21 @@ class ValueVectorsTest {
     }
 
     @Test
+    void theUncheckedTwinsEqualTheCheckedOnCanonicalValues() {
+        // Review r2 on #236: insert_coin_unchecked, union_value_unchecked and lookup_coin_unchecked equal their checked
+        // twins (the builtins on UnValueData) wherever their precondition holds: canonical values only.
+        var r = new Random(13L);
+        for (int k = 0; k < N; k++) {
+            PlutusData a = canonicalData(r), bb = canonicalData(r);
+            BigInteger q = r.nextInt(6) == 0 ? BigInteger.ZERO : QTYS.get(r.nextInt(QTYS.size()));
+            byte[] p = POLICIES.get(r.nextInt(POLICIES.size())), n = NAMES.get(r.nextInt(NAMES.size()));
+            same("insert_coin_unchecked", builtins(vd(b(DefaultFun.InsertCoin, cb(p), cb(n), ci(q), dec(a)))), "insert_coin_unchecked", by(p), by(n), i(q), a);
+            same("union_value_unchecked", builtins(vd(b(DefaultFun.UnionValue, dec(a), dec(bb)))), "union_value_unchecked", a, bb);
+            same("lookup_coin_unchecked", builtins(b(DefaultFun.LookupCoin, cb(p), cb(n), dec(a))), "lookup_coin_unchecked", by(p), by(n), a);
+        }
+    }
+
+    @Test
     void withoutLovelaceFollowsOnchainJulcUnderTheEmptyPolicy() {
         // Issue #237: a token name other than "" under the empty policy (memo data only: no ledger value has one). On-chain
         // JuLC (Assets.withoutLovelace: insertCoin("", "", 0, unValueData(v))) removes only the lovelace entry; the JVM

@@ -14,6 +14,10 @@ pub fn init(params: Config) -> State {
       check__config(params),
       fail @"#params:mint0.0",
     }
+  let params__v = jvalue.to_wire(jvalue.from_data(params.v))
+  expect j__seq(params__v)
+  let params__h = dec__key(params.h, @"#params:mint0.0")
+  expect j__seq(params__h)
   let j__v1 = jvalue.from_wire(params.v)
   expect j__seq(j__v1)
   let j__v2 = jvalue.asset(params.h, #"01", 1)
@@ -47,4 +51,14 @@ fn check__value(v: Value) -> Bool {
 /// (generated) A Hash input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
 fn check__key(v: ByteArray) -> Bool {
   builtin.length_of_bytearray(v) == 28
+}
+
+/// (generated) Decodes a Hash checked input, failing with k on another shape (ADR-0018 D5).
+fn dec__key(d: Data, k: String) -> ByteArray {
+  let b = builtin.un_b_data(d)
+  expect or {
+    builtin.length_of_bytearray(b) == 28,
+    fail k,
+  }
+  b
 }

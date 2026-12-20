@@ -8,7 +8,7 @@ use aiken/builtin
 use aiken/collection/list
 use joust/address as jaddr
 use joust/context.{Ctx}
-use joust/funds.{Funds} as jfunds
+use joust/funds.{ForeignInstance, Funds} as jfunds
 use joust/map as jmap
 use joust/payout.{Payout}
 use joust/value.{Value} as jvalue
@@ -29,6 +29,12 @@ pub fn tip(state: State, params: Config, jar: Tips_State, to: ByteArray, tag: By
       check__tips__state(jar),
       fail @"#read:spend0.1",
     }
+  let params__jar = dec__instance(params.jar, @"#params:spend0.0")
+  expect j__seq(params__jar)
+  let params__cap = j__int(params.cap)
+  expect j__seq(params__cap)
+  let jar__checked = dec__tips__state(jar, @"#read:spend0.1")
+  expect j__seq(jar__checked)
   // Tipper.jsc:24:5
   expect or {
       (amount > 0) && (amount <= params.cap),
@@ -164,4 +170,169 @@ fn check__opt__tips__last(v: Option<Tips_Last>) -> Bool {
 /// (generated) A Tips.Last input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
 fn check__tips__last(v: Tips_Last) -> Bool {
   check__key(v.by) && check__value(v.value)
+}
+
+/// (generated) Decodes a Instance<Tips> checked input, failing with k on another shape (ADR-0018 D5).
+fn dec__instance(d: Data, k: String) -> ForeignInstance {
+  let Pair(t, fs) = builtin.un_constr_data(d)
+  expect or {
+    t == 0 && !builtin.null_list(fs),
+    fail k,
+  }
+  let v0 = j__bytes(builtin.head_list(fs))
+  expect j__seq(v0)
+  let f1 = builtin.tail_list(fs)
+  expect or {
+    !builtin.null_list(f1),
+    fail k,
+  }
+  let v1 = j__bytes(builtin.head_list(f1))
+  expect j__seq(v1)
+  expect or {
+    builtin.null_list(builtin.tail_list(f1)),
+    fail k,
+  }
+  ForeignInstance { policy: v0, instance: v1 }
+}
+
+/// (generated) An ByteArray leaf decoded from data: its kind checked on the data, so that the check survives
+/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
+fn j__bytes(d: Data) -> ByteArray {
+  if builtin.choose_data(d, False, False, False, False, True) {
+    builtin.un_b_data(d)
+  } else {
+    fail
+  }
+}
+
+/// (generated) An Int leaf decoded from data: its kind checked on the data, so that the check survives
+/// the optimiser (ADR-0018 D5; review r1 on #236, I7).
+fn j__int(d: Data) -> Int {
+  if builtin.choose_data(d, False, False, False, True, False) {
+    builtin.un_i_data(d)
+  } else {
+    fail
+  }
+}
+
+/// (generated) Decodes a Tips.State checked input, failing with k on another shape (ADR-0018 D5).
+fn dec__tips__state(d: Data, k: String) -> Tips_State {
+  let Pair(t, fs) = builtin.un_constr_data(d)
+  expect or {
+    t == 0,
+    fail k,
+  }
+  expect or {
+    !builtin.null_list(fs),
+    fail k,
+  }
+  let v0 = dec__key(builtin.head_list(fs), k)
+  expect j__seq(v0)
+  let f1 = builtin.tail_list(fs)
+  expect or {
+    !builtin.null_list(f1),
+    fail k,
+  }
+  let v1 = dec__map__key__int(builtin.head_list(f1), k)
+  expect j__seq(v1)
+  let f2 = builtin.tail_list(f1)
+  expect or {
+    !builtin.null_list(f2),
+    fail k,
+  }
+  let v2 = jvalue.to_wire(jvalue.from_data(builtin.head_list(f2)))
+  expect j__seq(v2)
+  let f3 = builtin.tail_list(f2)
+  expect or {
+    !builtin.null_list(f3),
+    fail k,
+  }
+  let v3 = dec__opt__tips__last(builtin.head_list(f3), k)
+  expect j__seq(v3)
+  let f4 = builtin.tail_list(f3)
+  expect or {
+    builtin.null_list(f4),
+    fail k,
+  }
+  Tips_State { owner: v0, credits: v1, taken: v2, last: v3 }
+}
+
+/// (generated) Decodes a Key checked input, failing with k on another shape (ADR-0018 D5).
+fn dec__key(d: Data, k: String) -> ByteArray {
+  let b = builtin.un_b_data(d)
+  expect or {
+    builtin.length_of_bytearray(b) == 28,
+    fail k,
+  }
+  b
+}
+
+/// (generated) Decodes a Map<Key, Int> checked input, failing with k on another shape (ADR-0018 D5).
+fn dec__map__key__int(d: Data, k: String) -> Pairs<ByteArray, Int> {
+  dec_pairs__key__int(builtin.un_map_data(d), True, #"", k)
+}
+
+/// (generated) Decodes a canonical map's pairs (keys strictly ascending, D5).
+fn dec_pairs__key__int(ps: Pairs<Data, Data>, first: Bool, prev: ByteArray, k: String) -> Pairs<ByteArray, Int> {
+  when ps is {
+    [] -> []
+    [Pair(kd, vd), ..rest] -> {
+      let key = builtin.un_b_data(kd)
+      expect or {
+        builtin.length_of_bytearray(key) == 28 && (first || jmap.before(prev, key)),
+        fail k,
+      }
+      let val = j__int(vd)
+      expect j__seq(val)
+      let tail = dec_pairs__key__int(rest, False, key, k)
+      [Pair(key, val), ..tail]
+    }
+  }
+}
+
+/// (generated) Decodes a Option<Tips.Last> checked input, failing with k on another shape (ADR-0018 D5).
+fn dec__opt__tips__last(d: Data, k: String) -> Option<Tips_Last> {
+  let Pair(t, fs) = builtin.un_constr_data(d)
+  if t == 0 {
+    expect or {
+      !builtin.null_list(fs) && builtin.null_list(builtin.tail_list(fs)),
+      fail k,
+    }
+    let x = dec__tips__last(builtin.head_list(fs), k)
+    Some(x)
+  } else {
+    expect or {
+      t == 1 && builtin.null_list(fs),
+      fail k,
+    }
+    None
+  }
+}
+
+/// (generated) Decodes a Tips.Last checked input, failing with k on another shape (ADR-0018 D5).
+fn dec__tips__last(d: Data, k: String) -> Tips_Last {
+  let Pair(t, fs) = builtin.un_constr_data(d)
+  expect or {
+    t == 0,
+    fail k,
+  }
+  expect or {
+    !builtin.null_list(fs),
+    fail k,
+  }
+  let v0 = dec__key(builtin.head_list(fs), k)
+  expect j__seq(v0)
+  let f1 = builtin.tail_list(fs)
+  expect or {
+    !builtin.null_list(f1),
+    fail k,
+  }
+  let v1 = jvalue.to_wire(jvalue.from_data(builtin.head_list(f1)))
+  expect j__seq(v1)
+  let f2 = builtin.tail_list(f1)
+  expect or {
+    builtin.null_list(f2),
+    fail k,
+  }
+  Tips_Last { by: v0, value: v1 }
 }

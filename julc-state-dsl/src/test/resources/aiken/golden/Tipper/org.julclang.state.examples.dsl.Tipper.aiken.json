@@ -4,7 +4,7 @@
   "source": "Tipper.jsc",
   "module": "org/julclang/state/examples/dsl/tipper",
   "modules": {"types": "org/julclang/state/examples/dsl/tipper/types", "transitions": "org/julclang/state/examples/dsl/tipper/transitions"},
-  "files": {"types.ak": "8acb53465789dd5297e047003da6e53bef604a1b6f102762601a373b25ce2f35", "transitions.ak": "74dd3ff65fd9252f2770725d2334a9274f55c3bffa13a44ee7ca9102499c48ca"},
+  "files": {"types.ak": "8acb53465789dd5297e047003da6e53bef604a1b6f102762601a373b25ce2f35", "transitions.ak": "a884fe45e476f173e752d1c3102cd5b13ee94c9be3256cb5e3ffddc499369567"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",
