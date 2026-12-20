@@ -6,7 +6,7 @@
 use aiken/builtin
 use aiken/collection/list
 use aiken/primitive/bytearray
-use cardano/address.{Address, Script}
+use cardano/address.{Address, Script, VerificationKey}
 use cardano/assets
 use cardano/transaction.{InlineDatum, Output, Transaction}
 use joust/instance as joust_instance
@@ -37,14 +37,28 @@ pub fn foreign_state(
   datum
 }
 
+/// The output is at `policy`'s script (any stake credential) and its tokens under `policy` are exactly `instance` once.
+/// Read as JuLC's condition reads it, on every reference input before the instance's (#238 r5): the credential's
+/// constructor decided on the data (a tag other than 0 and 1 fails, as JuLC's `isScriptAddress` switch fails), and the
+/// hash read as bytes, a key's as well (that switch decodes the fields of the case it binds; `credentialHash`). A
+/// comparison as data would skip such an input, where JuLC refuses.
+///
+/// JuLC twin: the condition of ValidatorGenerator's `foreignState` loop (after `!found`).
 fn holds_instance(
   output: Output,
   policy: ByteArray,
   instance: ByteArray,
 ) -> Bool {
-  and {
-    output.address.payment_credential == Script(policy),
-    joust_instance.ledger_tokens(output.value, policy) == [Pair(instance, 1)],
+  let d: Data = output.address.payment_credential
+  let tag = builtin.fst_pair(builtin.un_constr_data(d))
+  expect tag == 0 || tag == 1
+  when output.address.payment_credential is {
+    Script(hash) ->
+      hash == policy && joust_instance.ledger_tokens(output.value, policy) == [
+        Pair(instance, 1),
+      ]
+    // False, after the hash is read as bytes (JuLC's isScriptAddress switch decodes the case it binds).
+    VerificationKey(hash) -> builtin.length_of_bytearray(hash) < 0
   }
 }
 

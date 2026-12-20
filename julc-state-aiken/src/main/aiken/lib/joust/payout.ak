@@ -1,6 +1,7 @@
 //// Payouts: lovelace a call pays to public-key credentials (julc-state-api's `Payout`/`Payouts`), and the check that
 //// the transaction pays them (ValidatorGenerator's `payoutsPaid`, invariant I7).
 
+use aiken/builtin
 use aiken/collection/list
 use aiken/primitive/bytearray
 use cardano/address.{Address, Script, VerificationKey}
@@ -60,7 +61,7 @@ pub fn paid(outputs: List<Output>, tag: Data, payouts: List<Payout>) -> Bool {
         outputs,
         0,
         fn(o, sum) {
-          if pays_key(o, p.to) && o.datum == InlineDatum(tag) {
+          if pays_key(o, p.to) && tagged_with(o, tag) {
             sum + instance.ledger_lovelace(o.value)
           } else {
             sum
@@ -76,8 +77,38 @@ pub fn paid(outputs: List<Output>, tag: Data, payouts: List<Payout>) -> Bool {
   )
 }
 
+/// The output pays the key `key`. Read as JuLC's `paysKey` reads it, on every output it visits (#238 r5): the credential's
+/// constructor decided on the data (a tag other than 0 and 1 fails, as JuLC's switch fails), and the hash of either
+/// constructor read as bytes (JuLC's switch decodes the fields of the case it binds, so a hash that is not bytes fails,
+/// a script's as well). A comparison as data would skip such an output, where JuLC refuses the transaction.
+///
+/// JuLC twin: ValidatorGenerator's `paysKey(o, pkh)`.
 fn pays_key(output: Output, key: ByteArray) -> Bool {
-  output.address.payment_credential == VerificationKey(key)
+  let d: Data = output.address.payment_credential
+  let tag = builtin.fst_pair(builtin.un_constr_data(d))
+  expect tag == 0 || tag == 1
+  when output.address.payment_credential is {
+    VerificationKey(hash) -> hash == key
+    // False, after the hash is read as bytes.
+    Script(hash) -> builtin.length_of_bytearray(hash) < 0
+  }
+}
+
+/// The output's datum is the inline datum `tag`. Read as JuLC's `taggedWith` switch reads it: the constructor decided on
+/// the data (a tag other than 0, 1 and 2 fails), and the case's fields decoded (an inline datum's, a datum hash's as
+/// bytes) (#238 r5).
+///
+/// JuLC twin: ValidatorGenerator's `taggedWith(o, tag)`.
+fn tagged_with(output: Output, tag: Data) -> Bool {
+  let d: Data = output.datum
+  let t = builtin.fst_pair(builtin.un_constr_data(d))
+  expect t == 0 || t == 1 || t == 2
+  when output.datum is {
+    InlineDatum(x) -> x == tag
+    // False, after the hash is read as bytes.
+    DatumHash(h) -> builtin.length_of_bytearray(h) < 0
+    NoDatum -> False
+  }
 }
 
 // ---- tests: one per check, accepted and refused (ValidatorGenerator's payoutsTagged) -------------------------------

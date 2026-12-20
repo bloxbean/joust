@@ -9,12 +9,14 @@
 //// the stdlib's `assets.tokens`, `quantity_of` or `lovelace_of`, whose lookups assume the canonical order and stop at the
 //// first key above the one they look for: on a value out of order (a hand-built context; the ledger never makes one)
 //// they miss an entry that JuLC finds, and a validator that counts carriers or reads "no mint" would accept what JuLC
-//// refuses (#238, the author follow-up on Fable's F20). Read by key, both validators see the same quantities on any value.
+//// refuses (#238, the author follow-up on Fable's F20). On values whose keys are bytes (policy ids and token names), in
+//// any order, with repeated keys, empty token maps, zero or negative quantities, both validators read the same
+//// quantities. A key that is not bytes is skipped by JuLC (it compares keys as data) and fails here (the key is decoded
+//// to compare it): Aiken refuses more, the safe direction of I2 (#238 r5, V9).
 
 use aiken/cbor
 use aiken/collection/dict
 use aiken/collection/list
-use aiken/collection/pairs
 use aiken/crypto.{blake2b_256}
 use aiken/primitive/bytearray
 use cardano/address.{Address, Inline, Script, VerificationKey}
@@ -99,9 +101,14 @@ pub fn is_instance_token(id: ByteArray) -> Bool {
 
 /// The seed UTxO is spent by this transaction (one-shot minting).
 ///
-/// JuLC twin: ValidatorGenerator's `seedConsumed(inputs, seed)`.
+/// JuLC twin: ValidatorGenerator's `seedConsumed(inputs, seed)`. Every input's reference is read, as JuLC's loop reads
+/// every one (a `list.any` would stop at the seed and skip a malformed input after it, which JuLC refuses; #238 r5).
 pub fn seed_consumed(inputs: List<Input>, seed: OutputReference) -> Bool {
-  list.any(inputs, fn(input) { input.output_reference == seed })
+  list.foldl(
+    inputs,
+    False,
+    fn(input, found) { input.output_reference == seed || found },
+  )
 }
 
 /// Under `policy` the transaction mints exactly (`id`, 1) and nothing else (I1).
@@ -115,8 +122,21 @@ pub fn mints_exactly_one(mint: Value, policy: PolicyId, id: ByteArray) -> Bool {
 ///
 /// JuLC twin: ValidatorGenerator's `onlyBurns(mint, policy)` (M1: no reserved or keyed tokens).
 pub fn only_burns(mint: Value, policy: PolicyId) -> Bool {
-  let quantities = pairs.values(ledger_tokens(mint, policy))
-  quantities != [] && list.all(quantities, fn(q) { q == -1 })
+  let ts = ledger_tokens(mint, policy)
+  // Every quantity read, as JuLC's loop reads every one (#238 r5): no early answer before a malformed quantity.
+  let ok = list.foldl(
+    ts,
+    True,
+    fn(p, acc) {
+      let Pair(_, q) = p
+      if q != -1 {
+        False
+      } else {
+        acc
+      }
+    },
+  )
+  ts != [] && ok
 }
 
 /// The name of the single thread token (quantity 1) under `policy` in a state UTxO; fails otherwise. Only a UTxO

@@ -6,6 +6,7 @@
 //// (ADR-0001 §4). The check list is ValidatorGenerator's, invariant for invariant; the transitions it re-runs are
 //// `counter2/transitions`.
 
+use aiken/collection/list
 use cardano/address.{Script}
 use cardano/assets.{PolicyId}
 use cardano/transaction.{OutputReference, Transaction}
@@ -32,7 +33,19 @@ validator counter2 {
     own_ref: OutputReference,
     self: Transaction,
   ) {
-    expect Some(own) = transaction.find_input(self.inputs, own_ref)
+    // ContextsLib.findOwnInput: every input read, the last match kept.
+    expect Some(own) =
+      list.foldl(
+        self.inputs,
+        None,
+        fn(i, r) {
+          if i.output_reference == own_ref {
+            Some(i)
+          } else {
+            r
+          }
+        },
+      )
     expect Script(policy) = own.output.address.payment_credential
     // Only a UTxO holding an instance token can be spent; anything else is junk (I10).
     let id = instance.id_of(own.output.value, policy)
