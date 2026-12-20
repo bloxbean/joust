@@ -190,13 +190,103 @@ pub fn unique_output_with(
   output
 }
 
-/// This script's payment credential and no stake credential: one address for all instances (I12).
+// ---- credentials, read as JuLC's compiled switch reads them -------------------------------------------------------
+//
+// JuLC's `switch` over a Credential (AddressLib.credentialHash, AddressLib.isScriptAddress, a contract's own switch) takes
+// the constructor tag: 0 (PubKeyCredential) and 1 (ScriptCredential) decode the hash, the field at the head, as a byte
+// string, and any other tag fails (the switch has no case for it). Fields after the hash are never read. These helpers
+// read a credential so, for M1 and the later milestones alike; a credential is never compared as a whole.
+
+/// The tag of `credential`, 0 (key) or 1 (script), its hash decoded as a byte string; any other constructor fails.
 ///
-/// JuLC twin: ValidatorGenerator's `isStateAddress(address, policy)` (without `stakeSelf`).
+/// JuLC twin: the dispatch of a compiled `switch` over a Credential (each case decodes its hash).
+pub fn credential_tag(credential: Data) -> Int {
+  let c = builtin.un_constr_data(credential)
+  let tag = builtin.fst_pair(c)
+  if tag == 0 || tag == 1 {
+    expect _h: ByteArray = builtin.head_list(builtin.snd_pair(c))
+    tag
+  } else {
+    fail
+  }
+}
+
+/// The hash of `credential`, either kind's (tag 0 or 1), decoded as a byte string; any other constructor fails.
+///
+/// JuLC twin: `AddressLib.credentialHash`'s switch, on the credential.
+pub fn credential_hash_of(credential: Data) -> ByteArray {
+  let c = builtin.un_constr_data(credential)
+  let tag = builtin.fst_pair(c)
+  if tag == 0 || tag == 1 {
+    builtin.un_b_data(builtin.head_list(builtin.snd_pair(c)))
+  } else {
+    fail
+  }
+}
+
+/// `credential` is of kind `tag` (0 key, 1 script) with the hash `hash`, read in one dispatch: a key or a script
+/// credential has its hash decoded as a byte string whichever kind is asked for; any other constructor fails. The state
+/// address and a payout's key are checked this way (`isScriptAddress && credentialHash == policy`, and `paysKey`: no
+/// trace lies between JuLC's reads, and each fails where this fails).
+pub fn credential_is(credential: Data, tag: Int, hash: ByteArray) -> Bool {
+  let c = builtin.un_constr_data(credential)
+  let t = builtin.fst_pair(c)
+  if t == 0 || t == 1 {
+    let h = builtin.un_b_data(builtin.head_list(builtin.snd_pair(c)))
+    if h == hash {
+      t == tag
+    } else {
+      False
+    }
+  } else {
+    fail
+  }
+}
+
+/// The credential is a key credential (tag 0), its hash decoded; a script credential (1) is not; any other tag fails.
+pub fn is_key_credential(credential: Data) -> Bool {
+  credential_tag(credential) == 0
+}
+
+/// The credential is a script credential (tag 1), its hash decoded; a key credential (0) is not; any other tag fails.
+pub fn is_script_credential(credential: Data) -> Bool {
+  credential_tag(credential) == 1
+}
+
+/// The hash of `address`'s payment credential, whichever its kind. The spend handler takes the contract's policy from
+/// its own input this way.
+///
+/// JuLC twin: `AddressLib.credentialHash(address)`.
+pub fn credential_hash(address: Address) -> ByteArray {
+  credential_hash_of(address.payment_credential)
+}
+
+/// `address`'s payment credential is a script credential.
+///
+/// JuLC twin: `AddressLib.isScriptAddress(address)`.
+pub fn is_script_address(address: Address) -> Bool {
+  is_script_credential(address.payment_credential)
+}
+
+/// `address` has no stake credential: the optional's constructor is 1 (None), its fields unread; any other constructor
+/// is not None, and a stake credential that is not a constructor fails.
+///
+/// JuLC twin: `address.stakingCredential().isEmpty()` (FstPair(UnConstrData(x)) == 1).
+pub fn has_no_stake_credential(address: Address) -> Bool {
+  let stake: Data = address.stake_credential
+  builtin.fst_pair(builtin.un_constr_data(stake)) == 1
+}
+
+/// This script's payment credential and no stake credential: one address for all instances (I12). Read as JuLC reads
+/// it: the credential's kind and hash (decoded whichever its kind; another constructor fails), then, if they are this
+/// script's, the stake credential's constructor; never compared as a whole.
+///
+/// JuLC twin: ValidatorGenerator's `isStateAddress(address, policy)` (without `stakeSelf`): `isScriptAddress(address)
+/// && ByteStringLib.equals(credentialHash(address), policy) && address.stakingCredential().isEmpty()`.
 pub fn is_state_address(address: Address, policy: PolicyId) -> Bool {
-  address == Address {
-    payment_credential: Script(policy),
-    stake_credential: None,
+  and {
+    credential_is(address.payment_credential, 1, policy),
+    has_no_stake_credential(address),
   }
 }
 
@@ -623,4 +713,67 @@ test by_key_quantity_decodes_the_matching_quantity() fail {
     [Pair(builtin.b_data(#"01"), builtin.b_data(#"00"))],
     builtin.b_data(#"01"),
   ) == 0 || True
+}
+
+test credential_hash_takes_either_kind() {
+  and {
+    credential_hash(
+      Address { payment_credential: Script(policy), stake_credential: None },
+    ) == policy,
+    credential_hash(
+      Address {
+        payment_credential: VerificationKey(key),
+        stake_credential: None,
+      },
+    ) == key,
+  }
+}
+
+test credentials_dispatch_on_the_tag() {
+  let key_c: Data = VerificationKey(key)
+  let script_c: Data = Script(policy)
+  let longer: Data = builtin.constr_data(
+    1,
+    [builtin.b_data(policy), builtin.i_data(5)],
+  )
+  and {
+    credential_tag(key_c) == 0,
+    credential_tag(script_c) == 1,
+    is_key_credential(key_c),
+    !is_key_credential(script_c),
+    is_script_credential(script_c),
+    credential_hash_of(script_c) == policy,
+    // Fields after the hash are never read.
+    is_script_credential(longer),
+    credential_hash_of(longer) == policy,
+  }
+}
+
+test credential_tag_fails_on_another_constructor() fail {
+  credential_tag(builtin.constr_data(2, [builtin.b_data(policy)])) == 2 || True
+}
+
+test credential_tag_fails_on_a_hash_that_is_not_bytes() fail {
+  credential_tag(builtin.constr_data(1, [builtin.i_data(7)])) == 1 || True
+}
+
+test credential_is_reads_kind_and_hash() {
+  let key_c: Data = VerificationKey(key)
+  let script_c: Data = Script(policy)
+  let longer: Data = builtin.constr_data(
+    1,
+    [builtin.b_data(policy), builtin.i_data(5)],
+  )
+  and {
+    credential_is(script_c, 1, policy),
+    !credential_is(script_c, 0, policy),
+    !credential_is(script_c, 1, other_policy),
+    credential_is(key_c, 0, key),
+    !credential_is(key_c, 1, key),
+    credential_is(longer, 1, policy),
+  }
+}
+
+test credential_is_decodes_the_hash_whichever_kind_is_asked() fail {
+  credential_is(builtin.constr_data(1, [builtin.i_data(7)]), 0, key) || True
 }

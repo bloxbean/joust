@@ -416,4 +416,178 @@ class AikenLedgerValueParityTest {
         same(withOutputValue(post(walletOut()), 1, value(badPolicy, ada(2_000_000), policy(POLICY, token(ID, 1)))), false);
         same(withOutputValue(post(walletOut()), 1, value(ada(2_000_000), policy(POLICY, token(ID, 1)), badPolicy)), false);
     }
+
+    // ------------------------------------------------------------------ constructors dispatched as JuLC's switch does
+
+    // JuLC's compiled switch (paysKey, taggedWith, AddressLib.credentialHash) decodes the field of whichever case it takes
+    // and fails on a constructor none of its cases name. Aiken's `Script(_) -> False` / `_ -> False` read nothing, so it
+    // skipped an output JuLC fails on (review R13 / V12, Codex D1 / D2 at 1762b226), and `expect Script(policy)` refused a
+    // key credential on the own input, which credentialHash takes (V13 / D3).
+
+    static final PlutusData OWN_REF = PlutusData.constr(0, b(OWN.txId().hash()), PlutusData.integer(OWN.index()));
+
+    /** An output to {@code credential} (raw), 2 ADA, the datum {@code datum} (raw), no reference script. */
+    static PlutusData rawOutput(PlutusData credential, PlutusData datum) {
+        return PlutusData.constr(0, PlutusData.constr(0, credential, PlutusData.constr(1)), value(ada(2_000_000)), datum,
+                PlutusData.constr(1));
+    }
+
+    static PlutusData keyCredential(byte[] key) {
+        return PlutusData.constr(0, b(key));
+    }
+
+    /** Close with {@code extra} after the paying output (true) or before it (false). */
+    static PlutusData closeWith(PlutusData extra, boolean after) {
+        return inserting(close(LOVELACE), OUTPUTS, after ? 1 : 0, extra);
+    }
+
+    @Test
+    void aPayout_withAnOutputWhoseCredentialIsMalformed_isRefusedByBoth() {
+        byte[] key = PUBLISHER;
+        for (PlutusData credential : java.util.List.of(
+                PlutusData.constr(1),                              // a script credential without its hash
+                PlutusData.constr(1, MALFORMED),                   // a script credential whose hash is an integer
+                PlutusData.constr(2, b(key)),                      // a constructor paysKey has no case for
+                PlutusData.constr(2))) {
+            for (boolean after : new boolean[]{true, false}) {
+                same(closeWith(rawOutput(credential, PlutusData.constr(0)), after), false);
+            }
+        }
+    }
+
+    @Test
+    void aPayout_withAnOutputToThePayeeWhoseDatumIsMalformed_isRefusedByBoth() {
+        // The output pays the payout's key, so taggedWith runs (JuLC's && skips it otherwise).
+        for (PlutusData datum : java.util.List.of(
+                PlutusData.constr(1),                                       // a datum hash without its hash
+                PlutusData.constr(1, OWN_REF),                              // a datum hash that is a constructor
+                PlutusData.constr(3),                                       // constructors taggedWith has no case for
+                PlutusData.constr(3, OWN_REF),
+                PlutusData.constr(7, OWN_REF))) {
+            for (boolean after : new boolean[]{true, false}) {
+                same(closeWith(rawOutput(keyCredential(PUBLISHER), datum), after), false);
+            }
+        }
+    }
+
+    @Test
+    void aPayout_besideWellFormedOutputsOfEachKind_isAcceptedByBoth() {
+        byte[] script = AikenEvaluationOrderTest.fill(28, 0x5C);
+        byte[] hash = AikenEvaluationOrderTest.fill(32, 0x6D);
+        for (PlutusData extra : java.util.List.of(
+                rawOutput(PlutusData.constr(1, b(script)), PlutusData.constr(0)),          // a script output
+                rawOutput(keyCredential(PUBLISHER), PlutusData.constr(1, b(hash))),       // the payee, a datum hash
+                rawOutput(keyCredential(PUBLISHER), PlutusData.constr(0)),                 // the payee, no datum
+                rawOutput(keyCredential(PUBLISHER), PlutusData.constr(2, b(hash))))) {    // the payee, another inline datum
+            for (boolean after : new boolean[]{true, false}) {
+                same(closeWith(extra, after), true);
+            }
+        }
+    }
+
+    /** {@code ctx} with the own input's (input 0) payment credential replaced by {@code credential} (raw). */
+    static PlutusData withOwnCredential(PlutusData ctx, PlutusData credential) {
+        var inputs = list(ctx, INPUTS);
+        var in = constr(inputs.get(0));
+        var out = constr(in.fields().get(1));
+        var address = constr(out.fields().get(0));
+        inputs.set(0, with(in, 1, with(out, 0, with(address, 0, credential))));
+        return withList(ctx, INPUTS, inputs);
+    }
+
+    @Test
+    void theOwnInput_underAKeyCredential_givesJulcsVerdictAndTrace() {
+        // AddressLib.credentialHash takes either kind's hash: the same bytes under a key credential give the same policy.
+        same(withOwnCredential(close(LOVELACE), keyCredential(POLICY)), true);
+        // Post: the continuing output's address differs from the own input's, and both trace the same check.
+        EvalResult j = same(withOwnCredential(post(), keyCredential(POLICY)), false);
+        assertTrue(j.traces().contains("Post: continues"), j.traces().toString());
+        // A constructor credentialHash has no case for, or a hash that is not bytes: both fail.
+        same(withOwnCredential(close(LOVELACE), PlutusData.constr(2, b(POLICY))), false);
+        same(withOwnCredential(close(LOVELACE), PlutusData.constr(1, MALFORMED)), false);
+    }
+
+    // ------------------------------------------------------------------ the state address, read as JuLC reads it
+
+    // JuLC's isStateAddress is `isScriptAddress(a) && ByteStringLib.equals(credentialHash(a), policy) &&
+    // a.stakingCredential().isEmpty()`: the credential's tag with its hash decoded (fields after it unread; another tag
+    // fails), then the hash, then the stake optional's tag (== 1, fields unread). Aiken compared the whole address as
+    // data (M3 credential-switch audit), so it refused an extra field JuLC ignores and refused, traced, what JuLC fails
+    // on untraced.
+
+    /** {@code ctx} with output {@code index}'s address field {@code field} (0 credential, 1 stake) replaced (raw). */
+    static PlutusData withOutputAddress(PlutusData ctx, int index, int field, PlutusData replacement) {
+        var outputs = list(ctx, OUTPUTS);
+        var out = constr(outputs.get(index));
+        outputs.set(index, with(out, 0, with(constr(out.fields().get(0)), field, replacement)));
+        return withList(ctx, OUTPUTS, outputs);
+    }
+
+    static final byte[] OTHER = AikenEvaluationOrderTest.fill(28, 0x5C);
+
+    /** Credential shapes and whether the state address holds under them ({@code null}: both validators fail untraced). */
+    static java.util.Map<PlutusData, Boolean> credentialShapes() {
+        var m = new java.util.LinkedHashMap<PlutusData, Boolean>();
+        m.put(PlutusData.constr(1, b(POLICY)), true);                               // the state address
+        m.put(PlutusData.constr(1, b(POLICY), PlutusData.integer(5)), true);        // an extra field, unread
+        m.put(PlutusData.constr(1, b(OTHER)), false);                               // another script
+        m.put(PlutusData.constr(0, b(POLICY)), false);                              // a key credential, same bytes
+        m.put(PlutusData.constr(0, MALFORMED), false);                              // a key credential, an Int hash
+        m.put(PlutusData.constr(0), false);                                         // a key credential, no hash
+        m.put(PlutusData.constr(1), false);                                         // a script credential, no hash
+        m.put(PlutusData.constr(1, MALFORMED), false);                              // a script credential, an Int hash
+        m.put(PlutusData.constr(2, b(POLICY)), false);                              // tags no switch case names
+        m.put(PlutusData.constr(7, b(POLICY)), false);
+        m.put(PlutusData.integer(3), false);                                        // not a constructor
+        return m;
+    }
+
+    /** Stake-credential shapes and whether the state address holds under them. */
+    static java.util.Map<PlutusData, Boolean> stakeShapes() {
+        var m = new java.util.LinkedHashMap<PlutusData, Boolean>();
+        PlutusData inlineKey = PlutusData.constr(0, PlutusData.constr(0, b(PUBLISHER)));
+        m.put(PlutusData.constr(1), true);                                          // None
+        m.put(PlutusData.constr(1, PlutusData.integer(9)), true);                   // None's tag, a field unread
+        m.put(PlutusData.constr(0, inlineKey), false);                              // Some(Inline(key))
+        m.put(PlutusData.constr(0, PlutusData.constr(0, PlutusData.constr(1, b(POLICY)))), false);  // Some(Inline(this script))
+        m.put(PlutusData.constr(0), false);                                         // Some without a field
+        m.put(PlutusData.constr(2), false);                                         // another tag: not None
+        m.put(PlutusData.integer(3), false);                                        // not a constructor
+        m.put(b(new byte[0]), false);
+        return m;
+    }
+
+    @Test
+    void theCreatedCarrier_underEachCredentialShape_givesJulcsVerdictAndTrace() {
+        for (var e : credentialShapes().entrySet()) {
+            same(withOutputAddress(create(), 0, 0, e.getKey()), e.getValue());
+        }
+    }
+
+    @Test
+    void theContinuingOutput_underEachCredentialShape_givesJulcsVerdictAndTrace() {
+        // `continues` also compares the output's address with the own input's, as data (in JuLC and Aiken alike): only
+        // the exact state address continues, so an extra field the state-address check leaves unread is refused here.
+        PlutusData exact = PlutusData.constr(1, b(POLICY));
+        for (var e : credentialShapes().entrySet()) {
+            same(withOutputAddress(post(), 0, 0, e.getKey()), e.getKey().equals(exact));
+        }
+    }
+
+    @Test
+    void theCreatedCarrierAndTheContinuingOutput_underEachStakeShape_giveJulcsVerdictAndTrace() {
+        for (var e : stakeShapes().entrySet()) {
+            same(withOutputAddress(create(), 0, 1, e.getKey()), e.getValue());
+            same(withOutputAddress(post(), 0, 1, e.getKey()), e.getKey().equals(PlutusData.constr(1)));
+        }
+    }
+
+    @Test
+    void aRefusedShape_isNamedByTheSameCheck() {
+        // A shape the state address refuses (not one that fails) is refused by the check JuLC names, on both.
+        EvalResult j = same(withOutputAddress(create(), 0, 0, PlutusData.constr(1, b(OTHER))), false);
+        assertTrue(!j.traces().isEmpty(), "a traced refusal: " + j);
+        EvalResult k = same(withOutputAddress(post(), 0, 1, PlutusData.constr(2)), false);
+        assertTrue(!k.traces().isEmpty(), "a traced refusal: " + k);
+    }
 }
