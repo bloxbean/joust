@@ -247,6 +247,23 @@ class ProbeAikenTest {
         hn.assertRejected(hn.act(ln, new ProbeValidator.Take(minus), s, Payouts.of(OWNER, minus), OWNER, null), "take(-1)");
     }
 
+    /**
+     * ADR-0026 D10 rule 4 (r6): payout.paid's {@code bytearray.length(p.to) == 28} decides alone. A state whose owner is a
+     * 29-byte key (no ledger signatory has 29 bytes, but the datum decoder reads any byte string as a Key, as JuLC's does),
+     * and take(ADA) paid in full to a key credential of those 29 bytes: every other check passes (the signatory is the
+     * owner, the output pays the payout), so only the length refuses. Both validators refuse (JuLC's payoutsTagged checks
+     * the payee's length too); a build without the check accepts.
+     */
+    @Test
+    void aPayoutToAKeyOfAnotherLength_isRefusedByPaidAlone() {
+        byte[] owner29 = StateHarness.fill(29, 0xA1);
+        Probe.State s29 = new Probe.State(owner29, BigInteger.ZERO, BigInteger.ZERO, new byte[0], DEADLINE);
+        var l29 = h.live(s29, FUNDS);
+        TxModel tx = h.act(l29, new ProbeValidator.Take(ADA), s29, Payouts.of(owner29, ADA), owner29, null);
+        assertEquals(1, tx.payoutOutputs.size(), "the harness pays the 29-byte key in one output");
+        h.assertRejected(tx, "take(ADA) paid to a 29-byte key");
+    }
+
     @Test
     void anActionLeavingLessThanTheDeposit_isRefused() {
         // instance.continues: lovelace >= min_ada (I14: an action never spends the deposit).

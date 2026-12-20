@@ -27,7 +27,9 @@ import java.util.regex.Pattern;
  *   mutant fails the run (stale).</li>
  *   <li><b>Citations (F21.2).</b> A reason may rely on another check only if that check's own mutant is killed by a
  *   verdict, alone, in the same run; never on a listed equivalent. A citation is an exact mutant id, or a
- *   {@code ledger:}, {@code builtin:} or {@code bound:} note (a ledger rule, a builtin's own refusal, a bounded input), or
+ *   {@code ledger:}, {@code builtin:} or {@code bound:} note (a ledger rule, a builtin's own refusal, a bounded input), a
+ *   {@code nokey:} note (a REDECODE kind's check that answers True or fails, and so never refuses with its key: no
+ *   same-key vector can exist for it, and the decode after it fails on the same data), or
  *   {@code group:<name>}, a group killed by a verdict. A check killed only by its trace or by a support-library unit test
  *   (a boundary kill) may be cited when a group holding it is killed by a verdict.</li>
  *   <li><b>Groups.</b> Checks that mask one another (each one's mutant is killed only by its trace, I8) are also
@@ -146,7 +148,11 @@ final class D10 {
                 for (String id : all) {
                     if (!kind(id).equals(e.getKey())) continue;
                     boolean same = sameKeys.getOrDefault(id, Set.of()).stream().anyMatch(c -> c.startsWith(e.getKey() + ":"));
-                    if (!same) problems.add("REDECODE " + e.getKey() + ": no vector on which " + id + " and the validator both refuse with "
+                    // A check that answers True or fails never refuses with its key, so no same-key vector can exist: its
+                    // equivalent entry must say so (nokey:), and cite what fails on the same data after it.
+                    Equivalent eq = equivalent(id, m2);
+                    boolean noKey = eq != null && eq.cites().stream().anyMatch(c -> c.startsWith("nokey:"));
+                    if (!same && !noKey) problems.add("REDECODE " + e.getKey() + ": no vector on which " + id + " and the validator both refuse with "
                             + e.getKey() + " (a traced run records it)");
                 }
             }
@@ -178,7 +184,7 @@ final class D10 {
             Equivalent e = equivalent(id, m2);
             if (e == null) continue;   // unexplained: the caller lists those
             for (String cite : e.cites()) {
-                if (cite.startsWith("ledger:") || cite.startsWith("builtin:") || cite.startsWith("bound:")) continue;
+                if (cite.startsWith("ledger:") || cite.startsWith("builtin:") || cite.startsWith("bound:") || cite.startsWith("nokey:")) continue;
                 if (cite.startsWith("group:")) {
                     String gn = cite.substring(6);
                     var g = GROUPS.stream().filter(x -> x.name().equals(gn)).findFirst().orElse(null);
