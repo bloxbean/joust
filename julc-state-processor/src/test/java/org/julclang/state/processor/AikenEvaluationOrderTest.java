@@ -109,11 +109,12 @@ class AikenEvaluationOrderTest {
 
     /**
      * The Aiken build's validator {@code validator} in {@code out}, loaded as a client loads it (#230 r6, the pin at load):
-     * through its generated client's spec, which says {@code onchain = "aiken"}, and {@code StateContractHandle.scriptFor},
-     * which refuses the script unless {@code <Holder>Aiken.SCRIPT_HASH}, beside the holder, names its hash. A parameterized
+     * through its generated client's spec, which says {@code onchain = "aiken"}: the program is
+     * {@code StateContractHandle.unappliedScript(spec)}, and the spec goes through {@code scriptFor} too; both refuse the
+     * script unless {@code <Holder>Aiken.SCRIPT_HASH}, beside the holder, names its hash. A parameterized
      * validator goes through scriptFor with a stand-in parameter (the pin is checked before applying); the program
      * returned is the unapplied script, whose params are applied at evaluation. Only scriptFor's size bound (a reference
-     * script must fit 15,000 bytes) is not held against a traced build, whose pin is then checked directly.
+     * script must fit 15,000 bytes) is not held against a traced build, whose pin unappliedScript has checked.
      */
     static Program loadAiken(Path out, String validator) throws Exception {
         try (var loader = new URLClassLoader(new java.net.URL[]{out.toUri().toURL()}, AikenEvaluationOrderTest.class.getClassLoader())) {
@@ -122,14 +123,15 @@ class AikenEvaluationOrderTest {
             assertTrue(spec != null, validator + ": no generated client");
             assertTrue(spec.isAiken() && spec.scriptCborHex() == null && spec.validatorClass() == cls, validator + ": not an Aiken spec: " + spec);
             var output = ValidatorScripts.output(cls);
-            String hex = output.cborHex();
+            // The checked unapplied script (#230 r7 D31: the one read scriptFor and the dev host share) is what is evaluated.
+            String hex = org.julclang.state.runtime.StateContractHandle.unappliedScript(spec).getCborHex();
+            assertEquals(output.cborHex(), hex, validator + ": unappliedScript served another script");
             try {
                 var script = org.julclang.state.runtime.StateContractHandle.scriptFor(spec,
                         output.isParameterized() ? BigInteger.ZERO : null);
                 if (!output.isParameterized()) assertEquals(hex, script.getCborHex(), validator + ": scriptFor served another script");
             } catch (org.julclang.state.runtime.JoustException e) {
-                if (!e.getMessage().contains("a reference script must fit")) throw e;
-                ValidatorScripts.checkAikenPin(cls);
+                if (!e.getMessage().contains("a reference script must fit")) throw e;   // pin already checked by unappliedScript
             }
             Program p = UplcFlatDecoder.decodeProgram(unwrapCbor(HexFormat.of().parseHex(hex)));
             AikenRawContextGate.loaded(p, out);   // ADR-0026 D10 rule 8 over the M3 suites: which backend built it
