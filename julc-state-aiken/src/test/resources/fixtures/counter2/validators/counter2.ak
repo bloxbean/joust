@@ -27,11 +27,14 @@ validator counter2 {
   }
 
   spend(
-    _datum: Option<Data>,
+    datum: Option<State>,
     redeemer: Calls,
     own_ref: OutputReference,
     self: Transaction,
   ) {
+    // As JuLC's boundary: the datum argument has an Option's shape (its field unread, never cast to the state), first.
+    let datum_argument: Data = datum
+    expect instance.datum_option_ok(datum_argument)
     expect Some(own) = list.foldl(self.inputs, None, fn(i, r) { if i.output_reference == own_ref { Some(i) } else { r } })
     let policy = instance.credential_hash(own.output.address)
     // Only a UTxO holding an instance token can be spent; anything else is junk (I10).
@@ -106,7 +109,7 @@ fn create(
     instance.seed_consumed(self.inputs, seed),
     instance.mints_exactly_one(self.mint, policy, id),
     instance.is_state_address(output.address, policy),
-    output.reference_script == None,
+    instance.has_no_reference_script(output),
     context.verify(ctx, self, 0, False, max_validity_ms),
     instance.inline_datum(output) == initial_data,
     instance.datum_fits(initial, max_datum_bytes),
