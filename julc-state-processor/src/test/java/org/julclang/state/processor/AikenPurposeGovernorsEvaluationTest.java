@@ -525,4 +525,44 @@ class AikenPurposeGovernorsEvaluationTest {
         PlutusData empty = AikenPurposesEvaluationTest.withTxInfoField(base, 12, PlutusData.map(new PlutusData.Pair(voter.toPlutusData(), PlutusData.map())));
         refused(KEY, empty, "vote: any");
     }
+
+    // ------------------------------------------------------------------ the target is the context's script info (r3 C15)
+
+    /** {@code info} with one field more at the end: the ledger never writes it; JuLC's target hashes it. */
+    static PlutusData wider(PlutusData info) {
+        var c = (PlutusData.ConstrData) info;
+        var fs = new java.util.ArrayList<>(c.fields());
+        fs.add(i(0));
+        return new PlutusData.ConstrData(c.tag(), fs);
+    }
+
+    static PlutusData scriptInfo(PlutusData ctx) {
+        return ((PlutusData.ConstrData) ctx).fields().get(2);
+    }
+
+    /**
+     * Review r3 C15: a governor's approval is bound to {@code ctx.scriptInfo()} as JuLC serialises it, never to one rebuilt
+     * from the handler's arguments. With a field more in the script info, an approval of the ledger's form is refused by
+     * both, as JuLC's target is the wider data's hash (before, the Aiken validator rebuilt the canonical target and
+     * accepted). An approval of the wider data's own hash is accepted by both.
+     */
+    @Test
+    void theGovernorsTarget_isTheContextsScriptInfo_onEveryGovernedPurpose() {
+        PlutusData c = ctx(AUDITOR, REWARDS, WINDOW.longValueExact());
+        record Row(String name, java.util.function.Function<PlutusData, PlutusData> ctx, byte[] target, long action, String trace) {}
+        var rows = List.of(
+                new Row("withdraw", g -> withdrawal(c, 1, AUDITOR, g), WITHDRAW_TARGET, 1002, "withdraw: authorized_0"),
+                new Row("certify", g -> certifying(1, AUDITOR, g), certTarget(1), 1003, "certify: authorized_0"),
+                new Row("vote", g -> voting(AUDITOR, g), VOTE_TARGET, 1004, "vote: authorized_0"));
+        for (Row r : rows) {
+            PlutusData canonical = r.ctx().apply(approvals(r.target(), r.action()));
+            same(GOV, canonical, true);
+            PlutusData wide = wider(scriptInfo(canonical));
+            refused(GOV, withScriptInfo(canonical, wide), r.trace());
+            PlutusData approvedWide = withScriptInfo(r.ctx().apply(approvals(blake224(wide), r.action())), wide);
+            // JuLC accepts it (its target is the wider data's hash, its fields read by position); so does the Aiken
+            // validator, which hashes ctx.info as it is.
+            same(GOV, approvedWide, true);
+        }
+    }
 }

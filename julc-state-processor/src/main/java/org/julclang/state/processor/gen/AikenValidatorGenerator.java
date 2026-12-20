@@ -985,10 +985,10 @@ public final class AikenValidatorGenerator {
         body.append("    }\n  }\n\n");
         body.append(indent(spendHandler(spend), 2));
         body.append(purposeHandlers());
-        if (certifyElse != null) {
-            // A certify arm with governors needs the certificate's index (its script info): the fallback handler reads it from
-            // the context, and fails on any other purpose, as JuLC's dispatch does.
-            body.append("\n").append(indent(certifyElse, 2));
+        if (governedElse != null) {
+            // The purpose arms with governors read the script info from the context (review r3 C15); the fallback fails on
+            // any other purpose, as JuLC's dispatch does.
+            body.append("\n").append(indent(governedElse, 2));
         } else if (c.purposes().size() < 4) {
             // Every other purpose fails, as JuLC's dispatch does; Aiken refuses a fallback after all six handlers.
             body.append("\n  else(_) {\n    fail\n  }\n");
@@ -1164,8 +1164,7 @@ public final class AikenValidatorGenerator {
     //
     // Each handler binds what the JuLC entrypoint computes first (the policy from the purpose: a certificate or voter
     // the validator does not judge fails there), then its checks in recorded order, as the spend arms do (I8). The
-    // script info a governor's approval is bound to (I33) is rebuilt from the handler's arguments: Withdrawing(account)
-    // and Voting(voter) are the ledger's own data, so their serialisation is the same bytes.
+    // script info a governor's approval is bound to (I33) is the context's own (governedElse; review r3 C15).
 
     /** The binding's parameter {@code javaName} of the purpose handler {@code pr}. */
     private AikenBindingReader.Param purposeParam(ContractIR.PurposeIR pr, String javaName) {
@@ -1175,24 +1174,46 @@ public final class AikenValidatorGenerator {
                 + " of " + pr.method());
     }
 
-    /** The fallback handler of a certify arm with governors, or null. */
-    private String certifyElse;
+    /**
+     * The fallback handler of the purpose arms with governors, or null. A governor's approval is bound to the script info
+     * JuLC serialises, {@code ctx.scriptInfo()} as the ledger passed it (I33), so a governed arm reads it from the raw
+     * context: each such arm is a branch of the one fallback, on the script info's constructor, and hashes
+     * {@code ctx.info}'s own data, never one rebuilt from the handler's arguments (review r3 C15: a script info with a
+     * field more must change the target, as it changes JuLC's).
+     */
+    private String governedElse;
+
+    /** A purpose arm: its typed handler's header, or (with governors) its branch of the fallback, and its body. */
+    private record PurposeArm(String header, String branch, String prelude, String body) {
+        String typed() {
+            return header + " {\n" + indent(body, 2) + "}\n";
+        }
+    }
 
     private String purposeHandlers() {
         var sb = new StringBuilder();
+        var governed = new ArrayList<PurposeArm>();
         for (var pr : c.purposes()) {
-            if (pr.kind().equals("CERTIFY") && !pr.authorizedBy().isEmpty()) {
-                certifyElse = certifyHandler(pr);
-                continue;
-            }
-            sb.append("\n").append(indent(switch (pr.kind()) {
+            PurposeArm h = switch (pr.kind()) {
                 case "WITHDRAW" -> withdrawHandler(pr);
                 case "CERTIFY" -> certifyHandler(pr);
                 case "VOTE" -> voteHandler(pr);
                 case "PROPOSE" -> proposeHandler(pr);
                 default -> throw new AikenException(UNSUPPORTED, "the purpose " + pr.kind() + " is not supported by the Aiken backend"
                         + " yet; build with onchain = julc");
-            }, 2));
+            };
+            if (!pr.authorizedBy().isEmpty()) governed.add(h);
+            else sb.append("\n").append(indent(h.typed(), 2));
+        }
+        if (!governed.isEmpty()) {
+            var e = new StringBuilder("else(ctx: ScriptContext) {\n  let self = ctx.transaction\n  let raw__info: Data = ctx.info\n"
+                    + "  when ctx.info is {\n");
+            for (PurposeArm h : governed) {
+                e.append("    ").append(h.branch()).append(" -> {\n").append(indent(h.prelude() + h.body(), 6)).append("    }\n");
+            }
+            // Every other purpose fails, as JuLC's dispatch does (spend and mint have their own handlers).
+            e.append("    _ -> fail\n  }\n}\n");
+            governedElse = e.toString();
         }
         return sb.toString();
     }
@@ -1211,10 +1232,10 @@ public final class AikenValidatorGenerator {
     }
 
     /**
-     * The checks a purpose's recorded list shares (quorum, governors), or false for another id. {@code info}: the script
-     * info's data, for the governors' target.
+     * The checks a purpose's recorded list shares (quorum, governors), or false for another id. The governors' target is
+     * the raw script info of the fallback branch the arm runs in ({@link #governedElse}).
      */
-    private boolean purposeAuth(Arm a, ContractIR.PurposeIR pr, ValidatorGenerator.Check ch, String info, int tag) {
+    private boolean purposeAuth(Arm a, ContractIR.PurposeIR pr, ValidatorGenerator.Check ch, int tag) {
         String arm = "purpose:" + pr.kind();
         String id = ch.id();
         if (id.equals("check:quorum") && pr.quorumKeys() != null) {
@@ -1225,8 +1246,8 @@ public final class AikenValidatorGenerator {
             int i = Integer.parseInt(id.substring("check:authorized_".length()));
             if (i >= pr.authorizedBy().size()) throw noTwin(arm, id);
             if (i == 0) {
-                a.stmts.add("let info: Data = " + info);
-                a.stmts.add("let target = crypto.blake2b_224(builtin.serialise_data(info))");
+                // ctx.scriptInfo() as the ledger passed it (review r3 C15): the fallback's raw__info, never rebuilt.
+                a.stmts.add("let target = crypto.blake2b_224(builtin.serialise_data(raw__info))");
             }
             // A governor's malformed redeemer fails (strict).
             a.conj(ch, "auth.authorized(self, " + path(arm, id, pr.authorizedBy().get(i)) + ", policy, target, " + (1000 + tag) + ", "
@@ -1236,7 +1257,7 @@ public final class AikenValidatorGenerator {
         return false;
     }
 
-    private String withdrawHandler(ContractIR.PurposeIR pr) {
+    private PurposeArm withdrawHandler(ContractIR.PurposeIR pr) {
         String arm = "purpose:WITHDRAW";
         Arm a = new Arm(arm);
         // Rewards fields are read by name; the redeemer is decoded whole, as Aiken decodes a handler's redeemer (Aiken refuses
@@ -1271,14 +1292,15 @@ public final class AikenValidatorGenerator {
                 case "check:sent" -> a.conj(ch, "effects.sends_claimed(self, purposes.reward_ref(policy), sends, sent_each, "
                         + k("output_verifier") + ")", true);
                 default -> {
-                    if (!purposeAuth(a, pr, ch, "Withdrawing(account)", 2)) throw noTwin(arm, id);
+                    if (!purposeAuth(a, pr, ch, 2)) throw noTwin(arm, id);
                 }
             }
         }
-        return "withdraw(r: Rewards, account: Credential, self: Transaction) {\n" + indent(a.body(), 2) + "}\n";
+        return new PurposeArm("withdraw(r: Rewards, account: Credential, self: Transaction)", "Withdrawing(account)",
+                "expect r: Rewards = ctx.redeemer\n", a.body());
     }
 
-    private String certifyHandler(ContractIR.PurposeIR pr) {
+    private PurposeArm certifyHandler(ContractIR.PurposeIR pr) {
         String arm = "purpose:CERTIFY";
         Arm a = new Arm(arm);
         // Only registration, delegation and DRep registration/update; any other certificate fails here, before the handler
@@ -1296,20 +1318,17 @@ public final class AikenValidatorGenerator {
                 case "purpose:certify" -> a.covered(id);
                 case "check:allowed" -> a.conj(ch, purposeCall(pr, Map.of("params", "params", "cert", "cert")), true);
                 default -> {
-                    if (!purposeAuth(a, pr, ch, "Publishing { at, certificate }", 3)) {
+                    if (!purposeAuth(a, pr, ch, 3)) {
                         throw noTwin(arm, id);
                     }
                 }
             }
         }
-        if (pr.authorizedBy().isEmpty()) {
-            return "publish(_redeemer: Data, certificate: Certificate, self: Transaction) {\n" + indent(a.body(), 2) + "}\n";
-        }
-        return "else(ctx: ScriptContext) {\n  expect Publishing { at, certificate } = ctx.info\n  let self = ctx.transaction\n"
-                + indent(a.body(), 2) + "}\n";
+        return new PurposeArm("publish(_redeemer: Data, certificate: Certificate, self: Transaction)",
+                "Publishing { certificate, .. }", "", a.body());
     }
 
-    private String voteHandler(ContractIR.PurposeIR pr) {
+    private PurposeArm voteHandler(ContractIR.PurposeIR pr) {
         String arm = "purpose:VOTE";
         Arm a = new Arm(arm);
         a.stmts.add("let policy = purposes.voter_owner(voter)");
@@ -1336,14 +1355,14 @@ public final class AikenValidatorGenerator {
                         + "  expect vote__: Vote = raw__vote\n  " + purposeCall(pr,
                         Map.of("params", "params", "voter", "voter__", "action", "action__", "vote", "vote__")) + "\n})", true);
                 default -> {
-                    if (!purposeAuth(a, pr, ch, "Voting(voter)", 4)) throw noTwin(arm, id);
+                    if (!purposeAuth(a, pr, ch, 4)) throw noTwin(arm, id);
                 }
             }
         }
-        return "vote(_redeemer: Data, voter: Voter, self: Transaction) {\n" + indent(a.body(), 2) + "}\n";
+        return new PurposeArm("vote(_redeemer: Data, voter: Voter, self: Transaction)", "Voting(voter)", "", a.body());
     }
 
-    private String proposeHandler(ContractIR.PurposeIR pr) {
+    private PurposeArm proposeHandler(ContractIR.PurposeIR pr) {
         String arm = "purpose:PROPOSE";
         Arm a = new Arm(arm);
         for (var ch : recordedFor(arm)) {
@@ -1356,7 +1375,8 @@ public final class AikenValidatorGenerator {
         // so a whole-value comparison never sees a shape JuLC's switches read otherwise (refuse-more 12).
         a.stmts.add(0, "let proposal__: ProposalProcedure = j__ledger.proposal(proposal)");
         a.stmts.add(1, force("proposal__"));
-        return "propose(_redeemer: Data, proposal: Data, _self: Transaction) {\n" + indent(a.body(), 2) + "}\n";
+        // A propose handler has no governors (its recorded checks are the handler's answer alone): never a fallback branch.
+        return new PurposeArm("propose(_redeemer: Data, proposal: Data, _self: Transaction)", null, "", a.body());
     }
 
     /** Constants and hoisted locals the arms used (so only those are declared). */
