@@ -984,8 +984,9 @@ public final class AikenValidatorGenerator {
                             if (accepted != init.resultAccepted()) throw noTwin(CREATE, id);
                             String l = lovelace(accepted ? op.substring(0, op.length() - "+accepted".length()) : op, init.hasCtx());
                             if (l == null || !l.startsWith("min_ada")) throw noTwin(CREATE, id);
-                            String in = accepted ? "value.union_value(value.lovelace(" + l + "), accepted_v)" : "value.lovelace(" + l + ")";
-                            a.conjLast(ch, "effects.holds_exactly(output.value, value.insert_coin(policy, id, 1, " + in + "))", false);
+                            // Canonical operands (lovelace, a method value): the unchecked builtins (m2a's precondition).
+                            String in = accepted ? "value.union_value_unchecked(value.lovelace(" + l + "), accepted_v)" : "value.lovelace(" + l + ")";
+                            a.conjLast(ch, "effects.holds_exactly(output.value, value.insert_coin_unchecked(policy, id, 1, " + in + "))", false);
                             continue;
                         }
                         if (id.equals("true") || id.startsWith("exactValue:")) throw noTwin(CREATE, id);
@@ -1371,13 +1372,15 @@ public final class AikenValidatorGenerator {
         }
         String outV = sentV;
         if (deposits) {
-            body.add("let out_v = value.union_value(" + (sentV == null ? "value.none()" : sentV) + ", effects.deposits_total(deposits, policy))");
+            // Every operand of the settlement sums is canonical: the own ledger value, lovelace, method values and their
+            // totals, and scale_value's (checked) result. So the sums use the unchecked builtins.
+            body.add("let out_v = value.union_value_unchecked(" + (sentV == null ? "value.none()" : sentV) + ", effects.deposits_total(deposits, policy))");
             body.add(force("out_v"));
             outV = "out_v";
         }
         String inV = acceptedV;
         if (receives) {
-            body.add("let in_v = value.union_value(" + (acceptedV == null ? "value.none()" : acceptedV)
+            body.add("let in_v = value.union_value_unchecked(" + (acceptedV == null ? "value.none()" : acceptedV)
                     + ", effects.deposited_total(deposits_in, policy))");
             body.add(force("in_v"));
             inV = "in_v";
@@ -1387,8 +1390,8 @@ public final class AikenValidatorGenerator {
         if (mintV != null) terms.add(mintV);
         if (outV != null) terms.add("value.scale_value(-1, " + outV + ")");
         String sum = terms.get(terms.size() - 1);
-        for (int i = terms.size() - 2; i >= 0; i--) sum = "value.union_value(" + terms.get(i) + ", " + sum + ")";
-        body.add("let expected = value.union_value(in_value, " + sum + ")");
+        for (int i = terms.size() - 2; i >= 0; i--) sum = "value.union_value_unchecked(" + terms.get(i) + ", " + sum + ")";
+        body.add("let expected = value.union_value_unchecked(in_value, " + sum + ")");
         body.add("let value_ok = if destroy {\n  value.data(expected) == value.data(value.asset(policy, id, 1)) && assets.quantity_of(\n"
                 + "    self.mint,\n    policy,\n    id,\n  ) == -1\n} else {\n  effects.continues_value(self, own, policy, id, next, expected, "
                 + k("min_ada") + ", " + k("max_datum_bytes") + ")\n}");
