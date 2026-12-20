@@ -93,9 +93,8 @@ public final class OnchainBindings {
     public static Mark read(TypeElement type) {
         var marks = new ArrayList<AnnotationMirror>();
         String container = null;
-        boolean contract = isStateContract(type);
         for (AnnotationMirror m : type.getAnnotationMirrors()) {
-            if (named(m, contract)) {
+            if (named(m)) {
                 marks.add(m);
                 continue;
             }
@@ -104,7 +103,7 @@ public final class OnchainBindings {
             // effective value counts, the declared default included (#230 r7 D36: @Marks with value() default {@OnchainBinding}).
             if (!(effectiveValue(m) instanceof List<?> items)) continue;
             for (Object item : items) {
-                if (item instanceof AnnotationValue av && av.getValue() instanceof AnnotationMirror inner && named(inner, contract)
+                if (item instanceof AnnotationValue av && av.getValue() instanceof AnnotationMirror inner && named(inner)
                         && repeatableIn(inner, m)) {
                     marks.add(inner);
                     if (container == null) container = qualifiedName(m);
@@ -153,16 +152,15 @@ public final class OnchainBindings {
     }
 
     /**
-     * Whether {@code m} counts as a mark: julc-state-api's annotation anywhere; another annotation simple-named
-     * {@code OnchainBinding} (a look-alike, refused by {@link Mark#problem}) only on a {@code @StateContract}
-     * ({@code onContract}), where it would read as selecting the backend, or when its type does not resolve (fail
-     * closed). A look-alike on any other class is not JOUST's and is ignored, so a build without the Aiken backend sees no
-     * new diagnostic for it (#230 final pass V203).
+     * Whether {@code m} counts as a mark (#230 D52): julc-state-api's annotation, matched by its qualified name; and, to
+     * stay conservative, an annotation simple-named {@code OnchainBinding} whose type does not resolve (javac refuses the
+     * build anyway). A resolved annotation of another type is not JOUST's, wherever it is, so a build without the Aiken
+     * backend sees no new diagnostic for it, a contract's included.
      */
-    private static boolean named(AnnotationMirror m, boolean onContract) {
+    private static boolean named(AnnotationMirror m) {
         if (qualifiedName(m).equals(ANNOTATION)) return true;
-        if (!m.getAnnotationType().asElement().getSimpleName().contentEquals("OnchainBinding")) return false;
-        return onContract || m.getAnnotationType().getKind() == TypeKind.ERROR;
+        return m.getAnnotationType().getKind() == TypeKind.ERROR
+                && m.getAnnotationType().asElement().getSimpleName().contentEquals("OnchainBinding");
     }
 
     private static String qualifiedName(AnnotationMirror m) {
