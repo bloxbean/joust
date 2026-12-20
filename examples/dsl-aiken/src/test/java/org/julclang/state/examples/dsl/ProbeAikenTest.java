@@ -8,6 +8,7 @@ import org.julclang.ledger.TxOut;
 import org.julclang.ledger.Value;
 import org.julclang.state.api.Ctx;
 import org.julclang.state.api.Payout;
+import org.julclang.state.api.Payouts;
 import org.julclang.state.testkit.Attacks;
 import org.julclang.state.testkit.StateHarness;
 import org.julclang.state.testkit.TxModel;
@@ -85,6 +86,19 @@ class ProbeAikenTest {
         h.assertAccepted(h.act(farLive, new ProbeValidator.Bump(widest), Probe.bump(far, widest), OWNER, widest));
     }
 
+    /**
+     * ADR-0026 D10 rule 4 (r6): asHash, the only check between the redeemer and acceptance. A 28-byte value is accepted; a
+     * 5-byte value is refused by both validators (the JVM refuses the call too: the would-be state is built by hand), and by
+     * no mutant without the check.
+     */
+    @Test
+    void asHash_isTheOnlyCheck() {
+        byte[] h28 = StateHarness.fill(28, 0x5C), h5 = {1, 2, 3, 4, 5};
+        accepted(h.act(live, new ProbeValidator.Hash(h28), Probe.hash(s, h28), null, null), Probe.hash(s, h28));
+        Probe.State five = new Probe.State(OWNER, BigInteger.ZERO, BigInteger.ZERO, h5, DEADLINE);
+        h.assertRejected(h.act(live, new ProbeValidator.Hash(h5), five, null, null), "asHash of 5 bytes");
+    }
+
     @Test
     void aCallThatIsNotPayable_withLovelaceReceived_isRefused() {
         // context.verify: received == 0 unless payable. The continuing output holds the input plus what was received.
@@ -151,6 +165,38 @@ class ProbeAikenTest {
         // instance.continues: datum_fits(next) on an action (inits are covered by M1RefusalsAikenTest).
         byte[] big = new byte[200];
         h.assertRejected(h.act(live, new ProbeValidator.Store(big), Probe.store(s, big), null, null), "a state over 128 bytes");
+    }
+
+    /**
+     * ADR-0026 D10 rule 3 (r6): the pay pair on a path with no Ctx coupling. take's amount comes from the redeemer alone,
+     * so take(-1) reaches both the generated #pay check and payout.paid's positive-amount check. Each masks the other by
+     * construction (every pay is followed by paid): both validators refuse; a build without both accepts (the negative
+     * payout left unpaid, as a mutation run builds it); a build with either one alone refuses. The JVM refuses the call
+     * (#pay), so the would-be state is the input's.
+     */
+    @Test
+    void aNegativePayout_isRefusedByThePayPair() {
+        var hn = AikenLegs.of(ProbeClient.SPEC).unpaidNegativePayouts(true);
+        var ln = hn.live(s, FUNDS);
+        BigInteger minus = BigInteger.ONE.negate();
+        hn.assertRejected(hn.act(ln, new ProbeValidator.Take(minus), s, Payouts.of(OWNER, minus), OWNER, null), "take(-1)");
+    }
+
+    /**
+     * ADR-0026 D10 rule 4 (r6): payout.paid's {@code bytearray.length(p.to) == 28} decides alone. A state whose owner is a
+     * 29-byte key (no ledger signatory has 29 bytes, but the datum decoder reads any byte string as a Key, as JuLC's does),
+     * and take(ADA) paid in full to a key credential of those 29 bytes: every other check passes (the signatory is the
+     * owner, the output pays the payout), so only the length refuses. Both validators refuse (JuLC's payoutsTagged checks
+     * the payee's length too); a build without the check accepts.
+     */
+    @Test
+    void aPayoutToAKeyOfAnotherLength_isRefusedByPaidAlone() {
+        byte[] owner29 = StateHarness.fill(29, 0xA1);
+        Probe.State s29 = new Probe.State(owner29, BigInteger.ZERO, BigInteger.ZERO, new byte[0], DEADLINE);
+        var l29 = h.live(s29, FUNDS);
+        TxModel tx = h.act(l29, new ProbeValidator.Take(ADA), s29, Payouts.of(owner29, ADA), owner29, null);
+        assertEquals(1, tx.payoutOutputs.size(), "the harness pays the 29-byte key in one output");
+        h.assertRejected(tx, "take(ADA) paid to a 29-byte key");
     }
 
     @Test

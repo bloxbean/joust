@@ -40,7 +40,10 @@
           { "name": "t", "type": "Int", "data": "int" },
           { "name": "ctx", "type": "Ctx", "data": "Ctx" }
         ] },
-      { "name": "Split", "constr": 9, "fields": [
+      { "name": "Hash", "constr": 9, "fields": [
+          { "name": "b", "type": "Bytes", "data": "bytes" }
+        ] },
+      { "name": "Split", "constr": 10, "fields": [
           { "name": "part", "type": "Int", "data": "int" },
           { "name": "gap", "type": "Int", "data": "int" },
           { "name": "ctx", "type": "Ctx", "data": "Ctx" }
