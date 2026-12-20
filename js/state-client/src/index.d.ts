@@ -272,3 +272,10 @@ export declare function verifyHostResult(input: {
     before: unknown; after: unknown; removed: boolean } };
 /** Plutus data from hex as the pinned JuLC decoder reads it (byte strings of at most 64 bytes per chunk); throws. */
 export declare function plutusData(hex: Hex): unknown;
+
+/** ADR-0026 D6: a description's x-joust.onchain, checked (null for a JuLC description); throws on a malformed entry. */
+export declare function onchainOf(description: object): { backend: 'aiken'; scriptHash: Hex } | null;
+/** Throws unless an Aiken description's scriptHash is the hash of the unapplied script it is paired with. */
+export declare function checkScriptPairing(description: object, unappliedHash: Hex): void;
+/** The problems of a deployment against its description (an Aiken contract without @Params: policy = scriptHash). */
+export declare function deploymentProblems(description: object, deployment: { policy?: Hex } | undefined): string[];

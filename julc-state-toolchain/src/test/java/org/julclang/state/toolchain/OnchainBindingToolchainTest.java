@@ -197,4 +197,36 @@ class OnchainBindingToolchainTest {
         var built = Toolchain.build(Map.of("app/V.java", plain), Map.of(), Map.of("ex/other/U.java", unused));
         assertTrue(built.ok(), built.diagnostics().toString());
     }
+
+    /**
+     * #230 D52: an unrelated, resolved annotation simple-named {@code OnchainBinding} on an ordinary contract is not JOUST's
+     * (Codex's case: {@code package t.x; public @interface OnchainBinding {}}): the toolchain treats it exactly as an
+     * annotation of any other name. JOUST reports nothing (no JSC14xx); what JuLC says about an annotation it cannot see
+     * on a class it compiles is the same for {@code @t.x.Other}.
+     */
+    @Test
+    void anUnrelatedOnchainBindingOnAContract_isTreatedAsAnyOtherAnnotation() throws Exception {
+        Path root = Path.of("../examples/counter/src/main/java");
+        var files = new java.util.LinkedHashMap<String, String>();
+        try (var s = Files.walk(root)) {
+            for (Path p : s.filter(f -> f.toString().endsWith(".java")).sorted().toList()) {
+                String text = Files.readString(p);
+                if (text.contains("@StateContract")) files.put(root.relativize(p).toString().replace('\\', '/'), text);
+            }
+        }
+        assertEquals(1, files.size(), files.keySet().toString());
+        assertTrue(Toolchain.build(files, Map.of()).ok());
+        var outcomes = new java.util.ArrayList<String>();
+        for (String name : java.util.List.of("OnchainBinding", "Other")) {
+            var annotated = new java.util.LinkedHashMap<String, String>();
+            files.forEach((k, v) -> annotated.put(k, v.replaceFirst("\n@StateContract", "\n@t.x." + name + "\n@StateContract")));
+            assertTrue(annotated.values().iterator().next().contains("@t.x." + name + "\n@StateContract"));
+            annotated.put("t/x/" + name + ".java", "package t.x;\npublic @interface " + name + " {}\n");
+            var built = Toolchain.build(annotated, Map.of());
+            assertFalse(built.diagnostics().stream().anyMatch(d -> d.code() != null && d.code().startsWith("JSC14")), built.diagnostics().toString());
+            outcomes.add(built.ok() + " " + built.diagnostics().stream().map(d -> d.severity() + "/" + d.code() + "/" + d.source()
+                    + "/" + d.message().replace(name, "X")).toList());
+        }
+        assertEquals(outcomes.get(0), outcomes.get(1));
+    }
 }

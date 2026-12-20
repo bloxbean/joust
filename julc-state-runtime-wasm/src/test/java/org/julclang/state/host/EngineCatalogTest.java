@@ -58,4 +58,38 @@ class EngineCatalogTest {
         var lost = assertThrows(HostError.class, () -> EngineSession.catalog(entries(new Prepare.Contract(c.descriptionJson(), c.scriptCborHex(), fewer, c.manifestJson()))));
         assertEquals("stageMismatch", lost.code);
     }
+
+    /**
+     * #230 D50 (ADR-0026 r13 D6): the catalogue checks the description against the unapplied script it came with before it
+     * advertises anything or finds the contract unsupported: a parameterized description that says Aiken with another
+     * script's hash is refused, not listed as {@code unsupported: params} with the unchecked template's hash. With the
+     * script's own hash the parameterized one is listed as before. (A non-parameterized description edited here no longer
+     * matches its programs' manifest, so its genuine case is AikenScriptPinTest's, through DescribedContract.)
+     */
+    @Test
+    void anAikenDescriptionIsCheckedAgainstItsScript_paramsIncluded() throws Exception {
+        var c = counter();
+        String hash = java.util.HexFormat.of().formatHex(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder()
+                .cborHex(c.scriptCborHex()).build().getScriptHash());
+        for (boolean params : new boolean[]{true, false}) {
+            for (String claimed : java.util.List.of(hash, "ab".repeat(28), "")) {
+                var d = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.readTree(c.descriptionJson());
+                var x = (com.fasterxml.jackson.databind.node.ObjectNode) d.get("x-joust");
+                var onchain = x.putObject("onchain").put("backend", "aiken");
+                if (!claimed.isEmpty()) onchain.put("scriptHash", claimed);
+                if (params) x.set("params", x.get("state"));
+                var entry = new Prepare.Contract(JSON.writeValueAsString(d), c.scriptCborHex(), c.transitions(), c.manifestJson());
+                if (claimed.equals(hash)) {
+                    if (!params) continue;
+                    var served = EngineSession.catalog(entries(entry)).summary().get(0);
+                    assertEquals("params", served.path("unsupported").textValue(), served.toString());
+                    assertEquals(hash, served.path("scriptHashes").path("unapplied").asText(), served.toString());
+                    continue;
+                }
+                var e = assertThrows(org.julclang.state.runtime.JoustException.class, () -> EngineSession.catalog(entries(entry)));
+                assertTrue(e.getMessage().contains(claimed.isEmpty() ? "gives no script hash" : "they are not one build"),
+                        params + " " + claimed + ": " + e.getMessage());
+            }
+        }
+    }
 }
