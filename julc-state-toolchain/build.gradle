@@ -11,6 +11,8 @@ dependencies {
     implementation libs.julc.stdlib
     implementation libs.julc.cardano.client.lib            // JulcScriptAdapter: script CBOR and hash, as JuLC's processor
     implementation libs.cardano.client.lib                 // PlutusV3Script, JulcScriptAdapter's result
+    // ADR-0026 r13 I8 (#230 D40): AikenSpreadOrderTest compiles the emitted Aiken transitions with the pinned compiler.
+    testImplementation project(':julc-state-aiken')
     // JOUST's on-chain API sources, found on the class path as JuLC library sources (as on Gradle's processor path).
     runtimeOnly project(path: ':julc-state-api', configuration: 'onchainSources')
 
