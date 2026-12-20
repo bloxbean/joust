@@ -39,10 +39,11 @@ final class AikenNames {
     static final Set<String> MODULE_ALIASES = Set.of("builtin", "list", "jlist", "payout", "context", "bytes", "math", "crypto",
             "time", "debug", "instance", "checks", "types", "transitions", "option", "interval", "assets", "address", "transaction",
             "cbor", "dict", "pairs", "bytearray", "int", "string", "collection", "primitive", "aiken", "cardano", "joust", "certificate",
-            "governance");
+            "governance", "jvalue", "jfunds", "jaddr", "jmap", "jbits");
 
     /** The prelude's functions, and the names the emitter writes itself (the transitions' {@code state}, {@code ctx}). */
-    static final Set<String> FIXED_VALUES = Set.of("always", "flip", "identity", "not", "fst", "snd", "state", "ctx", "self");
+    static final Set<String> FIXED_VALUES = Set.of("always", "flip", "identity", "not", "fst", "snd", "state", "ctx", "self", "params",
+            "funds");
 
     /**
      * Type and constructor names the generated Aiken uses for itself: the prelude's and the stdlib's types the generated
@@ -59,7 +60,7 @@ final class AikenNames {
             "IntervalBoundType", "Finite", "PositiveInfinity", "NegativeInfinity", "ScriptPurpose", "Redeemer", "Hash",
             "Lovelace", "ValidityRange", "StakeCredential", "Referenced", "Inline", "Pointer", "Dict",
             // the support library
-            "Ctx", "Payout",
+            "Ctx", "Payout", "Funds", "Send", "Deposit", "DepositClaim", "ForeignInstance",
             // the validator's wire types and their mint constructors (ADR-0026 D3)
             "Lifecycle", "Calls", "Holding", "Intent", "Link", "CreateInstance", "BurnInstance",
             // the result records (JavaEmitter's)
@@ -100,7 +101,21 @@ final class AikenNames {
         if (RESERVED_TYPES.contains(name) || !Character.isUpperCase(name.charAt(0))) {
             throw AikenGate.name(pos, "the type name '" + name + "' is", "the generated Aiken uses it for itself; rename it");
         }
+        // M2: the generated Aiken names an imported contract's types C_T (Tips_State) and the decoded deposits Deposit_T,
+        // so a declared name with an underscore could meet one of them.
+        if (name.indexOf('_') >= 0) {
+            throw AikenGate.name(pos, "the type name '" + name + "' (an underscore) is", "the generated Aiken names other contracts' types"
+                    + " C_T; rename it");
+        }
         return name;
+    }
+
+    /**
+     * The Aiken name of a type the program names: its own as {@link #type}; another contract's ({@code Tips.State},
+     * M2c) {@code Tips_State}.
+     */
+    static String typeName(String name) {
+        return name.replace('.', '_');
     }
 
     /** A method's or fn's name in the transitions module. */

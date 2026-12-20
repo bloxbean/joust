@@ -13,8 +13,8 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * ADR-0026 D9 (M1): the Aiken backend's gate. Every feature outside M1 is refused with JSC1400 at its site, naming the
- * milestone that ports it; a {@code java:} import is JSC1402; nothing is ever built with JuLC instead (I7).
+ * ADR-0026 D9 (M1, M2): the Aiken backend's gate. Every feature outside M1 and M2 is refused with JSC1400 at its site,
+ * naming the milestone that ports it; a {@code java:} import is JSC1402; nothing is ever built with JuLC instead (I7).
  */
 class JscV2AikenGateTest {
 
@@ -25,27 +25,27 @@ class JscV2AikenGateTest {
         return assertThrows(JscException.class, () -> JscV2.lowerAiken(text, fileName, id, Examples.modules(), JavaLibraries.NONE));
     }
 
-    /** The examples outside M1, each refused at the first feature the gate meets (file:line:col, the feature, the milestone). */
+    /**
+     * The examples outside M1 and M2, each refused at the first feature the gate meets (file:line:col, the feature, the
+     * milestone). Shop is M2's in ADR-0026 §8 but imports a {@code .jsc} library: it moves to M4 with that feature.
+     */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "Armory.jsc     | 11:9  | an owned type (Vault)                        | M3",
             "Bounds.jsc     | 9:1   | a BigMap (BigMap<Bytes, Int>)                | M4",
-            "Coins.jsc      | 10:1  | the contract option assetSlots               | M2",
-            "Council.jsc    | 8:3   | params (Config)                              | M2",
             "CounterV1.jsc  | 23:3  | the modifier migrates (on upgrade)           | M3",
-            "CounterV2.jsc  | 1:1   | importing a contract                         | M2",
-            "Crowdfund.jsc  | 8:1   | an inline Map (Map<Key, Int>)                | M2",
+            "CounterV2.jsc  | 16:3  | init migrate (migrate)                       | M3",
             "fees.jsc       | 1:1   | a .jsc library                               | M4",
             "Shop.jsc       | 1:1   | importing a .jsc library (fees.jsc)          | M4",
-            "Ferry.jsc      | 53:3  | an invariant (cap)                           | M2",
-            "Inbox.jsc      | 14:1  | the ledger type Address                      | M2",
+            "Ferry.jsc      | 18:9  | an owned type (Pass)                         | M3",
+            "Guardrail.jsc  | 19:3  | a propose handler (rail)                     | M3",
             "Jar.jsc        | 13:3  | the modifier batched (on tip)                | M3",
-            "Pot.jsc        | 15:3  | the modifier receives (on collect)           | M2",
+            "Mixed.jsc      | 13:9  | a keyed owned type (Slot)                    | M3",
             "StakedQueue.jsc| 8:1   | the contract option stakeSelf                | M3",
-            "StdBytes.jsc   | 38:37 | std/bits's andBytes                          | M2",
-            "Keys.jsc       | 77:3  | an invariant (fewUses)                       | M2",
+            "Steward.jsc    | 27:3  | a withdraw handler (take)                    | M3",
+            "Token.jsc      | 7:1   | a BigMap (BigMap<Key, Int>)                  | M4",
     })
-    void featuresOutsideM1AreRefusedAtTheirSite(String file, String at, String feature, String milestone) {
+    void featuresOutsideM2AreRefusedAtTheirSite(String file, String at, String feature, String milestone) {
         var e = refusal(file);
         assertEquals("JSC1400", e.code, e.format(file));
         String f = e.format(file);
@@ -67,10 +67,63 @@ class JscV2AikenGateTest {
     }
 
     @Test
-    void anEventIsRefused() {
-        var e = refused("  action a() {\n    emit(Tipped { by: caller })\n    return state\n  }\n  event Tipped { by: Key }");
-        assertEquals("JSC1400", e.code, e.format("T.jsc"));
-        assertTrue(e.getMessage().contains("(ADR-0026 M2)"), e.getMessage());
+    void anEventIsBuilt() {
+        // M2: an emit joins the call's events; the declarations are the Event sum type.
+        var a = JscV2.lowerAiken(JscV2CheckerTest.contract("  action a() {\n    emit(Tipped { by: caller })\n    return state\n  }\n  event Tipped { by: Key }"), "T.jsc");
+        assertTrue(a.typesAk().contains("pub type Event {\n  Tipped { by: ByteArray }\n}"), a.typesAk());
+        assertTrue(a.transitionsAk().contains("let j__events1 = [Tipped { by: ctx.caller }]"), a.transitionsAk());
+    }
+
+    @Test
+    void indexOfOverATypeHoldingAValueIsRefused() {
+        // std/list's index_of compares by structural equality; D6 compares a record's Values made canonical.
+        String src = """
+                jsc 1
+                package t
+                import { indexOf } from "std/list"
+                type Lot = { v: Value, n: Int }
+                contract I {
+                  state { owner: Key, n: Int, lots: List<Lot> }
+                  init() { return { owner: caller, n: 0, lots: [] } }
+                  action a(k: Int) { return { ...state, n: indexOf(lots, Lot { v: Value.lovelace(k), n: k }) ?? 0 } }
+                }
+                """;
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "I.jsc"));
+        assertEquals("JSC1400", e.code, e.format("I.jsc"));
+        assertTrue(e.format("I.jsc").contains("std/list's indexOf over a type holding a Value is not supported by the Aiken backend yet (ADR-0026 M4)"),
+                e.format("I.jsc"));
+        assertNotNull(JscV2.lower(src, "I.jsc").java(), "JuLC builds it");
+    }
+
+    @Test
+    void importingAContractWithABigMapIsRefused() {
+        var files = Map.of("t/Big.jsc", """
+                jsc 1
+                package t
+                contract Big {
+                  state { owner: Key, m: BigMap<Key, Int> }
+                  init() { return { owner: caller, m: BigMap.empty() } }
+                  action take() receives { return state }
+                }
+                """, "t/Reader.jsc", """
+                jsc 1
+                package t
+                import contract { Big } from "./Big.jsc"
+                contract Reader {
+                  params { big: Instance<Big> }
+                  state { n: Int }
+                  init() { return { n: 0 } }
+                  action give() open {
+                    deposit(params.big, Value.lovelace(2000000), 0)
+                    return state
+                  }
+                }
+                """);
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(files.get("t/Reader.jsc"), "Reader.jsc", "t/Reader.jsc",
+                JscModules.of(files), JavaLibraries.NONE));
+        assertEquals("JSC1400", e.code, e.format("Reader.jsc"));
+        assertTrue(e.format("Reader.jsc").contains("importing a contract with a BigMap (import contract { Big }) is not supported by the Aiken backend yet (ADR-0026 M4)"),
+                e.format("Reader.jsc"));
     }
 
     // ------------------------------------------------------------------ size and depth (C19, C25, C26, C27)
@@ -224,8 +277,8 @@ class JscV2AikenGateTest {
     }
 
     @Test
-    void anEventDeclarationIsRefusedWithoutAnEmit() {
-        // C10: declared events are the checker's Event enum; with no emit statement they once passed the gate.
+    void anEventDeclarationWithoutAnEmitIsBuilt() {
+        // C10 (M1) refused declared events without an emit; M2 builds them: the Event sum type, held in the state here.
         String src = """
                 jsc 1
                 package t
@@ -236,10 +289,9 @@ class JscV2AikenGateTest {
                   action add(z: Int) { return { n: z, ev: Ping { i: z } } }
                 }
                 """;
-        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "Probe.jsc"));
-        assertEquals("JSC1400", e.code, e.format("Probe.jsc"));
-        assertTrue(e.format("Probe.jsc").startsWith("Probe.jsc:5:9: error[JSC1400]: events (event Ping) is not supported by the Aiken backend yet (ADR-0026 M2)"),
-                e.format("Probe.jsc"));
+        var a = JscV2.lowerAiken(src, "Probe.jsc");
+        assertTrue(a.typesAk().contains("pub type Event {\n  Ping { i: Int }\n}"), a.typesAk());
+        assertTrue(a.bindingJson().contains("\"events\": {\"java\": \"Probe.Event\", \"type\": \"Event\"}"), a.bindingJson());
     }
 
     @Test
@@ -259,7 +311,7 @@ class JscV2AikenGateTest {
     }
 
     @Test
-    void aQuorumIsRefusedAtItsMethod() {
+    void aQuorumIsTheValidatorsAlone() {
         String src = """
                 jsc 1
                 package t
@@ -269,10 +321,9 @@ class JscV2AikenGateTest {
                   action a() quorum members need { return { ...state, n: n + 1 } }
                 }
                 """;
-        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "Q.jsc"));
-        assertEquals("JSC1400", e.code, e.format("Q.jsc"));
-        assertTrue(e.format("Q.jsc").startsWith("Q.jsc:6:3: error[JSC1400]: the modifier quorum (on a)"), e.format("Q.jsc"));
-        assertTrue(e.getMessage().contains("(ADR-0026 M2)"), e.getMessage());
+        // M2: the transition is the body's alone (the validator checks the quorum, D3a), as the Java method is.
+        var a = JscV2.lowerAiken(src, "Q.jsc");
+        assertTrue(a.transitionsAk().contains("pub fn a(state: State) -> State {"), a.transitionsAk());
     }
 
     @Test
@@ -328,27 +379,27 @@ class JscV2AikenGateTest {
     }
 
     @Test
-    void theM1ContractsPass() throws Exception {
-        for (String n : JscV2AikenEmitterTest.M1) {
+    void theBuiltContractsPass() throws Exception {
+        for (String n : JscV2AikenEmitterTest.built()) {
             String id = Examples.DIR + n + ".jsc";
             assertNotNull(JscV2.lowerAiken(Examples.files().get(id), n + ".jsc", id, Examples.modules(), JavaLibraries.NONE), n);
         }
     }
 
-    /** Exactly the M1 contracts of the examples pass the gate; every other one is refused with a JSC14xx code. */
+    /** Exactly the built contracts of the examples pass the gate; every other one is refused with a JSC14xx code. */
     @Test
     void everyOtherExampleIsRefusedWithABackendCode() {
         int refused = 0;
         for (var e : Examples.files().entrySet()) {
             String file = e.getKey().substring(e.getKey().lastIndexOf('/') + 1);
             String name = file.replace(".jsc", "");
-            if (JscV2AikenEmitterTest.M1.contains(name)) continue;
+            if (JscV2AikenEmitterTest.built().contains(name)) continue;
             if (Examples.importsJava(e.getValue())) continue;   // needs the certifier: aJavaImportIsJsc1402AtItsCall
             var x = assertThrows(JscException.class, () -> JscV2.lowerAiken(e.getValue(), file, e.getKey(), Examples.modules(), JavaLibraries.NONE),
                     file);
             assertTrue(x.code.startsWith("JSC14"), x.format(file));
             refused++;
         }
-        assertTrue(refused > 50, "refused: " + refused);
+        assertTrue(refused > 40, "refused: " + refused);
     }
 }

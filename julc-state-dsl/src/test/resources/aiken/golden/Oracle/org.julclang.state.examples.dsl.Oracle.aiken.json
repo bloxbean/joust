@@ -1,5 +1,5 @@
 {
-  "schema": "joust.aiken.binding/1",
+  "schema": "joust.aiken.binding/2",
   "contract": "org.julclang.state.examples.dsl.Oracle",
   "source": "Oracle.jsc",
   "module": "org/julclang/state/examples/dsl/oracle",
@@ -12,19 +12,25 @@
     "Oracle.State": "State",
     "byte[]": "ByteArray"
   },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
   "variants": [],
   "fields": {
     "State": [{"name": "publisher", "aiken": "publisher", "type": "ByteArray"}, {"name": "price", "aiken": "price", "type": "Int"}, {"name": "updatedAt", "aiken": "updated_at", "type": "Int"}]
   },
+  "params": null,
+  "events": null,
+  "results": {},
   "methods": [
     {"method": "init", "kind": "init", "function": "init",
-     "params": [{"java": "price", "javaType": "BigInteger", "aiken": "price", "type": "Int"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "params": [{"java": "price", "javaType": "BigInteger", "aiken": "price", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
      "hasCtx": true, "returns": {"kind": "state", "javaType": "Oracle.State", "type": "State"}},
     {"method": "post", "kind": "action", "function": "post",
-     "params": [{"java": "s__", "javaType": "Oracle.State", "aiken": "state", "type": "State"}, {"java": "newPrice", "javaType": "BigInteger", "aiken": "new_price", "type": "Int"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "params": [{"java": "s__", "javaType": "Oracle.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "newPrice", "javaType": "BigInteger", "aiken": "new_price", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
      "hasCtx": true, "returns": {"kind": "state", "javaType": "Oracle.State", "type": "State"}},
     {"method": "close", "kind": "destroy", "function": "close",
-     "params": [{"java": "s__", "javaType": "Oracle.State", "aiken": "state", "type": "State"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "params": [{"java": "s__", "javaType": "Oracle.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
      "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
-  ]
+  ],
+  "invariants": [],
+  "foreign": []
 }
