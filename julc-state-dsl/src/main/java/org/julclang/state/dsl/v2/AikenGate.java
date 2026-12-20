@@ -19,14 +19,17 @@ import java.util.Set;
 final class AikenGate {
     private AikenGate() {}
 
-    /** The milestone of M1 (ADR-0026 §8): what this gate accepts. */
-    static final int M1 = 1;
+    /** The milestones ported so far (ADR-0026 §8): what this gate accepts is M1's and M2's. */
+    static final int M1 = 1, M2 = 2;
 
-    /** The modifiers M1 ports (the validator checks them: ADR-0026 D3a). */
-    static final Set<String> MODIFIERS = Set.of("payable", "open", "only", "after", "before");
+    /**
+     * The modifiers M1 and M2 port (the validator checks them: ADR-0026 D3a): M2 adds quorum and authorized (all of it in
+     * the validator) and receives (the deposits' memos are decoded in the transition).
+     */
+    static final Set<String> MODIFIERS = Set.of("payable", "open", "only", "after", "before", "quorum", "authorized", "receives");
 
-    /** The contract options M1 ports: the processor's limits (the validator's constants). */
-    static final Set<String> OPTIONS = Set.of("minAda", "maxDatumBytes", "maxValidityMs");
+    /** The contract options M1 and M2 port: the processor's limits (the validator's constants); M2 adds assetSlots. */
+    static final Set<String> OPTIONS = Set.of("minAda", "maxDatumBytes", "maxValidityMs", "assetSlots");
 
     /** The prelude operations M1 ports. */
     static final Set<String> PRELUDE = Set.of("min", "max", "abs", "asKey", "asHash");
@@ -120,26 +123,32 @@ final class AikenGate {
                 throw javaImport(site, "the java: import of " + p.javaLibraries().get(0).fqcn());
             }
             if (!p.libraries().isEmpty()) throw refuse(new Pos(1, 1), "importing a .jsc library (" + p.libraries().get(0).fileName() + ")", 4);
-            if (!p.contracts().isEmpty()) throw refuse(new Pos(1, 1), "importing a contract (import contract { "
-                    + p.contracts().keySet().iterator().next() + " })", 2);
+            // M2c: an imported contract's types are written into this contract's types.ak; a BigMap among them is M4's.
+            for (Ir.Foreign f : p.contracts().values()) {
+                if (f.bigMaps()) throw refuse(new Pos(1, 1), "importing a contract with a BigMap (import contract { " + f.name() + " })", 4);
+            }
             for (Ir.ContractOption o : p.options()) {
                 if (OPTIONS.contains(o.name())) continue;
-                throw refuse(top, "the contract option " + o.name(), o.name().equals("stakeSelf") ? 3 : 2);
+                throw refuse(top, "the contract option " + o.name(), o.name().equals("stakeSelf") ? 3 : 4);
             }
-            if (p.params() != null) throw refuse(p.params().pos(), "params (Config)", 2);
-            for (Ir.Invariant inv : p.invariants()) throw refuse(inv.pos(), "an invariant (" + inv.name() + ")", 2);
             for (String o : p.owned()) throw refuse(p.records().get(o) != null ? p.records().get(o).pos() : top,
                     (p.keyed().containsKey(o) ? "a keyed owned type (" : "an owned type (") + o + ")", 3);
             if (!p.keyed().isEmpty()) throw refuse(top, "a keyed owned type", 3);
-            // Events (C10): declared events are the Event enum to the checker; an emit is refused below, a declaration here.
-            for (Ir.EnumType e : p.enums().values()) {
-                if (e.events()) throw refuse(e.pos(), "events (event " + e.variantNames().get(0) + ")", 2);
-            }
             // Names (reserved type names, a fn and a method of one name): JSC1400 too.
             new AikenNames(p);
             if (p.state() != null) record(p.state());
             for (Ir.RecordType r : p.records().values()) record(r);
             for (Ir.EnumType e : p.enums().values()) for (Ir.RecordType v : e.variants().values()) record(v);
+            if (p.params() != null) record(p.params());
+            for (Ir.Foreign f : p.contracts().values()) {
+                record(f.state());
+                for (Ir.RecordType r : f.records().values()) record(r);
+                for (Ir.EnumType e : f.enums().values()) for (Ir.RecordType v : e.variants().values()) record(v);
+            }
+            for (Ir.Invariant inv : p.invariants()) {
+                if (inv.on() != null) throw refuse(inv.pos(), "an owned type's invariant (" + inv.name() + ")", 3);
+                block(inv.body());
+            }
             for (Ir.Method m : p.methods()) method(m);
             for (Ir.Fn f : p.fns()) {
                 for (Ir.Local l : f.params()) type(l.type, l.pos);
@@ -194,7 +203,9 @@ final class AikenGate {
                 };
                 throw refuse(m.pos(), "the modifier " + mod.name() + " (on " + m.name() + ")", n);
             }
-            if (!m.reads().isEmpty()) throw refuse(m.pos(), "reading another contract (reads, on " + m.name() + ")", 2);
+            for (Ir.Read r : m.reads()) type(r.local().type, r.local().pos);
+            Ir.Mod rv = m.receives();
+            if (rv != null && rv.type() != null) type(rv.type(), m.pos());
             if (m.owned() != null) throw refuse(m.pos(), "an owned object's binding (on " + m.name() + ")", 3);
             if (m.migration() != null) throw refuse(m.pos(), "init migrate (" + m.name() + ")", 3);
             for (Ir.Local l : m.params()) type(l.type, l.pos);
@@ -235,11 +246,22 @@ final class AikenGate {
                     expr(m.scrutinee());
                     arms(m.arms());
                 }
-                case Ir.Send x -> fail(refuse(x.pos(), "send", 2));
-                case Ir.Mint x -> fail(refuse(x.pos(), x.burn() ? "burn" : "mint", 2));
-                case Ir.Accept x -> fail(refuse(x.pos(), "accept", 2));
-                case Ir.Emit x -> fail(refuse(x.pos(), "emit (events)", 2));
-                case Ir.Deposit x -> fail(refuse(x.pos(), "deposit", 2));
+                case Ir.Send x -> {
+                    expr(x.to());
+                    expr(x.value());
+                    if (x.datum() != null) expr(x.datum());
+                }
+                case Ir.Mint x -> {
+                    expr(x.name());
+                    expr(x.qty());
+                }
+                case Ir.Accept x -> expr(x.value());
+                case Ir.Emit x -> expr(x.event());
+                case Ir.Deposit x -> {
+                    expr(x.target());
+                    expr(x.value());
+                    expr(x.memo());
+                }
             }
         }
 
@@ -274,6 +296,11 @@ final class AikenGate {
                     if (why != null) fail(notPortable(c.pos(), why));
                     else if (AikenStd.row(c.binding()) == null) {
                         fail(refuse(c.pos(), c.binding().module() + "'s " + c.binding().name(), milestoneOf(c.binding().module())));
+                    } else if (c.binding().module().equals("std/list") && c.binding().name().equals("indexOf")
+                            && c.args().get(0).type() instanceof Ty.ListT l && holdsValue(l.elem(), new java.util.HashSet<>())) {
+                        // The support library's index_of compares by structural equality; a record holding a Value compares
+                        // its values made canonical (D6), which no generated helper of indexOf does yet.
+                        fail(refuse(c.pos(), "std/list's indexOf over a type holding a Value", 4));
                     }
                     exprs(c.args());
                 }
@@ -363,37 +390,65 @@ final class AikenGate {
                     expr(l.list());
                     expr(l.arg());
                 }
-                case Ir.MapEmpty m -> fail(refuse(m.pos(), "an inline Map", 2));
-                case Ir.MapOp m -> fail(refuse(m.pos(), "an inline Map", 2));
-                case Ir.MapHof m -> fail(refuse(m.pos(), "an inline Map", 2));
-                case Ir.MapFold m -> fail(refuse(m.pos(), "an inline Map", 2));
+                case Ir.MapEmpty m -> { }
+                case Ir.MapOp m -> {
+                    expr(m.map());
+                    exprs(m.args());
+                }
+                case Ir.MapHof m -> {
+                    expr(m.map());
+                    block(m.body());
+                }
+                case Ir.MapFold m -> {
+                    expr(m.map());
+                    expr(m.init());
+                    block(m.body());
+                }
                 case Ir.BigEmpty m -> fail(refuse(m.pos(), "a BigMap", 4));
                 case Ir.BigOp m -> fail(refuse(m.pos(), "a BigMap", 4));
-                case Ir.FundsRef f -> fail(refuse(f.pos(), "funds." + f.field(), 2));
-                case Ir.LedgerOp o -> fail(refuse(o.pos(), "a ledger operation (" + o.op() + ")", 2));
-                case Ir.ParamsRef r -> fail(refuse(r.pos(), "params (params." + r.field() + ")", 2));
-                case Ir.DepositField d -> fail(refuse(d.pos(), "a deposit's " + d.field(), 2));
+                case Ir.FundsRef f -> { }
+                case Ir.LedgerOp o -> exprs(o.args());
+                case Ir.ParamsRef r -> { }
+                case Ir.DepositField d -> expr(d.target());
             }
         }
 
-        /** The types M1 ports: Int, Bool, Bytes, Key, Hash, records, enums, Option and List of them. */
+        /** Whether a value of {@code t} holds a Value (in a record or variant field). */
+        boolean holdsValue(Ty t, java.util.Set<String> seen) {
+            return switch (t) {
+                case Ty.Ledger l -> l.equals(Ty.VALUE);
+                case Ty.ListT l -> holdsValue(l.elem(), seen);
+                case Ty.OptT o -> holdsValue(o.elem(), seen);
+                case Ty.MapT m -> holdsValue(m.val(), seen);
+                case Ty.Rec r -> seen.add(r.name()) && p.record(r.name()).fields().values().stream().anyMatch(x -> holdsValue(x, seen));
+                case Ty.EnumT e -> seen.add(e.name()) && p.enumType(e.name()).variants().values().stream()
+                        .anyMatch(v -> v.fields().values().stream().anyMatch(x -> holdsValue(x, seen)));
+                default -> false;
+            };
+        }
+
+        /**
+         * The types M1 and M2 port: Int, Bool, Bytes, Key, Hash, records, enums, Option and List of them (M1); inline
+         * maps, Value, Address, Credential, instances, deposits and imported contracts' types (M2).
+         */
         void type(Ty t, Pos pos) {
             if (t == null) return;
             switch (t) {
                 case Ty.Prim pr -> { }
                 case Ty.ListT l -> type(l.elem(), pos);
                 case Ty.OptT o -> type(o.elem(), pos);
-                case Ty.Rec r -> {
-                    if (Ty.foreign(r.name())) fail(refuse(pos, "another contract's type (" + r.name() + ")", 2));
+                case Ty.Rec r -> { }
+                case Ty.EnumT en -> { }
+                case Ty.MapT m -> {
+                    type(m.key(), pos);
+                    type(m.val(), pos);
                 }
-                case Ty.EnumT en -> {
-                    if (Ty.foreign(en.name())) fail(refuse(pos, "another contract's type (" + en.name() + ")", 2));
+                case Ty.Ledger l -> { }
+                case Ty.Instance i -> { }
+                case Ty.DepositT d -> {
+                    if (d.memo() != null) type(d.memo(), pos);
                 }
-                case Ty.MapT m -> fail(refuse(pos, "an inline Map (" + Ty.show(t) + ")", 2));
                 case Ty.BigMapT m -> fail(refuse(pos, "a BigMap (" + Ty.show(t) + ")", 4));
-                case Ty.Ledger l -> fail(refuse(pos, "the ledger type " + l.name(), 2));
-                case Ty.Instance i -> fail(refuse(pos, "an instance of another contract (" + Ty.show(t) + ")", 2));
-                case Ty.DepositT d -> fail(refuse(pos, "a deposit (" + Ty.show(t) + ")", 2));
                 case Ty.Gov g -> fail(refuse(pos, "the ledger type " + g.name(), 3));
                 case Ty.LedgerMapT m -> fail(refuse(pos, "a LedgerMap", 3));
             }

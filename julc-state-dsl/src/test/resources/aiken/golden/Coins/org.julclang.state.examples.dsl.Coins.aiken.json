@@ -1,0 +1,62 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.Coins",
+  "source": "Coins.jsc",
+  "module": "org/julclang/state/examples/dsl/coins",
+  "modules": {"types": "org/julclang/state/examples/dsl/coins/types", "transitions": "org/julclang/state/examples/dsl/coins/transitions"},
+  "files": {"types.ak": "aac88a4204c8925e23a8c8b8ae2705f9d8af39f45b218a559bd773afb989e996", "transitions.ak": "30af230cc0f9ebf7d5eee8c801dd6f1a63da8c535972116a293e267ebd9492d1"},
+  "types": {
+    "Address": "Address",
+    "BigInteger": "Int",
+    "Coins.Outcome": "Outcome",
+    "Coins.Received": "Received",
+    "Coins.Settled": "Settled",
+    "Coins.State": "State",
+    "Ctx": "Ctx",
+    "Funds": "Funds",
+    "JulcList<Payout>": "List<Payout>",
+    "JulcList<Send>": "List<Send>",
+    "Value": "Value",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Address": "cardano/address", "Ctx": "joust/context", "Funds": "joust/funds", "Payout": "joust/payout", "Send": "joust/funds", "Value": "joust/value"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "beneficiary", "aiken": "beneficiary", "type": "Address"}, {"name": "minted", "aiken": "minted", "type": "Int"}, {"name": "label", "aiken": "label", "type": "ByteArray"}],
+    "Outcome": [{"name": "state", "aiken": "state", "type": "State"}, {"name": "sends", "aiken": "sends", "type": "List<Send>"}, {"name": "mint", "aiken": "mint", "type": "Value"}],
+    "Received": [{"name": "state", "aiken": "state", "type": "State"}, {"name": "sends", "aiken": "sends", "type": "List<Send>"}, {"name": "mint", "aiken": "mint", "type": "Value"}, {"name": "accepted", "aiken": "accepted", "type": "Value"}],
+    "Settled": [{"name": "payouts", "aiken": "payouts", "type": "List<Payout>"}, {"name": "sends", "aiken": "sends", "type": "List<Send>"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {
+    "Outcome": [{"name": "state", "type": "State"}, {"name": "sends", "type": "List<Send>"}, {"name": "mint", "type": "Value"}],
+    "Received": [{"name": "state", "type": "State"}, {"name": "sends", "type": "List<Send>"}, {"name": "mint", "type": "Value"}, {"name": "accepted", "type": "Value"}],
+    "Settled": [{"name": "payouts", "type": "List<Payout>"}, {"name": "sends", "type": "List<Send>"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "beneficiary", "javaType": "Address", "aiken": "beneficiary", "type": "Address", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Coins.State", "type": "State"}},
+    {"method": "lodge", "kind": "action", "function": "lodge",
+     "params": [{"java": "s__", "javaType": "Coins.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "policy", "javaType": "byte[]", "aiken": "policy", "type": "ByteArray", "role": "arg"}, {"java": "name", "javaType": "byte[]", "aiken": "name", "type": "ByteArray", "role": "arg"}, {"java": "n", "javaType": "BigInteger", "aiken": "n", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Received", "javaType": "Coins.Received", "type": "Received"}},
+    {"method": "redeem", "kind": "action", "function": "redeem",
+     "params": [{"java": "s__", "javaType": "Coins.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "policy", "javaType": "byte[]", "aiken": "policy", "type": "ByteArray", "role": "arg"}, {"java": "name", "javaType": "byte[]", "aiken": "name", "type": "ByteArray", "role": "arg"}, {"java": "n", "javaType": "BigInteger", "aiken": "n", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Received", "javaType": "Coins.Received", "type": "Received"}},
+    {"method": "probe", "kind": "action", "function": "probe",
+     "params": [{"java": "s__", "javaType": "Coins.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "policy", "javaType": "byte[]", "aiken": "policy", "type": "ByteArray", "role": "arg"}, {"java": "name", "javaType": "byte[]", "aiken": "name", "type": "ByteArray", "role": "arg"}, {"java": "n", "javaType": "BigInteger", "aiken": "n", "type": "Int", "role": "arg"}, {"java": "k", "javaType": "BigInteger", "aiken": "k", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Received", "javaType": "Coins.Received", "type": "Received"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Coins.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Settled", "javaType": "Coins.Settled", "type": "Settled"}},
+    {"method": "forge", "kind": "action", "function": "forge",
+     "params": [{"java": "s__", "javaType": "Coins.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "name", "javaType": "byte[]", "aiken": "name", "type": "ByteArray", "role": "arg"}, {"java": "n", "javaType": "BigInteger", "aiken": "n", "type": "Int", "role": "arg"}, {"java": "m", "javaType": "BigInteger", "aiken": "m", "type": "Int", "role": "arg"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": false, "returns": {"kind": "record", "record": "Outcome", "javaType": "Coins.Outcome", "type": "Outcome"}},
+    {"method": "give", "kind": "action", "function": "give",
+     "params": [{"java": "s__", "javaType": "Coins.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "name", "javaType": "byte[]", "aiken": "name", "type": "ByteArray", "role": "arg"}, {"java": "k", "javaType": "BigInteger", "aiken": "k", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Outcome", "javaType": "Coins.Outcome", "type": "Outcome"}}
+  ],
+  "invariants": [],
+  "foreign": []
+}

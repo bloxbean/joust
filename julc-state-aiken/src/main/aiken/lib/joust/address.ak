@@ -75,6 +75,16 @@ pub fn hash_of(c: Credential) -> ByteArray {
   }
 }
 
+/// `a == b` for credentials (D6: structural, as JuLC compares them). JuLC twin: `AddressAdapter.sameCredential`.
+pub fn same_credential(a: Credential, b: Credential) -> Bool {
+  a == b
+}
+
+/// `a == b` for addresses (D6: structural, every part). JuLC twin: `AddressAdapter.sameAddress`.
+pub fn same_address(a: Address, b: Address) -> Bool {
+  a == b
+}
+
 /// Whether a send to `a` can be delivered: never to the contract's own script. JuLC twin: `AddressAdapter.notOwnScript`.
 pub fn not_own_script(a: Address, policy: ByteArray) -> Bool {
   when a.payment_credential is {

@@ -1,0 +1,48 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.Stall",
+  "source": "Stall.jsc",
+  "module": "org/julclang/state/examples/dsl/stall",
+  "modules": {"types": "org/julclang/state/examples/dsl/stall/types", "transitions": "org/julclang/state/examples/dsl/stall/transitions"},
+  "files": {"types.ak": "a791ce0e46fb0f5537cd6e83f886ff38dc71c5501493b24eb9c71268befc8188", "transitions.ak": "7476234436cdd8a48594c1863129f8097d1430922000974ff3f8b316a4f44585"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "ForeignInstance": "ForeignInstance",
+    "JulcList<Deposit>": "List<Deposit>",
+    "JulcList<Payout>": "List<Payout>",
+    "Pot.State": "Pot_State",
+    "Stall.Config": "Config",
+    "Stall.Outcome": "Outcome",
+    "Stall.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Deposit": "joust/funds", "ForeignInstance": "joust/funds", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "sales", "aiken": "sales", "type": "Int"}],
+    "Config": [{"name": "pot", "aiken": "pot", "type": "ForeignInstance"}, {"name": "feeBps", "aiken": "fee_bps", "type": "Int"}],
+    "Pot_State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "collected", "aiken": "collected", "type": "Int"}, {"name": "deposits", "aiken": "deposits", "type": "Int"}],
+    "Outcome": [{"name": "state", "aiken": "state", "type": "State"}, {"name": "deposits", "aiken": "deposits", "type": "List<Deposit>"}]
+  },
+  "params": {"java": "Stall.Config", "type": "Config"},
+  "events": null,
+  "results": {
+    "Outcome": [{"name": "state", "type": "State"}, {"name": "deposits", "type": "List<Deposit>"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "Stall.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Stall.State", "type": "State"}},
+    {"method": "sell", "kind": "action", "function": "sell",
+     "params": [{"java": "s__", "javaType": "Stall.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "params__", "javaType": "Stall.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "price", "javaType": "BigInteger", "aiken": "price", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Outcome", "javaType": "Stall.Outcome", "type": "Outcome"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Stall.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [],
+  "foreign": [
+    {"contract": "Pot", "fqcn": "org.julclang.state.examples.dsl.Pot", "state": "Pot_State"}
+  ]
+}

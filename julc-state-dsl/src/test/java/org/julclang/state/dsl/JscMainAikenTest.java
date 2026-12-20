@@ -83,13 +83,13 @@ class JscMainAikenTest {
 
     @Test
     void aRefusedFileWritesNothing(@TempDir Path dir) throws Exception {
-        Path src = copy(Files.createDirectory(dir.resolve("src")), "Counter2", "Council");
+        Path src = copy(Files.createDirectory(dir.resolve("src")), "Counter2", "Jar");
         Path out = dir.resolve("java"), aiken = dir.resolve("aiken");
         var r = run(src.toString(), out.toString(), "--onchain", "aiken", "--aiken-out", aiken.toString());
         assertEquals("1", r[0]);
-        assertTrue(r[1].contains("Council.jsc:8:3: error[JSC1400]: params (Config) is not supported by the Aiken backend yet (ADR-0026 M2)"), r[1]);
-        assertFalse(Files.exists(out.resolve("org/julclang/state/examples/dsl/Council.java")), "no Java for a refused contract");
-        assertFalse(Files.exists(aiken.resolve("bindings/org.julclang.state.examples.dsl.Council.aiken.json")));
+        assertTrue(r[1].contains("Jar.jsc:13:3: error[JSC1400]: the modifier batched (on tip) is not supported by the Aiken backend yet (ADR-0026 M3)"), r[1]);
+        assertFalse(Files.exists(out.resolve("org/julclang/state/examples/dsl/Jar.java")), "no Java for a refused contract");
+        assertFalse(Files.exists(aiken.resolve("bindings/org.julclang.state.examples.dsl.Jar.aiken.json")));
         assertTrue(Files.exists(aiken.resolve("bindings/org.julclang.state.examples.dsl.Counter2.aiken.json")));
     }
 

@@ -1,0 +1,32 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.Ratio",
+  "source": "Ratio.jsc",
+  "module": "org/julclang/state/examples/dsl/ratio",
+  "modules": {"types": "org/julclang/state/examples/dsl/ratio/types", "transitions": "org/julclang/state/examples/dsl/ratio/transitions"},
+  "files": {"types.ak": "603b04b35e2080f0a922fc2c0f237a53c57f5134ba3311a944de5f5031e3c706", "transitions.ak": "0e5f82c95d6bd2a7ddf8be2916aa43ed1694be720db63c4a3c91919a71c8974f"},
+  "types": {
+    "BigInteger": "Int",
+    "Ratio.State": "State"
+  },
+  "typeModules": {},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "total", "aiken": "total", "type": "Int"}, {"name": "count", "aiken": "count", "type": "Int"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Ratio.State", "type": "State"}},
+    {"method": "set", "kind": "action", "function": "set",
+     "params": [{"java": "s__", "javaType": "Ratio.State", "aiken": "_state", "type": "State", "role": "state"}, {"java": "t", "javaType": "BigInteger", "aiken": "t", "type": "Int", "role": "arg"}, {"java": "c", "javaType": "BigInteger", "aiken": "c", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Ratio.State", "type": "State"}}
+  ],
+  "invariants": [
+    {"name": "ratio", "function": "invariant__ratio", "params": [{"java": "s__", "javaType": "Ratio.State", "aiken": "state", "type": "State", "role": "state"}]}
+  ],
+  "foreign": []
+}

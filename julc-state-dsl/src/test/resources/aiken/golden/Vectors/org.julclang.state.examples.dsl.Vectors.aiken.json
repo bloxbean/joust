@@ -1,5 +1,5 @@
 {
-  "schema": "joust.aiken.binding/1",
+  "schema": "joust.aiken.binding/2",
   "contract": "org.julclang.state.examples.dsl.Vectors",
   "source": "Vectors.jsc",
   "module": "org/julclang/state/examples/dsl/vectors",
@@ -17,31 +17,40 @@
     "boolean": "Bool",
     "byte[]": "ByteArray"
   },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
   "variants": [],
   "fields": {
-    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "cut", "aiken": "cut", "type": "ByteArray"}, {"name": "octet", "aiken": "octet", "type": "Int"}, {"name": "size", "aiken": "size", "type": "Int"}, {"name": "q", "aiken": "q", "type": "Int"}, {"name": "r", "aiken": "r", "type": "Int"}, {"name": "flags", "aiken": "flags", "type": "List<Bool>"}, {"name": "seen", "aiken": "seen", "type": "Option<Bool>"}]
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "cut", "aiken": "cut", "type": "ByteArray"}, {"name": "octet", "aiken": "octet", "type": "Int"}, {"name": "size", "aiken": "size", "type": "Int"}, {"name": "q", "aiken": "q", "type": "Int"}, {"name": "r", "aiken": "r", "type": "Int"}, {"name": "flags", "aiken": "flags", "type": "List<Bool>"}, {"name": "seen", "aiken": "seen", "type": "Option<Bool>"}],
+    "Outcome": [{"name": "state", "aiken": "state", "type": "State"}, {"name": "payouts", "aiken": "payouts", "type": "List<Payout>"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {
+    "Outcome": [{"name": "state", "type": "State"}, {"name": "payouts", "type": "List<Payout>"}]
   },
   "methods": [
     {"method": "init", "kind": "init", "function": "init",
-     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
      "hasCtx": true, "returns": {"kind": "state", "javaType": "Vectors.State", "type": "State"}},
     {"method": "cut", "kind": "action", "function": "cut",
-     "params": [{"java": "s__", "javaType": "Vectors.State", "aiken": "state", "type": "State"}, {"java": "b", "javaType": "byte[]", "aiken": "b", "type": "ByteArray"}, {"java": "start", "javaType": "BigInteger", "aiken": "start", "type": "Int"}, {"java": "n", "javaType": "BigInteger", "aiken": "n", "type": "Int"}],
+     "params": [{"java": "s__", "javaType": "Vectors.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "b", "javaType": "byte[]", "aiken": "b", "type": "ByteArray", "role": "arg"}, {"java": "start", "javaType": "BigInteger", "aiken": "start", "type": "Int", "role": "arg"}, {"java": "n", "javaType": "BigInteger", "aiken": "n", "type": "Int", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Vectors.State", "type": "State"}},
     {"method": "pick", "kind": "action", "function": "pick",
-     "params": [{"java": "s__", "javaType": "Vectors.State", "aiken": "state", "type": "State"}, {"java": "b", "javaType": "byte[]", "aiken": "b", "type": "ByteArray"}, {"java": "i", "javaType": "BigInteger", "aiken": "i", "type": "Int"}],
+     "params": [{"java": "s__", "javaType": "Vectors.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "b", "javaType": "byte[]", "aiken": "b", "type": "ByteArray", "role": "arg"}, {"java": "i", "javaType": "BigInteger", "aiken": "i", "type": "Int", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Vectors.State", "type": "State"}},
     {"method": "divide", "kind": "action", "function": "divide",
-     "params": [{"java": "s__", "javaType": "Vectors.State", "aiken": "state", "type": "State"}, {"java": "a", "javaType": "BigInteger", "aiken": "a", "type": "Int"}, {"java": "d", "javaType": "BigInteger", "aiken": "d", "type": "Int"}],
+     "params": [{"java": "s__", "javaType": "Vectors.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "a", "javaType": "BigInteger", "aiken": "a", "type": "Int", "role": "arg"}, {"java": "d", "javaType": "BigInteger", "aiken": "d", "type": "Int", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Vectors.State", "type": "State"}},
     {"method": "flag", "kind": "action", "function": "flag",
-     "params": [{"java": "s__", "javaType": "Vectors.State", "aiken": "state", "type": "State"}, {"java": "fs", "javaType": "JulcList<Boolean>", "aiken": "fs", "type": "List<Bool>"}, {"java": "f", "javaType": "boolean", "aiken": "f", "type": "Bool"}],
+     "params": [{"java": "s__", "javaType": "Vectors.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "fs", "javaType": "JulcList<Boolean>", "aiken": "fs", "type": "List<Bool>", "role": "arg"}, {"java": "f", "javaType": "boolean", "aiken": "f", "type": "Bool", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Vectors.State", "type": "State"}},
     {"method": "give", "kind": "action", "function": "give",
-     "params": [{"java": "s__", "javaType": "Vectors.State", "aiken": "state", "type": "State"}, {"java": "b", "javaType": "byte[]", "aiken": "b", "type": "ByteArray"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int"}],
-     "hasCtx": false, "returns": {"kind": "outcome", "javaType": "Vectors.Outcome", "type": "Outcome"}},
+     "params": [{"java": "s__", "javaType": "Vectors.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "b", "javaType": "byte[]", "aiken": "b", "type": "ByteArray", "role": "arg"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "record", "record": "Outcome", "javaType": "Vectors.Outcome", "type": "Outcome"}},
     {"method": "close", "kind": "destroy", "function": "close",
-     "params": [{"java": "s__", "javaType": "Vectors.State", "aiken": "state", "type": "State"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "params": [{"java": "s__", "javaType": "Vectors.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
      "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
-  ]
+  ],
+  "invariants": [],
+  "foreign": []
 }
