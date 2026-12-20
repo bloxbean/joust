@@ -61,9 +61,9 @@ class JscMainAikenTest {
         assertEquals(lowered.transitionsAk(), Files.readString(types.resolveSibling("transitions.ak")));
         Path binding = aiken.resolve("bindings/org.julclang.state.examples.dsl.Counter2.aiken.json");
         assertEquals(lowered.bindingJson(), Files.readString(binding));
+        String sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(binding)));
         String java = Files.readString(out.resolve("org/julclang/state/examples/dsl/Counter2.java"));
-        assertTrue(java.contains(" */\n@OnchainBinding(backend = \"aiken\", sha256 = \"" + JscMain.sha256(Files.readString(binding))
-                + "\")\n"), java);
+        assertTrue(java.contains(" */\n@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + sha + "\")\n"), java);
         assertEquals(7, files(aiken), "six files and the manifest");
         // The source map is the marked Java's.
         assertEquals(lowered.lowered().sourceMapJson(), Files.readString(out.resolve("org/julclang/state/examples/dsl/Counter2.jscmap.json")));

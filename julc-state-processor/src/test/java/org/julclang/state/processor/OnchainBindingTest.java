@@ -37,7 +37,7 @@ class OnchainBindingTest {
     }
 
     static String mark(String backend, String sha) {
-        return "@OnchainBinding(backend = \"" + backend + "\", sha256 = \"" + sha + "\")";
+        return "@org.julclang.state.api.OnchainBinding(backend = \"" + backend + "\", sha256 = \"" + sha + "\")";
     }
 
     // ------------------------------------------------------------------ JuLC refuses an annotated contract
@@ -244,5 +244,146 @@ class OnchainBindingTest {
         try (var s = Files.walk(r.out())) {
             assertTrue(s.anyMatch(f -> f.getFileName().toString().endsWith("CValidator.plutus.json")), "C's JuLC script");
         }
+    }
+
+    // ------------------------------------------------------------------ #230 r5 D16: no JuLC class refers to a marked contract
+
+    /** Counter2's JuLC validator, generated from its unmarked lowering: what a stale build directory would still hold. */
+    static String staleValidator() {
+        var ir = AikenTestSupport.ir("t/aiken/Counter2.java", AikenTestSupport.counter2Java(null));
+        return org.julclang.state.processor.gen.ValidatorGenerator.generate(ir);
+    }
+
+    @Test
+    void aStaleJulcValidator_besideTheAikenLoweredContract_isJsc1405_inBothProcessorOrders() {
+        String stale = staleValidator();
+        assertTrue(stale.contains("@MultiValidator") && stale.contains("Counter2"), stale);
+        for (boolean joustFirst : List.of(true, false)) {
+            Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
+            String java = AikenTestSupport.counter2(emitted);
+            var processors = joustFirst ? List.of(new JoustProcessor(), new JulcAnnotationProcessor())
+                    : List.of(new JulcAnnotationProcessor(), new JoustProcessor());
+            var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Counter2.java", java),
+                    AikenTestSupport.source("t/aiken/Counter2Validator.java", stale)),
+                    List.of("-Ajoust.aiken.emitted=" + emitted, NO_COMPILER), processors);
+            assertFalse(r.success(), "the build fails");
+            assertTrue(r.hasError("error[JSC1405]: t.aiken.Counter2Validator would be compiled by JuLC, but it refers to [t.aiken.Counter2]"),
+                    (joustFirst ? "JOUST, JuLC: " : "JuLC, JOUST: ") + r.errors());
+        }
+    }
+
+    @Test
+    void aHandWrittenValidatorOrLibrary_referringToAMarkedContract_isJsc1405_anUnrelatedOneIsNot() {
+        Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
+        String java = AikenTestSupport.counter2(emitted);
+        String validator = """
+                package u;
+                import java.math.BigInteger;
+                import org.julclang.stdlib.annotation.SpendingValidator;
+                import org.julclang.stdlib.annotation.Entrypoint;
+                import t.aiken.Counter2;
+                @SpendingValidator
+                public class V {
+                    @Entrypoint public static boolean validate(BigInteger r, BigInteger c) { return true; }
+                    static BigInteger count(Counter2.State s) { return s.count(); }
+                }
+                """;
+        String library = """
+                package t.aiken;
+                import java.math.BigInteger;
+                import org.julclang.stdlib.annotation.OnchainLibrary;
+                @OnchainLibrary
+                public class L {
+                    public static BigInteger count(t.aiken.Counter2.State s) { return s.count(); }
+                }
+                """;
+        String unrelated = """
+                package u;
+                import java.math.BigInteger;
+                import org.julclang.stdlib.annotation.OnchainLibrary;
+                @OnchainLibrary
+                public class Other {
+                    public static BigInteger one() { return BigInteger.ONE; }
+                }
+                """;
+        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Counter2.java", java),
+                AikenTestSupport.source("u/V.java", validator), AikenTestSupport.source("t/aiken/L.java", library),
+                AikenTestSupport.source("u/Other.java", unrelated)), List.of("-Ajoust.aiken.emitted=" + emitted, NO_COMPILER));
+        assertTrue(r.hasError("error[JSC1405]: u.V would be compiled by JuLC"), r.errors().toString());
+        assertTrue(r.hasError("error[JSC1405]: t.aiken.L would be compiled by JuLC"), r.errors().toString());
+        assertFalse(r.hasError("u.Other"), r.errors().toString());
+    }
+
+    // ------------------------------------------------------------------ #230 r5 D17: only from source
+
+    @Test
+    void aContractReadFromAClassFile_isJsc1405_atBothGenerationBoundaries() throws Exception {
+        // Codex's flow: the Aiken-lowered Counter2 compiled with -proc:none, then its class file processed with -proc:only.
+        Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
+        var compiled = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Counter2.java", AikenTestSupport.counter2(emitted))),
+                List.of(), List.of());
+        assertTrue(compiled.success(), compiled.errors().toString());
+        var gen = new PublicGeneration();
+        for (var processors : List.of(List.<javax.annotation.processing.Processor>of(new JoustProcessor()), List.<javax.annotation.processing.Processor>of(gen))) {
+            var diags = new javax.tools.DiagnosticCollector<javax.tools.JavaFileObject>();
+            Path out = AikenTestSupport.tempDir("joust-binary-out-");
+            var task = javax.tools.ToolProvider.getSystemJavaCompiler().getTask(null, null, diags, List.of("-proc:only", "-d", out.toString(),
+                    "-s", out.toString(), "-classpath", compiled.out() + java.io.File.pathSeparator + System.getProperty("java.class.path"),
+                    "-Ajoust.onchain=julc"), List.of("t.aiken.Counter2"), null);
+            task.setProcessors(processors);
+            task.call();
+            var errors = diags.getDiagnostics().stream().filter(d -> d.getKind() == javax.tools.Diagnostic.Kind.ERROR).map(d -> d.getMessage(null)).toList();
+            assertTrue(errors.stream().anyMatch(e -> e.contains("error[JSC1405]") && e.contains("was read from a class file")), errors.toString());
+            assertFalse(Files.exists(out.resolve("t/aiken/Counter2Validator.java")), "no validator generated from a class file");
+        }
+        assertTrue(gen.generated.isEmpty(), "the public generation generated nothing");
+    }
+
+    // ------------------------------------------------------------------ #230 r5 D19: any contract name
+
+    @Test
+    void aContractNamedOnchainBinding_buildsWithAiken() throws Exception {
+        // The mark is written fully qualified with no import, so the contract name OnchainBinding stays legal.
+        Path aiken = AikenTestSupport.aiken();
+        String jsc = Files.readString(Path.of("../examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Counter2.jsc"))
+                .replace("Counter2", "OnchainBinding");
+        var lowered = org.julclang.state.dsl.v2.JscV2.lowerAiken(jsc, "OnchainBinding.jsc");
+        Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-"), work = AikenTestSupport.tempDir("joust-aiken-work-");
+        AikenTestSupport.write(emitted.resolve(lowered.typesPath()), lowered.typesAk());
+        AikenTestSupport.write(emitted.resolve(lowered.transitionsPath()), lowered.transitionsAk());
+        AikenTestSupport.write(emitted.resolve(lowered.bindingPath()), lowered.bindingJson());
+        String java = lowered.lowered().java();
+        assertTrue(java.contains("public class OnchainBinding") && !java.contains("import org.julclang.state.api.OnchainBinding"), java);
+        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source(lowered.lowered().javaPath(), java)),
+                List.of("-Ajoust.aiken.emitted=" + emitted, "-Ajoust.aiken.compiler=" + aiken, "-Ajoust.aiken.work=" + work));
+        assertTrue(r.success(), r.errors().toString());
+        assertTrue(Files.exists(r.out().resolve("META-INF/plutus/OnchainBindingValidator.plutus.json")), "its Aiken script");
+    }
+
+    // ------------------------------------------------------------------ #230 r5 D21: repeatable containers
+
+    @Test
+    void marksInsideARepeatableContainer_areCounted() {
+        String own = """
+                package x;
+                @java.lang.annotation.Repeatable(Marks.class)
+                public @interface OnchainBinding { String backend(); String sha256(); }
+                """;
+        String container = """
+                package x;
+                public @interface Marks { OnchainBinding[] value(); }
+                """;
+        String java = AikenTestSupport.counter2Java(null).replace("\n@StateContract",
+                "\n@x.OnchainBinding(backend = \"aiken\", sha256 = \"" + SHA + "\")\n@x.OnchainBinding(backend = \"aiken\", sha256 = \""
+                        + SHA + "\")\n@StateContract");
+        var sources = List.of(AikenTestSupport.source("t/aiken/Counter2.java", java), AikenTestSupport.source("x/OnchainBinding.java", own),
+                AikenTestSupport.source("x/Marks.java", container));
+        Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
+        var r = AikenTestSupport.compile(sources, List.of("-Ajoust.aiken.emitted=" + emitted, NO_COMPILER));
+        assertTrue(r.hasError("error[JSC1405]") && r.hasError("appears 2 times"), r.errors().toString());
+        var gen = new PublicGeneration();
+        var p = AikenTestSupport.compile(sources, List.of(), List.of(gen));
+        assertTrue(p.hasError("error[JSC1405]") && p.hasError("is annotated @OnchainBinding"), p.errors().toString());
+        assertTrue(gen.generated.isEmpty());
     }
 }

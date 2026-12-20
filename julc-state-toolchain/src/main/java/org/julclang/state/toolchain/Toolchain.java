@@ -16,6 +16,7 @@ import org.julclang.compiler.frontend.javac.JavacFrontend;
 import org.julclang.state.dsl.JscMain;
 import org.julclang.state.dsl.v2.AbiCheck;
 import org.julclang.state.processor.JoustGenerators;
+import org.julclang.state.processor.OnchainBindings;
 import org.julclang.state.processor.SubsetLint;
 import org.julclang.stdlib.StdlibRegistry;
 
@@ -577,10 +578,37 @@ public final class Toolchain {
             }
             if (!attribution.result().isAccepted() || attribution.trees() == null) return false;
             var env = new AttributedEnvironment(attribution.elements(), attribution.types(), attribution.trees(), options, diagnostics);
+            // ADR-0026 D3a (r9): the toolchain builds with JuLC only. A contract marked @OnchainBinding is refused before any
+            // dispatch, a plain validator's included (#230 r5 D18), and so is every class JuLC would compile that refers to
+            // one (D16), each as a JSC1405 diagnostic.
+            var marked = new ArrayList<TypeElement>();
+            for (CompilationUnitTree unit : attribution.roots()) {
+                for (Tree decl : unit.getTypeDecls()) {
+                    if (decl instanceof ClassTree && attribution.trees().getElement(new TreePath(new TreePath(unit), decl)) instanceof TypeElement t
+                            && OnchainBindings.read(t).present()) {
+                        marked.add(t);
+                    }
+                }
+            }
             for (CompilationUnitTree unit : attribution.roots()) {
                 for (Tree decl : unit.getTypeDecls()) {
                     if (!(decl instanceof ClassTree)) continue;
                     var element = attribution.trees().getElement(new TreePath(new TreePath(unit), decl));
+                    if (element instanceof TypeElement type && OnchainBindings.read(type).present()) {
+                        diagnostics.add(new Diagnostic(Severity.ERROR, "error[JSC1405]: " + type.getQualifiedName() + " is annotated"
+                                + " @OnchainBinding: it was lowered for the Aiken backend (ADR-0026 D3a), and the toolchain builds with"
+                                + " JuLC only; regenerate its Java with onchain = julc", unit.getSourceFile().getName(),
+                                line(attribution.trees(), unit, decl), -1, "joust", "JSC1405"));
+                        continue;
+                    }
+                    if (element instanceof TypeElement type && !marked.isEmpty() && OnchainBindings.julcCompiles(type)) {
+                        var refs = OnchainBindings.references(unit, marked);
+                        if (!refs.isEmpty()) {
+                            diagnostics.add(new Diagnostic(Severity.ERROR, OnchainBindings.referenceMessage(type, refs),
+                                    unit.getSourceFile().getName(), line(attribution.trees(), unit, decl), -1, "joust", "JSC1405"));
+                            continue;
+                        }
+                    }
                     if (element instanceof TypeElement type && validatorPurpose(type) != null) {
                         String qualified = type.getQualifiedName().toString();
                         try {
@@ -773,6 +801,11 @@ public final class Toolchain {
     private static boolean isStateContract(TypeElement type) {
         return type.getAnnotationMirrors().stream().anyMatch(a ->
                 ((TypeElement) a.getAnnotationType().asElement()).getQualifiedName().contentEquals(STATE_CONTRACT));
+    }
+
+    private static long line(com.sun.source.util.Trees trees, CompilationUnitTree unit, Tree decl) {
+        long pos = trees.getSourcePositions().getStartPosition(unit, decl);
+        return pos < 0 ? -1 : unit.getLineMap().getLineNumber(pos);
     }
 
     private static boolean hasErrors(List<Diagnostic> diagnostics) {

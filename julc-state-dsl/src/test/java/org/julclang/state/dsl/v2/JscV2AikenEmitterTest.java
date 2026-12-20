@@ -72,6 +72,11 @@ class JscV2AikenEmitterTest {
         return Files.readString(EXAMPLES.resolve(name + ".jsc"));
     }
 
+    /** The SHA-256 of {@code file}'s checked-in bytes, by the JDK alone (an implementation independent of the dsl's). */
+    static String independentSha256(Path file) throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+    }
+
     /** The example {@code name}, lowered for Aiken as the build lowers it (its contract imports resolved in the examples). */
     static JscV2.AikenLowered aiken(String name) throws Exception {
         String id = Examples.DIR + name + ".jsc";
@@ -106,16 +111,18 @@ class JscV2AikenEmitterTest {
     void theJavaIsTheJulcLoweringPlusTheAnnotation(String name) throws Exception {
         var a = aiken(name);
         var julc = julc(name);
-        // ADR-0026 D3a (r9): three lines differ from the JuLC lowering: the annotation on the class, its import, and the
-        // Javadoc's line for readers.
-        String imp = "import org.julclang.state.api.OnchainBinding;\n";
+        // ADR-0026 D3a (r9): two lines differ from the JuLC lowering: the annotation on the class (fully qualified, no import:
+        // #230 r5 D19), and the Javadoc's line for readers. The digest is the checked-in golden binding's SHA-256, computed
+        // here with the JDK's MessageDigest, never through the production helper (#230 r5 D20).
+        String sha = independentSha256(GOLDEN.resolve(name).resolve(a.contract() + ".aiken.json"));
         String note = " * Built with the Aiken on-chain backend (ADR-0026 D3a): see its @OnchainBinding.\n";
-        String ann = "@OnchainBinding(backend = \"aiken\", sha256 = \"" + a.bindingSha256() + "\")\n";
+        String ann = "@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \"" + sha + "\")\n";
         String java = a.lowered().java();
-        assertTrue(java.contains(imp) && java.contains(note + " */\n" + ann), java);
-        assertEquals(julc.java(), java.replace(imp, "").replace(note, "").replace(ann, ""), "only those lines differ from the JuLC lowering");
+        assertTrue(java.contains(note + " */\n" + ann), java);
+        assertFalse(java.contains("import org.julclang.state.api.OnchainBinding"), "no import (D19)");
+        assertEquals(julc.java(), java.replace(note, "").replace(ann, ""), "only those lines differ from the JuLC lowering");
         assertFalse(julc.java().contains("OnchainBinding"), "a JuLC build's Java is not annotated");
-        assertEquals(AikenBinding.sha256(a.bindingJson()), a.bindingSha256());
+        assertEquals(sha, a.bindingSha256());
         assertTrue(a.bindingSha256().matches("[0-9a-f]{64}"));
         assertEquals(julc.abiJson(), a.lowered().abiJson());
         assertEquals(julc.irJson(), a.lowered().irJson());
