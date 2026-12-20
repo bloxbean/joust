@@ -57,6 +57,8 @@ class AikenParityTest {
     static final String PKG = "org.julclang.state.examples.dsl";
     static final String PKG_PATH = PKG.replace('.', '/');
     static final List<String> CONTRACTS = List.of(AikenLegs.prop("joust.aiken.contracts").split(","));
+    /** The contracts with scenarios in this module (verdict equality here and the mutation run). */
+    static final List<String> SCENARIOS = List.of(AikenLegs.prop("joust.aiken.scenarios").split(","));
     static final Path JULC_GEN = Path.of(AikenLegs.prop("joust.julc.generated"));
     static final Path AIKEN_GEN = Path.of(AikenLegs.prop("joust.aiken.generated"));
     static final Path JULC_JSC = Path.of(AikenLegs.prop("joust.julc.jsc"));
@@ -82,8 +84,9 @@ class AikenParityTest {
         }
     }
 
+    /** The emitter's module name: the contract's name in snake case (StashReader: stash_reader; Counter2: counter2). */
     static String module(String contract) {
-        return contract.toLowerCase(java.util.Locale.ROOT);
+        return contract.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(java.util.Locale.ROOT);
     }
 
     // ------------------------------------------------------------------ I6
@@ -243,19 +246,26 @@ class AikenParityTest {
         AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
         for (String c : CONTRACTS) {
             Class<?> holder = Class.forName(PKG + "." + c + "Validator");
-            var script = ValidatorScripts.load(holder);
-            String hash = HexFormat.of().formatHex(script.getScriptHash());
             Blueprint.Validator v = bp.validator(module(c) + "." + module(c));
-            assertEquals(v.hash(), hash, c + ": ValidatorScripts loads a script that is not the Aiken blueprint's");
-            assertFalse(v.parameterized(), c + " has no @Params");
-            assertNotEquals(HexFormat.of().formatHex(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder()
-                    .cborHex(AikenLegs.julcCborHex(c)).build().getScriptHash()), hash, c + ": the JuLC script");
             // One script per contract (I5): the two resource paths JuLC's processor writes hold the same hand-off.
             String simple = read(AikenLegs.AIKEN_CLASSES.resolve("META-INF/plutus/" + c + "Validator.plutus.json"));
             String full = read(AikenLegs.AIKEN_CLASSES.resolve("META-INF/plutus/" + PKG_PATH + "/" + c + "Validator.plutus.json"));
             assertEquals(simple, full, c);
             JsonNode handOff = AikenLegs.JSON.readTree(full);
             assertEquals("PlutusScriptV3", handOff.get("type").asText(), c);
+            String hash;
+            if (v.parameterized()) {
+                // A @Params contract (ADR-0009): ValidatorScripts refuses its unapplied script (its address would lock
+                // funds), so the hand-off's script is compared, unapplied, with the blueprint's.
+                assertThrows(IllegalArgumentException.class, () -> ValidatorScripts.load(holder), c + ": unapplied");
+                hash = HexFormat.of().formatHex(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder()
+                        .cborHex(handOff.get("cborHex").asText()).build().getScriptHash());
+            } else {
+                hash = HexFormat.of().formatHex(ValidatorScripts.load(holder).getScriptHash());
+            }
+            assertEquals(v.hash(), hash, c + ": the hand-off's script is not the Aiken blueprint's");
+            assertNotEquals(HexFormat.of().formatHex(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder()
+                    .cborHex(AikenLegs.julcCborHex(c)).build().getScriptHash()), hash, c + ": the JuLC script");
             // The build record (D6), outside the description namespace.
             var rec = BuildRecord.parse(read(AikenLegs.AIKEN_CLASSES.resolve(BuildRecord.resourcePath(PKG, c))));
             assertEquals(hash, rec.scriptHash(), c);
@@ -328,7 +338,7 @@ class AikenParityTest {
     void verdictEquality_everyContractRanOnBothLegs_andNoneDisagreed() throws Exception {
         // The scenarios normally ran before this class (junit-platform.properties orders it last); in a filtered run
         // (--tests), the contracts whose scenarios did not run are run here, through the launcher.
-        var missing = new java.util.TreeSet<>(CONTRACTS);
+        var missing = new java.util.TreeSet<>(SCENARIOS);
         missing.addAll(AikenLegs.PROBES);
         AikenLegs.tally(List.copyOf(AikenLegs.RUNS)).keySet().forEach(missing::remove);
         if (!missing.isEmpty()) {
@@ -350,7 +360,7 @@ class AikenParityTest {
         System.out.println(report);
         assertEquals(List.of(), AikenLegs.MISMATCHES, "verdict mismatches between the Aiken and the JuLC validator");
         // D10's counted legs: no contract of the milestone passes without its Aiken leg having run.
-        for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
+        for (String c : java.util.stream.Stream.concat(SCENARIOS.stream(), AikenLegs.PROBES.stream()).toList()) {
             int[] t = tally.get(c);
             assertNotNull(t, c + ": no transaction ran on both legs");
             assertTrue(t[1] > 0 && t[2] > 0, c + ": accepted and refused transactions on both legs");
