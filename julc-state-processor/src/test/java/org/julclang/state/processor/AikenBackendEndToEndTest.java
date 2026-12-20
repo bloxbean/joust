@@ -52,6 +52,23 @@ class AikenBackendEndToEndTest {
     static Built build(String fixture, boolean traces, java.util.function.UnaryOperator<String> editBinding,
                        java.util.function.UnaryOperator<String> editTypes, java.util.function.UnaryOperator<String> editTransitions,
                        Path workDir) {
+        return build(fixture, traces, editBinding, editTypes, editTransitions, workDir, List.of());
+    }
+
+    /** A fixture that imports other contracts ({@code others}: fixture names, compiled alongside for JuLC). */
+    static Built buildWith(String fixture, boolean traces, String... others) {
+        var extra = new java.util.ArrayList<javax.tools.JavaFileObject>();
+        for (String o : others) {
+            String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
+            extra.add(AikenTestSupport.source("t/aiken/" + c + ".java",
+                    AikenTestSupport.marked(AikenTestSupport.resource("aiken/" + o + "/" + c + ".java.txt"), null)));
+        }
+        return build(fixture, traces, s -> s, s -> s, s -> s, null, extra);
+    }
+
+    static Built build(String fixture, boolean traces, java.util.function.UnaryOperator<String> editBinding,
+                       java.util.function.UnaryOperator<String> editTypes, java.util.function.UnaryOperator<String> editTransitions,
+                       Path workDir, List<javax.tools.JavaFileObject> others) {
         Path aiken = AikenTestSupport.aiken();
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
         Path work = workDir != null ? workDir : AikenTestSupport.tempDir("joust-aiken-work-");
@@ -60,15 +77,21 @@ class AikenBackendEndToEndTest {
         var options = new java.util.ArrayList<>(List.of("-Ajoust.onchain=aiken", "-Ajoust.aiken.emitted=" + emitted,
                 "-Ajoust.aiken.compiler=" + aiken, "-Ajoust.aiken.work=" + work));
         if (traces) options.add("-Ajoust.traces=true");
-        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", java)), options);
+        var sources = new java.util.ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", java)));
+        sources.addAll(others);
+        var r = AikenTestSupport.compile(sources, options);
         return new Built(r, work, emitted, java);
     }
 
     /** I3 over a built fixture: the generator's emitted checks equal the recorded ones, as sets, per arm. */
     static void assertCheckParity(Built b, String contract) throws Exception {
+        assertCheckParity(b, contract, false);
+    }
+
+    static void assertCheckParity(Built b, String contract, boolean traces) throws Exception {
         ContractIR ir = AikenTestSupport.ir("t/aiken/" + contract + ".java", b.java());
         var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken." + contract))));
-        var gen = AikenValidatorGenerator.generate(ir, binding, false);
+        var gen = AikenValidatorGenerator.generate(ir, binding, traces);
         var recorded = ValidatorGenerator.checks(ir);
         assertEquals(recorded.keySet(), gen.emitted().keySet());
         for (var e : recorded.entrySet()) {
@@ -89,6 +112,84 @@ class AikenBackendEndToEndTest {
         assertTrue(ak.contains("in_lovelace + ctx.received - payout.total(payouts)"), ak);
         assertTrue(ak.contains("instance.exact_value(output.value, policy, id, min_ada + ctx.received)"), ak);
         assertCheckParity(b, "Timed");
+    }
+
+    @Test
+    void board_paramsQuorumAuthorizedEventsAndInvariants_buildWithAiken() throws Exception {
+        for (boolean traces : List.of(false, true)) {
+            Built b = build("board", traces);
+            assertTrue(b.result().success(), b.result().errors().toString());
+            String ak = Files.readString(b.project().resolve("validators/board.ak"));
+            assertTrue(ak.contains("validator board(params: Config) {"), ak);
+            assertTrue(ak.contains("auth.quorum_of(self, params.board, params.board_quorum)"), ak);
+            assertTrue(ak.contains("auth.quorum_of(self, current.members, current.need)"), ak);
+            assertTrue(ak.contains("auth.quorum_well_formed(params.board, params.board_quorum)"), ak);
+            assertTrue(ak.contains("auth.quorum_well_formed(next.members, next.need)"), ak);
+            assertTrue(ak.contains("auth.quorum_well_formed(initial.members, initial.need)"), ak);
+            assertTrue(ak.contains("auth.authorized(self, current.keeper, policy, id, 2, joust_verifiers)"), ak);
+            assertTrue(ak.contains("auth.authorized(self, params.auditor, policy, id, 3, joust_verifiers)"), ak);
+            assertTrue(ak.contains("transitions.within_cap(next, params)"), ak);
+            assertTrue(ak.contains("transitions.someone(initial)"), ak);
+            assertTrue(ak.contains("r__events == result.events"), ak);
+            assertTrue(ak.contains("CallSpend { to: r__to, amount: r__amount, events: List<Event> }")
+                    || ak.contains("CallSpend { to: ByteArray, amount: Int, events: List<Event> }"), ak);
+            assertCheckParity(b, "Board", traces);
+        }
+    }
+
+    @Test
+    void dex_fundsSendsMintsAcceptedAndASettlingDestroy_buildWithAiken() throws Exception {
+        for (boolean traces : List.of(false, true)) {
+            Built b = build("dex", traces);
+            assertTrue(b.result().success(), b.result().errors().toString());
+            String ak = Files.readString(b.project().resolve("validators/dex.ak"));
+            assertTrue(ak.contains("let id = effects.lifecycle_token_of(own.output.value, policy)"), ak);
+            assertTrue(ak.contains("ByAction { by } -> {"), ak);
+            assertTrue(ak.contains("effects.by_action(self, policy, by, [0, 1, 2])"), ak);
+            assertTrue(ak.contains("effects.only_burns_reserved(self.mint, policy)"), ak);
+            assertTrue(ak.contains("fn j__settle("), ak);
+            assertTrue(ak.contains("effects.sends_claimed(self, own.output_reference, sends, policy, output_verifier)"), ak);
+            assertCheckParity(b, "Dex", traces);
+        }
+    }
+
+    @Test
+    void payee_addressesAndAMapOnTheWire_buildWithAiken() throws Exception {
+        // ADR-0026 M2, the wire walk: an Address (with its Option<StakeCredential>) in the params, the state and a
+        // redeemer, and Pairs in the state, checked against the JuLC description.
+        Built b = build("payee", false);
+        assertTrue(b.result().success(), b.result().errors().toString());
+        assertCheckParity(b, "Payee", false);
+    }
+
+    @Test
+    void potAndStall_depositsMadeAndReceived_buildWithAiken() throws Exception {
+        for (boolean traces : List.of(false, true)) {
+            Built pot = build("pot", traces);
+            assertTrue(pot.result().success(), pot.result().errors().toString());
+            String ak = Files.readString(pot.project().resolve("validators/pot.ak"));
+            assertTrue(ak.contains("effects.deposits_into(self, policy, id, output_verifier)"), ak);
+            assertTrue(ak.contains("effects.no_deposits_at(self, policy, id, output_verifier)"), ak);
+            assertCheckParity(pot, "Pot", traces);
+            Built stall = build("stall", traces);
+            assertTrue(stall.result().success(), stall.result().errors().toString());
+            ak = Files.readString(stall.project().resolve("validators/stall.ak"));
+            assertTrue(ak.contains("effects.deposits_made(self, own.output_reference, deposits, policy, id, output_verifier)"), ak);
+            assertCheckParity(stall, "Stall", traces);
+        }
+    }
+
+    @Test
+    void reader_readsAForeignInstanceNamedByTheParams_buildsWithAiken() throws Exception {
+        for (boolean traces : List.of(false, true)) {
+            Built b = buildWith("reader", traces, "feed");
+            assertTrue(b.result().success(), b.result().errors().toString());
+            String ak = Files.readString(b.project().resolve("validators/reader.ak"));
+            assertTrue(ak.contains("validator reader(params: Config) {"), ak);
+            assertTrue(ak.contains("expect rd__got: Feed_State = reads.foreign_state(self, params.feed.policy, params.feed.instance, 2)"), ak);
+            assertTrue(ak.contains("transitions.peek(current, params, rd__got)"), ak);
+            assertTrue(ak.contains("transitions.copy(current, params, rd__got, r__bump)"), ak);
+        }
     }
 
     @Test
@@ -137,8 +238,10 @@ class AikenBackendEndToEndTest {
         Built b = build(true);
         assertTrue(b.result().success(), b.result().errors().toString());
         String ak = Files.readString(b.project().resolve("validators/counter2.ak"));
-        assertTrue(ak.contains("let ok__1 = instance.seed_consumed(self.inputs, seed)\n        expect j__seq(ok__1)\n"), ak);
-        assertTrue(ak.contains("debug.check(ok__1, @\"create: seedSpent\")"), ak);
+        // A check that cannot fail sits in the conjunction as it is; one that can (an inline datum read) is forced first.
+        assertTrue(ak.contains("debug.check(instance.seed_consumed(self.inputs, seed), @\"create: seedSpent\")"), ak);
+        assertTrue(ak.contains("let ok__1 = instance.inline_datum(output) == initial_data\n        expect j__bool(ok__1)\n"), ak);
+        assertTrue(ak.contains("debug.check(ok__1, @\"create: datumOk\")"), ak);
         assertTrue(ak.contains("@\"Reset: signed_owner\""), ak);
         assertTrue(ak.contains("@\"Close: paid\""), ak);
         var record = BuildRecord.parse(Files.readString(b.result().out().resolve(BuildRecord.resourcePath("t.aiken", "Counter2"))));

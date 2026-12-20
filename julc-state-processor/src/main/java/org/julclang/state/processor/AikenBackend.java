@@ -193,8 +193,18 @@ final class AikenBackend {
         if (binding == null) return false;
         AikenValidatorGenerator.Output out;
         try {
+            // An unsupported feature is the user's diagnostic (JSC1400), before the binding is compared with the State IR.
+            AikenValidatorGenerator.classify(ir);
             AikenBindingReader.verify(binding, ir);
-            AikenBindingReader.verifyFields(binding, ir, java -> components(type, java));
+            var foreign = new java.util.HashMap<String, TypeElement>();
+            for (var f : binding.foreign()) {
+                TypeElement fe = env.getElementUtils().getTypeElement(f.fqcn());
+                if (fe != null && fe.getSimpleName().contentEquals(f.contract())) foreign.put(f.contract(), fe);
+            }
+            AikenBindingReader.verifyFields(binding, ir, java -> {
+                String head = java.contains(".") ? java.substring(0, java.indexOf('.')) : java;
+                return components(foreign.getOrDefault(head, type), java);
+            });
             out = AikenValidatorGenerator.generate(ir, binding, ValidatorGenerator.recorded(ir), traces);
         } catch (AikenException e) {
             error(type, e.code(), message(e));
@@ -217,7 +227,8 @@ final class AikenBackend {
 
     /**
      * The record components, in order, of the Java type {@code java} ({@code Pledges.Share}: a member of the contract
-     * {@code type}, by simple names), or null when it is not a record of the contract.
+     * {@code type}, by simple names), or null when it is not a record of the contract. A foreign type ({@code Feed.State}
+     * of an imported contract, binding {@code foreign}) is looked up in that contract's type.
      */
     private static List<String> components(TypeElement type, String java) {
         String[] parts = java.split("\\.");

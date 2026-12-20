@@ -1,5 +1,5 @@
 {
-  "schema": "joust.aiken.binding/1",
+  "schema": "joust.aiken.binding/2",
   "contract": "t.aiken.Chooser",
   "source": "Chooser.jsc",
   "module": "t/aiken/chooser",
@@ -20,12 +20,18 @@
     "False": [{"name": "n", "aiken": "n", "type": "Int"}],
     "True": []
   },
+  "typeModules": {},
+  "params": null,
+  "events": null,
+  "results": {},
+  "invariants": [],
+  "foreign": [],
   "methods": [
     {"method": "init", "kind": "init", "function": "init",
-     "params": [{"java": "owner", "javaType": "byte[]", "aiken": "owner", "type": "ByteArray"}],
+     "params": [{"java": "owner", "javaType": "byte[]", "aiken": "owner", "type": "ByteArray", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Chooser.State", "type": "State"}},
     {"method": "choose", "kind": "action", "function": "choose",
-     "params": [{"java": "s__", "javaType": "Chooser.State", "aiken": "state", "type": "State"}, {"java": "c", "javaType": "Chooser.Choice", "aiken": "c", "type": "Choice"}],
+     "params": [{"java": "s__", "javaType": "Chooser.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "c", "javaType": "Chooser.Choice", "aiken": "c", "type": "Choice", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Chooser.State", "type": "State"}}
   ]
 }

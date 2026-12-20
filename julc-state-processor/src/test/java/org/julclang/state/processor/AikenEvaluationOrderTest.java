@@ -84,9 +84,14 @@ class AikenEvaluationOrderTest {
     }
 
     static Program load(Path out) throws Exception {
+        return load(out, "t.aiken.FeedValidator");
+    }
+
+    static Program load(Path out, String validator) throws Exception {
         try (var loader = new URLClassLoader(new java.net.URL[]{out.toUri().toURL()}, AikenEvaluationOrderTest.class.getClassLoader())) {
-            var script = ValidatorScripts.load(loader.loadClass("t.aiken.FeedValidator"));
-            return UplcFlatDecoder.decodeProgram(unwrapCbor(HexFormat.of().parseHex(script.getCborHex())));
+            // Unapplied: a parameterized validator's params are applied at evaluation (ValidatorTest.evaluate(p, params, ctx)).
+            String hex = ValidatorScripts.output(loader.loadClass(validator)).cborHex();
+            return UplcFlatDecoder.decodeProgram(unwrapCbor(HexFormat.of().parseHex(hex)));
         }
     }
 
@@ -108,12 +113,45 @@ class AikenEvaluationOrderTest {
 
     /** Spends the Feed instance with {@code call} (a Calls constructor), signed by {@code signer}. */
     static PlutusData spend(PlutusData call, byte[] signer) {
+        return spend(call, signer, stateOut(state(BigInteger.TEN), LOVELACE));
+    }
+
+    static PlutusData spend(PlutusData call, byte[] signer, TxOut continuing) {
         PlutusData datum = state(BigInteger.TEN);
         return ScriptContextTestBuilder.spending(OWN, datum).redeemer(call)
                 .input(new TxInInfo(OWN, stateOut(datum, LOVELACE)))
-                .output(stateOut(datum, LOVELACE))
+                .output(continuing)
                 .signer(new PubKeyHash(signer))
                 .buildPlutusData();
+    }
+
+    /** The continuing output without a datum: the continues check fails (no inline datum) rather than answering False. */
+    static TxOut noDatum(PlutusData unused) {
+        return new TxOut(stateAddress(), Value.lovelace(BigInteger.valueOf(LOVELACE))
+                .merge(Value.singleton(new PolicyId(POLICY), new TokenName(ID), BigInteger.ONE)),
+                new OutputDatum.NoOutputDatum(), Optional.empty());
+    }
+
+    /** The create arm's min-ADA, from the generated validator. */
+    static long minAda() throws IOException {
+        var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(Files.readString(built.project().resolve("validators/feed.ak")));
+        assertTrue(m.find());
+        return Long.parseLong(m.group(1));
+    }
+
+    /** A create with a price of {@code price}: seeded and minted when {@code seeded}; {@code datum} on the state output. */
+    static PlutusData create(long price, boolean seeded, OutputDatum datum) throws IOException {
+        PlutusData seed = PlutusData.constr(0, PlutusData.bytes(SEED.txId().hash()), PlutusData.integer(SEED.index()));
+        Value token = Value.singleton(new PolicyId(POLICY), new TokenName(seededId()), BigInteger.ONE);
+        var b = ScriptContextTestBuilder.minting(new PolicyId(POLICY))
+                .redeemer(PlutusData.constr(0, seed, PlutusData.bytes(PUBLISHER), PlutusData.integer(price)))
+                .output(new TxOut(stateAddress(), Value.lovelace(BigInteger.valueOf(minAda())).merge(token), datum, Optional.empty()));
+        if (seeded) {
+            b.input(new TxInInfo(SEED, new TxOut(new Address(new Credential.PubKeyCredential(new PubKeyHash(PUBLISHER)), Optional.empty()),
+                    Value.lovelace(BigInteger.valueOf(10_000_000)), new OutputDatum.NoOutputDatum(), Optional.empty())));
+            b.mint(token);
+        }
+        return b.buildPlutusData();
     }
 
     /** Creates an instance with a price of 0, its seed not spent (seedSpent fails before the init's require). */
@@ -178,6 +216,36 @@ class AikenEvaluationOrderTest {
     }
 
     @Test
+    void post_aGoodPriceSignedByAStranger_withoutAContinuingDatum_failsAlikeOnBothBackends() {
+        // signed_publisher answers False, then continues fails (no inline datum): JuLC computes it before its conjunction.
+        PlutusData ctx = spend(PlutusData.constr(0, PlutusData.integer(5)), STRANGER, noDatum(null));
+        EvalResult j = eval(julc, ctx), a = eval(aiken, ctx);
+        assertFalse(j.isSuccess());
+        assertFalse(a.isSuccess());
+        assertFalse(j.traces().contains("Post: signed_publisher"), "JuLC traces " + j.traces());
+        assertEquals(j.traces(), a.traces());
+    }
+
+    @Test
+    void create_unseededWithoutADatum_failsAlikeOnBothBackends() throws IOException {
+        // seedSpent and mintOk answer False, then the datum check fails (no inline datum).
+        PlutusData ctx = create(5, false, new OutputDatum.NoOutputDatum());
+        EvalResult j = eval(julc, ctx), a = eval(aiken, ctx);
+        assertFalse(j.isSuccess());
+        assertFalse(a.isSuccess());
+        assertFalse(j.traces().contains("create: seedSpent"), "JuLC traces " + j.traces());
+        assertEquals(j.traces(), a.traces());
+    }
+
+    @Test
+    void create_seeded_isAcceptedByBoth() throws IOException {
+        PlutusData ctx = create(5, true, new OutputDatum.OutputDatumInline(state(BigInteger.valueOf(5))));
+        EvalResult j = eval(julc, ctx), a = eval(aiken, ctx);
+        assertTrue(j.isSuccess(), j.toString());
+        assertTrue(a.isSuccess(), a.toString());
+    }
+
+    @Test
     void post_signedByThePublisher_isAcceptedByBoth() {
         PlutusData datum = state(BigInteger.TEN), next = state(BigInteger.valueOf(5));
         PlutusData ctx = ScriptContextTestBuilder.spending(OWN, datum).redeemer(PlutusData.constr(0, PlutusData.integer(5)))
@@ -197,8 +265,8 @@ class AikenEvaluationOrderTest {
         copyTree(built.project(), copy);
         Path validator = copy.resolve("validators/feed.ak");
         String src = Files.readString(validator);
-        String mutant = Arrays.stream(src.split("\n", -1)).filter(l -> !l.strip().startsWith("expect j__seq("))
-                .collect(Collectors.joining("\n"));
+        String mutant = Arrays.stream(src.split("\n", -1)).filter(l -> !l.strip().startsWith("expect j__seq(")
+                        && !l.strip().startsWith("expect j__bool(")).collect(Collectors.joining("\n"));
         assertNotEquals(src, mutant);
         Files.writeString(validator, mutant);
         // Without -D: the helper is now unused (a warning).
@@ -214,6 +282,11 @@ class AikenEvaluationOrderTest {
         assertFalse(m.isSuccess(), m.toString());
         assertTrue(m.traces().contains("Post: signed_publisher"), "the mutant traces " + m.traces());
         assertNotEquals(eval(julc, ctx).traces(), m.traces());
+        // And a check that fails (no continuing datum) after one that answers False.
+        PlutusData noDatum = spend(PlutusData.constr(0, PlutusData.integer(5)), STRANGER, noDatum(null));
+        EvalResult md = eval(unforced, noDatum);
+        assertTrue(md.traces().contains("Post: signed_publisher"), "the mutant traces " + md.traces());
+        assertNotEquals(eval(julc, noDatum).traces(), md.traces());
     }
 
     @SuppressWarnings("unchecked")

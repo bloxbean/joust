@@ -59,8 +59,20 @@ public final class AikenWireCheck {
     private static final Set<String> SUM = Set.of("anyOf", "title", "description");
     private static final Set<String> CONSTRUCTOR = Set.of("dataType", "index", "fields", "title", "description");
 
-    /** A library type: its blueprint key, constructor names, and fields (Java, Aiken). */
-    private record Library(String key, String java, String aiken, List<OwnedField> fields) {}
+    /**
+     * A library type: its blueprint keys and constructors (Java, Aiken names; fields, Java and Aiken, in order). A type
+     * has more than one key where the stdlib aliases it: a ledger Credential is {@code cardano/address/Credential}, or
+     * {@code cardano/address/PaymentCredential} as an address's payment part (the same constructors).
+     */
+    private record Library(Set<String> keys, List<OwnedCtor> ctors) {
+        Library(String key, List<OwnedCtor> ctors) {
+            this(Set.of(key), ctors);
+        }
+
+        Library(String key, String java, String aiken, List<OwnedField> fields) {
+            this(Set.of(key), List.of(new OwnedCtor(java, aiken, fields)));
+        }
+    }
 
     private static final Map<String, Library> LIBRARY = Map.of(
             "org.julclang.state.api.Ctx", new Library("joust/context/Ctx", "Ctx", "Ctx", List.of(
@@ -70,7 +82,21 @@ public final class AikenWireCheck {
             "org.julclang.ledger.TxOutRef", new Library("cardano/transaction/OutputReference", "TxOutRef", "OutputReference", List.of(
                     new OwnedField("txId", "transaction_id", null), new OwnedField("index", "output_index", "Int"))),
             "org.julclang.state.api.Payout", new Library("joust/payout/Payout", "Payout", "Payout", List.of(
-                    new OwnedField("to", "to", "ByteArray"), new OwnedField("lovelace", "lovelace", "Int"))));
+                    new OwnedField("to", "to", "ByteArray"), new OwnedField("lovelace", "lovelace", "Int"))),
+            // ADR-0011 D2: an instance of another JOUST contract (@Reads), joust/funds in the support library.
+            "org.julclang.state.api.ForeignInstance", new Library("joust/funds/ForeignInstance", "ForeignInstance", "ForeignInstance",
+                    List.of(new OwnedField("policy", "policy", "ByteArray"), new OwnedField("instance", "instance", "ByteArray"))),
+            // A ledger credential (@AuthorizedBy, params): the stdlib's, whose constructors' fields are positional (untitled).
+            "org.julclang.ledger.Credential", new Library(Set.of("cardano/address/Credential", "cardano/address/PaymentCredential"), List.of(
+                    new OwnedCtor("PubKeyCredential", "VerificationKey", List.of(new OwnedField("hash", "", null))),
+                    new OwnedCtor("ScriptCredential", "Script", List.of(new OwnedField("hash", "", null))))),
+            // A ledger address (ADR-0026 M2: params, state, arguments): the stdlib's Address, its stake part an Option.
+            "org.julclang.ledger.Address", new Library("cardano/address/Address", "Address", "Address", List.of(
+                    new OwnedField("credential", "payment_credential", null), new OwnedField("stakingCredential", "stake_credential", null))),
+            "org.julclang.ledger.StakingCredential", new Library("cardano/address/StakeCredential", List.of(
+                    new OwnedCtor("StakingHash", "Inline", List.of(new OwnedField("credential", "", null))),
+                    new OwnedCtor("StakingPtr", "Pointer", List.of(new OwnedField("slot", "slot_number", "Int"),
+                            new OwnedField("txIndex", "transaction_index", "Int"), new OwnedField("certIndex", "certificate_index", "Int"))))));
 
     private final AikenBindingReader.Binding binding;
     private final String validatorModule;
@@ -120,8 +146,32 @@ public final class AikenWireCheck {
                 throw mismatch(handler, "is " + (d == null ? "not in the description" : "not in the Aiken blueprint"));
             }
             w.walk(handler + " redeemer", schema(d, "redeemer"), schema(a, "redeemer"));
+            w.params(handler, desc, a);
             if (handler.equals("spend")) w.walk("state", schema(d, "datum"), w.unwrapOption(schema(d, "datum"), schema(a, "datum")));
         }
+    }
+
+    /**
+     * The validator parameter (ADR-0009 D1, deploy-time params): with {@code @Params}, each handler of the blueprint has
+     * exactly one parameter, whose schema is the description's {@code x-joust.params}; without, none.
+     */
+    @SuppressWarnings("unchecked")
+    private void params(String handler, Map<String, Object> desc, Map<String, Object> bpHandler) {
+        Object ps = bpHandler.get("parameters");
+        List<Object> list = ps == null ? List.of() : ps instanceof List<?> l ? (List<Object>) l : null;
+        if (list == null) throw mismatch(handler + " parameters", "is not a list in the Aiken blueprint");
+        Object xj = desc.get("x-joust");
+        Object want = xj instanceof Map<?, ?> m ? m.get("params") : null;
+        if (binding.params() == null) {
+            if (want != null) throw mismatch(handler + " parameters", "are in the description but the binding has no params");
+            if (!list.isEmpty()) throw mismatch(handler + " parameters", "are " + list.size() + " in the Aiken blueprint, where the contract has none");
+            return;
+        }
+        if (want == null) throw mismatch(handler + " parameters", "are not in the description, but the binding has params");
+        if (list.size() != 1 || !(list.get(0) instanceof Map<?, ?> p0) || !p0.containsKey("schema")) {
+            throw mismatch(handler + " parameters", "are not exactly one parameter with a schema in the Aiken blueprint");
+        }
+        walk(handler + " params", want, ((Map<String, Object>) p0).get("schema"));
     }
 
     // ------------------------------------------------------------------ the walk
@@ -199,9 +249,16 @@ public final class AikenWireCheck {
         // The library types.
         Library lib = LIBRARY.get(dKey);
         if (lib != null) {
-            requireKey(path, aKey, lib.key());
-            if (dc.size() != 1) throw mismatch(path, "is the library type " + lib.java() + " with " + dc.size() + " constructors");
-            record(path, dc.get(0), ac.get(0), lib.java(), lib.aiken(), lib.fields());
+            if (!lib.keys().contains(aKey)) {
+                throw mismatch(path, "is the Aiken type " + aKey + " where " + String.join(" or ", new java.util.TreeSet<>(lib.keys())) + " was expected");
+            }
+            if (dc.size() != lib.ctors().size()) {
+                throw mismatch(path, "is the library type " + lib.ctors().get(0).java() + " with " + dc.size() + " constructors");
+            }
+            for (int i = 0; i < dc.size(); i++) {
+                var lc = lib.ctors().get(i);
+                record(path, dc.get(i), ac.get(i), lc.java(), lc.aiken(), lc.fields());
+            }
             return;
         }
         // The contract's records and enums.
