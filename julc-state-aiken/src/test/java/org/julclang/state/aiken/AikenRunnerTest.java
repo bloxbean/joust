@@ -84,7 +84,47 @@ class AikenRunnerTest {
                 e -> assertThat(e.code()).isEqualTo("JSC1404")).hasMessageContaining("did not finish in 2 s");
         assertThat(Duration.ofNanos(System.nanoTime() - t0)).isLessThan(Duration.ofSeconds(20));
         long child = Long.parseLong(Files.readString(pidFile).strip());
-        assertThat(ProcessHandle.of(child).map(ProcessHandle::isAlive).orElse(false)).as("the child is killed").isFalse();
+        // The child was killed forcibly, but its exit is observed asynchronously (it is not this JVM's child, and a killed
+        // orphan is reaped by init): wait for it, bounded, well below its own 30 s (#238 r4: the assertion raced the exit).
+        var handle = ProcessHandle.of(child);
+        if (handle.isPresent() && handle.get().isAlive()) {
+            try {
+                handle.get().onExit().get(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (java.util.concurrent.TimeoutException e) {
+                // still alive: asserted below
+            }
+        }
+        boolean alive = ProcessHandle.of(child).map(ProcessHandle::isAlive).orElse(false);
+        if (alive) {
+            // Killing the descendants is best effort (AikenCompiler.kill): a sandbox that hides the process table leaves the
+            // child alone. Only where descendants can be listed is the kill asserted.
+            org.junit.jupiter.api.Assumptions.assumeTrue(descendantsAreListed(), "this environment does not list a process's descendants");
+            ProcessHandle.of(child).ifPresent(ProcessHandle::destroyForcibly);
+        }
+        assertThat(alive).as("the child is killed").isFalse();
+    }
+
+    /** Whether this environment lists a process's descendants (a sandbox may hide the process table). */
+    private static boolean descendantsAreListed() throws Exception {
+        Process p = new ProcessBuilder("sh", "-c", "sleep 5 & wait").start();
+        try {
+            for (int i = 0; i < 50; i++) {
+                try {
+                    if (p.descendants().findAny().isPresent()) return true;
+                } catch (RuntimeException refused) {
+                    return false;
+                }
+                Thread.sleep(20);
+            }
+            return false;
+        } finally {
+            try {
+                p.descendants().forEach(ProcessHandle::destroyForcibly);
+            } catch (RuntimeException ignored) {
+                // best effort
+            }
+            p.destroyForcibly();
+        }
     }
 
     /** C4: the compiler runs in the project directory, so a relative path to it is made absolute wherever it comes from. */

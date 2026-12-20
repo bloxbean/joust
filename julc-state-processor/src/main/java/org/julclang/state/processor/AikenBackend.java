@@ -184,7 +184,7 @@ final class AikenBackend {
         if (binding == null) return false;
         AikenContracts.Prepared prepared;
         try {
-            prepared = AikenContracts.prepare(ir, type, env.getElementUtils(), generated, binding, libs == null ? Map.of() : libs, traces);
+            prepared = AikenContracts.prepare(ir, type, env.getElementUtils(), generated, binding, libs, traces);
         } catch (AikenException e) {
             error(type, e.code(), message(e));
             return false;

@@ -89,8 +89,15 @@ pub fn ledger(v: assets.Value) -> Value {
 /// The native assets of a state UTxO's value: without lovelace and without its own token (`Funds.held`).
 ///
 /// JuLC twin: ValidatorGenerator's `heldOf(v, policy, id)`.
+///
+/// `v` must be canonical: the generated code passes the own input's ledger value (`ledger(own.output.value)`).
 pub fn held_of(v: Value, policy: ByteArray, id: ByteArray) -> Value {
-  value.insert_coin(policy, id, 0, value.insert_coin(#"", #"", 0, v))
+  value.insert_coin_unchecked(
+    policy,
+    id,
+    0,
+    value.insert_coin_unchecked(#"", #"", 0, v),
+  )
 }
 
 /// The ledger value `v` is exactly `expected`, compared as data (a ledger value is canonical).
@@ -144,7 +151,15 @@ fn fold_tokens(
           rest,
           p,
           own,
-          value.insert_coin(p, n, q + value.lookup_coin(p, n, acc), acc),
+          // The accumulator starts at `value.none()` and is only ever built here, so it is canonical; the entry (p, n, q)
+          // comes from a redeemer, datum or result, and `insert_coin_unchecked` still refuses its keys over 32 bytes and
+          // a quantity out of range (it skips only the accumulator's validity walk).
+          value.insert_coin_unchecked(
+            p,
+            n,
+            q + value.lookup_coin_unchecked(p, n, acc),
+            acc,
+          ),
           mode,
         )
       }
@@ -173,7 +188,8 @@ pub fn continues_value(
     actual == next,
     output.reference_script == None,
     instance.datum_fits(next, max_datum_bytes),
-    value.lookup_coin(#"", #"", expected) >= min_ada,
+    // `expected` is a sum of canonical values (the own ledger value, method values, lovelace).
+    value.lookup_coin_unchecked(#"", #"", expected) >= min_ada,
     holds_exactly(output.value, expected),
   }
 }
@@ -251,7 +267,8 @@ pub fn sends_folded(sends: List<Send>, policy: ByteArray) -> List<Value> {
 pub fn total(vs: List<Value>) -> Value {
   when vs is {
     [] -> value.none()
-    [v, ..rest] -> value.union_value(v, total(rest))
+    // Each `v` is a method value (canonical by construction).
+    [v, ..rest] -> value.union_value_unchecked(v, total(rest))
   }
 }
 
@@ -259,6 +276,11 @@ pub fn total(vs: List<Value>) -> Value {
 /// the builtin refuses a negative quantity on either side, and neither has one here (a ledger output's quantities are
 /// positive; a folded value refuses negatives), so the sign checks of `value.value_contains` are not repeated, and `o`
 /// is read in place rather than converted.
+///
+/// Trust model (review of #238, decision on 75ff212b): the transaction is one the ledger accepted, whose outputs never
+/// hold a negative quantity. A fabricated TxInfo with an output holding the requested asset and an unrelated negative
+/// one would be refused by JuLC's `valueContains` and accepted here; such a context cannot reach a validator, and I2
+/// (same verdict) is claimed over ledger-produced contexts only.
 fn ledger_covers(o: assets.Value, v: Value) -> Bool {
   list.all(
     v,
@@ -395,7 +417,8 @@ pub fn mint_matches(
     None -> fail
   }
   let expected = if destroy {
-    value.insert_coin(policy, id, -1, declared)
+    // `declared` is a method value (canonical by construction).
+    value.insert_coin_unchecked(policy, id, -1, declared)
   } else {
     declared
   }
@@ -533,7 +556,7 @@ pub fn deposited_total(ds: List<DepositClaim>, policy: ByteArray) -> Value {
   when ds is {
     [] -> value.none()
     [d, ..rest] ->
-      value.union_value(
+      value.union_value_unchecked(
         method_value(d.value, policy, 0),
         deposited_total(rest, policy),
       )
@@ -547,7 +570,7 @@ pub fn deposits_total(ds: List<Deposit>, policy: ByteArray) -> Value {
   when ds is {
     [] -> value.none()
     [d, ..rest] ->
-      value.union_value(
+      value.union_value_unchecked(
         method_value(d.value, policy, 0),
         deposits_total(rest, policy),
       )
@@ -730,7 +753,7 @@ test method_value_refuses_an_out_of_range_quantity() fail {
 }
 
 test held_of_drops_lovelace_and_the_thread_token() {
-  // A canonical value (policies in order): value.insert_coin checks it (review r1 on #236, C6).
+  // A canonical value (policies ascending): m2a's insert_coin checks its input, as the builtin does.
   let v: Value = [
     Pair(#"", [Pair(#"", 5)]), Pair(other, [Pair(#"01", 2)]),
     Pair(pol, [Pair(thread, 1)]),

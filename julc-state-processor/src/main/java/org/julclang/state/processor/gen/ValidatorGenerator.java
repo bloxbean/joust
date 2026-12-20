@@ -1375,7 +1375,7 @@ public final class ValidatorGenerator {
             String v = "quorumShape_" + (i++);
             w.line("boolean " + v + " = quorumWellFormed(" + subject + "." + t.quorumKeys() + "(), " + subject + "."
                     + t.quorumThreshold() + "());");
-            rec("quorumShape:" + t.quorumKeys(), v);
+            rec("quorumShape:" + pair, v);   // keys and threshold (review C1 on #238): two thresholds over one key list are two checks
             checks.add(v);
         }
     }
@@ -1394,7 +1394,7 @@ public final class ValidatorGenerator {
             String[] kt = pair.split(",");
             String v = "paramsQuorum_" + (i++);
             w.line("boolean " + v + " = quorumWellFormed(" + field(kt[0]) + ", " + field(kt[1]) + ");");
-            rec("paramsQuorum:" + kt[0], v);
+            rec("paramsQuorum:" + pair, v);
             checks.add(v);
         }
     }

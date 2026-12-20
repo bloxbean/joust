@@ -40,10 +40,10 @@
     "Settled": [{"name": "payouts", "type": "List<Payout>"}, {"name": "events", "type": "List<Event>"}]
   },
   "invariants": [
-    {"name": "withinCap", "function": "within_cap", "params": [
+    {"name": "withinCap", "function": "invariant__within_cap", "params": [
       {"java": "s__", "javaType": "Board.State", "aiken": "state", "type": "State", "role": "state"},
       {"java": "params__", "javaType": "Board.Config", "aiken": "params", "type": "Config", "role": "params"}]},
-    {"name": "someone", "function": "someone", "params": [
+    {"name": "someone", "function": "invariant__someone", "params": [
       {"java": "s__", "javaType": "Board.State", "aiken": "state", "type": "State", "role": "state"}]}
   ],
   "foreign": [],
