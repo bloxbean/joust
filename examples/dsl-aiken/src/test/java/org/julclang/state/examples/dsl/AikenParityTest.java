@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * ({@link AikenLegs}):
  * <ul>
  *   <li><b>I6</b> off-chain unchanged: the descriptions are examples/dsl's but for {@code x-joust.onchain}; the generated
- *       clients are the same files; the generated Java differs only by the Aiken mark (the {@code @OnchainBinding}
+ *       clients are the same files but for their spec's {@code .onchain("aiken")}; the generated Java differs only by the Aiken mark (the {@code @OnchainBinding}
  *       annotation, fully qualified, and the Javadoc's line for readers); the message maps are the same;
  *       the holder declares exactly the JuLC validator's wire types.</li>
  *   <li><b>I1</b> wire identity: every wire record (state, records, redeemers, lifecycle) has the same components, with
@@ -120,13 +120,22 @@ class AikenParityTest {
         }
     }
 
+    static final String ONCHAIN_AIKEN = ".onchain(\"aiken\")";
+
     @Test
     @Order(2)
     void i6_theClientsAreTheSameFiles_andTheGeneratedJavaDiffersOnlyByTheMark() {
         // The probes too (#234 review r4, C20): their JuLC build is this module's probe source set.
         for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
+            // The client differs only by its spec's backend (#230 r6: the runtime then loads the script only when the
+            // Aiken build's pin vouches for it): exactly one `.onchain("aiken")`, after SPEC's constructor.
             String client = PKG_PATH + "/" + c + "Client.java";
-            assertEquals(read(julcGen(c).resolve(client)), read(AIKEN_GEN.resolve(client)), c + "Client");
+            String julcClient = read(julcGen(c).resolve(client)), aikenClient = read(AIKEN_GEN.resolve(client));
+            assertFalse(julcClient.contains(".onchain("), c + "Client: a JuLC client names no backend");
+            assertEquals(1, aikenClient.split(java.util.regex.Pattern.quote(ONCHAIN_AIKEN), -1).length - 1, c + "Client: one backend");
+            assertTrue(aikenClient.lines().anyMatch(l -> l.contains(" SPEC = ") && l.endsWith(")" + ONCHAIN_AIKEN + ";")),
+                    c + "Client: the backend ends SPEC's declaration");
+            assertEquals(julcClient, aikenClient.replace(ONCHAIN_AIKEN, ""), c + "Client differs beyond its spec's backend");
             String java = PKG_PATH + "/" + c + ".java";
             String julc = read(julcJsc(c).resolve(java)), aiken = read(AIKEN_JSC.resolve(java));
             assertFalse(julc.contains(MARKER), c);
