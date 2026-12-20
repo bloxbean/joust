@@ -548,25 +548,18 @@ public final class AikenBindingReader {
      */
     public record LibraryType(String aiken, String module) {}
 
-    public static final Map<String, LibraryType> LIBRARY_TYPES = Map.ofEntries(
-            Map.entry("org.julclang.ledger.Value", new LibraryType("Value", "joust/value")),
-            Map.entry("org.julclang.ledger.Address", new LibraryType("Address", "cardano/address")),
-            Map.entry("org.julclang.ledger.Credential", new LibraryType("Credential", "cardano/address")),
-            Map.entry("org.julclang.state.api.Funds", new LibraryType("Funds", "joust/funds")),
-            Map.entry("org.julclang.state.api.Send", new LibraryType("Send", "joust/funds")),
-            Map.entry("org.julclang.state.api.Deposit", new LibraryType("Deposit", "joust/funds")),
-            Map.entry("org.julclang.state.api.DepositClaim", new LibraryType("DepositClaim", "joust/funds")),
-            Map.entry("org.julclang.state.api.ForeignInstance", new LibraryType("ForeignInstance", "joust/funds")),
-            Map.entry("org.julclang.state.api.Ctx", new LibraryType("Ctx", "joust/context")),
-            Map.entry("org.julclang.state.api.Payout", new LibraryType("Payout", "joust/payout")),
-            // M3: the ledger types of purpose handlers (certificates as JOUST's own TxCert, review F19 on #226).
-            Map.entry("org.julclang.ledger.TxCert", new LibraryType("TxCert", "joust/ledger")),
-            Map.entry("org.julclang.ledger.Voter", new LibraryType("Voter", "cardano/governance")),
-            Map.entry("org.julclang.ledger.GovernanceActionId", new LibraryType("GovernanceActionId", "cardano/governance")),
-            Map.entry("org.julclang.ledger.Vote", new LibraryType("Vote", "cardano/governance")),
-            // A proposal is JOUST's as well (review C3 on #243): the stdlib's ParameterChange walks the parameters JuLC keeps opaque.
-            Map.entry("org.julclang.ledger.ProposalProcedure", new LibraryType("ProposalProcedure", "joust/ledger")),
-            Map.entry("org.julclang.ledger.GovernanceAction", new LibraryType("GovernanceAction", "joust/ledger")));
+    public static final Map<String, LibraryType> LIBRARY_TYPES = libraryTypes();
+
+    /**
+     * The one library-type table (#243 C8/R7): julc-state-aiken's {@code LibraryTypes}, which the dsl writes from its emitter's
+     * tables (AikenEmitter.LIB_TYPES and AikenGov.TYPES) and checks against them. The ledger types of the purposes include
+     * JOUST's own certificate and proposal ({@code joust/ledger}, review F19 on #226 and C3 on #243).
+     */
+    private static Map<String, LibraryType> libraryTypes() {
+        var out = new java.util.LinkedHashMap<String, LibraryType>();
+        for (var t : org.julclang.state.aiken.LibraryTypes.all()) out.put(t.java(), new LibraryType(t.aiken(), t.module()));
+        return java.util.Collections.unmodifiableMap(out);
+    }
 
     /**
      * The Aiken name the dsl gives a type, enum or variant {@code simple} declared in the contract itself (AikenNames: its
