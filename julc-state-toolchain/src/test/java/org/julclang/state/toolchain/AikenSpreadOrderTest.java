@@ -30,8 +30,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * ADR-0026 r13, I8's exception for spread lists (#230 D40, issue #231): a list literal with a spread whose items can fail
  * is refused with the same {@code require} key by the two validators' code, JuLC's (the transition program the toolchain
  * compiles from the Java lowering, run on JuLC's VM, in the default and the traced build) and Aiken's (the emitted
- * transition, run by the pinned compiler at the {@code compact} trace level every Aiken build uses): both run the items in
- * source order. The JVM's run of the same generated Java evaluates the receiver of {@code right(b).prepend(left(a))}
+ * transition, run by the pinned compiler at the {@code compact} trace level every Aiken build uses; the transitions are
+ * the same code in the default and the traced build, which differ only in the validator's check names, D7): both run the
+ * items in source order. The JVM's run of the same generated Java evaluates the receiver of {@code right(b).prepend(left(a))}
  * first, so it reports another key. That JVM key is recorded here as it is today: when #231 is fixed (a change to the Java
  * lowering, which moves JuLC script hashes), the JVM assertion fails, and the exception is withdrawn from the ADR.
  */
@@ -52,6 +53,7 @@ class AikenSpreadOrderTest {
               require(i >= 0, "right")
               [i]
             }
+            fn none(i: Int): List<Int> = i == i ? [] : [i]
             contract Spread {
               state { n: Int }
               init() { return { n: 0 } }
@@ -62,6 +64,10 @@ class AikenSpreadOrderTest {
               action three(a: Int, c: Int, b: Int) open {
                 const xs = [left(a), mid(c), ...right(b)]
                 return { ...state, n: xs.length }
+              }
+              action outer(x: Int) open {
+                require([left(x), mid(x), ...none(x)].length > 0, "outer")
+                return state
               }
             }
             """;
@@ -75,6 +81,8 @@ class AikenSpreadOrderTest {
             new Case("three", List.of(-1L, -1L, -1L), "left", "right"),
             new Case("three", List.of(-1L, -1L, 0L), "left", "mid"),
             new Case("three", List.of(0L, -1L, -1L), "mid", "right"),
+            // Inside a require's condition, before a spread that cannot fail (Fable's V207 case on #229).
+            new Case("outer", List.of(-1L), "left", "mid"),
             // One failing operand: every side names it (the exception is about the order, never about the verdict).
             new Case("two", List.of(-1L, 0L), "left", "left"),
             new Case("two", List.of(0L, -1L), "right", "right"),
