@@ -4,8 +4,12 @@
 ////
 //// Part of the JOUST Aiken support library (ADR-0026 D4): shared by every generated contract, never contract-specific.
 
+use aiken/builtin
 use aiken/collection/list
-use aiken/interval.{Finite, Interval, IntervalBound, NegativeInfinity}
+use aiken/interval.{
+  Finite, Interval, IntervalBound, IntervalBoundType, NegativeInfinity,
+  PositiveInfinity,
+}
 use cardano/transaction.{Transaction}
 
 /// `org.julclang.state.api.Ctx`. On the wire: `Constr 0 [B caller, I received, I balance, I validFrom, I validTo]`.
@@ -34,24 +38,57 @@ pub fn verify(
   payable: Bool,
   max_validity_ms: Int,
 ) -> Bool {
+  // JuLC computes each conjunct as a local, strictly and in this order, then joins them (#230 review round 4, Codex
+  // D10). Three of them can fail rather than answer False on malformed data: the signatory loop and the two bound
+  // reads. Each is bound and forced here, so that it fails whatever an earlier conjunct answered; the others only
+  // compare the redeemer's integers (checked at the boundary), so the lazy `and` may order them as it likes.
+  let signed = signed_by(self, ctx.caller)
+  expect forced(signed)
+  let from_ok = starts_at(self.validity_range, ctx.valid_from)
+  expect forced(from_ok)
+  let to_ok = ends_at(self.validity_range, ctx.valid_to)
+  expect forced(to_ok)
   and {
-    signed_by(self, ctx.caller),
+    signed,
     if payable {
       ctx.received >= 0
     } else {
       ctx.received == 0
     },
     ctx.balance == balance,
-    starts_at(self.validity_range, ctx.valid_from),
-    ends_at(self.validity_range, ctx.valid_to),
+    from_ok,
+    to_ok,
     ctx.valid_to - ctx.valid_from <= max_validity_ms,
   }
+}
+
+/// True, once `x` is evaluated: `let v = e` then `expect forced(v)` computes `e` where it is written, whatever reads `v`
+/// later (Aiken's optimizer inlines a binding read once into the place it is read). A builtin's argument is evaluated
+/// where it is, and Aiken cannot fold `choose_data`; the value is only wrapped as Data and its tag inspected (the
+/// emitter's `j__seq`, review r2 on #229, E9).
+fn forced(x: Data) -> Bool {
+  builtin.choose_data(x, True, True, True, True, True)
+}
+
+/// The bound type is one the ledger defines: NegativeInfinity (0), Finite (1) or PositiveInfinity (2). JuLC's `switch`
+/// over `IntervalBoundType` fails on any other constructor (and on data that is not one), where Aiken's `when` with a
+/// default arm would answer it; so each bound predicate expects this first (#230 review round 4, Codex D10). The
+/// constructor's fields are not read here.
+fn known_bound(bound_type: IntervalBoundType) -> Bool {
+  known_bound_data(bound_type)
+}
+
+/// `known_bound` over the bound type as data.
+fn known_bound_data(bound_type: Data) -> Bool {
+  let tag = builtin.fst_pair(builtin.un_constr_data(bound_type))
+  tag == 0 || tag == 1 || tag == 2
 }
 
 /// A finite, inclusive lower bound equal to `t` (Conway: lower bounds are closed).
 ///
 /// JuLC twin: ValidatorGenerator's `startsAt(range, t)`.
 pub fn starts_at(range: Interval, t: Int) -> Bool {
+  expect known_bound(range.lower_bound.bound_type)
   when range.lower_bound.bound_type is {
     Finite(from) -> from == t && range.lower_bound.is_inclusive
     _ -> False
@@ -62,6 +99,7 @@ pub fn starts_at(range: Interval, t: Int) -> Bool {
 ///
 /// JuLC twin: ValidatorGenerator's `endsAt(range, t)`.
 pub fn ends_at(range: Interval, t: Int) -> Bool {
+  expect known_bound(range.upper_bound.bound_type)
   when range.upper_bound.bound_type is {
     Finite(to) -> to == t && !range.upper_bound.is_inclusive
     _ -> False
@@ -73,6 +111,7 @@ pub fn ends_at(range: Interval, t: Int) -> Bool {
 ///
 /// JuLC twin: ValidatorGenerator's `startsAtOrAfter(range, t)`.
 pub fn starts_at_or_after(range: Interval, t: Int) -> Bool {
+  expect known_bound(range.lower_bound.bound_type)
   when range.lower_bound.bound_type is {
     Finite(from) -> from >= t
     _ -> False
@@ -84,6 +123,7 @@ pub fn starts_at_or_after(range: Interval, t: Int) -> Bool {
 ///
 /// JuLC twin: ValidatorGenerator's `endsAtOrBefore(range, t)`.
 pub fn ends_at_or_before(range: Interval, t: Int) -> Bool {
+  expect known_bound(range.upper_bound.bound_type)
   when range.upper_bound.bound_type is {
     Finite(to) -> to <= t
     _ -> False
@@ -151,6 +191,28 @@ test ends_at_or_before_compares_a_finite_end() {
     !ends_at_or_before(range(closed(10), open(21)), 20),
     !ends_at_or_before(range(closed(10), interval.everything.upper_bound), 20),
   }
+}
+
+test known_bound_reads_the_three_ledger_tags() {
+  and {
+    known_bound(NegativeInfinity),
+    known_bound(Finite(5)),
+    known_bound(PositiveInfinity),
+    // Only the tag is read: a constructor with fields it does not have, or without the one it has, passes here.
+    known_bound_data(builtin.constr_data(0, [builtin.i_data(7)])),
+    known_bound_data(builtin.constr_data(1, [])),
+  }
+}
+
+test known_bound_refuses_another_tag() {
+  and {
+    !known_bound_data(builtin.constr_data(3, [])),
+    !known_bound_data(builtin.constr_data(9, [])),
+  }
+}
+
+test known_bound_fails_on_data_that_is_not_a_constructor() fail {
+  known_bound_data(builtin.i_data(7)) || True
 }
 
 const caller = #"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
