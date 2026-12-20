@@ -38,7 +38,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * ({@link AikenLegs}):
  * <ul>
  *   <li><b>I6</b> off-chain unchanged: the descriptions are examples/dsl's but for {@code x-joust.onchain}; the generated
- *       clients are the same files; the generated Java differs only by the Aiken marker; the message maps are the same;
+ *       clients are the same files; the generated Java differs only by the Aiken mark (the {@code @OnchainBinding}
+ *       annotation, its import and the Javadoc's line for readers); the message maps are the same;
  *       the holder declares exactly the JuLC validator's wire types.</li>
  *   <li><b>I1</b> wire identity: every wire record (state, records, redeemers, lifecycle) has the same components, with
  *       the same types, as the JuLC build's (loaded apart, by path), so the generated client encodes the same data for
@@ -75,8 +76,11 @@ class AikenParityTest {
     static final Path AIKEN_JSC = Path.of(AikenLegs.prop("joust.aiken.jsc"));
     static final Path WORK = Path.of(AikenLegs.prop("joust.aiken.work"));
     static final boolean TRACES = Boolean.getBoolean("joust.aiken.traces");
-    /** julc-state-dsl's JscV2.AIKEN_MARKER (and the processor's AikenBackend.AIKEN_MARKER, kept equal by their tests). */
-    static final String MARKER = "Built with the Aiken on-chain backend (ADR-0026 D3a), binding sha256:";
+    /**
+     * ADR-0026 D3a (r9): the Aiken mark is julc-state-dsl's {@code @OnchainBinding(backend = "aiken", sha256 = ...)} on the
+     * contract class; with its import and the Javadoc's line for readers, the only lines that name it.
+     */
+    static final String MARKER = "OnchainBinding";
 
     static String read(Path p) {
         try {
@@ -116,7 +120,7 @@ class AikenParityTest {
 
     @Test
     @Order(2)
-    void i6_theClientsAreTheSameFiles_andTheGeneratedJavaDiffersOnlyByTheMarker() {
+    void i6_theClientsAreTheSameFiles_andTheGeneratedJavaDiffersOnlyByTheMark() {
         // The probes too (#234 review r4, C20): their JuLC build is this module's probe source set.
         for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
             String client = PKG_PATH + "/" + c + "Client.java";
@@ -124,9 +128,10 @@ class AikenParityTest {
             String java = PKG_PATH + "/" + c + ".java";
             String julc = read(julcJsc(c).resolve(java)), aiken = read(AIKEN_JSC.resolve(java));
             assertFalse(julc.contains(MARKER), c);
-            assertTrue(aiken.contains(MARKER), c + ": generated without the Aiken marker");
-            assertEquals(julc, withoutMarker(aiken), c + ".java differs beyond the Aiken marker");
-            // The message maps: the same messages at the same .jsc sites; the Java lines move down by the marker's line.
+            assertTrue(aiken.contains("\n@OnchainBinding(backend = \"aiken\", sha256 = \""), c + ": generated without the Aiken mark");
+            assertEquals(3, aiken.lines().filter(l -> l.contains(MARKER)).count(), c + ": the annotation, its import, the note");
+            assertEquals(julc, withoutMarker(aiken), c + ".java differs beyond the Aiken mark");
+            // The message maps: the same messages at the same .jsc sites; the Java lines move down by the mark's three lines.
             String map = PKG_PATH + "/" + c + ".jscmap.json";
             JsonNode jm = json(read(julcJsc(c).resolve(map))), am = json(read(AIKEN_JSC.resolve(map)));
             assertEquals(jm.get("messages"), am.get("messages"), c + ".jscmap.json messages");
@@ -155,7 +160,7 @@ class AikenParityTest {
         }
     }
 
-    /** The generated Java with the marker's Javadoc line taken out (the marker is the only Aiken-specific text). */
+    /** The generated Java with the mark's lines taken out (the mark is the only Aiken-specific text). */
     static String withoutMarker(String java) {
         var out = new StringBuilder();
         for (String line : java.split("\n", -1)) {
