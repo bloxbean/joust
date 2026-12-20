@@ -106,7 +106,10 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
-    filter { includeTestsMatching 'org.julclang.state.toolchain.AikenLegFourWayTest' }
+    filter {
+        includeTestsMatching 'org.julclang.state.toolchain.AikenLegFourWayTest'
+        includeTestsMatching 'org.julclang.state.toolchain.AikenToolchainParityTest'   // ADR-0026 M2c: the two phases vs the Gradle path
+    }
     jvmArgs '--enable-native-access=ALL-UNNAMED'
     systemProperty 'joust.mapStore', 'memory'
     systemProperty 'joust.aiken.leg.classes', aikenClasses.get().asFile.absolutePath
