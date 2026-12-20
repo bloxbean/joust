@@ -14,10 +14,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * ADR-0026 I2 over hand-built contexts: the Aiken validator never accepts what the JuLC one refuses, whatever the ledger
@@ -49,6 +51,7 @@ class AikenLedgerValueParityTest {
         AikenReadsEvaluationTest.build();
         AikenEvaluationOrderTest.build();
         AikenPlainPathEvaluationTest.build();
+        AikenDslReviewEvaluationTest.build();
     }
 
     // ------------------------------------------------------------------ raw ledger values
@@ -621,27 +624,286 @@ class AikenLedgerValueParityTest {
                 withItems(ok, 1, List.of(with(constr(real), 1, with(constr(realOut), 2, bad)))));
     }
 
-    @Test
-    void aStateAddressWithExtraFields_isRefusedByAikenAlone() {
-        // V12's other direction: the state input's address with a stake "none" that has a field, a third address field,
-        // or a credential with a second field. JuLC's isStateAddress reads fields by position and accepts; Aiken compares
-        // the address as data and refuses. The ledger writes none of these.
-        PlutusData ok = AikenAssetsEvaluationTest.mintFor(PlutusData.constr(0, PlutusData.integer(1),
+    // ================================================================== V12: by_action reads an address as isStateAddress does
+
+    /** The ByAction mint of a minting method (AikenAssetsEvaluationTest.mintFor), accepted by both. */
+    static PlutusData byActionMint() {
+        return AikenAssetsEvaluationTest.mintFor(PlutusData.constr(0, PlutusData.integer(1),
                 AikenAssetsEvaluationTest.ctx(USER, 1, 1), AikenAssetsEvaluationTest.assets(TP, TN, 1)));
+    }
+
+    /** {@code ctx}'s first input (the state input ByAction names) with its address replaced by {@code address}. */
+    static PlutusData stateInputAt(PlutusData ctx, PlutusData address) {
+        PlutusData own = items(ctx, 0).get(0);
+        return PlutusData.constr(0, constr(own).fields().get(0), with(constr(constr(own).fields().get(1)), 0, address));
+    }
+
+    @Test
+    void byAction_anInputRepeatingTheReference_whoseAddressJulcCannotRead_isRefusedByBoth() {
+        // Fable's V12 rows: a second input before the state input repeats its out-ref, at an address JuLC's isStateAddress
+        // cannot read (isScriptAddress's switch, credentialHash, stakingCredential().isEmpty() fail). In by_action a False
+        // moves on to the next input, so Aiken's whole-address comparison passed it over and accepted; is_state_address
+        // now reads it as JuLC does (m1a 6b2fd4e0: the credential dispatched and its hash decoded, the stake credential's
+        // constructor read when the credential is this script's), and fails alike.
+        PlutusData ok = byActionMint();
         dex(ok, true);
-        PlutusData own = items(ok, 0).get(0);
-        PlutusData ownRef = constr(own).fields().get(0);
-        PlutusData ownOut = constr(own).fields().get(1);
         PlutusData none = PlutusData.constr(1);
-        PlutusData script = PlutusData.constr(1, b(POLICY));
-        for (PlutusData address : List.of(PlutusData.constr(0, script, PlutusData.constr(1, PlutusData.integer(0))),
-                PlutusData.constr(0, script, none, PlutusData.integer(0)),
-                PlutusData.constr(0, PlutusData.constr(1, b(POLICY), PlutusData.integer(9)), none))) {
-            PlutusData input = PlutusData.constr(0, ownRef, with(constr(ownOut), 0, address));
-            var ins = new ArrayList<>(items(ok, 0));
-            ins.set(0, input);
-            refusedByAikenAlone(AikenAssetsEvaluationTest.julc, AikenAssetsEvaluationTest.aiken, null, withItems(ok, 0, ins));
+        var shapes = new LinkedHashMap<String, PlutusData>();
+        shapes.put("a key credential whose hash is I 5", PlutusData.constr(0, PlutusData.constr(0, PlutusData.integer(5)), none));
+        shapes.put("a script credential whose hash is I 5", PlutusData.constr(0, PlutusData.constr(1, PlutusData.integer(5)), none));
+        shapes.put("a credential of constructor 7", PlutusData.constr(0, PlutusData.constr(7, b(POLICY)), none));
+        shapes.put("a credential I 5", PlutusData.constr(0, PlutusData.integer(5), none));
+        shapes.put("an address I 0", PlutusData.integer(0));
+        shapes.put("the own script with a stake credential I 0", PlutusData.constr(0, PlutusData.constr(1, b(POLICY)), PlutusData.integer(0)));
+        for (var e : shapes.entrySet()) {
+            PlutusData dup = stateInputAt(ok, e.getValue());
+            var before = new ArrayList<PlutusData>();
+            before.add(dup);
+            before.addAll(items(ok, 0));
+            EvalResult j = dex(withItems(ok, 0, before), false);
+            assertTrue(j.traces().isEmpty(), e.getKey() + ": JuLC fails untraced, " + j.traces());
+            // After the state input it is never read (`!found` first), by either.
+            var after = new ArrayList<>(items(ok, 0));
+            after.add(dup);
+            dex(withItems(ok, 0, after), true);
         }
+        // Controls: a well-formed wallet or other-script address repeating the reference, before: passed over by both.
+        for (PlutusData address : List.of(walletAddress(PlutusData.constr(0, b(USER))), walletAddress(PlutusData.constr(1, b(TP))))) {
+            var before = new ArrayList<PlutusData>();
+            before.add(stateInputAt(ok, address));
+            before.addAll(items(ok, 0));
+            dex(withItems(ok, 0, before), true);
+        }
+    }
+
+    @Test
+    void byAction_aStateAddressWithAnotherTagOrExtraFields_isAcceptedByBoth() {
+        // Formerly refused by Aiken alone (V12's other direction, withdrawn in ADR r5): JuLC's isStateAddress reads the
+        // address's fields by position, never its tag or a trailing field, and the optional's tag only; so does
+        // is_state_address now. The M2 rule-8 gate's vectors: the address's constructor 1 or 7 with this script's
+        // credential and None; a third address field; None with a field; a credential with a second field.
+        PlutusData ok = byActionMint();
+        PlutusData script = PlutusData.constr(1, b(POLICY)), none = PlutusData.constr(1);
+        for (PlutusData address : List.of(PlutusData.constr(1, script, none), PlutusData.constr(7, script, none),
+                PlutusData.constr(0, script, none, PlutusData.integer(0)), PlutusData.constr(0, script, PlutusData.constr(1, PlutusData.integer(0))),
+                PlutusData.constr(0, PlutusData.constr(1, b(POLICY), PlutusData.integer(9)), none))) {
+            var ins = new ArrayList<>(items(ok, 0));
+            ins.set(0, stateInputAt(ok, address));
+            dex(withItems(ok, 0, ins), true);
+        }
+    }
+
+    @Test
+    void create_aCarrierAddressWithAnotherTagOrExtraFields_isAcceptedByBoth() {
+        // The create's stateAddress check on output 0 (every contract's CreateInstance), the M2 rule-8 gate's vectors: the
+        // address's constructor 1 or 7, a trailing address field, None with a field, a credential with a second field. JuLC
+        // reads by position and accepts; so does Aiken (before m1a 6b2fd4e0's merge it compared the whole address and refused).
+        PlutusData ok = AikenAssetsEvaluationTest.create(org.julclang.ledger.Value.lovelace(java.math.BigInteger.ZERO));
+        dex(ok, true);
+        PlutusData script = PlutusData.constr(1, b(POLICY)), none = PlutusData.constr(1);
+        for (PlutusData address : List.of(PlutusData.constr(1, script, none), PlutusData.constr(7, script, none),
+                PlutusData.constr(0, script, none, PlutusData.integer(0)), PlutusData.constr(0, script, PlutusData.constr(1, PlutusData.integer(0))),
+                PlutusData.constr(0, PlutusData.constr(1, b(POLICY), PlutusData.integer(9)), none))) {
+            dex(withOutputAddress(ok, 0, address), true);
+        }
+        // Another script's credential, or a stake credential, at output 0: refused by both, by the same check.
+        AikenAssetsEvaluationTest.refused(withOutputAddress(ok, 0, PlutusData.constr(0, PlutusData.constr(1, b(TP)), none)), null);
+        AikenAssetsEvaluationTest.refused(withOutputAddress(ok, 0, PlutusData.constr(0, script, PlutusData.constr(0,
+                PlutusData.constr(0, PlutusData.constr(0, b(USER)))))), null);
+    }
+
+    // ================================================================== C20: the create's shape, read before the initializer
+
+    /** {@code ctx} with output {@code index}'s reference script replaced by {@code script} (raw data). */
+    static PlutusData withOutputRefScript(PlutusData ctx, int index, PlutusData script) {
+        var outputs = new ArrayList<>(items(ctx, 2));
+        outputs.set(index, with(constr(outputs.get(index)), 3, script));
+        return withItems(ctx, 2, outputs);
+    }
+
+    static void sameEvaluationOrder(PlutusData ctx, boolean accepted, String trace) {
+        EvalResult j = AikenEvaluationOrderTest.eval(AikenEvaluationOrderTest.julc, ctx), a = AikenEvaluationOrderTest.eval(AikenEvaluationOrderTest.aiken, ctx);
+        assertEquals(accepted, j.isSuccess(), "JuLC: " + j);
+        assertEquals(accepted, a.isSuccess(), "Aiken: " + a);
+        assertEquals(j.traces(), a.traces(), "the Aiken validator traces as the JuLC one does: " + a);
+        if (trace != null) assertTrue(j.traces().contains(trace), "JuLC traces " + j.traces());
+        else assertEquals(List.of(), j.traces(), "JuLC fails untraced");
+    }
+
+    @Test
+    void create_aShapeThatCannotBeRead_failsBeforeTheInitializer() throws Exception {
+        // Codex C20 (plain create, Feed): JuLC computes shapeOk = isStateAddress(out) && out.referenceScript().isEmpty() as
+        // a local before it calls the initializer. A carrier whose credential has constructor 7, or a reference script
+        // that is not a constructor, fails there, untraced; Aiken checked the shape lazily, after the initializer, whose
+        // require (a price of 0) traced first.
+        PlutusData zero = AikenEvaluationOrderTest.create(0, true,
+                new OutputDatum.OutputDatumInline(AikenEvaluationOrderTest.state(java.math.BigInteger.ZERO)));
+        sameEvaluationOrder(zero, false, "price must be positive");
+        PlutusData feed = PlutusData.bytes(AikenEvaluationOrderTest.POLICY);
+        PlutusData none = PlutusData.constr(1);
+        sameEvaluationOrder(withOutputAddress(zero, 0, PlutusData.constr(0, PlutusData.constr(7, feed), none)), false, null);
+        sameEvaluationOrder(withOutputRefScript(zero, 0, PlutusData.integer(0)), false, null);
+        // Control (JuLC's short circuit inside shapeOk): another script's address, well formed, with a reference script
+        // that cannot be read: the script is never read, and the initializer's require traces on both.
+        PlutusData other = PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(AikenEvaluationOrderTest.fill(28, 0x99))), none);
+        sameEvaluationOrder(withOutputRefScript(withOutputAddress(zero, 0, other), 0, PlutusData.integer(0)), false, "price must be positive");
+        // The asset-aware create (Dex): the same shapes, refused alike and untraced.
+        PlutusData dex = AikenAssetsEvaluationTest.create(org.julclang.ledger.Value.lovelace(java.math.BigInteger.ZERO));
+        PlutusData policy = PlutusData.bytes(POLICY);
+        EvalResult j = dex(withOutputAddress(dex, 0, PlutusData.constr(0, PlutusData.constr(7, policy), none)), false);
+        assertEquals(List.of(), j.traces());
+        j = dex(withOutputRefScript(dex, 0, PlutusData.integer(0)), false);
+        assertEquals(List.of(), j.traces());
+        dex(withOutputRefScript(dex, 0, PlutusData.constr(1, PlutusData.integer(9))), true);
+    }
+
+    // ================================================================== C21: a send's freshness reads every input
+
+    static EvalResult effects(PlutusData ctx, boolean accepted) {
+        return AikenDslReviewEvaluationTest.same("Effects", null, ctx, accepted);
+    }
+
+    @Test
+    void sendFreshness_visitsEveryInput_andReadsTheDatumAsIsTagDoes() {
+        // Codex C21, case 1: JuLC's sendMatches loop visits every input; after the spent script's input (which already
+        // makes the send stale) an input with no resolved output fails JuLC, untraced. Aiken's list.all stopped there and
+        // traced `settle: sent`.
+        PlutusData stale = AikenDslReviewEvaluationTest.payTo(AikenDslReviewEvaluationTest.ELSEWHERE, true);
+        AikenDslReviewEvaluationTest.refused("Effects", null, stale, "settle: sent");
+        PlutusData bare = PlutusData.constr(0, outRef(0x5C, 7));
+        EvalResult j = effects(inserted(stale, 0, -1, bare), false);
+        assertEquals(List.of(), j.traces(), "JuLC fails untraced");
+        // Case 2: the claimed output's datum of another constructor, or a datum hash that is not bytes: JuLC's isTag switch
+        // fails on it (the hash decoded though the arm answers False), whatever the shape says.
+        PlutusData fresh = AikenDslReviewEvaluationTest.payTo(AikenDslReviewEvaluationTest.wallet(AikenDslReviewEvaluationTest.PA), false);
+        effects(fresh, true);
+        for (PlutusData datum : List.of(PlutusData.constr(7), PlutusData.constr(1, PlutusData.integer(5)))) {
+            var outputs = new ArrayList<>(items(fresh, 2));
+            outputs.set(1, with(constr(outputs.get(1)), 2, datum));
+            j = effects(withItems(fresh, 2, outputs), false);
+            assertEquals(List.of(), j.traces(), "JuLC fails untraced on " + datum);
+        }
+        // Controls: a datum hash of bytes, or an inline datum, is read and answers no tag: the shape refuses (traced alike).
+        for (PlutusData datum : List.of(PlutusData.constr(1, PlutusData.bytes(new byte[32])), PlutusData.constr(2, PlutusData.integer(1)))) {
+            var outputs = new ArrayList<>(items(fresh, 2));
+            outputs.set(1, with(constr(outputs.get(1)), 2, datum));
+            effects(withItems(fresh, 2, outputs), false);
+        }
+    }
+
+    // ================================================================== Fable V15/V18: the arm's locals forced where JuLC computes them
+
+    /** {@code ctx} with the input spending {@code ref} given the value {@code v} (raw data). */
+    static PlutusData withInputValue(PlutusData ctx, org.julclang.ledger.TxOutRef ref, PlutusData v) {
+        PlutusData r = PlutusData.constr(0, b(ref.txId().hash()), PlutusData.integer(ref.index()));
+        var inputs = new ArrayList<PlutusData>();
+        for (PlutusData in : items(ctx, 0)) {
+            var c = constr(in);
+            inputs.add(c.fields().get(0).equals(r) ? with(c, 1, with(constr(c.fields().get(1)), 1, v)) : in);
+        }
+        return withItems(ctx, 0, inputs);
+    }
+
+    static void untraced(EvalResult j) {
+        assertEquals(List.of(), j.traces(), "JuLC fails untraced, before its conjunction");
+    }
+
+    @Test
+    void v15_theOwnValue_isDecodedBeforeTheConjunction() {
+        // Fable V15 rows 1 and 2 (Stall sell, an arm that does not read its funds): JuLC's `inValue = unValueData(..)` is a
+        // statement, so an own value it cannot decode fails untraced, though ctxOk (computed before it) is already False.
+        // Aiken left in_value lazy and traced `Sell: ctxOk`.
+        PlutusData ok = AikenDepositsEvaluationTest.sale(AikenDepositsEvaluationTest.registry(AikenDepositsEvaluationTest.MEMO), true);
+        stall(ok, true);
+        var stallIn = AikenDepositsEvaluationTest.STALL_IN;
+        PlutusData.Pair stallToken = policy(AikenDepositsEvaluationTest.STALL, token(AikenDepositsEvaluationTest.STALL_ID, 1));
+        PlutusData.Pair emptied = new PlutusData.Pair(b(new byte[0]), PlutusData.map());
+        untraced(stall(withInputValue(ok, stallIn, value(emptied, stallToken)), false));
+        long in = AikenDepositsEvaluationTest.IN;
+        untraced(stall(withInputValue(ok, stallIn, value(ada(in + 1), ada(in), stallToken)), false));
+        // Control: the value well formed with another quantity (ctxOk False alone): both trace it.
+        EvalResult j = stall(withInputValue(ok, stallIn, value(ada(in + 1), stallToken)), false);
+        assertTrue(j.traces().contains("Sell: ctxOk"), j.traces().toString());
+    }
+
+    @Test
+    void v15_paid_isComputedBeforeTheConjunction() {
+        // Fable V15 row 3: the continuing output's address unreadable (credential tag 7, a hash that is an integer, an
+        // address that is an integer). JuLC computes `paid` (paysKey reads every output's credential) before its
+        // conjunction and fails, untraced; Aiken left it lazy and traced the earlier false check (settle: valueOk in the
+        // asset-aware Dex swap; continues in the plain Board spend).
+        PlutusData h = b(POLICY);
+        List<PlutusData> broken = List.of(
+                PlutusData.constr(0, PlutusData.constr(7, h), PlutusData.constr(1)),
+                PlutusData.constr(0, PlutusData.constr(1, PlutusData.integer(5)), PlutusData.constr(1)),
+                PlutusData.integer(0));
+        PlutusData swap = swap();
+        dex(swap, true);
+        for (PlutusData address : broken) untraced(dex(withOutputAddress(swap, 0, address), false));
+        // Control: a readable address that is not the state address: valueOk is False and traced alike.
+        EvalResult j = dex(withOutputAddress(swap, 0, PlutusData.constr(0, PlutusData.constr(1, b(HIGH)), PlutusData.constr(1))), false);
+        assertTrue(j.traces().contains("settle: valueOk"), j.traces().toString());
+        // The plain path (Board): the same, through `continues` then `paid`.
+        PlutusData s = AikenPlainPathEvaluationTest.state(AikenPlainPathEvaluationTest.keys(AikenPlainPathEvaluationTest.K1,
+                AikenPlainPathEvaluationTest.K2), 2, 0);
+        PlutusData next = AikenPlainPathEvaluationTest.state(AikenPlainPathEvaluationTest.keys(AikenPlainPathEvaluationTest.K1,
+                AikenPlainPathEvaluationTest.K2), 2, 1_000_000);
+        PlutusData spend = AikenPlainPathEvaluationTest.spend(s, AikenPlainPathEvaluationTest.spendCall(AikenPlainPathEvaluationTest.K3,
+                        1_000_000, AikenPlainPathEvaluationTest.spentEvents(AikenPlainPathEvaluationTest.K3, 1_000_000)), AikenPlainPathEvaluationTest.K1)
+                .output(AikenPlainPathEvaluationTest.stateOut(next, AikenPlainPathEvaluationTest.IN - 1_000_000))
+                .output(AikenPlainPathEvaluationTest.payout(AikenPlainPathEvaluationTest.K3, 1_000_000)).buildPlutusData();
+        PlutusData params = AikenPlainPathEvaluationTest.PARAMS;
+        board(params, spend, true);
+        for (PlutusData address : broken) untraced(board(params, withOutputAddress(spend, 0, address), false));
+        j = board(params, withOutputAddress(spend, 0, PlutusData.constr(0, PlutusData.constr(1, b(HIGH)), PlutusData.constr(1))), false);
+        assertTrue(j.traces().stream().anyMatch(t -> t.endsWith(": continues")), j.traces().toString());
+    }
+
+    @Test
+    void v15_minted_isComputedBeforeTheConjunction() {
+        // Fable V15 row 4: Dex addLiquidity without its Mint(policy) redeemer, and the send's output carrying a datum. JuLC
+        // computes `minted` (mintMatches reads the mint redeemer: HeadList of an empty list) before its conjunction and
+        // fails, untraced; Aiken left it lazy and traced `settle: sent`.
+        PlutusData add = addLiquidity();
+        dex(add, true);
+        var info = txInfo(add);
+        var es = new ArrayList<PlutusData.Pair>();
+        for (var e : ((PlutusData.MapData) info.fields().get(9)).entries()) {
+            boolean mint = e.key() instanceof PlutusData.ConstrData c && c.constructorTag().signum() == 0;
+            if (!mint) es.add(e);
+        }
+        PlutusData noRedeemer = withTxInfo(add, with(info, 9, PlutusData.map(es.toArray(new PlutusData.Pair[0]))));
+        var outputs = new ArrayList<>(items(noRedeemer, 2));
+        outputs.set(1, with(constr(outputs.get(1)), 2, PlutusData.constr(2, PlutusData.integer(1))));
+        untraced(dex(withItems(noRedeemer, 2, outputs), false));
+        // Controls, each fault alone: the datum alone traces `settle: sent`; the missing redeemer alone fails untraced.
+        EvalResult j = dex(withItems(add, 2, outputs), false);
+        assertTrue(j.traces().contains("settle: sent"), j.traces().toString());
+        untraced(dex(noRedeemer, false));
+    }
+
+    @Test
+    void v18_anIntervalBoundOfAnotherConstructor_failsAtCtxOk() {
+        // Fable V18 (m1a 9b25323b, merged through m2a ad0ccd18): the lower bound's type Constr 3 [] or Constr 7 []. JuLC's
+        // switch fails (`tag 7 out of range`) where it computes ctxOk, untraced; Aiken answered False and traced ctxOk.
+        PlutusData ok = AikenDepositsEvaluationTest.sale(AikenDepositsEvaluationTest.registry(AikenDepositsEvaluationTest.MEMO), true);
+        var info = txInfo(ok);
+        var range = constr(info.fields().get(7));
+        var lower = constr(range.fields().get(0));
+        for (int tag : List.of(3, 7)) {
+            PlutusData bad = with(range, 0, with(lower, 0, PlutusData.constr(tag)));
+            untraced(stall(withTxInfo(ok, with(info, 7, bad)), false));
+            PlutusData swapBad = withTxInfo(swap(), with(txInfo(swap()), 7, with(constr(txInfo(swap()).fields().get(7)), 0,
+                    with(constr(constr(txInfo(swap()).fields().get(7)).fields().get(0)), 0, PlutusData.constr(tag)))));
+            untraced(dex(swapBad, false));
+        }
+    }
+
+    /** {@code ctx} with output {@code index}'s address replaced by {@code address} (raw data, as given). */
+    static PlutusData withOutputAddress(PlutusData ctx, int index, PlutusData address) {
+        var outputs = new ArrayList<>(items(ctx, 2));
+        outputs.set(index, with(constr(outputs.get(index)), 0, address));
+        return withItems(ctx, 2, outputs);
     }
 
     // ================================================================== V9: keys that are not bytes (now passed over alike)

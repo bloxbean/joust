@@ -30,5 +30,12 @@ tasks.withType(Test).configureEach {
     inputs.property('joust.aiken.required', joustAikenRequired)
     def aiken = providers.gradleProperty('joust.aiken')
     if (aiken.isPresent()) systemProperty 'joust.aiken', aiken.get()
+    // AikenCorpusSizeReport (not a check): -Pjoust.sizes[=<file>] prints the corpus's script sizes (and writes them there).
+    def sizes = providers.gradleProperty('joust.sizes')
+    if (sizes.isPresent()) {
+        systemProperty 'joust.sizes', 'true'
+        if (sizes.get() != 'true' && !sizes.get().isEmpty()) systemProperty 'joust.sizes.out', sizes.get()
+        outputs.upToDateWhen { false }
+    }
 }
 

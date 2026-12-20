@@ -46,6 +46,9 @@ dependencies {
     testImplementation project(':julc-state-aiken')
     // Review r1 on #236 (M4): JuLC's VM, for the generated functions exported with raw data (JscV2AikenRawDataTest).
     testImplementation project(':julc-state-testkit')
+    // Review r7 on #238 (C19): JOUST's on-chain API sources, as JuLC library sources, so that JscV2AikenEnumCheckTest can
+    // compile the Java lowering's init with JuLC beside the Aiken init.
+    testRuntimeOnly project(path: ':julc-state-api', configuration: 'onchainSources')
 }
 apply from: rootProject.file('gradle/jazzer-fuzz.gradle')
 fuzzTargets 'org.julclang.state.dsl.v2.IrReaderFuzzTest.readersAgree'

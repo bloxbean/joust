@@ -966,15 +966,16 @@ public final class AikenValidatorGenerator {
                     case "accepted" -> {
                         if (!init.resultAccepted() || !offers) throw noTwin(CREATE, id);
                         a.bind("accepted_v", "Value", "effects.method_value(result.accepted, policy, 1)");
-                        a.conj(ch, "value.data(accepted_v) == value.data(offered_in)", false);
+                        a.conj(ch, "value.data(accepted_v) == value.data(offered_in)", true);
                         continue;
                     }
                     case "datum" -> {
-                        a.conjLast(ch, "instance.inline_datum(output) == initial_data", true);
+                        a.conjLast(ch, createDatumOk(), true);
                         continue;
                     }
                     case "datumFits" -> {
-                        a.conjLast(ch, "instance.datum_fits(initial, " + k("max_datum_bytes") + ")", false);
+                        if (createHasDatum()) a.covered(id);
+                        else a.conjLast(ch, "instance.datum_fits(initial, " + k("max_datum_bytes") + ")", true);
                         continue;
                     }
                     default -> {
@@ -989,7 +990,7 @@ public final class AikenValidatorGenerator {
                             // F24: JuLC computes `expected` as a statement before its conjunction, and insertCoin fails at
                             // |quantity| >= 2^127 (ctx.received is the redeemer's): bound and forced here, at its record position.
                             a.bind("expected__", "Value", "value.insert_coin_unchecked(policy, id, 1, " + in + ")");
-                            a.conjLast(ch, "effects.holds_exactly(output.value, expected__)", false);
+                            a.conjLast(ch, "effects.holds_exactly(output.value, expected__)", true);
                             continue;
                         }
                         if (id.equals("true") || id.startsWith("exactValue:")) throw noTwin(CREATE, id);
@@ -1003,18 +1004,28 @@ public final class AikenValidatorGenerator {
                     a.bind("output", null, "instance.unique_output_with(self.outputs, policy, id)");
                     a.covered(id);
                 }
-                case "stateAddress" -> twin = "instance.is_state_address(output.address, policy)";
-                case "noRefScript" -> twin = "output.reference_script == None";
+                // JuLC's create computes one local, `shapeOk = isStateAddress(out.address(), policy) &&
+                // out.referenceScript().isEmpty()`, recorded under both ids: the reference script is read only when the
+                // address is the state address (#230 review round 4, Codex D8). One forced conjunct, both ids.
+                case "stateAddress" -> twin = createShapeHasRefScript()
+                        ? "instance.is_state_address(output.address, policy) && instance.has_no_reference_script(output)"
+                        : "instance.is_state_address(output.address, policy)";
+                case "noRefScript" -> {
+                    if (createShapeHasAddress()) a.covered(id);
+                    else twin = "instance.has_no_reference_script(output)";
+                }
                 case "true" -> {
                     if (init.hasCtx()) throw noTwin(CREATE, id);
                     a.covered(id);
                 }
                 // As JuLC's OutputLib.getInlineDatum: an output without an inline datum fails rather than answering False.
-                case "datum" -> {
-                    twin = "instance.inline_datum(output) == initial_data";
-                    strict = true;
+                // JuLC's create computes one local, `datumOk = equalsData(getInlineDatum(out), initial) &&
+                // datumFits(initial)`, recorded under both ids (Codex C29): one forced conjunct, as shapeOk.
+                case "datum" -> twin = createDatumOk();
+                case "datumFits" -> {
+                    if (createHasDatum()) a.covered(id);
+                    else twin = "instance.datum_fits(initial, " + k("max_datum_bytes") + ")";
                 }
-                case "datumFits" -> twin = "instance.datum_fits(initial, " + k("max_datum_bytes") + ")";
                 default -> {
                     if (id.equals("run:" + init.method())) {
                         if (init.hasFunds()) {
@@ -1051,9 +1062,43 @@ public final class AikenValidatorGenerator {
                     }
                 }
             }
-            if (twin != null) a.conj(ch, twin, strict);
+            // JuLC's create computes every check as a local, in its recorded order, before its conjunction (seedSpent,
+            // mintOk, shapeOk, ctxOk, the initializer, datumOk, valueOk, ...): every conjunct is bound and forced at its
+            // position (I8; m1c's Arm.conj; review r7 on #238 C20: a shape that cannot be read fails before the
+            // initializer, untraced, as JuLC's does).
+            if (twin != null) a.conj(ch, twin, true);
         }
         return "CreateInstance { " + String.join(", ", pattern) + " } -> {\n" + indent(a.body(), 2) + "}\n";
+    }
+
+    /** JuLC's create {@code datumOk}: the inline datum equal to the initial state and, when recorded, its size bound. */
+    private String createDatumOk() {
+        var ids = recordedFor(CREATE).stream().map(ValidatorGenerator.Check::id).toList();
+        int d = ids.indexOf("datum"), f = ids.indexOf("datumFits");
+        if (d >= 0 && f >= 0 && f < d) {
+            throw new IllegalStateException("JOUST internal error (ADR-0026 I3): the create arm records datumFits before datum");
+        }
+        // As JuLC's OutputLib.getInlineDatum: an output without an inline datum fails rather than answering False.
+        return "instance.inline_datum(output) == initial_data"
+                + (f >= 0 ? " && instance.datum_fits(initial, " + k("max_datum_bytes") + ")" : "");
+    }
+
+    private boolean createHasDatum() {
+        return recordedFor(CREATE).stream().anyMatch(ch -> ch.id().equals("datum"));
+    }
+
+    /** The create arm records both halves of JuLC's {@code shapeOk} (stateAddress, then noRefScript). */
+    private boolean createShapeHasRefScript() {
+        return recordedFor(CREATE).stream().anyMatch(ch -> ch.id().equals("noRefScript"));
+    }
+
+    private boolean createShapeHasAddress() {
+        var ids = recordedFor(CREATE).stream().map(ValidatorGenerator.Check::id).toList();
+        int a = ids.indexOf("stateAddress"), r = ids.indexOf("noRefScript");
+        if (a >= 0 && r >= 0 && a > r) {
+            throw new IllegalStateException("JOUST internal error (ADR-0026 I3): the create arm records noRefScript before stateAddress");
+        }
+        return a >= 0;
     }
 
     private String burnArm() {
@@ -1094,13 +1139,23 @@ public final class AikenValidatorGenerator {
         boolean single = arms.size() == 1;
         boolean redeemerUsed = !single || arms.get(0).pattern() != null;
         var sb = new StringBuilder();
-        sb.append("spend(\n  _datum: Option<State>,\n  ").append(redeemerUsed ? "redeemer" : "_redeemer")
+        // The datum argument keeps the state's type (the blueprint's datum schema, I1) but is only ever read as data: Aiken
+        // casts no argument it is not asked to read as its type, so no State decode happens at the boundary (m1c 30092353).
+        sb.append("spend(\n  datum: Option<State>,\n  ").append(redeemerUsed ? "redeemer" : "_redeemer")
                 .append(": Calls,\n  own_ref: OutputReference,\n  self: Transaction,\n) {\n");
-        sb.append("  // The state is the own input's inline datum, read explicitly (F4): the datum argument is ignored.\n");
+        // As JuLC's compiler, which checks the entrypoint's Optional<PlutusData> datum before the handler runs
+        // (StrictBoundaryGenerator.checkOptional): Some with exactly one field, or None with none; the field is never read.
+        // The check gates the body, so the compiler cannot drop it as it drops an unused argument's cast (F30).
+        sb.append("  // As JuLC's boundary: the datum argument has an Option's shape (its field unread), checked first.\n");
+        sb.append("  let datum_argument: Data = datum\n");
+        sb.append("  expect instance.datum_option_ok(datum_argument)\n");
+        sb.append("  // The state is the own input's inline datum, read explicitly (F4), never the datum argument.\n");
         // ContextsLib.findOwnInput: every input's reference read, the LAST match kept (a `find_input` stops at the first
         // and skips a malformed input after it, which JuLC refuses; a repeated reference picks the other input; #238 r5).
         sb.append("  expect Some(own) = list.foldl(self.inputs, None, fn(i, r) { if i.output_reference == own_ref { Some(i) } else { r } })\n");
-        sb.append("  expect Script(policy) = own.output.address.payment_credential\n");
+        // As JuLC's AddressLib.credentialHash(ownOut.address()): either credential kind's hash, decoded, the address read by
+        // position (its tag unread); any other constructor fails, as the switch does (m1c 331a1c71, V13 / Codex D3).
+        sb.append("  let policy = instance.credential_hash(own.output.address)\n");
         sb.append("  // Only a UTxO holding an instance token can be spent; anything else is junk (I10).\n");
         sb.append("  let id = ").append(c.assetAware() ? "effects.lifecycle_token_of" : "instance.id_of").append("(own.output.value, policy)\n");
         sb.append("  ").append(force("id")).append("\n");
@@ -1207,7 +1262,11 @@ public final class AikenValidatorGenerator {
             } else {
                 throw noTwin(armName, id);
             }
-            if (twin != null) a.conj(ch, twin, strict);
+            // JuLC's arm computes every check as a local, in its recorded order (signatures, bounds, ctxOk, the
+            // transition, continues, allocated, burned, paid, ...), then returns their conjunction: every conjunct is
+            // bound and forced at its position (I8, as m1c's Arm.conj does; review r7 on #238, Fable V15: a check that
+            // fails rather than answering False, such as paid on an unreadable credential, fails untraced, as JuLC's).
+            if (twin != null) a.conj(ch, twin, true);
         }
         return new SpendArm(ctor(t), pattern.isEmpty() ? null : String.join(", ", pattern), a.body());
     }
@@ -1232,10 +1291,18 @@ public final class AikenValidatorGenerator {
         if (offers) pattern.add("assets_in: r__assets_in");
         if (t.resultEvents()) pattern.add("events: r__events");
         boolean settled = false;
+        boolean inValue = false;
         for (var ch : recordedFor(armName)) {
             String id = ch.id();
             String twin = null;
             boolean strict = false;
+            // JuLC computes `inValue = unValueData(ownOutValue(own))` right before fundsLocal (ValidatorGenerator's
+            // transitionAssets), which decodes the offer and the deposits in: the own value is decoded (and forced) at
+            // the first of the funds' identifiers or the transition, whichever is recorded first (Codex C28).
+            if (!inValue && (id.equals("funds:offered") || id.equals("funds:depositsIn") || id.equals("run:" + t.method()))) {
+                a.bind("in_value", null, "effects.ledger(own.output.value)");
+                inValue = true;
+            }
             if (PRELUDE.contains(id) || id.equals("kind:instance") || id.equals("assets")) {
                 a.covered(id);
             } else if (id.equals("funds:offered") && offers) {
@@ -1248,10 +1315,9 @@ public final class AikenValidatorGenerator {
                 twin = ctxValid(id, t.hasCtx());
                 if (twin == null) throw noTwin(armName, id);
             } else if (id.equals("run:" + t.method())) {
-                a.stmts.add("let in_value = effects.ledger(own.output.value)");
                 if (t.hasFunds()) {
-                    a.stmts.add("let funds = Funds { policy: policy, self: id, received: " + (offers ? "offered_in" : "value.none()")
-                            + ", held: effects.held_of(in_value, policy, id), deposits: " + (receiving ? "deposits_in" : "[]") + " }");
+                    a.stmts.add("let funds = effects.funds_of(policy, id, " + (offers ? "offered_in" : "value.none()") + ", in_value, "
+                            + (receiving ? "deposits_in" : "[]") + ")");
                 }
                 String call = call(t, "current");
                 switch (t.returns()) {
@@ -1296,7 +1362,9 @@ public final class AikenValidatorGenerator {
             } else {
                 throw noTwin(armName, id);
             }
-            if (twin != null) a.conj(ch, twin, strict);
+            // Every check a local computed in its recorded order, as in the plain arm (Fable V15), except the settlement:
+            // JuLC calls `settle(..)` inside its returned conjunction, so it runs only when every check before it holds.
+            if (twin != null) a.conj(ch, twin, !id.startsWith("settle:"));
         }
         return new SpendArm(ctor(t), pattern.isEmpty() ? null : String.join(", ", pattern), a.body());
     }
@@ -1403,6 +1471,7 @@ public final class AikenValidatorGenerator {
         body.add(forceBool("value_ok"));
         checks.add(new String[]{"value_ok", "valueOk"});
         body.add("let paid = payouts == [] || payout.paid(self.outputs, own.output_reference, payouts)");
+        body.add(forceBool("paid"));
         checks.add(new String[]{"paid", "paid"});
         if (sends) {
             body.add("let sent = effects.sends_claimed(self, own.output_reference, sends, sent_each, " + k("output_verifier") + ")");
@@ -1412,6 +1481,7 @@ public final class AikenValidatorGenerator {
         if (mints) {
             body.add("let minted = !mints || effects.mint_matches(self, policy, own.output_reference, mint_v, destroy, id, "
                     + lifecycleTag("ByAction") + ")");
+            body.add(forceBool("minted"));
             checks.add(new String[]{"minted", "minted"});
         }
         if (deposits) {
