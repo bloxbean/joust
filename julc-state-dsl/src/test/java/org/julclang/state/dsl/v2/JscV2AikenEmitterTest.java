@@ -312,6 +312,10 @@ class JscV2AikenEmitterTest {
             String f = e.format(c[1] + ".jsc");
             assertTrue(f.startsWith(c[1] + ".jsc:5:1: error[JSC1400]: a contract named " + c[0] + "." + c[1]
                     + " cannot be built by the Aiken backend: its generated Java would shadow the package"), f);
+            // A class named like one of the API's packages clashes with it under JuLC too: then only renaming is offered.
+            boolean apiPackage = List.of("org.julclang", "org.julclang.state", "org.julclang.state.api").contains(c[0] + "." + c[1]);
+            assertEquals(apiPackage, f.contains("rename it (its class would also clash with the package"), f);
+            assertEquals(!apiPackage, f.contains("rename it, or build with onchain = julc"), f);
             assertDoesNotThrow(() -> JscV2.lower(src, c[1] + ".jsc"), "the JuLC lowering of " + c[0] + "." + c[1]);
         }
         // Names that only resemble them build (their marked Java compiling is julc-state-processor's OnchainBindingTest).
