@@ -260,6 +260,61 @@ class JscV2AikenEmitterTest {
         assertEquals("bindings/t.Shop.aiken.json", a.bindingPath());
     }
 
+    /**
+     * Review r11 C34: the operands of a comparison run in JuLC's order. JavaEmitter lowers bytes {@code a > b} and
+     * {@code a >= b} as {@code lessThan(b, a)} and {@code lessThanEquals(b, a)}, so JuLC runs the right operand first; Int
+     * comparisons ({@code a.compareTo(b)}) and bytes {@code <} and {@code <=} run the left one first. Each operand here can
+     * fail, so the Aiken code binds and forces each where it runs: the right operand's binding is written first exactly
+     * for bytes {@code >} and {@code >=}. (AikenOperandOrderDifferentialTest, on m2b, runs every operator on both backends.)
+     */
+    @Test
+    void aComparisonsOperands_runInJulcsOrder() {
+        var src = new StringBuilder("""
+                jsc 1
+                package t
+                fn lb(i: Int): Bytes {
+                  require(i >= 0, "lhs")
+                  #02
+                }
+                fn rb(i: Int): Bytes {
+                  require(i >= 0, "rhs")
+                  #01
+                }
+                fn li(i: Int): Int {
+                  require(i >= 0, "lhs")
+                  2
+                }
+                fn ri(i: Int): Int {
+                  require(i >= 0, "rhs")
+                  1
+                }
+                contract Cmp {
+                  state { n: Int }
+                  init() { return { n: 0 } }
+                """);
+        var ops = Map.of("lt", "<", "le", "<=", "gt", ">", "ge", ">=");
+        for (var op : ops.entrySet()) {
+            src.append("  action b").append(op.getKey()).append("() open {\n    require(lb(n) ").append(op.getValue())
+                    .append(" rb(n), \"found\")\n    return state\n  }\n");
+            src.append("  action i").append(op.getKey()).append("() open {\n    require(li(n) ").append(op.getValue())
+                    .append(" ri(n), \"found\")\n    return state\n  }\n");
+        }
+        String t = JscV2.lowerAiken(src.append("}\n").toString(), "Cmp.jsc").transitionsAk();
+        for (var op : ops.entrySet()) {
+            for (String kind : List.of("b", "i")) {
+                String name = kind + op.getKey();
+                int at = t.indexOf("pub fn " + name + "(");
+                assertTrue(at >= 0, name + "\n" + t);
+                int end = t.indexOf("\npub fn ", at + 1);
+                String body = t.substring(at, end < 0 ? t.length() : end);
+                int l = body.indexOf(kind.equals("b") ? "lb(" : "li("), r = body.indexOf(kind.equals("b") ? "rb(" : "ri(");
+                assertTrue(l > 0 && r > 0, name + "\n" + body);
+                boolean rightFirst = kind.equals("b") && op.getValue().startsWith(">");
+                assertEquals(rightFirst, r < l, name + ": the " + (rightFirst ? "right" : "left") + " operand runs first\n" + body);
+            }
+        }
+    }
+
     @Test
     void aStrictBindingIsForcedWhereItIsBound() {
         // const q = 100 / d is read once, in a lazy arm: Aiken would inline it there, so it is forced where it is bound.
