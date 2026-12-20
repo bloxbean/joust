@@ -7,6 +7,9 @@ dependencies {
     // The JVM adapters the support library twins (BytesAdapter, MathAdapter, CryptoAdapter), JuLC's VM for the exported
     // probes, the runtime's script reader (ValidatorOutput) and CCL's script hash for the hand-off.
     testImplementation project(':julc-state-testkit')
+    // JOUST's on-chain API sources, as JuLC library sources: AddressParityTest compiles AddressAdapter's functions with
+    // JuLC and runs them on raw data beside joust/address's (as julc-state-toolchain's AddressAdapterFuzzTest does).
+    testRuntimeOnly project(path: ':julc-state-api', configuration: 'onchainSources')
 }
 
 // The resources the jar ships (ADR-0026 D4, D5), each tree with an index.txt so that they can be extracted from a jar

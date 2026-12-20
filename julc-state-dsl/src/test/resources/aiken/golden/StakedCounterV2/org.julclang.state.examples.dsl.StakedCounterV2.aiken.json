@@ -4,7 +4,7 @@
   "source": "StakedCounterV2.jsc",
   "module": "org/julclang/state/examples/dsl/staked_counter_v2",
   "modules": {"types": "org/julclang/state/examples/dsl/staked_counter_v2/types", "transitions": "org/julclang/state/examples/dsl/staked_counter_v2/transitions"},
-  "files": {"types.ak": "a4e9d73e4ae927b703fc7a0fdf3060338c9d02577f4fbe63dbd4857a34028642", "transitions.ak": "ab511f72b9b8d3e470fc76f60c53a3eb9aa7f5c2110f803e35147f964263dfef"},
+  "files": {"types.ak": "a4e9d73e4ae927b703fc7a0fdf3060338c9d02577f4fbe63dbd4857a34028642", "transitions.ak": "72bbab30fa72fed9818478a76ddea94ed4eda826172ce75c60bf233abe4db3df"},
   "types": {
     "BigInteger": "Int",
     "Constitution": "Constitution",

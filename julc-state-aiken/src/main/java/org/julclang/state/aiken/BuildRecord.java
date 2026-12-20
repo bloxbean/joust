@@ -18,7 +18,8 @@ import java.util.Map;
  * @param stdlibTreeHash  its tree hash
  * @param joustVersion    the JOUST version the support library came with
  * @param supportTreeHash the support library's tree hash (its {@code lib/joust/*.ak} files)
- * @param traceLevel      {@code silent} or {@code compact}
+ * @param traceLevel      Aiken's trace level: {@code compact} for JOUST builds (traced or not: a traced build's generated
+ *                        validator also names its checks, which its script hash records), {@code silent} in runner tests
  * @param scriptHash      Aiken's hash of the (unapplied) script
  */
 public record BuildRecord(String compilerVersion, String compilerSha256, String stdlibVersion, String stdlibTreeHash,

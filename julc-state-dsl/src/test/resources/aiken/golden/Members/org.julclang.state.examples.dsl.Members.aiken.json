@@ -4,7 +4,7 @@
   "source": "Members.jsc",
   "module": "org/julclang/state/examples/dsl/members",
   "modules": {"types": "org/julclang/state/examples/dsl/members/types", "transitions": "org/julclang/state/examples/dsl/members/transitions"},
-  "files": {"types.ak": "9fcab75561b49aed9d29f4ebfac5cdd70f6817cdea3b8667e1f4ecfbdad108ec", "transitions.ak": "88a9b4b71eb37c69818d0d5acf6dcee4a99e0cd39be12b7b4cb38c075085249e"},
+  "files": {"types.ak": "9fcab75561b49aed9d29f4ebfac5cdd70f6817cdea3b8667e1f4ecfbdad108ec", "transitions.ak": "5a3907b93944a073b1f75884177365831935d9d323818a9c0bd52491ff1c0e34"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",

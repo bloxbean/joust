@@ -827,14 +827,14 @@ final class AikenEmitter {
             case Ir.Neg x -> anyFails(children(e));
             case Ir.Not x -> anyFails(children(e));
             case Ir.Compare x -> anyFails(children(e));
-            // M2c: records holding a Value compare their values made canonical (from_wire can fail).
-            case Ir.Equals x -> holdsValue(x.operand()) || anyFails(children(e));
+            // M2c: records holding a Value compare their values made canonical (from_wire can fail); C9: ledger values.
+            case Ir.Equals x -> eqFails(x.operand()) || anyFails(children(e));
             case Ir.Logic x -> anyFails(children(e));
             case Ir.Cond x -> anyFails(children(e));
             case Ir.Coalesce x -> anyFails(children(e));
             case Ir.ListProp x -> anyFails(children(e));
             case Ir.Concat x -> anyFails(children(e));
-            case Ir.Contains x -> holdsValue(x.elem()) || anyFails(children(e));
+            case Ir.Contains x -> eqFails(x.elem()) || anyFails(children(e));
             case Ir.Range x -> anyFails(children(e));
             case Ir.BlockValue b -> mayFail(b.block());
             case Ir.IfValue i -> {
@@ -866,13 +866,12 @@ final class AikenEmitter {
     }
 
     /**
-     * Review C9 on #243: a program with a certify, vote or propose handler reads ledger values the validator binds with
-     * {@code let}, which no decode walked, so a credential or an option there may carry a field more or another index. Its
-     * equalities on a Credential or an Option, and on anything holding one, read as JuLC's do: a credential by
-     * {@code jaddr.same_credential} (each constructor, then the first field's bytes: AddressAdapter.sameCredential), an
-     * option by its index only ({@code j__ledger.is_present}/{@code is_empty}: Optional.isPresent/isEmpty), a record or a
-     * variant field by field, never as whole data. Every other program compares decoded values, where both readings
-     * agree, and keeps its output.
+     * Review C9 on #243: a program with a certify, vote or propose handler may read ledger values the validator binds
+     * with {@code let}. Credentials and addresses compare as AddressAdapter compares them in every program ({@link
+     * #structural}, #236); such a program also compares an Option, and anything holding one, by its index only
+     * ({@code j__ledger.is_present}/{@code is_empty}: Optional.isPresent/isEmpty), a record or a variant field by field,
+     * never as whole data. Its credential and option comparisons can fail (an unknown index), so they are forced. Every
+     * other program compares decoded options, where both readings agree, and keeps its output.
      */
     private final boolean ledgerReads;
 
@@ -882,7 +881,7 @@ final class AikenEmitter {
 
     private boolean mirrors(Ty t, Set<String> seen) {
         return switch (t) {
-            case Ty.Ledger l -> l.equals(Ty.CREDENTIAL);
+            case Ty.Ledger l -> l.equals(Ty.CREDENTIAL) || l.equals(Ty.ADDRESS);
             case Ty.OptT o -> true;
             case Ty.ListT l -> mirrors(l.elem(), seen);
             case Ty.MapT m -> mirrors(m.val(), seen);
@@ -892,9 +891,38 @@ final class AikenEmitter {
         };
     }
 
-    /** Whether {@code t}'s equality is a helper (a Value inside, or JuLC's reading of a ledger value), not {@code ==}. */
+    /**
+     * Whether equality of {@code t} needs the generated structural comparison instead of {@code ==} on the data: it holds a
+     * Value (compared as values, D6) or a credential or an address (compared as JuLC's {@code AddressAdapter} compares them,
+     * with tag dispatch: {@code jaddr.same_credential}, {@code jaddr.same_address}; #236, the author's address helpers).
+     */
+    boolean structural(Ty t) {
+        return structural(t, new HashSet<>());
+    }
+
+    private boolean structural(Ty t, Set<String> seen) {
+        return switch (t) {
+            case Ty.Ledger l -> l.equals(Ty.VALUE) || l.equals(Ty.ADDRESS) || l.equals(Ty.CREDENTIAL);
+            case Ty.ListT l -> structural(l.elem(), seen);
+            case Ty.OptT o -> structural(o.elem(), seen);
+            case Ty.MapT m -> structural(m.val(), seen);
+            case Ty.Rec r -> seen.add(r.name()) && components(r.name()).stream().anyMatch(x -> structural(x, seen));
+            case Ty.EnumT e -> seen.add(e.name()) && components(e.name()).stream().anyMatch(x -> structural(x, seen));
+            default -> false;
+        };
+    }
+
+    /**
+     * Whether {@code t}'s equality is a helper, not {@code ==}: a Value inside, a credential or an address ({@link
+     * #structural}), or, in a program with ledger reads, an option ({@link #mirrors}).
+     */
     private boolean helperEq(Ty t) {
-        return !t.equals(Ty.VALUE) && (holdsValue(t) || mirrors(t));
+        return !t.equals(Ty.VALUE) && (structural(t) || mirrors(t));
+    }
+
+    /** Whether {@code t}'s equality can fail: a Value made canonical, or a ledger value nothing decoded (C9). */
+    private boolean eqFails(Ty t) {
+        return holdsValue(t) || mirrors(t);
     }
 
     private boolean holdsValue(Ty t, Set<String> seen) {
@@ -1871,8 +1899,17 @@ final class AikenEmitter {
         return a;
     }
 
+    /**
+     * A match's scrutinee: a credential goes through {@code jaddr.credential_cases} (tag 0 or 1 with its hash decoded, any
+     * other constructor failing, as the Java lowering's switch over it), so a two-way {@code when} reads as JuLC reads (#236).
+     */
+    private String scrutinee(Ir.Expr e, Seq s) {
+        String v = ex(e, s);
+        return e.type().equals(Ty.CREDENTIAL) ? q("jaddr.credential_cases") + "(" + v + ")" : v;
+    }
+
     private void matchStmt(Ir.MatchStmt m, Seq s, Acc acc) {
-        String scrutinee = ex(m.scrutinee(), s);
+        String scrutinee = scrutinee(m.scrutinee(), s);
         if (m.arms().size() == 1) {
             // One arm always runs: its bindings destructure the scrutinee (Aiken warns on a one-clause when, C7), and its
             // statements run here.
@@ -2092,11 +2129,12 @@ final class AikenEmitter {
             }
             case Ir.Equals x -> {
                 String l = ex(x.left(), s), r = ex(x.right(), s);
-                // M2c: a record holding a Value compares its values made canonical (D6; JavaEmitter's elemEq), which can fail;
-                // C9: a credential or an option as JuLC reads it, in a program with ledger reads (it can fail too).
+                // M2c: a record holding a Value compares its values made canonical (D6; JavaEmitter's elemEq), which can fail.
+                // #236: a credential or an address (or a type holding one) compares as AddressAdapter compares it; C9: in a
+                // program with ledger reads, an option by its index (both can fail there).
                 if (helperEq(x.operand())) {
-                    String eq = equality(x.operand()) + "(" + l + ", " + r + ")";
-                    yield strict(s, x.negate() ? "!" + eq : eq, true, want);
+                    String eq = elemEq(x.operand(), l, r);
+                    yield strict(s, x.negate() ? "!" + eq : eq, eqFails(x.operand()), want);
                 }
                 yield paren(x.left(), l) + (x.negate() ? " != " : " == ") + paren(x.right(), r);
             }
@@ -2150,9 +2188,9 @@ final class AikenEmitter {
             }
             case Ir.Contains c -> {
                 String l = ex(c.list(), s), v = ex(c.value(), s);
-                if (holdsValue(c.elem()) || mirrors(c.elem())) {
+                if (structural(c.elem()) || mirrors(c.elem())) {
                     String x = fresh("x");
-                    yield strict(s, q("list.any") + "(" + l + ", fn(" + x + ") { " + equality(c.elem()) + "(" + x + ", " + v + ") })", true, want);
+                    yield strict(s, q("list.any") + "(" + l + ", fn(" + x + ") { " + elemEq(c.elem(), x, v) + " })", eqFails(c.elem()), want);
                 }
                 yield q("list.has") + "(" + l + ", " + v + ")";
             }
@@ -2179,7 +2217,7 @@ final class AikenEmitter {
                 yield strict(s, value, mayFail(f.body()), want);
             }
             case Ir.Match m -> {
-                String scrutinee = ex(m.scrutinee(), s);
+                String scrutinee = scrutinee(m.scrutinee(), s);
                 boolean fails = m.arms().stream().anyMatch(a -> mayFail(a.body()));
                 if (m.arms().size() == 1) {
                     // One clause: a destructuring let (Aiken warns on a one-clause when, C7).
@@ -2450,7 +2488,26 @@ final class AikenEmitter {
         return List.copyOf(p.record(name).fields().values());
     }
 
-    /** The well-formedness check of a value of type {@code t} (the Java lowering's check helpers'). */
+    /**
+     * The well-formedness check of a value of type {@code t} (the Java lowering's check helpers'), read on the data as the
+     * JuLC twin reads it (review r7 on #238, C19): every helper takes the value as {@code Data}, so a params value or a read
+     * state (data nothing decoded: Aiken validates no validator parameter) is never matched as a typed value, whose
+     * {@code when} takes a clause for a tag JuLC refuses and binds only the fields it names.
+     * <ul>
+     *   <li>An enum: the constructor tag dispatched (another tag fails); the taken variant's fields all present (a missing
+     *   one fails, a trailing one is never read) and each decoded as JuLC's switch binds it whether the arm reads it or not
+     *   (an Int, the bytes, a Bool's constructor, a list, a map; a record, an enum, an optional or a ledger type is
+     *   kept as data); then the checked fields' own checks.</li>
+     *   <li>A record: the checked fields only, each read by position (JuLC's accessors; the record's tag never read).</li>
+     *   <li>An optional: tag 0 is present (its first field checked), any other tag absent (JuLC's {@code isPresent}).</li>
+     *   <li>A list: every element, in order, up to the first that fails its check.</li>
+     *   <li>A map: its keys, decoded one by one, then its values (JuLC's {@code mapKeys__K} and {@code check__List_V}).</li>
+     *   <li>A Key or Hash: decoded as bytes, 28 of them.</li>
+     * </ul>
+     * A decode is written as a condition ({@code choose_data} on the field, the kind the decode needs), so the optimiser
+     * neither drops it nor moves it (review r1 on #236, I7). Callers hand typed values too (an argument the redeemer's
+     * decode typed): Aiken upcasts them to data, and the check reads them alike.
+     */
     private String check(Ty t, String v) {
         // M2 (D5): an address's or credential's hashes are 28 bytes (the support library's, AddressAdapter's rule).
         if (t.equals(Ty.ADDRESS)) return q("jaddr.address_ok") + "(" + v + ")";
@@ -2459,58 +2516,85 @@ final class AikenEmitter {
         if (!helpers.containsKey(h)) {
             helpers.put(h, "");
             String body = switch (t) {
-                case Ty.Prim pr -> q("builtin.length_of_bytearray") + "(v) == 28";
+                case Ty.Prim pr -> q("builtin.length_of_bytearray") + "(" + q("builtin.un_b_data") + "(v)) == 28";
                 // M2c (review r1, C4; r2, C6): a stored Value is well formed in its wire form: fromData's rules; fromData
                 // fails on any other, and the disjunction is then always true.
-                case Ty.Ledger l -> "!" + q("jvalue.is_empty") + "(" + q("jvalue.from_data") + "(" + q("jvalue.data") + "(v))) || "
-                        + q("jvalue.is_empty") + "(v)";
+                case Ty.Ledger l -> "!" + q("jvalue.is_empty") + "(" + q("jvalue.from_data") + "(v)) || " + q("builtin.null_list") + "("
+                        + q("builtin.un_map_data") + "(v))";
                 // Canonical (D5, J14): every key at most 64 bytes (28 for a Key or Hash), strictly ascending in
                 // SortedMaps.before order; then every value's own check.
                 case Ty.MapT m -> {
                     String keyOk = Ty.isBytes(m.key()) && !m.key().equals(Ty.BYTES) ? "== 28" : "<= 64";
-                    String keys = q("jmap.keys_ok") + "(v, fn(k) { " + q("builtin.length_of_bytearray") + "(k) " + keyOk + " })";
+                    String keys = q("jmap.keys_ok_data") + "(v, fn(k) { " + q("builtin.length_of_bytearray") + "(k) " + keyOk + " })";
                     yield Ty.needsCheck(m.val(), this::components)
-                            ? keys + " && " + q("list.all") + "(" + q("jmap.values") + "(v), fn(x) { " + check(m.val(), "x") + " })" : keys;
+                            ? keys + " && " + q("list.all") + "(" + q("builtin.un_map_data") + "(v), fn(p) { " + check(m.val(), q("builtin.snd_pair") + "(p)")
+                            + " })" : keys;
                 }
-                case Ty.ListT l -> q("list.all") + "(v, fn(x) { " + check(l.elem(), "x") + " })";
-                case Ty.OptT o -> "when v is {\n    Some(x) -> " + check(o.elem(), "x") + "\n    None -> True\n  }";
+                case Ty.ListT l -> q("list.all") + "(" + q("builtin.un_list_data") + "(v), fn(x) { " + check(l.elem(), "x") + " })";
+                case Ty.OptT o -> "let Pair(tag, fs) = " + q("builtin.un_constr_data") + "(v)\n  if tag == 0 {\n    "
+                        + check(o.elem(), q("builtin.head_list") + "(fs)") + "\n  } else {\n    True\n  }";
                 case Ty.Rec r -> {
                     var parts = new ArrayList<String>();
-                    p.record(r.name()).fields().forEach((n, ft) -> {
-                        if (Ty.needsCheck(ft, this::components)) parts.add(check(ft, "v." + AikenNames.field(n)));
-                    });
+                    int i = 0;
+                    for (var f : p.record(r.name()).fields().entrySet()) {
+                        if (Ty.needsCheck(f.getValue(), this::components)) parts.add(check(f.getValue(), field("v", i)));
+                        i++;
+                    }
                     yield parts.isEmpty() ? "True" : String.join(" && ", parts);
                 }
                 case Ty.EnumT e -> {
-                    var variants = p.enumType(e.name()).variants().values();
-                    var cases = new StringBuilder("when v is {\n");
-                    for (Ir.RecordType vr : variants) {
-                        var binds = new ArrayList<String>();
+                    var variants = new ArrayList<>(p.enumType(e.name()).variants().values());
+                    boolean anyFields = variants.stream().anyMatch(vr -> !vr.fields().isEmpty());
+                    var sb = new StringBuilder("let Pair(tag, " + (anyFields ? "fs" : "_") + ") = " + q("builtin.un_constr_data") + "(v)\n  ");
+                    for (int tag = 0; tag < variants.size(); tag++) {
+                        Ir.RecordType vr = variants.get(tag);
+                        sb.append(tag == 0 ? "if" : " else if").append(" tag == ").append(tag).append(" {\n");
+                        var names = new ArrayList<String>();
+                        var kinds = new ArrayList<String>();
                         var parts = new ArrayList<String>();
                         int i = 0;
                         for (var f : vr.fields().entrySet()) {
-                            if (!Ty.needsCheck(f.getValue(), this::components)) continue;
-                            String x = "x" + (++i);
-                            binds.add(AikenNames.field(f.getKey()) + ": " + x);
-                            parts.add(check(f.getValue(), x));
+                            String x = "f" + (++i);
+                            names.add(x);
+                            kinds.add(q("builtin.choose_data") + "(" + x + ", " + bound(f.getValue()) + ")");
+                            if (Ty.needsCheck(f.getValue(), this::components)) parts.add(check(f.getValue(), x));
                         }
-                        String pat = own(AikenNames.typeName(vr.name())) + (vr.fields().isEmpty() ? "" : " { " + String.join(", ", binds)
-                                + (binds.size() < vr.fields().size() ? (binds.isEmpty() ? ".." : ", ..") : "") + " }");
-                        // One variant: a destructuring let (Aiken warns on a one-clause when, C7); it has a checked field.
-                        if (variants.size() == 1) {
-                            cases = new StringBuilder("let " + pat + " = v\n  " + String.join(" && ", parts));
-                            break;
+                        if (!names.isEmpty()) {
+                            sb.append("    expect [").append(String.join(", ", names)).append(", ..] = fs\n");
+                            sb.append("    expect ").append(kinds.size() == 1 ? kinds.get(0) : "and {\n        " + String.join(",\n        ", kinds)
+                                    + ",\n      }").append("\n");
                         }
-                        cases.append("    ").append(pat).append(" -> ").append(parts.isEmpty() ? "True" : String.join(" && ", parts)).append("\n");
+                        sb.append("    ").append(parts.isEmpty() ? "True" : String.join(" && ", parts)).append("\n  }");
                     }
-                    yield variants.size() == 1 ? cases.toString() : cases.append("  }").toString();
+                    yield sb.append(" else {\n    fail\n  }").toString();
                 }
                 default -> throw new IllegalStateException("not ported: " + Ty.show(t));
             };
-            helpers.put(h, "/// (generated) A " + Ty.show(t) + " input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).\nfn "
-                    + h + "(v: " + ty(t) + ") -> Bool {\n  " + body + "\n}\n\n");
+            helpers.put(h, "/// (generated) A " + Ty.show(t) + " input is well formed, read on the data as the JuLC twin reads it: every Key\n"
+                    + "/// and Hash in it has 28 bytes (ADR-0018 D5).\nfn " + h + "(v: Data) -> Bool {\n  " + body + "\n}\n\n");
         }
         return h + "(" + v + ")";
+    }
+
+    /** Field {@code i} of the constructor data {@code v}, by position: its tag and the fields after it unread. */
+    private String field(String v, int i) {
+        String fs = q("builtin.snd_pair") + "(" + q("builtin.un_constr_data") + "(" + v + "))";
+        for (int k = 0; k < i; k++) fs = q("builtin.tail_list") + "(" + fs + ")";
+        return q("builtin.head_list") + "(" + fs + ")";
+    }
+
+    /**
+     * The kinds of data JuLC's switch accepts in a variant field of type {@code t} when it binds it ({@code choose_data}'s
+     * constructor, map, list, integer and bytes cases): an Int is decoded as an integer, the bytes as bytes, a Bool as a
+     * constructor (its tag unread), a list and a map as theirs; any other field is kept as data, so it need only exist.
+     */
+    private static String bound(Ty t) {
+        if (t.equals(Ty.INT)) return "False, False, False, True, False";
+        if (Ty.isBytes(t)) return "False, False, False, False, True";
+        if (t.equals(Ty.BOOL)) return "True, False, False, False, False";
+        if (t instanceof Ty.ListT) return "False, False, True, False, False";
+        if (t instanceof Ty.MapT || t instanceof Ty.LedgerMapT) return "False, True, False, False, False";
+        return "True, True, True, True, True";
     }
 
     /**
@@ -2529,7 +2613,8 @@ final class AikenEmitter {
     // ------------------------------------------------------------------ equality of values holding a Value (M2c, D6)
 
     /**
-     * The equality helper of {@code t}, a type holding a Value in a record or variant field: {@code eq__<t>(a, b)}, the Java
+     * The equality helper of {@code t}, a type holding a Value (or a credential or an address, #236) in a record or variant
+     * field: {@code eq__<t>(a, b)}, the Java
      * lowering's {@code eq__} helpers' order and laziness, a Value field compared as values made canonical
      * ({@code jvalue.same(jvalue.from_wire(a), jvalue.from_wire(b))}, JavaEmitter's elemEq), every other field by
      * structural equality (D6).
@@ -2587,8 +2672,10 @@ final class AikenEmitter {
                     + "(a), " + q("jmap.values") + "(b))";
             default -> throw new IllegalStateException("no equality helper for " + Ty.show(t));
         };
-        helpers.put(h, "/// (generated) Equality of " + Ty.show(t) + " values (ADR-0018 D6): " + (holdsValue(t) ? "a Value field compared as values made canonical"
-                : "a credential or an option read as JuLC reads it (review C9 on #243)") + ".\nfn "
+        String how = holdsValue(t) ? "a Value field compared as values made canonical"
+                : structural(t) ? "a credential or an address compared as AddressAdapter compares it"
+                : "an option read by its index, as JuLC reads it (review C9 on #243)";
+        helpers.put(h, "/// (generated) Equality of " + Ty.show(t) + " values (ADR-0018 D6): " + how + ".\nfn "
                 + h + "(a: " + ty(t) + ", b: " + ty(t) + ") -> Bool {\n  " + body + "\n}\n\n");
         return h;
     }
@@ -2597,6 +2684,8 @@ final class AikenEmitter {
         if (t.equals(Ty.VALUE)) {
             return q("jvalue.same") + "(" + q("jvalue.from_wire") + "(" + a + "), " + q("jvalue.from_wire") + "(" + b + "))";
         }
+        if (t.equals(Ty.ADDRESS)) return q("jaddr.same_address") + "(" + a + ", " + b + ")";
+        if (t.equals(Ty.CREDENTIAL)) return q("jaddr.same_credential") + "(" + a + ", " + b + ")";
         if (helperEq(t)) return equality(t) + "(" + a + ", " + b + ")";
         return a + " == " + b;
     }

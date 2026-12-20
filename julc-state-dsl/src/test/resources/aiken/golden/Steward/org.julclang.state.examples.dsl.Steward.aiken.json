@@ -4,7 +4,7 @@
   "source": "Steward.jsc",
   "module": "org/julclang/state/examples/dsl/steward",
   "modules": {"types": "org/julclang/state/examples/dsl/steward/types", "transitions": "org/julclang/state/examples/dsl/steward/transitions"},
-  "files": {"types.ak": "02e2bf12340b9a16f9ea64df46945c6e8384682d6d620115b6c7ba88487c958e", "transitions.ak": "e011023fe8f388c39428b0de14ec17b1f0feb01ca56d18b13b907930c54d298f"},
+  "files": {"types.ak": "02e2bf12340b9a16f9ea64df46945c6e8384682d6d620115b6c7ba88487c958e", "transitions.ak": "14e9ead9d0b1ac83b3812511b7c6ce1c8e227eede308844b2587e965e503a3df"},
   "types": {
     "BigInteger": "Int",
     "Credential": "Credential",

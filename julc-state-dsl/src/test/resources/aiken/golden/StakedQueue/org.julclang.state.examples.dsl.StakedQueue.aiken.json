@@ -4,7 +4,7 @@
   "source": "StakedQueue.jsc",
   "module": "org/julclang/state/examples/dsl/staked_queue",
   "modules": {"types": "org/julclang/state/examples/dsl/staked_queue/types", "transitions": "org/julclang/state/examples/dsl/staked_queue/transitions"},
-  "files": {"types.ak": "1ed6d144f80adbee9fcb34bbf56e81436558612fac0b63c560a7c2241044b087", "transitions.ak": "5cda77db4fe5a53499fb4972748685fe48a72b4300833eb6708f74cb8e23a31c"},
+  "files": {"types.ak": "1ed6d144f80adbee9fcb34bbf56e81436558612fac0b63c560a7c2241044b087", "transitions.ak": "765ea3ebc11cf1fb53ce80708cf1d82d8e29c3be9a7a23e72d7a55bff9541868"},
   "types": {
     "BigInteger": "Int",
     "Credential": "Credential",

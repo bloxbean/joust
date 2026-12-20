@@ -45,17 +45,20 @@ pub fn tear(state: Card, ctx: Ctx) -> List<Payout> {
   j__payouts2
 }
 
-/// (generated) A Config input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__config(v: Config) -> Bool {
-  check__list__key(v.keys)
+/// (generated) A Config input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__config(v: Data) -> Bool {
+  check__list__key(builtin.head_list(builtin.snd_pair(builtin.un_constr_data(v))))
 }
 
-/// (generated) A List<Key> input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__list__key(v: List<ByteArray>) -> Bool {
-  list.all(v, fn(x) { check__key(x) })
+/// (generated) A List<Key> input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__list__key(v: Data) -> Bool {
+  list.all(builtin.un_list_data(v), fn(x) { check__key(x) })
 }
 
-/// (generated) A Key input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__key(v: ByteArray) -> Bool {
-  builtin.length_of_bytearray(v) == 28
+/// (generated) A Key input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__key(v: Data) -> Bool {
+  builtin.length_of_bytearray(builtin.un_b_data(v)) == 28
 }

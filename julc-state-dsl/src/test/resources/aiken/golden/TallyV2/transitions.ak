@@ -84,29 +84,34 @@ fn j__seq(x: Data) -> Bool {
   builtin.choose_data(x, True, True, True, True, True)
 }
 
-/// (generated) A Config input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__config(v: Config) -> Bool {
-  check__key(v.previous) && check__list__key(v.council)
+/// (generated) A Config input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__config(v: Data) -> Bool {
+  check__key(builtin.head_list(builtin.snd_pair(builtin.un_constr_data(v)))) && check__list__key(builtin.head_list(builtin.tail_list(builtin.snd_pair(builtin.un_constr_data(v)))))
 }
 
-/// (generated) A Hash input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__key(v: ByteArray) -> Bool {
-  builtin.length_of_bytearray(v) == 28
+/// (generated) A Hash input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__key(v: Data) -> Bool {
+  builtin.length_of_bytearray(builtin.un_b_data(v)) == 28
 }
 
-/// (generated) A List<Key> input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__list__key(v: List<ByteArray>) -> Bool {
-  list.all(v, fn(x) { check__key(x) })
+/// (generated) A List<Key> input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__list__key(v: Data) -> Bool {
+  list.all(builtin.un_list_data(v), fn(x) { check__key(x) })
 }
 
-/// (generated) A TallyV1.State input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__tally_v1__state(v: TallyV1_State) -> Bool {
-  check__key(v.admin) && check__list__key(v.voters) && check__map__bytes__int(v.tags)
+/// (generated) A TallyV1.State input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__tally_v1__state(v: Data) -> Bool {
+  check__key(builtin.head_list(builtin.snd_pair(builtin.un_constr_data(v)))) && check__list__key(builtin.head_list(builtin.tail_list(builtin.tail_list(builtin.snd_pair(builtin.un_constr_data(v)))))) && check__map__bytes__int(builtin.head_list(builtin.tail_list(builtin.tail_list(builtin.tail_list(builtin.tail_list(builtin.snd_pair(builtin.un_constr_data(v))))))))
 }
 
-/// (generated) A Map<Bytes, Int> input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__map__bytes__int(v: Pairs<ByteArray, Int>) -> Bool {
-  jmap.keys_ok(v, fn(k) { builtin.length_of_bytearray(k) <= 64 })
+/// (generated) A Map<Bytes, Int> input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__map__bytes__int(v: Data) -> Bool {
+  jmap.keys_ok_data(v, fn(k) { builtin.length_of_bytearray(k) <= 64 })
 }
 
 /// (generated) Decodes a TallyV1.State checked input, failing with k on another shape (ADR-0018 D5).

@@ -4,7 +4,7 @@
   "source": "StakedVault.jsc",
   "module": "org/julclang/state/examples/dsl/staked_vault",
   "modules": {"types": "org/julclang/state/examples/dsl/staked_vault/types", "transitions": "org/julclang/state/examples/dsl/staked_vault/transitions"},
-  "files": {"types.ak": "7fdcfe97a37f6822bf3f8c0927b3e9827bb5a3a68e0f19c0f80bd6ad9dcd7dfb", "transitions.ak": "a4c894f2aae269f8758a99d5e335bed80d98ff6c6f59056ede3568504e96b33a"},
+  "files": {"types.ak": "7fdcfe97a37f6822bf3f8c0927b3e9827bb5a3a68e0f19c0f80bd6ad9dcd7dfb", "transitions.ak": "b4875b5d60001e958a2332df8a3fbe4e12e72c7715519b874e15f570c2cabdcc"},
   "types": {
     "BigInteger": "Int",
     "Constitution": "Constitution",

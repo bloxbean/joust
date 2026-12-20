@@ -102,24 +102,28 @@ fn j__seq(x: Data) -> Bool {
   builtin.choose_data(x, True, True, True, True, True)
 }
 
-/// (generated) A Config input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__config(v: Config) -> Bool {
-  check__key(v.previous) && check__list__key(v.council) && check__key(v.payee)
+/// (generated) A Config input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__config(v: Data) -> Bool {
+  check__key(builtin.head_list(builtin.snd_pair(builtin.un_constr_data(v)))) && check__list__key(builtin.head_list(builtin.tail_list(builtin.snd_pair(builtin.un_constr_data(v))))) && check__key(builtin.head_list(builtin.tail_list(builtin.tail_list(builtin.tail_list(builtin.snd_pair(builtin.un_constr_data(v)))))))
 }
 
-/// (generated) A Hash input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__key(v: ByteArray) -> Bool {
-  builtin.length_of_bytearray(v) == 28
+/// (generated) A Hash input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__key(v: Data) -> Bool {
+  builtin.length_of_bytearray(builtin.un_b_data(v)) == 28
 }
 
-/// (generated) A List<Key> input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__list__key(v: List<ByteArray>) -> Bool {
-  list.all(v, fn(x) { check__key(x) })
+/// (generated) A List<Key> input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__list__key(v: Data) -> Bool {
+  list.all(builtin.un_list_data(v), fn(x) { check__key(x) })
 }
 
-/// (generated) A StakedCounterV1.State input is well formed: every Key and Hash in it has 28 bytes (ADR-0018 D5).
-fn check__staked_counter_v1__state(v: StakedCounterV1_State) -> Bool {
-  check__key(v.admin)
+/// (generated) A StakedCounterV1.State input is well formed, read on the data as the JuLC twin reads it: every Key
+/// and Hash in it has 28 bytes (ADR-0018 D5).
+fn check__staked_counter_v1__state(v: Data) -> Bool {
+  check__key(builtin.head_list(builtin.snd_pair(builtin.un_constr_data(v))))
 }
 
 /// (generated) Decodes a StakedCounterV1.State checked input, failing with k on another shape (ADR-0018 D5).

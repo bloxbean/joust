@@ -31,7 +31,13 @@ import java.util.regex.Pattern;
  */
 public final class AikenCompiler {
 
-    /** The trace levels a JOUST build uses: {@code silent} to deploy, {@code compact} under {@code -Pjoust.traces}. */
+    /**
+     * Aiken's trace levels. Every JOUST build uses {@code compact} (#230 review round 4, D7): it keeps the {@code fail @"key"}
+     * messages (a transition's {@code require} keys, which JuLC keeps in every build) and traces nothing for a failing
+     * {@code expect}; the default build's generated validator calls no {@code debug.check}, the traced one
+     * ({@code -Pjoust.traces}) names each failing check, as JuLC's two builds do. {@code silent} drops the keys too, so
+     * a refusal would name nothing where JuLC names its key; it is kept for tests of the runner.
+     */
     public enum TraceLevel {
         SILENT, COMPACT, VERBOSE;
 

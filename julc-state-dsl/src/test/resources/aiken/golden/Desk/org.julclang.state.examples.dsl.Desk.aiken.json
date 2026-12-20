@@ -4,7 +4,7 @@
   "source": "Desk.jsc",
   "module": "org/julclang/state/examples/dsl/desk",
   "modules": {"types": "org/julclang/state/examples/dsl/desk/types", "transitions": "org/julclang/state/examples/dsl/desk/transitions"},
-  "files": {"types.ak": "7f38f0e939edb23a4da63f70cfc627812dc26c2bc3b0df01e18b89889b711339", "transitions.ak": "2c1e68f141f49a15c9c185cb564baed978b5c875fe4f065cacb9dcc8850edadf"},
+  "files": {"types.ak": "7f38f0e939edb23a4da63f70cfc627812dc26c2bc3b0df01e18b89889b711339", "transitions.ak": "f8d756c15acac74a639d6031de9229525e9264d31bdc84067fbd4d69be64e012"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",

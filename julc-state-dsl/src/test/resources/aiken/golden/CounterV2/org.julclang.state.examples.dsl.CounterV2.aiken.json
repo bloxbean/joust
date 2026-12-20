@@ -4,7 +4,7 @@
   "source": "CounterV2.jsc",
   "module": "org/julclang/state/examples/dsl/counter_v2",
   "modules": {"types": "org/julclang/state/examples/dsl/counter_v2/types", "transitions": "org/julclang/state/examples/dsl/counter_v2/transitions"},
-  "files": {"types.ak": "a4923c857c5562f5c3966ac3a62321d582a750f8faeb56cfd0fa43ec4a580f11", "transitions.ak": "d68d1ea2ee93122cbc5866e90bb24181920e0b521b817894f0cd4b18bb444224"},
+  "files": {"types.ak": "a4923c857c5562f5c3966ac3a62321d582a750f8faeb56cfd0fa43ec4a580f11", "transitions.ak": "43736c799e9c340842cb1b8cb79db130413e094f42debbda78b159dae7e2a60b"},
   "types": {
     "BigInteger": "Int",
     "CounterV1.State": "CounterV1_State",

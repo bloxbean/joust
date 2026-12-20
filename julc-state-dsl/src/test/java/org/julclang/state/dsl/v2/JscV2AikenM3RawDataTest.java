@@ -846,10 +846,14 @@ class JscV2AikenM3RawDataTest {
         assertTrue(t.contains("_ -> True"), "approves' wildcard: " + t);
         PlutusData state = c(0, b(fill(28, 0x0a)));
         PlutusData k = c(0, b(fill(28, 0x01))), kExtra = c(0, b(fill(28, 0x01)), i(0)), s1 = c(1, b(fill(28, 0x01))),
-                k2 = c(0, b(fill(28, 0x02))), bad = c(2, b(fill(28, 0x01))), notBytes = c(0, i(1));
+                k2 = c(0, b(fill(28, 0x02))), bad = c(2, b(fill(28, 0x01))), notBytes = c(0, i(1)),
+                sNotBytes = c(1, i(7));
         int compared = 0;
         for (PlutusData[] ab : new PlutusData[][]{{k, k}, {k, kExtra}, {kExtra, k}, {k, s1}, {s1, s1}, {k, k2}, {bad, k}, {k, bad}, {s1, bad},
-                {notBytes, k}, {k, notBytes}, {s1, k}}) {
+                {notBytes, k}, {k, notBytes}, {s1, k},
+                // The coordinator's pair on #243: a key against a script whose hash is not bytes. JuLC's sameCredential
+                // decodes both hashes before it compares the kinds, so it fails; so must Aiken (not False).
+                {k, sNotBytes}, {sNotBytes, k}}) {
             String j = julcRun(G, "sameCred", state, ab[0], ab[1]);
             String a = run("g_same_cred", ab[0], ab[1]).equals("ok") ? "ok:" + value("g_same_cred", ab[0], ab[1]) : "refused";
             assertEquals(j, a, "sameCred " + java.util.Arrays.toString(ab));

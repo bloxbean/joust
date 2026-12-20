@@ -4,7 +4,7 @@
   "source": "Dex.jsc",
   "module": "org/julclang/state/examples/dsl/dex",
   "modules": {"types": "org/julclang/state/examples/dsl/dex/types", "transitions": "org/julclang/state/examples/dsl/dex/transitions"},
-  "files": {"types.ak": "2506fd7ca57b7976d50dc90cd96bdf205469d665053487d27a968ad7042e9a63", "transitions.ak": "6be0d6cb7ef21456ba0fd01389a8757e05709368d59c70b2d67e0fd149e7879b"},
+  "files": {"types.ak": "2506fd7ca57b7976d50dc90cd96bdf205469d665053487d27a968ad7042e9a63", "transitions.ak": "4442f5b5c6bb74bb86093d75918ac312431a58a44f24fdb66f8f10d1a244d96c"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",
