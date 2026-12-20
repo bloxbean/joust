@@ -68,6 +68,15 @@ final class AikenBinding {
      * propose); each invariant's {@code owned} (null, or the owned record's Aiken type); the purposes' ledger types in
      * {@code types} and {@code typeModules}, those of the signatures, the bodies and the helpers (a certificate's types
      * are joust/ledger's, JuLC's names, review F19 on #226; the governance types are the stdlib's, cardano/governance).
+     * <p>
+     * <b>Precondition for the processor (review R6 on #243; ADR-0026 I2):</b> every argument of role {@code state},
+     * {@code shared}, {@code into}, {@code arriving} or {@code prior}, and an intent's datum, is a value the caller bound
+     * with a typed {@code expect} of the binding's type before the transition runs. The transitions do not decode the
+     * contract's own states again; Aiken's typed expect walks the whole datum, which is what keeps them from accepting an
+     * own state JuLC refuses. Passing a cast, or a {@code Data} the caller did not decode, breaks I2. A purpose handler's
+     * ledger values ({@code cert}, {@code voter}, {@code action}, {@code vote}, {@code proposal}) should be decoded at the
+     * boundary as well (joust/ledger's {@code tx_cert}, {@code proposal}; the stdlib's types for votes): an unknown
+     * constructor index reaching a transition's wildcard arm would be accepted (review C10).
      */
     static final String SCHEMA3 = "joust.aiken.binding/3";
 
@@ -207,6 +216,8 @@ final class AikenBinding {
                 for (Ir.Local l : f.params()) ledgerTypes(l.type, false, ledger);
                 ledgerTypes(f.ret(), false, ledger);
             }
+            // Review C12 on #243: and every type a body names (locals, match bindings, expressions).
+            for (Ty t : AikenGate.types(p)) ledgerTypes(t, false, ledger);
             for (Ty t : ledger) addType(types, c, t);
         }
         var ts = new ArrayList<String>();

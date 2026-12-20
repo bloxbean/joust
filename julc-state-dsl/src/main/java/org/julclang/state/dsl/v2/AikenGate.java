@@ -3,6 +3,7 @@ package org.julclang.state.dsl.v2;
 import org.julclang.state.dsl.JscException;
 import org.julclang.state.dsl.v2.Syntax.Pos;
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -51,6 +52,18 @@ final class AikenGate {
     static void check(Ir.Program p) {
         var g = new Walk(p);
         g.program();
+    }
+
+    /**
+     * Every type {@code p}'s IR names, at each position the gate checks: signatures, records, locals, match bindings and
+     * every expression's type (review C12 on #243: the binding's ledger types are collected from these, so a container
+     * only a body builds, a {@code List<Vote>}, is listed too). {@code p} passed {@link #check}.
+     */
+    static Set<Ty> types(Ir.Program p) {
+        var g = new Walk(p);
+        g.seen = new LinkedHashSet<>();
+        g.program();
+        return g.seen;
     }
 
     /**
@@ -484,8 +497,12 @@ final class AikenGate {
          * maps, Value, Address, Credential, instances, deposits and imported contracts' types (M2); the purposes' ledger
          * types and LedgerMaps (M3: joust/ledger's certificate types, review F19 on #226, and the stdlib's cardano/governance).
          */
+        /** Set for {@link #types}: each type visited. */
+        Set<Ty> seen;
+
         void type(Ty t, Pos pos) {
             if (t == null) return;
+            if (seen != null) seen.add(t);
             switch (t) {
                 case Ty.Prim pr -> { }
                 case Ty.ListT l -> type(l.elem(), pos);

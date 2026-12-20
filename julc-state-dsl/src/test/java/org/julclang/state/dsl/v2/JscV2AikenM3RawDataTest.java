@@ -125,6 +125,12 @@ class JscV2AikenM3RawDataTest {
               }
               fn ids(o: Option<GovernanceActionId>): List<GovernanceActionId> = match o { Some(x) => [x], None => [] }
               fn recent(xs: List<GovernanceActionId>): Bool = xs.all(x => x.govActionIx < 5)
+
+              // Review C9 on #243: a credential and an option compared as JuLC reads them (a program with ledger reads).
+              view sameCred(a: Credential, b: Credential): Bool = a == b
+              view noScript(o: Option<Key>): Bool = o == None
+              // Review C10 on #243: an accepting wildcard over a ledger enum (the boundary decode refuses unknown tags).
+              fn approves(v: Vote): Bool = match v { VoteNo => false, _ => true }
             }
             """;
 
@@ -206,6 +212,48 @@ class JscV2AikenM3RawDataTest {
      * any/all/get/has), on a state whose element after the walk's stopping point is malformed. The walks run on the
      * contract's state, which nothing decodes at entry, so they meet the malformed element as the loop leaves it.
      */
+    /**
+     * Review R8 on #243: an owned type and a state holding the richer kinds (an enum with fields, a list of records, a
+     * Map, an Address, a Value, an Option&lt;Key&gt;, a Credential), copied whole out of every position.
+     */
+    static final String R = """
+            jsc 1
+            package t.m3raw
+
+            contract R(maxDatumBytes = 4096) {
+              enum Tier { Low, Mid { boost: Int }, High { who: Key, extra: Option<Int> } }
+              type Note = { text: Bytes, by: Key }
+              state { owner: Key, seats: Int, tier: Tier, notes: List<Note>, m: Map<Bytes, Int>, where: Address, pot: Value, who: Option<Key>, cr: Credential }
+              owned Seat { owner: Key, level: Int, tier: Tier, notes: List<Note>, m: Map<Bytes, Int>, where: Address, pot: Value, who: Option<Key>, cr: Credential }
+
+              init(where: Address, cr: Credential) { return { owner: caller, seats: 0, tier: Low, notes: [], m: Map.empty(), where, pot: Value.none(), who: None, cr } }
+
+              owned init Seat.issue(f: shared) {
+                return { owner: f.owner, level: f.seats, tier: f.tier, notes: f.notes, m: f.m, where: f.where, pot: f.pot, who: f.who, cr: f.cr }
+              }
+
+              owned action Seat.raise(to: into) only owner {
+                return { owner: to.owner, level: to.seats, tier: to.tier, notes: to.notes, m: to.m, where: to.where, pot: to.pot, who: to.who, cr: to.cr }
+              }
+
+              owned action Seat.keep() only owner {
+                return { ...state, level: level + 1 }
+              }
+
+              action take(id: Bytes, seat: Seat) admits Seat {
+                return { owner: seat.owner, seats: seat.level, tier: seat.tier, notes: seat.notes, m: seat.m, where: seat.where, pot: seat.pot, who: seat.who, cr: seat.cr }
+              }
+
+              action bump() open {
+                return { ...state, seats: seats + 1 }
+              }
+
+              owned destroy Seat.leave() only owner {
+                pay(owner, balance)
+              }
+            }
+            """;
+
     static final String Q = """
             jsc 1
             package t.m3raw
@@ -243,11 +291,14 @@ class JscV2AikenM3RawDataTest {
         var o = JscV2.lowerAiken(O, "O.jsc");
         var pc = JscV2.lowerAiken(P, "P.jsc");
         var qc = JscV2.lowerAiken(Q, "Q.jsc");
+        var rc = JscV2.lowerAiken(R, "R.jsc");
         String probes = """
                 use cardano/address as caddr
                 use cardano/governance.{GovernanceActionId, Vote, Voter}
                 use joust/context.{Ctx}
                 use joust/ledger.{ProposalProcedure, TxCert}
+                use joust/ledger as jl
+                use joust/address as jaddr
                 use %V2%/transitions as v2
                 use %V2%/types.{Config, V1_State}
                 use %G%/transitions as g
@@ -258,6 +309,8 @@ class JscV2AikenM3RawDataTest {
                 use %P%/types as p_t
                 use %Q%/transitions as qc
                 use %Q%/types as q_t
+                use %R%/transitions as rc
+                use %R%/types as r_t
 
                 const own = #"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
 
@@ -381,6 +434,53 @@ class JscV2AikenM3RawDataTest {
                   d
                 }
 
+                // Review C9 on #243: the readings the emitted equalities call, on raw data (no typed decode in between).
+                pub fn g_same_cred(a: Data, b: Data) -> Bool {
+                  jaddr.same_credential_data(a, b)
+                }
+                pub fn g_no_script(o: Data) -> Bool {
+                  !jl.is_present(o)
+                }
+                // Review C10 on #243: the boundary's typed decode, then the transition's accepting wildcard.
+                pub fn g_approves(d: Data) -> Bool {
+                  expect v: Vote = d
+                  g.approves(v)
+                }
+
+                // Review R8 on #243: R's positions, each datum behind a typed expect.
+                pub fn r_issue(fd: Data) -> Data {
+                  expect f: r_t.State = fd
+                  let d: Data = rc.issue(f, ctx())
+                  d
+                }
+                pub fn r_raise(sd: Data, td: Data) -> Data {
+                  expect s: r_t.Seat = sd
+                  expect to: r_t.State = td
+                  let d: Data = rc.raise(s, to, ctx())
+                  d
+                }
+                pub fn r_keep(sd: Data) -> Data {
+                  expect s: r_t.Seat = sd
+                  let d: Data = rc.keep(s)
+                  d
+                }
+                pub fn r_take(std: Data, sd: Data) -> Data {
+                  expect st: r_t.State = std
+                  expect s: r_t.Seat = sd
+                  let d: Data = rc.take(st, #"01", s, ctx())
+                  d
+                }
+                pub fn r_bump(std: Data) -> Data {
+                  expect st: r_t.State = std
+                  let d: Data = rc.bump(st)
+                  d
+                }
+                pub fn r_leave(sd: Data) -> Data {
+                  expect s: r_t.Seat = sd
+                  let d: Data = rc.leave(s, ctx())
+                  d
+                }
+
                 pub fn p_take_state(d: Data) -> Data {
                   expect st: p_t.State = d
                   let r = pc.take(st, #"01", p_seat(), ctx())
@@ -460,9 +560,9 @@ class JscV2AikenM3RawDataTest {
                   let d: Data = r
                   d
                 }
-                """.replace("%V2%", v2.modulePath()).replace("%G%", g.modulePath()).replace("%O%", o.modulePath()).replace("%P%", pc.modulePath()).replace("%Q%", qc.modulePath());
+                """.replace("%V2%", v2.modulePath()).replace("%G%", g.modulePath()).replace("%O%", o.modulePath()).replace("%P%", pc.modulePath()).replace("%Q%", qc.modulePath()).replace("%R%", rc.modulePath());
         dir = tmp.resolve("m3raw");
-        JscV2AikenCompileTest.project(dir, List.of(v1, v2, g, o, pc, qc), Map.of("lib/raw/probes.ak", probes));
+        JscV2AikenCompileTest.project(dir, List.of(v1, v2, g, o, pc, qc, rc), Map.of("lib/raw/probes.ak", probes));
     }
 
     static Path dir;
@@ -733,15 +833,54 @@ class JscV2AikenM3RawDataTest {
     }
 
     /**
-     * Review R1 on #243: the two classes where Aiken refuses what the reference accepts, each pinned in its direction.
-     * <ol>
-     * <li>The composed validator's typed expect of a datum (ADR-0026 D12): it walks the whole datum, where JuLC's
-     * accessors check only the fields read, so an unread field of another kind is refused (unreachable for a datum the
-     * validator wrote).</li>
-     * <li>A purpose handler's params, decoded at entry (#params:, review r3 on #236): a Key of 27 bytes is refused where
-     * the interpreter answers. A handler runs with no instance, so no init checked the params; only a mis-deployed
-     * contract (whose init refuses the same params on both backends) meets this. Kept as a documented refuse-more.</li>
-     * </ol>
+     * Review C9 on #243: in a program with certify, vote or propose handlers, ledger values reach the transition through
+     * the validator's {@code let} (no decode), so its equalities read a credential and an option as JuLC does, never as
+     * whole data. The emitted views call those readings; each reading, on raw data (a field more, another index), gives
+     * the Java lowering's answer on JuLC.
+     */
+    @Test
+    void credentialsAndOptions_areComparedAsJulcReadsThem() throws Exception {
+        String t = JscV2.lowerAiken(G, "G.jsc").transitionsAk();
+        assertTrue(t.contains("jaddr.same_credential(a, b)"), t);
+        assertTrue(t.contains("eq__opt__key(o, None)") && t.contains("j__ledger.is_present(a)") && t.contains("j__ledger.is_empty(b)"), t);
+        assertTrue(t.contains("_ -> True"), "approves' wildcard: " + t);
+        PlutusData state = c(0, b(fill(28, 0x0a)));
+        PlutusData k = c(0, b(fill(28, 0x01))), kExtra = c(0, b(fill(28, 0x01)), i(0)), s1 = c(1, b(fill(28, 0x01))),
+                k2 = c(0, b(fill(28, 0x02))), bad = c(2, b(fill(28, 0x01))), notBytes = c(0, i(1));
+        int compared = 0;
+        for (PlutusData[] ab : new PlutusData[][]{{k, k}, {k, kExtra}, {kExtra, k}, {k, s1}, {s1, s1}, {k, k2}, {bad, k}, {k, bad}, {s1, bad},
+                {notBytes, k}, {k, notBytes}, {s1, k}}) {
+            String j = julcRun(G, "sameCred", state, ab[0], ab[1]);
+            String a = run("g_same_cred", ab[0], ab[1]).equals("ok") ? "ok:" + value("g_same_cred", ab[0], ab[1]) : "refused";
+            assertEquals(j, a, "sameCred " + java.util.Arrays.toString(ab));
+            compared++;
+        }
+        for (PlutusData o : List.of(c(1), c(1, i(0)), c(0, b(fill(28, 1))), c(0, b(fill(28, 1)), i(9)), c(2), c(0))) {
+            String j = julcRun(G, "noScript", state, o);
+            String a = run("g_no_script", o).equals("ok") ? "ok:" + value("g_no_script", o) : "refused";
+            assertEquals(j, a, "noScript " + o);
+            compared++;
+        }
+        // C10: the typed decode at the boundary refuses Vote's unknown tag 3; on the known tags the wildcard accepts as JuLC.
+        assertEquals("refused", run("g_approves", c(3)), "Vote tag 3 at the boundary");
+        assertEquals(FALSE, value("g_approves", c(0)));
+        assertEquals(TRUE, value("g_approves", c(1)));
+        assertEquals(TRUE, value("g_approves", c(2)));
+        System.out.println("[aiken] ledger readings: " + compared + " raw credentials and options, each as JuLC reads it");
+    }
+
+    /**
+     * Review R1 on #243: Aiken refuses what the reference accepts in two of ADR-0026 D12's classes, each pinned in its
+     * direction here.
+     * <ul>
+     * <li>Class 1 (params and read states, the entry check): a purpose handler's params, decoded at entry (#params:,
+     * review r3 on #236). A Key of 27 bytes is refused where the interpreter answers. A handler runs with no instance, so no
+     * init checked the params; only a mis-deployed contract (whose init refuses the same params on both backends) meets
+     * this. Kept as a documented refuse-more.</li>
+     * <li>Class 2 (the typed decode of the states a JOUST validator writes: own and object states, destinations, arriving
+     * values, migrate priors): the composed validator's typed expect walks the whole datum, where JuLC's accessors check
+     * only the fields read, so an unread field of another kind is refused (unreachable for a datum the validator wrote).</li>
+     * </ul>
      */
     @Test
     void theRefuseMoreClasses_areRefusedByAikenAndAcceptedByTheReference() {
@@ -765,8 +904,11 @@ class JscV2AikenM3RawDataTest {
      * The coordinator's rule for the same contract's datums (an owned object, the shared state, a move's destination, an
      * admitted object, the instance state of an admitting or batched action): whatever ill-typed data the composed validator
      * hands the generated transition, it accepts only what the Java lowering (compiled by JuLC) accepts, with the same
-     * result. Each probe reads its datum with the typed expect the validator uses (review R2 on #243: the transitions no
-     * longer decode own states again; m3b's processor tests run the same vectors through both composed validators).
+     * result. Each probe reads its datum with a typed expect written here, standing in for the one the composed validator
+     * uses (review R2 on #243: the transitions no longer decode own states again). This pins the transitions behind such
+     * a read, not the validator: that each composed arm reads every own state with a typed expect is the processor's
+     * to pin (review R6 on #243; the r1 evidence ran the vectors through both composed validators in scratch worktrees of
+     * m3b and m2b, not yet as tests of those branches).
      * Each position is mutated in read and unread fields alike (Seat's
      * owner is copied, its level read; State's owner unread or copied, its seats read).
      */
@@ -818,6 +960,179 @@ class JscV2AikenM3RawDataTest {
         }
         System.out.println("[aiken] ill-typed same-contract datums: " + vectors + " vectors, " + bothRefuse + " refused by both");
         assertEquals(List.of(), problems);
+    }
+
+    /**
+     * Review R8 on #243: the richer kinds (R: an enum with fields, a list of records, a Map, an Address, a Value, an
+     * Option&lt;Key&gt;, a Credential), every node of each datum mutated ({@link #deep}: another kind, other tags, a field
+     * more or less, items and pairs added, reordered, repeated, bytes shorter and longer), at every position (an owned
+     * init's shared state, a move's destination and object, an owned action's and destroy's object, an admitted object,
+     * an admitting action's instance state, an open action's state). Behind a typed expect, whatever Aiken accepts the
+     * Java lowering on JuLC accepts, with the same result.
+     */
+    @Test
+    void richOwnStates_mutatedAtEveryNode_areAcceptedOnlyWhereTheJavaLoweringAcceptsThem() {
+        PlutusData tier = c(2, key(0x0c), c(0, i(2)));
+        PlutusData notes = new PlutusData.ListData(List.of(c(0, b(new byte[]{1}), key(0x0d)), c(0, b(new byte[]{2}), key(0x0e))));
+        PlutusData m = new PlutusData.MapData(List.of(new PlutusData.Pair(b(new byte[]{1}), i(1)), new PlutusData.Pair(b(new byte[]{2}), i(2))));
+        PlutusData where = c(0, c(0, key(0x0f)), c(0, c(0, c(0, key(0x10)))));
+        PlutusData pot = new PlutusData.MapData(List.of(
+                new PlutusData.Pair(b(new byte[0]), new PlutusData.MapData(List.of(new PlutusData.Pair(b(new byte[0]), i(5))))),
+                new PlutusData.Pair(key(0x33), new PlutusData.MapData(List.of(new PlutusData.Pair(b(new byte[]{9}), i(2)))))));
+        PlutusData who = c(0, key(0x11)), cr = c(1, key(0x12));
+        PlutusData state = c(0, key(0x0a), i(3), tier, notes, m, where, pot, who, cr);
+        PlutusData seat = c(0, key(0x0a), i(1), tier, notes, m, where, pot, who, cr);
+        PlutusData ctx = ctxData(0);
+        // Every position here is an own or object state, a destination or an arriving value: D12 class 2 (the typed decode
+        // of the states a JOUST validator writes). Class 1 (params, read states) is pinned by theRefuseMoreClasses_*.
+        record Position(String what, String aiken, String method, PlutusData honest,
+                        java.util.function.Function<PlutusData, PlutusData[]> aikenArgs, java.util.function.Function<PlutusData, Object[]> julcArgs) {
+            int d12Class() {
+                return 2;
+            }
+        }
+        var positions = List.of(
+                new Position("R.issue's shared state", "r_issue", "issue", state, d -> new PlutusData[]{d}, d -> new Object[]{d, ctx}),
+                new Position("R.raise's destination (into)", "r_raise", "raise", state, d -> new PlutusData[]{seat, d}, d -> new Object[]{seat, d, ctx}),
+                new Position("R.raise's object (unread)", "r_raise", "raise", seat, d -> new PlutusData[]{d, state}, d -> new Object[]{d, state, ctx}),
+                new Position("R.keep's object", "r_keep", "keep", seat, d -> new PlutusData[]{d}, d -> new Object[]{d}),
+                new Position("R.take's arriving object", "r_take", "take", seat, d -> new PlutusData[]{state, d}, d -> new Object[]{state, new byte[]{1}, d, ctx}),
+                new Position("R.take's instance state (admits)", "r_take", "take", state, d -> new PlutusData[]{d, seat}, d -> new Object[]{d, new byte[]{1}, seat, ctx}),
+                new Position("R.bump's state", "r_bump", "bump", state, d -> new PlutusData[]{d}, d -> new Object[]{d}),
+                new Position("R.leave's object", "r_leave", "leave", seat, d -> new PlutusData[]{d}, d -> new Object[]{d, ctx}));
+        var problems = new java.util.ArrayList<String>();
+        var byPosition = new LinkedHashMap<String, int[]>();   // vectors, refused by both, by Aiken only, accepted by both
+        int vectors = 0, bothRefuse = 0, aikenOnlyRefuses = 0, bothAccept = 0;
+        for (Position p : positions) {
+            int[] row = byPosition.computeIfAbsent(p.what() + " | class " + p.d12Class(), k -> new int[4]);
+            String jh = julcRun(R, p.method(), p.julcArgs().apply(p.honest()));
+            assertTrue(jh.startsWith("ok:"), p.what() + ": the Java lowering on the honest datum: " + jh);
+            assertEquals(jh, "ok:" + value(p.aiken(), p.aikenArgs().apply(p.honest())), p.what() + ": the honest result");
+            for (var e : deep(p.honest()).entrySet()) {
+                vectors++;
+                row[0]++;
+                String j = julcRun(R, p.method(), p.julcArgs().apply(e.getValue()));
+                PlutusData[] args = p.aikenArgs().apply(e.getValue());
+                if (!(eval(p.aiken(), args) instanceof EvalResult.Success)) {
+                    if (j.equals("refused")) {
+                        bothRefuse++;
+                        row[1]++;
+                    } else {
+                        aikenOnlyRefuses++;
+                        row[2]++;
+                    }
+                    continue;
+                }
+                Object a = value(p.aiken(), args);
+                if (!j.equals("ok:" + a)) problems.add(p.what() + ", " + e.getKey() + ": Aiken accepts (" + a + "), the Java lowering " + j);
+                else {
+                    bothAccept++;
+                    row[3]++;
+                }
+            }
+        }
+        System.out.println("[aiken] rich own states, every node mutated: " + vectors + " vectors, " + bothRefuse + " refused by both, "
+                + aikenOnlyRefuses + " by Aiken only (all D12 class 2), " + bothAccept + " accepted by both alike");
+        byPosition.forEach((k, r) -> System.out.println("[aiken] rich | " + k + " | " + r[0] + " | " + r[1] + " | " + r[2] + " | " + r[3]));
+        assertEquals(List.of(), problems);
+        assertTrue(vectors > 1000 && aikenOnlyRefuses > 0, vectors + " vectors");
+    }
+
+    /** Every node of {@code d} mutated: another kind, other tags, a field more or less, items and pairs added, reordered. */
+    static Map<String, PlutusData> deep(PlutusData d) {
+        var out = new LinkedHashMap<String, PlutusData>();
+        deep(d, "", x -> x, out);
+        return out;
+    }
+
+    private static void deep(PlutusData n, String path, java.util.function.Function<PlutusData, PlutusData> put, Map<String, PlutusData> out) {
+        PlutusData one = b(new byte[]{1});
+        if (!path.isEmpty()) {
+            if (!(n instanceof PlutusData.IntData)) out.put(path + " an int", put.apply(i(1)));
+            if (!(n instanceof PlutusData.BytesData)) out.put(path + " bytes", put.apply(one));
+            if (!(n instanceof PlutusData.ConstrData)) out.put(path + " constr 0", put.apply(c(0)));
+            if (!(n instanceof PlutusData.ListData)) out.put(path + " a list", put.apply(new PlutusData.ListData(List.of())));
+            if (!(n instanceof PlutusData.MapData)) out.put(path + " a map", put.apply(new PlutusData.MapData(List.of())));
+        }
+        switch (n) {
+            case PlutusData.BytesData bd -> {
+                if (bd.value().length > 0) out.put(path + " a byte shorter", put.apply(b(java.util.Arrays.copyOf(bd.value(), bd.value().length - 1))));
+                out.put(path + " 33 bytes", put.apply(b(new byte[33])));
+            }
+            case PlutusData.IntData id -> {
+                out.put(path + " negative", put.apply(i(-1)));
+                out.put(path + " zero", put.apply(i(0)));
+            }
+            case PlutusData.ConstrData cd -> {
+                var fs = cd.fields();
+                for (int t : new int[]{0, 1, 2, 3, 7}) if (t != cd.tag()) out.put(path + " tag " + t, put.apply(new PlutusData.ConstrData(t, fs)));
+                var more = new java.util.ArrayList<>(fs);
+                more.add(i(9));
+                out.put(path + " a field more", put.apply(new PlutusData.ConstrData(cd.tag(), more)));
+                if (!fs.isEmpty()) out.put(path + " a field less", put.apply(new PlutusData.ConstrData(cd.tag(), fs.subList(0, fs.size() - 1))));
+                for (int k = 0; k < fs.size(); k++) {
+                    int at = k;
+                    deep(fs.get(k), path + "/" + k, x -> put.apply(with(cd, at, x)), out);
+                }
+            }
+            case PlutusData.ListData l -> {
+                var items = new java.util.ArrayList<>(l.items());
+                items.add(one);
+                out.put(path + " + a bytes item", put.apply(new PlutusData.ListData(items)));
+                items = new java.util.ArrayList<>(l.items());
+                items.add(0, i(1));
+                out.put(path + " an int item first", put.apply(new PlutusData.ListData(items)));
+                if (l.items().size() > 1) {
+                    items = new java.util.ArrayList<>(l.items());
+                    java.util.Collections.reverse(items);
+                    out.put(path + " reversed", put.apply(new PlutusData.ListData(items)));
+                }
+                for (int k = 0; k < l.items().size(); k++) {
+                    int at = k;
+                    deep(l.items().get(k), path + "[" + k + "]", x -> {
+                        var c2 = new java.util.ArrayList<>(l.items());
+                        c2.set(at, x);
+                        return put.apply(new PlutusData.ListData(c2));
+                    }, out);
+                }
+            }
+            case PlutusData.MapData md -> {
+                var es = md.entries();
+                java.util.function.Function<List<PlutusData.Pair>, PlutusData> mk = ps -> put.apply(new PlutusData.MapData(ps));
+                var x = new java.util.ArrayList<>(es);
+                x.add(new PlutusData.Pair(i(1), i(1)));
+                out.put(path + " + int->int", mk.apply(x));
+                x = new java.util.ArrayList<>(es);
+                x.add(new PlutusData.Pair(one, one));
+                out.put(path + " + bytes->bytes", mk.apply(x));
+                x = new java.util.ArrayList<>(es);
+                x.add(new PlutusData.Pair(b(new byte[33]), i(1)));
+                out.put(path + " + 33 bytes->1", mk.apply(x));
+                if (es.size() > 1) {
+                    x = new java.util.ArrayList<>(es);
+                    java.util.Collections.reverse(x);
+                    out.put(path + " reversed", mk.apply(x));
+                }
+                if (!es.isEmpty()) {
+                    x = new java.util.ArrayList<>(es);
+                    x.add(es.get(0));
+                    out.put(path + " first pair repeated", mk.apply(x));
+                }
+                for (int k = 0; k < es.size(); k++) {
+                    int at = k;
+                    deep(es.get(k).key(), path + "{" + k + "}.key", y -> {
+                        var c2 = new java.util.ArrayList<>(es);
+                        c2.set(at, new PlutusData.Pair(y, es.get(at).value()));
+                        return mk.apply(c2);
+                    }, out);
+                    deep(es.get(k).value(), path + "{" + k + "}.value", y -> {
+                        var c2 = new java.util.ArrayList<>(es);
+                        c2.set(at, new PlutusData.Pair(es.get(at).key(), y));
+                        return mk.apply(c2);
+                    }, out);
+                }
+            }
+        }
     }
 
     /**

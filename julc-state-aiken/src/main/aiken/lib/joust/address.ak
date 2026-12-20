@@ -121,7 +121,8 @@ pub fn same_credential(a: Credential, b: Credential) -> Bool {
   same_credential_data(a, b)
 }
 
-fn same_credential_data(a: Data, b: Data) -> Bool {
+/// `same_credential` over the credentials' data (the emitter's purpose handlers compare ledger values with it).
+pub fn same_credential_data(a: Data, b: Data) -> Bool {
   let Pair(ta, fa) = builtin.un_constr_data(a)
   if ta == 0 || ta == 1 {
     let ha = builtin.un_b_data(builtin.head_list(fa))
@@ -650,5 +651,29 @@ test same_address_fails_on_another_staking_constructor() fail {
       cred(0, [hash_d()]),
       builtin.constr_data(0, [builtin.constr_data(2, [cred(0, [hash_d()])])]),
     ),
+  ) || True
+}
+
+test same_credential_reads_the_tag_and_the_first_field_only() {
+  let key: Data = builtin.constr_data(0, [builtin.b_data(#"0a")])
+  let extra: Data = builtin.constr_data(
+    0,
+    [builtin.b_data(#"0a"), builtin.i_data(0)],
+  )
+  let script: Data = builtin.constr_data(1, [builtin.b_data(#"0a")])
+  and {
+    same_credential(VerificationKey(#"0a"), VerificationKey(#"0a")),
+    !same_credential(VerificationKey(#"0a"), Script(#"0a")),
+    !same_credential(Script(#"0a"), Script(#"0b")),
+    same_credential_data(extra, key),
+    same_credential_data(key, extra),
+    !same_credential_data(extra, script),
+  }
+}
+
+test same_credential_fails_on_an_unknown_constructor() fail {
+  same_credential_data(
+    builtin.constr_data(2, [builtin.b_data(#"0a")]),
+    builtin.constr_data(0, [builtin.b_data(#"0a")]),
   ) || True
 }
