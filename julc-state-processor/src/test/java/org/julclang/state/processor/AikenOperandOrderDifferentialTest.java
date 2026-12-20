@@ -76,6 +76,8 @@ class AikenOperandOrderDifferentialTest {
             new Op("ble", "lb(a, #01) <= rb(b, #02)"),
             new Op("bgt", "lb(a, #02) > rb(b, #01)"),
             new Op("bge", "lb(a, #02) >= rb(b, #01)"),
+            // Fable's third form (r11): the whole right operand runs before any of the left one.
+            new Op("bgtNested", "concat(lb(a, #02), #00) > rb(b, #01)"),
             new Op("beq", "lb(a, #01) == rb(b, #01)"),
             new Op("bne", "lb(a, #01) != rb(b, #02)"),
             new Op("oeq", "lo(a, true) == ro(b, true)"),
@@ -148,12 +150,72 @@ class AikenOperandOrderDifferentialTest {
         return out.append("}\n").toString();
     }
 
+    /**
+     * Fable's note on C34 (r11): the operands of the effects. JavaEmitter evaluates them left to right as statements: pay's
+     * recipient then amount; send's address, value, its check, then the datum; mint's and burn's name then quantity;
+     * accept's asset parts, then the asset; an event's fields; deposit's value, then its memo. Each action's operands fail
+     * independently, as in Order.
+     */
+    static final List<Op> EFFECTS = List.of(
+            new Op("pay", "pay(lk(a), ri(b, 0))"),
+            new Op("send", "send(wallet(lk(a)), rv(b))"),
+            new Op("sendDatum", "send(wallet(lk(0)), lv(a), ri(b, 1))"),
+            new Op("mint", "mint(lb(a, #01), ri(b, 1))"),
+            new Op("burn", "burn(lb(a, #01), ri(b, 1))"),
+            new Op("accept", "accept(Value.asset(lh(a, funds.policy), rb(b, #01), 1))"),
+            new Op("acceptQty", "accept(Value.asset(funds.policy, lb(a, #01), ri(b, 1)))"),
+            new Op("emit", "emit(Ev { x: li(a, 1), y: ri(b, 2) })"),
+            // The target is a params field (JSC0445), which cannot fail: the value, then the memo.
+            new Op("deposit", "deposit(params.jar, lv(a), ri(b, 0))"));
+
+    static final String JAR = """
+            jsc 1
+            package t.dsl
+
+            contract Jar {
+              state { n: Int }
+              init() { return { n: 0 } }
+              action take() receives Int { return { ...state, n: n + funds.deposits.length } }
+            }
+            """;
+
+    static String effects() {
+        var out = new StringBuilder("""
+                jsc 1
+                package t.dsl
+
+                import contract { Jar } from "./Jar.jsc"
+
+                """);
+        for (String side : List.of("l", "r")) {
+            String req = "  require(i >= 0, \"" + (side.equals("l") ? "lhs" : "rhs") + "\")\n";
+            out.append("fn ").append(side).append("i(i: Int, v: Int): Int {\n").append(req).append("  v\n}\n");
+            out.append("fn ").append(side).append("b(i: Int, v: Bytes): Bytes {\n").append(req).append("  v\n}\n");
+            out.append("fn ").append(side).append("h(i: Int, v: Hash): Hash {\n").append(req).append("  v\n}\n");
+            out.append("fn ").append(side).append("k(i: Int): Key {\n").append(req).append("  asKey(#").append("0a".repeat(28)).append(")\n}\n");
+            out.append("fn ").append(side).append("v(i: Int): Value {\n").append(req).append("  Value.lovelace(2000000)\n}\n");
+        }
+        out.append("""
+                contract Effects {
+                  params { jar: Instance<Jar> }
+                  state { a: Int, b: Int }
+                  event Ev { x: Int, y: Int }
+                  init() { return { a: 0, b: 0 } }
+                """);
+        for (Op op : EFFECTS) {
+            out.append("  action on").append(Character.toUpperCase(op.name().charAt(0))).append(op.name().substring(1))
+                    .append("() payable open {\n    ").append(op.check()).append(op.name().startsWith("accept") ? "" : "\n    accept(Value.none())")
+                    .append("\n    return state\n  }\n");
+        }
+        return out.append("}\n").toString();
+    }
+
     static AikenDslDifferential.Built traced, plain;
 
     @BeforeAll
     static void build() throws Exception {
-        var sources = Map.of("t/dsl/ByteGt.jsc", BYTE_GT, "t/dsl/Order.jsc", order());
-        var validators = List.of("t.dsl.ByteGt", "t.dsl.Order");
+        var sources = Map.of("t/dsl/ByteGt.jsc", BYTE_GT, "t/dsl/Order.jsc", order(), "t/dsl/Jar.jsc", JAR, "t/dsl/Effects.jsc", effects());
+        var validators = List.of("t.dsl.ByteGt", "t.dsl.Order", "t.dsl.Effects");
         traced = AikenDslDifferential.build(sources, validators, true);
         plain = AikenDslDifferential.build(sources, validators, false);
     }
@@ -172,10 +234,16 @@ class AikenOperandOrderDifferentialTest {
     }
 
     static List<String> agree(AikenDslDifferential.Built built, String contract, PlutusData ctx, boolean accepted, String what) {
+        return agree(built, contract, null, ctx, accepted, what);
+    }
+
+    /** Both validators on {@code ctx} ({@code params} applied when given): the verdict {@code accepted} (or, null, the same), equal traces. */
+    static List<String> agree(AikenDslDifferential.Built built, String contract, PlutusData params, PlutusData ctx, Boolean accepted, String what) {
         Program j = built.julc(contract), a = built.aiken(contract);
-        EvalResult rj = ValidatorTest.evaluate(j, ctx), ra = ValidatorTest.evaluate(a, ctx);
-        assertEquals(accepted, rj.isSuccess(), what + ", JuLC: " + rj);
-        assertEquals(accepted, ra.isSuccess(), what + ", Aiken: " + ra);
+        EvalResult rj = params == null ? ValidatorTest.evaluate(j, ctx) : ValidatorTest.evaluate(j, params, ctx);
+        EvalResult ra = params == null ? ValidatorTest.evaluate(a, ctx) : ValidatorTest.evaluate(a, params, ctx);
+        assertEquals(accepted == null ? rj.isSuccess() : accepted, rj.isSuccess(), what + ", JuLC: " + rj);
+        assertEquals(accepted == null ? rj.isSuccess() : accepted, ra.isSuccess(), what + ", Aiken: " + ra);
         List<String> tj = rj.traces() == null ? List.of() : rj.traces(), ta = ra.traces() == null ? List.of() : ra.traces();
         assertEquals(tj, ta, what + ": traces");
         return tj;
@@ -213,9 +281,9 @@ class AikenOperandOrderDifferentialTest {
                 if (t) firsts.add(OPS.get(k).name() + "=" + both.get(0));
             }
         }
-        // JuLC's order where it is not Java's left to right: bytes > and >= (lessThan(b, a)).
+        // JuLC's order where it is not Java's left to right: bytes > and >= (lessThan(b, a)), the whole right operand first.
         var rightFirst = firsts.stream().filter(f -> f.endsWith("=rhs")).map(f -> f.substring(0, f.indexOf('='))).toList();
-        assertEquals(List.of("bgt", "bge"), rightFirst, firsts.toString());
+        assertEquals(List.of("bgt", "bge", "bgtNested"), rightFirst, firsts.toString());
     }
 
     /**
@@ -254,5 +322,59 @@ class AikenOperandOrderDifferentialTest {
         missing.removeAll(outside.keySet());
         assertEquals(Set.of(), missing, "an expression with more than one operand that Order does not run: " + many + " used " + used);
         assertTrue(used.contains("Range") && used.contains("ListLit") && used.contains("Variant"), used.toString());
+    }
+
+    /** Effects's params: the Jar instance. */
+    static final PlutusData EFFECT_PARAMS = PlutusData.constr(0, PlutusData.constr(0,
+            PlutusData.bytes(AikenEvaluationOrderTest.fill(28, 0x4A)), PlutusData.bytes(AikenEvaluationOrderTest.fill(32, 0x4B))));
+
+    /**
+     * Effects's action {@code k} on the state {@code s}: its redeemer (the Ctx, no assets offered, no events), the output
+     * verifier's registry (the own input continued on output 0, no deposit claims), a signer and the window.
+     */
+    static PlutusData payable(AikenDslDifferential.Built built, int k, PlutusData s) {
+        PlutusData call = PlutusData.constr(0, PlutusData.bytes(AikenEvaluationOrderTest.fill(28, 0x0B)), i(0),
+                i(AikenDslReviewEvaluationTest.IN), PlutusData.integer(AikenEvaluationOrderTest.T0),
+                PlutusData.integer(AikenEvaluationOrderTest.T0.add(AikenEvaluationOrderTest.WINDOW)));
+        var v = AikenDslReviewEvaluationTest.lovelace(AikenDslReviewEvaluationTest.IN);
+        return ScriptContextTestBuilder.spending(AikenDslReviewEvaluationTest.OWN, s).redeemer(PlutusData.constr(k, call, PlutusData.map(), PlutusData.list()))
+                .input(new TxInInfo(AikenDslReviewEvaluationTest.OWN, AikenDslReviewEvaluationTest.stateOut(s, v, AikenDslReviewEvaluationTest.ID)))
+                .output(AikenDslReviewEvaluationTest.stateOut(s, v, AikenDslReviewEvaluationTest.ID))
+                .signer(new org.julclang.ledger.PubKeyHash(AikenEvaluationOrderTest.fill(28, 0x0B)))
+                .validRange(AikenDslReviewEvaluationTest.window())
+                .redeemerEntry(new org.julclang.ledger.ScriptPurpose.Rewarding(new org.julclang.ledger.Credential.ScriptCredential(
+                        new org.julclang.ledger.ScriptHash(verifier(built)))),
+                        PlutusData.constr(0, PlutusData.list(PlutusData.constr(0, i(0), ref(AikenDslReviewEvaluationTest.OWN))), PlutusData.list()))
+                .buildPlutusData();
+    }
+
+    static byte[] verifier(AikenDslDifferential.Built built) {
+        try {
+            return built.outputVerifier();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    void everyEffect_runsItsOperandsInJulcsOrder() {
+        for (var build : builds()) {
+            for (int k = 0; k < EFFECTS.size(); k++) {
+                String w = build.getKey() + ", " + EFFECTS.get(k).name();
+                // Both operands passing: the settlement decides (these contexts carry no outputs or mint), alike on both.
+                agree(build.getValue(), "Effects", EFFECT_PARAMS, payable(build.getValue(), k, PlutusData.constr(0, i(0), i(0))), null, w + ", both pass");
+                assertEquals(List.of("lhs"), agree(build.getValue(), "Effects", EFFECT_PARAMS, payable(build.getValue(), k, PlutusData.constr(0, i(-1), i(0))), false,
+                        w + ", the left fails"), w);
+                assertEquals(List.of("rhs"), agree(build.getValue(), "Effects", EFFECT_PARAMS, payable(build.getValue(), k, PlutusData.constr(0, i(0), i(-1))), false,
+                        w + ", the right fails"), w);
+                // Java's left to right in every effect: the first operand's key when both fail.
+                assertEquals(List.of("lhs"), agree(build.getValue(), "Effects", EFFECT_PARAMS, payable(build.getValue(), k, PlutusData.constr(0, i(-1), i(-1))), false,
+                        w + ", both fail"), w);
+            }
+        }
+    }
+
+    static PlutusData ref(org.julclang.ledger.TxOutRef r) {
+        return PlutusData.constr(0, PlutusData.bytes(r.txId().hash()), PlutusData.integer(r.index()));
     }
 }
