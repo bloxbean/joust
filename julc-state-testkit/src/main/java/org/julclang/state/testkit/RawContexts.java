@@ -149,7 +149,7 @@ public final class RawContexts {
      * The validity range's bounds (#230 review round 5, D15): a finite bound's type replaced by a constructor that is not
      * Finite but carries the same time (NegativeInfinity and PositiveInfinity with a time field, an unknown constructor 9
      * with and without it), the inclusive flag kept. A reader that takes the time without dispatching on the type would
-     * accept these.
+     * accept these. Also a Finite bound with an extra field after its time, and one without its time (no signatory).
      */
     private static void bounds(List<Variant> out, PlutusData range) {
         if (!(range instanceof ConstrData r) || r.fields().size() != 2) return;
@@ -165,6 +165,11 @@ public final class RawContexts {
                 out.add(new Variant("validity range", which + " bound type replaced by Constr " + ct.tag() + (ct.fields().isEmpty() ? " []" : " [its time]"),
                         (c, k) -> editField(c, 7, x -> withField(x, bb, withField(field(x, bb), 0, t)))));
             }
+            // A Finite bound with a field after its time (ADR-0026 D10 rule 4): both readers take the first field and
+            // dispatch on the constructor alone, so the verdicts must be equal (no reader may treat it as infinite).
+            PlutusData extra = new ConstrData(1, List.of(time, J_INT));
+            out.add(new Variant("validity range", which + " bound type Constr 1 [its time, an extra field]",
+                    (c, k) -> editField(c, 7, x -> withField(x, bb, withField(field(x, bb), 0, extra)))));
             // A Finite bound without its time, and no signatory: JuLC computes every conjunct of the context check, so the
             // bound's read fails even though the signature check is already False (the forced reads, #230 review round 4).
             PlutusData noTime = new ConstrData(1, List.of());
@@ -222,6 +227,13 @@ public final class RawContexts {
             for (PlutusData j : List.of(J_INT, J_TAG)) {
                 if (d.tag() == 2 && j == J_INT) continue;   // an inline datum may be any data: J_INT is a well-formed datum
                 out.add(new Variant(list, where + " datum field replaced by " + describe(j), (c, k) -> at.apply(c, x -> withField(x, 2, withField(field(x, 2), 0, j)))));
+            }
+            // An inline datum's own constructor retagged, its fields kept (ADR-0026 D10, REDECODE): a reader that checks the
+            // fields by position and decodes the constructor later refuses it at the decode, with the decode's key.
+            if (d.tag() == 2 && d.fields().get(0) instanceof ConstrData inner) {
+                int tag = inner.tag() + 1;
+                out.add(new Variant(list, where + " datum field replaced by its fields under constructor " + tag,
+                        (c, k) -> at.apply(c, x -> withField(x, 2, withField(field(x, 2), 0, retag(field(field(x, 2), 0), tag))))));
             }
         }
         out.add(new Variant(list, where + " reference script tag 2", (c, k) -> at.apply(c, x -> withField(x, 3, retag(field(x, 3), 2)))));
