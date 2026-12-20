@@ -8,6 +8,7 @@ import org.julclang.core.flat.UplcFlatDecoder;
 import org.julclang.state.runtime.ContractSpec;
 import org.julclang.state.runtime.StateContractHandle;
 import org.julclang.state.testkit.RawContexts;
+import org.julclang.state.testkit.RawCoverage;
 import org.julclang.state.testkit.ScriptContexts;
 import org.julclang.state.testkit.StateHarness;
 import org.julclang.testkit.ValidatorTest;
@@ -151,10 +152,52 @@ public final class AikenLegs {
     static final Map<String, int[]> RAW_TALLY = new ConcurrentHashMap<>();
     static final List<String> RAW_PROBLEMS = java.util.Collections.synchronizedList(new ArrayList<>());
     static final List<String> RAW_REFUSE_MORE = java.util.Collections.synchronizedList(new ArrayList<>());
-    private static final Map<String, boolean[]> RAW_BASELINE = new ConcurrentHashMap<>();
-    private static final Map<String, String> RAW_JULC_KEY = new ConcurrentHashMap<>();
-    /** Per raw edit, the trace list both unmutated validators leave when they refuse it alike (a mutant's trace kill). */
-    private static final Map<String, List<String>> RAW_SAME_TRACES = new ConcurrentHashMap<>();
+    /** Rule 8's coverage per arm and arm kind, against the contracts' arm inventory (#234 final pass D44). */
+    static final RawCoverage RAW_COVERAGE = new RawCoverage();
+
+    static void rawCoverage(String contract, String arm, String list) {
+        RAW_COVERAGE.edit(arm, list);
+    }
+    /**
+     * One raw edit's unmutated outcome, complete and immutable (#234 final pass D43): both verdicts, both trace lists, the
+     * JuLC refusal's key, and the traces both refusals share (a mutant refusing with others is killed by its trace). The
+     * baseline and the mutation run fill it by the same operation ({@link #rawBase}), so a cache hit carries the trace
+     * evidence too.
+     */
+    record RawBase(boolean julc, boolean aiken, List<String> julcTraces, List<String> aikenTraces, String julcKey, List<String> sameTraces) {
+        static RawBase of(EvalResult j, EvalResult a) {
+            List<String> jt = List.copyOf(rawTraces(j)), at = List.copyOf(rawTraces(a));
+            String last = lastTrace(j);
+            return new RawBase(j.isSuccess(), a.isSuccess(), jt, at, last == null ? null : traceClass(last),
+                    !j.isSuccess() && !a.isSuccess() && jt.equals(at) ? jt : null);
+        }
+    }
+
+    /** A raw edit's full identity: the arm, the edit (index and name) and the whole JuLC context it edits (D43: no hash). */
+    record RawKey(String arm, int index, String edit, PlutusData context) {}
+
+    private static final Map<RawKey, RawBase> RAW_BASELINE = new ConcurrentHashMap<>();
+    /** Keys whose cached outcome was evaluated again from cold in a mutation run, and the outcomes that differed (D43). */
+    static final java.util.Set<RawKey> RAW_RECHECKED = ConcurrentHashMap.newKeySet();
+    static final List<String> RAW_CACHE_MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
+
+    /**
+     * The unmutated outcome of a raw edit, from the cache or evaluated ({@code j}: the JuLC script on its context, {@code a}:
+     * the unmutated Aiken script on its own). The first hit of each key in a mutation run evaluates it again from cold and
+     * records any difference: a warm cache must give what a cold one gives.
+     */
+    static RawBase rawBase(RawKey key, java.util.function.Supplier<EvalResult> j, java.util.function.Supplier<EvalResult> a, boolean recheck) {
+        boolean[] fresh = {false};
+        RawBase base = RAW_BASELINE.computeIfAbsent(key, k -> {
+            fresh[0] = true;
+            return RawBase.of(j.get(), a.get());
+        });
+        if (recheck && !fresh[0] && RAW_RECHECKED.add(key)) {
+            RawBase cold = RawBase.of(j.get(), a.get());
+            if (!cold.equals(base)) RAW_CACHE_MISMATCHES.add(key.arm() + " [" + key.edit() + "]: cached " + base + ", cold " + cold);
+        }
+        return base;
+    }
     private static final Map<String, Leg> ALL_BUT = new ConcurrentHashMap<>();
 
     static String arm(String contract, String key, PlutusData context) {
@@ -188,34 +231,29 @@ public final class AikenLegs {
         for (int i = 0; i < variants.size(); i++) {
             var v = variants.get(i);
             PlutusData jc = v.edit().apply(julcContext, k -> k), ac = v.edit().apply(aikenContext, rename);
-            String key = arm + "\0" + i + "\0" + julcContext.hashCode();
+            RawKey key = new RawKey(arm, i, v.list() + ": " + v.name(), julcContext);
             String vector = "raw " + arm + " [" + v.list() + ": " + v.name() + "]";
             if (sink != null) {
-                boolean[] base = RAW_BASELINE.computeIfAbsent(key, k -> {
-                    PlutusData uc = v.edit().apply(ScriptContexts.retarget(julcContext, julc.policy(), unmutated.policy()),
-                            RawContexts.renaming(julc.policy(), unmutated.policy()));
-                    EvalResult jr = ValidatorTest.evaluate(julc.program(), jc), ur = ValidatorTest.evaluate(unmutated.program(), uc);
-                    String jt = lastTrace(jr);
-                    if (jt != null) RAW_JULC_KEY.put(k, traceClass(jt));
-                    if (!jr.isSuccess() && !ur.isSuccess() && rawTraces(jr).equals(rawTraces(ur))) RAW_SAME_TRACES.put(k, rawTraces(jr));
-                    return new boolean[]{jr.isSuccess(), ur.isSuccess()};
-                });
-                if (base[0] != base[1]) continue;
+                // The unmutated Aiken script on the same edit: the leg the baseline evaluated (same script, same policy).
+                PlutusData uc = v.edit().apply(ScriptContexts.retarget(julcContext, julc.policy(), unmutated.policy()),
+                        RawContexts.renaming(julc.policy(), unmutated.policy()));
+                RawBase base = rawBase(key, () -> ValidatorTest.evaluate(julc.program(), jc), () -> ValidatorTest.evaluate(unmutated.program(), uc), true);
+                if (base.julc() != base.aiken()) continue;
                 EvalResult ar = ValidatorTest.evaluate(aiken, ac);
                 boolean a = ar.isSuccess();
-                if (!a && !base[0]) {   // a same-key vector, in both builds (D7: the keys kept)
-                    String at = lastTrace(ar), jk = RAW_JULC_KEY.get(key);
-                    if (at != null && traceClass(at).equals(jk)) sink.sameKeys().add(jk);
+                if (!a && !base.julc()) {   // a same-key vector, in both builds (D7: the keys kept)
+                    String at = lastTrace(ar);
+                    if (at != null && traceClass(at).equals(base.julcKey())) sink.sameKeys().add(base.julcKey());
                 }
-                sink.runs().add(new Run(contract, vector, call, a, base[0], null, null, 0, 0, 0, 0, null, null, -1));
+                sink.runs().add(new Run(contract, vector, call, a, base.julc(), null, null, 0, 0, 0, 0, null, null, -1));
                 // I8 on an edit (#230 review round 5, D15): where both unmutated validators refuse with the same traces, a
                 // mutant refusing with other traces is killed by its trace.
-                List<String> same = RAW_SAME_TRACES.get(key);
+                List<String> same = base.sameTraces();
                 if (!a && same != null && !rawTraces(ar).equals(same)) {
                     sink.traces().add(contract + " " + vector + ": both refuse, the traces differ (Aiken: " + rawTraces(ar) + "; JuLC: " + same + ")");
                 }
-                if (a != base[0]) {
-                    sink.verdicts().add(vector + ": Aiken " + (a ? "accepts" : "refuses") + ", JuLC " + (base[0] ? "accepts" : "refuses"));
+                if (a != base.julc()) {
+                    sink.verdicts().add(vector + ": Aiken " + (a ? "accepts" : "refuses") + ", JuLC " + (base.julc() ? "accepts" : "refuses"));
                     if (a && !mutant.allBut().isEmpty()) {
                         confirm(mutant, spec, params, p -> v.edit().apply(ScriptContexts.retarget(julcContext, julc.policy(), p),
                                 RawContexts.renaming(julc.policy(), p)), vector);
@@ -223,19 +261,19 @@ public final class AikenLegs {
                 }
                 continue;
             }
-            EvalResult j = ValidatorTest.evaluate(julc.program(), jc), a = ValidatorTest.evaluate(aiken, ac);
-            RAW_BASELINE.put(key, new boolean[]{j.isSuccess(), a.isSuccess()});
+            RawBase b = rawBase(key, () -> ValidatorTest.evaluate(julc.program(), jc), () -> ValidatorTest.evaluate(aiken, ac), false);
             int[] t = RAW_TALLY.computeIfAbsent(contract + "\t" + v.list(), k -> new int[4]);
             synchronized (t) {
                 t[0]++;
-                if (j.isSuccess() == a.isSuccess()) t[1]++;
-                else t[a.isSuccess() ? 2 : 3]++;
+                if (b.julc() == b.aiken()) t[1]++;
+                else t[b.aiken() ? 2 : 3]++;
             }
-            if (a.isSuccess() && !j.isSuccess()) {
-                RAW_PROBLEMS.add(vector + ": the Aiken validator ACCEPTS what the JuLC validator refuses (JuLC traces " + j.traces() + ")");
-            } else if (!a.isSuccess() && j.isSuccess()) {
+            rawCoverage(contract, arm, v.list());
+            if (b.aiken() && !b.julc()) {
+                RAW_PROBLEMS.add(vector + ": the Aiken validator ACCEPTS what the JuLC validator refuses (JuLC traces " + b.julcTraces() + ")");
+            } else if (!b.aiken() && b.julc()) {
                 String c = refuseMoreClass(v, julcContext);
-                if (c == null) RAW_PROBLEMS.add(vector + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + a.traces() + ")");
+                if (c == null) RAW_PROBLEMS.add(vector + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + b.aikenTraces() + ")");
                 else RAW_REFUSE_MORE.add(vector + " (" + c + ")");
             }
         }
