@@ -827,14 +827,14 @@ final class AikenEmitter {
             case Ir.Neg x -> anyFails(children(e));
             case Ir.Not x -> anyFails(children(e));
             case Ir.Compare x -> anyFails(children(e));
-            // M2c: records holding a Value compare their values made canonical (from_wire can fail).
-            case Ir.Equals x -> holdsValue(x.operand()) || anyFails(children(e));
+            // M2c: records holding a Value compare their values made canonical (from_wire can fail); C9: ledger values.
+            case Ir.Equals x -> eqFails(x.operand()) || anyFails(children(e));
             case Ir.Logic x -> anyFails(children(e));
             case Ir.Cond x -> anyFails(children(e));
             case Ir.Coalesce x -> anyFails(children(e));
             case Ir.ListProp x -> anyFails(children(e));
             case Ir.Concat x -> anyFails(children(e));
-            case Ir.Contains x -> holdsValue(x.elem()) || anyFails(children(e));
+            case Ir.Contains x -> eqFails(x.elem()) || anyFails(children(e));
             case Ir.Range x -> anyFails(children(e));
             case Ir.BlockValue b -> mayFail(b.block());
             case Ir.IfValue i -> {
@@ -866,6 +866,32 @@ final class AikenEmitter {
     }
 
     /**
+     * Review C9 on #243: a program with a certify, vote or propose handler may read ledger values the validator binds
+     * with {@code let}. Credentials and addresses compare as AddressAdapter compares them in every program ({@link
+     * #structural}, #236); such a program also compares an Option, and anything holding one, by its index only
+     * ({@code j__ledger.is_present}/{@code is_empty}: Optional.isPresent/isEmpty), a record or a variant field by field,
+     * never as whole data. Its credential and option comparisons can fail (an unknown index), so they are forced. Every
+     * other program compares decoded options, where both readings agree, and keeps its output.
+     */
+    private final boolean ledgerReads;
+
+    boolean mirrors(Ty t) {
+        return ledgerReads && mirrors(t, new HashSet<>());
+    }
+
+    private boolean mirrors(Ty t, Set<String> seen) {
+        return switch (t) {
+            case Ty.Ledger l -> l.equals(Ty.CREDENTIAL) || l.equals(Ty.ADDRESS);
+            case Ty.OptT o -> true;
+            case Ty.ListT l -> mirrors(l.elem(), seen);
+            case Ty.MapT m -> mirrors(m.val(), seen);
+            case Ty.Rec r -> seen.add(r.name()) && components(r.name()).stream().anyMatch(x -> mirrors(x, seen));
+            case Ty.EnumT e -> seen.add(e.name()) && components(e.name()).stream().anyMatch(x -> mirrors(x, seen));
+            default -> false;
+        };
+    }
+
+    /**
      * Whether equality of {@code t} needs the generated structural comparison instead of {@code ==} on the data: it holds a
      * Value (compared as values, D6) or a credential or an address (compared as JuLC's {@code AddressAdapter} compares them,
      * with tag dispatch: {@code jaddr.same_credential}, {@code jaddr.same_address}; #236, the author's address helpers).
@@ -887,35 +913,16 @@ final class AikenEmitter {
     }
 
     /**
-     * Review C9 on #243: a program with a certify, vote or propose handler reads ledger values the validator binds with
-     * {@code let}, which no decode walked, so a credential or an option there may carry a field more or another index. Its
-     * equalities on a Credential or an Option, and on anything holding one, read as JuLC's do: a credential by
-     * {@code jaddr.same_credential} (each constructor, then the first field's bytes: AddressAdapter.sameCredential), an
-     * option by its index only ({@code j__ledger.is_present}/{@code is_empty}: Optional.isPresent/isEmpty), a record or a
-     * variant field by field, never as whole data. Every other program compares decoded values, where both readings
-     * agree, and keeps its output.
+     * Whether {@code t}'s equality is a helper, not {@code ==}: a Value inside, a credential or an address ({@link
+     * #structural}), or, in a program with ledger reads, an option ({@link #mirrors}).
      */
-    private final boolean ledgerReads;
-
-    boolean mirrors(Ty t) {
-        return ledgerReads && mirrors(t, new HashSet<>());
-    }
-
-    private boolean mirrors(Ty t, Set<String> seen) {
-        return switch (t) {
-            case Ty.Ledger l -> l.equals(Ty.CREDENTIAL);
-            case Ty.OptT o -> true;
-            case Ty.ListT l -> mirrors(l.elem(), seen);
-            case Ty.MapT m -> mirrors(m.val(), seen);
-            case Ty.Rec r -> seen.add(r.name()) && components(r.name()).stream().anyMatch(x -> mirrors(x, seen));
-            case Ty.EnumT e -> seen.add(e.name()) && components(e.name()).stream().anyMatch(x -> mirrors(x, seen));
-            default -> false;
-        };
-    }
-
-    /** Whether {@code t}'s equality is a helper (a Value inside, a credential or an address (#236), or JuLC's reading of a ledger value (C9)), not {@code ==}. */
     private boolean helperEq(Ty t) {
         return !t.equals(Ty.VALUE) && (structural(t) || mirrors(t));
+    }
+
+    /** Whether {@code t}'s equality can fail: a Value made canonical, or a ledger value nothing decoded (C9). */
+    private boolean eqFails(Ty t) {
+        return holdsValue(t) || mirrors(t);
     }
 
     private boolean holdsValue(Ty t, Set<String> seen) {
@@ -2123,11 +2130,11 @@ final class AikenEmitter {
             case Ir.Equals x -> {
                 String l = ex(x.left(), s), r = ex(x.right(), s);
                 // M2c: a record holding a Value compares its values made canonical (D6; JavaEmitter's elemEq), which can fail.
-                // #236: a credential or an address (or a type holding one) compares as AddressAdapter compares it.
-                // C9: a credential or an option as JuLC reads it, in a program with ledger reads (it can fail too).
+                // #236: a credential or an address (or a type holding one) compares as AddressAdapter compares it; C9: in a
+                // program with ledger reads, an option by its index (both can fail there).
                 if (helperEq(x.operand())) {
                     String eq = elemEq(x.operand(), l, r);
-                    yield strict(s, x.negate() ? "!" + eq : eq, holdsValue(x.operand()) || mirrors(x.operand()), want);
+                    yield strict(s, x.negate() ? "!" + eq : eq, eqFails(x.operand()), want);
                 }
                 yield paren(x.left(), l) + (x.negate() ? " != " : " == ") + paren(x.right(), r);
             }
@@ -2183,7 +2190,7 @@ final class AikenEmitter {
                 String l = ex(c.list(), s), v = ex(c.value(), s);
                 if (structural(c.elem()) || mirrors(c.elem())) {
                     String x = fresh("x");
-                    yield strict(s, q("list.any") + "(" + l + ", fn(" + x + ") { " + elemEq(c.elem(), x, v) + " })", holdsValue(c.elem()), want);
+                    yield strict(s, q("list.any") + "(" + l + ", fn(" + x + ") { " + elemEq(c.elem(), x, v) + " })", eqFails(c.elem()), want);
                 }
                 yield q("list.has") + "(" + l + ", " + v + ")";
             }
@@ -2666,8 +2673,8 @@ final class AikenEmitter {
             default -> throw new IllegalStateException("no equality helper for " + Ty.show(t));
         };
         String how = holdsValue(t) ? "a Value field compared as values made canonical"
-                : mirrors(t) ? "a credential or an option read as JuLC reads it (review C9 on #243)"
-                : "a credential or an address compared as AddressAdapter compares it";
+                : structural(t) ? "a credential or an address compared as AddressAdapter compares it"
+                : "an option read by its index, as JuLC reads it (review C9 on #243)";
         helpers.put(h, "/// (generated) Equality of " + Ty.show(t) + " values (ADR-0018 D6): " + how + ".\nfn "
                 + h + "(a: " + ty(t) + ", b: " + ty(t) + ") -> Bool {\n  " + body + "\n}\n\n");
         return h;

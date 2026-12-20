@@ -74,29 +74,15 @@ class AikenPurposesEvaluationTest {
     @AfterAll
     static void noSurvivingMutant() throws Exception {
         var listed = new java.util.HashSet<>(java.util.Set.of(
-                // DEAD (F24): a state over maxDatumBytes needs ctx.received >= 2^127, where the create's exact value
-                // (insertCoin) fails first, untraced in both (boundary: create_andBurn_eachCheckAlone); group below.
-                "mint:CreateInstance: ok__6",
                 // DEAD-tautology (a contract constant; JuLC computes the same): collect returns Sends.none() for 0 (the
                 // empty value on both sides) and Sends.of(payee, lovelace(amount)) otherwise, whose total is
                 // lovelace(amount) (boundary: withdraw_toThePayee_isAccepted's zero withdrawal).
                 "purpose:WITHDRAW: ok__4"));
         AikenMutants.assertNoSurvivor(built, "Staked", true, AikenMutants.vectors(aiken), p -> true, listed);
-        // datumFits' group (DEAD, F24): with the create's value computed without ctx.received (so it never fails), a state
-        // over maxDatumBytes whose output holds min ADA is accepted; the validator refuses it (insertCoin).
-        AikenMutants.assertGroupKilled(built, "Staked", true, AikenMutants.vectors(aiken),
-                java.util.Set.of("mint:CreateInstance: ok__6"),
-                src -> src.replace("value.insert_coin_unchecked(policy, id, 1, value.lovelace(min_ada + ctx.received))",
-                        "value.insert_coin_unchecked(policy, id, 1, value.lovelace(min_ada))"));
-        // F33: the contract code mutated, member by member. open's state made large for a small payment: refused by
-        // datumFits, accepted without it; collect leaving a lovelace unallocated: refused by allocated, accepted without it.
+        // The create's datumFits is one conjunct with the datum's equality since #238 r9 (C29: JuLC's one datumOk local),
+        // killed alone by any wrong datum; its size half is no separate mutation point (it was DEAD, F24).
+        // F33: the contract code mutated: collect leaving a lovelace unallocated is refused by allocated, accepted without it.
         String lib = "lib/t/aiken/staked/transitions.ak";
-        BigInteger q = BigInteger.ONE.shiftLeft(4800);
-        TxOut small = new TxOut(stakedAddress(), Value.lovelace(BigInteger.valueOf(minAda)).merge(thread(1)),
-                new OutputDatum.OutputDatumInline(PlutusData.constr(0, PlutusData.integer(q))), Optional.empty());
-        AikenMutants.assertMaskBroken(built, "Staked", true, java.util.Set.of("mint:CreateInstance: ok__6"),
-                lib, AikenMutants.inFn("open", "State { deposits: ctx.received }", "State { deposits: ctx.received + " + q + " }"),
-                List.of(new AikenMutants.Vector(PARAMS, createWith(true, thread(1), small, K1, ctxOf(K1, 0, 0, false)))));
         AikenMutants.assertMaskBroken(built, "Staked", true, java.util.Set.of("purpose:WITHDRAW: ok__4"),
                 lib, AikenMutants.inFn("collect", "value: value.lovelace(amount)", "value: value.lovelace(amount - 1)"),
                 List.of(new AikenMutants.Vector(PARAMS, withdrawal(rewards(74, REWARDS), REWARDS, true, paid(PAYEE, REWARDS - 1),

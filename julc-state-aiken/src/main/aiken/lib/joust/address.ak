@@ -121,7 +121,8 @@ pub fn same_credential(a: Credential, b: Credential) -> Bool {
   same_credential_data(a, b)
 }
 
-/// `same_credential` over the credentials' data (the emitter's purpose handlers compare ledger values with it).
+/// `same_credential` over the credentials' data: also the reading of a purpose handler's ledger values (review C9 on
+/// #243), which the validator binds without a decode.
 pub fn same_credential_data(a: Data, b: Data) -> Bool {
   let Pair(ta, fa) = builtin.un_constr_data(a)
   if ta == 0 || ta == 1 {
@@ -461,6 +462,30 @@ test a_pointer_fails_decoding() fail {
   address_from_data(a, @"k") == wallet(k28) || True
 }
 
+test same_credential_reads_the_tag_and_the_first_field_only() {
+  let key: Data = builtin.constr_data(0, [builtin.b_data(#"0a")])
+  let extra: Data = builtin.constr_data(
+    0,
+    [builtin.b_data(#"0a"), builtin.i_data(0)],
+  )
+  let script: Data = builtin.constr_data(1, [builtin.b_data(#"0a")])
+  and {
+    same_credential(VerificationKey(#"0a"), VerificationKey(#"0a")),
+    !same_credential(VerificationKey(#"0a"), Script(#"0a")),
+    !same_credential(Script(#"0a"), Script(#"0b")),
+    same_credential_data(extra, key),
+    same_credential_data(key, extra),
+    !same_credential_data(extra, script),
+  }
+}
+
+test same_credential_fails_on_an_unknown_constructor() fail {
+  same_credential_data(
+    builtin.constr_data(2, [builtin.b_data(#"0a")]),
+    builtin.constr_data(0, [builtin.b_data(#"0a")]),
+  ) || True
+}
+
 // #236 (the author's address helpers): the reads on raw data, as JuLC's switches read it (AddressParityTest compares
 // every helper with AddressAdapter compiled by JuLC). Before, a two-way `when` took any tag but 0 for a script and
 // decoded only the hashes a clause bound, and equality compared the data.
@@ -650,29 +675,5 @@ test same_address_fails_on_another_staking_constructor() fail {
       cred(0, [hash_d()]),
       builtin.constr_data(0, [builtin.constr_data(2, [cred(0, [hash_d()])])]),
     ),
-  ) || True
-}
-
-test same_credential_reads_the_tag_and_the_first_field_only() {
-  let key: Data = builtin.constr_data(0, [builtin.b_data(#"0a")])
-  let extra: Data = builtin.constr_data(
-    0,
-    [builtin.b_data(#"0a"), builtin.i_data(0)],
-  )
-  let script: Data = builtin.constr_data(1, [builtin.b_data(#"0a")])
-  and {
-    same_credential(VerificationKey(#"0a"), VerificationKey(#"0a")),
-    !same_credential(VerificationKey(#"0a"), Script(#"0a")),
-    !same_credential(Script(#"0a"), Script(#"0b")),
-    same_credential_data(extra, key),
-    same_credential_data(key, extra),
-    !same_credential_data(extra, script),
-  }
-}
-
-test same_credential_fails_on_an_unknown_constructor() fail {
-  same_credential_data(
-    builtin.constr_data(2, [builtin.b_data(#"0a")]),
-    builtin.constr_data(0, [builtin.b_data(#"0a")]),
   ) || True
 }

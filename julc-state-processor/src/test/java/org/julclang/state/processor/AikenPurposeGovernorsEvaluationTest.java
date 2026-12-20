@@ -61,23 +61,15 @@ class AikenPurposeGovernorsEvaluationTest {
     @AfterAll
     static void noSurvivingMutant() throws Exception {
         AikenMutants.assertNoSurvivor(built, "Rewarder", true, AikenMutants.vectors(aiken), p -> true, java.util.Set.of(
-                // DEAD-tautology (contract constants; JuLC computes the same): open(cfg) returns State(0) whatever its
-                // params, a 3-byte datum, so datumFits holds (boundary: the accepted create).
-                "mint:CreateInstance: ok__5",
                 // collect returns Sends.of(payee, lovelace(amount)), whose total is lovelace(amount) for every amount
                 // (boundary: withdraw_markerAmountAndSends_eachAlone's amounts 0 and -1, refused alike elsewhere).
                 "purpose:WITHDRAW: ok__5",
                 // vote returns true for every vote, so `all` holds whenever the votes are read (boundary: the accepted votes).
                 "purpose:VOTE: ok__3"));
-        // F33: each is contract-masked; the contract code mutated, member by member.
+        // F33: each is contract-masked; the contract code mutated, member by member. The create's datumFits is one
+        // conjunct with the datum's equality since #238 r9 (C29: JuLC's one datumOk local), killed alone by any wrong
+        // datum; its size half is no separate mutation point.
         String lib = "lib/t/aiken/rewarder/transitions.ak";
-        java.math.BigInteger q = java.math.BigInteger.ONE.shiftLeft(4800);
-        TxOut big = new TxOut(new Address(script(SCRIPT), Optional.empty()), Value.lovelace(BigInteger.valueOf(minAda))
-                .merge(AikenOwnedEvaluationTest.token(SCRIPT, ID, 1)), new OutputDatum.OutputDatumInline(PlutusData.constr(0, PlutusData.integer(q))),
-                Optional.empty());
-        AikenMutants.assertMaskBroken(built, "Rewarder", true, java.util.Set.of("mint:CreateInstance: ok__5"),
-                lib, AikenMutants.inFn("open", "State { n: 0 }", "State { n: " + q + " }"),
-                List.of(new AikenMutants.Vector(KEY, create(big, true, AikenOwnedEvaluationTest.token(SCRIPT, ID, 1)))));
         AikenMutants.assertMaskBroken(built, "Rewarder", true, java.util.Set.of("purpose:WITHDRAW: ok__5"),
                 lib, AikenMutants.inFn("collect", "value: value.lovelace(amount),", "value: value.lovelace(amount - 1),"), AikenMutants.vectors(aiken));
         // vote's answer has no reader but the check: the pair alone (Staked kills the same generated check alone).

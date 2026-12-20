@@ -130,7 +130,7 @@ fn j__int(d: Data) -> Int {
   }
 }
 
-/// (generated) Equality of Option<Hash> values (ADR-0018 D6): a credential or an option read as JuLC reads it (review C9 on #243).
+/// (generated) Equality of Option<Hash> values (ADR-0018 D6): an option read by its index, as JuLC reads it (review C9 on #243).
 fn eq__opt__key(a: Option<ByteArray>, b: Option<ByteArray>) -> Bool {
   if j__ledger.is_present(a) {
     if j__ledger.is_present(b) {
