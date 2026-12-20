@@ -132,25 +132,30 @@ def check_five_way(root):
         s = suites(os.path.join(root, 'julc-state-toolchain/build/test-results/test'))
     except ValueError as e:
         return [str(e)], "five-way: ambiguous reports"
+    # By fully qualified name only, and no other suite of the same simple name (#242 review C17: a report of another
+    # package must neither stand in for the expected one nor hide its failure).
     by_simple = {}
-    for name, r in s.items():
-        if simple(name) in FIVE_WAY_NEED:
-            by_simple[simple(name)] = r
     problems = []
     for c in sorted(FIVE_WAY_NEED):
-        r = by_simple.get(c)
+        fq = 'org.julclang.state.toolchain.' + c
+        others = sorted(n for n in s if simple(n) == c and n != fq)
+        if others:
+            problems.append(f"{c}: other suites of the same name were reported too ({', '.join(others)})")
+        r = s.get(fq)
         if r is None:
-            problems.append(f"{c} did not run")
+            problems.append(f"{c} did not run ({fq})")
             continue
+        by_simple[c] = r
         tests, failed, skipped, _ = r
         if tests == 0 or failed or skipped:
             problems.append(f"{c}: {tests} tests, {failed} failed, {len(skipped)} skipped")
     out = by_simple.get('FiveWayFuzzTest', (0, 0, [], ''))[3]
     lines = FIVE_WAY.findall(out)
-    if len(lines) != 1:
-        problems.append("the five-way Aiken summary is " + ("malformed or truncated" if FIVE_WAY_START.search(out) else "missing")
-                        + ("" if len(lines) <= 1 else f" ({len(lines)} summaries)"))
-        return problems, "five-way: no summary"
+    starts = len(FIVE_WAY_START.findall(out))
+    if len(lines) != 1 or starts != 1:
+        problems.append("the five-way Aiken summary is " + ("missing" if starts == 0 else "malformed or truncated" if not lines
+                        else f"ambiguous ({starts} summaries, {len(lines)} complete)"))
+        return problems, "five-way: no single summary"
     required, off, programs, gate, backend, contexts, accepted, refused, vectors, violations, mismatches = lines[0]
     programs, gate, backend, contexts, accepted, refused, vectors, violations, mismatches = (
         int(x) for x in (programs, gate, backend, contexts, accepted, refused, vectors, violations, mismatches))

@@ -230,7 +230,8 @@ final class GeneratedContracts {
             return null;
         }
         String program = aikenProgram(p);
-        AikenToolchain.Built built = AikenToolchain.build(p.files(), Map.of());
+        // Generated programs have no committed ABI manifest: generation only (AikenToolchain.buildGeneratedForTests).
+        AikenToolchain.Built built = AikenToolchain.buildGeneratedForTests(p.files(), Map.of());
         if (!built.ok()) {
             var errors = built.result().diagnostics().stream().filter(d -> d.severity() == Toolchain.Severity.ERROR).toList();
             boolean refusals = !errors.isEmpty() && errors.stream().allMatch(d -> "JSC1400".equals(d.code()) || "JSC1402".equals(d.code()));

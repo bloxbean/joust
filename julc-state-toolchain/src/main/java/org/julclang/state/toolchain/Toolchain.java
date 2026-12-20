@@ -162,6 +162,14 @@ public final class Toolchain {
 
         @Override
         public java.util.Optional<JoustGenerators.Generated> generate(AttributedEnvironment env, TypeElement type, JoustGenerators.Options options) {
+            // ADR-0026 I7 (reviews C11/R14 on #242): a contract lowered for Aiken (its Java carries the marker) never builds
+            // with JuLC, under the default as under onchain = julc: the processor's rule, read through the backend-neutral
+            // OnchainMarker so that the Web Image reaches no Aiken class.
+            String refusal = org.julclang.state.processor.OnchainMarker.julcRefusal(env.docComment(type), type.getQualifiedName().toString());
+            if (refusal != null) {
+                env.report(env.diagnostic(Severity.ERROR, refusal, type, "joust", org.julclang.state.processor.OnchainMarker.BINDING));
+                return java.util.Optional.empty();
+            }
             return JoustGenerators.generate(env, type, options);
         }
 

@@ -262,7 +262,18 @@ def checkWasmUnreachable = tasks.register('checkWasmUnreachable') {
         assert covered('java.lang.ProcessBuilder$Redirect')
         assert !covered('org.julclang.state.toolchain.Toolchain')
         assert !matches('org.julclang.state.toolchain.AikenToolchain', 'org.julclang.state.toolchain.AikenToolchain$Built')
-        def process = ~/java\/lang\/ProcessBuilder(?![A-Za-z0-9_])|java\/lang\/Runtime(?![A-Za-z0-9_$])[\s\S]*\bexec\b/
+        // A class runs a process when its constant pool names ProcessBuilder, or names Runtime and a member exec, in either
+        // order (review R12 on #242: javac may write exec before java/lang/Runtime).
+        def processBuilder = ~/java\/lang\/ProcessBuilder(?![A-Za-z0-9_])/
+        def runtime = ~/java\/lang\/Runtime(?![A-Za-z0-9_$])/
+        def exec = ~/(?<![A-Za-z0-9_$])exec(?![A-Za-z0-9_$])/
+        def runsProcess = { String text -> (text =~ processBuilder).find() || ((text =~ runtime).find() && (text =~ exec).find()) }
+        assert runsProcess('\u0001\u0000\u0004exec\u0001\u0000\u0011java/lang/Runtime\u0007')
+        assert runsProcess('\u0001\u0000\u0011java/lang/Runtime\u0001\u0000\u0004exec\u000c')
+        assert runsProcess('\u0001\u0000\u0018java/lang/ProcessBuilder\u0007')
+        assert !runsProcess('\u0001\u0000\u0011java/lang/Runtime\u0001\u0000\u000agetRuntime\u000c')
+        assert !runsProcess('\u0001\u0000\u001ajava/lang/RuntimeException\u0001\u0000\u0004exec\u000c')
+        assert !runsProcess('\u0001\u0000\u0011java/lang/Runtime\u0001\u0000\u0008executor\u000c')
         def seen = 0
         def problems = []
         dirs.files.findAll { it.isDirectory() }.each { root ->
@@ -271,7 +282,7 @@ def checkWasmUnreachable = tasks.register('checkWasmUnreachable') {
                 seen++
                 String name = root.toPath().relativize(f.toPath()).toString().replace(File.separatorChar, (char) '.').replaceAll(/\.class$/, '')
                 boolean aiken = name.contains('Aiken') || name.startsWith('org.julclang.state.aiken.')
-                boolean runs = (f.getText('ISO-8859-1') =~ process).find()
+                boolean runs = runsProcess(f.getText('ISO-8859-1'))
                 if ((aiken || runs) && !covered(name)) problems << "${name}${runs ? ' (runs a process)' : ''}"
             }
         }

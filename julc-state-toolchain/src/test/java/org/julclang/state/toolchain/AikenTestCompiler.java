@@ -22,7 +22,12 @@ final class AikenTestCompiler {
     private static String missing;
 
     static synchronized AikenCompiler find() {
-        if (found != null || missing != null) return found;
+        if (found != null) return found;
+        // Review R11 on #242: under required, every call fails, never only the first (a later test would skip).
+        if (missing != null) {
+            if (REQUIRED) fail("the pinned Aiken compiler is required (joust.aiken.required=true): " + missing);
+            return null;
+        }
         String explicit = System.getProperty("joust.aiken");
         AikenException why;
         try {

@@ -37,26 +37,17 @@ public final class AikenContracts {
     private AikenContracts() {
     }
 
-    /**
-     * The words before the binding's SHA-256 in a marked contract's Javadoc: julc-state-dsl's {@code JscV2.AIKEN_MARKER}
-     * (the processor does not depend on the dsl; {@code AikenBackendTest} keeps the two equal).
-     */
-    public static final String AIKEN_MARKER = "Built with the Aiken on-chain backend (ADR-0026 D3a), binding sha256:";
+    /** The marker ({@link OnchainMarker#AIKEN_MARKER}, backend-neutral so that the engine's JuLC build reads it too). */
+    public static final String AIKEN_MARKER = OnchainMarker.AIKEN_MARKER;
 
-    /**
-     * The provenance line julc-state-dsl writes into a generated contract's Javadoc ({@code GENERATED from X.jsc by
-     * julc-state-dsl}): a contract generated from a {@code .jsc} file.
-     */
-    private static final java.util.regex.Pattern DSL_PROVENANCE = java.util.regex.Pattern.compile("GENERATED from \\S+\\.jsc by julc-state-dsl");
-
-    /** Whether the Javadoc {@code doc} carries the Aiken marker (its value may still be malformed). */
+    /** Whether the Javadoc {@code doc} carries the Aiken marker ({@link OnchainMarker#marked}). */
     public static boolean marked(String doc) {
-        return doc != null && doc.contains(AIKEN_MARKER);
+        return OnchainMarker.marked(doc);
     }
 
-    /** Whether the Javadoc {@code doc} says julc-state-dsl generated the contract from a {@code .jsc} file. */
+    /** Whether julc-state-dsl generated the contract from a {@code .jsc} file ({@link OnchainMarker#dslGenerated}). */
     public static boolean dslGenerated(String doc) {
-        return doc != null && DSL_PROVENANCE.matcher(doc).find();
+        return OnchainMarker.dslGenerated(doc);
     }
 
     /**
@@ -109,17 +100,87 @@ public final class AikenContracts {
     }
 
     /**
+     * A binding proven to belong to one attributed contract (review C13 on #242): its bytes are the ones whose SHA-256 the
+     * contract's own Aiken marker carries, and it names that contract. Only {@link #verifyBinding} makes one, so the
+     * shared steps ({@link #generate}, {@link #prepare}) cannot be given a binding (and its matching modules) of another
+     * version of the contract's Java.
+     */
+    public static final class VerifiedBinding {
+        private final AikenBindingReader.Binding binding;
+        private final String fqcn;
+        private final String sha256;
+
+        private VerifiedBinding(AikenBindingReader.Binding binding, String fqcn, String sha256) {
+            this.binding = binding;
+            this.fqcn = fqcn;
+            this.sha256 = sha256;
+        }
+
+        public AikenBindingReader.Binding binding() {
+            return binding;
+        }
+
+        /** The contract it was verified against. */
+        public String fqcn() {
+            return fqcn;
+        }
+
+        /** The SHA-256 of its bytes, which the contract's marker carries. */
+        public String sha256() {
+            return sha256;
+        }
+    }
+
+    /**
+     * Verifies {@code bytes} (a binding file, read from {@code where}) against {@code type}'s own Javadoc, as javac (or the
+     * host's {@link OnchainMarker.DocSource}) gives it: the contract carries the Aiken marker, the marker's SHA-256 is that
+     * of {@code bytes}, and the binding names the contract (the processor's check, now in the shared steps; review C13 on
+     * #242). JSC1405 otherwise.
+     */
+    public static VerifiedBinding verifyBinding(ProcessingEnvironment env, TypeElement type, byte[] bytes, String where) {
+        String fqcn = type.getQualifiedName().toString();
+        String doc = OnchainMarker.docComment(env, type);
+        if (!OnchainMarker.marked(doc)) {
+            throw new AikenException(AikenBackend.BINDING, fqcn + " carries no Aiken marker: a binding (" + where + ") is for a contract"
+                    + " lowered for the Aiken backend only");
+        }
+        String sha = OnchainMarker.markerSha256(doc);
+        if (!sha.matches("[0-9a-f]{64}")) {
+            throw new AikenException(AikenBackend.BINDING, "the Aiken marker of " + fqcn + " carries no binding SHA-256 (\"" + sha + "\")");
+        }
+        if (bytes == null) {
+            throw new AikenException(AikenBackend.BINDING, "no binding file for " + fqcn + " (" + where + "); run generateJsc with onchain = aiken");
+        }
+        AikenBindingReader.Binding b = binding(bytes, sha, fqcn, where);
+        if (!fqcn.equals(b.contract())) {
+            throw new AikenException(AikenBackend.BINDING, "the binding file " + where + " is for " + b.contract() + ", not " + fqcn);
+        }
+        return new VerifiedBinding(b, fqcn, sha);
+    }
+
+    /** Refuses (JSC1405) a verified binding that is not {@code type}'s as its Javadoc is now. */
+    private static void checkVerified(VerifiedBinding vb, ProcessingEnvironment env, TypeElement type) {
+        String fqcn = type.getQualifiedName().toString();
+        if (vb == null) throw new AikenException(AikenBackend.BINDING, "no binding for " + fqcn + "; run generateJsc with onchain = aiken");
+        if (!vb.fqcn().equals(fqcn) || !vb.sha256().equals(OnchainMarker.markerSha256(OnchainMarker.docComment(env, type)))) {
+            throw new AikenException(AikenBackend.BINDING, "the binding of " + vb.fqcn() + " (sha256 " + vb.sha256() + ") is not the one " + fqcn
+                    + "'s Aiken marker names; regenerate");
+        }
+    }
+
+    /**
      * Reads {@code type} (a contract whose generated Java carries the Aiken marker) and prepares it: the holder, client and
      * description ({@link JoustGenerators#generateAiken}), then {@link #prepare}. Empty when the reader reported errors.
      * Refusals are {@link AikenException}s (JSC1400, JSC1402, JSC1405); an {@link IllegalStateException} is an internal
-     * error.
+     * error. {@code binding} must be {@code type}'s ({@link #verifyBinding}), as its Javadoc is now.
      */
     public static Optional<Prepared> generate(ProcessingEnvironment env, TypeElement type, JoustGenerators.Options options,
-                                              AikenBindingReader.Binding binding, Map<String, byte[]> libFiles) {
+                                              VerifiedBinding binding, Map<String, byte[]> libFiles) {
+        checkVerified(binding, env, type);
         var ir = new ContractReader(env).read(type);
         if (ir.isEmpty()) return Optional.empty();
         var g = JoustGenerators.generateAiken(ir.get(), type, env, options);
-        return Optional.of(prepare(ir.get(), type, env.getElementUtils(), g, binding, libFiles, options.traces()));
+        return Optional.of(prepare(ir.get(), type, env, g, binding, libFiles, options.traces()));
     }
 
     /**
@@ -131,8 +192,11 @@ public final class AikenContracts {
      * be skipped by what a host passes (review C4/R4 on #242); a host that could not read the modules reports why and
      * never calls this.
      */
-    static Prepared prepare(ContractIR ir, TypeElement type, Elements elements, JoustGenerators.Generated g,
-                            AikenBindingReader.Binding binding, Map<String, byte[]> libFiles, boolean traces) {
+    static Prepared prepare(ContractIR ir, TypeElement type, ProcessingEnvironment env, JoustGenerators.Generated g,
+                            VerifiedBinding verified, Map<String, byte[]> libFiles, boolean traces) {
+        checkVerified(verified, env, type);
+        Elements elements = env.getElementUtils();
+        AikenBindingReader.Binding binding = verified.binding();
         // An unsupported feature is the user's diagnostic (JSC1400), before the binding is compared with the State IR.
         AikenValidatorGenerator.classify(ir);
         AikenBindingReader.verify(binding, ir);
@@ -445,7 +509,7 @@ public final class AikenContracts {
     }
 
     /** Parses a binding file's bytes, refusing (JSC1405) one that is not the binding {@code sha256} names. */
-    public static AikenBindingReader.Binding binding(byte[] bytes, String sha256, String fqcn, String where) {
+    private static AikenBindingReader.Binding binding(byte[] bytes, String sha256, String fqcn, String where) {
         String actual = AikenBindingReader.sha256(bytes);
         if (!actual.equals(sha256)) {
             throw new AikenException(AikenBackend.BINDING, "the binding file " + where + " (sha256 " + actual + ") is not the one the generated"

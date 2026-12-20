@@ -61,8 +61,11 @@ class AikenToolchainCorpusParityTest {
         for (String c : corpus) {
             files.put(PKG + c + ".jsc", Files.readString(EXAMPLES.resolve(c + ".jsc")));
             Files.copy(EXAMPLES.resolve(c + ".jsc"), src.resolve(c + ".jsc"));
-            // generateJsc checks each contract against its committed ABI manifest, as examples:dsl-aiken's sync copies them.
-            if (Files.exists(EXAMPLES.resolve(c + ".abi.json"))) Files.copy(EXAMPLES.resolve(c + ".abi.json"), src.resolve(c + ".abi.json"));
+            // Both paths get the committed ABI manifests (review C14 on #242): both check them.
+            if (Files.exists(EXAMPLES.resolve(c + ".abi.json"))) {
+                Files.copy(EXAMPLES.resolve(c + ".abi.json"), src.resolve(c + ".abi.json"));
+                files.put(PKG + c + ".abi.json", Files.readString(EXAMPLES.resolve(c + ".abi.json")));
+            }
         }
 
         // The processor path (Gradle's): generateJsc --onchain aiken, then compileJava with the Aiken options.

@@ -27,8 +27,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -56,8 +54,8 @@ import java.util.stream.Stream;
  */
 final class AikenBackend {
 
-    /** The marker ({@link AikenContracts#AIKEN_MARKER}: the rules on it are shared by both hosts). */
-    static final String AIKEN_MARKER = AikenContracts.AIKEN_MARKER;
+    /** The marker ({@link OnchainMarker#AIKEN_MARKER}: the rules on it are shared by every host). */
+    static final String AIKEN_MARKER = OnchainMarker.AIKEN_MARKER;
 
     /** A missing or stale binding file, a binding without a marker, a marked contract in a julc build. */
     static final String BINDING = "JSC1405";
@@ -68,7 +66,6 @@ final class AikenBackend {
     static final String OPT_WORK = "joust.aiken.work";
     static final Set<String> OPTIONS = Set.of(OPT_ONCHAIN, OPT_EMITTED, OPT_COMPILER, OPT_WORK);
 
-    private static final Pattern MARKER = Pattern.compile(Pattern.quote(AIKEN_MARKER) + "\\s*([0-9a-fA-F]*)");
 
     /** A contract to build in the last round: prepared ({@link AikenContracts#prepare}), and where to report. */
     private record Queued(AikenContracts.Prepared prepared, TypeElement origin) {}
@@ -111,14 +108,12 @@ final class AikenBackend {
 
     /** Whether {@code type}'s Javadoc carries the marker (its value may still be malformed: {@link #marker}). */
     boolean marked(TypeElement type) {
-        return AikenContracts.marked(env.getElementUtils().getDocComment(type));
+        return OnchainMarker.marked(env.getElementUtils().getDocComment(type));
     }
 
     /** The binding hash the marker of {@code type} carries ("" when it carries none). */
     String marker(TypeElement type) {
-        String doc = env.getElementUtils().getDocComment(type);
-        Matcher m = MARKER.matcher(doc);
-        return m.find() ? m.group(1).toLowerCase(Locale.ROOT) : "";
+        return OnchainMarker.markerSha256(env.getElementUtils().getDocComment(type));
     }
 
     /**
@@ -162,11 +157,11 @@ final class AikenBackend {
                     + " or set JOUST_AIKEN, and -A" + OPT_EMITTED + ")" : ""));
             ok = false;
         }
-        AikenBindingReader.Binding binding = null;
+        AikenContracts.VerifiedBinding binding = null;
         Map<String, byte[]> libs = null;
         try {
             binding = binding(ir, type);
-            libs = libFiles(binding);
+            libs = libFiles(binding.binding());
         } catch (AikenException e) {
             error(type, e.code(), message(e));
             ok = false;
@@ -176,7 +171,7 @@ final class AikenBackend {
         if (binding == null || libs == null) return false;
         AikenContracts.Prepared prepared;
         try {
-            prepared = AikenContracts.prepare(ir, type, env.getElementUtils(), generated, binding, libs, traces);
+            prepared = AikenContracts.prepare(ir, type, env, generated, binding, libs, traces);
         } catch (AikenException e) {
             error(type, e.code(), message(e));
             return false;
@@ -210,7 +205,7 @@ final class AikenBackend {
         return compiler;
     }
 
-    private AikenBindingReader.Binding binding(ContractIR ir, TypeElement type) {
+    private AikenContracts.VerifiedBinding binding(ContractIR ir, TypeElement type) {
         String sha = marker(type);
         if (!sha.matches("[0-9a-f]{64}")) {
             throw new AikenException(BINDING, "the Aiken marker of " + fqcn(ir) + " carries no binding SHA-256 (\"" + sha + "\")");
@@ -226,7 +221,8 @@ final class AikenBackend {
         } catch (IOException e) {
             throw new AikenException(BINDING, "no binding file for " + fqcn(ir) + " (" + file + "); run generateJsc with onchain = aiken");
         }
-        return AikenContracts.binding(bytes, sha, fqcn(ir), file.toString());
+        // The shared check (review C13 on #242): the bytes are the ones the contract's own marker names.
+        return AikenContracts.verifyBinding(env, type, bytes, file.toString());
     }
 
     /** The dsl-emitted modules of {@code b}, checked against the hashes the binding records. */

@@ -88,9 +88,9 @@ class AikenMutationTest {
             Map.entry(Pattern.compile(Pattern.quote("payout.paid: bytearray.length(p.to) == 28")),
                     "a payout's key is checked to be 28 bytes where it enters (Key at the redeemer and datum boundary, asKey), and"
                             + " on a ledger no output pays a key hash of another length, so received is 0 < owed for such a key"),
-            Map.entry(Pattern.compile(Pattern.quote("instance.id_of: quantity == 1 -> quantity >= 1")),
+            Map.entry(Pattern.compile(Pattern.quote("instance.id_of: snd_pair(t)) == 1 -> snd_pair(t)) >= 1")),
                     "the thread token is minted once, with quantity 1 (mints_exactly_one): no UTxO holds 2 of it on a ledger"),
-            Map.entry(Pattern.compile(Pattern.quote("instance.only_burns: q == -1 -> q < 0")),
+            Map.entry(Pattern.compile(Pattern.quote("instance.burns_one: snd_pair(t)) == -1 -> snd_pair(t)) < 0")),
                     "every token under the policy has a supply of 1 (mints_exactly_one), so the ledger lets a transaction burn"
                             + " -1 of it at most"),
             Map.entry(Pattern.compile(Pattern.quote("instance.unique_output_with: [output] -> [output, ..]")),
@@ -99,8 +99,8 @@ class AikenMutationTest {
                     "builtin.index_bytearray refuses the same indices: i < 0 or i >= the length (and a byte string on a ledger is"
                             + " far under 2^31 bytes, so i >= 2^31 is past its end); the guard only names the refusal, which the traced"
                             + " runs compare (I8), and Vectors' at() vectors take each refused index (-1, the length, 2^31)"),
-            Map.entry(Pattern.compile(Pattern.quote("instance.mints_exactly_one: ledger_tokens(mint, policy) == [Pair(id, 1)]"
-                    + " -> pairs.keys(ledger_tokens(mint, policy)) == [id]")),
+            Map.entry(Pattern.compile(Pattern.quote("instance.mints_exactly_one: ledger_tokens_data(mint, policy) == builtin.map_data(one)"
+                    + " -> list.map(builtin.un_map_data(ledger_tokens_data(mint, policy)), builtin.fst_pair) == [builtin.b_data(id)]")),
                     "the mint arm's unique_output_with and exact_value put exactly 1 of the id in the outputs, in one output; the id is"
                             + " blake2b of the seed the create spends, so no input holds it, and the ledger's balance (mint = outputs -"
                             + " inputs) leaves a quantity of 1 the only one a transaction can carry"),
@@ -396,8 +396,11 @@ class AikenMutationTest {
                 "context.verify: ctx.valid_to - ctx.valid_from <= max_validity_ms", "context.starts_at: range.lower_bound.is_inclusive",
                 "context.ends_at: !range.upper_bound.is_inclusive", "context.ends_at_or_before: to <= t",
                 "instance.continues: datum_fits(next, max_datum_bytes)", "instance.continues: lovelace >= min_ada",
-                "instance.only_burns: quantities != []", "payout.paid: received >= owed",
-                "payout.paid: owed = the sum of the key's payouts -> this payout", "payout.paid: o.datum == InlineDatum(tag)",
+                "instance.only_burns: tokens != []", "payout.paid: received >= owed",
+                "payout.paid: owed = the sum of the key's payouts -> this payout", "payout.paid: tagged_with(o, tag)",
+                // #238 r5: the credential and the datum read as JuLC reads them (a datum hash is no tag).
+                "payout.tagged_with: x == tag", "payout.tagged_with: builtin.length_of_bytearray(h) < 0",
+                "payout.pays_key: hash == key", "payout.pays_key: builtin.length_of_bytearray(hash) < 0",
                 "time.after: ctx.valid_from >= t", "time.before: ctx.valid_to <= t", "instance.exact_value: actual == wanted",
                 "instance.is_state_address: address == Address { payment_credential: Script(policy), stake_credential: None, }",
                 // #234 review C12: the adapters' refusal guards.
@@ -410,9 +413,10 @@ class AikenMutationTest {
                 "instance.datum_fits: <= max_datum_bytes -> < max_datum_bytes",
                 // r3 D14.
                 "context.verify: ctx.received >= 0 -> ctx.received >= -1",
-                "instance.seed_consumed: input.output_reference == seed -> input.output_reference.transaction_id == seed.transaction_id",
-                // da83b855 (#238 follow-up): the mint is read by key (ledger_tokens), as JuLC reads it.
-                "instance.mints_exactly_one: ledger_tokens(mint, policy) == [Pair(id, 1)] -> pairs.keys(ledger_tokens(mint, policy)) == [id]")) {
+                "instance.seed_consumed: o == s || found -> input.output_reference.transaction_id == seed.transaction_id || found",
+                // da83b855 (#238 follow-up), then #238 r5/r6: the mint is compared as data, as JuLC compares it.
+                "instance.mints_exactly_one: ledger_tokens_data(mint, policy) == builtin.map_data(one)"
+                        + " -> list.map(builtin.un_map_data(ledger_tokens_data(mint, policy)), builtin.fst_pair) == [builtin.b_data(id)]")) {
             assertTrue(ids.contains(id), "no support mutant " + id);
         }
     }
@@ -632,18 +636,18 @@ class AikenMutationTest {
             new String[]{"context", "verify", "ctx.received >= 0", "ctx.received > 0"},
             // #234 review D14.
             new String[]{"context", "verify", "ctx.received >= 0", "ctx.received >= -1"},
-            new String[]{"instance", "seed_consumed", "input.output_reference == seed",
-                    "input.output_reference.transaction_id == seed.transaction_id"},
-            new String[]{"instance", "mints_exactly_one", "ledger_tokens(mint, policy) == [Pair(id, 1)]",
-                    "pairs.keys(ledger_tokens(mint, policy)) == [id]"},
+            new String[]{"instance", "seed_consumed", "o == s || found",
+                    "input.output_reference.transaction_id == seed.transaction_id || found"},
+            new String[]{"instance", "mints_exactly_one", "ledger_tokens_data(mint, policy) == builtin.map_data(one)",
+                    "list.map(builtin.un_map_data(ledger_tokens_data(mint, policy)), builtin.fst_pair) == [builtin.b_data(id)]"},
             new String[]{"context", "starts_at_or_after", "from >= t", "from > t"},
             new String[]{"context", "ends_at_or_before", "to <= t", "to < t"},
             new String[]{"time", "after", "ctx.valid_from >= t", "ctx.valid_from > t"},
             new String[]{"time", "before", "ctx.valid_to <= t", "ctx.valid_to < t"},
             new String[]{"instance", "datum_fits", "<= max_datum_bytes", "< max_datum_bytes"},
             new String[]{"instance", "is_instance_token", "bytearray.length(id) == 32", "bytearray.length(id) >= 30"},
-            new String[]{"instance", "id_of", "quantity == 1", "quantity >= 1"},
-            new String[]{"instance", "only_burns", "q == -1", "q < 0"},
+            new String[]{"instance", "id_of", "snd_pair(t)) == 1", "snd_pair(t)) >= 1"},
+            new String[]{"instance", "burns_one", "snd_pair(t)) == -1", "snd_pair(t)) < 0"},
             new String[]{"instance", "unique_output_with", "[output]", "[output, ..]"});
     /** A guard line: {@code if <cond> {} or {@code } else if <cond> {}. */
     static final Pattern GUARD = Pattern.compile("^(\\s*(?:\\} else )?if )(.+)( \\{)$");

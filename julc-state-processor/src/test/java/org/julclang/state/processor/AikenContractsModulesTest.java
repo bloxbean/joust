@@ -29,16 +29,22 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class AikenContractsModulesTest {
 
-    /** The marked Counter2 fixture, its binding and its two modules, as generateJsc writes them. */
-    record Fixture(String java, AikenBindingReader.Binding binding, Map<String, byte[]> modules) {}
+    /** The marked Counter2 fixture: its Java, its binding (bytes and parsed) and its two modules, as generateJsc writes them. */
+    record Fixture(String java, byte[] bindingBytes, AikenBindingReader.Binding binding, Map<String, byte[]> modules) {}
 
     static Fixture fixture() throws Exception {
+        return fixture(s -> s, s -> s);
+    }
+
+    /** The fixture with its Java and its transitions module edited by {@code java} and {@code transitions} (consistently). */
+    static Fixture fixture(java.util.function.UnaryOperator<String> java, java.util.function.UnaryOperator<String> transitions) throws Exception {
         Path emitted = AikenTestSupport.tempDir("joust-aiken-modules-");
-        String java = AikenTestSupport.counter2(emitted);
-        var binding = AikenBindingReader.parse(Files.readAllBytes(emitted.resolve(AikenBindingReader.path("t.aiken.Counter2"))));
+        String text = java.apply(AikenTestSupport.fixture("counter2", emitted, b -> b, t -> t, transitions));
+        byte[] bytes = Files.readAllBytes(emitted.resolve(AikenBindingReader.path("t.aiken.Counter2")));
+        var binding = AikenBindingReader.parse(bytes);
         var modules = new TreeMap<String, byte[]>();
         for (String p : List.of(binding.typesPath(), binding.transitionsPath())) modules.put(p, Files.readAllBytes(emitted.resolve(p)));
-        return new Fixture(java, binding, modules);
+        return new Fixture(text, bytes, binding, modules);
     }
 
     /**
@@ -46,6 +52,12 @@ class AikenContractsModulesTest {
      * returns what each did: "ok" or the refusal's code and message.
      */
     static Map<String, String> generate(Fixture f, Map<String, Function<Map<String, byte[]>, Map<String, byte[]>>> maps) {
+        return generate(f.java(), f.bindingBytes(), f.modules(), maps);
+    }
+
+    /** As above, for {@code java} with the binding {@code bindingBytes} and the modules {@code modules}. */
+    static Map<String, String> generate(String java, byte[] bindingBytes, Map<String, byte[]> modules,
+                                        Map<String, Function<Map<String, byte[]>, Map<String, byte[]>>> maps) {
         var out = new LinkedHashMap<String, String>();
         var capture = new AbstractProcessor() {
             @Override
@@ -66,7 +78,8 @@ class AikenContractsModulesTest {
                         var options = JoustGenerators.Options.of(processingEnv);
                         maps.forEach((name, edit) -> {
                             try {
-                                var p = AikenContracts.generate(processingEnv, t, options, f.binding(), edit.apply(copy(f.modules())));
+                                var vb = AikenContracts.verifyBinding(processingEnv, t, bindingBytes, "binding.json");
+                                var p = AikenContracts.generate(processingEnv, t, options, vb, edit.apply(copy(modules)));
                                 out.put(name, p.isPresent() ? "ok" : "empty");
                             } catch (AikenException x) {
                                 out.put(name, x.code() + " " + x.getMessage());
@@ -77,7 +90,7 @@ class AikenContractsModulesTest {
                 return false;
             }
         };
-        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Counter2.java", f.java())), List.of("-proc:only"),
+        var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Counter2.java", java)), List.of("-proc:only"),
                 List.of(capture));
         assertTrue(r.success(), r.errors().toString());
         return out;
@@ -135,6 +148,32 @@ class AikenContractsModulesTest {
         assertTrue(got.get("a stale transitions module").contains("is not the one the binding"), got.get("a stale transitions module"));
     }
 
+    /**
+     * Review C13 on #242: the shared boundary proves the binding is the attributed contract's. Counter2 with another guard
+     * (its Java and its transitions module both changed, so its binding and marker change too) with the binding and modules
+     * of the original: refused (JSC1405), though the modules do belong to that binding. The original pair and the edited
+     * pair each prepare.
+     */
+    @Test
+    void generate_refusesTheBindingAndModulesOfAnotherVersionOfTheContract() throws Exception {
+        Fixture old = fixture();
+        Fixture edited = fixture(j -> j.replace("BigInteger.valueOf(0L)) > 0)", "BigInteger.valueOf(1000L)) > 0)"),
+                t -> t.replace("by > 0,", "by > 1000,"));
+        assertNotEquals(new String(old.bindingBytes(), StandardCharsets.UTF_8), new String(edited.bindingBytes(), StandardCharsets.UTF_8));
+        assertNotEquals(old.java(), edited.java());
+        Function<Map<String, byte[]>, Map<String, byte[]>> same = m -> m;
+        assertEquals("ok", generate(old, Map.of("own", same)).get("own"));
+        assertEquals("ok", generate(edited, Map.of("own", same)).get("own"));
+        String stale = generate(edited.java(), old.bindingBytes(), old.modules(), Map.of("stale", same)).get("stale");
+        assertTrue(stale.startsWith("JSC1405 ") && stale.contains("is not the one the generated Java of t.aiken.Counter2 was written with"), stale);
+        String newerJava = generate(old.java(), edited.bindingBytes(), edited.modules(), Map.of("newer", same)).get("newer");
+        assertTrue(newerJava.startsWith("JSC1405 "), newerJava);
+        // Unmarked Java has no binding at all.
+        String unmarked = generate(AikenTestSupport.marked(AikenTestSupport.resource("aiken/counter2/Counter2.java.txt"), null),
+                old.bindingBytes(), old.modules(), Map.of("unmarked", same)).get("unmarked");
+        assertTrue(unmarked.startsWith("JSC1405 ") && unmarked.contains("carries no Aiken marker"), unmarked);
+    }
+
     @Test
     void project_checksEachPreparedContractsModulesAgain() throws Exception {
         Fixture f = fixture();
@@ -155,7 +194,8 @@ class AikenContractsModulesTest {
                 for (TypeElement a : annotations) {
                     for (var e : round.getElementsAnnotatedWith(a)) {
                         if (e instanceof TypeElement t) {
-                            AikenContracts.generate(processingEnv, t, JoustGenerators.Options.of(processingEnv), f.binding(), f.modules())
+                            AikenContracts.generate(processingEnv, t, JoustGenerators.Options.of(processingEnv),
+                                    AikenContracts.verifyBinding(processingEnv, t, f.bindingBytes(), "binding.json"), f.modules())
                                     .ifPresent(prepared::add);
                         }
                     }

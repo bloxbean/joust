@@ -183,7 +183,9 @@ final class AikenLeg {
         if (fs.get(2) instanceof PlutusData.ConstrData si && si.tag() == 1 && si.fields().get(1) instanceof PlutusData.ConstrData some
                 && some.tag() == 0 && !some.fields().isEmpty()) {
             PlutusData ref = si.fields().get(0), datum = some.fields().get(0);
-            for (var w : variants(datum, DEPTH).entrySet()) vectors.put("spent datum" + w.getKey(), spent(context, ref, datum, w.getValue()));
+            var ws = variants(datum, DEPTH);
+            for (var w : ws.entrySet()) vectors.put("spent datum" + w.getKey(), spent(context, ref, datum, w.getValue()));
+            fieldCoverage(datum, ws.keySet());
         }
         // Each output's inline datum (TxOut Constr 0 [address, value, Constr 2 [d], script]) in the tx info's outputs (field 2).
         var info = (PlutusData.ConstrData) fs.get(0);
@@ -264,9 +266,10 @@ final class AikenLeg {
 
     /**
      * A value's ill-typed variants, by label ({@code ": <path> <variant>"}): the value of another kind; a constructor with
-     * a trailing field, of an unknown constructor, or short of its last field; a list with an item of another kind; and,
-     * {@code depth} levels down, the same in each of a constructor's first six fields, a list's first two items and a
-     * map's first two values (and each of those keys of another kind).
+     * a trailing field, of an unknown constructor, or short of its last field; a non-empty list with an item of another
+     * kind than its first (an empty list's element type is unknown here, and {@code [0]} may be of it: no vector; review
+     * C16 on #242); and, {@code depth} levels down, the same in every field of a constructor (the generated state's later
+     * fields too, C16), a list's first two items and a map's first two values (and each of those keys of another kind).
      */
     static Map<String, PlutusData> variants(PlutusData x, int depth) {
         var out = new java.util.LinkedHashMap<String, PlutusData>();
@@ -283,15 +286,17 @@ final class AikenLeg {
             out.accept(path + " of an unknown constructor", new PlutusData.ConstrData(c.tag() + 17, c.fields()));
             if (!c.fields().isEmpty()) out.accept(path + " short of its last field", new PlutusData.ConstrData(c.tag(), c.fields().subList(0, c.fields().size() - 1)));
             if (depth > 0) {
-                for (int i = 0; i < Math.min(6, c.fields().size()); i++) {
+                for (int i = 0; i < c.fields().size(); i++) {
                     int at = i;
                     variants(c.fields().get(i), depth - 1, path + "." + i, (k, v) -> out.accept(k, with(c, at, v)));
                 }
             }
         } else if (x instanceof PlutusData.ListData l) {
-            var more = new ArrayList<>(l.items());
-            more.add(l.items().isEmpty() ? PlutusData.integer(java.math.BigInteger.ZERO) : otherKind(l.items().get(0)));
-            out.accept(path + " with an item of another kind", new PlutusData.ListData(more));
+            if (!l.items().isEmpty()) {
+                var more = new ArrayList<>(l.items());
+                more.add(otherKind(l.items().get(0)));
+                out.accept(path + " with an item of another kind", new PlutusData.ListData(more));
+            }
             if (depth > 0) {
                 for (int i = 0; i < Math.min(2, l.items().size()); i++) {
                     int at = i;
@@ -316,6 +321,33 @@ final class AikenLeg {
                 out.accept(path + "{" + i + "} key of another kind", new PlutusData.MapData(es));
             }
         }
+    }
+
+    /**
+     * Per datum arity (the spent state's number of fields), the top-level fields the ill-typed vectors varied (review C16
+     * on #242): {@link FiveWayFuzzTest} requires every field of every arity seen to be varied.
+     */
+    static final Map<Integer, java.util.Set<Integer>> FIELDS_VARIED = new ConcurrentHashMap<>();
+
+    private static void fieldCoverage(PlutusData datum, java.util.Set<String> labels) {
+        if (!(datum instanceof PlutusData.ConstrData c)) return;
+        var varied = FIELDS_VARIED.computeIfAbsent(c.fields().size(), k -> ConcurrentHashMap.newKeySet());
+        var m = java.util.regex.Pattern.compile("^:\\.(\\d+)[ .\\[{]");
+        for (String l : labels) {
+            var x = m.matcher(l);
+            if (x.find()) varied.add(Integer.parseInt(x.group(1)));
+        }
+    }
+
+    /** The fields of {@link #FIELDS_VARIED} that no vector varied, by arity; empty when every field was. */
+    static Map<Integer, java.util.Set<Integer>> fieldsNotVaried() {
+        var out = new java.util.TreeMap<Integer, java.util.Set<Integer>>();
+        FIELDS_VARIED.forEach((arity, varied) -> {
+            var missing = new java.util.TreeSet<Integer>();
+            for (int i = 0; i < arity; i++) if (!varied.contains(i)) missing.add(i);
+            if (!missing.isEmpty()) out.put(arity, missing);
+        });
+        return out;
     }
 
     /** A params vector: its label, and the JuLC and the Aiken script applied to the same ill-typed params. */

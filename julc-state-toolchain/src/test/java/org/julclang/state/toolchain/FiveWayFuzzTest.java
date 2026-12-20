@@ -82,6 +82,7 @@ class FiveWayFuzzTest {
                 + "; mismatches " + AikenLeg.MISMATCHES.size());
         System.out.println("[five-way aiken] ill-typed vectors " + new java.util.TreeMap<>(AikenLeg.ILL_TYPED));
         new java.util.TreeMap<>(AikenLeg.ILL_TYPED_BY_PLACE).forEach((k, n) -> System.out.println("[five-way aiken]   " + k + ": " + n));
+        System.out.println("[five-way aiken] spent-datum fields varied by arity " + new java.util.TreeMap<>(AikenLeg.FIELDS_VARIED));
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
         // Under required, the leg must have run here (no silent skip): some program the gate admits, its contexts on both
         // validators, some of them accepted (review R8), and its ill-typed vectors.
@@ -90,6 +91,9 @@ class FiveWayFuzzTest {
             assertTrue(accepted > 0, "-Pjoust.aiken.required: the Aiken validator accepted no context (the leg compared refusals only)");
             assertTrue(AikenLeg.ILL_TYPED.values().stream().mapToInt(Integer::intValue).sum() > 0,
                     "-Pjoust.aiken.required: no ill-typed vector ran");
+            // Review C16: every field of the spent state, the later ones too, was varied, at every arity seen.
+            assertFalse(AikenLeg.FIELDS_VARIED.isEmpty(), "-Pjoust.aiken.required: no spent datum was varied");
+            assertEquals(java.util.Map.of(), AikenLeg.fieldsNotVaried(), "spent-datum fields no ill-typed vector varied, by arity");
         }
         assertNull(verdict, verdict);
     }

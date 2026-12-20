@@ -63,11 +63,13 @@ class AikenToolchainParityTest {
         Path gradle = classes();
         var files = new LinkedHashMap<String, String>();
         try (Stream<Path> s = Files.list(SYNCED)) {
-            for (Path p : s.filter(f -> f.toString().endsWith(".jsc")).sorted().toList()) {
+            // Each .jsc file with its committed ABI manifest (review C14 on #242: the JVM build checks them as generateJsc does).
+            for (Path p : s.filter(f -> f.toString().endsWith(".jsc") || f.toString().endsWith(".abi.json")).sorted().toList()) {
                 files.put(PKG + p.getFileName(), Files.readString(p));
             }
         }
-        assertTrue(files.size() >= 9, files.keySet().toString());
+        long jsc = files.keySet().stream().filter(f -> f.endsWith(".jsc")).count();
+        assertTrue(jsc >= 9, files.keySet().toString());
 
         // The producer's trace level (review C6 on #242): every build record of examples:dsl-aiken names the one it was
         // built at, which must be the one aikenLegTest forwards (-Pjoust.traces), and phase one is asked for it.
@@ -86,7 +88,7 @@ class AikenToolchainParityTest {
         AikenToolchain.Built built = AikenToolchain.build(files, traces ? Map.of("joust.traces", "true") : Map.of());
         assertEquals(levels.first(), built.traceLevel().flag());
         assertTrue(built.ok(), built.result().diagnostics().toString());
-        assertEquals(files.size(), built.pending().size(), "every .jsc contract waits for its Aiken script");
+        assertEquals(jsc, built.pending().size(), "every .jsc contract waits for its Aiken script");
         for (Toolchain.Contract c : built.result().contracts()) {
             assertEquals("", c.scriptCborHex(), c.name() + ": no script before phase two");
         }

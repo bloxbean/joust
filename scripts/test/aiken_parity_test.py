@@ -181,7 +181,30 @@ class FiveWayTest(unittest.TestCase):
     def test_aMissingOrTruncatedSummary_fails(self):
         self.assertTrue(any('missing' in p for p in self.five(line='')))
         self.assertTrue(any('truncated' in p for p in self.five(line=self.LINE.split('; ill-typed')[0] + '\n')))
-        self.assertTrue(any('2 summaries' in p for p in self.five(line=self.LINE + self.LINE)))
+        self.assertTrue(any('ambiguous' in p for p in self.five(line=self.LINE + self.LINE)))
+        # A complete summary followed by a truncated one (#242 review C17).
+        self.assertTrue(any('ambiguous' in p for p in self.five(line=self.LINE + self.LINE.split('; ill-typed')[0] + '\n')))
+
+    def test_anotherPackagesSuite_neverStandsInOrHidesAFailure(self):
+        for name in check.FIVE_WAY_NEED:
+            # The expected suite replaced by another package's class of the same simple name.
+            with tempfile.TemporaryDirectory() as root:
+                d = Path(root) / 'julc-state-toolchain/build/test-results/test'
+                d.mkdir(parents=True)
+                for n in check.FIVE_WAY_NEED:
+                    out = self.LINE if n == 'FiveWayFuzzTest' else self.CORPUS if n == 'AikenToolchainCorpusParityTest' else ''
+                    suite(d, ('other.' if n == name else 'state.toolchain.') + n, out=out)
+                self.assertTrue(any('did not run' in p for p in check.check_five_way(root)[0]), name)
+            # A failed suite of the same simple name beside the passing one, sorted before or after it.
+            for order in ('a', 'z'):
+                with tempfile.TemporaryDirectory() as root:
+                    d = Path(root) / 'julc-state-toolchain/build/test-results/test'
+                    d.mkdir(parents=True)
+                    for n in check.FIVE_WAY_NEED:
+                        out = self.LINE if n == 'FiveWayFuzzTest' else self.CORPUS if n == 'AikenToolchainCorpusParityTest' else ''
+                        suite(d, 'state.toolchain.' + n, out=out)
+                    suite(d, 'other.' + name, failures=1, file=f'TEST-{order}.xml')
+                    self.assertTrue(any('same name' in p for p in check.check_five_way(root)[0]), (name, order))
 
     def test_bothCorpusTraceLevels_areRequired(self):
         self.assertTrue(any('trace levels' in p for p in self.five(corpus=self.CORPUS.splitlines(True)[0])))
