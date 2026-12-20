@@ -1,0 +1,26 @@
+{
+  "compiler" : "v1.1.23",
+  "stdlib" : "v3.0.0",
+  "scriptHashes" : {
+    "silent" : {
+      "Branches" : "0caf99032cc9ed8598df4ed287f080ba4addc74d264ed02a6d4044f3",
+      "Counter2" : "b01db7dccefb258795ca2009efa867a7c91c0eac1df49ae8938a5d43",
+      "Escrow" : "8bb4815f2dfc0f005d89d8c2c9eb1ad5667e07402956d79283cd60c6",
+      "Guards" : "289a6fe719e9b52d99e0b4e16ee005fe65d70c723567579e8319a39a",
+      "Oracle" : "868be0b4ba1d71d1ef2f0656f1c358a435aa62f67fb965c9e05bcd0e",
+      "Pledges" : "2a31693804fde0b27a8a11d28cc189462620efb3f2dabab56814f346",
+      "Vault" : "de6e689162f042e8592e436f393811570a0053c8d6dc9529e8c03ab3",
+      "Vectors" : "3b59ca6ca2ad13c0bb9e4e8f7315519025b00aaf54e10d4900bf7495"
+    },
+    "compact" : {
+      "Branches" : "3a57905a0a37f7f9b3204c1e58c64818f6d9eabaed0a1e72c089f6e2",
+      "Counter2" : "62bd1dfa9145810aeeb92edb042a0cbe1ed30e6394ea41a6d09be03c",
+      "Escrow" : "b10451713b1cfa6dae93a1b6ced3194591561fd92e27df02e5c31f79",
+      "Guards" : "cd69a0329e148cd62670d61f5b20fbeec077bb9826d2992459ed19d9",
+      "Oracle" : "b80c3dacff3441a98737ec96d0176d3615d07ae8399e9e1314612009",
+      "Pledges" : "9d74a3238f8c82475e7e5c6a1eb68eedd4593d6d81b1944c9bc803cf",
+      "Vault" : "5a03227da52ebbbc79bcfcc3a121ce79405b746b53e66a9660839cb4",
+      "Vectors" : "9711dd136be46d5840c2e3e5169bce0809b2d3439bb10f131f66710f"
+    }
+  }
+}

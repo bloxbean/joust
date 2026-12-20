@@ -43,6 +43,7 @@ dependencies {
     testImplementation libs.jazzer.junit
     // The five-way fuzz test compiles each generated contract as Gradle does: javac with JOUST's and JuLC's processors.
     testImplementation libs.julc.annotation.processor
+    testImplementation libs.junit.platform.launcher   // AikenLegFourWayTest runs the M1 four-way tests with the Aiken leg on
 }
 
 // Mutation testing (gradle/pitest.gradle): the value and address adapters (julc-state-api's JVM bodies, against their
@@ -84,6 +85,30 @@ tasks.named('test') {
             ':examples:rollup:classes', ':examples:dex:classes', ':examples:staking:classes', ':examples:oracle:classes',
             ':examples:upgrade:classes', ':examples:locker:classes', ':examples:registry:classes'
 }
+
+// ADR-0026 M1: the four-way tests of the M1 contracts with the Aiken leg on (AikenLegFourWayTest): examples:dsl-aiken's
+// validators, read from its classes by path, evaluated on every context the validator leg evaluates. Part of check.
+// Without the pinned compiler examples:dsl-aiken is skipped, and so is this task (-Pjoust.aiken.required=true fails).
+def aikenClasses = project(':examples:dsl-aiken').layout.buildDirectory.dir('classes/java/main')
+def aikenLegTest = tasks.register('aikenLegTest', Test) {
+    group = 'verification'
+    description = 'Runs the M1 contracts\' four-way tests with the Aiken validator as a further leg (ADR-0026 M1)'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    filter { includeTestsMatching 'org.julclang.state.toolchain.AikenLegFourWayTest' }
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+    systemProperty 'joust.mapStore', 'memory'
+    systemProperty 'joust.aiken.leg.classes', aikenClasses.get().asFile.absolutePath
+    inputs.dir(aikenClasses).withPropertyName('aikenClasses').withPathSensitivity(PathSensitivity.RELATIVE)
+    dependsOn ':examples:dsl-aiken:classes'
+    dependsOn tasks.named('test').get().dependsOn
+    testLogging { showStandardStreams = true; events 'passed', 'failed', 'skipped' }
+    // examples:dsl-aiken disables its tasks without the compiler (and fails under -Pjoust.aiken.required=true).
+    def records = new File(aikenClasses.get().asFile, 'META-INF/joust/onchain')
+    onlyIf('examples:dsl-aiken built its Aiken validators') { records.isDirectory() }
+}
+tasks.named('check') { dependsOn aikenLegTest }
 
 tasks.register('i1Dump', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath

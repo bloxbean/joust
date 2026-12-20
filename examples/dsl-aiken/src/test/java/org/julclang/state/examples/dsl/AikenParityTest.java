@@ -1,0 +1,369 @@
+package org.julclang.state.examples.dsl;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.julclang.state.aiken.AikenBuild;
+import org.julclang.state.aiken.AikenCompiler;
+import org.julclang.state.aiken.AikenPins;
+import org.julclang.state.aiken.AikenResources;
+import org.julclang.state.aiken.Blueprint;
+import org.julclang.state.aiken.BuildRecord;
+import org.julclang.state.runtime.ValidatorScripts;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.lang.reflect.RecordComponent;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * ADR-0026 M1's exit checks for the contracts examples/dsl-aiken builds, beyond the scenarios' verdict equality
+ * ({@link AikenLegs}):
+ * <ul>
+ *   <li><b>I6</b> off-chain unchanged: the descriptions are examples/dsl's but for {@code x-joust.onchain}; the generated
+ *       clients are the same files; the generated Java differs only by the Aiken marker; the message maps are the same;
+ *       the holder declares exactly the JuLC validator's wire types.</li>
+ *   <li><b>I1</b> wire identity: every wire record (state, records, redeemers, lifecycle) has the same components, with
+ *       the same types, as the JuLC build's (loaded apart, by path), so the generated client encodes the same data for
+ *       both; each accepted scenario transaction is the Aiken validator decoding and producing that data.</li>
+ *   <li><b>I5</b> one script per contract: the script ValidatorScripts loads beside the holder is the Aiken blueprint's
+ *       (same hash), the only one, not the JuLC script; the build record is present and states the pins.</li>
+ *   <li><b>I4</b> reproducible: the kept project rebuilt in two fresh directories, offline, gives the recorded hashes
+ *       (the pinned hashes of {@code fixtures/aiken/m1.json}, at both trace levels, are {@link AikenHashFixtureTest}'s).</li>
+ *   <li>the <b>verdict summary</b>: every contract's scenarios ran on both legs, none disagreed (runs last).</li>
+ * </ul>
+ */
+@Order(Integer.MAX_VALUE - 1)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+class AikenParityTest {
+
+    static final String PKG = "org.julclang.state.examples.dsl";
+    static final String PKG_PATH = PKG.replace('.', '/');
+    static final List<String> CONTRACTS = List.of(AikenLegs.prop("joust.aiken.contracts").split(","));
+    static final Path JULC_GEN = Path.of(AikenLegs.prop("joust.julc.generated"));
+    static final Path AIKEN_GEN = Path.of(AikenLegs.prop("joust.aiken.generated"));
+    static final Path JULC_JSC = Path.of(AikenLegs.prop("joust.julc.jsc"));
+    static final Path AIKEN_JSC = Path.of(AikenLegs.prop("joust.aiken.jsc"));
+    static final Path WORK = Path.of(AikenLegs.prop("joust.aiken.work"));
+    static final boolean TRACES = Boolean.getBoolean("joust.aiken.traces");
+    /** julc-state-dsl's JscV2.AIKEN_MARKER (and the processor's AikenBackend.AIKEN_MARKER, kept equal by their tests). */
+    static final String MARKER = "Built with the Aiken on-chain backend (ADR-0026 D3a), binding sha256:";
+
+    static String read(Path p) {
+        try {
+            return Files.readString(p);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    static JsonNode json(String text) {
+        try {
+            return AikenLegs.JSON.readTree(text);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    static String module(String contract) {
+        return contract.toLowerCase(java.util.Locale.ROOT);
+    }
+
+    // ------------------------------------------------------------------ I6
+
+    @Test
+    @Order(1)
+    void i6_theDescriptionsAreExamplesDslsButForTheBackendField() throws Exception {
+        for (String c : CONTRACTS) {
+            String res = "META-INF/joust/" + PKG + "." + c + ".json";
+            JsonNode julc = AikenLegs.JSON.readTree(read(AikenLegs.JULC_CLASSES.resolve(res)));
+            JsonNode aiken = AikenLegs.JSON.readTree(read(AikenLegs.AIKEN_CLASSES.resolve(res)));
+            assertFalse(julc.path("x-joust").has("onchain"), c + ": a JuLC build's description has no backend field (§7)");
+            assertEquals(AikenLegs.JSON.readTree("{\"backend\":\"aiken\"}"), aiken.path("x-joust").path("onchain"), c);
+            ((ObjectNode) aiken.get("x-joust")).remove("onchain");
+            assertEquals(julc, aiken, c + ": the descriptions differ beyond x-joust.onchain");
+        }
+    }
+
+    @Test
+    @Order(2)
+    void i6_theClientsAreTheSameFiles_andTheGeneratedJavaDiffersOnlyByTheMarker() {
+        for (String c : CONTRACTS) {
+            String client = PKG_PATH + "/" + c + "Client.java";
+            assertEquals(read(JULC_GEN.resolve(client)), read(AIKEN_GEN.resolve(client)), c + "Client");
+            String java = PKG_PATH + "/" + c + ".java";
+            String julc = read(JULC_JSC.resolve(java)), aiken = read(AIKEN_JSC.resolve(java));
+            assertFalse(julc.contains(MARKER), c);
+            assertTrue(aiken.contains(MARKER), c + ": generated without the Aiken marker");
+            assertEquals(julc, withoutMarker(aiken), c + ".java differs beyond the Aiken marker");
+            // The message maps: the same messages at the same .jsc sites; the Java lines move down by the marker's line.
+            String map = PKG_PATH + "/" + c + ".jscmap.json";
+            JsonNode jm = json(read(JULC_JSC.resolve(map))), am = json(read(AIKEN_JSC.resolve(map)));
+            assertEquals(jm.get("messages"), am.get("messages"), c + ".jscmap.json messages");
+            assertEquals(jm.get("source"), am.get("source"), c);
+            int shift = (int) aiken.lines().filter(l -> l.contains(MARKER)).count();
+            assertEquals(jm.get("lines").size(), am.get("lines").size(), c);
+            for (int i = 0; i < jm.get("lines").size(); i++) {
+                JsonNode jl = jm.get("lines").get(i), al = am.get("lines").get(i);
+                assertEquals(jl.get(0).asInt() + shift, al.get(0).asInt(), c + ".jscmap.json line " + i);
+                assertEquals(jl.get(1), al.get(1), c);
+                assertEquals(jl.get(2), al.get(2), c);
+            }
+        }
+    }
+
+    @Test
+    @Order(2)
+    void i6_theTransitionProgramsAreExamplesDsls() {
+        // #234 review C8: the portable transition programs (ADR-0015 M4) generated from both lowerings are the same.
+        var julc = org.julclang.state.processor.AikenCheckIds.transitions(JULC_JSC, PKG_PATH, CONTRACTS);
+        var aiken = org.julclang.state.processor.AikenCheckIds.transitions(AIKEN_JSC, PKG_PATH, CONTRACTS);
+        assertEquals(new java.util.TreeSet<>(CONTRACTS), julc.keySet(), "transition programs of examples/dsl's lowering");
+        for (String c : CONTRACTS) {
+            assertFalse(julc.get(c).methods().isEmpty(), c);
+            assertEquals(julc.get(c), aiken.get(c), c + ": the transition program differs between the backends");
+        }
+    }
+
+    /** The generated Java with the marker's Javadoc line taken out (the marker is the only Aiken-specific text). */
+    static String withoutMarker(String java) {
+        var out = new StringBuilder();
+        for (String line : java.split("\n", -1)) {
+            if (!line.contains(MARKER)) out.append(line).append('\n');
+        }
+        String s = out.toString();
+        return s.substring(0, s.length() - 1);
+    }
+
+    @Test
+    @Order(3)
+    void i6_theHolderDeclaresTheJulcValidatorsWireTypes() {
+        for (String c : CONTRACTS) {
+            String v = PKG_PATH + "/" + c + "Validator.java";
+            List<String> julc = declarations(read(JULC_GEN.resolve(v))), aiken = declarations(read(AIKEN_GEN.resolve(v)));
+            assertFalse(julc.isEmpty(), c);
+            assertEquals(julc, aiken, c + "Validator: the holder's wire types differ from the JuLC validator's");
+            assertFalse(read(AIKEN_GEN.resolve(v)).contains("@SpendingValidator") || read(AIKEN_GEN.resolve(v)).contains("@MultiValidator"),
+                    c + "Validator: the holder carries a JuLC validator annotation");
+        }
+    }
+
+    /** The nested record, sealed interface and constant declarations of a validator source, in order. */
+    static List<String> declarations(String source) {
+        var out = new ArrayList<String>();
+        for (String line : source.split("\n")) {
+            String s = line.strip();
+            if (s.startsWith("public record ") || s.startsWith("public sealed interface ")
+                    || (s.startsWith("public static final ") && s.contains("="))) {
+                out.add(s);
+            }
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------ I1
+
+    /** examples/dsl's classes, child-first for the contracts' package (they share names with this module's). */
+    static ClassLoader julcClasses() throws Exception {
+        URL url = AikenLegs.JULC_CLASSES.toUri().toURL();
+        return new URLClassLoader(new URL[]{url}, AikenParityTest.class.getClassLoader()) {
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (!name.startsWith(PKG + ".")) return super.loadClass(name, resolve);
+                synchronized (getClassLoadingLock(name)) {
+                    Class<?> c = findLoadedClass(name);
+                    if (c == null) c = findClass(name);
+                    if (resolve) resolveClass(c);
+                    return c;
+                }
+            }
+        };
+    }
+
+    @Test
+    @Order(4)
+    void i1_everyWireRecordHasTheSameShapeAsTheJulcBuilds() throws Exception {
+        ClassLoader julc = julcClasses();
+        int records = 0;
+        for (String c : CONTRACTS) {
+            for (String owner : List.of(PKG + "." + c, PKG + "." + c + "Validator")) {
+                Class<?> a = Class.forName(owner, false, AikenParityTest.class.getClassLoader());
+                Class<?> j = Class.forName(owner, false, julc);
+                assertNotSame(a, j, "the JuLC build's classes are loaded apart");
+                Map<String, String> as = shapes(a), js = shapes(j);
+                assertEquals(js, as, owner + ": the nested wire types differ");
+                records += as.size();
+            }
+        }
+        System.out.println("[aiken parity] I1: " + records + " nested wire types of " + CONTRACTS.size() + " contracts have the JuLC build's shape");
+    }
+
+    /** Each nested record (and sealed interface) of {@code owner}: its components and their generic types; permits in order. */
+    static Map<String, String> shapes(Class<?> owner) {
+        var out = new TreeMap<String, String>();
+        for (Class<?> n : owner.getDeclaredClasses()) {
+            if (n.isRecord()) {
+                var parts = new ArrayList<String>();
+                for (RecordComponent rc : n.getRecordComponents()) parts.add(rc.getName() + ":" + rc.getGenericType().getTypeName());
+                out.put(n.getSimpleName(), String.join(", ", parts));
+            } else if (n.isSealed()) {
+                out.put(n.getSimpleName(), "permits " + Arrays.stream(n.getPermittedSubclasses()).map(Class::getSimpleName).toList());
+            }
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------ I5
+
+    static Blueprint keptBlueprint() {
+        return Blueprint.parse(read(AikenLegs.keptProject().resolve("plutus.json")));
+    }
+
+    @Test
+    @Order(5)
+    void i5_theScriptBesideTheHolderIsTheAikenOne_withTheBlueprintsHash_andTheBuildRecordStatesThePins() throws Exception {
+        Blueprint bp = keptBlueprint();
+        AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
+        for (String c : CONTRACTS) {
+            Class<?> holder = Class.forName(PKG + "." + c + "Validator");
+            var script = ValidatorScripts.load(holder);
+            String hash = HexFormat.of().formatHex(script.getScriptHash());
+            Blueprint.Validator v = bp.validator(module(c) + "." + module(c));
+            assertEquals(v.hash(), hash, c + ": ValidatorScripts loads a script that is not the Aiken blueprint's");
+            assertFalse(v.parameterized(), c + " has no @Params");
+            assertNotEquals(HexFormat.of().formatHex(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder()
+                    .cborHex(AikenLegs.julcCborHex(c)).build().getScriptHash()), hash, c + ": the JuLC script");
+            // One script per contract (I5): the two resource paths JuLC's processor writes hold the same hand-off.
+            String simple = read(AikenLegs.AIKEN_CLASSES.resolve("META-INF/plutus/" + c + "Validator.plutus.json"));
+            String full = read(AikenLegs.AIKEN_CLASSES.resolve("META-INF/plutus/" + PKG_PATH + "/" + c + "Validator.plutus.json"));
+            assertEquals(simple, full, c);
+            JsonNode handOff = AikenLegs.JSON.readTree(full);
+            assertEquals("PlutusScriptV3", handOff.get("type").asText(), c);
+            // The build record (D6), outside the description namespace.
+            var rec = BuildRecord.parse(read(AikenLegs.AIKEN_CLASSES.resolve(BuildRecord.resourcePath(PKG, c))));
+            assertEquals(hash, rec.scriptHash(), c);
+            assertEquals(cc.version(), rec.compilerVersion(), c);
+            // AikenCompiler's grammar: the pin, bare or with a +<commit> build suffix (#234 review C2).
+            String pin = java.util.regex.Pattern.quote(AikenPins.COMPILER_VERSION.replaceFirst("^v", ""));
+            assertTrue(rec.compilerVersion().matches("v?" + pin + "(\\+[0-9A-Za-z]+)?"), c + ": " + rec.compilerVersion());
+            assertEquals(sha256(cc.binary()), rec.compilerSha256(), c + ": the SHA-256 of the binary that ran");
+            assertEquals(AikenPins.STDLIB_VERSION, rec.stdlibVersion(), c);
+            assertEquals(AikenPins.STDLIB_TREE_HASH, rec.stdlibTreeHash(), c);
+            assertEquals(AikenPins.joustVersion(), rec.joustVersion(), c);
+            assertEquals(AikenResources.supportTreeHash(), rec.supportTreeHash(), c);
+            assertEquals(TRACES ? "compact" : "silent", rec.traceLevel(), c);
+        }
+        // Description consumers scan META-INF/joust/ non-recursively (F18): the records are one level down.
+        try (Stream<Path> s = Files.list(AikenLegs.AIKEN_CLASSES.resolve("META-INF/joust"))) {
+            assertEquals(CONTRACTS.size() + AikenLegs.PROBES.size(), s.filter(p -> p.toString().endsWith(".json")).count(),
+                    "one description per contract (and probe), no record among them");
+        }
+    }
+
+    static String sha256(Path file) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+    }
+
+    // ------------------------------------------------------------------ I4
+
+    @Test
+    @Order(6)
+    void i4_twoFreshOfflineBuildsGiveTheRecordedHashes() throws Exception {
+        AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
+        var level = TRACES ? AikenCompiler.TraceLevel.COMPACT : AikenCompiler.TraceLevel.SILENT;
+        var hashes = new ArrayList<Map<String, String>>();
+        for (int i = 0; i < 2; i++) {
+            Path dir = Files.createTempDirectory("joust-aiken-i4-").resolve("project");
+            copyProject(AikenLegs.keptProject(), dir);
+            var built = new TreeMap<String, String>();
+            for (String c : CONTRACTS) {
+                var r = AikenBuild.compile(cc, dir, module(c) + "." + module(c), PKG + "." + c + "Validator", level);
+                built.put(c, r.validator().hash());
+            }
+            hashes.add(built);
+        }
+        assertEquals(hashes.get(0), hashes.get(1), "two builds of the same project");
+        for (String c : CONTRACTS) {
+            var rec = BuildRecord.parse(read(AikenLegs.AIKEN_CLASSES.resolve(BuildRecord.resourcePath(PKG, c))));
+            assertEquals(rec.scriptHash(), hashes.get(0).get(c), c + ": a fresh build of the kept project");
+        }
+        // The pinned hashes (silent and compact) are AikenHashFixtureTest's.
+    }
+
+    /** The kept project's sources and vendored packages, without its build output. */
+    static void copyProject(Path from, Path to) throws IOException {
+        try (Stream<Path> s = Files.walk(from)) {
+            for (Path p : s.sorted(Comparator.naturalOrder()).toList()) {
+                Path rel = from.relativize(p);
+                String r = rel.toString().replace('\\', '/');
+                if (r.equals("plutus.json") || (r.startsWith("build/") && !r.startsWith("build/packages"))) continue;
+                Path t = to.resolve(rel.toString());
+                if (Files.isDirectory(p)) Files.createDirectories(t);
+                else Files.copy(p, t);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ verdicts
+
+    @Test
+    @Order(7)
+    void verdictEquality_everyContractRanOnBothLegs_andNoneDisagreed() throws Exception {
+        // The scenarios normally ran before this class (junit-platform.properties orders it last); in a filtered run
+        // (--tests), the contracts whose scenarios did not run are run here, through the launcher.
+        var missing = new java.util.TreeSet<>(CONTRACTS);
+        missing.addAll(AikenLegs.PROBES);
+        AikenLegs.tally(List.copyOf(AikenLegs.RUNS)).keySet().forEach(missing::remove);
+        if (!missing.isEmpty()) {
+            var r = Scenarios.run(missing, false);
+            assertEquals(List.of(), r.failures(), "scenario failures");
+        }
+        List<AikenLegs.Run> runs = List.copyOf(AikenLegs.RUNS);
+        var tally = AikenLegs.tally(runs);
+        var report = new StringBuilder("[aiken parity] verdict equality, per contract: evaluations on both legs (accepted, refused, traces compared)\n");
+        int total = 0;
+        for (var e : tally.entrySet()) {
+            int[] t = e.getValue();
+            total += t[0];
+            report.append("  %-9s %6d  (%d accepted, %d refused, %d trace classes compared)%n".formatted(e.getKey(), t[0], t[1], t[2], t[3]));
+        }
+        report.append("  total     %6d, mismatches %d; %d transactions built out of ledger order were evaluated in ledger order;"
+                .formatted(total, AikenLegs.MISMATCHES.size(), AikenLegs.REORDERED.get())
+                + " %d refusals checked against the JVM's require key".formatted(AikenLegs.EXPECTED_CHECKED.get()));
+        System.out.println(report);
+        assertEquals(List.of(), AikenLegs.MISMATCHES, "verdict mismatches between the Aiken and the JuLC validator");
+        // D10's counted legs: no contract of the milestone passes without its Aiken leg having run.
+        for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
+            int[] t = tally.get(c);
+            assertNotNull(t, c + ": no transaction ran on both legs");
+            assertTrue(t[1] > 0 && t[2] > 0, c + ": accepted and refused transactions on both legs");
+        }
+        if (TRACES) {
+            // #234 review C4: a one-sided trace is a mismatch (above); the rest were compared, or untraced on both.
+            long refused = runs.stream().filter(r -> !r.aiken()).count();
+            long compared = runs.stream().filter(AikenLegs.Run::tracesCompared).count();
+            System.out.println("[aiken parity] I8: " + refused + " refusals, " + compared + " compared by trace class, " + (refused - compared)
+                    + " untraced on both legs (a failing expect or builtin)");
+            assertTrue(compared > 0, "traced builds compare trace classes");
+            assertTrue(AikenLegs.EXPECTED_CHECKED.get() > 0, "refusals checked against the JVM's require key");
+        }
+        Measurements.write(runs);
+    }
+}

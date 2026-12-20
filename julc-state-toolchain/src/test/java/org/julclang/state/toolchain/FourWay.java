@@ -209,6 +209,8 @@ final class FourWay {
         // M3c: a contract with a withdraw handler is asset-aware too (ContractIR.assetAware: its steps carry sends).
         a |= interp.methods().containsValue("withdraw");
         this.assets = a;
+        // ADR-0026 M1: the Aiken leg (examples:dsl-aiken's validator on every context the validator leg evaluates), when on.
+        AikenLeg.attach(this);
     }
 
     /** Whether a method takes Funds (M2): an asset-aware contract's legs carry its native assets. */

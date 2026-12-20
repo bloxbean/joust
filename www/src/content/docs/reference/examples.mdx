@@ -56,6 +56,7 @@ instead ([Quick start: JavaScript & TypeScript](/start/quick-start-npm/)).
 | [registry](#registry) | Keyed objects | 0016 | [Keyed objects](/contracts/keyed-objects/) |
 | [pool](#pool) | Batched intents | 0004 | [Pool: batched intents](/tutorials/pool-batched-intents/) |
 | [dsl](#dsl) | `.jsc` contracts | 0005 | [.jsc](/languages/jsc/) |
+| [dsl-aiken](#dsl-aiken) | `.jsc` contracts on the Aiken backend | 0026 | [Architecture decisions](/project/architecture-decisions/) |
 | [rollup](#rollup) | Optimistic L2 spike | 0006 | [Architecture decisions](/project/architecture-decisions/#adr-0006-option-f-optimistic-l2-spike) |
 | [dex](#dex) | Native assets, LP tokens | 0007 | [DEX: native assets and LP tokens](/tutorials/dex-assets/) |
 | [market](#market) | NFTs in owned objects, sends | 0007 | [Native assets, mints and sends](/contracts/assets-mints-sends/) |
@@ -193,6 +194,20 @@ Contracts written in `.jsc` and lowered to Java at build time by the `generateJs
 
 - **Run:** `./gradlew :examples:dsl:test`
 - **Read:** [.jsc](/languages/jsc/), [.jsc reference](/languages/jsc-reference/)
+
+### dsl-aiken
+
+[`examples/dsl-aiken`](https://github.com/bloxbean/joust/tree/main/examples/dsl-aiken) · eight `.jsc` contracts of `examples/dsl`
+
+This module builds Counter2, Pledges, Vectors, Vault, Escrow, Oracle, Guards and Branches with the optional Aiken
+on-chain backend (ADR-0026). The `.jsc` files are synced from `examples/dsl`, not copied. Every scenario runs against
+both validators, the Aiken one and examples/dsl's JuLC one, and their verdicts must be equal on every transaction,
+including the attack suite. A mutation run checks that a scenario kills every check, unless the mutant is justified as
+equivalent. A DevKit test deploys the Aiken scripts through the generated clients. Without the pinned Aiken compiler
+(v1.1.23) the module is skipped with a notice. Its README has the script sizes and budgets.
+
+- **Run:** `./gradlew :examples:dsl-aiken:test -Pjoust.aiken.required=true`
+- **Read:** [`examples/dsl-aiken/README.md`](https://github.com/bloxbean/joust/tree/main/examples/dsl-aiken)
 
 ### rollup
 

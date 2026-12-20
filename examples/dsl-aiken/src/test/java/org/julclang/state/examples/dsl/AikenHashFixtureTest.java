@@ -1,0 +1,76 @@
+package org.julclang.state.examples.dsl;
+
+import org.julclang.state.aiken.AikenBuild;
+import org.julclang.state.aiken.AikenCompiler;
+import org.julclang.state.aiken.AikenPins;
+import org.julclang.state.aiken.BuildRecord;
+import org.julclang.state.processor.AikenCheckIds;
+import org.junit.jupiter.api.Test;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.TreeMap;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * ADR-0026 D5/I4: the Aiken script hashes of the M1 contracts are pinned, at both trace levels, in
+ * {@code fixtures/aiken/m1.json}, so any change that alters a script is visible in review. That covers the emitter, the
+ * validator generator, the support library, the stdlib and the compiler pin.
+ * <ul>
+ *   <li><b>silent</b>: the deployable scripts, as a default build makes them;</li>
+ *   <li><b>compact</b>: the scripts of a {@code -Pjoust.traces} build, where each check is wrapped in {@code debug.check}
+ *       and the project is built with {@code -t compact}.</li>
+ * </ul>
+ * Both are built offline from copies of the kept project. Each copy's validators are regenerated at that level by
+ * {@link AikenCheckIds}, the processor's generator. The level this build used must give the hashes the build record
+ * states. Rewrite the fixture with {@code -Djoust.aiken.writeFixtures=true} and commit it.
+ */
+class AikenHashFixtureTest {
+
+    static final Path FIXTURE = Path.of(AikenLegs.prop("joust.aiken.fixture"));
+
+    @Test
+    void theScriptHashesAtBothTraceLevelsAreTheFixtures() throws Exception {
+        AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
+        var generated = AikenCheckIds.generate(Path.of(AikenLegs.prop("joust.aiken.jsc")), Path.of(AikenLegs.prop("joust.aiken.emitted")));
+        var levels = new LinkedHashMap<String, Map<String, String>>();
+        for (var level : new AikenCompiler.TraceLevel[]{AikenCompiler.TraceLevel.SILENT, AikenCompiler.TraceLevel.COMPACT}) {
+            boolean traced = level == AikenCompiler.TraceLevel.COMPACT;
+            Path dir = Files.createTempDirectory("joust-aiken-hashes-").resolve("project");
+            AikenParityTest.copyProject(AikenLegs.keptProject(), dir);
+            for (var g : generated.values()) Files.writeString(dir.resolve("validators/" + g.name() + ".ak"), traced ? g.traced() : g.source());
+            var hashes = new TreeMap<String, String>();
+            for (String c : AikenParityTest.CONTRACTS) {
+                String m = AikenParityTest.module(c);
+                hashes.put(c, AikenBuild.compile(cc, dir, m + "." + m, AikenParityTest.PKG + "." + c + "Validator", level).validator().hash());
+            }
+            levels.put(traced ? "compact" : "silent", hashes);
+        }
+        // The level of this build: what the processor built and recorded.
+        String built = AikenParityTest.TRACES ? "compact" : "silent";
+        for (String c : AikenParityTest.CONTRACTS) {
+            var rec = BuildRecord.parse(AikenParityTest.read(AikenLegs.AIKEN_CLASSES.resolve(BuildRecord.resourcePath(AikenParityTest.PKG, c))));
+            assertEquals(built, rec.traceLevel(), c);
+            assertEquals(rec.scriptHash(), levels.get(built).get(c), c + ": the " + built + " build, regenerated offline");
+        }
+        assertNotEquals(levels.get("silent"), levels.get("compact"), "traces change the scripts");
+
+        var m = new LinkedHashMap<String, Object>();
+        m.put("compiler", AikenPins.COMPILER_VERSION);
+        m.put("stdlib", AikenPins.STDLIB_VERSION);
+        m.put("scriptHashes", levels);
+        String json = AikenLegs.JSON.writerWithDefaultPrettyPrinter().writeValueAsString(m) + "\n";
+        if (Boolean.getBoolean("joust.aiken.writeFixtures")) {
+            Files.createDirectories(FIXTURE.getParent());
+            Files.writeString(FIXTURE, json);
+        }
+        assertTrue(Files.exists(FIXTURE), FIXTURE + " is missing: run with -Djoust.aiken.writeFixtures=true and commit it");
+        assertEquals(AikenParityTest.read(FIXTURE), json, "the Aiken script hashes moved (D5, I4): if deliberately (an emitter,"
+                + " generator, support-library, stdlib or pin change), rewrite " + FIXTURE + " with -Djoust.aiken.writeFixtures=true"
+                + " and commit it");
+        System.out.println("[aiken hashes] " + levels);
+    }
+}
