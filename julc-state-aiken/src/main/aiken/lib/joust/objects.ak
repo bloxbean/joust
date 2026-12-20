@@ -10,7 +10,8 @@ use aiken/primitive/bytearray
 use cardano/address.{Address, Script}
 use cardano/assets.{Value}
 use cardano/transaction.{
-  Datum, InlineDatum, Input, Output, OutputReference, Spend, Transaction,
+  Datum, InlineDatum, Input, NoDatum, Output, OutputReference, Spend,
+  Transaction,
 }
 use joust/instance
 
@@ -41,7 +42,7 @@ pub fn is_object_token(id: ByteArray) -> Bool {
 /// no inline datum (I20).
 ///
 /// JuLC twin: ValidatorGenerator's `sharedState(tx, policy, instance)` (its cast to the state reads no field; the
-/// caller's `expect` decodes it).
+/// caller's `expect` decodes it). As there, the transaction's first output is read before the reference inputs.
 pub fn shared_state(
   self: Transaction,
   policy: ByteArray,
@@ -49,6 +50,9 @@ pub fn shared_state(
   staked: Bool,
 ) -> Data {
   expect instance.is_instance_token(of)
+  // JuLC's `TxOut hit = tx.outputs().head()`, a strict local before the loop: a transaction without outputs fails
+  // there (review r3 C14).
+  expect [_, ..] = self.outputs
   expect Some(hit) = first_holding(self.reference_inputs, policy, of, staked)
   instance.inline_datum(hit.output)
 }
@@ -116,6 +120,8 @@ pub fn admitted_by(
   tags: List<Int>,
   staked: Bool,
 ) -> Data {
+  // JuLC's `TxOut hit = tx.outputs().head()` before the loop: no outputs fails there (review r3 C14).
+  expect [_, ..] = self.outputs
   expect Some(hit) = list.foldl(
     self.inputs,
     None,
@@ -181,6 +187,8 @@ pub fn arriving_value(
   object: ByteArray,
   staked: Bool,
 ) -> Data {
+  // JuLC's `TxOut hit = tx.outputs().head()` before the loop: no outputs fails there (review r3 C14).
+  expect [_, ..] = self.outputs
   expect Some(hit) = first_holding(self.inputs, policy, object, staked)
   builtin.head_list(
     builtin.tail_list(
@@ -233,7 +241,11 @@ fn at_state(value: Value, datum: Datum) -> Input {
 }
 
 fn with_refs(refs: List<Input>) -> Transaction {
-  Transaction { ..transaction.placeholder, reference_inputs: refs }
+  Transaction {
+    ..transaction.placeholder,
+    reference_inputs: refs,
+    outputs: [at_state(assets.from_lovelace(2), NoDatum).output],
+  }
 }
 
 test object_id_is_29_bytes_tagged_0x4f() {
@@ -261,6 +273,22 @@ test shared_state_reads_the_reference_input_of_the_instance() {
     ],
   )
   shared_state(tx, policy, thread, False) == builtin.i_data(1)
+}
+
+// JuLC reads `tx.outputs().head()` before the reference inputs (review r3 C14): no outputs fails, the instance found or not.
+test shared_state_fails_without_outputs() fail {
+  let tx = Transaction {
+    ..with_refs(
+      [
+        at_state(
+          assets.from_lovelace(2) |> assets.add(policy, thread, 1),
+          InlineDatum(1),
+        ),
+      ],
+    ),
+    outputs: [],
+  }
+  shared_state(tx, policy, thread, False) == builtin.i_data(1) || True
 }
 
 test shared_state_fails_without_the_instance() fail {

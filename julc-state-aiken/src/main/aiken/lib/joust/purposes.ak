@@ -62,8 +62,13 @@ pub fn reward_ref(h: ByteArray) -> OutputReference {
 
 /// The output spent at `ref` (the last input there, as the JuLC loop keeps it); fails when no input is at `ref`.
 ///
-/// JuLC twin: ValidatorGenerator's `spentOutput(inputs, ref)`.
+/// JuLC twin: ValidatorGenerator's `spentOutput(inputs, ref)` (and `keyedInput`). JuLC starts from
+/// `TxOut hit = inputs.head().resolved()`, a strict local: the first input's output is read before the loop, so an empty
+/// list or a first input without its output fails there, whatever the input at `ref` (review r3 C14).
 pub fn spent_output(inputs: List<Input>, ref: OutputReference) -> Output {
+  expect [first, ..] = inputs
+  let head: Data = first.output
+  expect builtin.choose_data(head, True, True, True, True, True)
   expect Some(output) = list.foldl(
     inputs,
     None,
@@ -202,6 +207,13 @@ fn at(credential: Credential, value: assets.Value) -> Input {
 test spent_output_finds_the_input() {
   let i = at(Script(prev), assets.from_lovelace(5))
   spent_output([i], seed_ref) == i.output
+}
+
+// JuLC's loop keeps the last input at `ref`, after reading the first input's output (review r3 C14).
+test spent_output_keeps_the_last_match() {
+  let first = at(Script(prev), assets.from_lovelace(5))
+  let last = at(Script(prev), assets.from_lovelace(6))
+  spent_output([at(Script(s), assets.zero), first, last], seed_ref) == last.output
 }
 
 test spent_output_fails_without_it() fail {
