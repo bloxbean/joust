@@ -282,6 +282,12 @@ class JscV2M2FourWayTest {
         f.mutants("forge", s0, List.of(coin, n(5), n(2)), with(f, ANN, 0, 0, none, none), null);
         f.mutants("give", s0, List.of(coin, n(3)), with(f, ANN, 0, 3_000_000, none, ownHeld), ANN);
         f.mutants("close", s0, List.of(), with(f, OWNER, 0, 4_000_000 + minAda, none, tokens(3)), OWNER);
+        // ADR-0026 D10 (#245, the value library's walks): what is held spans two policies, the later one with two names, so
+        // a send one step short in the later policy, or in its later name, is refused (value_contains' recursion over the
+        // policies and over a policy's names; a walk that stopped at the head would accept it).
+        ValueV spread = vv(TOKEN_POLICY, TOKEN, n(2), OTHER_POLICY, n00ff, n(2), OTHER_POLICY, n01, n(2));
+        ok(f.check("close", s0, List.of(), with(f, OWNER, 0, minAda, none, spread), OWNER));
+        f.mutants("close", s0, List.of(), with(f, OWNER, 0, minAda, none, spread), OWNER);
         report(f);
     }
 

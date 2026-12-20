@@ -343,6 +343,14 @@ class JscV2M2cFourWayTest {
         // deposit of no value): the vector on which tipper-deposit's #deposit member is confirmed.
         assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("01"), ada(0)),
                 jar(funds(f, at(BUYER, 0, 5_000_000), ValueV.NONE, ValueV.NONE), jarState), BUYER));
+        // ADR-0026 D10 (#245, the value library's walks): an offered token with a reserved name (29 bytes, 0x4F: an owned
+        // object's kind) under another policy, after a plain one of the same policy. The accept takes it (reserved names
+        // are refused under the own policy only), the deposit refuses it (under any policy but lovelace's): checked down
+        // the whole token list, not at its head only.
+        byte[] reserved29 = new byte[29];
+        reserved29[0] = 0x4F;
+        assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("01"), ada(3)), jar(funds(f, at(BUYER, 3_000_000, 5_000_000),
+                vv(TOKEN_POLICY, N01, n(1), TOKEN_POLICY, Bytes.of(reserved29), n(1)), ValueV.NONE), jarState), BUYER));
         // A read state whose map is not canonical: a checked input (#read:), refused where the call starts.
         var unsorted = new MapV(List.of(Bytes.of(B), Bytes.of(A)), List.of(ada(1), ada(1)));
         assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("01"), ada(3)), jar(funds(f, at(BUYER, 3_000_000, 5_000_000),
