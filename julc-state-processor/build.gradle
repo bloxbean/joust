@@ -13,6 +13,11 @@ dependencies {
     testImplementation project(':julc-state-dsl')   // a real .jsc library lowering for the lint marker (design F2, r2)
     testImplementation libs.julc.annotation.processor
     testImplementation libs.julc.compiler
+    // I8 order: the Aiken and JuLC builds of one contract evaluated on the same script context, traces compared.
+    testImplementation libs.julc.testkit
+    testRuntimeOnly libs.julc.vm.java
+    testRuntimeOnly libs.bouncycastle.bcprov
+    testRuntimeOnly project(path: ':julc-state-api', configuration: 'onchainSources')   // JuLC sees the api's sources
 }
 
 tasks.withType(Test).configureEach {
