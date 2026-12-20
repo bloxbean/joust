@@ -2,11 +2,6 @@
 
 use aiken/collection/list
 use cardano/address.{Address, VerificationKey}
-use cardano/certificate.{
-  Certificate, DelegateBlockProduction, DelegateCredential,
-  RegisterAndDelegateCredential, RegisterCredential,
-  RegisterDelegateRepresentative, UpdateDelegateRepresentative,
-}
 use cardano/governance.{
   Abstain, GovernanceActionId, ProposalProcedure, TreasuryWithdrawal, Vote,
   Voter, Yes,
@@ -14,6 +9,7 @@ use cardano/governance.{
 use cardano/transaction.{NoDatum}
 use joust/context.{Ctx}
 use joust/funds.{Send}
+use joust/ledger.{DelegStaking, RegDRep, RegDeleg, RegStaking, Stake, TxCert, UpdateDRep}
 use joust/payout.{Payout}
 use joust/value
 use t/aiken/staked/types.{Config, State}
@@ -46,34 +42,30 @@ pub fn collect(params: Config, amount: Int) -> List<Send> {
   }
 }
 
-fn is_registration(cert: Certificate) -> Bool {
+fn is_registration(cert: TxCert) -> Bool {
   when cert is {
-    RegisterCredential { .. } -> True
+    RegStaking { .. } -> True
     _ -> False
   }
 }
 
-fn delegates_only_to(cert: Certificate, pool: ByteArray) -> Bool {
+fn delegates_only_to(cert: TxCert, pool: ByteArray) -> Bool {
   when cert is {
-    DelegateCredential { delegate: DelegateBlockProduction { stake_pool }, .. } ->
-      stake_pool == pool
-    RegisterAndDelegateCredential {
-      delegate: DelegateBlockProduction { stake_pool },
-      ..
-    } -> stake_pool == pool
+    DelegStaking { delegatee: Stake { pool_id }, .. } -> pool_id == pool
+    RegDeleg { delegatee: Stake { pool_id }, .. } -> pool_id == pool
     _ -> False
   }
 }
 
-fn is_drep_lifecycle(cert: Certificate) -> Bool {
+fn is_drep_lifecycle(cert: TxCert) -> Bool {
   when cert is {
-    RegisterDelegateRepresentative { .. } -> True
-    UpdateDelegateRepresentative { .. } -> True
+    RegDRep { .. } -> True
+    UpdateDRep { .. } -> True
     _ -> False
   }
 }
 
-pub fn certificate(params: Config, cert: Certificate) -> Bool {
+pub fn certificate(params: Config, cert: TxCert) -> Bool {
   is_registration(cert) || delegates_only_to(cert, params.pool) || is_drep_lifecycle(
     cert,
   )

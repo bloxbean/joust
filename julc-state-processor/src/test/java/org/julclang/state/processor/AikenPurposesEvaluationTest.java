@@ -227,18 +227,32 @@ class AikenPurposesEvaluationTest {
     }
 
     /**
-     * The anticipated difference that does not arise (ADR-0026 M3 notes; coordinator decision on the interface note):
-     * Aiken stdlib v3.0.0's {@code RegisterCredential} has {@code deposit: Never} (lib/cardano/certificate.ak lines 17-21;
-     * {@code refund: Never} on UnregisterCredential, lines 31-32), since the ledger always passes Nothing there in Plutus
-     * V3 contexts. The publish handler's certificate is not decoded field by field: cert_owner and the handler match
-     * {@code RegisterCredential { .. }} and never read the deposit, so a hand-built context with a deposit (JuLC's
-     * Optional holding a value) is accepted by both, with the same traces. Were it read, Aiken would refuse it (Never has
-     * no value): the safe direction, on a context no ledger produces.
+     * Conway certificates that carry their deposit or refund (review F19 on #226): from protocol version 10 the ledger's
+     * {@code transTxCert} passes {@code Just deposit} for a deposit-carrying registration and {@code Just refund} for its
+     * unregistration (Nothing was a v9-only bug). Aiken stdlib v3.0.0 types both as {@code Never}, so the validator reads
+     * the certificate from its data and decodes it as JOUST's TxCert (joust/ledger, JuLC's layout). Both validators give
+     * each the same verdict, in the certify handler and in any other handler whose transaction carries them.
      */
     @Test
-    void certify_registrationWithADeposit_getsTheSameVerdict() {
-        same(certifying(new TxCert.RegStaking(script(), Optional.of(BigInteger.valueOf(2_000_000))), true), true);
-        same(certifying(new TxCert.RegStaking(script(), Optional.of(BigInteger.valueOf(2_000_000))), false), false);
+    void certify_certificatesWithADepositOrRefund_getTheSameVerdict() {
+        var deposit = Optional.of(BigInteger.valueOf(2_000_000));
+        same(certifying(new TxCert.RegStaking(script(), deposit), true), true);
+        refused(certifying(new TxCert.RegStaking(script(), deposit), false), "certify: quorum");
+        // Unregistration is not judged (certOwner refuses it, ADR-0010 r2), with or without its refund.
+        refused(certifying(new TxCert.UnRegStaking(script(), deposit), true), null);
+        // The withdrawal of a transaction that also registers and unregisters with deposits (the stdlib's Never fields).
+        PlutusData ctx = council(ScriptContextTestBuilder.rewarding(script()).redeemer(rewards(74, REWARDS)), true)
+                .withdrawal(script(), BigInteger.valueOf(REWARDS)).output(paid(PAYEE, REWARDS))
+                .redeemerEntry(new ScriptPurpose.Rewarding(new Credential.ScriptCredential(new ScriptHash(outputVerifier))),
+                        registry(rewardRef(), 0))
+                .certificate(new TxCert.RegStaking(new Credential.PubKeyCredential(new PubKeyHash(K1)), deposit))
+                .certificate(new TxCert.UnRegStaking(script(), deposit)).buildPlutusData();
+        same(ctx, true);
+        // A certify handler whose transaction carries an unregistration with its refund beside the judged certificate.
+        TxCert reg = new TxCert.RegStaking(script(), deposit);
+        same(council(ScriptContextTestBuilder.certifying(BigInteger.ONE, reg).redeemer(PlutusData.UNIT), true)
+                .certificate(new TxCert.UnRegStaking(new Credential.PubKeyCredential(new PubKeyHash(K1)), deposit)).certificate(reg)
+                .buildPlutusData(), true);
     }
 
     // ------------------------------------------------------------------ vote

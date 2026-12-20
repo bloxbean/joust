@@ -8,16 +8,12 @@ use aiken/collection/list
 use aiken/crypto
 use cardano/address.{Address, Credential, Script, VerificationKey}
 use cardano/assets
-use cardano/certificate.{
-  Certificate, DelegateCredential, RegisterAndDelegateCredential,
-  RegisterCredential, RegisterDelegateRepresentative,
-  UpdateDelegateRepresentative,
-}
 use cardano/governance.{
   ConstitutionalCommitteeMember, DelegateRepresentative, StakePool, Voter,
 }
 use cardano/transaction.{Input, NoDatum, Output, OutputReference, Transaction}
 use joust/instance
+use joust/ledger
 
 /// A script credential's hash; a key fails.
 ///
@@ -31,19 +27,16 @@ pub fn script_hash(c: Credential) -> ByteArray {
 
 /// The script of a certificate the handler may judge: registration, delegation, registration with delegation, and
 /// DRep registration and update. Any other certificate (unregistration, committee, pool) fails before the handler runs
-/// (ADR-0010 r2).
+/// (ADR-0010 r2). Read from the certificate's data (its constructor, then its credential), never decoded as the stdlib's
+/// `Certificate`, whose `Never` deposit and refund would refuse a Conway certificate carrying them (F19 on #226).
 ///
 /// JuLC twin: ValidatorGenerator's `certOwner(c)`.
-pub fn cert_owner(c: Certificate) -> ByteArray {
-  when c is {
-    RegisterCredential { credential, .. } -> script_hash(credential)
-    DelegateCredential { credential, .. } -> script_hash(credential)
-    RegisterAndDelegateCredential { credential, .. } -> script_hash(credential)
-    RegisterDelegateRepresentative { delegate_representative, .. } ->
-      script_hash(delegate_representative)
-    UpdateDelegateRepresentative { delegate_representative } ->
-      script_hash(delegate_representative)
-    _ -> fail
+pub fn cert_owner(raw: Data) -> ByteArray {
+  let tag = ledger.cert_tag(raw)
+  if tag == 0 || tag == 2 || tag == 3 || tag == 4 || tag == 5 {
+    script_hash(ledger.cert_credential(raw))
+  } else {
+    fail
   }
 }
 
@@ -146,8 +139,13 @@ test owners_of_script_credentials() {
     script_hash(Script(s)) == s,
     voter_owner(DelegateRepresentative(Script(s))) == s,
     voter_owner(ConstitutionalCommitteeMember(Script(s))) == s,
-    cert_owner(UpdateDelegateRepresentative(Script(s))) == s,
+    cert_owner(ledger.UpdateDRep(Script(s))) == s,
+    cert_owner(ledger.RegStaking(Script(s), Some(2000000))) == s,
   }
+}
+
+test unregistration_has_no_owner() fail {
+  cert_owner(ledger.UnRegStaking(Script(s), Some(2000000))) == s || True
 }
 
 test a_key_has_no_owner() fail {

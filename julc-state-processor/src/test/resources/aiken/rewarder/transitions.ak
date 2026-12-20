@@ -1,11 +1,11 @@
 //// Test fixture: Rewarder's transitions (the Java twin's lowering, by hand).
 
 use cardano/address.{Address, VerificationKey}
-use cardano/certificate.{Certificate, RegisterCredential}
 use cardano/governance.{GovernanceActionId, Vote, Voter}
 use cardano/transaction.{NoDatum}
 use joust/context.{Ctx}
 use joust/funds.{Send}
+use joust/ledger.{RegStaking, TxCert}
 use joust/value
 use t/aiken/rewarder/types.{Config, State}
 
@@ -38,9 +38,9 @@ pub fn vote(_params: Config, _voter: Voter, _action: GovernanceActionId, _vote: 
   True
 }
 
-pub fn certificate(_params: Config, cert: Certificate) -> Bool {
+pub fn certificate(_params: Config, cert: TxCert) -> Bool {
   when cert is {
-    RegisterCredential { .. } -> True
+    RegStaking { .. } -> True
     _ -> False
   }
 }

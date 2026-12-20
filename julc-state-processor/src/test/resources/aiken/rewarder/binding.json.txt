@@ -13,7 +13,7 @@
     "Ctx": "Ctx",
     "JulcList<Send>": "List<Send>",
     "byte[]": "ByteArray",
-    "TxCert": "Certificate",
+    "TxCert": "TxCert",
     "Voter": "Voter",
     "GovernanceActionId": "GovernanceActionId",
     "Vote": "Vote"
@@ -23,7 +23,7 @@
     "State": [{"name": "n", "aiken": "n", "type": "Int"}],
     "Config": [{"name": "auditor", "aiken": "auditor", "type": "Credential"}, {"name": "payee", "aiken": "payee", "type": "ByteArray"}]
   },
-  "typeModules": {"Credential": "cardano/address", "Ctx": "joust/context", "Send": "joust/funds", "Certificate": "cardano/certificate", "Voter": "cardano/governance",
+  "typeModules": {"Credential": "cardano/address", "Ctx": "joust/context", "Send": "joust/funds", "TxCert": "joust/ledger", "Voter": "cardano/governance",
                   "GovernanceActionId": "cardano/governance", "Vote": "cardano/governance"},
   "params": {"java": "Rewarder.Config", "type": "Config"},
   "events": null,
@@ -46,7 +46,7 @@
      "hasCtx": true, "returns": {"kind": "sends", "javaType": "JulcList<Send>", "type": "List<Send>"}},
     {"method": "certificate", "kind": "certify", "function": "certificate",
      "params": [{"java": "params__", "javaType": "Rewarder.Config", "aiken": "_params", "type": "Config", "role": "params"},
-                {"java": "cert", "javaType": "TxCert", "aiken": "cert", "type": "Certificate", "role": "cert"}],
+                {"java": "cert", "javaType": "TxCert", "aiken": "cert", "type": "TxCert", "role": "cert"}],
      "hasCtx": false, "returns": {"kind": "bool", "javaType": "boolean", "type": "Bool"}},
     {"method": "vote", "kind": "vote", "function": "vote",
      "params": [{"java": "params__", "javaType": "Rewarder.Config", "aiken": "_params", "type": "Config", "role": "params"},

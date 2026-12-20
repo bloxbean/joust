@@ -1,8 +1,8 @@
 //// Test fixture: Settler's transitions (the Java twin's lowering, by hand).
 
-use cardano/certificate.{Certificate, RegisterCredential}
 use joust/context.{Ctx}
 use joust/funds.{Send}
+use joust/ledger.{RegStaking, TxCert}
 use t/aiken/settler/types.{Config, Drifter_State, State}
 
 pub fn open(_params: Config, ctx: Ctx) -> State {
@@ -21,9 +21,9 @@ pub fn collect(_params: Config, _amount: Int) -> List<Send> {
   []
 }
 
-pub fn certificate(_params: Config, cert: Certificate) -> Bool {
+pub fn certificate(_params: Config, cert: TxCert) -> Bool {
   when cert is {
-    RegisterCredential { .. } -> True
+    RegStaking { .. } -> True
     _ -> False
   }
 }

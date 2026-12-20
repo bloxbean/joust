@@ -14,7 +14,7 @@
     "JulcList<Send>": "List<Send>",
     "byte[]": "ByteArray",
     "JulcList<byte[]>": "List<ByteArray>",
-    "TxCert": "Certificate"
+    "TxCert": "TxCert"
   },
   "variants": [],
   "fields": {
@@ -23,7 +23,7 @@
     "Config": [{"name": "payee", "aiken": "payee", "type": "ByteArray"}, {"name": "council", "aiken": "council", "type": "List<ByteArray>"},
                {"name": "needed", "aiken": "needed", "type": "Int"}]
   },
-  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout", "Send": "joust/funds", "Certificate": "cardano/certificate"},
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout", "Send": "joust/funds", "TxCert": "joust/ledger"},
   "params": {"java": "Drifter.Config", "type": "Config"},
   "events": null,
   "results": {},
@@ -49,7 +49,7 @@
      "hasCtx": false, "returns": {"kind": "sends", "javaType": "JulcList<Send>", "type": "List<Send>"}},
     {"method": "certificate", "kind": "certify", "function": "certificate",
      "params": [{"java": "params__", "javaType": "Drifter.Config", "aiken": "_params", "type": "Config", "role": "params"},
-                {"java": "cert", "javaType": "TxCert", "aiken": "cert", "type": "Certificate", "role": "cert"}],
+                {"java": "cert", "javaType": "TxCert", "aiken": "cert", "type": "TxCert", "role": "cert"}],
      "hasCtx": false, "returns": {"kind": "bool", "javaType": "boolean", "type": "Bool"}}
   ]
 }

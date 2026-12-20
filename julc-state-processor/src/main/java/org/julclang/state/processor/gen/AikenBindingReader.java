@@ -519,7 +519,7 @@ public final class AikenBindingReader {
                 }
                 case "ctx" -> fixedType(b, p, "Ctx", "Ctx", kind + " " + pr.method());
                 case "amount" -> fixedType(b, p, "BigInteger", "Int", kind + " " + pr.method());
-                case "cert" -> fixedType(b, p, "TxCert", "Certificate", kind + " " + pr.method());
+                case "cert" -> fixedType(b, p, "TxCert", "TxCert", kind + " " + pr.method());
                 case "voter" -> fixedType(b, p, "Voter", "Voter", kind + " " + pr.method());
                 case "action" -> fixedType(b, p, "GovernanceActionId", "GovernanceActionId", kind + " " + pr.method());
                 case "vote" -> fixedType(b, p, "Vote", "Vote", kind + " " + pr.method());

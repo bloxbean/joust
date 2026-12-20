@@ -1,9 +1,9 @@
 //// Test fixture: Drifter's transitions (the Java twin's lowering, by hand).
 
 use aiken/primitive/bytearray
-use cardano/certificate.{Certificate, RegisterCredential}
 use joust/context.{Ctx}
 use joust/funds.{Send}
+use joust/ledger.{RegStaking, TxCert}
 use joust/payout.{Payout}
 use t/aiken/drifter/types.{Config, State}
 
@@ -27,9 +27,9 @@ pub fn collect(_params: Config, _amount: Int) -> List<Send> {
   []
 }
 
-pub fn certificate(_params: Config, cert: Certificate) -> Bool {
+pub fn certificate(_params: Config, cert: TxCert) -> Bool {
   when cert is {
-    RegisterCredential { .. } -> True
+    RegStaking { .. } -> True
     _ -> False
   }
 }

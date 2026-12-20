@@ -80,7 +80,7 @@ public final class AikenValidatorGenerator {
      * contract {@code Effects}, module {@code effects}, beside {@code use joust/effects}) is renamed (found by the
      * differential tests of review C9 on #238).
      */
-    static final Set<String> MODULE_NAMES = Set.of("builtin", "address", "assets", "transaction", "auth", "context", "debug", "effects",
+    static final Set<String> MODULE_NAMES = Set.of("builtin", "address", "assets", "transaction", "auth", "context", "debug", "effects", "ledger",
             "funds", "instance", "payout", "reads", "value", "types", "transitions", "min_ada", "max_datum_bytes", "max_validity_ms",
             "joust_verifiers", "output_verifier", "params", "self", "policy", "redeemer", "own_ref", "objects", "purposes", "intents");
 
@@ -1101,14 +1101,19 @@ public final class AikenValidatorGenerator {
         String arm = "purpose:CERTIFY";
         Arm a = new Arm(arm);
         // Only registration, delegation and DRep registration/update; any other certificate fails here, before the handler
-        // runs (ADR-0010 r2), so the owner is forced first.
-        a.stmts.add("let policy = purposes.cert_owner(certificate)");
+        // runs (ADR-0010 r2), so the owner is forced first. The certificate is read from its data and decoded as JOUST's
+        // TxCert (joust/ledger, JuLC's layout), never as the stdlib's Certificate: its `Never` deposit and refund refuse
+        // the Conway certificates that carry them (review F19 on #226).
+        a.stmts.add("let raw__cert: Data = certificate");
+        a.stmts.add("let policy = purposes.cert_owner(raw__cert)");
         a.stmts.add(force("policy"));
+        a.stmts.add("let cert: TxCert = ledger.tx_cert(raw__cert)");
+        a.stmts.add(force("cert"));
         for (var ch : recordedFor(arm)) {
             String id = ch.id();
             switch (id) {
                 case "purpose:certify" -> a.covered(id);
-                case "check:allowed" -> a.conj(ch, purposeCall(pr, Map.of("params", "params", "cert", "certificate")), true);
+                case "check:allowed" -> a.conj(ch, purposeCall(pr, Map.of("params", "params", "cert", "cert")), true);
                 default -> {
                     if (!purposeAuth(a, pr, ch, "Publishing { at, certificate }", 3)) {
                         throw noTwin(arm, id);
@@ -2533,6 +2538,7 @@ public final class AikenValidatorGenerator {
         std.put("joust/funds", List.of("Deposit", "DepositClaim", "Funds", "Send"));
         std.put("joust/instance", List.of());
         std.put("joust/intents", List.of());
+        std.put("joust/ledger", List.of("TxCert"));
         std.put("joust/objects", List.of());
         std.put("joust/payout", List.of("Payout"));
         std.put("joust/purposes", List.of());

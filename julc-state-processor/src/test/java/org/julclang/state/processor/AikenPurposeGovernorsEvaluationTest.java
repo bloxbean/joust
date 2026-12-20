@@ -180,6 +180,22 @@ class AikenPurposeGovernorsEvaluationTest {
         return blake224(PlutusData.constr(3, i(index), new TxCert.RegStaking(script(SCRIPT), Optional.empty()).toPlutusData()));
     }
 
+    /** The fallback handler (governor-approved certify) on certificates carrying a deposit or a refund (F19 on #226). */
+    @Test
+    void certify_withADepositOrRefund_inTheFallback() {
+        var deposit = Optional.of(BigInteger.valueOf(2_000_000));
+        TxCert reg = new TxCert.RegStaking(script(SCRIPT), deposit);
+        PlutusData ctx = ScriptContextTestBuilder.certifying(BigInteger.ONE, reg).redeemer(PlutusData.UNIT).signer(new PubKeyHash(AUDITOR))
+                .certificate(new TxCert.UnRegStaking(script(SCRIPT), deposit)).certificate(reg).buildPlutusData();
+        same(KEY, ctx, true);
+        refused(KEY, ScriptContextTestBuilder.certifying(BigInteger.ONE, reg).redeemer(PlutusData.UNIT).signer(new PubKeyHash(PAYEE))
+                .certificate(new TxCert.UnRegStaking(script(SCRIPT), deposit)).certificate(reg).buildPlutusData(), "certify: authorized_0");
+        // The unregistration itself, with its refund: not judged by either.
+        TxCert unreg = new TxCert.UnRegStaking(script(SCRIPT), deposit);
+        refused(KEY, ScriptContextTestBuilder.certifying(BigInteger.ZERO, unreg).redeemer(PlutusData.UNIT).signer(new PubKeyHash(AUDITOR))
+                .certificate(unreg).buildPlutusData(), null);
+    }
+
     @Test
     void certify_approvedForItsIndex_isAccepted_andForAnotherRefused() {
         same(KEY, certifying(1, AUDITOR, null), true);
