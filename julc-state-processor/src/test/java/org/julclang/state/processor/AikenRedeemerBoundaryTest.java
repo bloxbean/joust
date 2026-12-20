@@ -99,9 +99,9 @@ class AikenRedeemerBoundaryTest {
     void theDatumArgument_isCheckedHereToo() {
         PlutusData base = step(PlutusData.constr(0));
         for (PlutusData d : List.of(I7, PlutusData.constr(0), PlutusData.constr(1, I7), PlutusData.constr(2), PlutusData.constr(0, I7, I7))) {
-            same(AikenLedgerValueParityTest.withDatumArgument(base, d), false);
+            same(AikenLedgerValueParityM1Test.withDatumArgument(base, d), false);
         }
-        same(AikenLedgerValueParityTest.withDatumArgument(base, PlutusData.constr(0, I7)), true);
-        same(AikenLedgerValueParityTest.withDatumArgument(base, PlutusData.constr(1)), true);
+        same(AikenLedgerValueParityM1Test.withDatumArgument(base, PlutusData.constr(0, I7)), true);
+        same(AikenLedgerValueParityM1Test.withDatumArgument(base, PlutusData.constr(1)), true);
     }
 }
