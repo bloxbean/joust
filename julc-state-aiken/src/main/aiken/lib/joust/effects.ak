@@ -715,6 +715,9 @@ fn made_all(
           hit || found
         },
       )
+      // JuLC's `claimed` is a statement (its loop reads the registry) before `ok && distinct && spent && claimed`, so
+      // a claim it cannot read fails even where an earlier condition is already False (#238 r10, C31).
+      expect seq_bool(claimed)
       let not_self = !(d.policy == policy && d.instance == id)
       made_all(
         self,
