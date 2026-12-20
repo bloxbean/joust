@@ -506,6 +506,22 @@ class AikenDslReviewEvaluationTest {
 
     static final byte[] A = {0x01}, B = {0x02}, AB = {0x02, 0x03}, C = {0x03};
 
+    /** put on a state UTxO holding {@code held} lovelace, continued with the same. */
+    static PlutusData putHolding(long held) {
+        PlutusData before = effects(map()), after = effects(map(A, 1L));
+        return ScriptContextTestBuilder.spending(OWN, before).redeemer(PlutusData.constr(0, b(A), i(1)))
+                .input(new TxInInfo(OWN, stateOut(before, lovelace(held), ID)))
+                .output(stateOut(after, lovelace(held), ID)).buildPlutusData();
+    }
+
+    @Test
+    void put_onAStateBelowTheMinAdaFloor_isRefused() {
+        // V5 (#238 r2): the continuing output keeps at least min-ADA (continues_value), even when its value is otherwise
+        // exactly what the settlement expects.
+        same("Effects", null, putHolding(minAda("Effects")), true);
+        refused("Effects", null, putHolding(minAda("Effects") - 1), "settle: valueOk");
+    }
+
     @Test
     void put_replacesInPlace_andRefusesAnotherOrder() {
         same("Effects", null, put(map(A, 1L, AB, 2L), A, 9, map(A, 9L, AB, 2L)), true);

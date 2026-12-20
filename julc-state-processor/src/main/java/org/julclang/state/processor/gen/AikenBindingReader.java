@@ -491,6 +491,18 @@ public final class AikenBindingReader {
      * the same text are refused, since the binding names types by their text. Nothing the Java reaches may be missing.
      */
     public static void verifyStructure(Binding b, ContractIR c, List<JavaType> reached, String typesAk) {
+        // A type the types module declares for the binding (a fields or results entry, an enum of variants) is never taken from
+        // another module (review V6 on #238 r2): the declaration check reads only types.ak, the validator's imports would not.
+        if (b.typeModules() != null) {
+            var own = new java.util.HashSet<String>(b.fields().keySet());
+            own.addAll(b.results().keySet());
+            for (Variant v : b.variants()) own.add(v.type());
+            for (var e : b.typeModules().entrySet()) {
+                if (own.contains(e.getKey()) && !e.getValue().equals(b.typesModule())) {
+                    fail(b, "places " + e.getKey() + " in " + e.getValue() + ", but its types module declares it");
+                }
+            }
+        }
         Map<String, AikenDeclarations.TypeDecl> declared;
         try {
             declared = AikenDeclarations.types(typesAk);
