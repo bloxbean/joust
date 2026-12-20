@@ -52,7 +52,7 @@ tree hash before and after every compile (`JSC1403`). Builds run offline.
 
 | | Under `onchain = 'aiken'` |
 |---|---|
-| Generated client, description, events, message maps | The same as under JuLC (only the description's backend field differs) |
+| Generated client, description, events, message maps | The same as under JuLC, except that the description names the backend and the script's hash (`x-joust.onchain`) and the client's spec says `.onchain("aiken")` |
 | Datum, redeemer and parameter shapes | The same Plutus data, field for field |
 | The script | One script per contract, Aiken's, with Aiken's hash. Policy ids and addresses differ from a JuLC build |
 | The checks | The same validator checks as JuLC's, written as a support library in Aiken (`lib/joust/`) |
@@ -63,8 +63,27 @@ Each contract also gets a build record at `META-INF/joust/onchain/<package>.<Con
 compiler version and its SHA-256, the stdlib version and tree hash, the support library's tree hash, the trace level
 and the script hash. Moving the compiler or the stdlib pin moves every Aiken script hash.
 
-With `-Pjoust.traces` the scripts are compiled at Aiken's `compact` trace level, otherwise at `silent`. Traced scripts
-are for debugging only: they are larger and have other hashes.
+Every build compiles at Aiken's `compact` trace level, which keeps a failing `require`'s key, as JuLC does. With
+`-Pjoust.traces` the validator also names each check as it fails (as JuLC's traced validator does). Traced scripts are
+for debugging only: they are larger and have other hashes.
+
+### How a script is tied to its build
+
+Under `onchain = 'aiken'` the generated Java contract carries a source-only annotation,
+`@org.julclang.state.api.OnchainBinding(backend = "aiken", sha256 = "...")`, with the SHA-256 of the contract's binding
+file. It is the only thing that selects the Aiken backend: the processor reads it, builds the Aiken validator from the
+binding file with that digest, and refuses (JSC1405) a misplaced or malformed mark, and any class compiled by JuLC
+that uses a marked contract. Only a top-level `@StateContract` that is neither a validator nor an on-chain library may
+carry it. Do not write it by hand.
+
+The runtime then loads an Aiken contract's script only from its build:
+
+- A generated client's spec says `.onchain("aiken")`. Beside its validator class the build writes a pin,
+  `<Contract>ValidatorAiken.SCRIPT_HASH`, the hash of the unapplied script. The runtime loads the script only when the
+  pin comes from the validator class's own location and names the hash of the script it read. A JuLC-built copy, a
+  stale copy earlier on the class path, or a swapped script is refused.
+- A contract run from its description and a script (the prepare service, the Wasm engine) uses the script only when its
+  hash is the description's `x-joust.onchain.scriptHash`. An Aiken description without that hash pairs with no script.
 
 ## What it builds
 
