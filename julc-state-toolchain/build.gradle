@@ -227,6 +227,9 @@ tasks.register('toolchainWasm', Exec) {
                 '-H:+UnlockExperimentalVMOptions', '-H:AbortOnTypeReachable=com.github.javaparser.*',
                 // ADR-0026 Q5: no Aiken backend in the engine (no Aiken compiler in a page): the image fails to build if any
                 // of it becomes reachable (Toolchain refuses joust.onchain=aiken; AikenToolchain is JVM only).
+                // JOUST's annotation processor is not part of the engine (the toolchain calls JoustGenerators in its query), but
+                // javac's ServiceLoader would bring it in, and with it the processor's Aiken backend: leave its provider out.
+                '-H:ServiceLoaderFeatureExcludeServiceProviders=org.julclang.state.processor.JoustProcessor',
                 '-H:AbortOnTypeReachable=org.julclang.state.aiken.*',
                 '-H:AbortOnTypeReachable=org.julclang.state.toolchain.AikenToolchain',
                 '-H:AbortOnTypeReachable=org.julclang.state.processor.AikenContracts',
