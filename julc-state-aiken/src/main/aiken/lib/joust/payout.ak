@@ -43,9 +43,11 @@ pub fn total(payouts: List<Payout>) -> Int {
 ///
 /// JuLC twin: ValidatorGenerator's `payoutsTagged(outputs, tag, payouts)` (`payoutsPaid` with the own input's reference).
 pub fn paid(outputs: List<Output>, tag: Data, payouts: List<Payout>) -> Bool {
-  list.all(
+  // Every payout is checked, as JuLC's loop checks it: no early exit at the first one short (a fold, not `list.all`).
+  list.foldl(
     payouts,
-    fn(p) {
+    True,
+    fn(p, ok) {
       let owed = list.foldl(
         payouts,
         0,
@@ -68,11 +70,12 @@ pub fn paid(outputs: List<Output>, tag: Data, payouts: List<Payout>) -> Bool {
           }
         },
       )
+      // `received` first: JuLC computes it (every output read) before its condition.
       and {
+        received >= owed,
         p.lovelace > 0,
         bytearray.length(p.to) == 28,
-        received >= owed,
-      }
+      } && ok
     },
   )
 }

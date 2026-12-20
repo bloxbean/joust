@@ -421,7 +421,7 @@ class JscV2AikenCompileTest {
 
     /** What a differential run found: calls, refusals, refusals whose message was compared, and the disagreements. */
     static final class Report {
-        int calls, refused, compared;
+        int calls, refused, compared, entryDecode;
         final Map<String, Integer> byKind = new TreeMap<>();
         final Map<String, Integer> byMessage = new TreeMap<>();
         final List<String> failures = new ArrayList<>();
@@ -433,12 +433,15 @@ class JscV2AikenCompileTest {
         void assertAgreement() {
             assertTrue(failures.isEmpty(), failures.size() + " of " + calls + " calls disagree:\n"
                     + String.join("\n", failures.subList(0, Math.min(Integer.getInteger("jsc.aikenShow", 20), failures.size()))));
+            // Review r4 on #236 (Fable): the calls are typed Aiken literals, so honest data: an entry decode that refuses
+            // one is a decoder refusing honest data.
+            assertEquals(0, entryDecode, "calls refused at the entry decode (honest typed data)");
         }
 
         @Override
         public String toString() {
             return calls + " calls, " + refused + " refused (" + compared + " refusal messages compared, " + byMessage.size()
-                    + " distinct), by kind " + byKind;
+                    + " distinct; " + entryDecode + " refused by both, Aiken at its entry decode), by kind " + byKind;
         }
     }
 
@@ -472,6 +475,16 @@ class JscV2AikenCompileTest {
         if (k.equals("domain:asKey")) return "asKey: not a 28-byte key hash";
         if (k.equals("domain:asHash")) return "asHash: not a 28-byte script hash";
         return r.getMessage();
+    }
+
+    /**
+     * Review r3 on #236: both refuse, the Aiken code at its entry decode of the params or a read state (a malformed field
+     * the Java lowering never reads before its own refusal). The trace class of a malformed deployment input is the
+     * entry decode's by design (an I8 exception for those inputs only).
+     */
+    static boolean entryDecode(String expected, List<String> traces) {
+        return !expected.isEmpty() && traces != null && traces.size() == 1
+                && (traces.get(0).startsWith("#params:") || traces.get(0).startsWith("#read:"));
     }
 
     static boolean traceMatches(String expected, List<String> traces) {
@@ -594,7 +607,12 @@ class JscV2AikenCompileTest {
                 var got = (List<String>) t.get("traces");
                 report.compared++;
                 report.byMessage.merge(want, 1, Integer::sum);
-                if (!traceMatches(want, got)) report.failures.add(cases0.get(key) + " -- but Aiken traced " + got);
+                if (traceMatches(want, got)) continue;
+                if (entryDecode(want, got)) {
+                    report.entryDecode++;
+                    continue;
+                }
+                report.failures.add(cases0.get(key) + " -- but Aiken traced " + got);
             }
         }
         assertEquals(n, report.calls, "every generated test ran");

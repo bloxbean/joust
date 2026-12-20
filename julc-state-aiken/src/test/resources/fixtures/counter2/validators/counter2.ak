@@ -33,19 +33,7 @@ validator counter2 {
     own_ref: OutputReference,
     self: Transaction,
   ) {
-    // ContextsLib.findOwnInput: every input read, the last match kept.
-    expect Some(own) =
-      list.foldl(
-        self.inputs,
-        None,
-        fn(i, r) {
-          if i.output_reference == own_ref {
-            Some(i)
-          } else {
-            r
-          }
-        },
-      )
+    expect Some(own) = list.foldl(self.inputs, None, fn(i, r) { if i.output_reference == own_ref { Some(i) } else { r } })
     expect Script(policy) = own.output.address.payment_credential
     // Only a UTxO holding an instance token can be spent; anything else is junk (I10).
     let id = instance.id_of(own.output.value, policy)

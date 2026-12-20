@@ -92,14 +92,11 @@ pub fn ends_at_or_before(range: Interval, t: Int) -> Bool {
 
 /// The transaction is signed by `key` (`@SignedBy`, `only <field>` in `.jsc`).
 ///
-/// JuLC twin: `ContextsLib.signedBy(tx, key)`. Every signatory is read (as bytes), as JuLC's loop reads every one: a
-/// `list.has` would stop at the key and skip a malformed signatory after it, which JuLC refuses (#238 r5).
+/// JuLC twin: `ContextsLib.signedBy(tx, key)`.
 pub fn signed_by(self: Transaction, key: ByteArray) -> Bool {
-  list.foldl(
-    self.extra_signatories,
-    False,
-    fn(signer, found) { signer == key || found },
-  )
+  // Every signatory is read, as JuLC's loop reads it (`EqualsByteString` on each): no early exit at the first match, so a
+  // signatory after it that is not a byte string fails here too.
+  list.foldl(self.extra_signatories, False, fn(s, found) { s == key || found })
 }
 
 // ---- tests ---------------------------------------------------------------------------------------------------------

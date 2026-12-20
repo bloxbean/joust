@@ -4,7 +4,7 @@
   "source": "Stall.jsc",
   "module": "org/julclang/state/examples/dsl/stall",
   "modules": {"types": "org/julclang/state/examples/dsl/stall/types", "transitions": "org/julclang/state/examples/dsl/stall/transitions"},
-  "files": {"types.ak": "a791ce0e46fb0f5537cd6e83f886ff38dc71c5501493b24eb9c71268befc8188", "transitions.ak": "c475113ed66a20d6a2f48537967ed2bb7299a0db70af228a7c320058a0675ef6"},
+  "files": {"types.ak": "a791ce0e46fb0f5537cd6e83f886ff38dc71c5501493b24eb9c71268befc8188", "transitions.ak": "e74bd13bff789a160c42ef7b36395bce783af0fe9e48587aed91a8e2e5cfa7d7"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",
