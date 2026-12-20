@@ -90,7 +90,7 @@ public final class JoustGenerators {
     static Generated generateAiken(ContractIR ir, TypeElement type, ProcessingEnvironment env, Options options) {
         return new Generated(ir.packageName(), ir.name(), ir.validatorName(),
                 ValidatorGenerator.holder(ir),
-                ir.clientName(), options.javaClient() ? ClientGenerator.generate(ir) : null,
+                ir.clientName(), options.javaClient() ? ClientGenerator.generateAiken(ir) : null,
                 DescriptionWriter.generate(ir, type, env, "aiken"),
                 options.transitions() ? TransitionsGenerator.generate(ir, type, env) : null);
     }

@@ -17,7 +17,31 @@ package org.julclang.state.runtime;
  */
 public record ContractSpec<S>(String name, Class<?> validatorClass, Class<S> stateClass, long minAda,
                               int maxDatumBytes, long maxValidityMs, boolean stakeSelf, String scriptCborHex,
-                              java.util.List<Integer> mapFields, java.util.List<KeyedType<?>> keyed) {
+                              java.util.List<Integer> mapFields, java.util.List<KeyedType<?>> keyed, String onchain) {
+
+    /** The on-chain backend that built an Aiken contract's script ({@link #onchain}; null: JuLC). */
+    public static final String AIKEN = "aiken";
+
+    public ContractSpec(String name, Class<?> validatorClass, Class<S> stateClass, long minAda, int maxDatumBytes,
+                        long maxValidityMs, boolean stakeSelf, String scriptCborHex, java.util.List<Integer> mapFields,
+                        java.util.List<KeyedType<?>> keyed) {
+        this(name, validatorClass, stateClass, minAda, maxDatumBytes, maxValidityMs, stakeSelf, scriptCborHex, mapFields, keyed, null);
+    }
+
+    /**
+     * This contract with its script built by the on-chain backend {@code backend} (ADR-0026 D3a; the generated client of a
+     * contract annotated {@code @OnchainBinding} says {@code "aiken"}): its script is then loaded only when the pin the
+     * Aiken build wrote beside the validator class names its hash ({@link ValidatorScripts#checkAikenPin}, #230 r6).
+     */
+    public ContractSpec<S> onchain(String backend) {
+        return new ContractSpec<>(name, validatorClass, stateClass, minAda, maxDatumBytes, maxValidityMs, stakeSelf, scriptCborHex,
+                mapFields, keyed, backend);
+    }
+
+    /** Whether this contract's script was built by the Aiken backend. */
+    public boolean isAiken() {
+        return AIKEN.equals(onchain);
+    }
 
     public ContractSpec(String name, Class<?> validatorClass, Class<S> stateClass, long minAda, int maxDatumBytes,
                         long maxValidityMs, boolean stakeSelf, String scriptCborHex, java.util.List<Integer> mapFields) {

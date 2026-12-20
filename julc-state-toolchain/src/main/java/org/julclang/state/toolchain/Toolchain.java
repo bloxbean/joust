@@ -579,36 +579,35 @@ public final class Toolchain {
             if (!attribution.result().isAccepted() || attribution.trees() == null) return false;
             var env = new AttributedEnvironment(attribution.elements(), attribution.types(), attribution.trees(), options, diagnostics);
             // ADR-0026 D3a (r9): the toolchain builds with JuLC only. A contract marked @OnchainBinding is refused before any
-            // dispatch, a plain validator's included (#230 r5 D18), and so is every class JuLC would compile that refers to
-            // one (D16), each as a JSC1405 diagnostic.
-            var marked = new ArrayList<TypeElement>();
-            for (CompilationUnitTree unit : attribution.roots()) {
-                for (Tree decl : unit.getTypeDecls()) {
-                    if (decl instanceof ClassTree && attribution.trees().getElement(new TreePath(new TreePath(unit), decl)) instanceof TypeElement t
-                            && OnchainBindings.read(t).present()) {
-                        marked.add(t);
-                    }
-                }
-            }
+            // dispatch, a plain validator's included (#230 r5 D18); so is a misplaced mark, and every class JuLC would compile
+            // whose resolved references reach a marked type, through the library pool too (the dependency closure: r6 D22,
+            // D23, D25, D26); each as a JSC1405 diagnostic, before any validator or transition program is compiled.
+            int before = diagnostics.size();
             for (CompilationUnitTree unit : attribution.roots()) {
                 for (Tree decl : unit.getTypeDecls()) {
                     if (!(decl instanceof ClassTree)) continue;
                     var element = attribution.trees().getElement(new TreePath(new TreePath(unit), decl));
                     if (element instanceof TypeElement type && OnchainBindings.read(type).present()) {
-                        diagnostics.add(new Diagnostic(Severity.ERROR, "error[JSC1405]: " + type.getQualifiedName() + " is annotated"
-                                + " @OnchainBinding: it was lowered for the Aiken backend (ADR-0026 D3a), and the toolchain builds with"
-                                + " JuLC only; regenerate its Java with onchain = julc", unit.getSourceFile().getName(),
+                        String message = OnchainBindings.misplaced(type) ? OnchainBindings.misplacedMessage(type)
+                                : "error[JSC1405]: " + type.getQualifiedName() + " is annotated @OnchainBinding: it was lowered for the"
+                                + " Aiken backend (ADR-0026 D3a), and the toolchain builds with JuLC only; regenerate its Java with onchain = julc";
+                        diagnostics.add(new Diagnostic(Severity.ERROR, message, unit.getSourceFile().getName(),
                                 line(attribution.trees(), unit, decl), -1, "joust", "JSC1405"));
-                        continue;
                     }
-                    if (element instanceof TypeElement type && !marked.isEmpty() && OnchainBindings.julcCompiles(type)) {
-                        var refs = OnchainBindings.references(unit, marked);
-                        if (!refs.isEmpty()) {
-                            diagnostics.add(new Diagnostic(Severity.ERROR, OnchainBindings.referenceMessage(type, refs),
+                    if (element instanceof TypeElement type && OnchainBindings.julcCompiles(type)) {
+                        var chains = OnchainBindings.reach(attribution.trees(), type);
+                        if (!chains.isEmpty()) {
+                            diagnostics.add(new Diagnostic(Severity.ERROR, OnchainBindings.reachMessage(type, chains),
                                     unit.getSourceFile().getName(), line(attribution.trees(), unit, decl), -1, "joust", "JSC1405"));
-                            continue;
                         }
                     }
+                }
+            }
+            if (diagnostics.size() > before) return false;
+            for (CompilationUnitTree unit : attribution.roots()) {
+                for (Tree decl : unit.getTypeDecls()) {
+                    if (!(decl instanceof ClassTree)) continue;
+                    var element = attribution.trees().getElement(new TreePath(new TreePath(unit), decl));
                     if (element instanceof TypeElement type && validatorPurpose(type) != null) {
                         String qualified = type.getQualifiedName().toString();
                         try {
