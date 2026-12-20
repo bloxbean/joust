@@ -18,7 +18,6 @@ import org.julclang.state.api.StateContract;
 /**
  * Test fixture (ADR-0026 M2, deposits received, ADR-0011 D3): examples/fees' Pot. A @Receives action takes the deposits
  * claimed on its output; another action refuses any claim on its output (I40).
- * @MARKER@
  */
 @StateContract
 public class Pot {

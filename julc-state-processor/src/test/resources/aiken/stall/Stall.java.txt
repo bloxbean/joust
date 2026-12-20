@@ -22,7 +22,6 @@ import org.julclang.stdlib.Builtins;
 /**
  * Test fixture (ADR-0026 M2, deposits made, ADR-0011 D3): examples/fees' Stall. Each sale deposits a fee into the Pot
  * instance its params name; the validator subtracts it from its own value and requires the registry's claim.
- * @MARKER@
  */
 @StateContract
 public class Stall {
