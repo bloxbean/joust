@@ -295,7 +295,10 @@ class JscV2AikenGateTest {
                 """;
         var a = JscV2.lowerAiken(src, "Probe.jsc");
         assertTrue(a.typesAk().contains("pub type Event {\n  Ping { i: Int }\n}"), a.typesAk());
-        assertTrue(a.bindingJson().contains("\"events\": {\"java\": \"Probe.Event\", \"type\": \"Event\"}"), a.bindingJson());
+        // No method emits, so no result carries events: the binding's events are null, as the processor reads the Java
+        // results (the M2c five-way Aiken leg found the binding naming them); the Event type itself is still bound.
+        assertTrue(a.bindingJson().contains("\"events\": null"), a.bindingJson());
+        assertTrue(a.bindingJson().contains("\"Probe.Event\": \"Event\""), a.bindingJson());
     }
 
     @Test
