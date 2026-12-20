@@ -393,7 +393,9 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
      construction of the generator or the support library**, for example masked by another generated check or
      statement, or a tautology such as `paid([])` where the payouts are the literal `[]`). A DEAD entry also needs rule 3's
      per-member confirmation; the only exception is a check with no group at all (nothing masks it, as in a
-     tautology), which the entry states and rule 7's reviewer confirms.
+     tautology), which the entry states and rule 7's reviewer confirms. *(r14, #234 V208)* A DEAD exemption of a whole
+     kind relieves no instance of this: each mutant of the kind, reachable from the redeemer or not, is a confirmed
+     member of a group whose kill is a verdict, and its reason names the generated check that masks it.
      A check that is dead only because the listed contracts' own code masks it is **not** exempt: it needs a test-only
      contract without the mask, or the pair below, which then counts as the kind's rule-1 kill.
      A check masked by the contract's own code (an invariant that the transition always satisfies) is killed by a
@@ -807,3 +809,5 @@ original, check by check, in the PR that ports it.
 - **r13** (2026-12-21; from #230's final re-check, D40, D48–D51): D6's description carries the unapplied script hash
   and is written after the build; every consumer that pairs a description with a separately resolved script checks
   it. I8 gains the spread-list exception on its JVM leg until #231.
+- **r14** (2026-12-21; from #234's re-check, V208): a DEAD kind still needs every instance confirmed, with the masking
+  check named.
