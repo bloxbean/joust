@@ -26,10 +26,15 @@ public abstract class AikenVersion implements ValueSource<String, AikenVersion.P
 
     @Override
     public String obtain() {
+        return probe(getParameters().getBinary().get());
+    }
+
+    /** {@code binary --version}'s answer, or {@link #UNUSABLE} and why (missing, not executable, timed out, failed). */
+    static String probe(String binary) {
         File log = null;
         try {
             log = File.createTempFile("joust-aiken-version", ".txt");
-            Process p = new ProcessBuilder(getParameters().getBinary().get(), "--version").redirectErrorStream(true)
+            Process p = new ProcessBuilder(binary, "--version").redirectErrorStream(true)
                     .redirectOutput(log).redirectInput(ProcessBuilder.Redirect.from(new File(
                             System.getProperty("os.name").startsWith("Windows") ? "NUL" : "/dev/null")))
                     .start();
