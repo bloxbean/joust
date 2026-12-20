@@ -293,6 +293,15 @@ final class Ir {
             return List.copyOf(variants.keySet());
         }
 
+        /**
+         * Whether this is the contract's events ({@code Event}, its variants the {@code event} declarations) rather than a
+         * declared enum of that name (allowed when the contract has no events): the checker places the events' enum at
+         * its first event (Checker.enumsOf), a declared enum at its {@code enum} keyword, which precedes its first variant.
+         */
+        boolean events() {
+            return name.equals(EVENT) && !variants.isEmpty() && pos.equals(variants.values().iterator().next().pos());
+        }
+
         int tag(String variant) {
             return variantNames().indexOf(variant);
         }
