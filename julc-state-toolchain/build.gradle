@@ -1,4 +1,5 @@
 description = 'JOUST toolchain: compiles .java and .jsc contracts without Gradle or a JDK (validators, descriptions, TS clients); the core of the Wasm toolchain engine (ADR-0015 D2)'
+apply from: rootProject.file('gradle/joust-aiken-required.gradle')   // ext.joustAikenRequired (#234 review C22)
 
 // ADR-0021 §15 (M5d): the formatter's layout generator (julc-state-dsl's, in the dsl package: it reads the lexer).
 sourceSets.test.java.srcDir rootProject.file('julc-state-dsl/src/testShared/java')
@@ -115,7 +116,7 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
     // examples:dsl-aiken disables its tasks without the compiler; under -Pjoust.aiken.required=true a missing build is a
     // failure here too, never a skip (#234 review C13).
     def records = new File(aikenClasses.get().asFile, 'META-INF/joust/onchain')
-    def required = providers.gradleProperty('joust.aiken.required').map { it != 'false' }.getOrElse(false)
+    def required = joustAikenRequired   // the producer's own predicate (gradle/joust-aiken-required.gradle, #234 review C22)
     systemProperty 'joust.aiken.required', required.toString()
     onlyIf('examples:dsl-aiken built its Aiken validators') {
         if (!records.isDirectory() && required) {

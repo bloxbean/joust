@@ -1,0 +1,6 @@
+// ADR-0026 D10 (#234 review C22): the one predicate for the Aiken backend's required mode, shared by the module that
+// builds the Aiken scripts (joust-aiken.gradle) and every task that consumes them or tests the compiler. Required when
+// -Pjoust.aiken.required or -Djoust.aiken.required (the Gradle property wins) is "true", in any case and with spaces
+// around it; anything else, or nothing, is optional. Tests receive the result as -Djoust.aiken.required=true|false.
+def raw = providers.gradleProperty('joust.aiken.required').orElse(providers.systemProperty('joust.aiken.required')).orElse('false').get()
+ext.joustAikenRequired = raw.strip().equalsIgnoreCase('true')

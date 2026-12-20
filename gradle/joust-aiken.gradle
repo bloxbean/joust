@@ -15,8 +15,8 @@
 // tree (JoustSafeTree: a module's own build directories are emptied with it, never with deleteDir)].
 
 def pinned = '1.1.23'
-def required = (providers.gradleProperty('joust.aiken.required').orElse(providers.systemProperty('joust.aiken.required'))
-        .orElse('false').get()).toBoolean()
+apply from: new File(buildscript.sourceFile.parentFile, 'joust-aiken-required.gradle')   // beside this script (#234 review C22)
+def required = joustAikenRequired
 def traces = project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false'
 
 // The same order as AikenCompiler.locate (+ the aikup fallback only when nothing is configured, as the module's tests do).
