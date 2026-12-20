@@ -4,7 +4,8 @@
 After `:examples:dsl-aiken:test`: every parity class ran at least one test, none failed or was skipped (but the mutants
 in a run that leaves them out), and the Aiken legs evaluated a non-zero number of transactions with no mismatch. The
 mutation summary must be consistent (killed + survived + did not compile = mutants, every survivor equivalent, none that
-did not compile, no broken run). With --traced, refusals were compared by trace class and tied to their .jsc sites.
+did not compile, no broken run). In both builds (--traced or not), refusals were compared by trace class and tied to
+their .jsc sites: the default build traces the transition `require` keys, the traced one also names each failing check.
 
 With --m2 (a run with -Pjoust.aiken.mutantsM2, ADR-0026 M2): the mutants cover the M2 contracts and support modules too,
 and the four-way tests the M2 contracts' mutants run on reached every M2 contract (tests and evaluations, unmutated).
@@ -142,9 +143,11 @@ def check_parity(root, traced=False, mutants=True, m2=False):
         problems.append(f"Aiken legs: {legs} evaluations, {mismatches} mismatches")
     compared = sum(int(n) for n in re.findall(r'(\d+) trace classes compared', out))
     sites = re.search(r'I8 sites: (\d+) traced refusals', out)
-    if traced and compared == 0:
-        problems.append("no trace class compared (-Pjoust.traces)")
-    if traced and not (sites and int(sites.group(1)) > 0):
+    # #230 review round 4 (D7): both builds trace the transition `require` keys (the default one names no check), so
+    # refusals are compared by trace class, and tied to their .jsc sites, in both.
+    if compared == 0:
+        problems.append("no trace class compared" + (" (-Pjoust.traces)" if traced else " (the default build)"))
+    if not (sites and int(sites.group(1)) > 0):
         problems.append("no traced refusal tied to its .jsc site")
 
     summary = (f"examples:dsl-aiken: {tests} tests, {failed} failed, {len(skipped)} skipped; Aiken legs: {legs} evaluations on"

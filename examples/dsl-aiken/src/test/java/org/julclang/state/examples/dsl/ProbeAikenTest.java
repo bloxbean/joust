@@ -244,6 +244,51 @@ class ProbeAikenTest {
     }
 
     @Test
+    void aPayout_besideOtherOutputsToThePayee_isAccepted() {
+        // payout.paid reads each output to the payee's key for the tag: an output there with no datum or a datum hash is
+        // not tagged (both validators skip it), so a payee's own change beside the payout leaves the destroy accepted.
+        // This decides tagged_with's dispatch on a ledger-legal transaction (#227 review R13): reading an inline datum's
+        // field from every datum would fail on the no-datum output.
+        BigInteger part = ADA.multiply(BigInteger.valueOf(3));
+        Ctx d = destroyCtx();
+        JulcList<Payout> payouts = Probe.split(s, part, BigInteger.ZERO, d);
+        for (var datum : java.util.List.<org.julclang.ledger.OutputDatum>of(new org.julclang.ledger.OutputDatum.NoOutputDatum(),
+                new org.julclang.ledger.OutputDatum.OutputDatumHash(new org.julclang.ledger.DatumHash(StateHarness.fill(32, 0x6D))))) {
+            for (boolean after : new boolean[]{true, false}) {
+                TxModel tx = h.destroy(live, new ProbeValidator.Split(part, BigInteger.ZERO, d), new ProbeValidator.BurnInstance(), payouts, OWNER, d);
+                int i = tx.payoutOutputs.get(0);
+                TxOut change = new TxOut(tx.outputs.get(i).address(), Value.lovelace(ADA.multiply(BigInteger.TWO)), datum, java.util.Optional.empty());
+                tx.outputs.add(after ? i + 1 : i, change);
+                if (!after) tx.payoutOutputs.replaceAll(k -> k >= i ? k + 1 : k);
+                h.assertAccepted(tx);
+            }
+        }
+    }
+
+    @Test
+    void theStateOutput_atAnotherAddressWithThePolicysBytesOrAnotherScript_isRefused() {
+        // instance.is_state_address, conjunct by conjunct, on ledger-legal outputs (M3 credential audit): a key address
+        // whose hash is the policy's bytes (anyone can pay to it) fails is_script_address; another script's address fails
+        // the hash. A create is decided by is_state_address alone (an action's continues also compares the address).
+        Ctx c0 = h.ctx(OWNER, BigInteger.ZERO, BigInteger.ZERO);
+        TxModel base = h.create(new ProbeValidator.CreateInstance(h.seed(), DEADLINE, c0), Probe.init(DEADLINE, c0), c0);
+        TxOut o = base.outputs.get(base.stateOutput);
+        var script = (org.julclang.ledger.Credential.ScriptCredential) o.address().credential();
+        byte[] policy = script.hash().hash();
+        var keyed = new org.julclang.ledger.Address(new org.julclang.ledger.Credential.PubKeyCredential(
+                new org.julclang.ledger.PubKeyHash(policy)), java.util.Optional.empty());
+        var other = new org.julclang.ledger.Address(new org.julclang.ledger.Credential.ScriptCredential(
+                new org.julclang.ledger.ScriptHash(StateHarness.fill(28, 0x5C))), java.util.Optional.empty());
+        for (var address : java.util.List.of(keyed, other)) {
+            TxModel tx = h.create(new ProbeValidator.CreateInstance(h.seed(), DEADLINE, c0), Probe.init(DEADLINE, c0), c0);
+            TxOut s0 = tx.outputs.get(tx.stateOutput);
+            tx.outputs.set(tx.stateOutput, new TxOut(address, s0.value(), s0.datum(), s0.referenceScript()));
+            h.assertRejected(tx, address == keyed ? "the carrier at a key address with the policy's bytes"
+                    : "the carrier at another script's address");
+        }
+    }
+
+    @Test
     void aDestroyThatLeavesFundsUnallocated_isRefused() {
         // The destroy arm's allocated check: the payouts total the input's lovelace plus what was received.
         Ctx d = destroyCtx();

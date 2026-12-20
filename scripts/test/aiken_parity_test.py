@@ -41,7 +41,7 @@ def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None):
 
 
 class ParityTest(unittest.TestCase):
-    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS, m2=False):
+    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS + SITES, m2=False):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'examples/dsl-aiken/build/test-results/test'
             d.mkdir(parents=True)
@@ -64,7 +64,7 @@ class ParityTest(unittest.TestCase):
         self.assertTrue(any('failed' in p for p in self.run_with({'VaultAikenTest': {'failures': 1}})))
 
     def test_theMutantsSkipped_inARunWithoutThem_pass(self):
-        self.assertEqual([], self.run_with({'AikenMutationTest': {'skipped': 1}}, mutants=False, out=LEGS))
+        self.assertEqual([], self.run_with({'AikenMutationTest': {'skipped': 1}}, mutants=False, out=LEGS + SITES))
 
     def test_noEvaluationOrAMismatch_fails(self):
         self.assertTrue(self.run_with(out=MUTANTS))
@@ -110,22 +110,24 @@ class ParityTest(unittest.TestCase):
         rows = '; '.join(f"{c} 1 tests/10 evaluations" for c in sorted(check.M2_CONTRACTS))
         scope = '[aiken mutants] scope: M1+M2, 39 contracts, 16 support modules\n'
         base = f'[aiken mutants] four-way scenarios (toolchain), unmutated: {rows}\n'
-        self.assertEqual([], self.run_with(out=LEGS + MUTANTS + scope + base, m2=True))
-        self.assertEqual([], self.run_with(out=LEGS + MUTANTS + scope + base))
-        self.assertTrue(any('did not run' in p for p in self.run_with(out=LEGS + MUTANTS + base, m2=True)))
-        self.assertTrue(any('did not run' in p for p in self.run_with(out=LEGS + MUTANTS + '[aiken mutants] scope: M1\n' + base, m2=True)))
-        self.assertTrue(any('baseline' in p for p in self.run_with(out=LEGS + MUTANTS + scope, m2=True)))
+        self.assertEqual([], self.run_with(out=LEGS + MUTANTS + SITES + scope + base, m2=True))
+        self.assertEqual([], self.run_with(out=LEGS + MUTANTS + SITES + scope + base))
+        self.assertTrue(any('did not run' in p for p in self.run_with(out=LEGS + MUTANTS + SITES + base, m2=True)))
+        self.assertTrue(any('did not run' in p for p in self.run_with(out=LEGS + MUTANTS + SITES + '[aiken mutants] scope: M1\n' + base, m2=True)))
+        self.assertTrue(any('baseline' in p for p in self.run_with(out=LEGS + MUTANTS + SITES + scope, m2=True)))
         for bad in ('Coins 0 tests/10 evaluations', 'Coins 1 tests/0 evaluations', ''):
             b = base.replace('Coins 1 tests/10 evaluations', bad)
-            self.assertTrue(any("['Coins']" in p for p in self.run_with(out=LEGS + MUTANTS + scope + b, m2=True)), bad)
+            self.assertTrue(any("['Coins']" in p for p in self.run_with(out=LEGS + MUTANTS + SITES + scope + b, m2=True)), bad)
         # An M2 run's survivors are held to the M1 rule: every one listed as equivalent.
-        self.assertTrue(any('not listed' in p for p in self.run_with(out=LEGS + MUTANTS.replace('(40 equivalent)', '(39 equivalent)')
+        self.assertTrue(any('not listed' in p for p in self.run_with(out=LEGS + SITES + MUTANTS.replace('(40 equivalent)', '(39 equivalent)')
                                                                     + scope + base, m2=True)))
 
-    def test_tracedRuns_needComparedClassesAndSites(self):
-        self.assertEqual([], self.run_with(traced=True, out=LEGS + MUTANTS + SITES))
-        self.assertTrue(any('.jsc site' in p for p in self.run_with(traced=True)))
-        self.assertTrue(any('trace class' in p for p in self.run_with(traced=True, out=LEGS.replace('60 trace', '0 trace') + MUTANTS + SITES)))
+    def test_bothBuilds_needComparedClassesAndSites(self):
+        # #230 review round 4 (D7): the default build traces the require keys too.
+        for traced in (False, True):
+            self.assertEqual([], self.run_with(traced=traced, out=LEGS + MUTANTS + SITES))
+            self.assertTrue(any('.jsc site' in p for p in self.run_with(traced=traced, out=LEGS + MUTANTS)))
+            self.assertTrue(any('trace class' in p for p in self.run_with(traced=traced, out=LEGS.replace('60 trace', '0 trace') + MUTANTS + SITES)))
 
 
     def test_d10_needsItsLine_everyGroupKilledByAVerdict_andNoProblem(self):
@@ -134,7 +136,7 @@ class ParityTest(unittest.TestCase):
                                                                                                           '2 killed by a verdict'))))
         problem = '[aiken mutants]   D10 PROBLEM: F21: the kind #funds has no kill (12 mutants)\n'
         self.assertTrue(any('#funds has no kill' in p for p in self.run_with(out=LEGS + MUTANTS + problem)))
-        self.assertEqual([], self.run_with(out=LEGS + MUTANTS, mutants=True))
+        self.assertEqual([], self.run_with(out=LEGS + MUTANTS + SITES, mutants=True))
 
 
     def test_rule8_needsItsLine_everyList_noAikenOnlyAccept_andNoProblem(self):

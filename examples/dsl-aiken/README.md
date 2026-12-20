@@ -146,8 +146,12 @@ twins decode them, and always there. That took the total from 27,256 to 28,652 b
 
 ### Budgets
 
-Each row is the first accepted evaluation of each call, measured on the same script context on both validators. The
-test-only Probe is left out here (it is in the measurements report).
+Each row is a recorded input, measured on the same script context on both validators: the call's first accepted
+evaluation in its contract's first scenario class (by test method name, then in the method's own order, so no test order
+changes it; a filtered run first runs every scenario method that did not run, #230 review round 4, D11), or a named
+input where a call's paths cost very differently (`Walk(0)` and `Walk(40)`: `steps` recurses once
+per step). The input column names the test and the first 6 bytes of the SHA-256 of the context's CBOR. The test-only
+Probe is left out here (it is in the measurements report).
 
 | Contract | Call | JuLC CPU | Aiken CPU | CPU | JuLC mem | Aiken mem | Mem |
 |---|---|---:|---:|---:|---:|---:|---:|

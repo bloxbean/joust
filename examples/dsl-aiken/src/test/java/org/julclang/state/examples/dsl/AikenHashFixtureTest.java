@@ -16,16 +16,16 @@ import java.util.TreeMap;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * ADR-0026 D5/I4: the Aiken script hashes of the M1 contracts are pinned, at both trace levels, in
+ * ADR-0026 D5/I4: the Aiken script hashes of the M1 contracts are pinned, for both builds, in
  * {@code fixtures/aiken/m1.json}, so any change that alters a script is visible in review. That covers the emitter, the
- * validator generator, the support library, the stdlib and the compiler pin.
+ * validator generator, the support library, the stdlib and the compiler pin. Both builds are {@code -t compact}, which
+ * keeps the transition {@code require} keys, as JuLC keeps them in every build (#230 review round 4, D7):
  * <ul>
- *   <li><b>silent</b>: the deployable scripts, as a default build makes them;</li>
- *   <li><b>compact</b>: the scripts of a {@code -Pjoust.traces} build, where each check is wrapped in {@code debug.check}
- *       and the project is built with {@code -t compact}.</li>
+ *   <li><b>default</b>: the deployable scripts, as a default build makes them (no check is named);</li>
+ *   <li><b>traced</b>: the scripts of a {@code -Pjoust.traces} build, where each check is wrapped in {@code debug.check}.</li>
  * </ul>
- * Both are built offline from copies of the kept project. Each copy's validators are regenerated at that level by
- * {@link AikenCheckIds}, the processor's generator. The level this build used must give the hashes the build record
+ * Both are built offline from copies of the kept project. Each copy's validators are regenerated for that build by
+ * {@link AikenCheckIds}, the processor's generator. The build this run made must give the hashes the build record
  * states. Rewrite the fixture with {@code -Djoust.aiken.writeFixtures=true} and commit it.
  */
 class AikenHashFixtureTest {
@@ -33,7 +33,7 @@ class AikenHashFixtureTest {
     static final Path FIXTURE = Path.of(AikenLegs.prop("joust.aiken.fixture"));
 
     @Test
-    void theScriptHashesAtBothTraceLevelsAreTheFixtures() throws Exception {
+    void theScriptHashesOfBothBuildsAreTheFixtures() throws Exception {
         AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
         var generated = AikenCheckIds.generate(Path.of(AikenLegs.prop("joust.aiken.jsc")), Path.of(AikenLegs.prop("joust.aiken.emitted")));
         var levels = new LinkedHashMap<String, Map<String, String>>();
