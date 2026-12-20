@@ -62,7 +62,8 @@ class JscMainAikenTest {
         Path binding = aiken.resolve("bindings/org.julclang.state.examples.dsl.Counter2.aiken.json");
         assertEquals(lowered.bindingJson(), Files.readString(binding));
         String java = Files.readString(out.resolve("org/julclang/state/examples/dsl/Counter2.java"));
-        assertTrue(java.contains(JscV2.AIKEN_MARKER + " " + JscMain.sha256(Files.readString(binding))), java);
+        assertTrue(java.contains("\n@OnchainBinding(backend = \"aiken\", sha256 = \"" + JscMain.sha256(Files.readString(binding))
+                + "\")\n@StateContract"), java);
         assertEquals(7, files(aiken), "six files and the manifest");
         // The source map is the marked Java's.
         assertEquals(lowered.lowered().sourceMapJson(), Files.readString(out.resolve("org/julclang/state/examples/dsl/Counter2.jscmap.json")));
@@ -78,7 +79,7 @@ class JscMainAikenTest {
                 Files.readString(out.resolve("org/julclang/state/examples/dsl/Counter2.java")));
         r = run(src.toString(), out.toString(), "--onchain", "julc");
         assertEquals("0", r[0], r[1]);
-        assertFalse(Files.readString(out.resolve("org/julclang/state/examples/dsl/Counter2.java")).contains(JscV2.AIKEN_MARKER));
+        assertFalse(Files.readString(out.resolve("org/julclang/state/examples/dsl/Counter2.java")).contains("OnchainBinding"));
     }
 
     @Test
