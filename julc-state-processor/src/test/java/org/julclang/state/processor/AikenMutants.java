@@ -73,7 +73,8 @@ final class AikenMutants {
         var survivors = new ArrayList<String>();
         int built = 0;
         for (int i = 0; i < base.points().size(); i++) {
-            if (!scope.test(base.points().get(i))) continue;
+            // A scope selects by the point or by its stable semantic id (review r3 C20).
+            if (!scope.test(base.points().get(i)) && !scope.test(base.ids().get(i))) continue;
             built++;
             var m = AikenValidatorGenerator.mutant(ir, binding, traces, i);
             Files.writeString(copy.resolve(m.output().path()), m.output().source());
@@ -312,9 +313,58 @@ final class AikenMutants {
     }
 
     /** {@link #survivors}, which must all be among {@code equivalent} (each listed with its reason in the M3 notes). */
+    /**
+     * Review r3 C20, D10's per-kind accounting: each stable semantic id of {@code ids} ("arm: check id", see
+     * {@link AikenValidatorGenerator.Mutant}) names exactly one mutation point of the validator, and that point's mutant is
+     * killed by {@code vectors}. Prints each id with its point.
+     */
+    static void assertKilled(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors, Set<String> ids,
+                             String... others) throws Exception {
+        var sources = new ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
+        for (String o : others) {
+            String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
+            sources.add(AikenTestSupport.source("t/aiken/" + c + ".java",
+                    AikenTestSupport.marked(AikenTestSupport.resource("aiken/" + o + "/" + c + ".java.txt"), null)));
+        }
+        ContractIR ir = AikenTestSupport.irs(sources).get(contract);
+        var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken." + contract))));
+        var base = AikenValidatorGenerator.mutant(ir, binding, traces, -1);
+        var points = new TreeSet<String>();
+        for (String id : ids) {
+            int i = base.ids().indexOf(id);
+            assertTrue(i >= 0 && base.ids().lastIndexOf(id) == i, contract + ": no single mutation point with the id " + id + " in " + base.ids());
+            points.add(base.points().get(i));
+            System.out.println("D10 " + contract + " " + id + " = " + base.points().get(i));
+        }
+        var s = survivors(b, contract, traces, vectors, points::contains, others);
+        assertTrue(s.isEmpty(), contract + ": the checks " + ids + " have surviving mutants " + s);
+    }
+
+    /**
+     * {@code d} with every byte string equal to {@code from} replaced by {@code to}: a token's name changed wherever the
+     * context names it (values, mints, datums), so a token of one kind stands where another kind's was (review r3 C20's
+     * kind-guard kills).
+     */
+    static PlutusData swap(PlutusData d, byte[] from, byte[] to) {
+        return switch (d) {
+            case PlutusData.BytesData x -> java.util.Arrays.equals(x.value(), from) ? new PlutusData.BytesData(to) : x;
+            case PlutusData.ConstrData c -> new PlutusData.ConstrData(c.tag(), c.fields().stream().map(f -> swap(f, from, to)).toList());
+            case PlutusData.ListData l -> new PlutusData.ListData(l.items().stream().map(f -> swap(f, from, to)).toList());
+            case PlutusData.MapData m -> new PlutusData.MapData(m.entries().stream()
+                    .map(e -> new PlutusData.Pair(swap(e.key(), from, to), swap(e.value(), from, to))).toList());
+            default -> d;
+        };
+    }
+
+    /**
+     * The generic scope: every point but the kind guards ("kind:..."), which are counted per kind by {@link #assertKilled}
+     * on a designated arm each, with a token of another kind (review r3 C20). The guard of every arm of a kind is emitted by
+     * the same generator branch; the per-kind kill establishes it bites.
+     */
     static void assertNoSurvivor(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors,
                                  java.util.function.Predicate<String> scope, Set<String> equivalent, String... others) throws Exception {
-        var s = survivors(b, contract, traces, vectors, scope, others);
+        java.util.function.Predicate<String> notKind = p -> !p.startsWith("kind:");
+        var s = survivors(b, contract, traces, vectors, notKind.and(scope), others);
         System.out.println("D10 " + contract + " survivors (" + s.size() + "):\n  " + String.join("\n  ", s));
         var unexpected = new TreeSet<>(s);
         unexpected.removeAll(equivalent);

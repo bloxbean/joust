@@ -89,17 +89,26 @@ class AikenCorpusSizeReport {
      * scriptFor, which checks the pin of the Aiken build (#230 r6).
      */
     static Map<String, Integer> aikenSizes(AikenTestSupport.Result r) throws Exception {
+        return aikenSizes(r, AikenDslCorpusTest.CORPUS);
+    }
+
+    /** {@link #aikenSizes(AikenTestSupport.Result)} of the contracts {@code contracts} (review r3 C23: the whole M3 corpus). */
+    static Map<String, Integer> aikenSizes(AikenTestSupport.Result r, List<String> contracts) throws Exception {
         assertTrue(r.success(), String.join("\n", r.errors()));
-        for (String c : AikenDslCorpusTest.CORPUS) AikenEvaluationOrderTest.loadAiken(r.out(), "org.julclang.state.examples.dsl." + c + "Validator");
-        return sizes(r);
+        for (String c : contracts) AikenEvaluationOrderTest.loadAiken(r.out(), "org.julclang.state.examples.dsl." + c + "Validator");
+        return sizes(r, contracts);
     }
 
     /** Each contract's validator: its script's CBOR (as ValidatorScripts serves it), in bytes. */
     static Map<String, Integer> sizes(AikenTestSupport.Result r) throws Exception {
+        return sizes(r, AikenDslCorpusTest.CORPUS);
+    }
+
+    static Map<String, Integer> sizes(AikenTestSupport.Result r, List<String> contracts) throws Exception {
         assertTrue(r.success(), String.join("\n", r.errors()));
         var out = new LinkedHashMap<String, Integer>();
         try (var loader = new java.net.URLClassLoader(new java.net.URL[]{r.out().toUri().toURL()}, AikenCorpusSizeReport.class.getClassLoader())) {
-            for (String c : AikenDslCorpusTest.CORPUS) {
+            for (String c : contracts) {
                 String hex = ValidatorScripts.output(loader.loadClass("org.julclang.state.examples.dsl." + c + "Validator")).cborHex();
                 out.put(c, hex.length() / 2);
             }

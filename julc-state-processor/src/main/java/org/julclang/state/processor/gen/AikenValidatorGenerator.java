@@ -135,20 +135,32 @@ public final class AikenValidatorGenerator {
         var g = new AikenValidatorGenerator(c, binding, ValidatorGenerator.recorded(c), traces);
         g.mutant = Set.copyOf(indices);
         Output o = g.render();
-        return new Mutant(o, List.copyOf(g.points));
+        return new Mutant(o, List.copyOf(g.points), List.copyOf(g.ids));
     }
 
-    /** A mutant's source ({@link #mutant}) and every mutation point of the validator, in order. */
-    public record Mutant(Output output, List<String> points) {}
+    /**
+     * A mutant's source ({@link #mutant}) and every mutation point of the validator, in order; {@code ids}, beside each point,
+     * its stable semantic id ("arm: check id" for a recorded check, else the point itself; review r3 C20: a strict check's
+     * point is its forced local, ok__N, which says nothing of the check).
+     */
+    public record Mutant(Output output, List<String> points, List<String> ids) {}
 
     /** The conjuncts to drop (D10 mutants); empty for none. */
     private Set<Integer> mutant = Set.of();
     /** Every generated conjunct, as "arm: expression", in generation order (D10 mutants). */
     private final List<String> points = new ArrayList<>();
+    /** Each point's stable semantic id (see {@link Mutant}). */
+    private final List<String> ids = new ArrayList<>();
 
     /** A generated conjunct: {@code expr}, or {@code True} when it is the mutant's (D10). */
     private String mutable(String arm, String expr) {
+        return mutable(arm, expr, expr);
+    }
+
+    /** {@link #mutable(String, String)}, its semantic id {@code arm: id}. */
+    private String mutable(String arm, String expr, String id) {
         points.add(arm + ": " + expr);
+        ids.add(arm + ": " + id);
         return mutant.contains(points.size() - 1) ? "True" : expr;
     }
 
@@ -1553,7 +1565,7 @@ public final class AikenValidatorGenerator {
                 stmts.add(forceBool(v));
             }
             done.add(ch.id());
-            return traced(mutable(name, v), ch.trace());
+            return traced(mutable(name, v, ch.id()), ch.trace());
         }
 
         /** A recorded check whose twin is emitted elsewhere (hoisted) or is the empty conjunct. */
@@ -2535,9 +2547,11 @@ public final class AikenValidatorGenerator {
             if (!ch.id().equals("cancelIntent")) throw noTwin(CANCEL_INTENT, ch.id());
             // I23: the owner signs and the intent token burns.
             // JuLC's cancelIntent computes signed and burned as locals before `signed && burned` (C20): both forced.
-            cancel.stmts.add("let signed__ = context.signed_by(self, intents.owner_of(instance.inline_datum(own.output)))");
+            // Each a mutation point of its own (review r3 C20), ids cancelIntent.signed and cancelIntent.burned.
+            cancel.stmts.add("let signed__ = " + mutable(CANCEL_INTENT, "context.signed_by(self, intents.owner_of(instance.inline_datum(own.output)))",
+                    "cancelIntent.signed"));
             cancel.stmts.add(forceBool("signed__"));
-            cancel.stmts.add("let burned__ = instance.ledger_quantity(self.mint, policy, id) == -1");
+            cancel.stmts.add("let burned__ = " + mutable(CANCEL_INTENT, "instance.ledger_quantity(self.mint, policy, id) == -1", "cancelIntent.burned"));
             cancel.stmts.add(forceBool("burned__"));
             cancel.conj(ch, "signed__ && burned__", false);
         }
@@ -2786,7 +2800,7 @@ public final class AikenValidatorGenerator {
             arm.append("}\n");
         }
         if (c.ownedSpendTransitions().isEmpty() && !c.hasBatched() && !c.hasKeyed()) {
-            sb.append("  if instance.is_instance_token(id) {\n").append(indent(arm.toString(), 4)).append("  } else {\n    False\n  }\n");
+            sb.append("  if " + mutable("kind:spend", "instance.is_instance_token(id)", "kind.instance") + " {\n").append(indent(arm.toString(), 4)).append("  } else {\n    False\n  }\n");
         } else {
             // Instances and objects (ADR-0003): each call checks its kind first, as JuLC's `case <Call> r -> isInstanceToken(id)
             // && on<Call>(…)` / `isObjectToken(id) [&& tag] && on<Call>(…)` (I21, I42), then reads the datum it acts on.
@@ -2796,25 +2810,28 @@ public final class AikenValidatorGenerator {
                 SpendArm a = arms.get(i);
                 var body = new StringBuilder();
                 String guard;
+                // Each guard's parts are mutation points of their own, "kind:<arm>" (review r3 C20: the kind and the Holding tag).
+                String kindArm = "kind:spend:" + t.variant();
                 if (t.keyed()) {
                     // ADR-0016 I52/I42: keyed redeemers only for 0x4B tokens, on a live node of this type (JuLC's isNode).
                     var o = c.ownedOf(t);
-                    guard = "keyed.is_key_token(id) && builtin.fst_pair(builtin.un_constr_data(instance.inline_datum(own.output))) == "
-                            + o.keyed().nodeTag();
+                    guard = mutable(kindArm, "keyed.is_key_token(id)", "kind.keyed") + " && " + mutable(kindArm,
+                            "builtin.fst_pair(builtin.un_constr_data(instance.inline_datum(own.output))) == " + o.keyed().nodeTag(), "kind.node");
                     body.append("expect held: Holding = instance.inline_datum(own.output)\n");
                     boolean usesInstance = Pattern.compile("\\bheld_instance\\b").matcher(a.body()).find();
                     body.append("expect ").append(o.holding()).append(" { instance: ").append(usesInstance ? "held_instance" : "_")
                             .append(", next: _, linked_at: _, value: current } = held\n");
                 } else if (t.owned()) {
                     var o = c.ownedOf(t);
-                    guard = "objects.is_object_token(id)" + (c.sealedHolding()
-                            ? " && builtin.fst_pair(builtin.un_constr_data(instance.inline_datum(own.output))) == " + o.tag() : "");
+                    guard = mutable(kindArm, "objects.is_object_token(id)", "kind.object") + (c.sealedHolding()
+                            ? " && " + mutable(kindArm, "builtin.fst_pair(builtin.un_constr_data(instance.inline_datum(own.output))) == " + o.tag(),
+                            "kind.holding") : "");
                     body.append("expect held: Holding = instance.inline_datum(own.output)\n");
                     boolean usesInstance = Pattern.compile("\\bheld_instance\\b").matcher(a.body()).find();
                     body.append(c.sealedHolding() ? "expect " : "let ").append(holdingOf(t, usesInstance ? "held_instance" : "_", "current"))
                             .append(" = held\n");
                 } else {
-                    guard = "instance.is_instance_token(id)";
+                    guard = mutable(kindArm, "instance.is_instance_token(id)", "kind.instance");
                     body.append("expect current: State = instance.inline_datum(own.output)\n");
                 }
                 body.append(a.body());
@@ -2829,12 +2846,14 @@ public final class AikenValidatorGenerator {
             }
             if (c.hasKeyed()) {
                 // I48/I52: a head, node or retired node (0x4B) relinked by a structural operation naming it.
-                String clause = "if keyed.is_key_token(id) {\n" + indent(linkBody(), 2) + "} else {\n  False\n}\n";
+                String clause = "if " + mutable("kind:spend:Link", "keyed.is_key_token(id)", "kind.keyed") + " {\n" + indent(linkBody(), 2)
+                        + "} else {\n  False\n}\n";
                 when.append(indent("Link -> {\n" + indent(clause, 2) + "}\n", 2));
             }
             for (BatchClause bc : batchClauses) {
                 // ADR-0004: Batch only on an instance; InBatch and CancelIntent only on intents (0x49 tokens).
-                String clause = "if " + bc.guard() + " {\n" + indent(bc.body(), 2) + "} else {\n  False\n}\n";
+                String clause = "if " + mutable("kind:spend:" + bc.head().replaceAll(" .*", ""), bc.guard(),
+                        bc.guard().contains("intent") ? "kind.intent" : "kind.instance") + " {\n" + indent(bc.body(), 2) + "} else {\n  False\n}\n";
                 when.append(indent(bc.head() + " -> {\n" + indent(clause, 2) + "}\n", 2));
             }
             sb.append(indent(single ? when.toString() : "when redeemer is {\n" + when + "}\n", 2));

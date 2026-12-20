@@ -40,17 +40,31 @@ final class AikenTypedReads {
             "vote", Set.of("vote__"),
             "proposal", Set.of("proposal__"));
 
-    /** How each name may be bound (a line of the source, stripped). */
+    /**
+     * How each name may be bound (a line of the source, stripped): the typed read and its source, exactly (review r3 C22: a
+     * typed read of unrelated data is no typed read of the state).
+     */
     static final Map<String, Pattern> BINDINGS = Map.of(
-            "shared", Pattern.compile("expect shared: \\w+ = .*"),
-            "destination__", Pattern.compile("expect destination__: \\w+ = .*"),
-            "arriving__", Pattern.compile("expect arriving__: \\w+ = .*"),
-            "prior__", Pattern.compile("expect prior__: \\w+ = .*"),
+            "shared", Pattern.compile("expect shared: State = objects\\.shared_state\\(self, policy, (r__instance|held_instance), (True|False)\\)"),
+            "destination__", Pattern.compile("expect destination__: State = objects\\.admitted_by\\(self, policy, r__into, id, \\[[0-9, ]*\\], (True|False)\\)"),
+            "arriving__", Pattern.compile("expect arriving__: \\w+ = objects\\.arriving_value\\(self, policy, .*\\)"),
+            "prior__", Pattern.compile("expect prior__: \\w+ = prior_data__"),
             "cert", Pattern.compile("let cert: TxCert = j__ledger\\.tx_cert\\(raw__cert\\)"),
             "voter__", Pattern.compile("expect voter__: Voter = raw__voter"),
             "action__", Pattern.compile("expect action__: GovernanceActionId = raw__action"),
             "vote__", Pattern.compile("expect vote__: Vote = raw__vote"),
             "proposal__", Pattern.compile("let proposal__: ProposalProcedure = j__ledger\\.proposal\\(proposal\\)"));
+
+    /** The sources the names above are read from, each bound once, exactly so. */
+    static final Map<String, Pattern> SOURCES = Map.of(
+            "prior_data__", Pattern.compile("let prior_data__: Data = instance\\.inline_datum\\(prior_out__\\)"),
+            "raw__cert", Pattern.compile("let raw__cert: Data = certificate"),
+            "raw__voter", Pattern.compile("let raw__voter: Data = voter"),
+            "raw__action", Pattern.compile("let raw__action: Data = p\\.1st"),
+            "raw__vote", Pattern.compile("let raw__vote: Data = first__"));
+
+    /** A transition's results, which an invariant may take as its state. */
+    static final Set<String> RESULTS = Set.of("initial", "made", "next");
 
     static final Pattern CALL = Pattern.compile("transitions\\.(\\w+)\\(");
 
@@ -65,37 +79,81 @@ final class AikenTypedReads {
                 String n = e.getKey();
                 if (binds(l, n) && !e.getValue().matcher(l).matches()) out.add("binds " + n + " otherwise: " + l);
             }
-            if (binds(l, "current") && !l.matches("expect current: \\w+ = .*")
+            for (var e : SOURCES.entrySet()) {
+                String n = e.getKey();
+                if (binds(l, n) && !e.getValue().matcher(l).matches()) out.add("binds " + n + " otherwise: " + l);
+            }
+            if (binds(l, "current") && !l.equals("expect current: State = instance.inline_datum(own.output)")
                     && !l.matches("(let|expect) \\w+ \\{.*value: current \\} = held")) {
                 out.add("binds current otherwise: " + l);
             }
-            if (l.matches("(let|expect) \\w+ \\{.*\\} = held") && !source.matches("(?s).*\\bexpect held: \\w+ = .*")) {
+            if (l.matches("(let|expect) \\w+ \\{.*\\} = held") && !source.contains("expect held: Holding = instance.inline_datum(own.output)")) {
                 out.add("destructures a held never read with a typed expect: " + l);
             }
-            if (binds(l, "held") && !l.matches("expect held: \\w+ = .*") && !l.matches("let held: Data = \\w+ \\{.*\\}")) {
+            if (binds(l, "held") && !l.equals("expect held: Holding = instance.inline_datum(own.output)") && !l.matches("let held: Data = \\w+ \\{.*\\}")) {
                 out.add("binds held otherwise: " + l);
             }
+            if (binds(l, "it") && !l.equals("expect it: Intent = d")) out.add("binds it otherwise: " + l);
         }
-        if (source.contains("j__step(") && !(source.contains("expect current: State = ") && source.contains("expect it: Intent = "))) {
+        if (source.contains("j__step(") && !(source.contains("expect current: State = instance.inline_datum(own.output)")
+                && source.contains("expect it: Intent = d"))) {
             out.add("a batch step without expect current: State and expect it: Intent");
         }
-        // Each transition argument of a checked role is a checked name.
+        // Each transition argument of a checked role is a checked name. The callee is found by its emitted name (a method's or
+        // an invariant's function), never by the Java method's name (review r3 C22: issueAt is emitted as issue_at).
+        var byFunction = new java.util.LinkedHashMap<String, List<AikenBindingReader.Param>>();
+        var expected = new java.util.TreeSet<String>();
+        var invariants = new java.util.HashSet<String>();
+        for (var m : binding.methods()) {
+            byFunction.put(m.function(), m.params());
+            if (!m.kind().equals("view")) expected.add(m.function());
+        }
+        for (var inv : binding.invariants()) {
+            byFunction.put(inv.function(), inv.params());
+            invariants.add(inv.function());
+        }
+        // An invariant checks a transition's result: its state argument may also be a name bound only to a transition's
+        // result (initial, made, next), never to data (review r3 C22: invariants were not looked up before).
+        for (String raw : lines) {
+            String l = raw.strip();
+            for (String n : RESULTS) {
+                if (binds(l, n) && !l.matches("let " + n + "(: [\\w.]+)? = (transitions\\.\\w+\\(.*|result\\.state)")
+                        && !l.matches("let " + n + "_data: Data = " + n)) {
+                    out.add("binds " + n + " otherwise: " + l);
+                }
+            }
+        }
+        var called = new java.util.TreeSet<String>();
         Matcher m = CALL.matcher(source);
         while (m.find()) {
-            var method = binding.method(m.group(1));
-            if (method == null) continue;
+            String fn = m.group(1);
+            var params = byFunction.get(fn);
+            if (params == null) {
+                out.add("calls transitions." + fn + ", which the binding does not name");
+                continue;
+            }
+            called.add(fn);
             List<String> args = args(source, m.end());
-            if (args.size() != method.params().size()) continue;   // a call of another arity (a helper of the same name)
+            if (args.size() != params.size()) {
+                out.add("transitions." + fn + " takes " + args.size() + " arguments, its binding " + params.size());
+                continue;
+            }
             for (int k = 0; k < args.size(); k++) {
-                String role = method.params().get(k).role();
+                String role = params.get(k).role();
                 Set<String> names = NAMES.get(role);
                 if (names == null) continue;
                 String a = args.get(k);
-                if (!names.contains(a)) out.add("transitions." + m.group(1) + " takes " + a + " as its " + role);
-                else if (a.equals("s") && !inStep(source, m.start())) out.add("transitions." + m.group(1) + " takes s outside a batch step");
+                if (invariants.contains(fn) && role.equals("state") && RESULTS.contains(a)) {
+                    reads[0]++;
+                    continue;
+                }
+                if (!names.contains(a)) out.add("transitions." + fn + " takes " + a + " as its " + role);
+                else if (a.equals("s") && !inStep(source, m.start())) out.add("transitions." + fn + " takes s outside a batch step");
                 else reads[0]++;
             }
         }
+        // Complete coverage: every method the validator runs is called (a view is run off-chain only).
+        for (String fn : expected) if (!called.contains(fn)) out.add("never calls transitions." + fn);
         return out;
     }
 

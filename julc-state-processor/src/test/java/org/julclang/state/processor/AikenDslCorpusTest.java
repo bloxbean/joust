@@ -139,7 +139,8 @@ class AikenDslCorpusTest {
         int purposes = 0;
         var untyped = new ArrayList<String>();
         int[] reads = {0};
-        boolean sanity = false;
+        boolean sanity = false, priorSanity = false;
+        int renameSanity = 0;
         for (Path f : bindings) {
             var binding = AikenBindingReader.parse(Files.readAllBytes(f));
             String c = binding.contract().substring(binding.contract().lastIndexOf('.') + 1);
@@ -167,13 +168,43 @@ class AikenDslCorpusTest {
                     sanity = true;
                 }
             }
+            // Review r3 C22's negative mutations: a prior state read from other data, and a transition call renamed.
+            if (gen.source().contains("expect prior__: ")) {
+                String other = gen.source().replaceFirst("= prior_data__\n", "= own.output.datum\n");
+                assertTrue(!other.equals(gen.source()) && !AikenTypedReads.check(other, binding, new int[1]).isEmpty(),
+                        c + ": the check misses a prior state read from other data");
+                priorSanity = true;
+            }
+            var call = AikenTypedReads.CALL.matcher(gen.source());
+            if (call.find()) {
+                String renamed = gen.source().substring(0, call.start(1)) + call.group(1) + "_renamed" + gen.source().substring(call.end(1));
+                assertTrue(!AikenTypedReads.check(renamed, binding, new int[1]).isEmpty(), c + ": the check misses a renamed call");
+                renameSanity++;
+            }
         }
         assertEquals(List.of(), untyped);
         assertTrue(sanity && reads[0] > 100, "typed reads checked: " + reads[0]);
+        assertTrue(priorSanity && renameSanity > 40, "negative mutations: prior " + priorSanity + ", renamed calls " + renameSanity);
         System.out.println("[aiken] typed reads: " + reads[0] + " transition arguments, each bound by its typed read");
         System.out.println("[aiken] every example: " + bindings.size() + " bindings, " + purposes + " with purpose handlers");
         assertEquals(all.size(), bindings.size(), "a binding per contract");
         assertTrue(purposes >= 11, purposes + " with purposes");
+        // Review r3 C23: the size bound of theCorpus_buildsWithAiken on every contract of this (default) build, each loaded
+        // through its spec and scriptFor with the pin; a contract without a measurement fails.
+        var sizes = AikenCorpusSizeReport.aikenSizes(r, all);
+        assertEquals(new TreeSet<>(all), new TreeSet<>(sizes.keySet()), "a size per contract");
+        var over = new ArrayList<String>();
+        int largest = 0;
+        for (String c : all) {
+            boolean params = irs.get(c).paramsType() != null;
+            int bound = MAX_SCRIPT_BYTES - (params ? PARAMS_ROOM : 0);
+            Integer size = sizes.get(c);
+            assertTrue(size != null && size > 0, c + ": no measurement");
+            largest = Math.max(largest, size);
+            if (size > bound) over.add(c + " " + size + " (bound " + bound + ")");
+        }
+        System.out.println("[aiken] every example: sizes " + sizes + "; largest " + largest);
+        assertTrue(over.isEmpty(), "default builds over their bound: " + over);
     }
 
     /**

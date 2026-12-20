@@ -68,6 +68,9 @@ class AikenOwnedEvaluationTest {
         // Registry's Release (group below).
         listed.add("spend:Close: ok__3");
         AikenMutants.assertNoSurvivor(built, "Bank", true, AikenMutants.vectors(aiken), p -> true, listed);
+        // Review r3 C20: the object and instance kind guards, each killed by a token of the other kind.
+        AikenMutants.assertKilled(built, "Bank", true, AikenMutants.vectors(aiken), java.util.Set.of(
+                "kind:spend:Deposit: kind.object", "kind:spend:SetLimit: kind.instance"));
         AikenMutants.assertGroupKilled(built, "Bank", true, AikenMutants.vectors(aiken), java.util.Set.of(
                 "spend:Close: ok__3",
                 "spend:Close: ok__2"));
@@ -339,6 +342,24 @@ class AikenOwnedEvaluationTest {
         // SetPaused (an instance call) on an account.
         PlutusData held = holding(INSTANCE, account(ADMIN, BAL));
         refused(spendAccount(PlutusData.constr(0, PlutusData.constr(1)), held, in, at(objectId, held, in), false, ADMIN, 0), null);
+    }
+
+    /**
+     * Review r3 C20: an accepted deposit with the account's token 32 bytes long (an instance's length), and an accepted
+     * setLimit with the bank's token 29 bytes long (an object's), each named the same wherever the context names it. Both
+     * refuse (I21); each kind guard's mutant accepts (assertKilled above).
+     */
+    @Test
+    void aTokenOfAnotherKind_isRefusedByTheKindGuard() {
+        long in = minAda + BAL;
+        PlutusData held = holding(INSTANCE, account(ALICE, BAL));
+        PlutusData call = PlutusData.constr(2, ctx(ALICE, 1_000_000, BAL));
+        PlutusData deposit = spendAccount(call, held, in, at(objectId, holding(INSTANCE, account(ALICE, BAL + 1_000_000)), in + 1_000_000),
+                false, ALICE, 0);
+        refused(AikenMutants.swap(deposit, objectId, AikenEvaluationOrderTest.fill(32, 0x4F)), null);
+        PlutusData state = bankState(false, LIMIT);
+        PlutusData limit = instanceCall(PlutusData.constr(1, i(7_000_000)), state, at(INSTANCE, bankState(false, 7_000_000), minAda), ADMIN);
+        refused(AikenMutants.swap(limit, INSTANCE, AikenEvaluationOrderTest.fill(29, 0x4F)), null);
     }
 
     @Test

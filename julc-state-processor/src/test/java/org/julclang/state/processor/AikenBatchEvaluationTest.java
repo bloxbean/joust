@@ -69,6 +69,10 @@ class AikenBatchEvaluationTest {
     /** D10: every generated conjunct of Pool's validator is killed by a vector here, but the listed equivalents. */
     @AfterAll
     static void noSurvivingMutant() throws Exception {
+        // Review r3 C20: per kind, by stable id: cancellation's signature and burn, and each clause's kind guard.
+        AikenMutants.assertKilled(traced, "Pool", true, AikenMutants.vectors(aiken), java.util.Set.of(
+                "spend:CancelIntent: cancelIntent.signed", "spend:CancelIntent: cancelIntent.burned",
+                "kind:spend:Batch: kind.instance", "kind:spend:InBatch: kind.intent", "kind:spend:CancelIntent: kind.intent"));
         AikenMutants.assertNoSurvivor(traced, "Pool", true, AikenMutants.vectors(aiken), AikenMutants.arms("mint:CreateIntent",
                 "spend:Batch", "spend:InBatch", "spend:CancelIntent"), java.util.Set.of(
                 // No batched Pool action pays out more than it receives (a purchase's change is received - price).
@@ -360,6 +364,21 @@ class AikenBatchEvaluationTest {
                 .input(new TxInInfo(it.ref(), it.out())).signer(new PubKeyHash(signer));
         if (burn != 0) sb.mint(token(POOL, it.id(), burn));
         return sb.buildPlutusData();
+    }
+
+    /**
+     * Review r3 C20: each clause's kind guard, by a token of another kind standing where the right one was (named the same
+     * everywhere in the context): an intent's token 32 bytes long (an instance's length) under InBatch and CancelIntent, the
+     * instance's token 29 bytes long under Batch. Both refuse; each guard's mutant accepts (assertKilled above).
+     */
+    @Test
+    void eachClause_checksItsTokensKindFirst() {
+        Intent it = donation(0, 1_500_000);
+        byte[] asInstance = AikenEvaluationOrderTest.fill(32, 0x49);
+        PlutusData batch = PlutusData.constr(BATCH, PlutusData.integer(FROM), PlutusData.integer(TO));
+        same(julc, aiken, null, AikenMutants.swap(cancel(it, BOB, -1), it.id(), asInstance), false, true);
+        same(julc, aiken, null, AikenMutants.swap(inBatch(it, batch, true), it.id(), asInstance), false, true);
+        same(julc, aiken, null, AikenMutants.swap(new Batch(List.of(it)).build(), ID, AikenEvaluationOrderTest.fill(29, 0x4F)), false, true);
     }
 
     @Test
