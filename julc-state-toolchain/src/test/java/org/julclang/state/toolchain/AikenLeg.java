@@ -264,7 +264,7 @@ final class AikenLeg {
             boolean ordered;
             try {
                 aikenContext = ScriptContexts.retarget(context, julcPolicy, aiken.policy());
-                ordered = ScriptContexts.ledgerOrdered(context).equals(context);
+                ordered = ScriptContexts.valuesInLedgerOrder(context);   // #234 r14: the values only, never the payloads
             } catch (IllegalArgumentException | ClassCastException | IndexOutOfBoundsException untranslatable) {
                 // #234 r10 (#253 C132, V602): a context retarget refuses (the script's hash at a position it does not rename, a
                 // malformed position, a value out of ledger order naming it) is not guessed: skipped, never counted, and listed.

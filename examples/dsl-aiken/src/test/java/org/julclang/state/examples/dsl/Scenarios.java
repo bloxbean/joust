@@ -110,7 +110,10 @@ final class Scenarios {
             public void executionFinished(org.junit.platform.launcher.TestIdentifier t, org.junit.platform.engine.TestExecutionResult r) {
                 if (r.getStatus() != org.junit.platform.engine.TestExecutionResult.Status.FAILED) return;
                 String what = t.getDisplayName() + ": " + r.getThrowable().map(Object::toString).orElse("");
-                if (t.isTest() && verdicts != null && verdicts.getAsInt() > before) explained.add(what);
+                // #234 r14: a VirtualMachineError (a stack overflow, out of memory) is never explained by a verdict difference:
+                // the run did not complete.
+                boolean vm = r.getThrowable().filter(x -> x instanceof VirtualMachineError).isPresent();
+                if (t.isTest() && verdicts != null && verdicts.getAsInt() > before && !vm) explained.add(what);
                 else failures.add(what);
             }
         };
