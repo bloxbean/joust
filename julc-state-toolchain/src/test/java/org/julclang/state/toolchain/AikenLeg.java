@@ -593,6 +593,44 @@ final class AikenLeg {
         return context;
     }
 
+    /**
+     * The role of the input or reference input a datum edit is in (reported with a refuse-more problem, so its position can be
+     * matched against D12's classes): the spent input or not, at this script's address or not, the own-policy tokens it
+     * holds by kind (instance: 32 bytes; object 0x4F, intent 0x49, keyed 0x4B: 29 bytes), and the arm's call (its
+     * description policies).
+     */
+    static String inputRole(RawContexts.Variant v, PlutusData context, byte[] policy, org.julclang.state.testkit.RawArm arm) {
+        var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum .*$").matcher(v.name());
+        if (!m.matches()) return "";
+        var sc = (PlutusData.ConstrData) context;
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        var in = (PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(m.group(1).equals("inputs") ? 0 : 1)).items().get(Integer.parseInt(m.group(2)));
+        var out = (PlutusData.ConstrData) in.fields().get(1);
+        var si = (PlutusData.ConstrData) sc.fields().get(2);
+        boolean spent = si.constructorTag().equals(java.math.BigInteger.ONE) && si.fields().get(0).equals(in.fields().get(0));
+        String addr = "elsewhere";
+        if (out.fields().get(0) instanceof PlutusData.ConstrData a && a.fields().get(0) instanceof PlutusData.ConstrData pc
+                && pc.constructorTag().equals(java.math.BigInteger.ONE) && pc.fields().get(0) instanceof PlutusData.BytesData h) {
+            addr = Arrays.equals(h.value(), policy) ? "this script" : "script " + HexFormat.of().formatHex(h.value()).substring(0, 8);
+        }
+        var kinds = new java.util.TreeSet<String>();
+        if (out.fields().get(1) instanceof PlutusData.MapData val) {
+            for (var p : val.entries()) {
+                if (!(p.key() instanceof PlutusData.BytesData k) || !(p.value() instanceof PlutusData.MapData ts)) continue;
+                String who = Arrays.equals(k.value(), policy) ? "own" : "policy " + HexFormat.of().formatHex(k.value()).substring(0, Math.min(8, 2 * k.value().length));
+                for (var t : ts.entries()) {
+                    if (!(t.key() instanceof PlutusData.BytesData n)) continue;
+                    byte[] b = n.value();
+                    String kind = b.length == 32 ? "instance" : b.length == 29 && b[0] == 0x4F ? "object" : b.length == 29 && b[0] == 0x49 ? "intent"
+                            : b.length == 29 && b[0] == 0x4B ? "keyed" : b.length + "-byte";
+                    kinds.add(who + " " + kind);
+                }
+            }
+        }
+        return " [role: " + (spent ? "the spent input" : "not the spent input") + ", at " + addr + ", holding " + kinds + ", arm reads "
+                + (arm == null ? "?" : arm.reads()) + "]";
+    }
+
     /** #245 r4 C120: the nested-list edits by arm and category ({@code <arm>\t<category>}): {edits, after the match}. */
     static final Map<String, int[]> RAW_NESTED_ARMS = new ConcurrentHashMap<>();
 
@@ -737,7 +775,8 @@ final class AikenLeg {
                 RAW_PROBLEMS.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (JuLC traces " + j.traces() + ")");
             } else if (!a.isSuccess() && j.isSuccess()) {
                 var c = refuseMoreClass(v, julcContext, armFacts);
-                if (c == null) RAW_PROBLEMS.add(what + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + a.traces() + ")");
+                if (c == null) RAW_PROBLEMS.add(what + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + a.traces() + ")"
+                        + inputRole(v, julcContext, julcPolicy, armFacts));
                 else RAW_REFUSE_MORE.add(what + " (" + c + ")");
             } else if (!a.isSuccess()) {
                 // I8 on ill-typed data (#245 C86): where both refuse, the refusals name the same check (in both builds: the
