@@ -536,9 +536,18 @@ final class AikenLeg {
 
     private static void raw(String contract, String arm, Script aiken, Script built, Program julc, PlutusData julcContext,
                             byte[] julcPolicy, Mutant mutant, ContractSpec<?> spec, Object params, OwnRefs refs) {
-        PlutusData aikenContext = forBuild(julcContext, julcPolicy, aiken.policy(), refs);
-        PlutusData builtContext = aiken == built ? aikenContext
-                : forBuild(julcContext, julcPolicy, built.policy(), refs);
+        raw(contract, arm, aiken, built, julc, julcContext, julcPolicy, mutant, spec, params, p -> forBuild(julcContext, julcPolicy, p, refs));
+    }
+
+    /**
+     * Rule 8 on one arm, the base context translated to a script's hash by {@code translate} (M1/M2: {@link #forBuild} with
+     * the evaluation's own-script references; M3, #253: {@link #forOther} with the contract's params and authorizations).
+     */
+    private static void raw(String contract, String arm, Script aiken, Script built, Program julc, PlutusData julcContext,
+                            byte[] julcPolicy, Mutant mutant, ContractSpec<?> spec, Object params,
+                            java.util.function.Function<byte[], PlutusData> translate) {
+        PlutusData aikenContext = translate.apply(aiken.policy());
+        PlutusData builtContext = aiken == built ? aikenContext : translate.apply(built.policy());
         var rename = RawContexts.renaming(julcPolicy, aiken.policy());
         var renameBuilt = RawContexts.renaming(julcPolicy, built.policy());
         var variants = RawContexts.variants(julcContext);
@@ -582,7 +591,7 @@ final class AikenLeg {
                     String vector = contract + " raw " + arm + " [" + v.list() + ": " + v.name() + "]";
                     mutant.mismatches().add(vector + ": Aiken " + (a ? "accepts" : "refuses") + ", JuLC " + (base.julc() ? "accepts" : "refuses"));
                     if (a && !mutant.allBut().isEmpty()) {
-                        confirm(mutant, spec, params, p -> vv.edit().apply(forBuild(julcContext, julcPolicy, p, refs), RawContexts.renaming(julcPolicy, p)), vector);
+                        confirm(mutant, spec, params, p -> vv.edit().apply(translate.apply(p), RawContexts.renaming(julcPolicy, p)), vector);
                     }
                 }
                 continue;
@@ -1113,6 +1122,14 @@ final class AikenLeg {
                 var ju = consumed(j);
                 var au = consumed(a);
                 M3_BUDGETS.merge(arm, new long[]{ju.cpuSteps(), au.cpuSteps(), ju.memoryUnits(), au.memoryUnits()}, AikenLeg::eachMax);
+                // #253, ADR-0026 D10 rule 8 over M3: each arm's first context both accept (a context the ledger could hold),
+                // edited by RawContexts; both validators evaluate every edit, translated as the leg translates (forOther).
+                if (RAW && ordered && ledgerQuantities(julcContext) && RAW_DONE.add(arm)) {
+                    Authorizations auth = authorizations(contract);
+                    raw(contract, arm, aiken, aiken, harness.program(), julcContext, julcPolicy, null, spec, javaParams,
+                            p -> forOther(julcContext, julcPolicy, p, paramsData, auth));
+                    M3_RAW_CONTRACTS.add(contract);
+                }
             }
             // A disagreement is recorded (the summary fails on it) and thrown outside the processing boundary (m1d
             // 21f90e7d, C197): nothing inside it is exempt.
@@ -1120,6 +1137,9 @@ final class AikenLeg {
             return problem;
         }));
     }
+
+    /** #253: the M3 contracts rule 8 edited (each arm's first accepted context). */
+    static final Set<String> M3_RAW_CONTRACTS = ConcurrentHashMap.newKeySet();
 
     /** #253 C129: each figure's own maximum. */
     static long[] eachMax(long[] x, long[] y) {
