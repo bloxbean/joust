@@ -48,6 +48,11 @@ final class AikenLeg {
 
     /** Per contract: evaluations, Aiken accepted, Aiken refused. */
     static final Map<String, int[]> TALLY = new ConcurrentHashMap<>();
+    /**
+     * Per contract, the contexts {@link ScriptContexts#retarget} refuses to translate (#234 r10, after #253 C132), with the
+     * reason: the leg skips them (never counted as equal) and the summary lists each.
+     */
+    static final Map<String, List<String>> LEG_UNTRANSLATED = new ConcurrentHashMap<>();
     static final List<String> MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
 
     private record Script(Program program, byte[] policy) {}
@@ -173,8 +178,18 @@ final class AikenLeg {
             // script-hash positions retargeted ({@link ScriptContexts}), never a redeemer or a datum.
             PlutusData julcContext = ScriptContexts.ledgerOrdered(context);
             boolean ordered = julcContext.equals(context);
+            PlutusData aikenContext;
+            try {
+                aikenContext = ScriptContexts.retarget(julcContext, julcPolicy, aiken.policy());
+            } catch (IllegalArgumentException untranslatable) {
+                // #234 r10 (#253 C132, V602): a context retarget refuses (the script's hash at a position it does not rename, a
+                // malformed position, a value out of ledger order naming it) is not guessed: skipped, never counted, and listed.
+                LEG_UNTRANSLATED.computeIfAbsent(contract, k -> java.util.Collections.synchronizedList(new ArrayList<>()))
+                        .add(key + ": " + untranslatable.getMessage());
+                return;
+            }
             EvalResult j = ordered ? result : ValidatorTest.evaluate(f.harness.program(), julcContext);
-            EvalResult a = ValidatorTest.evaluate(aiken.program(), ScriptContexts.retarget(julcContext, julcPolicy, aiken.policy()));
+            EvalResult a = ValidatorTest.evaluate(aiken.program(), aikenContext);
             int[] t = TALLY.computeIfAbsent(contract, k -> new int[4]);
             synchronized (t) {
                 t[0]++;

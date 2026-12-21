@@ -369,8 +369,17 @@ public final class AikenLegs {
             // and for the JuLC leg only the typed script-hash positions retargeted (never a redeemer or a datum).
             PlutusData aikenContext = ScriptContexts.ledgerOrdered(context);
             boolean ordered = aikenContext.equals(context);
+            PlutusData julcContext;
+            try {
+                julcContext = ScriptContexts.retarget(aikenContext, aikenPolicy, julc.policy());
+            } catch (IllegalArgumentException untranslatable) {
+                // #234 r10 (#253 C132, V602): a context retarget refuses (the script's hash at a position it does not rename, a
+                // malformed position, a value out of ledger order naming it) is not guessed: skipped, never counted, and listed.
+                UNTRANSLATED.add(contract + " " + key + ": " + untranslatable.getMessage());
+                return;
+            }
             EvalResult a = ordered ? result : ValidatorTest.evaluate(aiken.program(), aikenContext);
-            EvalResult j = ValidatorTest.evaluate(julc.program(), ScriptContexts.retarget(aikenContext, aikenPolicy, julc.policy()));
+            EvalResult j = ValidatorTest.evaluate(julc.program(), julcContext);
             if (!ordered) REORDERED.incrementAndGet();
             String expected = EXPECTED.get();
             Run run = new Run(contract, key, call(spec.validatorClass(), key, context), a.isSuccess(), j.isSuccess(), lastTrace(a), lastTrace(j),
@@ -378,7 +387,6 @@ public final class AikenLegs {
                     aikenContext, testSource(), SEQ.incrementAndGet());
             if (sink == null) RUNS.add(run);
             else sink.runs().add(run);
-            PlutusData julcContext = ScriptContexts.retarget(aikenContext, aikenPolicy, julc.policy());
             // Rule 8's base is an arm's first accepted context the ledger could hold: never one whose inputs or outputs carry a
             // negative quantity (#234 V208: a harness-only vector's burn, accepted by the policy while its spend is refused).
             if (RAW && j.isSuccess() && (sink == null ? a.isSuccess() : mutant.contract().equals(contract)) && ledgerQuantities(julcContext)) {
@@ -461,6 +469,8 @@ public final class AikenLegs {
     static final boolean TRACES = Boolean.getBoolean("joust.aiken.traces");
     /** Transactions a test built out of ledger order, evaluated again in ledger order. */
     static final java.util.concurrent.atomic.AtomicInteger REORDERED = new java.util.concurrent.atomic.AtomicInteger();
+    /** The contexts {@link ScriptContexts#retarget} refuses to translate (#234 r10): skipped, never counted, and listed. */
+    static final java.util.Set<String> UNTRANSLATED = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Contexts a test built out of ledger order whose as-built Aiken verdict differs from the ordered one (C11). */
     public static final List<String> ORDER_MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
     /** The verdict mismatches only (no trace differences): what kills a mutant (#234 review C6). */
