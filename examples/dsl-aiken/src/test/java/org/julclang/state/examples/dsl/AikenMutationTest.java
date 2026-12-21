@@ -387,6 +387,39 @@ class AikenMutationTest {
         }
     }
 
+    /**
+     * #245 C80: a require whose condition spans several lines (Wards' "the sum or difference", an if expression) is
+     * mutated as one, and a literal failure site the parse does not take fails the enumeration.
+     */
+    @Test
+    void requires_overSeveralLines_areMutated_andEveryFailureSiteIsOne() {
+        String text = String.join("\n",
+                "fn t(n: Int, m: Int, add: Bool) -> Int {",
+                "  expect or {",
+                "      n > 0,",
+                "      fail @\"positive\",",
+                "    }",
+                "  expect or {",
+                "      n == (if add {",
+                "    n + m",
+                "  } else {",
+                "    n - m",
+                "  }),",
+                "      fail @\"the sum or difference\",",
+                "    }",
+                "  n",
+                "}");
+        var rs = requires(text);
+        assertEquals(List.of("positive", "the sum or difference"), rs.stream().map(Require::key).toList());
+        assertEquals("n == (if add { n + m } else { n - m })", rs.get(1).condition());
+        assertTrue(rs.get(1).mutated().contains("  expect or {\n      True,\n      fail @\"the sum or difference\","), rs.get(1).mutated());
+        assertFalse(rs.get(1).mutated().contains("n - m"), rs.get(1).mutated());
+        assertTrue(rs.get(0).mutated().contains("n - m") && rs.get(0).mutated().contains("      True,\n      fail @\"positive\","));
+        // A failure site that is no require's (a fail inside an if branch): never dropped silently.
+        String stray = "fn u(n: Int) -> Int {\n  if n > 0 {\n    n\n  } else {\n    fail @\"stray\",\n  }\n}";
+        assertThrows(org.opentest4j.AssertionFailedError.class, () -> requires(stray));
+    }
+
     static long count(List<Mutant> ms, Kind k) {
         return ms.stream().filter(m -> m.kind() == k).count();
     }
@@ -409,7 +442,7 @@ class AikenMutationTest {
             AikenLegs.MUTANT.set(new AikenLegs.Mutant(c, scripts.get(c), sink, allBut));
             Scenarios.Result r;
             try {
-                r = Scenarios.run(List.of(c), false);
+                r = Scenarios.run(List.of(c), false, () -> (int) sink.runs().stream().filter(x -> x.contract().equals(c) && !x.agree()).count());
             } finally {
                 AikenLegs.MUTANT.remove();
             }
@@ -431,14 +464,17 @@ class AikenMutationTest {
                 if (verdict) orderNoted.add(note);
                 else broken.add(note);
             }
+            // #245 C90: a scenario that fails without a verdict difference of its own, aborts or is skipped breaks the run,
+            // whether or not another scenario differs (a kill is never read from a run with an unexplained failure). A
+            // scenario failing after its own verdict difference (an assertion seeing the mutant accept) is the kill.
+            if (!r.failures().isEmpty()) {
+                broken.add(m.id() + " on " + c + ": " + r.failures().size() + " scenario failures without a verdict difference of their own"
+                        + (verdict ? " (another scenario differs)" : "") + ", first: " + r.failures().get(0));
+            }
             if (verdict) return c;
             if (traced == null && order.isEmpty() && sink.traces().stream().anyMatch(x -> x.startsWith(c + " "))) {
                 traced = c + TRACE;
                 TRACE_DETAIL.put(m.id(), sink.traces().stream().filter(x -> x.startsWith(c + " ")).findFirst().orElse(""));
-            }
-            if (!r.failures().isEmpty()) {
-                broken.add(m.id() + " on " + c + ": " + r.failures().size() + " scenario failures without a verdict difference, first: "
-                        + r.failures().get(0));
             }
         }
         return traced;
@@ -650,21 +686,65 @@ class AikenMutationTest {
             }
         }
 
-        // The emitted transitions' requires: expect or { <cond>, fail @"<key>", }.
-        Pattern req = Pattern.compile("(?m)^(\\s*)expect or \\{\\n(\\s*)(.+),\\n(\\s*)fail @\"([^\"]*)\",");
+        // The emitted transitions' requires: expect or { <cond>, fail @"<key>", }, the condition over one line or several.
         for (String c : contracts) {
             String file = transitionsFile(c);
             String text = read(PROJECT.resolve(file));
-            Matcher m = req.matcher(text);
             // Named by the refusal key (I8: the key both validators trace), numbered only when a key repeats.
             var seen = new java.util.HashMap<String, Integer>();
-            while (m.find()) {
-                int n = seen.merge(m.group(5), 1, Integer::sum);
-                String mutated = text.substring(0, m.start(3)) + "True" + text.substring(m.end(3));
-                out.add(new Mutant(Kind.REQUIRE, c + " require \"" + m.group(5) + "\"" + (n > 1 ? " #" + n : ""), file, mutated, List.of(c),
-                        m.group(3)));
+            for (Require r : requires(text)) {
+                int n = seen.merge(r.key(), 1, Integer::sum);
+                out.add(new Mutant(Kind.REQUIRE, c + " require \"" + r.key() + "\"" + (n > 1 ? " #" + n : ""), file, r.mutated(), List.of(c),
+                        r.condition()));
             }
         }
+        return out;
+    }
+
+    /** A transition's require: its refusal key, its condition (on one line) and the module with the condition as True. */
+    record Require(String key, String condition, String mutated) {}
+
+    /** A literal failure site of a transitions module: {@code fail @"<key>"}. */
+    static final Pattern FAIL_SITE = Pattern.compile("(?m)^\\s*fail @\"([^\"]*)\",?$");
+
+    /**
+     * The requires of a transitions module, in order (#245 C80): each {@code expect or {} whose first entry, a condition
+     * over one line or several (balanced), is followed by {@code fail @"<key>",} at the condition's indentation. Every
+     * literal failure site of the module must be one (reconciled here: a site the parse misses fails the enumeration,
+     * never a silent gap in the inventory).
+     */
+    static List<Require> requires(String text) {
+        String[] lines = text.split("\n", -1);
+        var out = new ArrayList<Require>();
+        for (int i = 0; i + 2 < lines.length; i++) {
+            if (!lines[i].strip().equals("expect or {")) continue;
+            String first = lines[i + 1];
+            String indent = first.substring(0, first.length() - first.stripLeading().length());
+            int end = -1;
+            for (int j = i + 2; j < lines.length; j++) {
+                Matcher f = FAIL_SITE.matcher(lines[j]);
+                if (f.matches() && lines[j].startsWith(indent) && !Character.isWhitespace(lines[j].charAt(indent.length()))) {
+                    end = j;
+                    break;
+                }
+                if (lines[j].strip().equals("}") && lines[j].length() - lines[j].stripLeading().length() < indent.length()) break;
+            }
+            if (end < 0) continue;
+            String joined = String.join("\n", java.util.Arrays.copyOfRange(lines, i + 1, end)).strip();
+            if (!joined.endsWith(",") || !balanced(joined)) continue;
+            String cond = joined.substring(0, joined.length() - 1);
+            Matcher f = FAIL_SITE.matcher(lines[end]);
+            if (!f.matches()) continue;
+            var copy = new ArrayList<String>(List.of(lines).subList(0, i + 1));
+            copy.add(indent + "True,");
+            copy.addAll(List.of(lines).subList(end, lines.length));
+            out.add(new Require(f.group(1), cond.replaceAll("\\s*\\n\\s*", " "), String.join("\n", copy)));
+        }
+        var sites = new ArrayList<String>();
+        Matcher f = FAIL_SITE.matcher(text);
+        while (f.find()) sites.add(f.group(1));
+        assertEquals(sites, out.stream().map(Require::key).toList(),
+                "#245 C80: every literal failure site of a transitions module is a require the enumeration mutates");
         return out;
     }
 
@@ -933,6 +1013,12 @@ class AikenMutationTest {
             i = close;
         }
         return out;
+    }
+
+    /** Whether {@code code} (string literals left out) opens and closes as many parentheses, braces and brackets. */
+    static boolean balanced(String code) {
+        String c = code.replaceAll("@?\"(?:[^\"\\\\]|\\\\.)*\"", "\"\"");   // string literals out
+        return count(c, '(') == count(c, ')') && count(c, '{') == count(c, '}') && count(c, '[') == count(c, ']');
     }
 
     static int count(String s, char c) {
