@@ -1,0 +1,509 @@
+package org.julclang.state.processor.gen;
+
+import org.julclang.state.aiken.AikenException;
+import org.julclang.state.aiken.Blueprint;
+import org.julclang.state.aiken.Json;
+
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * The static wire check of the Aiken backend (ADR-0026 I1, D10; reviews C1, C11, C12). From the three roots (the mint
+ * redeemer, the spend redeemer, the state), it walks the JOUST description's schema (the Java types, as the off-chain
+ * code encodes them) and Aiken's blueprint ({@code plutus.json}) <b>together</b>, through records, enums, {@code Option},
+ * {@code Bool}, lists and maps, and at every node requires:
+ * <ul>
+ *   <li>a supported form on both sides (review C19: integer, bytes, a list, a map, a sum of constructors with explicit
+ *       integer indices 0..n-1 and {@code fields} lists, or unconstrained {@code Data}; any other key or form is refused);</li>
+ *   <li>the kind decided by the description (review C17): a named type through the mapping below, else the built-ins
+ *       {@code Bool} and {@code Option} by their exact shape (never by constructor titles alone), lists, maps, integers,
+ *       bytes and {@code Data}, with the blueprint's node of the same kind;</li>
+ *   <li>for a contract record: the Aiken type the binding maps its Java type to, at the blueprint key of that type in the
+ *       contract's types module; a complete {@code fields} entry; the same arity; and at every position the Java component
+ *       (the description's field title), the binding's Aiken field and the blueprint's field title in agreement, the
+ *       binding's declared field type equal to the blueprint's, and the two field schemas checked in turn;</li>
+ *   <li>for a contract enum: for every variant, Java's permits order (the description's index) = the binding's tag = the
+ *       blueprint's constructor index, with the binding's constructor name there, no tag missing, duplicated or out of
+ *       range, and each variant's fields checked as a record's;</li>
+ *   <li>for the validator's own types ({@code Lifecycle}, {@code Calls}) and the library types ({@code Ctx},
+ *       {@code TxOutRef}, {@code Payout}): their fixed Java-to-Aiken names, field by field.</li>
+ * </ul>
+ * A missing or incomplete mapping in the binding is refused as JSC1405; a disagreement between the binding, the
+ * description and the blueprint is a JOUST bug (IllegalStateException, "ADR-0026 I1"). Nothing is skipped.
+ */
+public final class AikenWireCheck {
+
+    /** A field of a validator-owned constructor: its Java name, Aiken label and declared Aiken type. */
+    public record OwnedField(String java, String aiken, String type) {}
+
+    /** A constructor of a validator-owned type ({@code Lifecycle}, {@code Calls}): Java and Aiken names, fields in order. */
+    public record OwnedCtor(String java, String aiken, List<OwnedField> fields) {}
+
+    /** A binding problem (JSC1405). */
+    static final String BINDING = "JSC1405";
+
+    private static final String REF = "#/definitions/";
+    private static final java.util.regex.Pattern TOKEN = java.util.regex.Pattern.compile("(?:[^/~]|~[01])+");
+    private static final Set<String> ANNOTATIONS = Set.of("title", "description");
+    private static final Set<String> REFERENCE = Set.of("$ref", "title", "description");
+    private static final Set<String> SCALAR = Set.of("dataType", "title", "description");
+    private static final Set<String> LIST = Set.of("dataType", "items", "title", "description");
+    private static final Set<String> MAP = Set.of("dataType", "keys", "values", "title", "description");
+    private static final Set<String> SUM = Set.of("anyOf", "title", "description");
+    private static final Set<String> CONSTRUCTOR = Set.of("dataType", "index", "fields", "title", "description");
+
+    /** A library type: its blueprint key, constructor names, and fields (Java, Aiken). */
+    private record Library(String key, String java, String aiken, List<OwnedField> fields) {}
+
+    private static final Map<String, Library> LIBRARY = Map.of(
+            "org.julclang.state.api.Ctx", new Library("joust/context/Ctx", "Ctx", "Ctx", List.of(
+                    new OwnedField("caller", "caller", "ByteArray"), new OwnedField("received", "received", "Int"),
+                    new OwnedField("balance", "balance", "Int"), new OwnedField("validFrom", "valid_from", "Int"),
+                    new OwnedField("validTo", "valid_to", "Int"))),
+            "org.julclang.ledger.TxOutRef", new Library("cardano/transaction/OutputReference", "TxOutRef", "OutputReference", List.of(
+                    new OwnedField("txId", "transaction_id", null), new OwnedField("index", "output_index", "Int"))),
+            "org.julclang.state.api.Payout", new Library("joust/payout/Payout", "Payout", "Payout", List.of(
+                    new OwnedField("to", "to", "ByteArray"), new OwnedField("lovelace", "lovelace", "Int"))));
+
+    private final AikenBindingReader.Binding binding;
+    private final String validatorModule;
+    private final Map<String, Object> descDefs;
+    private final Map<String, Object> bpDefs;
+    private final String javaPackage;
+    private final Map<String, List<OwnedCtor>> owned = new LinkedHashMap<>();
+    private final Map<Object, Map<Object, Set<String>>> visited = new IdentityHashMap<>();
+
+    private AikenWireCheck(AikenBindingReader.Binding binding, String validatorModule, Map<String, Object> descDefs,
+                           Map<String, Object> bpDefs) {
+        this.binding = binding;
+        this.validatorModule = validatorModule;
+        this.descDefs = descDefs;
+        this.bpDefs = bpDefs;
+        String fqcn = binding.contract();
+        this.javaPackage = fqcn.contains(".") ? fqcn.substring(0, fqcn.lastIndexOf('.') + 1) : "";
+    }
+
+    /**
+     * Checks the validator {@code validator} ({@code <module>.<name>}) of {@code blueprint} against the description
+     * {@code descriptionJson} (validators titled {@code <Name>Validator.mint} and {@code .spend}), the binding, and the
+     * validator-owned constructors the generator declared ({@link AikenValidatorGenerator.Output}).
+     */
+    @SuppressWarnings("unchecked")
+    public static void check(Blueprint blueprint, String validator, String descriptionJson, AikenBindingReader.Binding binding,
+                             List<OwnedCtor> lifecycle, List<OwnedCtor> calls) {
+        Map<String, Object> desc = Json.object(descriptionJson);
+        var w = new AikenWireCheck(binding, validator.substring(0, validator.indexOf('.')),
+                (Map<String, Object>) desc.getOrDefault("definitions", Map.of()), blueprint.definitions());
+        w.owned.put("Lifecycle", lifecycle);
+        w.owned.put("Calls", calls);
+        var descHandlers = new LinkedHashMap<String, Map<String, Object>>();
+        for (Object o : (List<Object>) desc.get("validators")) {
+            var v = (Map<String, Object>) o;
+            String title = (String) v.get("title");
+            descHandlers.put(title.substring(title.lastIndexOf('.') + 1), v);
+        }
+        var bpHandlers = new LinkedHashMap<String, Map<String, Object>>();
+        for (Blueprint.Handler h : blueprint.handlers()) {
+            if (h.title().startsWith(validator + ".")) bpHandlers.put(h.title().substring(validator.length() + 1), h.entry());
+        }
+        for (String handler : List.of("mint", "spend")) {
+            var d = descHandlers.get(handler);
+            var a = bpHandlers.get(handler);
+            if (d == null || a == null) {
+                throw mismatch(handler, "is " + (d == null ? "not in the description" : "not in the Aiken blueprint"));
+            }
+            w.walk(handler + " redeemer", schema(d, "redeemer"), schema(a, "redeemer"));
+            if (handler.equals("spend")) w.walk("state", schema(d, "datum"), w.unwrapOption(schema(d, "datum"), schema(a, "datum")));
+        }
+    }
+
+    // ------------------------------------------------------------------ the walk
+
+    /**
+     * Walks a description node and a blueprint node together (review C17): the node's kind comes from the description
+     * (the Java side) first: a named type (a {@code $ref}: the validator's, a library or a contract type, through the
+     * binding), else a built-in ({@code Bool}, {@code Option}, a list, a map, an integer, bytes, {@code Data}); the blueprint
+     * must then have the matching shape. Bool and Option are never inferred from constructor titles alone.
+     */
+    private void walk(String path, Object d, Object a) {
+        Map<String, Object> dn = node(path, d, "description");
+        Map<String, Object> an = node(path, a, "Aiken blueprint");
+        String dKey = refKey(dn);
+        String aKey = refKey(an);
+        Map<String, Object> ds = resolve(path, dn, descDefs, "description");
+        Map<String, Object> as = resolve(path, an, bpDefs, "Aiken blueprint");
+        // Review C21: every (description, blueprint) pair of resolved nodes once, inline nodes included; review C23:
+        // once per pair of reference names too, so a later alias of a visited node still has its names checked.
+        if (!visited.computeIfAbsent(ds, k -> new IdentityHashMap<>()).computeIfAbsent(as, k -> new HashSet<>())
+                .add(dKey + "\u0000" + aKey)) return;
+        String dk = form(path, ds, "description");
+        String ak = form(path, as, "Aiken blueprint");
+        if (!dk.equals(ak)) throw mismatch(path, "is " + dk + " in the description but " + ak + " in the Aiken blueprint");
+        if (dKey != null) {
+            if (!dk.equals("sum")) throw mismatch(path, "names the definition " + dKey + ", which is not a constructor type, in the description");
+            named(path, dKey, ctors(path, ds, "description"), aKey, ctors(path, as, "Aiken blueprint"));
+            return;
+        }
+        switch (dk) {
+            case "list" -> walk(path + "[]", ds.get("items"), as.get("items"));
+            case "map" -> {
+                walk(path + "{key}", ds.get("keys"), as.get("keys"));
+                walk(path + "{value}", ds.get("values"), as.get("values"));
+            }
+            case "sum" -> builtin(path, ctors(path, ds, "description"), aKey, ctors(path, as, "Aiken blueprint"));
+            default -> { }   // integer, bytes, Data: the forms are already equal and allow nothing more
+        }
+    }
+
+    /** An inline sum in the description: {@code Bool} or {@code Option} by its exact shape, nothing else. */
+    private void builtin(String path, List<Ctor> dc, String aKey, List<Ctor> ac) {
+        if (isBool(dc)) {
+            requireKey(path, aKey, "Bool");
+            if (!isBool(ac)) throw mismatch(path, "is a Bool of another shape in the Aiken blueprint: " + shape(ac));
+            return;
+        }
+        if (isOption(dc)) {
+            if (aKey == null || !aKey.startsWith("Option<") || !aKey.endsWith(">")) {
+                throw mismatch(path, "is an Option in the description but the Aiken type " + aKey);
+            }
+            if (!isOption(ac)) throw mismatch(path, "is an Option of another shape in the Aiken blueprint: " + shape(ac));
+            walk(path + "?", dc.get(0).fields().get(0), ac.get(0).fields().get(0));
+            return;
+        }
+        throw mismatch(path, "is an anonymous sum type " + shape(dc) + " in the description");
+    }
+
+    private void named(String path, String dKey, List<Ctor> dc, String aKey, List<Ctor> ac) {
+        if (dc.size() != ac.size()) {
+            throw mismatch(path, "has " + dc.size() + " constructors in the description but " + ac.size() + " in the Aiken blueprint");
+        }
+        // The validator's own types.
+        for (var e : owned.entrySet()) {
+            if (dKey.equals(javaPackage + simpleContract() + "Validator." + e.getKey())) {
+                requireKey(path, aKey, validatorModule + "/" + e.getKey());
+                var cs = e.getValue();
+                if (cs.size() != dc.size()) throw mismatch(path, "has " + dc.size() + " constructors, the generator declared " + cs.size());
+                for (int i = 0; i < cs.size(); i++) {
+                    record(path, dc.get(i), ac.get(i), cs.get(i).java(), cs.get(i).aiken(), cs.get(i).fields());
+                }
+                return;
+            }
+        }
+        // The library types.
+        Library lib = LIBRARY.get(dKey);
+        if (lib != null) {
+            requireKey(path, aKey, lib.key());
+            if (dc.size() != 1) throw mismatch(path, "is the library type " + lib.java() + " with " + dc.size() + " constructors");
+            record(path, dc.get(0), ac.get(0), lib.java(), lib.aiken(), lib.fields());
+            return;
+        }
+        // The contract's records and enums.
+        if (!dKey.startsWith(javaPackage + simpleContract() + ".")) {
+            throw mismatch(path, "has the type " + dKey + ", which is neither the contract's, the validator's nor a library type");
+        }
+        String java = dKey.substring(javaPackage.length());
+        String aikenType = binding.aikenType(java);
+        if (aikenType == null) throw binding(path, "maps no Aiken type to " + java);
+        requireKey(path, aKey, binding.typesModule() + "/" + aikenType);
+        var variants = new ArrayList<AikenBindingReader.Variant>();
+        for (var v : binding.variants()) if (v.type().equals(aikenType)) variants.add(v);
+        if (variants.isEmpty()) {
+            if (dc.size() != 1) throw binding(path, "has no variants for the enum " + java + " (" + aikenType + ")");
+            record(path, dc.get(0), ac.get(0), simpleName(java), aikenType, recordFields(path, aikenType));
+            return;
+        }
+        // An enum: permits order = tag = blueprint index, for every variant.
+        if (variants.size() != dc.size()) {
+            throw binding(path, "has " + variants.size() + " variants of " + aikenType + ", but " + java + " has " + dc.size());
+        }
+        var byTag = new LinkedHashMap<Integer, AikenBindingReader.Variant>();
+        for (var v : variants) {
+            if (v.tag() < 0 || v.tag() >= dc.size()) throw binding(path, "gives the variant " + v.java() + " the tag " + v.tag() + ", out of range");
+            if (byTag.put(v.tag(), v) != null) throw binding(path, "gives two variants of " + aikenType + " the tag " + v.tag());
+        }
+        String owner = java.substring(0, java.indexOf('.') + 1);
+        for (int i = 0; i < dc.size(); i++) {
+            var v = byTag.get(i);
+            String javaVariant = owner + dc.get(i).title();
+            if (!v.java().equals(javaVariant)) {
+                throw binding(path, "gives the tag " + i + " to " + v.java() + ", but Java's variant " + i + " of " + java + " is " + javaVariant);
+            }
+            record(path, dc.get(i), ac.get(i), dc.get(i).title(), v.constructor(), recordFields(path, v.constructor()));
+        }
+    }
+
+    private List<OwnedField> recordFields(String path, String aikenCtor) {
+        var fs = binding.fields().get(aikenCtor);
+        if (fs == null) throw binding(path, "has no fields entry for " + aikenCtor);
+        var out = new ArrayList<OwnedField>();
+        for (var f : fs) out.add(new OwnedField(f.name(), f.aiken(), f.type()));
+        return out;
+    }
+
+    /** One constructor: names, then every field by position (Java name, Aiken name, declared type, schema). */
+    private void record(String path, Ctor d, Ctor a, String javaCtor, String aikenCtor, List<OwnedField> fs) {
+        if (!d.title().equals(javaCtor)) throw mismatch(path, "has the Java constructor " + d.title() + " where " + javaCtor + " was expected");
+        if (!a.title().equals(aikenCtor)) {
+            throw mismatch(path, "has the Aiken constructor " + a.title() + " at index " + a.index() + " where the binding puts " + aikenCtor);
+        }
+        if (d.index() != a.index()) throw mismatch(path, aikenCtor + " has the index " + d.index() + " in Java but " + a.index() + " in Aiken");
+        List<Object> df = d.fields();
+        List<Object> af = a.fields();
+        if (fs.size() != df.size()) {
+            throw binding(path, "maps " + fs.size() + " fields of " + aikenCtor + ", but " + javaCtor + " has " + df.size());
+        }
+        if (af.size() != df.size()) throw mismatch(path, aikenCtor + " has " + af.size() + " fields in Aiken but " + df.size() + " in Java");
+        var javaNames = new ArrayList<String>();
+        var aikenNames = new ArrayList<String>();
+        for (int j = 0; j < df.size(); j++) {
+            javaNames.add(fieldTitle(df.get(j)));
+            aikenNames.add(fieldTitle(af.get(j)));
+        }
+        for (int j = 0; j < df.size(); j++) {
+            OwnedField f = fs.get(j);
+            String here = path + "." + aikenCtor + "." + f.aiken();
+            if (!f.java().equals(javaNames.get(j))) {
+                throw binding(here, "maps the Java field " + f.java() + " at position " + j + " of " + javaCtor + ", whose fields are " + javaNames);
+            }
+            if (!f.aiken().equals(aikenNames.get(j))) {
+                throw mismatch(here, "is wrong: " + aikenCtor + " has the fields " + aikenNames + " in the blueprint, but the binding maps"
+                        + " the Java components " + javaNames + " to " + fs.stream().map(OwnedField::aiken).toList() + " in that order");
+            }
+            if (f.type() != null) {
+                String declared = f.type().replaceAll("\\s+", "");
+                String actual = render(af.get(j));
+                if (!declared.equals(actual)) throw mismatch(here, "is declared " + declared + " in the binding but is " + actual + " in the blueprint");
+            }
+            walk(here, df.get(j), af.get(j));
+        }
+    }
+
+    // ------------------------------------------------------------------ schema helpers
+
+    private String simpleContract() {
+        String fqcn = binding.contract();
+        return fqcn.substring(fqcn.lastIndexOf('.') + 1);
+    }
+
+    private static String simpleName(String java) {
+        return java.substring(java.lastIndexOf('.') + 1);
+    }
+
+    /** The Aiken type of a blueprint field: its definition key without module paths ({@code List<Share>}). */
+    private String render(Object field) {
+        String key = refKey(field);
+        if (key != null) return key.replaceAll("[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*/(?=[A-Z])", "");
+        if (!(field instanceof Map<?, ?>)) return "Data";
+        Map<String, Object> s = asMap(field);
+        Object dt = s.get("dataType");
+        if ("integer".equals(dt)) return "Int";
+        if ("bytes".equals(dt)) return "ByteArray";
+        if ("list".equals(dt) && s.get("items") instanceof Map<?, ?>) return "List<" + render(s.get("items")) + ">";
+        return "Data";
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object o) {
+        if (!(o instanceof Map<?, ?> m)) throw mismatch("?", "a schema is not an object");
+        return (Map<String, Object>) m;
+    }
+
+    /**
+     * The definition key a reference names (review C22): {@code #/definitions/} and exactly one RFC 6901 reference token
+     * (no raw {@code /}, every {@code ~} escaped as {@code ~0} or {@code ~1}), decoded {@code ~1} then {@code ~0}.
+     */
+    private static String refKey(Object schema) {
+        if (schema instanceof Map<?, ?> m && m.get("$ref") instanceof String ref) {
+            if (!ref.startsWith(REF) || !TOKEN.matcher(ref.substring(REF.length())).matches()) {
+                throw mismatch("?", "has the malformed reference " + ref + " (expected #/definitions/ and one escaped key)");
+            }
+            return ref.substring(REF.length()).replace("~1", "/").replace("~0", "~");
+        }
+        return null;
+    }
+
+    /** A schema node; a reference carries only {@code $ref} and annotations, and names a local definition (C19). */
+    private static Map<String, Object> node(String path, Object o, String side) {
+        if (!(o instanceof Map<?, ?>)) throw mismatch(path, "is not a schema object in the " + side);
+        Map<String, Object> m = asMap(o);
+        if (m.containsKey("$ref")) {
+            if (!(m.get("$ref") instanceof String ref) || !ref.startsWith(REF) || !TOKEN.matcher(ref.substring(REF.length())).matches()) {
+                throw mismatch(path, "has the malformed reference " + m.get("$ref") + " in the " + side
+                        + " (expected #/definitions/ and one escaped key)");
+            }
+            allow(path, m, REFERENCE, side);
+        }
+        return m;
+    }
+
+    /** The blueprint key of the state's Aiken type, from the description's datum (a contract type) and the binding. */
+    private String stateKey(Object descDatum) {
+        String dKey = refKey(node("state", descDatum, "description"));
+        if (dKey == null || !dKey.startsWith(javaPackage)) throw mismatch("state", "is not a contract type in the description");
+        String java = dKey.substring(javaPackage.length());
+        String aikenType = binding.aikenType(java);
+        if (aikenType == null) throw binding("state", "maps no Aiken type to " + java);
+        return binding.typesModule() + "/" + aikenType;
+    }
+
+    private static Map<String, Object> resolve(String path, Map<String, Object> s, Map<String, Object> defs, String side) {
+        int guard = 0;
+        while (refKey(s) != null) {
+            String key = refKey(s);
+            Object d = defs.get(key);
+            if (d == null) throw mismatch(path, "names the missing definition " + key + " in the " + side);
+            if (guard++ > 64) throw mismatch(path, "is a reference cycle at " + key + " in the " + side);
+            s = node(path, d, side);
+        }
+        return s;
+    }
+
+    /**
+     * The form of a resolved node, from an allow-list (review C19): {@code integer} and {@code bytes} (dataType only),
+     * {@code list} (one {@code items} schema), {@code map} ({@code keys} and {@code values}), {@code sum} (an {@code anyOf}
+     * list of constructors), and {@code data} (an unconstrained node: annotations only). Every other key or dataType
+     * ({@code oneOf}, pairs, tuples, a lone constructor, items on an integer, …) is refused.
+     */
+    private static String form(String path, Map<String, Object> s, String side) {
+        if (s.containsKey("anyOf")) {
+            if (!(s.get("anyOf") instanceof List<?>)) throw mismatch(path, "has an anyOf that is not a list in the " + side);
+            allow(path, s, SUM, side);
+            return "sum";
+        }
+        if (s.containsKey("dataType")) {
+            if (!(s.get("dataType") instanceof String dt)) throw mismatch(path, "has the dataType " + s.get("dataType") + " in the " + side);
+            switch (dt) {
+                case "integer", "bytes" -> allow(path, s, SCALAR, side);
+                case "list" -> {
+                    allow(path, s, LIST, side);
+                    if (!(s.get("items") instanceof Map<?, ?>)) throw mismatch(path, "is a list without one items schema in the " + side);
+                }
+                case "map" -> {
+                    allow(path, s, MAP, side);
+                    if (!(s.get("keys") instanceof Map<?, ?>) || !(s.get("values") instanceof Map<?, ?>)) {
+                        throw mismatch(path, "is a map without keys and values schemas in the " + side);
+                    }
+                }
+                default -> throw mismatch(path, "has the unsupported dataType " + dt + " in the " + side);
+            }
+            return dt;
+        }
+        allow(path, s, ANNOTATIONS, side);
+        return "data";
+    }
+
+    private static void allow(String path, Map<String, Object> s, Set<String> keys, String side) {
+        for (String k : s.keySet()) {
+            if (!keys.contains(k)) throw mismatch(path, "has the unsupported key " + k + " (keys " + s.keySet() + ") in the " + side);
+        }
+    }
+
+    /** A constructor of a sum, its index checked (an explicit JSON integer, in range, once). */
+    private record Ctor(int index, String title, List<Object> fields) {}
+
+    /**
+     * The constructors of a sum, by index (review C18): every alternative a constructor ({@code dataType} "constructor")
+     * with a title, an explicit integer index and a {@code fields} list; the indices exactly 0..n-1.
+     */
+    @SuppressWarnings("unchecked")
+    private static List<Ctor> ctors(String path, Map<String, Object> s, String side) {
+        List<?> alts = (List<?>) s.get("anyOf");
+        if (alts.isEmpty()) throw mismatch(path, "is a sum without constructors in the " + side);
+        var out = new ArrayList<Ctor>();
+        var seen = new HashSet<Integer>();
+        for (Object o : alts) {
+            if (!(o instanceof Map<?, ?>)) throw mismatch(path, "has an alternative that is not an object in the " + side);
+            Map<String, Object> c = asMap(o);
+            allow(path, c, CONSTRUCTOR, side);
+            if (!"constructor".equals(c.get("dataType"))) {
+                throw mismatch(path, "has an alternative of the dataType " + c.get("dataType") + ", not a constructor, in the " + side);
+            }
+            if (!(c.get("title") instanceof String title)) throw mismatch(path, "has an alternative without a title in the " + side);
+            if (!(c.get("fields") instanceof List<?> fields)) {
+                throw mismatch(path, "has the constructor " + title + " without a fields list in the " + side);
+            }
+            Object raw = c.get("index");
+            if (!(raw instanceof BigInteger || raw instanceof Integer || raw instanceof Long)) {
+                throw mismatch(path, "has the constructor " + title + " with the index " + raw + ", not an integer, in the " + side);
+            }
+            var index = new BigInteger(raw.toString());
+            if (index.signum() < 0 || index.compareTo(BigInteger.valueOf(alts.size())) >= 0) {
+                throw mismatch(path, "has the constructor " + title + " at the index " + raw + ", outside 0.." + (alts.size() - 1)
+                        + ", in the " + side);
+            }
+            if (!seen.add(index.intValueExact())) throw mismatch(path, "has two constructors at the index " + raw + " in the " + side);
+            out.add(new Ctor(index.intValueExact(), title, (List<Object>) fields));
+        }
+        out.sort(Comparator.comparingInt(Ctor::index));
+        return out;
+    }
+
+    private static boolean isBool(List<Ctor> cs) {
+        return cs.size() == 2 && cs.get(0).title().equals("False") && cs.get(0).fields().isEmpty()
+                && cs.get(1).title().equals("True") && cs.get(1).fields().isEmpty();
+    }
+
+    private static boolean isOption(List<Ctor> cs) {
+        return cs.size() == 2 && cs.get(0).title().equals("Some") && cs.get(0).fields().size() == 1
+                && cs.get(1).title().equals("None") && cs.get(1).fields().isEmpty();
+    }
+
+    private static String shape(List<Ctor> cs) {
+        return cs.stream().map(c -> c.title() + "@" + c.index() + "/" + c.fields().size()).toList().toString();
+    }
+
+    private static String fieldTitle(Object f) {
+        return f instanceof Map<?, ?> m && m.get("title") instanceof String t ? t : "";
+    }
+
+    private static void requireKey(String path, String actual, String want) {
+        if (!want.equals(actual)) throw mismatch(path, "is the Aiken type " + actual + " where " + want + " was expected");
+    }
+
+    /**
+     * The spend datum (review F11, C20): the bare state, or {@code Option<State>} exactly: {@code Some} at index 0 with one
+     * field and {@code None} at index 1 with none. Any other Option-like datum is refused.
+     */
+    private Object unwrapOption(Object descDatum, Object schema) {
+        Map<String, Object> n = node("state", schema, "Aiken blueprint");
+        String key = refKey(n);
+        Map<String, Object> s = resolve("state", n, bpDefs, "Aiken blueprint");
+        boolean option = (key != null && key.startsWith("Option<")) || "Option".equals(s.get("title"));
+        if (!option) return schema;
+        if (key != null) {
+            // Review C24: a referenced wrapper is exactly Option<the state's definition key>.
+            String want = "Option<" + stateKey(descDatum) + ">";
+            if (!key.equals(want)) throw mismatch("state", "is the Aiken type " + key + " where " + want + " (or the bare state) was expected");
+        }
+        if (!form("state", s, "Aiken blueprint").equals("sum")) throw mismatch("state", "is an Option that is not a sum in the Aiken blueprint");
+        var cs = ctors("state", s, "Aiken blueprint");
+        if (!isOption(cs)) {
+            throw mismatch("state", "is an Option of another shape in the Aiken blueprint: " + shape(cs)
+                    + ", not Some at 0 with one field and None at 1 with none");
+        }
+        return cs.get(0).fields().get(0);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object schema(Map<String, Object> handler, String which) {
+        Object w = handler.get(which);
+        if (!(w instanceof Map<?, ?> m) || !m.containsKey("schema")) throw mismatch(which, "has no schema in " + handler.get("title"));
+        return ((Map<String, Object>) m).get("schema");
+    }
+
+    private static IllegalStateException mismatch(String path, String what) {
+        return new IllegalStateException("JOUST internal error (ADR-0026 I1): on the wire, " + path + " " + what);
+    }
+
+    private AikenException binding(String path, String what) {
+        return new AikenException(BINDING, "the binding of " + binding.contract() + " (at " + path + ") " + what
+                + "; regenerate it with generateJsc");
+    }
+}

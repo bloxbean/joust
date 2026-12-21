@@ -1,0 +1,37 @@
+{
+  "schema": "joust.aiken.binding/1",
+  "contract": "t.aiken.Timed",
+  "source": "Timed.jsc",
+  "module": "t/aiken/timed",
+  "modules": {"types": "t/aiken/timed/types", "transitions": "t/aiken/timed/transitions"},
+  "files": {"types.ak": "@TYPES@", "transitions.ak": "@TRANSITIONS@"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "Timed.Outcome": "Outcome",
+    "Timed.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "variants": [],
+  "fields": {
+    "State": [{"name": "total", "aiken": "total", "type": "Int"}, {"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "start", "aiken": "start", "type": "Int"}, {"name": "end", "aiken": "end", "type": "Int"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "start", "javaType": "BigInteger", "aiken": "start", "type": "Int"}, {"java": "end", "javaType": "BigInteger", "aiken": "end", "type": "Int"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Timed.State", "type": "State"}},
+    {"method": "fund", "kind": "action", "function": "fund",
+     "params": [{"java": "s__", "javaType": "Timed.State", "aiken": "state", "type": "State"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Timed.State", "type": "State"}},
+    {"method": "skim", "kind": "action", "function": "skim",
+     "params": [{"java": "s__", "javaType": "Timed.State", "aiken": "state", "type": "State"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx"}],
+     "hasCtx": true, "returns": {"kind": "outcome", "javaType": "Timed.Outcome", "type": "Outcome"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Timed.State", "aiken": "state", "type": "State"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
+    {"method": "total", "kind": "view", "function": "total",
+     "params": [{"java": "s__", "javaType": "Timed.State", "aiken": "state", "type": "State"}],
+     "hasCtx": false, "returns": {"kind": "value", "javaType": "BigInteger", "type": "Int"}}
+  ]
+}

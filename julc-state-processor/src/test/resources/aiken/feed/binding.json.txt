@@ -1,0 +1,30 @@
+{
+  "schema": "joust.aiken.binding/1",
+  "contract": "t.aiken.Feed",
+  "source": "Feed.jsc",
+  "module": "t/aiken/feed",
+  "modules": {"types": "t/aiken/feed/types", "transitions": "t/aiken/feed/transitions"},
+  "files": {"types.ak": "@TYPES@", "transitions.ak": "@TRANSITIONS@"},
+  "types": {
+    "BigInteger": "Int",
+    "Feed.State": "State",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "byte[]": "ByteArray"
+  },
+  "variants": [],
+  "fields": {
+    "State": [{"name": "publisher", "aiken": "publisher", "type": "ByteArray"}, {"name": "price", "aiken": "price", "type": "Int"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "publisher", "javaType": "byte[]", "aiken": "publisher", "type": "ByteArray"}, {"java": "price", "javaType": "BigInteger", "aiken": "price", "type": "Int"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Feed.State", "type": "State"}},
+    {"method": "post", "kind": "action", "function": "post",
+     "params": [{"java": "s__", "javaType": "Feed.State", "aiken": "state", "type": "State"}, {"java": "newPrice", "javaType": "BigInteger", "aiken": "new_price", "type": "Int"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Feed.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Feed.State", "aiken": "state", "type": "State"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ]
+}

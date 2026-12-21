@@ -14,6 +14,7 @@ import { decodeData } from './pdata.js';
 import { verifyKeyed, isKeyedCall, keyedTypeOf, keyIdOf, listDatum, compareKeys, KEYED_LIMITS } from './keyed.js';
 import { defaultRetryStore, scopeOf, pendingOf, newRecord, settle, exclusiveKeyed, inFlight, KeyedCallInProgress, PendingKeyedOperation, revOf } from './retries.js';
 import { DEFAULT_LIMITS } from './verify.js';
+import { deploymentProblems } from './onchain.js';
 
 export class VerificationError extends Error {
   constructor(problems, report) {
@@ -141,6 +142,10 @@ export class JoustContract {
       throw new Error('@julclang/state-client: the portable option was removed; the page verifier still checks every'
         + ' transaction; remove the option');
     }
+    // ADR-0026 D6 (#230 D49): a page's bundled description and deployment are one build (an Aiken contract without
+    // @Params: its policy is the description's scriptHash), refused before any call is verified or signed.
+    const pairing = deploymentProblems(o.description, o.deployment);
+    if (pairing.length) throw new Error('@julclang/state-client: ' + pairing.join('; '));
     const { portable, ...rest } = o;
     Object.assign(this, { limits: {}, ...rest });
     this.codec = codec(o.description);

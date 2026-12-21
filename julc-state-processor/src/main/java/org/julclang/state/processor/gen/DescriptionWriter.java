@@ -41,16 +41,50 @@ public final class DescriptionWriter {
     private final Map<String, Object> definitions = new LinkedHashMap<>();
     /** The Lifecycle constructors' indexes by title (keyed destroys name their {@code Remove_T}; ADR-0016 D11). */
     private final Map<String, Integer> lifecycleIndex = new LinkedHashMap<>();
+    /** The on-chain backend when it is not JuLC ({@code aiken}, ADR-0026 D6), or null. */
+    private final String onchain;
 
-    private DescriptionWriter(ContractIR c, TypeElement contract, ProcessingEnvironment env) {
+    private DescriptionWriter(ContractIR c, TypeElement contract, ProcessingEnvironment env, String onchain) {
         this.c = c;
         this.contract = contract;
         this.env = env;
+        this.onchain = onchain;
     }
 
     /** The description as JSON. */
     public static String generate(ContractIR c, TypeElement contract, ProcessingEnvironment env) {
-        return Json.write(new DescriptionWriter(c, contract, env).document());
+        return generate(c, contract, env, null);
+    }
+
+    /**
+     * Stands in a description for the script hash until the Aiken build gives it (#230 final pass D38): not a hash, so a
+     * description that still carries it names no script. {@link #withScriptHash} replaces it.
+     */
+    public static final String SCRIPT_HASH_PENDING = "<joust: the Aiken build's script hash>";
+
+    /**
+     * The description as JSON; {@code onchain}: the backend of a contract not built with JuLC ({@code aiken}), written as
+     * {@code x-joust.onchain: {"backend": …, "scriptHash": …}} (ADR-0026 D6): the hash is {@link #SCRIPT_HASH_PENDING}
+     * until the build gives it ({@link #withScriptHash}), and a runtime uses a script given with the description only
+     * when it has that hash (#230 final pass D38). Null: unchanged.
+     */
+    public static String generate(ContractIR c, TypeElement contract, ProcessingEnvironment env, String onchain) {
+        return Json.write(new DescriptionWriter(c, contract, env, onchain).document());
+    }
+
+    /**
+     * {@code description} (from {@link #generate(ContractIR, TypeElement, ProcessingEnvironment, String)}) with the
+     * script hash its build gave ({@code hash}, 56 lowercase hex digits) in place of {@link #SCRIPT_HASH_PENDING}, which
+     * must occur exactly once.
+     */
+    public static String withScriptHash(String description, String hash) {
+        if (hash == null || !hash.matches("[0-9a-f]{56}")) throw new IllegalArgumentException("not a script hash: " + hash);
+        String pending = Json.write(SCRIPT_HASH_PENDING).strip();
+        int at = description.indexOf(pending);
+        if (at < 0 || description.indexOf(pending, at + 1) >= 0) {
+            throw new IllegalStateException("the description does not hold exactly one pending script hash");
+        }
+        return description.substring(0, at) + Json.write(hash).strip() + description.substring(at + pending.length());
     }
 
     private Map<String, Object> document() {
@@ -259,6 +293,7 @@ public final class DescriptionWriter {
         xj.put("contract", c.name());
         xj.put("package", c.packageName());
         xj.put("validator", V);
+        if (onchain != null) xj.put("onchain", map("backend", onchain, "scriptHash", SCRIPT_HASH_PENDING));
         xj.put("client", c.clientName());
         xj.put("state", ref(stateKey));
         if (c.hasParams()) {

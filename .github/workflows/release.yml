@@ -221,7 +221,7 @@ jobs:
       PUBLIC_REPOSITORY_URL: https://repo.bloxbean.org/maven/releases
       # What the Gradle consumer check resolves, and which of this build's jars it must get (as bloxbean-snapshot.yml).
       CONSUMER_DEPENDENCIES: org.julclang:julc-state-runtime org.julclang:julc-state-processor org.julclang:julc-state-testkit org.julclang:julc-state-dsl
-      CONSUMER_REQUIRED: julc-state-api julc-state-runtime julc-state-processor julc-state-testkit julc-state-verifier julc-state-dsl
+      CONSUMER_REQUIRED: julc-state-api julc-state-runtime julc-state-processor julc-state-testkit julc-state-verifier julc-state-dsl julc-state-aiken
       # Absolute, because the stagingRepository hook resolves it against each project's own directory.
       STAGING_DIR: ${{ github.workspace }}/build/bloxbean-maven
       AWS_ENDPOINT_URL: ${{ vars.R2_ENDPOINT }}

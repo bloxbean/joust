@@ -5,7 +5,12 @@ import org.julclang.state.processor.ir.ParamIR;
 import org.julclang.state.processor.ir.TransitionIR;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 
 /**
@@ -22,6 +27,22 @@ public final class ValidatorGenerator {
     private final SourceWriter w = new SourceWriter();
     private final boolean traces;
 
+    /**
+     * One check of an arm, as recorded while the validator is generated (ADR-0026 D3a): its identifier ({@code seedSpent},
+     * {@code kind:instance}, {@code signed:owner}, …) and the name JuLC's traced validator gives the conjunct it belongs to
+     * ({@code "create: shapeOk"}), or null for a check that is not a traced conjunct (a statement that fails, such as
+     * {@code instanceId}, or a guard outside the conjunction, such as {@code kind:instance}).
+     */
+    public record Check(String id, String trace) {}
+
+    /** The recorded checks per arm ({@code mint:CreateInstance}, {@code spend:Increment}, …), in emission order. */
+    private final Map<String, List<Check>> recorded = new LinkedHashMap<>();
+    /** The arm being generated (null outside an arm: helpers record nothing). */
+    private List<Check> arm;
+    /** Per entry of {@link #arm}: the conjunct (a local of the generated Java) it belongs to, or null. */
+    private List<String> armLocals;
+    private final Map<String, List<String>> locals = new LinkedHashMap<>();
+
     private ValidatorGenerator(ContractIR c, boolean traces) {
         this.c = c;
         this.traces = traces;
@@ -36,8 +57,74 @@ public final class ValidatorGenerator {
         return new ValidatorGenerator(contract, traces).render();
     }
 
+    /**
+     * The validator class of a contract built with the Aiken backend (ADR-0026 D3): a <i>holder</i> with the same package
+     * and name as the JuLC validator, its redeemer and datum declarations and its constants, and no JuLC annotation and
+     * no entrypoints, so that the generated client compiles unchanged and JuLC compiles no validator for the contract.
+     */
+    public static String holder(ContractIR contract) {
+        return new ValidatorGenerator(contract, false).renderHolder();
+    }
+
+    /**
+     * The recorded check list (ADR-0026 D3a): per arm of the validator (mint {@code CreateInstance} and
+     * {@code BurnInstance}, each spend variant, each other lifecycle redeemer and purpose), the ordered identifiers of
+     * the checks {@link #generate} emits for it, helpers and inline conjuncts alike. Recording does not change the output.
+     */
+    public static Map<String, List<String>> checks(ContractIR contract) {
+        var out = new LinkedHashMap<String, List<String>>();
+        recorded(contract).forEach((a, cs) -> out.put(a, cs.stream().map(Check::id).toList()));
+        return Collections.unmodifiableMap(out);
+    }
+
+    /** {@link #checks} with each check's traced name. */
+    public static Map<String, List<Check>> recorded(ContractIR contract) {
+        var g = new ValidatorGenerator(contract, false);
+        g.render();
+        var out = new LinkedHashMap<String, List<Check>>();
+        g.recorded.forEach((a, cs) -> out.put(a, List.copyOf(cs)));
+        return Collections.unmodifiableMap(out);
+    }
+
+    /** Starts (or, for a spend arm whose dispatch was recorded first, continues) recording the arm {@code name}. */
+    private void arm(String name) {
+        arm = recorded.computeIfAbsent(name, k -> new ArrayList<>());
+        armLocals = locals.computeIfAbsent(name, k -> new ArrayList<>());
+    }
+
+    /** Stops recording (after an arm's conjunction). */
+    private void endArm() {
+        arm = null;
+        armLocals = null;
+    }
+
+    /** Records check {@code id} of the current arm, part of the conjunct {@code local} (null: not a traced conjunct). */
+    private void rec(String id, String local) {
+        if (arm == null) return;
+        arm.add(new Check(id, null));
+        armLocals.add(local);
+    }
+
     /** The conjunction of {@code checks}; with traces on, each named so a failure says which one. */
     private String conj(List<String> checks, String where) {
+        if (arm != null) {
+            // Name each recorded check after its conjunct; a conjunct nothing recorded is kept as "check:<local>", which no
+            // other backend has a twin for (ADR-0026 D3a: an unrecorded check can never pass unnoticed).
+            Set<String> explained = new LinkedHashSet<>();
+            for (int i = 0; i < arm.size(); i++) {
+                String local = armLocals.get(i);
+                if (local != null && arm.get(i).trace() == null && checks.contains(local)) {
+                    arm.set(i, new Check(arm.get(i).id(), where + ": " + local));
+                    explained.add(local);
+                }
+            }
+            for (String k : checks) {
+                if (!explained.contains(k)) {
+                    arm.add(new Check("check:" + k, where + ": " + k));
+                    armLocals.add(k);
+                }
+            }
+        }
         if (!traces) return String.join(" && ", checks);
         var out = new ArrayList<String>();
         for (String k : checks) out.add("check(" + k + ", \"" + where + ": " + k + "\")");
@@ -48,6 +135,101 @@ public final class ValidatorGenerator {
         String X = c.name();
         String S = c.stateType();
 
+        imports();
+        w.line("/**");
+        w.line(" * GENERATED by the JOUST processor from {@link " + X + "}. Do not edit.");
+        w.line(" * <p>");
+        w.line(" * One script per contract type: policy id == script hash == address credential. An instance is identified");
+        w.line(" * by its thread-token name, {@code blake2b_256(seedTxId ++ I2OSP(seedIndex, 2))}. MINT creates (CreateInstance) or");
+        w.line(" * burns (BurnInstance) instances; SPEND applies the contract's actions and destroys (ADR-0001 §4).");
+        w.line(" */");
+        w.line("@MultiValidator");
+        w.open("public class " + c.validatorName() + " {").blank();
+        constants(true);
+        Redeemers rd = redeemers();
+        var spend = rd.spend();
+        var callNames = rd.callNames();
+        long batchTag = rd.batchTag();
+
+        // ---- MINT
+        w.line("// ---- MINT: create / burn instances ------------------------------------------------------");
+        w.line("@Entrypoint(purpose = Purpose.MINT)");
+        w.open("public static boolean mint(Lifecycle redeemer, ScriptContext ctx) {");
+        w.line("TxInfo tx = ctx.txInfo();");
+        w.line("ScriptInfo.MintingScript mi = (ScriptInfo.MintingScript) ctx.scriptInfo();");
+        w.line("byte[] policy = (byte[]) (Object) mi.policyId();");
+        w.open("return switch (redeemer) {");
+        w.line("case CreateInstance cr -> create(cr, tx, policy);");
+        w.line("case BurnInstance b -> onlyBurns(tx.mint(), policy);");
+        arm("mint:BurnInstance");
+        rec("onlyBurns", null);
+        endArm();
+        for (var t : c.ownedInits()) {
+            w.line("case " + t.variant() + " o -> create" + t.variant() + "(o, tx, policy);");
+        }
+        for (var o : c.keyedTypes()) {
+            if (!c.removals(o).isEmpty()) w.line("case Remove_" + o.simple() + " o -> remove_" + o.simple() + "(o, tx, policy);");
+        }
+        if (c.hasBatched()) {
+            w.line("case CreateIntent ci -> createIntent(ci, tx, policy);");
+            arm("mint:CreateIntent");
+            rec("createIntent", null);
+            endArm();
+        }
+        if (c.hasMints()) w.line("case ByAction b -> byAction(b, tx, policy);");
+        if (c.migrate() != null) w.line("case Adopt a -> adopt(a, tx, policy);");
+        w.close("};");
+        w.close("}").blank();
+
+        TransitionIR init = c.init();
+        if (c.assetAware()) {
+            createAssets(init);
+        } else {
+            createPlain(init);
+        }
+        if (c.hasMints()) byAction();
+        if (c.migrate() != null) adoptMethod();
+
+        for (var t : c.ownedInits()) createObject(t);
+        for (var o : c.keyedTypes()) {
+            if (!c.removals(o).isEmpty()) removeMethod(o);
+        }
+
+        // ---- SPEND
+        spendSection(spend, callNames, batchTag);
+        endArm();
+        purposeEntrypoints();
+        endArm();
+        helpers();
+        w.close("}");
+        return w.toString();
+    }
+
+    /**
+     * The holder (ADR-0026 D3): the validator's package, imports, constants and redeemer and datum declarations, with no
+     * JuLC annotation and no entrypoints.
+     */
+    private String renderHolder() {
+        imports();
+        w.line("/**");
+        w.line(" * GENERATED by the JOUST processor from {@link " + c.name() + "}. Do not edit.");
+        w.line(" * <p>");
+        w.line(" * The Aiken backend's holder (ADR-0026 D3): the contract's on-chain validator is built with Aiken, from the same");
+        w.line(" * State IR, and shipped as this class's script resource ({@code META-INF/plutus/" + c.validatorName()
+                + ".plutus.json}). This class keeps only the redeemer and datum declarations and the constants that the client");
+        w.line(" * uses; it is not a JuLC validator and has no entrypoints.");
+        w.line(" */");
+        w.open("public class " + c.validatorName() + " {").blank();
+        constants(false);
+        redeemers();
+        w.close("}");
+        return w.toString();
+    }
+
+    /** The spend redeemers and their constructor tags, as {@link #redeemers()} declared them. */
+    private record Redeemers(List<TransitionIR> spend, List<String> callNames, long batchTag) {}
+
+    private void imports() {
         w.line("package " + c.packageName() + ";").blank();
         var imports = new TreeSet<>(List.of(
                 "java.math.BigInteger", "java.util.Optional",
@@ -95,20 +277,14 @@ public final class ValidatorGenerator {
         imports.addAll(c.imports());
         for (String i : imports) w.line("import " + i + ";");
         w.blank();
+    }
 
-        w.line("/**");
-        w.line(" * GENERATED by the JOUST processor from {@link " + X + "}. Do not edit.");
-        w.line(" * <p>");
-        w.line(" * One script per contract type: policy id == script hash == address credential. An instance is identified");
-        w.line(" * by its thread-token name, {@code blake2b_256(seedTxId ++ I2OSP(seedIndex, 2))}. MINT creates (CreateInstance) or");
-        w.line(" * burns (BurnInstance) instances; SPEND applies the contract's actions and destroys (ADR-0001 §4).");
-        w.line(" */");
-        w.line("@MultiValidator");
-        w.open("public class " + c.validatorName() + " {").blank();
+    /** The constants; {@code julc}: also the {@code @Param} field (a holder has no JuLC parameter). */
+    private void constants(boolean julc) {
         w.line("static final BigInteger MIN_ADA = BigInteger.valueOf(" + c.minAda() + "L);");
         w.line("static final BigInteger MAX_DATUM_BYTES = BigInteger.valueOf(" + c.maxDatumBytes() + "L);");
         w.line("static final BigInteger MAX_VALIDITY_MS = BigInteger.valueOf(" + c.maxValidityMs() + "L);");
-        if (c.hasParams()) {
+        if (c.hasParams() && julc) {
             w.line("/** The deploy-time parameters (" + c.paramsType() + "), applied to the script (ADR-0009 D1). */");
             w.line("@Param static PlutusData PARAMS;");
         }
@@ -129,7 +305,10 @@ public final class ValidatorGenerator {
             w.line("static final byte[] OUTPUT_VERIFIER = " + MapVerifierInfo.hashLiteral("OutputVerifier") + ";");
         }
         w.blank();
+    }
 
+    /** The redeemer and datum declarations. */
+    private Redeemers redeemers() {
         // ---- redeemers
         w.line("// ---- redeemers ---------------------------------------------------------------------------");
         var lifecycle = lifecycleNames();
@@ -233,90 +412,65 @@ public final class ValidatorGenerator {
             }
         }
         w.blank();
-
-        // ---- MINT
-        w.line("// ---- MINT: create / burn instances ------------------------------------------------------");
-        w.line("@Entrypoint(purpose = Purpose.MINT)");
-        w.open("public static boolean mint(Lifecycle redeemer, ScriptContext ctx) {");
-        w.line("TxInfo tx = ctx.txInfo();");
-        w.line("ScriptInfo.MintingScript mi = (ScriptInfo.MintingScript) ctx.scriptInfo();");
-        w.line("byte[] policy = (byte[]) (Object) mi.policyId();");
-        w.open("return switch (redeemer) {");
-        w.line("case CreateInstance cr -> create(cr, tx, policy);");
-        w.line("case BurnInstance b -> onlyBurns(tx.mint(), policy);");
-        for (var t : c.ownedInits()) {
-            w.line("case " + t.variant() + " o -> create" + t.variant() + "(o, tx, policy);");
-        }
-        for (var o : c.keyedTypes()) {
-            if (!c.removals(o).isEmpty()) w.line("case Remove_" + o.simple() + " o -> remove_" + o.simple() + "(o, tx, policy);");
-        }
-        if (c.hasBatched()) w.line("case CreateIntent ci -> createIntent(ci, tx, policy);");
-        if (c.hasMints()) w.line("case ByAction b -> byAction(b, tx, policy);");
-        if (c.migrate() != null) w.line("case Adopt a -> adopt(a, tx, policy);");
-        w.close("};");
-        w.close("}").blank();
-
-        TransitionIR init = c.init();
-        if (c.assetAware()) {
-            createAssets(init);
-        } else {
-            createPlain(init);
-        }
-        if (c.hasMints()) byAction();
-        if (c.migrate() != null) adoptMethod();
-
-        for (var t : c.ownedInits()) createObject(t);
-        for (var o : c.keyedTypes()) {
-            if (!c.removals(o).isEmpty()) removeMethod(o);
-        }
-
-        // ---- SPEND
-        spendSection(spend, callNames, batchTag);
-        purposeEntrypoints();
-        helpers();
-        w.close("}");
-        return w.toString();
+        return new Redeemers(spend, callNames, batchTag);
     }
 
     private void createPlain(TransitionIR init) {
         String X = c.name();
         String S = c.stateType();
         w.open("static boolean create(CreateInstance cr, TxInfo tx, byte[] policy) {");
+        arm("mint:CreateInstance");
         declareParams();
         w.line("byte[] id = ValuesLib.uniqueTokenName(cr.seed());");
         w.line("boolean seedSpent = seedConsumed(tx.inputs(), cr.seed());");
+        rec("seedSpent", "seedSpent");
         if (c.hasKeyed()) {
             w.line("// I1/I45: the policy mints exactly the instance token and one head per keyed type, each once.");
             w.line("boolean mintOk = onesMinted(tx.mint(), policy) == " + (1 + c.keyedTypes().size())
                     + "L && ValuesLib.assetOf(tx.mint(), policy, id).compareTo(BigInteger.ONE) == 0;");
+            rec("onesMinted", "mintOk");
         } else {
             w.line("boolean mintOk = mintsExactlyOne(tx.mint(), policy, id);");
+            rec("mintsExactlyOne", "mintOk");
         }
         w.line("TxOut out = uniqueOutputWith(tx.outputs(), policy, id);");
+        rec("uniqueOutput", null);
         w.line("boolean shapeOk = isStateAddress(out.address(), policy) && out.referenceScript().isEmpty();");
+        rec("stateAddress", "shapeOk");
+        rec("noRefScript", "shapeOk");
         if (init.hasCtx()) {
             w.line("boolean ctxOk = ctxValid(tx, cr.ctx(), BigInteger.ZERO, " + init.payable() + ");");
+            rec(ctxValidId("BigInteger.ZERO", init.payable()), "ctxOk");
         } else {
             w.line("boolean ctxOk = true;");
+            rec("true", "ctxOk");
         }
         var heads = new ArrayList<String>();
         for (var o : c.keyedTypes()) {
             String v = "head_" + o.simple();
             w.line("boolean " + v + " = headCreated(tx, policy, id, TYPE_" + o.simple() + ", " + o.keyed().headTag() + "L);");
+            rec("head:" + o.simple(), v);
             heads.add(v);
         }
         if (c.hasMaps()) {
             w.line(S + " made = " + X + "." + init.method() + "(" + args("cr", init) + ");");
+            rec("run:" + init.method(), null);
             w.line("// Maps start empty; the init's writes are committed through the verifier's claims (ADR-0002 D9).");
             w.line("MapClaims mc = claims(tx);");
             w.line(S + " initial = " + rebuild("made", (i, a) -> "stored(MapWitnesses.commit(Mpf.emptyRoot(), " + a
                     + ", MapWitnesses.claimFor(mc, policy, cr.seed(), " + (-1 - i) + "L)))") + ";");
+            rec("mapsCommitted", null);
         } else {
             w.line(S + " initial = " + X + "." + init.method() + "(" + args("cr", init) + ");");
+            rec("run:" + init.method(), null);
         }
         w.line("boolean datumOk = Builtins.equalsData(OutputLib.getInlineDatum(out), (PlutusData) (Object) initial)");
         w.line("        && datumFits((PlutusData) (Object) initial);");
-        w.line("boolean valueOk = exactValue(out.value(), policy, id, MIN_ADA.add(" + received("cr", init) + "));");
+        rec("datum", "datumOk");
+        rec("datumFits", "datumOk");
+        String lovelace = "MIN_ADA.add(" + received("cr", init) + ")";
+        w.line("boolean valueOk = exactValue(out.value(), policy, id, " + lovelace + ");");
+        rec("exactValue:" + operand(lovelace), "valueOk");
         var extra = new ArrayList<String>();
         outputChecks(null, "initial", extra);
         paramsQuorumChecks(extra);
@@ -325,6 +479,7 @@ public final class ValidatorGenerator {
         all.addAll(extra);
         all.addAll(heads);
         w.line("return " + conj(all, "create") + ";");
+        endArm();
         w.close("}").blank();
     }
 
@@ -342,7 +497,22 @@ public final class ValidatorGenerator {
             w.line("byte[] id = " + (c.assetAware() ? "lifecycleTokenOf" : "instanceIdOf") + "(ownOut.value(), policy);");
             w.line("BigInteger inLovelace = ValuesLib.lovelaceOf(ownOut.value());");
             w.open("return switch (redeemer) {");
+            String token = c.assetAware() ? "lifecycleToken" : "instanceId";
             for (var t : spend) {
+                // Every spend arm starts with the dispatch's checks: the own input, its single token, its kind, its datum.
+                arm("spend:" + t.variant());
+                rec("ownInput", null);
+                rec(token, null);
+                if (t.owned() && t.keyed()) {
+                    rec("kind:node:" + c.ownedOf(t).simple(), null);
+                } else if (t.owned()) {
+                    rec("kind:object", null);
+                    if (c.sealedHolding()) rec("tag:" + c.ownedOf(t).simple(), null);
+                } else {
+                    rec("kind:instance", null);
+                }
+                rec("inlineDatum", null);
+                endArm();
                 if (t.owned() && t.keyed()) {
                     var o = c.ownedOf(t);
                     w.line("// I52: keyed redeemers only for 0x4B tokens, on a live " + o.simple() + " node (I42).");
@@ -358,6 +528,16 @@ public final class ValidatorGenerator {
                     w.line("case " + t.variant() + " r -> isInstanceToken(id) && on" + t.variant() + "(r, (" + S
                             + ") (Object) OutputLib.getInlineDatum(ownOut), tx, own, policy, id, inLovelace);");
                 }
+            }
+            for (String a : c.hasBatched() ? List.of("Batch", "InBatch", "CancelIntent") : List.<String>of()) {
+                arm("spend:" + a);
+                rec(Character.toLowerCase(a.charAt(0)) + a.substring(1), null);
+                endArm();
+            }
+            if (c.hasKeyed()) {
+                arm("spend:Link");
+                rec("link", null);
+                endArm();
             }
             if (c.hasBatched()) {
                 w.line("// Batch only on an instance; InBatch and CancelIntent only on intents (0x49 tokens).");
@@ -377,6 +557,7 @@ public final class ValidatorGenerator {
                 if (c.assetAware()) transitionAssets(t);
                 else transition(t);
             }
+            endArm();
             if (c.hasBatched()) batch(batchTag);
             if (c.hasKeyed()) linkMethod();
         }
@@ -396,26 +577,32 @@ public final class ValidatorGenerator {
                     + " current, TxInfo tx, TxInInfo own, byte[] policy, byte[] id, BigInteger inLovelace) {");
         }
         List<String> checks = new ArrayList<>();
+        arm("spend:" + t.variant());
         declareParams(t);
+        for (var rd : t.reads()) rec("reads:" + rd.name(), null);
         for (String f : t.signedBy()) {
             String v = "signed_" + f;
             w.line("boolean " + v + " = ContextsLib.signedBy(tx, current." + f + "());");
+            rec("signed:" + f, v);
             checks.add(v);
         }
         for (String f : t.validAfter()) {
             String v = "after_" + f;
             w.line("boolean " + v + " = startsAtOrAfter(tx.validRange(), current." + f + "());");
+            rec("after:" + f, v);
             checks.add(v);
         }
         for (String f : t.validBefore()) {
             String v = "before_" + f;
             w.line("boolean " + v + " = endsAtOrBefore(tx.validRange(), current." + f + "());");
+            rec("before:" + f, v);
             checks.add(v);
         }
         if (t.hasCtx()) {
             // A retiring destroy sees everything but the deposit, which stays in the retired node (ADR-0016 I55).
             String balance = t.destroys() && !t.retire() ? "inLovelace" : "inLovelace.subtract(MIN_ADA)";
             w.line("boolean ctxOk = ctxValid(tx, r.ctx(), " + balance + ", " + t.payable() + ");");
+            rec(ctxValidId(balance, t.payable()), "ctxOk");
             checks.add("ctxOk");
         }
         authChecks(t, checks);
@@ -424,12 +611,14 @@ public final class ValidatorGenerator {
         if (t.shared()) {
             w.line("// I20: the instance state, read through a reference input of exactly this object's instance.");
             w.line(c.stateType() + " shared = sharedState(tx, policy, held.instance());");
+            rec("sharedState", null);
         }
         moveChecks(t, checks);
         if (opensMaps(t)) {
             w.line("// Each MerkleMap opened with the read set the map verifier proved (I15; ADR-0012 D2 for objects).");
             w.line("MapClaims mc = claims(tx);");
             w.line(S + " opened = " + mapFn("openAll", t) + "(current, mc, policy, own.outRef());");
+            rec("mapsOpened", null);
             stateArg = "opened";
         }
         String call = X + "." + t.method() + "(" + args("r", t, leading(t, stateArg)) + ")";
@@ -441,23 +630,36 @@ public final class ValidatorGenerator {
         if (keyedType != null) {
             keyedTransition(t, keyedType, call, checks);
             w.line("return " + conj(checks, t.variant()) + ";");
+            endArm();
             w.close("}").blank();
             return;
         }
+        // A move's datum names its destination (I43); an object's datum wraps it in its Holding.
+        String datumCheck = t.moves() ? "datum:into" : owned ? "datum:holding" : null;
         switch (t.returns()) {
             case STATE -> {
                 w.line(S + " next = " + committed(t, call) + ";");
-                w.line("boolean continues = continues(tx, own, policy, id, " + datum.apply("next") + ", inLovelace.add("
-                        + received("r", t) + "));");
+                rec("run:" + t.method(), null);
+                if (opensMaps(t)) rec("mapsCommitted", null);
+                String lovelace = "inLovelace.add(" + received("r", t) + ")";
+                w.line("boolean continues = continues(tx, own, policy, id, " + datum.apply("next") + ", " + lovelace + ");");
+                if (datumCheck != null) rec(datumCheck, "continues");
+                rec("continues:" + operand(lovelace), "continues");
                 checks.add("continues");
                 outputChecks(t.ownedType(), "next", checks);
             }
             case SETTLE -> {
                 w.line(t.resultType() + " result = " + call + ";");
+                rec("run:" + t.method(), null);
                 w.line("JulcList<Payout> payouts = " + (t.resultPayouts() ? "result.payouts()" : "JulcList.empty()") + ";");
-                w.line("boolean allocated = Payouts.total(payouts).compareTo(inLovelace.add(" + received("r", t) + ")) == 0;");
+                rec(t.resultPayouts() ? "payouts:result" : "payouts:none", null);
+                String settled = "inLovelace.add(" + received("r", t) + ")";
+                w.line("boolean allocated = Payouts.total(payouts).compareTo(" + settled + ") == 0;");
                 w.line("boolean burned = ValuesLib.assetOf(tx.mint(), policy, id).compareTo(BigInteger.valueOf(-1)) == 0;");
                 w.line("boolean paid = payoutsPaid(tx.outputs(), own, payouts);");
+                rec("allocated:" + operand(settled), "allocated");
+                rec("burned", "burned");
+                rec("paid", "paid");
                 checks.add("allocated");
                 checks.add("burned");
                 checks.add("paid");
@@ -465,11 +667,17 @@ public final class ValidatorGenerator {
             }
             case RESULT -> {
                 w.line(t.resultType() + " result = " + call + ";");
+                rec("run:" + t.method(), null);
                 w.line("JulcList<Payout> payouts = " + (t.resultPayouts() ? "result.payouts()" : "JulcList.empty()") + ";");
+                rec(t.resultPayouts() ? "payouts:result" : "payouts:none", null);
                 w.line(S + " next = " + committed(t, "result.state()") + ";");
-                w.line("boolean continues = continues(tx, own, policy, id, " + datum.apply("next") + ","
-                        + " inLovelace.add(" + received("r", t) + ").subtract(Payouts.total(payouts)));");
+                if (opensMaps(t)) rec("mapsCommitted", null);
+                String kept = "inLovelace.add(" + received("r", t) + ").subtract(Payouts.total(payouts))";
+                w.line("boolean continues = continues(tx, own, policy, id, " + datum.apply("next") + ", " + kept + ");");
                 w.line("boolean paid = payoutsPaid(tx.outputs(), own, payouts);");
+                if (datumCheck != null) rec(datumCheck, "continues");
+                rec("continues:" + operand(kept), "continues");
+                rec("paid", "paid");
                 checks.add("continues");
                 checks.add("paid");
                 outputChecks(t.ownedType(), "next", checks);
@@ -477,20 +685,27 @@ public final class ValidatorGenerator {
             }
             case PAYOUTS -> {
                 w.line("JulcList<Payout> payouts = " + call + ";");
+                rec("run:" + t.method(), null);
                 if (t.migrateTo() != null) {
                     migrationAllocated(t);
+                    rec("migrated", "allocated");
                 } else {
                     w.line("// The instance ends: everything it holds, deposit included, is allocated (I8).");
-                    w.line("boolean allocated = Payouts.total(payouts).compareTo(inLovelace.add(" + received("r", t) + ")) == 0;");
+                    String settled = "inLovelace.add(" + received("r", t) + ")";
+                    w.line("boolean allocated = Payouts.total(payouts).compareTo(" + settled + ") == 0;");
+                    rec("allocated:" + operand(settled), "allocated");
                 }
                 w.line("boolean burned = ValuesLib.assetOf(tx.mint(), policy, id).compareTo(BigInteger.valueOf(-1)) == 0;");
                 w.line("boolean paid = payoutsPaid(tx.outputs(), own, payouts);");
+                rec("burned", "burned");
+                rec("paid", "paid");
                 checks.add("allocated");
                 checks.add("burned");
                 checks.add("paid");
             }
         }
         w.line("return " + conj(checks, t.variant()) + ";");
+        endArm();
         w.close("}").blank();
     }
 
@@ -666,6 +881,8 @@ public final class ValidatorGenerator {
         String R = c.ownedOf(t).type();
         String H = c.ownedOf(t).holding();
         w.open("static boolean create" + t.variant() + "(" + t.variant() + " o, TxInfo tx, byte[] policy) {");
+        arm("mint:" + t.variant());
+        rec(t.keyed() ? "keyedInit" : "ownedInit", null);
         declareParams();
         w.line("byte[] id = objectId(o.seed());");
         w.line("boolean seedSpent = seedConsumed(tx.inputs(), o.seed());");
@@ -714,6 +931,7 @@ public final class ValidatorGenerator {
     private void notPreviousSeed(String r, List<String> checks) {
         if (c.migrate() == null) return;
         w.line("boolean seedNotPrior = !seedOfPrevious(tx.inputs(), " + r + ".seed(), " + field(c.migrate().reads().get(0).path()) + ");");
+        rec("seedNotPrior", "seedNotPrior");
         checks.add("seedNotPrior");
     }
 
@@ -723,6 +941,8 @@ public final class ValidatorGenerator {
         var old = t.reads().get(0);
         String S = c.stateType();
         w.open("static boolean adopt(Adopt a, TxInfo tx, byte[] policy) {");
+        arm("mint:Adopt");
+        rec("adopt", null);
         declareParams();
         w.line("byte[] previous = " + field(old.path()) + ";");
         w.line("byte[] id = ValuesLib.uniqueTokenName(a.seed());");
@@ -833,6 +1053,8 @@ public final class ValidatorGenerator {
         c.purpose("WITHDRAW").ifPresent(pr -> {
             w.line("@Entrypoint(purpose = Purpose.WITHDRAW)");
             w.open("public static boolean withdraw(Rewards r, ScriptContext ctx) {");
+            arm("purpose:WITHDRAW");
+            rec("purpose:withdraw", null);
             w.line("TxInfo tx = ctx.txInfo();");
             w.line("ScriptInfo.RewardingScript ri = (ScriptInfo.RewardingScript) ctx.scriptInfo();");
             w.line("Credential own = ri.credential();");
@@ -869,6 +1091,8 @@ public final class ValidatorGenerator {
         c.purpose("CERTIFY").ifPresent(pr -> {
             w.line("@Entrypoint(purpose = Purpose.CERTIFY)");
             w.open("public static boolean certify(PlutusData redeemer, ScriptContext ctx) {");
+            arm("purpose:CERTIFY");
+            rec("purpose:certify", null);
             w.line("TxInfo tx = ctx.txInfo();");
             w.line("ScriptInfo.CertifyingScript ci = (ScriptInfo.CertifyingScript) ctx.scriptInfo();");
             w.line("TxCert cert = ci.cert();");
@@ -896,6 +1120,8 @@ public final class ValidatorGenerator {
         c.purpose("VOTE").ifPresent(pr -> {
             w.line("@Entrypoint(purpose = Purpose.VOTE)");
             w.open("public static boolean vote(PlutusData redeemer, ScriptContext ctx) {");
+            arm("purpose:VOTE");
+            rec("purpose:vote", null);
             w.line("TxInfo tx = ctx.txInfo();");
             w.line("ScriptInfo.VotingScript vi = (ScriptInfo.VotingScript) ctx.scriptInfo();");
             w.line("Voter voter = vi.voter();");
@@ -925,6 +1151,8 @@ public final class ValidatorGenerator {
         c.purpose("PROPOSE").ifPresent(pr -> {
             w.line("@Entrypoint(purpose = Purpose.PROPOSE)");
             w.open("public static boolean propose(PlutusData redeemer, ScriptContext ctx) {");
+            arm("purpose:PROPOSE");
+            rec("purpose:propose", null);
             w.line("ScriptInfo.ProposingScript pi = (ScriptInfo.ProposingScript) ctx.scriptInfo();");
             declareParams();
             w.line("return " + X + "." + pr.method() + "(params, pi.procedure());");
@@ -1022,6 +1250,8 @@ public final class ValidatorGenerator {
             w.line("// I43: the object moves to r.into(), another instance, spent here with an @Admits action naming it.");
             w.line("boolean intoOk = isInstanceToken(r.into()) && !ByteStringLib.equals(r.into(), held.instance());");
             w.line(c.stateType() + " destination = admittedBy_" + c.ownedOf(t).simple() + "(tx, policy, r.into(), id);");
+            rec("into", "intoOk");
+            rec("admittedBy", null);
             checks.add("intoOk");
         }
         if (t.admits()) {
@@ -1031,7 +1261,9 @@ public final class ValidatorGenerator {
             if (t.arriving() != null) {
                 w.line(at.type() + " " + t.arriving() + " = arrivingValue_" + at.simple() + "(tx, policy, r."
                         + t.params().get(0).name() + "());");
+                rec("arrivingValue", null);
             }
+            rec("arrives", "arrives");
             checks.add("arrives");
         }
     }
@@ -1111,12 +1343,14 @@ public final class ValidatorGenerator {
     private void authChecks(TransitionIR t, List<String> checks) {
         if (t.quorumKeys() != null) {
             w.line("boolean quorum = quorumOf(tx, " + field(t.quorumKeys()) + ", " + field(t.quorumThreshold()) + ");");
+            rec("quorum:" + t.quorumKeys(), "quorum");
             checks.add("quorum");
         }
         int i = 0;
         for (String f : t.authorizedBy()) {
             String v = "authorized_" + (i++);
             w.line("boolean " + v + " = authorized(tx, " + field(f) + ", policy, id, " + spendTag(t) + "L);");
+            rec("authorized:" + f, v);
             checks.add(v);
         }
     }
@@ -1129,6 +1363,7 @@ public final class ValidatorGenerator {
             String v = "invariant_" + (i++);
             w.line("boolean " + v + " = " + c.name() + "." + inv.method() + "(" + subject
                     + (inv.takesParams() ? ", " + paramsExpr() : "") + ");");
+            rec("invariant:" + inv.method(), v);
             checks.add(v);
         }
         var seen = new java.util.LinkedHashSet<String>();
@@ -1140,6 +1375,7 @@ public final class ValidatorGenerator {
             String v = "quorumShape_" + (i++);
             w.line("boolean " + v + " = quorumWellFormed(" + subject + "." + t.quorumKeys() + "(), " + subject + "."
                     + t.quorumThreshold() + "());");
+            rec("quorumShape:" + t.quorumKeys(), v);
             checks.add(v);
         }
     }
@@ -1158,6 +1394,7 @@ public final class ValidatorGenerator {
             String[] kt = pair.split(",");
             String v = "paramsQuorum_" + (i++);
             w.line("boolean " + v + " = quorumWellFormed(" + field(kt[0]) + ", " + field(kt[1]) + ");");
+            rec("paramsQuorum:" + kt[0], v);
             checks.add(v);
         }
     }
@@ -1166,6 +1403,7 @@ public final class ValidatorGenerator {
     private void eventsCheck(TransitionIR t, List<String> checks) {
         if (!t.resultEvents()) return;
         w.line("boolean eventsOk = Builtins.equalsData(Builtins.listData(r.events()), Builtins.listData(result.events()));");
+        rec("events", "eventsOk");
         checks.add("eventsOk");
     }
 
@@ -1293,6 +1531,8 @@ public final class ValidatorGenerator {
         String X = c.name();
         String S = c.stateType();
         w.open("static boolean create(CreateInstance cr, TxInfo tx, byte[] policy) {");
+        arm("mint:CreateInstance");
+        rec("assets", null);
         declareParams();
         w.line("byte[] id = ValuesLib.uniqueTokenName(cr.seed());");
         w.line("boolean seedSpent = seedConsumed(tx.inputs(), cr.seed());");
@@ -1342,6 +1582,8 @@ public final class ValidatorGenerator {
         String R = c.ownedOf(t).type();
         String H = c.ownedOf(t).holding();
         w.open("static boolean create" + t.variant() + "(" + t.variant() + " o, TxInfo tx, byte[] policy) {");
+        arm("mint:" + t.variant());
+        rec(t.keyed() ? "keyedInit" : "ownedInit", null);
         declareParams();
         w.line("byte[] id = objectId(o.seed());");
         w.line("boolean seedSpent = seedConsumed(tx.inputs(), o.seed());");
@@ -1393,6 +1635,9 @@ public final class ValidatorGenerator {
         }
         w.line("/** MINT ByAction: input {@code by} is a state UTxO spent with a method that may mint, which checks the mint (I28). */");
         w.open("static boolean byAction(ByAction b, TxInfo tx, byte[] policy) {");
+        arm("mint:ByAction");
+        rec("byAction", null);
+        endArm();
         w.line("boolean found = false;");
         w.open("for (var in : tx.inputs()) {");
         w.open("if (!found && Builtins.equalsData(in.outRef(), b.by()) && isStateAddress(in.resolved().address(), policy)) {");
@@ -1439,6 +1684,8 @@ public final class ValidatorGenerator {
                     + " current, TxInfo tx, TxInInfo own, byte[] policy, byte[] id, BigInteger inLovelace) {");
         }
         List<String> checks = new ArrayList<>();
+        arm("spend:" + t.variant());
+        rec("assets", null);
         declareParams(t);
         for (String f : t.signedBy()) {
             w.line("boolean signed_" + f + " = ContextsLib.signedBy(tx, current." + f + "());");
@@ -2039,6 +2286,7 @@ public final class ValidatorGenerator {
     }
 
     private void helpers() {
+        endArm();
         if (traces) {
             w.open("static boolean check(boolean ok, String what) {");
             w.open("if (!ok) {");
@@ -2417,6 +2665,8 @@ public final class ValidatorGenerator {
         String T = o.simple();
         w.line("/** MINT " + t.variant() + ": a " + T + " inserted after the anchor, which is relinked (ADR-0016 D4a, I46). */");
         w.open("static boolean create" + t.variant() + "(" + t.variant() + " o, TxInfo tx, byte[] policy) {");
+        arm("mint:" + t.variant());
+        rec(t.keyed() ? "keyedInit" : "ownedInit", null);
         declareParams();
         var checks = new ArrayList<String>();
         if (t.shared()) {
@@ -2451,6 +2701,8 @@ public final class ValidatorGenerator {
         String T = o.simple();
         w.line("/** MINT Remove_" + T + ": burns node {@code removed} and relinks its predecessor {@code anchor} past it (ADR-0016 D5, I49). */");
         w.open("static boolean remove_" + T + "(Remove_" + T + " o, TxInfo tx, byte[] policy) {");
+        arm("mint:Remove_" + T);
+        rec("remove", null);
         w.line("boolean distinct = !Builtins.equalsData((PlutusData) (Object) o.anchor(), (PlutusData) (Object) o.removed());");
         w.line("TxOut prev = keyedInput(tx.inputs(), o.anchor());");
         w.line("TxOut gone = keyedInput(tx.inputs(), o.removed());");
@@ -2876,6 +3128,36 @@ public final class ValidatorGenerator {
         if (t.hasFunds()) out.add("funds");
         return String.join(", ", out);
     }
+
+    /**
+     * The identifier of a {@code ctxValid} check with its operands (ADR-0026 D3a, review V5): the balance and the payable flag,
+     * so a change to either changes the identifier and a backend's twin must follow it.
+     */
+    private static String ctxValidId(String balance, boolean payable) {
+        return "ctxValid:" + operand(balance) + ":" + (payable ? "payable" : "fixed");
+    }
+
+    /**
+     * A lovelace operand of a recorded check, as a token ({@code 0}, {@code in}, {@code in-minAda}, {@code minAda+received},
+     * {@code in+received-payouts}, …): exactly the Java expressions the JuLC validator uses, each mapped to the token of its
+     * value. Any other expression is {@code ?<java>}, outside the token namespace, so no backend has a twin for it and no
+     * two different expressions share a token by accident (review C15).
+     */
+    public static String operand(String java) {
+        String token = OPERANDS.get(java);
+        return token != null ? token : "?" + java;
+    }
+
+    private static final Map<String, String> OPERANDS = Map.of(
+            "BigInteger.ZERO", "0",
+            "inLovelace", "in",
+            "inLovelace.subtract(MIN_ADA)", "in-minAda",
+            "MIN_ADA.add(BigInteger.ZERO)", "minAda",
+            "MIN_ADA.add(cr.ctx().received())", "minAda+received",
+            "inLovelace.add(BigInteger.ZERO)", "in",
+            "inLovelace.add(r.ctx().received())", "in+received",
+            "inLovelace.add(BigInteger.ZERO).subtract(Payouts.total(payouts))", "in-payouts",
+            "inLovelace.add(r.ctx().received()).subtract(Payouts.total(payouts))", "in+received-payouts");
 
     private static String received(String redeemerVar, TransitionIR t) {
         return t.hasCtx() ? redeemerVar + ".ctx().received()" : "BigInteger.ZERO";
