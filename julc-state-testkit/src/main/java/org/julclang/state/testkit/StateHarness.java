@@ -507,8 +507,12 @@ public final class StateHarness<S> {
     public static final class VerdictAssertion extends org.opentest4j.AssertionFailedError {
         private final long[] observations;
 
-        /** The instances issued since the current test started ({@link #startTest}); null: no run tracks them. */
-        private static volatile java.util.Set<VerdictAssertion> issuedInTest;
+        /**
+         * The instances issued on this thread since its current test started ({@link #startTest}); null: no run tracks them.
+         * Per thread: a mutation run executes mutants' scenarios on parallel threads, each test (and its listener's events)
+         * on one thread, so one run's test boundary never forgets another's instances.
+         */
+        private static final ThreadLocal<java.util.Set<VerdictAssertion>> issuedInTest = new ThreadLocal<>();
 
         private VerdictAssertion(String message, long[] observations) {
             super(message);
@@ -520,14 +524,14 @@ public final class StateHarness<S> {
             return observations.clone();
         }
 
-        /** A test boundary of a run that attributes failures: forgets every instance issued before it. */
+        /** A test boundary of a run that attributes failures (on the test's thread): forgets every instance issued before it. */
         public static void startTest() {
-            issuedInTest = java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
+            issuedInTest.set(java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
         }
 
-        /** Whether {@code x} is exactly an instance a verdict check issued since the last {@link #startTest} (by identity). */
+        /** Whether {@code x} is exactly an instance a verdict check issued on this thread since its last {@link #startTest} (by identity). */
         public static boolean issued(Throwable x) {
-            var s = issuedInTest;
+            var s = issuedInTest.get();
             return x instanceof VerdictAssertion && s != null && s.contains(x);
         }
     }
@@ -535,7 +539,7 @@ public final class StateHarness<S> {
     /** Creates (and registers for the running test) a verdict check's failure (#234 r17 C207); only verdict checks call it. */
     static VerdictAssertion verdictFailure(String message, long[] judged) {
         var a = new VerdictAssertion(message, judged);
-        var s = VerdictAssertion.issuedInTest;
+        var s = VerdictAssertion.issuedInTest.get();
         if (s != null) s.add(a);
         return a;
     }
