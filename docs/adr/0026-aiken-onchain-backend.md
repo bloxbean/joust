@@ -602,7 +602,7 @@ the interpreter and both validators refuse).
 | I5 | **One script per contract.** Under `aiken`, the runtime class path and the toolchain output hold exactly one script per `.jsc` contract, the Aiken one, in JuLC's hand-off schema; JuLC's validator for it is neither compiled nor shipped | D3, D6 | `checkPlutusResources`; a test that loads the script through `ValidatorScripts` and compares with `plutus.json`, for a contract with and without `@Params` (loaded with and without params) |
 | I6 | **Off-chain unchanged.** For the same `.jsc`, the clients, the description (except `x-joust.onchain`), the ABI and the transition programs are identical under both backends; description consumers ignore the build record | D2, D6 | a build comparison test over the examples; a consumer test |
 | I7 | **Fail closed.** A missing or wrong compiler, a stdlib hash mismatch, a compiler warning, an unported feature, a `java:` import, a missing or stale binding file, or a compile error stops the build; nothing falls back to JuLC | D1, D3a, D5, D8, D9 | negative build tests per case |
-| I8 | **Same refusal keys and check names.** On well-typed data, in **both** builds (r7), an Aiken refusal's message is the same `require` key the JVM reports (mapping to the same `.jsc` site); with traces on, a failing validator check also traces the same name as JuLC's. On ill-typed data where both refuse, only the differences D12 lists are allowed (r4) | D4, D5, D12 | a test per milestone over the examples' refusals |
+| I8 | **Same refusal keys and check names.** On well-typed data, in **both** builds (r7), an Aiken refusal's message is the same `require` key the JVM reports (mapping to the same `.jsc` site) *(r22)* whenever JuLC's validator refuses at a `require`; a refusal before any `require` (a validator check, or a library failure such as `MerkleMaps.missing`, which is untraced by design) has no JVM key to match, and there Aiken's trace list equals JuLC's; with traces on, a failing validator check also traces the same name as JuLC's. On ill-typed data where both refuse, only the differences D12 lists are allowed (r4) | D4, D5, D12 | a test per milestone over the examples' refusals |
 | I9 | **Size checked on the deployed script.** The size limits apply to the Aiken script under `aiken` | D7 | the toolchain's over-limit test under `aiken` |
 
 ## 5. Alternatives considered
@@ -833,3 +833,5 @@ original, check by check, in the PR that ports it.
   (`#old:`, any adopt check, a `require` message), not two named keys.
 - **r21** (2026-12-21; from #245 Codex r1, C84): a LEDGER or BUILTIN exemption relieves rule 3 only where the
   masking failure is the ledger's or a builtin's; a generated or library check that masks the condition makes a group.
+- **r22** (2026-12-21; from #245 Codex r1, C85): I8's JVM-key clause applies when JuLC's validator refuses at a
+  `require`; a refusal before any `require` is compared Aiken against JuLC, trace list for trace list.
