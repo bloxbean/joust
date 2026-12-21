@@ -136,7 +136,7 @@ public final class AikenContracts {
         }
 
         public String fqcn() {
-            return packageName.isEmpty() ? name : packageName + "." + name;
+            return ContractKey.of(packageName, name);
         }
 
         private static Map<String, byte[]> copy(Map<String, byte[]> m) {
@@ -366,7 +366,7 @@ public final class AikenContracts {
         AikenBindingReader.verifyStructure(binding, ir, reached(binding, ir, type, foreign.values()), typesAk);
         AikenBindingReader.verifyModule(binding, typesAk);
         var out = AikenValidatorGenerator.generate(ir, binding, ValidatorGenerator.recorded(ir), traces);
-        String holder = ir.packageName().isEmpty() ? ir.validatorName() : ir.packageName() + "." + ir.validatorName();
+        String holder = ContractKey.of(ir.packageName(), ir.validatorName());
         return new Prepared(ir.packageName(), ir.name(), holder, g, binding, modules, out);
     }
 
@@ -792,19 +792,62 @@ public final class AikenContracts {
             Prepared first = project.contracts().get(0);
             AikenBuild.Result r = AikenBuild.compile(compiler, dir, first.validator().blueprintName(), first.holder(), level);
             afterBuild.accept(dir);
-            String tree = treeHashIn(project, dir);
-            if (tree == null || !tree.equals(project.treeHash())) {
-                throw new AikenException(AikenException.BUILD, "the Aiken project in " + dir + " is not the one assembled after its build"
-                        + " (tree hash " + tree + ", assembled " + project.treeHash() + "): a file was changed or added while it was built");
-            }
-            if (!level.flag().equals(r.record().traceLevel())) {
-                throw new AikenException(AikenException.BUILD, "the Aiken project was built at the trace level " + r.record().traceLevel()
-                        + ", not " + level.flag());
-            }
-            return new Compilation(project, tree, level, r.snapshot(), r.record());
+            return finish(project, level, dir.toString(), treeHashIn(project, dir), r.snapshot(), r.record());
         } finally {
             setReadOnly(dir, false);
         }
+    }
+
+    /**
+     * What a caller that ran the pinned compiler itself reports of one build of {@code project} (ADR-0026 D11 r24: the npm
+     * build, which runs the compiler from JavaScript): the project's files as they were before the compiler ran
+     * ({@code before}) and after ({@code after}), each by its path in the project directory ({@code where} names it in
+     * messages); the blueprint's bytes as read once after the build; the version the compiler reported (already checked
+     * against the pin, {@link org.julclang.state.aiken.AikenVersion#check}) and the SHA-256 of its binary.
+     */
+    public record CompilerRun(String where, Map<String, byte[]> before, Map<String, byte[]> after, byte[] blueprint,
+                              String compilerVersion, String compilerSha256) {}
+
+    /**
+     * {@code project}'s compilation from what a caller that ran the pinned compiler reports ({@code run}), with the checks of
+     * {@link #compile} (the shared {@link org.julclang.state.aiken.ProjectChecks}): the stdlib and the support library
+     * before and after, the blueprint's compiler and Plutus versions, the project's sources after the build (they must be
+     * the project's, nothing changed or added under {@code lib/} or {@code validators/}) and the trace level. Throws
+     * {@link AikenException} (JSC1401, JSC1403, JSC1404). The caller is the build (trusted, ADR-0026 §2): what it reports
+     * is checked as the JVM's own run is, not proven to come from a compiler.
+     */
+    public static Compilation compiled(Project project, AikenCompiler.TraceLevel level, CompilerRun run) {
+        if (!AikenResources.treeHash(project.aikenProject().sources()).equals(project.treeHash())) {
+            throw new IllegalStateException("JOUST internal error (ADR-0026 D6): the Aiken project changed after it was hashed");
+        }
+        Prepared first = project.contracts().get(0);
+        String support = org.julclang.state.aiken.ProjectChecks.before(run.where(), run.before());
+        org.julclang.state.aiken.BlueprintSnapshot snapshot;
+        try {
+            snapshot = org.julclang.state.aiken.BlueprintSnapshot.of(run.blueprint());
+        } catch (IllegalArgumentException e) {
+            throw new AikenException(AikenException.BUILD, "the blueprint aiken build wrote in " + run.where() + " is malformed: " + e.getMessage(), e);
+        }
+        var checked = org.julclang.state.aiken.ProjectChecks.after(run.where(), run.after(), support, snapshot, run.compilerVersion(),
+                run.compilerSha256(), first.validator().blueprintName(), first.holder(), level);
+        return finish(project, level, run.where(), treeHashOf(project, run.after()), checked.snapshot(), checked.record());
+    }
+
+    /**
+     * The shared end of a build of {@code project} (the JVM's and a caller's): the sources after the build ({@code tree}, their
+     * tree hash, null when unreadable) must be the project's, and the build record's trace level {@code level}.
+     */
+    private static Compilation finish(Project project, AikenCompiler.TraceLevel level, String where, String tree,
+                                      org.julclang.state.aiken.BlueprintSnapshot snapshot, BuildRecord record) {
+        if (tree == null || !tree.equals(project.treeHash())) {
+            throw new AikenException(AikenException.BUILD, "the Aiken project in " + where + " is not the one assembled after its build"
+                    + " (tree hash " + tree + ", assembled " + project.treeHash() + "): a file was changed or added while it was built");
+        }
+        if (!level.flag().equals(record.traceLevel())) {
+            throw new AikenException(AikenException.BUILD, "the Aiken project was built at the trace level " + record.traceLevel()
+                    + ", not " + level.flag());
+        }
+        return new Compilation(project, tree, level, snapshot, record);
     }
 
     /**
@@ -827,6 +870,22 @@ public final class AikenContracts {
         } catch (java.io.IOException | RuntimeException e) {
             return null;
         }
+        return treeHashOf(project, files);
+    }
+
+    /**
+     * The tree hash of the project's sources in {@code tree} (paths in the project directory): every source file of
+     * {@code project} found there, and any other file under {@code lib/} and {@code validators/}.
+     */
+    static String treeHashOf(Project project, Map<String, byte[]> tree) {
+        var files = new TreeMap<String, byte[]>();
+        for (String p : project.aikenProject().sources().keySet()) {
+            byte[] b = tree.get(p);
+            if (b != null) files.put(p, b);
+        }
+        tree.forEach((p, b) -> {
+            if (p.startsWith("lib/") || p.startsWith("validators/")) files.putIfAbsent(p, b);
+        });
         return AikenResources.treeHash(files);
     }
 

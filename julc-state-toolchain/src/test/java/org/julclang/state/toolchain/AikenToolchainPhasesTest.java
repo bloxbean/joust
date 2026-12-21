@@ -7,6 +7,7 @@ import org.julclang.state.aiken.AikenPins;
 import org.julclang.state.aiken.Blueprint;
 import org.julclang.state.dsl.JscMain;
 import org.julclang.state.processor.AikenContracts;
+import org.julclang.state.processor.ContractKey;
 import org.julclang.state.dsl.v2.JscV2;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -661,6 +662,57 @@ class AikenToolchainPhasesTest {
                 assertNull(c.manifestJson(), refused + ": " + c.name());
                 assertFalse(c.descriptionJson().contains("scriptHash"), refused + ": " + c.name());
             }
+        }
+    }
+
+    /**
+     * Issue #250 V402: an unchecked exception at any stage of one contract's attachment (AikenContracts.attach, where
+     * ScriptHandOff.of may throw IllegalArgumentException; the pin; the description; the manifest writer) is a JSC1404
+     * diagnostic, never an exception out of attachScripts, and nothing is handed off.
+     */
+    @Test
+    void anUncheckedFailureInPhaseTwo_isJsc1404_andHandsNothingOff(@TempDir Path work) throws Exception {
+        AikenCompiler compiler = compiler();
+        AikenToolchain.Built built = AikenToolchain.build(counter2AndVault(), Map.of());
+        assertTrue(built.ok(), built.result().diagnostics().toString());
+        AikenToolchain.Compiled compiled = AikenToolchain.compile(built, compiler, work.resolve("both"));
+        for (String stage : List.of("attach", "pin", "description", "manifest")) {
+            for (RuntimeException thrown : List.of(new IllegalArgumentException("injected " + stage), new IllegalStateException("injected " + stage),
+                    new NullPointerException("injected " + stage))) {
+                AikenToolchain.Attached a = assertDoesNotThrow(() -> AikenToolchain.attachScripts(built, compiled,
+                        (fqcn, at) -> fqcn.endsWith(".Vault") && at.equals(stage) ? thrown : null), stage);
+                assertFalse(a.result().ok(), stage);
+                assertTrue(a.resources().isEmpty(), stage + ": " + a.resources().keySet());
+                assertTrue(a.sources().isEmpty(), stage + ": " + a.sources().keySet());
+                var d = a.result().diagnostics().stream().filter(x -> AikenException.BUILD.equals(x.code())).findFirst()
+                        .orElseThrow(() -> new AssertionError(stage + ": no JSC1404: " + a.result().diagnostics()));
+                assertEquals(Toolchain.Severity.ERROR, d.severity());
+                assertTrue(d.message().contains("injected " + stage) && d.message().contains("Vault"), d.message());
+                assertEquals(built.result().contracts(), a.result().contracts(), stage + ": phase one's contracts, unchanged");
+            }
+        }
+    }
+
+    /**
+     * Issue #250 V401: one key for a contract in every map of the Aiken backend, the default package included (where the
+     * key has no leading dot). A contract prepared for Aiken in the default package is never given JuLC's validator, and its
+     * manifest writer is found under the key it was prepared with.
+     */
+    @Test
+    void theContractKey_isOne_inTheDefaultPackageToo() {
+        assertEquals("Counter2", ContractKey.of("", "Counter2"));
+        assertEquals("Counter2", ContractKey.of(null, "Counter2"));
+        assertEquals("a.b.Counter2", ContractKey.of("a.b", "Counter2"));
+        for (String pkg : List.of("", "a.b")) {
+            var onchain = new AikenToolchain.AikenOnchain();
+            String key = ContractKey.of(pkg, "Counter2");
+            onchain.prepared.put(key, null);
+            var g = new org.julclang.state.processor.JoustGenerators.Generated(pkg, "Counter2", "Counter2Validator", null, null, null, null, null);
+            assertFalse(onchain.julcValidator(g), pkg + ": a contract prepared for Aiken gets no JuLC validator");
+            onchain.pending(g, (cbor, description) -> "manifest");
+            assertEquals(java.util.Set.of(key), onchain.manifests.keySet(), pkg);
+            var other = new org.julclang.state.processor.JoustGenerators.Generated(pkg, "Other", "OtherValidator", null, null, null, null, null);
+            assertTrue(onchain.julcValidator(other), pkg + ": a contract not prepared for Aiken keeps JuLC's validator");
         }
     }
 

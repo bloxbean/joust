@@ -436,6 +436,6 @@ final class AikenBackend {
     }
 
     private static String fqcn(ContractIR ir) {
-        return ir.packageName().isEmpty() ? ir.name() : ir.packageName() + "." + ir.name();
+        return ContractKey.of(ir.packageName(), ir.name());
     }
 }

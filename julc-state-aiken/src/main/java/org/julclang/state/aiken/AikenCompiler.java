@@ -55,11 +55,6 @@ public final class AikenCompiler {
 
     private static final List<String> PROXY_VARIABLES = List.of("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy",
             "https_proxy", "all_proxy");
-    /**
-     * The whole of what {@code aiken --version} prints (stripped): the release and at most a {@code +commit} build tag.
-     * Anything else (a pre-release such as {@code v1.1.23-alpha}, a fourth component, extra text) is not the pin.
-     */
-    private static final Pattern VERSION = Pattern.compile("aiken (v\\d+\\.\\d+\\.\\d+)(\\+[0-9A-Za-z]+)?");
     /** How long {@code aiken --version} may take. */
     static final Duration VERSION_TIMEOUT = Duration.ofSeconds(60);
     /** How long a build, check or export may take. */
@@ -115,16 +110,8 @@ public final class AikenCompiler {
         } catch (AikenException e) {
             throw new AikenException(AikenException.COMPILER, e.getMessage().substring(e.code().length() + 2) + ". " + installHint(), e);
         }
-        String out = (r.stdout() + r.stderr()).strip();
-        if (r.exitCode() != 0) {
-            throw new AikenException(AikenException.COMPILER, binary + " --version exited with " + r.exitCode() + " (\"" + out
-                    + "\"). " + installHint());
-        }
-        String version = parseVersion(out);
-        if (version == null || !release(version).equals(AikenPins.COMPILER_VERSION)) {
-            throw new AikenException(AikenException.COMPILER, binary + " reports \"" + out + "\", but JOUST runs only Aiken "
-                    + AikenPins.COMPILER_VERSION + " (ADR-0026 D5: every version gives other script hashes). " + installHint());
-        }
+        // The shared check (the npm build's too, ADR-0026 D11 r24): the exit code and the whole output, the pinned release only.
+        String version = AikenVersion.check(binary.toString(), r.exitCode(), r.stdout() + r.stderr());
         try {
             return new AikenCompiler(binary, version, AikenResources.sha256Hex(Files.readAllBytes(binary)), RUN_TIMEOUT);
         } catch (IOException e) {
@@ -134,18 +121,15 @@ public final class AikenCompiler {
 
     /**
      * The full version {@code aiken --version} printed, such as {@code v1.1.23+8949565}; null unless the whole output
-     * (stripped) is {@code aiken v<major>.<minor>.<patch>} with at most a {@code +<commit>} tag.
+     * (stripped) is {@code aiken v<major>.<minor>.<patch>} with at most a {@code +<commit>} tag ({@link AikenVersion#parse}).
      */
     public static String parseVersion(String versionOutput) {
-        var m = VERSION.matcher(versionOutput.strip());
-        if (!m.matches()) return null;
-        return m.group(1) + (m.group(2) == null ? "" : m.group(2));
+        return AikenVersion.parse(versionOutput);
     }
 
     /** {@code version} without its {@code +commit} suffix. */
     static String release(String version) {
-        int plus = version.indexOf('+');
-        return plus < 0 ? version : version.substring(0, plus);
+        return AikenVersion.release(version);
     }
 
     /** Where the compiler is, as an absolute path (a relative one would resolve against the project directory). */
@@ -166,10 +150,9 @@ public final class AikenCompiler {
                 + " JOUST_AIKEN environment variable, or put aiken on PATH. " + installHint());
     }
 
-    /** How to install the pinned compiler. */
+    /** How to install the pinned compiler ({@link AikenVersion#installHint}). */
     public static String installHint() {
-        return "Install Aiken " + AikenPins.COMPILER_VERSION + " with aikup (`aikup install " + AikenPins.COMPILER_VERSION
-                + "`) or npm (`npm i -D " + AikenPins.COMPILER_NPM + "`, then node_modules/.bin/aiken).";
+        return AikenVersion.installHint();
     }
 
     /** The binary that runs. */

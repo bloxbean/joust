@@ -1,0 +1,20 @@
+{
+  "reflection": [
+    { "type": "org.julclang.state.toolchain.wasm.JoustToolchainAikenWasm$PhaseOneRequest", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },
+    { "type": "org.julclang.state.toolchain.wasm.JoustToolchainAikenWasm$PhaseOneResult", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },
+    { "type": "org.julclang.state.toolchain.wasm.JoustToolchainAikenWasm$AttachRequest", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },
+    { "type": "org.julclang.state.toolchain.wasm.JoustToolchainAikenWasm$AttachResult", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },
+    { "type": "org.julclang.state.toolchain.wasm.JoustToolchainAikenWasm$DiscardRequest", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },
+    { "type": "org.julclang.state.toolchain.wasm.JoustToolchainAikenWasm$DiscardResult", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },
+    { "type": "org.julclang.state.processor.ir.ContractIR", "allDeclaredMethods": true },
+    { "type": "org.julclang.state.processor.ir.TransitionIR", "allDeclaredMethods": true },
+    { "type": "org.julclang.state.processor.ir.ParamIR", "allDeclaredMethods": true },
+    { "type": "org.julclang.state.processor.ir.ViewIR", "allDeclaredMethods": true },
+    { "type": "org.julclang.state.processor.ir.Strategies", "allDeclaredMethods": true },
+    { "type": "org.julclang.state.processor.ir.ContractIR$OwnedIR", "allDeclaredMethods": true },
+    { "type": "org.julclang.state.processor.ir.ContractIR$KeyedIR", "allDeclaredMethods": true },
+    { "type": "org.julclang.state.processor.ir.ContractIR$PurposeIR", "allDeclaredMethods": true },
+    { "type": "org.julclang.state.processor.ir.ContractIR$InvariantIR", "allDeclaredMethods": true },
+    { "type": "org.julclang.state.processor.ir.TransitionIR$ReadIR", "allDeclaredMethods": true }
+  ]
+}

@@ -264,7 +264,7 @@ public final class JscV2 {
         String binding = AikenBinding.json(p, e);
         String sha = AikenBinding.sha256(binding);
         Lowered l = lowered(p, source, fileName, sha);
-        return new AikenLowered(l, p.pkg() + "." + p.name(), e.modulePath(), e.typesAk(), e.transitionsAk(), binding, sha, e.messages());
+        return new AikenLowered(l, p.pkg() == null || p.pkg().isEmpty() ? p.name() : p.pkg() + "." + p.name(), e.modulePath(), e.typesAk(), e.transitionsAk(), binding, sha, e.messages());
     }
 
     /**
