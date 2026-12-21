@@ -23,8 +23,8 @@ name: Build
 #             @aiken-lang/aiken@1.1.23, prints the binary's SHA-256, runs the module's tests with
 #             -Pjoust.aiken.required=true and checks from the JUnit XML that every compiler-backed test ran.
 #   aiken-processor  julc-state-processor's tests with the pinned compiler required: AikenBuildModesParityTest, the M3
-#             evaluation suites with their mutation runs and the closing step, each checked from the JUnit XML. Publishes
-#             `aiken-processor-test-results`.
+#             evaluation suites with their mutation runs and the closing step, each checked method by method from the JUnit
+#             XML against its source (.github/ci/check-processor-aiken.py). Publishes `aiken-processor-test-results`.
 #   fuzz-long the long fuzz campaigns, only when a workflow_dispatch gives fuzz_minutes (then nothing else runs).
 # bloxbean-snapshot.yml publishes only commits whose push run of this workflow passed: every job must pass.
 #
@@ -250,53 +250,14 @@ jobs:
       - name: Test julc-state-processor with the compiler required
         run: ./gradlew --no-watch-fs :julc-state-processor:test -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" -Djoust.mapStore=memory --stacktrace
 
-      - name: Check that AikenBuildModesParityTest ran
+      # #244 r9, r10 C170: every compiler-backed suite ran in full. For AikenBuildModesParityTest, the nine M3 fixtures
+      # with mutation runs and their closing step, each test method the class's source declares (read here from its
+      # @Test methods) has exactly one testcase in the class's report, none skipped or failed and no other testcase; and
+      # the closing step closed all 12 validators. Its own tests run first (scripts/test/processor_aiken_check_test.py).
+      - name: Check that AikenBuildModesParityTest, the mutation fixtures and the closing step ran in full
         run: |
-          python3 - <<'EOF'
-          import glob, sys, xml.etree.ElementTree as ET
-          fs = glob.glob('julc-state-processor/build/test-results/test/TEST-*AikenBuildModesParityTest.xml')
-          if not fs:
-              print("::error::julc-state-processor: no AikenBuildModesParityTest report"); sys.exit(1)
-          r = ET.parse(fs[0]).getroot()
-          tests, skipped, failed = int(r.get('tests')), int(r.get('skipped')), int(r.get('failures')) + int(r.get('errors'))
-          print(f"AikenBuildModesParityTest: {tests} tests, {skipped} skipped, {failed} failed")
-          if tests == 0 or skipped or failed:
-              print("::error::AikenBuildModesParityTest did not run in full with the compiler"); sys.exit(1)
-          EOF
-
-      # #244 r9: the M3 mutation evidence ran here, not only locally: each fixture with mutation runs, and the closing
-      # step, ran in full (none skipped, none failed), and the closing step closed every validator with a mutation run.
-      - name: Check that the mutation fixtures and the closing step ran
-        run: |
-          python3 - <<'EOF'
-          import glob, re, sys, xml.etree.ElementTree as ET
-          need = ['AikenBatchEvaluationTest', 'AikenDeskEvaluationTest', 'AikenGuildEvaluationTest', 'AikenKeyedEvaluationTest',
-                  'AikenKeysEvaluationTest', 'AikenMigrationEvaluationTest', 'AikenOwnedEvaluationTest',
-                  'AikenPurposeGovernorsEvaluationTest', 'AikenPurposesEvaluationTest', 'AikenMutationClosingTest']
-          validators = ['Bank', 'Desk', 'Drifter', 'Elder', 'Guild', 'Heir', 'Keys', 'Pool', 'Registry', 'Rewarder', 'Settler', 'Staked']
-          bad = []
-          closing = ''
-          for c in need:
-              fs = glob.glob(f'julc-state-processor/build/test-results/test/TEST-*.{c}.xml')
-              if not fs:
-                  bad.append(f'{c}: no report'); continue
-              r = ET.parse(fs[0]).getroot()
-              tests, skipped, failed = int(r.get('tests')), int(r.get('skipped')), int(r.get('failures')) + int(r.get('errors'))
-              print(f"{c}: {tests} tests, {skipped} skipped, {failed} failed")
-              if tests == 0 or skipped or failed:
-                  bad.append(f'{c}: {tests} tests, {skipped} skipped, {failed} failed')
-              if c == 'AikenMutationClosingTest':
-                  out = r.find('system-out')
-                  closing = (out.text if out is not None else '') or ''
-          for v in validators:
-              if not re.search(rf'D10 closing: t\.aiken\.{v}Validator: .*all consumed.*each run alone on every vector', closing):
-                  bad.append(f'the closing step did not close {v}')
-          for l in closing.splitlines():
-              if l.startswith('D10 closing'): print(l)
-          if bad:
-              for b in bad: print(f"::error::{b}")
-              sys.exit(1)
-          EOF
+          python3 scripts/test/processor_aiken_check_test.py
+          python3 .github/ci/check-processor-aiken.py
 
       - name: Upload the test results
         if: always()
