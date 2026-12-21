@@ -21,6 +21,7 @@
     {"java": "org.julclang.state.api.DepositClaim", "aiken": "DepositClaim", "module": "joust/funds"},
     {"java": "org.julclang.state.api.ForeignInstance", "aiken": "ForeignInstance", "module": "joust/funds"},
     {"java": "org.julclang.state.api.Funds", "aiken": "Funds", "module": "joust/funds"},
+    {"java": "org.julclang.state.api.MerkleMap", "aiken": "MerkleMap", "module": "joust/bigmap"},
     {"java": "org.julclang.state.api.Payout", "aiken": "Payout", "module": "joust/payout"},
     {"java": "org.julclang.state.api.Send", "aiken": "Send", "module": "joust/funds"}
   ]
