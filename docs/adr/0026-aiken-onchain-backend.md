@@ -545,7 +545,8 @@ redeemer (reachable, F23; fixed).
   asserts JuLC = Aiken and records the JVM key; withdrawn when #231 is fixed (a change to the JuLC lowering, outside
   this ADR, since it changes JuLC script hashes);
 - *(r17, #238 C46)* crossed cases of class 3: a deposit claim with a malformed `by` on a transaction JuLC refuses with
-  a transition key (e.g. `nothing deposited`, `#memo:…`); Aiken's typed decode of the claim refuses first, untraced.
+  any later key: a transition key (e.g. `nothing deposited`, `#memo:…`) or an arm check (e.g. `<Action>: ctxOk`, which
+  JuLC traces in the traced build only); Aiken's typed decode of the claim refuses first, untraced (*r19*).
   As for classes 1, 2 and 4, the refuse-more check runs before the transition, so a later JuLC key is not reached.
   Pinned by both crossed rows of #238 with well-typed controls (restoring `by` restores equal traces), in both builds;
 - *(r12, M3, provisional)* crossed cases of class 4: a malformed ledger-built purpose value on a transaction JuLC
@@ -826,3 +827,5 @@ original, check by check, in the PR that ports it.
   builds).
 - **r17** (2026-12-21; from #238's final pass, C46): crossed class-3 cases join the I8 list, pinned.
 - **r18** (2026-12-21; from #244 r5): the crossed prior-state case names JuLC's key generally (`#old:` or `adopt: shapeOk`).
+- **r19** (2026-12-21; from #238's Fable final pass, V300): the crossed class-3 entry names any later JuLC key, an arm
+  check such as `<Action>: ctxOk` as well as transition keys.
