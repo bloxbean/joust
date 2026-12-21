@@ -1,0 +1,32 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "t.aiken.Tally",
+  "source": "Tally.jsc",
+  "module": "t/aiken/tally",
+  "modules": {"types": "t/aiken/tally/types", "transitions": "t/aiken/tally/transitions"},
+  "files": {"types.ak": "@TYPES@", "transitions.ak": "@TRANSITIONS@"},
+  "types": {
+    "Ctx": "Ctx",
+    "MerkleMap": "MerkleMap",
+    "Tally.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "MerkleMap": "joust/bigmap"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "scores", "aiken": "scores", "type": "MerkleMap"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Tally.State", "type": "State"}},
+    {"method": "bump", "kind": "action", "function": "bump",
+     "params": [{"java": "s__", "javaType": "Tally.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "who", "javaType": "byte[]", "aiken": "who", "type": "ByteArray", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Tally.State", "type": "State"}}
+  ],
+  "invariants": [],
+  "foreign": []
+}

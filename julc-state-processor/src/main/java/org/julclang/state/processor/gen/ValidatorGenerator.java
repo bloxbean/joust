@@ -906,6 +906,9 @@ public final class ValidatorGenerator {
             w.line("MapClaims mc = claims(tx);");
             w.line(R + " value = " + rebuild("made", R, ow.components(), (i, a) -> "stored(MapWitnesses.commit(Mpf.emptyRoot(), "
                     + a + ", MapWitnesses.claimFor(mc, policy, o.seed(), " + (-1 - i) + "L)))") + ";");
+            // ADR-0026 D3a (M4): the commit of the new object's maps is a check of its own (a missing claim, another
+            // root, other writes fail), recorded as the instance's create records it. Recording changes no output text.
+            rec("mapsCommitted", null);
         } else {
             w.line(R + " value = " + call + ";");
         }
@@ -1624,6 +1627,9 @@ public final class ValidatorGenerator {
             w.line("MapClaims mc = claims(tx);");
             w.line(R + " value = " + rebuild("made", R, ow.components(), (i, a) -> "stored(MapWitnesses.commit(Mpf.emptyRoot(), "
                     + a + ", MapWitnesses.claimFor(mc, policy, o.seed(), " + (-1 - i) + "L)))") + ";");
+            // ADR-0026 D3a (M4): the commit of the new object's maps is a check of its own (a missing claim, another
+            // root, other writes fail), recorded as the instance's create records it. Recording changes no output text.
+            rec("mapsCommitted", null);
         } else {
             w.line(R + " value = " + madeExpr + ";");
         }
@@ -1751,7 +1757,9 @@ public final class ValidatorGenerator {
         String mint = "noAssets()";
         String accepted = "noAssets()";
         rec("run:" + t.method(), null);
-        if (opensMaps(t)) rec("mapsCommitted", null);
+        // Committed only where the arm has a next state (a destroy's maps are opened, never committed).
+        boolean keepsState = t.returns() == TransitionIR.Returns.STATE || t.returns() == TransitionIR.Returns.RESULT;
+        if (opensMaps(t) && keepsState) rec("mapsCommitted", null);
         switch (t.returns()) {
             case STATE -> {
                 w.line(S + " next = " + committed(t, call) + ";");

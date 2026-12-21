@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -405,16 +406,13 @@ class AikenBackendTest {
     }
 
     @Test
-    void aRefusedComponent_isJsc1400NamingIt() {
-        // MerkleMap state is ADR-0026 M4's (BigMap).
+    void aMerkleMapComponent_isClassifiedSupported_sinceM4() {
+        // MerkleMap state (BigMap) was refused here until ADR-0026 M4 (its twins: mapsOpened, mapsCommitted, joust/bigmap).
         String mapped = COUNTER.replace("public record S(BigInteger n, byte[] owner) {}",
                 "public record S(BigInteger n, byte[] owner, MerkleMap m) {}")
                 .replace("return new S(BigInteger.ZERO, ctx.caller());", "return new S(BigInteger.ZERO, ctx.caller(), MerkleMaps.empty());")
                 .replace("return new S(s.n().add(by), s.owner());", "return new S(s.n().add(by), s.owner(), s.m());");
-        var e2 = assertThrows(AikenException.class, () -> AikenValidatorGenerator.classify(AikenTestSupport.ir("t/C.java", mapped)));
-        assertEquals("JSC1400", e2.code());
-        assertTrue(e2.getMessage().contains("MerkleMap") && e2.getMessage().contains("M4")
-                && e2.getMessage().contains("not supported by the Aiken backend yet"), e2.getMessage());
+        assertDoesNotThrow(() -> AikenValidatorGenerator.classify(AikenTestSupport.ir("t/C.java", mapped)));
     }
 
     @Test
@@ -494,8 +492,12 @@ class AikenBackendTest {
         assertFalse(Files.exists(r.out().resolve("META-INF/plutus/Counter2Validator.plutus.json")));
     }
 
+    /**
+     * ADR-0026 M4: a MerkleMap is built since M4, so a marked contract whose Java has one its binding does not declare (a
+     * field added after lowering) is refused by the binding check, never built.
+     */
     @Test
-    void markedContract_withAnUnsupportedFeature_isJsc1400() {
+    void markedContract_withAMerkleMapItsBindingLacks_isRefused() {
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
         String java = AikenTestSupport.counter2(emitted)
                 .replace("public record State(BigInteger count, byte[] owner) {}",
@@ -505,7 +507,7 @@ class AikenBackendTest {
                 .replace("return new State(s__.count().add(by), s__.owner());", "return new State(s__.count().add(by), s__.owner(), s__.m());")
                 .replace("return new State(BigInteger.valueOf(0L), s__.owner());", "return new State(BigInteger.valueOf(0L), s__.owner(), s__.m());");
         var r = compileCounter2(java, "-Ajoust.aiken.emitted=" + emitted, NO_COMPILER);
-        assertTrue(r.hasError("error[JSC1400]") && r.hasError("MerkleMap") && r.hasError("M4"), r.errors().toString());
+        assertTrue(r.hasError("JOUST internal error (ADR-0026 D3a)") && r.hasError("not [count, owner, m] in that order"), r.errors().toString());
     }
 
     @Test

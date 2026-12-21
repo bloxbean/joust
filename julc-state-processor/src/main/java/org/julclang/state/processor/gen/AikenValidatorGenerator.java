@@ -82,7 +82,8 @@ public final class AikenValidatorGenerator {
      */
     static final Set<String> MODULE_NAMES = Set.of("builtin", "list", "address", "assets", "transaction", "auth", "context", "debug", "effects", "ledger",
             "funds", "instance", "payout", "reads", "value", "types", "transitions", "min_ada", "max_datum_bytes", "max_validity_ms",
-            "joust_verifiers", "output_verifier", "params", "self", "policy", "redeemer", "own_ref", "objects", "purposes", "intents", "keyed");
+            "joust_verifiers", "output_verifier", "params", "self", "policy", "redeemer", "own_ref", "objects", "purposes", "intents", "keyed",
+            "bigmap", "map_verifier");
 
     /** The validator's identifier in its module: the module's name, unless it is one of {@link #MODULE_NAMES} ({@code <name>_validator}). */
     static String validatorId(String name) {
@@ -285,8 +286,10 @@ public final class AikenValidatorGenerator {
         var pi = new LinkedHashMap<String, Rule>();
         pi.put("name", ok("the redeemer field"));
         pi.put("type", ok("Java type text, never read: the Aiken type is the binding's"));
-        pi.put("kind", refused("MerkleMap (BigMap) state, ADR-0026 M4,", v -> v == ParamIR.TypeKind.INTEGER || v == ParamIR.TypeKind.BYTES
-                || v == ParamIR.TypeKind.BOOLEAN || v == ParamIR.TypeKind.STRING || v == ParamIR.TypeKind.OTHER));
+        // M4: a MerkleMap component (BigMap state): mapsOpened/mapsCommitted (joust/bigmap, the map verifier by hash, D8).
+        pi.put("kind", refused("this type kind", v -> v == ParamIR.TypeKind.INTEGER || v == ParamIR.TypeKind.BYTES
+                || v == ParamIR.TypeKind.BOOLEAN || v == ParamIR.TypeKind.STRING || v == ParamIR.TypeKind.OTHER
+                || v == ParamIR.TypeKind.MERKLE_MAP));
         m.put(ParamIR.class, pi);
 
         var vi = new LinkedHashMap<String, Rule>();
@@ -415,6 +418,33 @@ public final class AikenValidatorGenerator {
      * (V5): the lovelace and payable flag each check uses.
      */
     static List<String> core(ContractIR c, String arm) {
+        var out = new ArrayList<String>(coreChecks(c, arm));
+        out.addAll(mapsCore(c, arm));
+        return out;
+    }
+
+    /**
+     * M4: the MerkleMap checks of an arm (ValidatorGenerator's openAll/commitAll and the creations' commits): mapsCommitted
+     * where a state or object with maps is made or continues, mapsOpened where one is spent. Keyed objects with maps have no
+     * twin (not listed: their arm refuses the recorded check).
+     */
+    static List<String> mapsCore(ContractIR c, String arm) {
+        if (arm.equals(CREATE)) return c.hasMaps() ? List.of("mapsCommitted") : List.of();
+        for (TransitionIR t : c.ownedInits()) {
+            if (arm.equals("mint:" + t.variant())) return !t.keyed() && c.ownedOf(t).hasMaps() ? List.of("mapsCommitted") : List.of();
+        }
+        var spendAll = new ArrayList<TransitionIR>(c.spendTransitions());
+        spendAll.addAll(c.ownedSpendTransitions());
+        for (TransitionIR t : spendAll) {
+            if (!arm.equals("spend:" + t.variant()) || t.keyed()) continue;
+            boolean maps = t.owned() ? c.ownedOf(t).hasMaps() : c.hasMaps();
+            if (!maps) return List.of();
+            return continuing(t) ? List.of("mapsOpened", "mapsCommitted") : List.of("mapsOpened");
+        }
+        return List.of();
+    }
+
+    private static List<String> coreChecks(ContractIR c, String arm) {
         if (arm.equals(BURN)) return List.of("onlyBurns");
         if (arm.equals(BY_ACTION)) return List.of("byAction");
         if (arm.equals(ADOPT)) return adoptCore(c);
@@ -723,7 +753,7 @@ public final class AikenValidatorGenerator {
     /** The roles the twins cover: an identifier of one of them is checked against the core exactly. */
     private static final List<String> ROLES = List.of("seedSpent", "mintsExactlyOne", "uniqueOutput", "stateAddress", "noRefScript",
             "true", "datum", "datumFits", "onlyBurns", "ownInput", "instanceId", "kind:instance", "inlineDatum", "burned", "paid",
-            "payouts:result", "payouts:none", "events", "assets", "lifecycleToken", "accepted", "byAction", "funds:offered",
+            "payouts:result", "payouts:none", "events", "assets", "mapsOpened", "mapsCommitted", "lifecycleToken", "accepted", "byAction", "funds:offered",
             "funds:depositsIn", "purpose:withdraw", "purpose:certify", "purpose:vote", "purpose:propose", "check:marked",
             "check:amountOk", "check:ctxOk", "check:quorum", "check:allocated", "check:sent", "check:allowed", "check:any", "check:all",
             "ownedInit", "check:seedSpent", "check:mintOk", "check:underInstance", "check:shapeOk", "check:datumOk", "check:valueOk",
@@ -1037,6 +1067,10 @@ public final class AikenValidatorGenerator {
         if (used.contains("output_verifier")) {
             consts.append("/// JOUST's OutputVerifier: its Rewarding redeemer is the output registry (sends and deposits, ADR-0007 D5).\n")
                     .append("const output_verifier: ByteArray =\n  #\"").append(MapVerifierInfo.hashHex("OutputVerifier")).append("\"\n\n");
+        }
+        if (used.contains("map_verifier")) {
+            consts.append("/// JOUST's MapVerifier (ADR-0002 D9): its Rewarding redeemer holds every MerkleMap claim of the transaction.\n")
+                    .append("const map_verifier: ByteArray =\n  #\"").append(MapVerifierInfo.hashHex()).append("\"\n\n");
         }
         if (used.contains("j__settle")) consts.append(settleFn());
         if (used.contains("j__batch")) consts.append(batchFns());
@@ -1677,6 +1711,55 @@ public final class AikenValidatorGenerator {
     }
 
     /** {@code CreateInstance { … } -> { … }}. */
+    // ---- M4: BigMap state (MerkleMaps through the map verifier's claims, ADR-0002 D9; ValidatorGenerator's openAll/commitAll)
+
+    /** The Java names of the MerkleMap components of a record (the state's or an owned type's), in order: map 0, 1, … */
+    private static List<String> mapComponents(List<ParamIR> components) {
+        var out = new ArrayList<String>();
+        for (ParamIR p : components) if (p.kind() == ParamIR.TypeKind.MERKLE_MAP) out.add(p.name());
+        return out;
+    }
+
+    /** The MerkleMap components of what {@code t} acts on (its owned record, or the state). */
+    private List<String> subjectMaps(TransitionIR t) {
+        return mapComponents(t.owned() ? c.ownedOf(t).components() : c.stateComponents());
+    }
+
+    /** {@code let mc__ = bigmap.claims(self, map_verifier)}, forced: ValidatorGenerator's {@code MapClaims mc = claims(tx)}. */
+    private void bindClaims(Arm a) {
+        a.bind("mc__", null, "bigmap.claims(self, " + k("map_verifier") + ")");
+    }
+
+    /**
+     * ValidatorGenerator's {@code openAll(current, mc, policy, own.outRef())}: {@code current} with each MerkleMap opened with
+     * the claim for it (map {@code i}) and its proven reads, failing on a missing claim or another old root.
+     */
+    private String openAll(String type, List<String> maps) {
+        var fs = new ArrayList<String>();
+        for (int i = 0; i < maps.size(); i++) {
+            String f = b.field(type, maps.get(i));
+            fs.add(f + ": bigmap.open(current." + f + ".root, bigmap.claim_for(mc__, policy, own_ref, " + i + "))");
+        }
+        return type + " { ..current, " + String.join(", ", fs) + " }";
+    }
+
+    /**
+     * ValidatorGenerator's {@code commitAll(current, raw, mc, policy, owner)} ({@code from} = {@code current}) or a creation's
+     * {@code stored(MapWitnesses.commit(Mpf.emptyRoot(), …, claimFor(mc, policy, seed, -1 - i)))} ({@code from} = null): {@code raw}
+     * with each MerkleMap committed to the claim's new root, the root only (I16, I17).
+     */
+    private String commitAll(String type, List<String> maps, String raw, String from, String owner) {
+        var fs = new ArrayList<String>();
+        for (int i = 0; i < maps.size(); i++) {
+            String f = b.field(type, maps.get(i));
+            String root = from == null ? "bigmap.empty_root" : from + "." + f + ".root";
+            long index = from == null ? -1 - i : i;
+            fs.add(f + ": bigmap.stored(bigmap.commit(" + root + ", " + raw + "." + f + ", bigmap.claim_for(mc__, policy, " + owner + ", "
+                    + index + ")))");
+        }
+        return type + " { .." + raw + ", " + String.join(", ", fs) + " }";
+    }
+
     private String createArm(TransitionIR init) {
         Arm a = new Arm(CREATE);
         var pattern = new ArrayList<String>(List.of("seed"));
@@ -1792,13 +1875,22 @@ public final class AikenValidatorGenerator {
                             a.stmts.add("let funds = Funds { policy: policy, self: id, received: " + (offers ? "offered_in" : "value.none()")
                                     + ", held: value.none(), deposits: [] }");
                         }
-                        // Typed (review C2): a transition whose result is not the state fails to compile.
+                        // Typed (review C2): a transition whose result is not the state fails to compile. With maps (M4)
+                        // the made state is committed at mapsCommitted, recorded next (ValidatorGenerator: made, mc, initial).
+                        String madeName = c.hasMaps() ? "made__" : "initial";
                         if (init.returnsRecord()) {
                             a.bind("result", resultType(init, null), call(init, null));
-                            a.stmts.add("let initial: State = result.state");
+                            a.stmts.add("let " + madeName + ": State = result.state");
                         } else {
-                            a.bind("initial", resultType(init, "State"), call(init, null));
+                            a.bind(madeName, resultType(init, "State"), call(init, null));
                         }
+                        if (c.hasMaps()) a.covered(id);
+                        else a.stmt(id, "let initial_data: Data = initial");
+                    } else if (id.equals("mapsCommitted")) {
+                        // M4: `MapClaims mc = claims(tx); initial = <made, each map committed from the empty root>` (I16, I17).
+                        if (!c.hasMaps()) throw noTwin(CREATE, id);
+                        bindClaims(a);
+                        a.bind("initial", "State", commitAll("State", mapComponents(c.stateComponents()), "made__", null, "seed"));
                         a.stmt(id, "let initial_data: Data = initial");
                     } else if (id.startsWith("ctxValid:0:")) {
                         twin = ctxValid(id, init.hasCtx());
@@ -1883,7 +1975,15 @@ public final class AikenValidatorGenerator {
             if (made[0]) return;
             made[0] = true;
             lookup.run();
-            a.bind("made", resultType(t, ownedType(c.ownedOf(t))), call(t, null));
+            var maps = mapComponents(c.ownedOf(t).components());
+            String type = ownedType(c.ownedOf(t));
+            a.bind(maps.isEmpty() ? "made" : "made__", resultType(t, type), call(t, null));
+            if (!maps.isEmpty()) {
+                // M4: `R made = <call>; MapClaims mc = claims(tx); R value = <made, each map committed from the empty root,
+                // claimed for the seed>` (ValidatorGenerator's createObject, ADR-0012 D2), recorded as mapsCommitted.
+                bindClaims(a);
+                a.bind("made", type(type), commitAll(type, maps, "made__", null, "seed"));
+            }
             a.stmts.add("let held: Data = " + holdingOf(t, "r__instance", "made"));
         };
         String received = t.hasCtx() ? " + ctx.received" : "";
@@ -1900,6 +2000,11 @@ public final class AikenValidatorGenerator {
             }
             switch (id) {
                 case "ownedInit" -> a.covered(id);
+                // M4: computed with the method (run), at its JuLC position.
+                case "mapsCommitted" -> {
+                    if (mapComponents(c.ownedOf(t).components()).isEmpty()) throw noTwin(arm, id);
+                    a.covered(id);
+                }
                 case "check:seedSpent" -> twin = "instance.seed_consumed(self.inputs, seed)";
                 case "check:mintOk" -> twin = "instance.mints_exactly_one(self.mint, policy, id)";
                 case "check:underInstance" -> twin = "builtin.length_of_bytearray(r__instance) == 32";
@@ -1961,7 +2066,7 @@ public final class AikenValidatorGenerator {
         // unchecked there, and an @OwnedInit that receives deposits or has maps is not built (refused, not guessed).
         boolean otherEffects = t.returnsRecord() && (t.resultPayouts() || t.resultSends() || t.resultMint() || t.resultDeposits()
                 || t.resultEvents());
-        if (t.receives() || t.resultEvents() || otherEffects || c.ownedOf(t).hasMaps()
+        if (t.receives() || t.resultEvents() || otherEffects
                 || !(t.returns() == TransitionIR.Returns.STATE || t.returns() == TransitionIR.Returns.RESULT)) {
             throw noTwin(arm, "run:" + t.method());
         }
@@ -1996,13 +2101,24 @@ public final class AikenValidatorGenerator {
                     + ", held: value.none(), deposits: [] }");
         }
         take.apply("ownedInit");
+        var maps = mapComponents(c.ownedOf(t).components());
+        String madeName = maps.isEmpty() ? "made" : "made__";
         if (t.returnsRecord()) {
             a.bind("result", resultType(t, null), call(t, null));
-            a.stmts.add("let made: " + type(ownedType(c.ownedOf(t))) + " = result.state");
+            a.stmts.add("let " + madeName + ": " + type(ownedType(c.ownedOf(t))) + " = result.state");
         } else {
-            a.bind("made", resultType(t, ownedType(c.ownedOf(t))), call(t, null));
+            a.bind(madeName, resultType(t, ownedType(c.ownedOf(t))), call(t, null));
         }
         a.covered("ownedInit");
+        if (!maps.isEmpty()) {
+            // M4: ValidatorGenerator's createObjectAssets: `made`, `MapClaims mc = claims(tx)`, `value` = made with each map
+            // committed from the empty root (claimed for the seed), before what it accepted (ADR-0012 D2).
+            take.apply("mapsCommitted");
+            bindClaims(a);
+            String type = ownedType(c.ownedOf(t));
+            a.bind("made", type(type), commitAll(type, maps, "made__", null, "seed"));
+            a.covered("mapsCommitted");
+        }
         if (t.resultAccepted()) {
             if (!offers) throw noTwin(arm, "accepted");
             var ch = take.apply("accepted");
@@ -2868,6 +2984,50 @@ public final class AikenValidatorGenerator {
         return sb.toString();
     }
 
+    /**
+     * The transition's run (run:&lt;method&gt;), typed (review C2: a transition whose result is not what the binding says
+     * fails to compile). A continuing method of a subject with MerkleMaps binds its raw next state ({@code raw__}), which
+     * mapsCommitted, recorded next, commits ({@code next}), as ValidatorGenerator's {@code commitAll(current, <call>, …)}.
+     */
+    private void runTransition(Arm a, TransitionIR t, String call) {
+        boolean commits = !subjectMaps(t).isEmpty() && (t.returns() == TransitionIR.Returns.STATE || t.returns() == TransitionIR.Returns.RESULT);
+        String next = commits ? "raw__" : "next";
+        switch (t.returns()) {
+            case STATE -> a.bind(next, resultType(t, subjectType(t)), call);
+            case PAYOUTS -> a.bind("payouts", resultType(t, "List<Payout>"), call);
+            case RESULT -> {
+                a.bind("result", resultType(t, null), call);
+                a.stmts.add("let " + next + ": " + type(subjectType(t)) + " = result.state");
+            }
+            case SETTLE -> a.bind("result", resultType(t, null), call);
+        }
+    }
+
+    /**
+     * M4: a spend arm's MerkleMap checks (ValidatorGenerator's transition and transitionAssets): mapsOpened, before the
+     * method, {@code MapClaims mc = claims(tx); S opened = openAll(current, mc, policy, own.outRef())} (the method then runs
+     * on {@code opened}); mapsCommitted, right after it, {@code next = commitAll(current, <result>, mc, policy, own.outRef())}.
+     * Each is forced at its recorded position: a missing claim fails before the method's requires can trace, untraced, as
+     * JuLC's {@code Builtins.error()} (I8 order).
+     */
+    private void mapsCheck(Arm a, TransitionIR t, String armName, String id, boolean[] opened) {
+        var maps = subjectMaps(t);
+        if (maps.isEmpty()) throw noTwin(armName, id);
+        String type = subjectType(t);
+        if (id.equals("mapsOpened")) {
+            if (opened[0]) throw noTwin(armName, id);
+            bindClaims(a);
+            a.bind("opened", type(type), openAll(type, maps));
+            opened[0] = true;
+            a.covered(id);
+        } else {
+            boolean continuing = t.returns() == TransitionIR.Returns.STATE || t.returns() == TransitionIR.Returns.RESULT;
+            if (!opened[0] || !continuing) throw noTwin(armName, id);
+            a.bind("next", type(type), commitAll(type, maps, "raw__", "current", "own_ref"));
+            a.covered(id);
+        }
+    }
+
     private SpendArm spendArm(TransitionIR t) {
         String armName = "spend:" + t.variant();
         Arm a = new Arm(armName);
@@ -2880,6 +3040,7 @@ public final class AikenValidatorGenerator {
         }
         if (t.hasCtx()) pattern.add("ctx");
         if (t.resultEvents()) pattern.add("events: r__events");
+        boolean[] opened = {false};
         for (var ch : recordedFor(armName)) {
             String id = ch.id();
             if (PRELUDE.contains(id)) {
@@ -2953,18 +3114,10 @@ public final class AikenValidatorGenerator {
                 if (l == null || !l.startsWith("in_lovelace")) throw noTwin(armName, id);
                 twin = "payout.total(payouts) == " + l;
             } else if (id.equals("run:" + t.method())) {
-                String call = call(t, "current");
-                // Typed (review C2): a transition whose result is not what the binding says fails to compile.
-                switch (t.returns()) {
-                    case STATE -> a.bind("next", resultType(t, subjectType(t)), call);
-                    case PAYOUTS -> a.bind("payouts", resultType(t, "List<Payout>"), call);
-                    case RESULT -> {
-                        a.bind("result", resultType(t, null), call);
-                        a.stmts.add("let next: " + type(subjectType(t)) + " = result.state");
-                    }
-                    case SETTLE -> a.bind("result", resultType(t, null), call);
-                }
+                runTransition(a, t, call(t, opened[0] ? "opened" : "current"));
                 a.covered(id);
+            } else if (id.equals("mapsOpened") || id.equals("mapsCommitted")) {
+                mapsCheck(a, t, armName, id, opened);
             } else if (id.startsWith("reads:")) {
                 a.stmt(id, readStmt(t, armName, id));
             } else if (id.startsWith("quorum:") && id.substring(7).equals(t.quorumKeys())) {
@@ -3019,8 +3172,8 @@ public final class AikenValidatorGenerator {
         if (t.hasCtx()) pattern.add("ctx");
         if (offers) pattern.add("assets_in: r__assets_in");
         if (t.resultEvents()) pattern.add("events: r__events");
-        if (t.owned() && c.ownedOf(t).hasMaps()) throw noTwin(armName, "mapsOpened");
         boolean settled = false;
+        boolean[] opened = {false};
         boolean[] arrived = {false};
         boolean inValue = false;
         for (var ch : recordedFor(armName)) {
@@ -3080,17 +3233,10 @@ public final class AikenValidatorGenerator {
                     a.stmts.add("let funds = effects.funds_of(policy, id, " + (offers ? "offered_in" : "value.none()") + ", in_value, "
                             + (receiving ? "deposits_in" : "[]") + ")");
                 }
-                String call = call(t, "current");
-                switch (t.returns()) {
-                    case STATE -> a.bind("next", resultType(t, subjectType(t)), call);
-                    case PAYOUTS -> a.bind("payouts", resultType(t, "List<Payout>"), call);
-                    case RESULT -> {
-                        a.bind("result", resultType(t, null), call);
-                        a.stmts.add("let next: " + type(subjectType(t)) + " = result.state");
-                    }
-                    case SETTLE -> a.bind("result", resultType(t, null), call);
-                }
+                runTransition(a, t, call(t, opened[0] ? "opened" : "current"));
                 a.covered(id);
+            } else if (id.equals("mapsOpened") || id.equals("mapsCommitted")) {
+                mapsCheck(a, t, armName, id, opened);
             } else if (id.startsWith("reads:")) {
                 a.stmt(id, readStmt(t, armName, id));
             } else if (id.startsWith("quorum:") && id.substring(7).equals(t.quorumKeys())) {
@@ -3477,6 +3623,7 @@ public final class AikenValidatorGenerator {
         std.put("cardano/script_context", List.of("Proposing", "Publishing", "ScriptContext", "Voting", "Withdrawing"));
         std.put("cardano/transaction", List.of("InlineDatum", "Input", "Output", "OutputReference", "Transaction"));
         std.put("joust/auth", List.of());
+        std.put("joust/bigmap", List.of("MerkleMap"));
         std.put("joust/context", List.of("Ctx"));
         std.put("joust/debug", List.of());
         std.put("joust/effects", List.of());

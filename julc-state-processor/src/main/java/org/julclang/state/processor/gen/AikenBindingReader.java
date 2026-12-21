@@ -36,6 +36,7 @@ import java.util.regex.Pattern;
  *  "results": {record: [{"name", "type"}, …], …},  (each result record's components, in order)
  *  "invariants": [{"name", "function", "params": [param, …]}, …],
  *  "foreign": [{"contract", "fqcn", "state"}, …],  (one per import contract)
+ *  "libraries": [{"fqcn", "source", "sha256"}, …], (M4, optional: the .jsc libraries, dependency-first)
  *  "methods": [{"method", "kind", "function",
  *               "params": [{"java", "javaType", "aiken", "type", "role"[, "reads", "contract"]}, …],
  *               "hasCtx", "returns": {"kind": state|payouts|value|record, "javaType", "type"[, "record"]}}, …]}
@@ -96,6 +97,13 @@ public final class AikenBindingReader {
     /** An imported contract: its name, its class, and the Aiken type of its state in this contract's types module. */
     public record Foreign(String contract, String fqcn, String state) {}
 
+    /**
+     * M4: a {@code .jsc} library the contract imports (transitively): its class, its file and the SHA-256 of the file as
+     * written. Its types and fns are in the contract's own modules; the hash makes an edit of the library change the
+     * binding, so the contract's mark, the build record and the manifest that names the contract's Java as written.
+     */
+    public record Library(String fqcn, String source, String sha256) {}
+
     /** A generated transition: the {@code .jsc} method, its kind, the Aiken function, its parameters, its result. */
     public record Method(String method, String kind, String function, List<Param> params, boolean hasCtx, Returns returns) {}
 
@@ -110,7 +118,16 @@ public final class AikenBindingReader {
                           Map<String, String> files, Map<String, String> types, List<Variant> variants, List<Method> methods,
                           Map<String, List<Field>> fields, Map<String, String> typeModules, TypeRef params, TypeRef events,
                           Map<String, List<Component>> results, List<Invariant> invariants, List<Foreign> foreign,
-                          List<TypeRef> owned) {
+                          List<TypeRef> owned, List<Library> libraries) {
+
+        /** A binding without .jsc libraries (M1 to M3's shape). */
+        public Binding(String contract, String source, String module, String typesModule, String transitionsModule,
+                       Map<String, String> files, Map<String, String> types, List<Variant> variants, List<Method> methods,
+                       Map<String, List<Field>> fields, Map<String, String> typeModules, TypeRef params, TypeRef events,
+                       Map<String, List<Component>> results, List<Invariant> invariants, List<Foreign> foreign, List<TypeRef> owned) {
+            this(contract, source, module, typesModule, transitionsModule, files, types, variants, methods, fields, typeModules, params,
+                    events, results, invariants, foreign, owned, List.of());
+        }
 
         /** The method {@code name}, or null. */
         public Method method(String name) {
@@ -311,11 +328,24 @@ public final class AikenBindingReader {
         } else if (m.containsKey("owned")) {
             throw new IllegalArgumentException("owned records in a " + SCHEMA + " binding");
         }
+        // M4: the .jsc libraries (absent: none), each once, with the SHA-256 of its file.
+        var libraries = new ArrayList<Library>();
+        if (m.containsKey("libraries")) {
+            var seen = new java.util.HashSet<String>();
+            for (Object o : list(m, "libraries")) {
+                var lm = obj(o, "a .jsc library");
+                var l = new Library(str(lm, "fqcn"), str(lm, "source"), str(lm, "sha256"));
+                if (!l.sha256().matches("[0-9a-f]{64}")) throw new IllegalArgumentException("library " + l.fqcn() + ": sha256 " + l.sha256());
+                if (!l.fqcn().matches("([A-Za-z_][A-Za-z0-9_]*\\.)*[A-Za-z_][A-Za-z0-9_]*")) throw new IllegalArgumentException("library " + l.fqcn());
+                if (!seen.add(l.fqcn())) throw new IllegalArgumentException("libraries names " + l.fqcn() + " twice");
+                libraries.add(l);
+            }
+        }
         return new Binding(str(m, "contract"), str(m, "source"), module, str(modules, "types"), str(modules, "transitions"),
                 Collections.unmodifiableMap(files), Collections.unmodifiableMap(types), List.copyOf(variants), List.copyOf(methods),
                 Collections.unmodifiableMap(fields), Collections.unmodifiableMap(typeModules), typeRef(m, "params"),
                 typeRef(m, "events"), Collections.unmodifiableMap(results), List.copyOf(invariants), List.copyOf(foreign),
-                List.copyOf(owned));
+                List.copyOf(owned), List.copyOf(libraries));
     }
 
     private static List<Param> params(List<?> raw, String what) {

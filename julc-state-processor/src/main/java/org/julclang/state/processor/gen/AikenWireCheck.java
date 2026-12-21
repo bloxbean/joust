@@ -95,10 +95,27 @@ public final class AikenWireCheck {
             // A ledger address (ADR-0026 M2: params, state, arguments): the stdlib's Address, its stake part an Option.
             "org.julclang.ledger.Address", new Library("cardano/address/Address", "Address", "Address", List.of(
                     new OwnedField("credential", "payment_credential", null), new OwnedField("stakingCredential", "stake_credential", null))),
+            // ADR-0026 M4: a BigMap's on-chain form (ADR-0002), joust/bigmap; its reads and writes are the one Data exception
+            // (DATA_ITEMS below).
+            "org.julclang.state.api.MerkleMap", new Library("joust/bigmap/MerkleMap", "MerkleMap", "MerkleMap", List.of(
+                    new OwnedField("root", "root", "ByteArray"), new OwnedField("reads", "reads", "List<Data>"),
+                    new OwnedField("writes", "writes", "List<Data>"))),
             "org.julclang.ledger.StakingCredential", new Library("cardano/address/StakeCredential", List.of(
                     new OwnedCtor("StakingHash", "Inline", List.of(new OwnedField("credential", "", null))),
                     new OwnedCtor("StakingPtr", "Pointer", List.of(new OwnedField("slot", "slot_number", "Int"),
                             new OwnedField("txIndex", "transaction_index", "Int"), new OwnedField("certIndex", "certificate_index", "Int"))))));
+
+    /**
+     * The one place where a description node that is not {@code Data} may meet unconstrained {@code Data} in the blueprint
+     * (ADR-0026 M4, I1; JuLC reads these lazily, so joust/bigmap keeps them undecoded and never refuses more): the items of
+     * the library type MerkleMap's {@code reads} and {@code writes} lists, which must be {@code List<Data>} in Aiken and, in
+     * the description, lists of exactly the library MapEntry {@code (key: bytes, present: Bool, value: bytes)}, so the datum
+     * bytes are the same on both sides. Any other field typed {@code Data} in Aiken and not {@code Data} in the description is
+     * refused, as before.
+     */
+    public static final String MERKLE_MAP = "org.julclang.state.api.MerkleMap";
+    public static final String MAP_ENTRY = "org.julclang.state.api.MapEntry";
+    private static final Set<String> DATA_ITEMS = Set.of("reads", "writes");
 
     private final AikenBindingReader.Binding binding;
     private final String validatorModule;
@@ -278,15 +295,23 @@ public final class AikenWireCheck {
             }
             for (int i = 0; i < dc.size(); i++) {
                 var lc = lib.ctors().get(i);
-                record(path, dc.get(i), ac.get(i), lc.java(), lc.aiken(), lc.fields());
+                record(path, dc.get(i), ac.get(i), lc.java(), lc.aiken(), lc.fields(), dKey.equals(MERKLE_MAP) ? DATA_ITEMS : Set.of());
             }
             return;
         }
-        // The contract's records and enums.
-        if (!dKey.startsWith(javaPackage + simpleContract() + ".")) {
-            throw mismatch(path, "has the type " + dKey + ", which is neither the contract's, the validator's nor a library type");
+        // The contract's records and enums, and (M4) those of the .jsc libraries it imports, which its types module declares
+        // under their own names: the Java text is the declaring class's simple name and the type (Fees.Line).
+        String java = null;
+        for (var l : binding.libraries()) {
+            if (dKey.startsWith(l.fqcn() + ".")) java = simpleName(l.fqcn()) + dKey.substring(l.fqcn().length());
         }
-        String java = dKey.substring(javaPackage.length());
+        if (java == null) {
+            if (!dKey.startsWith(javaPackage + simpleContract() + ".")) {
+                throw mismatch(path, "has the type " + dKey + ", which is neither the contract's, a .jsc library's, the validator's nor"
+                        + " a library type");
+            }
+            java = dKey.substring(javaPackage.length());
+        }
         // The Aiken names are derived from the Java names by the dsl's rules (review N1 on #238 r3: the contract's types and
         // variants keep their names), never taken from the binding's aliases; the binding must say the same.
         if (java.indexOf('.') != java.lastIndexOf('.')) throw mismatch(path, "has the type " + dKey + ", nested below the contract's types");
@@ -337,6 +362,11 @@ public final class AikenWireCheck {
 
     /** One constructor: names, then every field by position (Java name, Aiken name, declared type, schema). */
     private void record(String path, Ctor d, Ctor a, String javaCtor, String aikenCtor, List<OwnedField> fs) {
+        record(path, d, a, javaCtor, aikenCtor, fs, Set.of());
+    }
+
+    /** {@code dataItems}: the fields (Java names) whose list items are the MapEntry/Data exception ({@link #MERKLE_MAP}). */
+    private void record(String path, Ctor d, Ctor a, String javaCtor, String aikenCtor, List<OwnedField> fs, Set<String> dataItems) {
         if (!d.title().equals(javaCtor)) throw mismatch(path, "has the Java constructor " + d.title() + " where " + javaCtor + " was expected");
         if (!a.title().equals(aikenCtor)) {
             throw mismatch(path, "has the Aiken constructor " + a.title() + " at index " + a.index() + " where the binding puts " + aikenCtor);
@@ -369,7 +399,47 @@ public final class AikenWireCheck {
                 String actual = render(af.get(j));
                 if (!declared.equals(actual)) throw mismatch(here, "is declared " + declared + " in the binding but is " + actual + " in the blueprint");
             }
-            walk(here, df.get(j), af.get(j));
+            if (dataItems.contains(f.java())) mapEntries(here, df.get(j), af.get(j));
+            else walk(here, df.get(j), af.get(j));
+        }
+    }
+
+    /**
+     * A MerkleMap's {@code reads} or {@code writes} ({@link #MERKLE_MAP}): a list of the library MapEntry in the description
+     * (exactly one constructor at index 0 with the fields key: bytes, present: Bool, value: bytes) and a list of
+     * unconstrained {@code Data} in the blueprint. Nothing else meets Data this way.
+     */
+    private void mapEntries(String path, Object d, Object a) {
+        Map<String, Object> ds = resolve(path, node(path, d, "description"), descDefs, "description");
+        Map<String, Object> as = resolve(path, node(path, a, "Aiken blueprint"), bpDefs, "Aiken blueprint");
+        if (!form(path, ds, "description").equals("list")) throw mismatch(path, "is not a list in the description");
+        if (!form(path, as, "Aiken blueprint").equals("list")) throw mismatch(path, "is not a list in the Aiken blueprint");
+        String item = path + "[]";
+        Object di = ds.get("items");
+        if (!MAP_ENTRY.equals(refKey(node(item, di, "description")))) {
+            throw mismatch(item, "is " + refKey(di) + " in the description, where the library MapEntry was expected");
+        }
+        Map<String, Object> ai = resolve(item, node(item, as.get("items"), "Aiken blueprint"), bpDefs, "Aiken blueprint");
+        if (!form(item, ai, "Aiken blueprint").equals("data")) throw mismatch(item, "is not unconstrained Data in the Aiken blueprint");
+        Map<String, Object> entry = resolve(item, node(item, di, "description"), descDefs, "description");
+        if (!form(item, entry, "description").equals("sum")) throw mismatch(item, "MapEntry is not a constructor type in the description");
+        var cs = ctors(item, entry, "description");
+        if (cs.size() != 1 || cs.get(0).index() != 0 || !cs.get(0).title().equals("MapEntry") || cs.get(0).fields().size() != 3) {
+            throw mismatch(item, "MapEntry is not one constructor MapEntry at index 0 with three fields in the description");
+        }
+        var fs = cs.get(0).fields();
+        String[] titles = {"key", "present", "value"};
+        for (int j = 0; j < 3; j++) {
+            String fp = item + ".MapEntry." + titles[j];
+            if (!fieldTitle(fs.get(j)).equals(titles[j])) throw mismatch(fp, "is " + fieldTitle(fs.get(j)) + " in the description");
+            Map<String, Object> n = resolve(fp, node(fp, fs.get(j), "description"), descDefs, "description");
+            if (j == 1) {
+                if (refKey(fs.get(j)) != null || !form(fp, n, "description").equals("sum") || !isBool(ctors(fp, n, "description"))) {
+                    throw mismatch(fp, "is not a Bool in the description");
+                }
+            } else if (!form(fp, n, "description").equals("bytes")) {
+                throw mismatch(fp, "is not bytes in the description");
+            }
         }
     }
 

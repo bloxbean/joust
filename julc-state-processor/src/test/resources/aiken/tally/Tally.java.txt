@@ -1,0 +1,43 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.state.api.Action;
+import org.julclang.state.api.Ctx;
+import org.julclang.state.api.Init;
+import org.julclang.state.api.MerkleMap;
+import org.julclang.state.api.MerkleMaps;
+import org.julclang.state.api.Require;
+import org.julclang.state.api.SignedBy;
+import org.julclang.state.api.StateContract;
+import org.julclang.stdlib.lib.ByteStringLib;
+
+/**
+ * GENERATED from Tally.jsc by julc-state-dsl (ADR-0018, .jsc). Do not edit: change the .jsc file.
+ */
+// Tally.jsc:5:1
+@StateContract(maxDatumBytes = 128)
+public class Tally {
+
+    // Tally.jsc:5:1
+    public record State(byte[] owner, MerkleMap scores) {}
+
+    // Tally.jsc:8:3
+    @Init
+    public static State init(Ctx ctx) {
+        return new State(ctx.caller(), MerkleMaps.empty());
+    }
+
+    // Tally.jsc:12:3
+    @Action
+    @SignedBy("owner")
+    public static State bump(State s__, byte[] who) {
+        Require.that(check__Key(who), "#input:spend0.0");
+        return new State(s__.owner(), MerkleMaps.setInt(s__.scores(), who, MerkleMaps.getInt(s__.scores(), who, BigInteger.ZERO).add(BigInteger.valueOf(1L))));
+    }
+
+    // (generated)
+    static boolean check__Key(byte[] v__) {
+        return ByteStringLib.length(v__) == 28;
+    }
+
+}

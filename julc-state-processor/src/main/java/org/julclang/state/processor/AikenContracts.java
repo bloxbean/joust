@@ -355,15 +355,33 @@ public final class AikenContracts {
             }
             foreign.put(f.contract(), fe);
         }
+        // M4: the .jsc libraries the contract imports, by their classes (their types are written into its types module under
+        // their own names). Each must resolve to exactly the class the binding names; two of one simple name are refused.
+        var libraries = new HashMap<String, TypeElement>();
+        for (var l : binding.libraries()) {
+            TypeElement le = elements.getTypeElement(l.fqcn());
+            String simple = l.fqcn().substring(l.fqcn().lastIndexOf('.') + 1);
+            if (le == null || !le.getSimpleName().contentEquals(simple)) {
+                throw new IllegalStateException("JOUST internal error (ADR-0026 D3a): the binding of " + binding.contract()
+                        + " imports the .jsc library " + l.fqcn() + ", which this build does not have");
+            }
+            if (libraries.containsKey(simple) || foreign.containsKey(simple) || type.getSimpleName().contentEquals(simple)) {
+                throw new AikenException(AikenValidatorGenerator.UNSUPPORTED, "two classes named " + simple + " among a contract, its"
+                        + " imported contracts and its .jsc libraries are not supported by the Aiken backend; rename one, or build with"
+                        + " onchain = julc");
+            }
+            libraries.put(simple, le);
+        }
         readsAreTheBindings(binding, ir, type);
         AikenBindingReader.verifyFields(binding, ir, java -> {
             String head = java.contains(".") ? java.substring(0, java.indexOf('.')) : java;
-            return components(foreign.getOrDefault(head, type), java);
+            TypeElement holder = foreign.containsKey(head) ? foreign.get(head) : libraries.getOrDefault(head, type);
+            return components(holder, java);
         });
         // The binding's fields against the types module's declarations (review V2 on #238), always (review C4/R4 on #242).
         String typesAk = new String(modules.get(binding.typesPath()), java.nio.charset.StandardCharsets.UTF_8);
         AikenBindingReader.verifyDeclarations(binding, typesAk);
-        AikenBindingReader.verifyStructure(binding, ir, reached(binding, ir, type, foreign.values()), typesAk);
+        AikenBindingReader.verifyStructure(binding, ir, reached(binding, ir, type, foreign.values(), libraries.values()), typesAk);
         AikenBindingReader.verifyModule(binding, typesAk);
         var out = AikenValidatorGenerator.generate(ir, binding, ValidatorGenerator.recorded(ir), traces);
         String holder = ContractKey.of(ir.packageName(), ir.validatorName());
@@ -455,7 +473,7 @@ public final class AikenContracts {
      * javac's type by the dsl's naming rules (review N1, N2), independently of the binding.
      */
     private static AikenBindingReader.Reached reached(AikenBindingReader.Binding binding, ContractIR ir, TypeElement type,
-                                                      java.util.Collection<TypeElement> foreign) {
+                                                      java.util.Collection<TypeElement> foreign, java.util.Collection<TypeElement> libraries) {
         var names = new java.util.HashSet<String>();
         for (var m : binding.methods()) names.add(m.method());
         for (var i : binding.invariants()) names.add(i.name());
@@ -465,7 +483,7 @@ public final class AikenContracts {
             if (e instanceof TypeElement te && render(te.asType()).equals(ir.stateType())) state = te;
         }
         if (state == null) throw AikenBindingReader.bug(binding, "has the state " + ir.stateType() + ", which is no member of " + type.getQualifiedName());
-        var w = new Walk(binding, type, state, foreign);
+        var w = new Walk(binding, type, state, foreign, libraries);
         w.walk(state.asType());
         for (Element e : type.getEnclosedElements()) {
             if (e instanceof TypeElement te && ir.paramsType() != null && render(te.asType()).equals(ir.paramsType())) w.walk(te.asType());
@@ -489,15 +507,19 @@ public final class AikenContracts {
         private final TypeElement owner;
         private final TypeElement state;
         private final java.util.Collection<TypeElement> foreign;
+        /** M4: the .jsc libraries' classes, whose records and sealed interfaces keep their own names in Aiken. */
+        private final java.util.Collection<TypeElement> libraries;
         final Map<String, AikenBindingReader.JavaType> out = new java.util.LinkedHashMap<>();
         final Map<String, String> texts = new java.util.LinkedHashMap<>();
         private final java.util.Set<String> visiting = new java.util.HashSet<>();
 
-        Walk(AikenBindingReader.Binding binding, TypeElement owner, TypeElement state, java.util.Collection<TypeElement> foreign) {
+        Walk(AikenBindingReader.Binding binding, TypeElement owner, TypeElement state, java.util.Collection<TypeElement> foreign,
+             java.util.Collection<TypeElement> libraries) {
             this.binding = binding;
             this.owner = owner;
             this.state = state;
             this.foreign = foreign;
+            this.libraries = libraries;
         }
 
         /** {@code t}'s Aiken type, derived from javac's type; its records and sealed interfaces recorded. */
@@ -572,6 +594,9 @@ public final class AikenContracts {
             if (outer.getQualifiedName().contentEquals(owner.getQualifiedName())) return AikenBindingReader.ownTypeName(simple);
             for (TypeElement f : foreign) {
                 if (outer.getQualifiedName().contentEquals(f.getQualifiedName())) return AikenBindingReader.foreignTypeName(f.getSimpleName().toString(), simple);
+            }
+            for (TypeElement l : libraries) {
+                if (outer.getQualifiedName().contentEquals(l.getQualifiedName())) return AikenBindingReader.ownTypeName(simple);
             }
             return null;
         }
@@ -995,8 +1020,11 @@ public final class AikenContracts {
         }
         AikenWireCheck.check(blueprint, name, p.generated().descriptionJson(), p.binding(), p.validator().lifecycle(), p.validator().calls(),
                 p.validator().types());
+        // M4: the .jsc libraries the binding names, each with the SHA-256 of its file (coordinator, #242 C160's rule for sources).
+        var libraries = new TreeMap<String, BuildRecord.Library>();
+        for (var l : p.binding().libraries()) libraries.put(l.fqcn(), new BuildRecord.Library(l.source(), l.sha256()));
         var record = new BuildRecord(build.compilerVersion(), build.compilerSha256(), build.stdlibVersion(), build.stdlibTreeHash(),
-                build.joustVersion(), build.supportTreeHash(), build.traceLevel(), v.hash());
+                build.joustVersion(), build.supportTreeHash(), build.traceLevel(), v.hash(), libraries);
         ScriptHandOff handOff = ScriptHandOff.of(p.holder(), v);
         String description;
         try {

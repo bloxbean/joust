@@ -106,13 +106,14 @@ class AikenDslCorpusTest {
         Path dir = AikenTestSupport.tempDir("joust-aiken-all-");
         Path src = dir.resolve("src/org/julclang/state/examples/dsl");
         Files.createDirectories(src);
-        // The contracts the Aiken backend lowers: the dsl's golden set (one directory per contract); the others need M4
-        // (BigMap) or a Java library.
+        // The contracts the Aiken backend lowers: the dsl's golden set (one directory per contract); the others are refused
+        // (Guarded's java: import, StdMath's expMod). M4: fees.jsc, the library Shop imports, beside them.
         var all = new ArrayList<String>();
         try (Stream<Path> s = Files.list(GOLDEN)) {
             s.filter(Files::isDirectory).map(p -> p.getFileName().toString()).sorted().forEach(all::add);
         }
-        assertTrue(all.size() >= 54, "golden contracts: " + all.size());
+        assertTrue(all.size() >= 65, "golden contracts: " + all.size());
+        Files.copy(EXAMPLES.resolve("fees.jsc"), src.resolve("fees.jsc"));
         for (String c : all) {
             Files.copy(EXAMPLES.resolve(c + ".jsc"), src.resolve(c + ".jsc"));
             if (Files.exists(EXAMPLES.resolve(c + ".abi.json"))) Files.copy(EXAMPLES.resolve(c + ".abi.json"), src.resolve(c + ".abi.json"));
