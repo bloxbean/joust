@@ -177,6 +177,26 @@ class ScriptContextsTest {
     }
 
     /**
+     * #234 r13 C194 (on M2): a call redeemer of any constructor tag (2^31, 2^40: opaque data) is read by its full tag: its
+     * wire value naming the script is renamed and the tag kept, never an ArithmeticException of the Approvals check.
+     */
+    @Test
+    void retargetWithRuntime_aRedeemerOfAnyTag_isReadWhole() {
+        PlutusData one = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(1))));
+        PlutusData namingA = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(A), one)));
+        for (BigInteger tag : List.of(BigInteger.ONE.shiftLeft(31), BigInteger.ONE.shiftLeft(40))) {
+            PlutusData redeemer = new PlutusData.ConstrData(tag, List.of(PlutusData.integer(3), namingA));
+            PlutusData ctx = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(redeemer).buildPlutusData();
+            var r = (PlutusData.ConstrData) ((PlutusData.ConstrData) ScriptContexts.retargetWithRuntime(ctx, A, B)).fields().get(1);
+            assertEquals(tag, r.constructorTag(), "the tag kept whole");
+            assertEquals(new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(B), one))), r.fields().get(1), "the wire value renamed");
+            PlutusData empty = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(new PlutusData.ConstrData(tag, List.of())).buildPlutusData();
+            assertEquals(new PlutusData.ConstrData(tag, List.of()),
+                    ((PlutusData.ConstrData) ScriptContexts.retargetWithRuntime(empty, A, B)).fields().get(1));
+        }
+    }
+
+    /**
      * #253 V602: a value out of ledger order is never re-sorted. Naming the script as a policy, it is refused: whether it is
      * in order depends on the hash's bytes, so no context of the other script has the same malformation. Not naming it, it
      * is carried as it is.

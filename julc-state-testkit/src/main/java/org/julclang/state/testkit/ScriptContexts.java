@@ -104,7 +104,7 @@ public final class ScriptContexts {
             changed |= y != x;
             fields.add(y);
         }
-        return changed ? new ConstrData(c.tag(), fields) : r;
+        return changed ? new ConstrData(c.constructorTag(), fields) : r;
     }
 
     /** A map of policy to a map of name to quantity. */
@@ -114,10 +114,13 @@ public final class ScriptContexts {
                 .allMatch(n -> n.key() instanceof BytesData && n.value() instanceof PlutusData.IntData));
     }
 
-    /** Approvals([Approval(policy, target, action)]). */
+    /**
+     * Approvals([Approval(policy, target, action)]). By the full tags (#234 r13 C194, on M2): a redeemer is opaque data, of
+     * any constructor tag, and tag() refuses one outside an int.
+     */
     static boolean isApprovals(ConstrData c) {
-        return c.tag() == 0 && c.fields().size() == 1 && c.fields().get(0) instanceof ListData l && !l.items().isEmpty()
-                && l.items().stream().allMatch(a -> a instanceof ConstrData x && x.tag() == 0 && x.fields().size() == 3
+        return c.constructorTag().signum() == 0 && c.fields().size() == 1 && c.fields().get(0) instanceof ListData l && !l.items().isEmpty()
+                && l.items().stream().allMatch(a -> a instanceof ConstrData x && x.constructorTag().signum() == 0 && x.fields().size() == 3
                 && x.fields().get(0) instanceof BytesData && x.fields().get(1) instanceof BytesData
                 && x.fields().get(2) instanceof PlutusData.IntData);
     }
