@@ -472,11 +472,12 @@ class AikenMutationTest {
             long evaluated = sink.runs().stream().filter(x -> x.contract().equals(c)).count();
             boolean verdict = sink.runs().stream().anyMatch(x -> x.contract().equals(c) && !x.agree());
             List<String> order = sink.orders();
-            // #234 r11 C185, C186, r12 C192: a context the retargeting refused in the mutant's run (its own sink), or a
-            // translation that failed while confirming a group member, breaks the run, and such a run is never a kill: no
-            // verdict or trace kill is read from it, and none of its confirmations or same-key vectors counts as evidence.
+            // #234 r11 C185, C186, r12 C192, r15 C198: the run is evidence only if every observation it started completed,
+            // no context was refused by the retargeting, no translation failed, no observer failure was recorded, and no
+            // scenario failed. Decided once, here, before anything is exported: no verdict or trace kill is read from a run
+            // that is not evidence, and none of its confirmations or same-key vectors counts.
+            boolean evidence = evidence(sink, r);
             var skips = sink.untranslated().all();
-            boolean untranslated = sink.uncompared();
             for (var skip : skips) {
                 MUTANT_UNTRANSLATED.add(m.id() + " on " + c + ": " + skip);
                 broken.add(m.id() + " on " + c + ": a context the retargeting refuses: " + skip);
@@ -484,7 +485,12 @@ class AikenMutationTest {
             sink.translationErrors().forEach(x -> broken.add(m.id() + " on " + c + ": a translation failed: " + x));
             // #234 r13 C194: the observer's own failures too, whatever the verdicts (never explained by a difference).
             sink.observerErrors().forEach(x -> broken.add(m.id() + " on " + c + ": the observer failed: " + x));
-            if (!untranslated) {
+            // r15: an observation that did not complete, whether or not its failure could be recorded.
+            if (!sink.complete()) {
+                broken.add(m.id() + " on " + c + ": " + (sink.started().get() - sink.completed().get()) + " of " + sink.started().get()
+                        + " observations did not complete");
+            }
+            if (evidence) {
                 sink.confirmed().forEach(confirmed::putIfAbsent);
                 sameKeys.addAll(sink.sameKeys());
             }
@@ -504,7 +510,7 @@ class AikenMutationTest {
                 broken.add(m.id() + " on " + c + ": " + r.failures().size() + " scenario failures without a verdict difference of their own"
                         + (verdict ? " (another scenario differs)" : "") + ", first: " + r.failures().get(0));
             }
-            if (untranslated) continue;
+            if (!evidence) continue;
             if (verdict) return c;
             if (traced == null && order.isEmpty() && sink.traces().stream().anyMatch(x -> x.startsWith(c + " "))) {
                 traced = c + TRACE;
@@ -512,6 +518,15 @@ class AikenMutationTest {
             }
         }
         return traced;
+    }
+
+    /**
+     * Whether a mutant's run on one contract is evidence (#234 r15 C198): every observation completed, no context refused by
+     * the retargeting, no translation or observer failure, and no scenario failure (one explained by its own verdict
+     * difference is no failure).
+     */
+    static boolean evidence(AikenLegs.Sink sink, Scenarios.Result r) {
+        return !sink.uncompared() && r.failures().isEmpty();
     }
 
     /** The contexts the retargeting refused in mutant runs (#234 r11 C185): each a broken run, reported at the run's end. */
