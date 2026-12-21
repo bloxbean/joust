@@ -127,10 +127,12 @@ public final class AikenLegs {
      * decision on the D10 rule).
      */
     record Sink(List<Run> runs, List<String> verdicts, List<String> orders, List<String> all, List<String> traces,
-                Map<String, String> confirmed, java.util.Set<String> sameKeys, java.util.Set<String> rawDone, List<Runnable> rawPending) {
+                Map<String, String> confirmed, java.util.Set<String> sameKeys, java.util.Set<String> rawDone, List<Runnable> rawPending,
+                org.julclang.state.testkit.Untranslated untranslated, List<String> translationErrors) {
         Sink() {
             this(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ConcurrentHashMap<>(),
-                    ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet(), new ArrayList<>());
+                    ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet(), new ArrayList<>(), new org.julclang.state.testkit.Untranslated(),
+                    java.util.Collections.synchronizedList(new ArrayList<>()));
         }
 
         /** Rule 8's edits recorded during the run, evaluated after it when its own vectors did not decide the mutant. */
@@ -284,8 +286,15 @@ public final class AikenLegs {
             String vector = "raw " + arm + " [" + v.list() + ": " + v.name() + "]";
             if (sink != null) {
                 // The unmutated Aiken script on the same edit: the leg the baseline evaluated (same script, same policy).
-                PlutusData uc = v.edit().apply(ScriptContexts.retargetWithRuntime(julcContext, julc.policy(), unmutated.policy()),
-                        RawContexts.renaming(julc.policy(), unmutated.policy()));
+                PlutusData uc;
+                try {
+                    uc = v.edit().apply(ScriptContexts.retargetWithRuntime(julcContext, julc.policy(), unmutated.policy()),
+                            RawContexts.renaming(julc.policy(), unmutated.policy()));
+                } catch (IllegalArgumentException untranslatable) {
+                    // #234 r11 C186: a translation failure breaks the mutant's run; it is never a kill.
+                    sink.translationErrors().add(contract + " " + vector + ": " + untranslatable.getMessage());
+                    continue;
+                }
                 RawBase base = rawBase(key, () -> ValidatorTest.evaluate(julc.program(), jc), () -> ValidatorTest.evaluate(unmutated.program(), uc), true);
                 if (base.julc() != base.aiken()) continue;
                 EvalResult ar = ValidatorTest.evaluate(aiken, ac);
@@ -347,7 +356,16 @@ public final class AikenLegs {
             if (mutant.sink().confirmed().containsKey(e.getKey())) continue;
             Leg l = ALL_BUT.computeIfAbsent(e.getValue().hashCode() + "|" + (params == null ? "" : StateHarness.data(params)),
                     k -> leg(withScript(spec, e.getValue()), params));
-            if (!ValidatorTest.evaluate(l.program(), context.apply(l.policy())).isSuccess()) mutant.sink().confirmed().putIfAbsent(e.getKey(), vector);
+            PlutusData c;
+            try {
+                c = context.apply(l.policy());
+            } catch (IllegalArgumentException untranslatable) {
+                // #234 r11 C186: a context the "all but" script cannot be given is a broken run (recorded in the sink and read
+                // by AikenMutationTest.kill), never an exception a scenario's listener could take for the mutant's kill.
+                mutant.sink().translationErrors().add(vector + " (all-but " + e.getKey() + "): " + untranslatable.getMessage());
+                continue;
+            }
+            if (!ValidatorTest.evaluate(l.program(), c).isSuccess()) mutant.sink().confirmed().putIfAbsent(e.getKey(), vector);
         }
     }
 
@@ -378,10 +396,31 @@ public final class AikenLegs {
         h.observer((key, context, result) -> {
             // Both legs see the same transaction as the ledger would hold it (#234 review C4, C5): values in ledger order,
             // and for the JuLC leg only the typed script-hash positions retargeted (never a redeemer or a datum).
-            PlutusData aikenContext = ScriptContexts.ledgerOrdered(context);
+            // #234 r11 C184: the structural checks come first, inside the skip-and-report boundary: ledgerOrdered refuses a
+            // malformed value (never repairing it), and only a well-formed value merely out of order is put in ledger order
+            // (the ledger holds no other; such a transaction is counted in REORDERED and its as-built verdict compared, C11).
+            PlutusData aikenContext, julcContext;
+            try {
+                aikenContext = ScriptContexts.ledgerOrdered(context);
+                julcContext = ScriptContexts.retargetWithRuntime(aikenContext, aikenPolicy, julc.policy());
+            } catch (IllegalArgumentException | ClassCastException | IndexOutOfBoundsException untranslatable) {
+                // #234 r10, r11 (C185): a context retarget refuses (the script's hash at a position it does not rename, a
+                // malformed position, a value out of ledger order naming it) is not guessed: skipped, never counted, and each
+                // occurrence recorded with its test, call, run and reason (a mutation run's in its own sink).
+                String callName;
+                try {
+                    callName = call(spec.validatorClass(), key, context);
+                } catch (RuntimeException e) {
+                    callName = key + " (no call: " + e.getMessage() + ")";
+                }
+                var skip = new org.julclang.state.testkit.Untranslated.Skip(contract, testSource(), callName, SEQ.incrementAndGet(),
+                        String.valueOf(untranslatable.getMessage()));
+                (sink == null ? UNTRANSLATED : sink.untranslated()).add(skip);
+                return;
+            }
             boolean ordered = aikenContext.equals(context);
             EvalResult a = ordered ? result : ValidatorTest.evaluate(aiken.program(), aikenContext);
-            EvalResult j = ValidatorTest.evaluate(julc.program(), ScriptContexts.retargetWithRuntime(aikenContext, aikenPolicy, julc.policy()));
+            EvalResult j = ValidatorTest.evaluate(julc.program(), julcContext);
             if (!ordered) REORDERED.incrementAndGet();
             String expected = EXPECTED.get();
             Run run = new Run(contract, key, call(spec.validatorClass(), key, context), a.isSuccess(), j.isSuccess(), lastTrace(a), lastTrace(j),
@@ -389,7 +428,6 @@ public final class AikenLegs {
                     aikenContext, testSource(), SEQ.incrementAndGet());
             if (sink == null) RUNS.add(run);
             else sink.runs().add(run);
-            PlutusData julcContext = ScriptContexts.retargetWithRuntime(aikenContext, aikenPolicy, julc.policy());
             // Rule 8's base is an arm's first accepted context the ledger could hold: never one whose inputs or outputs carry a
             // negative quantity (#234 V208: a harness-only vector's burn, accepted by the policy while its spend is refused).
             if (RAW && j.isSuccess() && (sink == null ? a.isSuccess() : mutant.contract().equals(contract)) && ledgerQuantities(julcContext)) {
@@ -473,6 +511,14 @@ public final class AikenLegs {
     static final boolean TRACES = Boolean.getBoolean("joust.aiken.traces");
     /** Transactions a test built out of ledger order, evaluated again in ledger order. */
     static final java.util.concurrent.atomic.AtomicInteger REORDERED = new java.util.concurrent.atomic.AtomicInteger();
+    /**
+     * The contexts {@link ScriptContexts} refuses to translate (#234 r10): skipped, never counted, every occurrence recorded
+     * (#234 r11 C185), and gated by AikenParityTest's summary against {@link #EXPECTED_UNTRANSLATED} (C180). A mutation
+     * run's are in its own sink ({@link Sink#untranslated}).
+     */
+    static final org.julclang.state.testkit.Untranslated UNTRANSLATED = new org.julclang.state.testkit.Untranslated();
+    /** The untranslated contexts expected ({@link org.julclang.state.testkit.Untranslated.Skip#stable}): none at M1. */
+    static final List<String> EXPECTED_UNTRANSLATED = List.of();
     /** Contexts a test built out of ledger order whose as-built Aiken verdict differs from the ordered one (C11). */
     public static final List<String> ORDER_MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
     /** The verdict mismatches only (no trace differences): what kills a mutant (#234 review C6). */

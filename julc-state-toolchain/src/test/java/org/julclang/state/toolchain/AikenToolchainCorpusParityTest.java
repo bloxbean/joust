@@ -37,8 +37,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * whose assets, reads, maps and std modules {@link AikenToolchainParityTest} (examples:dsl-aiken's M1 build) does not
  * reach. The processor path is Gradle's, in process: {@code JscMain --onchain aiken --aiken-out}, then javac with the
  * JOUST and JuLC processors and the Aiken options, as gradle/joust-aiken.gradle passes them. Both trace levels. Every
- * hand-off file, build record and description must be equal, each contract's transition programs must be the JuLC build's
- * (#254 C140), and each contract's program manifest must name its own
+ * hand-off file, build record and description must be equal, and each contract's program manifest must name its own
  * script (review R5). Skipped without the pinned compiler, a failure under {@code joust.aiken.required}.
  */
 class AikenToolchainCorpusParityTest {
@@ -133,28 +132,26 @@ class AikenToolchainCorpusParityTest {
             problems.addAll(AikenToolchainParityTest.manifestProblems(c));
             sizes.put(c.name(), c.scriptSizeBytes());
         }
-        // #254 C140 (#245): each contract's transition programs (the runtime runs them, D2/D3) are the JuLC build's of the
-        // same files, program for program, for M1 and M2 at this trace level; phase one warned about none.
-        var julcFiles = new LinkedHashMap<String, String>();
-        files.forEach((path, text) -> {
-            if (!path.endsWith(".abi.json")) julcFiles.put(path, text);
+        // #242 r8 V412 (#254 C140): the transition programs are the JuLC build's of the same files, program for program.
+        var plain = new LinkedHashMap<String, String>();
+        files.forEach((p, t) -> {
+            if (!p.endsWith(".abi.json")) plain.put(p, t);
         });
-        Toolchain.Result julc = Toolchain.build(julcFiles, traces ? Map.of("joust.traces", "true") : Map.of());
+        Toolchain.Result julc = Toolchain.build(plain, traces ? Map.of("joust.traces", "true") : Map.of());
         assertTrue(julc.ok(), julc.diagnostics().toString());
         if (built.result().diagnostics().stream().anyMatch(d -> d.message().contains("not compiled"))) {
             problems.add("phase one did not compile a transition program: " + built.result().diagnostics());
         }
+        int programs = 0;
         for (Toolchain.Contract c : attached.result().contracts()) {
             Toolchain.Contract j = julc.contracts().stream().filter(x -> x.name().equals(c.name())).findFirst().orElse(null);
-            if (j == null) {
-                problems.add(c.name() + ": not in the JuLC build");
-            } else if (!j.transitions().equals(c.transitions())) {
-                problems.add(c.name() + ": the transition programs differ from the JuLC build's (" + j.transitions().keySet() + " vs "
-                        + (c.transitions() == null ? null : c.transitions().keySet()) + ")");
-            }
+            if (j == null) problems.add(c.name() + ": not in the JuLC build");
+            else if (!j.transitions().equals(c.transitions())) problems.add(c.name() + ": the transition programs differ from the JuLC build's");
+            else programs += j.transitions().size();
         }
         assertEquals(List.of(), problems);
         assertTrue(sizes.keySet().containsAll(M2), sizes.keySet().toString());
+        System.out.println("[M2c toolchain corpus traces=" + traces + "] " + programs + " transition programs, the JuLC build's");
         System.out.println("[M2c toolchain corpus traces=" + traces + "] " + sizes.size() + " contracts, hand-off files, build records and"
                 + " descriptions byte-identical to the processor path's: " + sizes);
     }

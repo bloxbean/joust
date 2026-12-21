@@ -5,6 +5,7 @@ import org.julclang.core.PlutusData;
 import org.julclang.core.Program;
 import org.julclang.core.flat.UplcFlatDecoder;
 import org.julclang.state.runtime.ContractSpec;
+import org.julclang.state.runtime.ScriptPairing;
 import org.julclang.state.runtime.StateContractHandle;
 import org.julclang.state.testkit.RawContexts;
 import org.julclang.state.testkit.ScriptContexts;
@@ -63,6 +64,29 @@ final class AikenLeg {
 
     /** Per contract: evaluations, Aiken accepted, Aiken refused. */
     static final Map<String, int[]> TALLY = new ConcurrentHashMap<>();
+    /**
+     * The contexts {@link ScriptContexts} refuses to translate (#234 r10, after #253 C132): the leg skips them (never counted
+     * as equal), records every occurrence with its test, call, run and reason (#234 r11 C185), and the summary gates them
+     * against {@link #EXPECTED_UNTRANSLATED} (C180).
+     */
+    static final org.julclang.state.testkit.Untranslated LEG_UNTRANSLATED = new org.julclang.state.testkit.Untranslated();
+    /** The untranslated contexts expected ({@link org.julclang.state.testkit.Untranslated.Skip#stable}): none at M1. */
+    static final List<String> EXPECTED_UNTRANSLATED = List.of();
+    /** The leg's evaluations, numbered (the run identity of a skipped context). */
+    static final java.util.concurrent.atomic.AtomicLong RUN = new java.util.concurrent.atomic.AtomicLong();
+
+    /** The test method evaluating now ({@code Class#method}), from the stack: the innermost frame of a @Test method. */
+    static String testName() {
+        return StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).walk(frames -> frames
+                .filter(fr -> {
+                    for (var m : fr.getDeclaringClass().getDeclaredMethods()) {
+                        if (m.getName().equals(fr.getMethodName()) && m.isAnnotationPresent(org.junit.jupiter.api.Test.class)) return true;
+                    }
+                    return false;
+                })
+                .map(fr -> fr.getDeclaringClass().getSimpleName() + "#" + fr.getMethodName())
+                .findFirst().orElse("?"));
+    }
 
     /**
      * Whether both validators are traced (-Pjoust.traces: examples/dsl's JuLC builds and examples:dsl-aiken's Aiken
@@ -98,7 +122,8 @@ final class AikenLeg {
      */
     record Mutant(Map<String, String> scripts, List<String> mismatches, Map<String, int[]> evaluated, Map<String, Script> built,
                   java.util.function.Predicate<String> skip, List<String> traces, Set<String> rawDone, Map<String, String> allBut,
-                  Map<String, String> confirmed, Set<String> sameKeys, List<Runnable> rawPending) {
+                  Map<String, String> confirmed, Set<String> sameKeys, List<Runnable> rawPending,
+                  org.julclang.state.testkit.Untranslated untranslated, List<String> translationErrors) {
         Mutant(Map<String, String> scripts) {
             this(scripts, null);
         }
@@ -117,7 +142,8 @@ final class AikenLeg {
         Mutant(Map<String, String> scripts, java.util.function.Predicate<String> skip, Map<String, String> allBut) {
             this(scripts, java.util.Collections.synchronizedList(new ArrayList<>()), new ConcurrentHashMap<>(), new ConcurrentHashMap<>(), skip,
                     java.util.Collections.synchronizedList(new ArrayList<>()), ConcurrentHashMap.newKeySet(), allBut, new ConcurrentHashMap<>(),
-                    ConcurrentHashMap.newKeySet(), java.util.Collections.synchronizedList(new ArrayList<>()));
+                    ConcurrentHashMap.newKeySet(), java.util.Collections.synchronizedList(new ArrayList<>()),
+                    new org.julclang.state.testkit.Untranslated(), java.util.Collections.synchronizedList(new ArrayList<>()));
         }
 
         /**
@@ -159,7 +185,16 @@ final class AikenLeg {
             if (mutant.confirmed().containsKey(e.getKey())) continue;
             Script s = mutant.built().computeIfAbsent("allBut " + e.getKey() + "@" + (params == null ? "" : String.valueOf(params.hashCode())),
                     k -> build(spec, params, e.getValue()));
-            if (!ValidatorTest.evaluate(s.program(), context.apply(s.policy())).isSuccess()) mutant.confirmed().putIfAbsent(e.getKey(), vector);
+            PlutusData c;
+            try {
+                c = context.apply(s.policy());
+            } catch (IllegalArgumentException untranslatable) {
+                // #234 r11 C186 (carried to M2): a context the "all but" script cannot be given breaks the run (AikenLegMutants
+                // reads translationErrors); it is never an exception a test failure could carry into a kill.
+                mutant.translationErrors().add(vector + " (all-but " + e.getKey() + "): " + untranslatable.getMessage());
+                continue;
+            }
+            if (!ValidatorTest.evaluate(s.program(), c).isSuccess()) mutant.confirmed().putIfAbsent(e.getKey(), vector);
         }
     }
 
@@ -546,15 +581,36 @@ final class AikenLeg {
                             k -> build(f.spec, params, mutant.scripts().get(contract)));
             // The same transaction for both scripts (#234 review C4, C5): values in ledger order, and only the typed
             // script-hash positions retargeted ({@link ScriptContexts}), never a redeemer or a datum.
-            PlutusData ledgerContext = ScriptContexts.ledgerOrdered(context);
-            boolean ordered = ledgerContext.equals(context);
+            // #234 r11 C184 (carried to M2): the structural checks come first, inside the skip-and-report boundary:
+            // ledgerOrdered refuses a malformed value (never repairing it), and only a well-formed value merely out of order is
+            // put in ledger order (the ledger holds no other; such a vector is re-evaluated in order and its difference
+            // reported). A context the retargeting refuses is skipped, never counted, and recorded per occurrence (C185): in a
+            // mutation run in the mutant's own record, which breaks that run.
+            long run = RUN.incrementAndGet();
             byte[] as = OWN_AS.get();
-            // #245 C81: under a counterfactual own hash, both validators see the context retargeted to it.
-            PlutusData julcContext = as == null ? ledgerContext : ownScript(ScriptContexts.retargetWithRuntime(ledgerContext, julcPolicy, as), julcPolicy, as);
+            PlutusData ledgerContext, julcContext, aikenContext;
+            try {
+                ledgerContext = ScriptContexts.ledgerOrdered(context);
+                // #245 C81: under a counterfactual own hash, both validators see the context retargeted to it.
+                julcContext = as == null ? ledgerContext : ownScript(ScriptContexts.retargetWithRuntime(ledgerContext, julcPolicy, as), julcPolicy, as);
+                aikenContext = as != null ? julcContext
+                        : ownScript(ScriptContexts.retargetWithRuntime(julcContext, julcPolicy, aiken.policy()), julcPolicy, aiken.policy());
+            } catch (IllegalArgumentException | ClassCastException | IndexOutOfBoundsException untranslatable) {
+                String armName;
+                try {
+                    armName = arm(contract, key, context);
+                } catch (RuntimeException e) {
+                    armName = key + " (no arm: " + e.getMessage() + ")";
+                }
+                var skip = new org.julclang.state.testkit.Untranslated.Skip(contract, testName(), armName, run,
+                        String.valueOf(untranslatable.getMessage()));
+                if (mutant != null) mutant.untranslated().add(skip);
+                else LEG_UNTRANSLATED.add(skip);
+                return;
+            }
+            boolean ordered = ledgerContext.equals(context);
             EvalResult j = as == null && ordered ? result : ValidatorTest.evaluate(f.harness.program(), julcContext);
             if (as != null && OWN_AS_JULC.get() != null && key.startsWith("SPEND")) OWN_AS_JULC.get().add(j.isSuccess());
-            PlutusData aikenContext = as != null ? julcContext
-                    : ownScript(ScriptContexts.retargetWithRuntime(julcContext, julcPolicy, aiken.policy()), julcPolicy, aiken.policy());
             EvalResult a = ValidatorTest.evaluate(aiken.program(), aikenContext);
             if (mutant != null) {
                 // A mutation run: the kill is a disagreement on the ledger-ordered context (the JuLC verdict is the baseline's).

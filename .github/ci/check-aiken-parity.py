@@ -9,8 +9,14 @@ their .jsc sites: the default build traces the transition `require` keys, the tr
 
 With --m2 (a run with -Pjoust.aiken.mutantsM2, ADR-0026 M2): the mutants cover the M2 contracts and support modules too,
 and the four-way tests the M2 contracts' mutants run on reached every M2 contract (tests and evaluations, unmutated).
-With --leg: `:julc-state-toolchain:aikenLegTest` ran its tests (AikenLegFourWayTest, AikenToolchainParityTest, AikenSpreadOrderTest and AikenLegPairingTest) with no failure or skip, and the four-way tests ran with
-the Aiken leg on (none aborted or skipped), reaching it with a non-zero number of contexts.
+With --leg: `:julc-state-toolchain:aikenLegTest` ran its tests with no failure or skip (the four-way tests, the
+toolchain's parity with examples:dsl-aiken, AikenSpreadOrderTest and AikenLegPairingTest), and the four-way tests ran with the Aiken leg on (none aborted or skipped),
+reaching it with a non-zero number of contexts.
+
+With --five-way (#242 review C2/C3/R2): `:julc-state-toolchain:test` ran FiveWayFuzzTest with the compiler required and
+the Aiken leg on: generated programs reached the Aiken validator (contexts on both validators, some accepted), ill-typed
+vectors ran, with no mismatch and no I2 violation; and the toolchain's corpus parity (M1 and M2, both trace levels) and
+its phase tests ran with no failure or skip.
 
 With mutants, ADR-0026 D10 as tightened by #226 F21/F22: the D10 line is there (kills by a verdict, by a trace class and by a
 support-library unit test reported apart; every group mutant killed by a verdict) and no D10 problem was printed (a kind with no kill, a citation
@@ -24,18 +30,9 @@ the four-way leg's lines. Rule 9 (the static reader allow-list): its line is the
 
 With --milestone-exit (F22): no pending list (`d10-pending*.txt`, anywhere but build and node_modules) has an entry.
 
-With --leg: `:julc-state-toolchain:aikenLegTest` ran its tests with no failure or skip (the four-way tests and the
-toolchain's parity with examples:dsl-aiken), and the four-way tests ran with the Aiken leg on (none aborted or skipped),
-reaching it with a non-zero number of contexts.
-
-With --five-way (#242 review C2/C3/R2): `:julc-state-toolchain:test` ran FiveWayFuzzTest with the compiler required and
-the Aiken leg on: generated programs reached the Aiken validator (contexts on both validators, some accepted), ill-typed
-vectors ran, with no mismatch and no I2 violation; and the toolchain's corpus parity (M1 and M2, both trace levels) and
-its phase tests ran with no failure or skip.
-
     check-aiken-parity.py [--traced] [--no-mutants] [--m2] [--root DIR]
-    check-aiken-parity.py --leg [--root DIR]
     check-aiken-parity.py --milestone-exit [--root DIR]
+    check-aiken-parity.py --leg [--root DIR]
     check-aiken-parity.py --five-way [--root DIR]
 
 Its tests: scripts/test/aiken_parity_test.py.
@@ -142,6 +139,35 @@ def check_raw(out, who):
                       f" {refuse_more} refused by it alone in a refuse-more class")
 
 
+UNTRANSLATED = re.compile(r'\[(aiken parity|aiken leg|aiken mutants|five-way aiken)\] untranslated: (\d+) contexts skipped')
+# #234 r11 C180: the contexts a leg may skip because the retargeting refuses them, by summary ({who}: stable identities, as
+# Untranslated.Skip.stable() prints them). None at M1: any skip fails the gate, whatever the remaining coverage.
+EXPECTED_UNTRANSLATED = {'parity': [], 'leg': [], 'mutants': [], 'five-way': []}
+
+
+def check_untranslated(out, who):
+    """C180: the summary's untranslated line is there, and its skips are exactly the expected list (none at M1)."""
+    label = 'five-way aiken' if who == 'five-way' else f'aiken {who}'
+    found = [m for m in UNTRANSLATED.finditer(out) if m.group(1) == label]
+    if not found:
+        return [f"the untranslated line is missing ([{label}] untranslated:)"]
+    problems = []
+    n = sum(int(m.group(2)) for m in found)
+    listed = re.findall(rf'\[{re.escape(label)}\]   untranslated (.*?)(?: \| run \d+)?$', out, re.M)
+    left = list(EXPECTED_UNTRANSLATED[who])
+    for entry in listed:
+        if entry in left:
+            left.remove(entry)
+        else:
+            problems.append(f"{who}: a context the retargeting refuses, not on the expected list: {entry}")
+    if n != len(listed):
+        problems.append(f"{who}: {n} untranslated contexts counted, {len(listed)} listed")
+    if n and not listed:
+        problems.append(f"{who}: {n} untranslated contexts")
+    problems += [f"{who}: an expected untranslated context did not occur: {e}" for e in left]
+    return problems
+
+
 def check_parity(root, traced=False, mutants=True, m2=False):
     """The problems of examples:dsl-aiken's run, and a one-line summary."""
     try:
@@ -185,6 +211,7 @@ def check_parity(root, traced=False, mutants=True, m2=False):
     raw_problems, raw_summary = check_raw(out, 'parity')
     problems += raw_problems
     summary += "; " + raw_summary
+    problems += check_untranslated(out, 'parity')
     r9 = RULE9.search(out)
     if not r9:
         problems.append("rule 9: the reader allow-list's line is missing")
@@ -210,6 +237,7 @@ def check_parity(root, traced=False, mutants=True, m2=False):
                 problems.append(f"mutants: {stillborn} did not compile")
             if broken:
                 problems.append(f"mutants: {broken} broken runs")
+            problems += check_untranslated(out, 'mutants')
         d10 = D10.search(out)
         if not d10:
             problems.append("the D10 line is missing (kills by verdict and by trace, group mutants)")
@@ -293,6 +321,7 @@ def check_five_way(root):
         problems.append("no ill-typed vector ran")
     if backend or violations or mismatches:
         problems.append(f"{backend} backend refusals, {violations} I2 violations, {mismatches} mismatches")
+    problems += check_untranslated(out, 'five-way')   # #234 r11 C180 on the five-way Aiken leg
     corpus = by_simple.get('AikenToolchainCorpusParityTest', (0, 0, [], ''))[3]
     levels = {m.group(1) for m in CORPUS_ROW.finditer(corpus) if int(m.group(2)) >= 24}
     if levels != {'true', 'false'}:
@@ -351,6 +380,7 @@ def check_leg(root):
             problems.append(f"{c}: {r[1]} accepted, {r[2]} refused, {r[3]} mismatches on the Aiken leg")
     raw_problems, raw_summary = check_raw(out, 'leg')
     problems += raw_problems
+    problems += check_untranslated(out, 'leg')
     return problems, (f"aikenLegTest: {tests} tests, {failed} failed, {len(skipped)} skipped; {contexts} contexts on the Aiken leg; "
                       + raw_summary)
 

@@ -455,6 +455,8 @@ class AikenMutationTest {
                         + (why != null ? " (equivalent: " + why + ")" : ""));
             });
             stillborn.forEach(s -> System.out.println("[aiken mutants]   did not compile: " + s));
+            System.out.println("[aiken mutants] untranslated: " + MUTANT_UNTRANSLATED.size() + " contexts skipped in mutant runs (retarget refuses them)");
+            MUTANT_UNTRANSLATED.forEach(s -> System.out.println("[aiken mutants]   untranslated " + s));
             broken.forEach(s -> System.out.println("[aiken mutants]   BROKEN RUN: " + s));
             assertEquals(List.of(), stillborn, "every mutant compiles");
             assertEquals(List.of(), broken, "mutant runs that failed without a verdict difference, or evaluated nothing");
@@ -693,7 +695,14 @@ class AikenMutationTest {
                 broken.add(m.id() + " on " + c + ": " + r.failures().size() + " scenario failures without a verdict difference of their own"
                         + (verdict ? " (another scenario differs)" : "") + ", first: " + r.failures().get(0));
             }
-            if (verdict) return c;
+            // #234 r11 C185, C186: a context the retargeting refused in the mutant's run (its own sink), or a translation that
+            // failed while confirming a group member, breaks the run; neither is ever a kill.
+            for (var skip : sink.untranslated().all()) {
+                MUTANT_UNTRANSLATED.add(m.id() + " on " + c + ": " + skip);
+                broken.add(m.id() + " on " + c + ": a context the retargeting refuses: " + skip);
+            }
+            sink.translationErrors().forEach(x -> broken.add(m.id() + " on " + c + ": a translation failed: " + x));
+            if (verdict && sink.translationErrors().isEmpty()) return c;
             if (traced == null && order.isEmpty() && sink.traces().stream().anyMatch(x -> x.startsWith(c + " "))) {
                 traced = c + TRACE;
                 TRACE_DETAIL.put(m.id(), sink.traces().stream().filter(x -> x.startsWith(c + " ")).findFirst().orElse(""));
@@ -701,6 +710,9 @@ class AikenMutationTest {
         }
         return traced;
     }
+
+    /** The contexts the retargeting refused in mutant runs (#234 r11 C185): each a broken run, reported at the run's end. */
+    static final List<String> MUTANT_UNTRANSLATED = java.util.Collections.synchronizedList(new ArrayList<>());
 
     /** The suffix of a trace kill's contract ({@link #kill}). */
     static final String TRACE = " (trace)";
