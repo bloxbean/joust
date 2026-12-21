@@ -147,19 +147,35 @@ class AikenParityTest {
             assertTrue(aiken.contains("\n@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \""), c + ": generated without the Aiken mark");
             assertEquals(2, aiken.lines().filter(l -> l.contains(MARKER)).count(), c + ": the annotation and the note (no import)");
             assertEquals(julc, withoutMarker(aiken), c + ".java differs beyond the Aiken mark");
-            // The message maps: the same messages at the same .jsc sites; the Java lines move down by the mark's two lines.
+            // The message maps: the same messages at the same .jsc sites; the Java lines move down by the mark's two lines, and
+            // (#242 r8 V411) the mark's own line maps where the @StateContract line right after it does: the Aiken map is the
+            // JuLC map shifted, plus exactly that one entry.
             String map = PKG_PATH + "/" + c + ".jscmap.json";
             JsonNode jm = json(read(julcJsc(c).resolve(map))), am = json(read(AIKEN_JSC.resolve(map)));
             assertEquals(jm.get("messages"), am.get("messages"), c + ".jscmap.json messages");
             assertEquals(jm.get("source"), am.get("source"), c);
             int shift = (int) aiken.lines().filter(l -> l.contains(MARKER)).count();
-            assertEquals(jm.get("lines").size(), am.get("lines").size(), c);
-            for (int i = 0; i < jm.get("lines").size(); i++) {
-                JsonNode jl = jm.get("lines").get(i), al = am.get("lines").get(i);
-                assertEquals(jl.get(0).asInt() + shift, al.get(0).asInt(), c + ".jscmap.json line " + i);
-                assertEquals(jl.get(1), al.get(1), c);
-                assertEquals(jl.get(2), al.get(2), c);
+            List<String> aikenLines = aiken.lines().toList();
+            int mark = -1;
+            for (int i = 0; i < aikenLines.size(); i++) {
+                if (aikenLines.get(i).startsWith("@org.julclang.state.api.OnchainBinding(")) {
+                    assertEquals(-1, mark, c + ": one mark");
+                    mark = i + 1;
+                }
             }
+            assertTrue(mark > 0, c + ": the mark's line");
+            assertTrue(aikenLines.get(mark).startsWith("// ") && aikenLines.get(mark + 1).contains("StateContract"),
+                    c + ": the mark sits just before the @StateContract line's source-map comment");
+            var expected = new ArrayList<List<Integer>>();
+            for (JsonNode jl : jm.get("lines")) expected.add(List.of(jl.get(0).asInt() + shift, jl.get(1).asInt(), jl.get(2).asInt()));
+            int markLine = mark;
+            List<Integer> stateContract = expected.stream().filter(e -> e.get(0) == markLine + 1).findFirst()
+                    .orElseThrow(() -> new AssertionError(c + ": the @StateContract line's comment is not mapped"));
+            expected.add(List.of(markLine, stateContract.get(1), stateContract.get(2)));
+            expected.sort(Comparator.comparing((List<Integer> e) -> e.get(0)));
+            var actual = new ArrayList<List<Integer>>();
+            for (JsonNode al : am.get("lines")) actual.add(List.of(al.get(0).asInt(), al.get(1).asInt(), al.get(2).asInt()));
+            assertEquals(expected, actual, c + ".jscmap.json lines: the JuLC map shifted by " + shift + ", plus the mark's line " + markLine);
         }
     }
 
