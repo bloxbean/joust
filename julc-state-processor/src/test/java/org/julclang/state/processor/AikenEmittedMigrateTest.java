@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.julclang.state.processor.AikenMigrationEvaluationTest.ADMIN;
 import static org.julclang.state.processor.AikenMigrationEvaluationTest.ELDER;
@@ -132,6 +133,14 @@ class AikenEmittedMigrateTest {
         rows.put("constructor 1", PlutusData.constr(1, b(ADMIN), empty, i(4)));
         rows.put("not a constructor", i(0));
         var refuseMore = java.util.Set.of("successor an integer");
+        // Review r5 C50: the crossed class-2 rows, each with JuLC's exact key per build (ADR r15/r18: `#old:` or
+        // `adopt: shapeOk` against Aiken untraced); every other row has equal traces.
+        var crossedRows = Map.of(
+                "traced|the first field dropped", List.of("#old:mint2.1"),
+                "traced|a field more", List.of("adopt: shapeOk"),
+                "traced|constructor 1", List.of("adopt: shapeOk"),
+                "default|the first field dropped", List.of("#old:mint2.1"));
+        var seen = new java.util.TreeSet<String>();
         int old = 0, crossed = 0;
         for (var built : List.of(traced, quiet)) {
             String build = built == traced ? "traced" : "default";
@@ -149,16 +158,22 @@ class AikenEmittedMigrateTest {
                     continue;
                 }
                 assertEquals(r.julc().isSuccess(), r.aiken().isSuccess(), both);
-                if (!r.julc().traces().equals(r.aiken().traces())) {
-                    assertTrue(!r.julc().isSuccess() && !r.julc().traces().isEmpty() && r.aiken().traces().isEmpty(), "not crossed class 2: " + both);
+                var key = crossedRows.get(build + "|" + e.getKey());
+                if (key != null) {
+                    assertFalse(r.julc().isSuccess(), both);
+                    assertEquals(key, r.julc().traces(), "JuLC's key: " + both);
+                    assertEquals(List.of(), r.aiken().traces(), "Aiken untraced: " + both);
+                    seen.add(build + "|" + e.getKey());
                     crossed++;
                     System.out.println("[C45] " + build + ", prior " + e.getKey() + ": crossed class 2, JuLC " + r.julc().traces() + " / Aiken []");
                     continue;
                 }
+                assertEquals(r.julc().traces(), r.aiken().traces(), "the same traces: " + both);
                 if (r.julc().traces().stream().anyMatch(t -> t.startsWith("#old:"))) old++;
                 System.out.println("[C45] " + build + ", prior " + e.getKey() + ": " + r.julc().isSuccess() + r.julc().traces());
             }
         }
+        assertEquals(new java.util.TreeSet<>(crossedRows.keySet()), seen, "every listed crossed row met");
         System.out.println("[C45] rows tracing an #old: key (the same on both sides): " + old + "; crossed class 2: " + crossed);
     }
 

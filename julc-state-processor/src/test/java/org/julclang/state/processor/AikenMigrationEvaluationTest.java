@@ -418,15 +418,43 @@ class AikenMigrationEvaluationTest {
                         new PubKeyHash(ADMIN))))), good.value(), good.datum(), Optional.empty()), ADMIN, false, "adopt: addressOk");
     }
 
+    /**
+     * Another constructor, a field more or fewer, not a constructor: both refuse. Review r5 C50: the crossed class-2 rows on a
+     * migrate's prior state (ADR r15/r18) are listed with JuLC's exact key per build (JuLC's shapeOk, traced; Aiken's typed
+     * decode refuses first, untraced); every other row and build has equal traces.
+     */
     @Test
     void adopt_aMalformedPriorState_isRefusedByBoth() {
-        // Another constructor, a field more or fewer: JuLC's shapeOk is false (or its transition fails reading a field);
-        // Aiken's typed decode fails. Same verdict; the traces may differ (the M3 notes' refuse-more list).
-        for (PlutusData bad : List.of(PlutusData.constr(1, b(ADMIN), b(HEIR), i(3)), PlutusData.constr(0, b(ADMIN), b(HEIR), i(3), i(4)),
-                PlutusData.constr(0, b(ADMIN), b(HEIR)), PlutusData.integer(3))) {
-            same(heirJulc, heirAiken, heirParams(1), adopt(adoptRedeemer(5, ADMIN), prior(bad), 1, -1, adopted(heirState(ADMIN, 3, 5), IN),
-                    ADMIN), false, false);
+        var rows = new java.util.LinkedHashMap<String, PlutusData>();
+        rows.put("constructor 1", PlutusData.constr(1, b(ADMIN), b(HEIR), i(3)));
+        rows.put("a field more", PlutusData.constr(0, b(ADMIN), b(HEIR), i(3), i(4)));
+        rows.put("a field fewer", PlutusData.constr(0, b(ADMIN), b(HEIR)));
+        rows.put("not a constructor", PlutusData.integer(3));
+        var crossedRows = java.util.Map.of(
+                "traced|constructor 1", List.of("adopt: shapeOk"),
+                "traced|a field more", List.of("adopt: shapeOk"));
+        // A field fewer: Heir's migrate reads the missing count, so JuLC fails untraced before its conjunction, as Aiken's
+        // typed decode does: equal traces (none).
+        var seen = new java.util.TreeSet<String>();
+        for (boolean traced : new boolean[]{true, false}) {
+            Program jp = traced ? heirJulc : heirJulcQuiet, ap = traced ? heirAiken : heirAikenQuiet;
+            for (var e : rows.entrySet()) {
+                PlutusData ctx = adopt(adoptRedeemer(5, ADMIN), prior(e.getValue()), 1, -1, adopted(heirState(ADMIN, 3, 5), IN), ADMIN);
+                String row = (traced ? "traced" : "default") + "|" + e.getKey();
+                var key = crossedRows.get(row);
+                if (key == null) {
+                    same(jp, ap, heirParams(1), ctx, false, true);
+                    continue;
+                }
+                EvalResult j = AikenRawContextGate.evaluate(jp, heirParams(1), ctx), a = AikenRawContextGate.evaluate(ap, heirParams(1), ctx);
+                assertFalse(j.isSuccess(), row + ": JuLC " + j);
+                assertFalse(a.isSuccess(), row + ": Aiken " + a);
+                assertEquals(key, j.traces(), row + ": JuLC's key");
+                assertEquals(List.of(), a.traces(), row + ": Aiken untraced");
+                seen.add(row);
+            }
         }
+        assertEquals(new java.util.TreeSet<>(crossedRows.keySet()), seen);
     }
 
     /** CreateInstance { seed, ctx }: an ordinary creation, whose seed is {@code seedOut}. */
