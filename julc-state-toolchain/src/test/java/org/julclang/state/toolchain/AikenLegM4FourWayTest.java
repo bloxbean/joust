@@ -97,8 +97,13 @@ class AikenLegM4FourWayTest {
         AikenLeg.MISMATCHES.forEach(m -> System.out.println("[aiken leg m4]   MISMATCH " + m));
         AikenLeg.BROKEN.forEach(b -> System.out.println("[aiken leg m4]   BROKEN " + b));
         System.out.println("[aiken leg m4] observations: " + observed);
-        // No over-bound script (default and traced: the M4 JuLC scripts are all well under it), and no skipped context.
-        assertEquals(Set.of(), FourWay.OVER_BOUND.keySet(), "the JuLC scripts over the reference-script bound");
+        // The JuLC scripts over the reference-script bound, applied for evaluation only: in the traced build Mix, an M3
+        // contract JscV2M3MatrixTest builds beside MapInbox and MapVotes (AikenLegM3FourWayTest.TRACED_OVER_BOUND); each
+        // refused by the deploy path with the exact message for its size. No M4 contract, and none in the default build.
+        assertEquals(traces ? AikenLegM3FourWayTest.TRACED_OVER_BOUND : Set.of(), FourWay.OVER_BOUND.keySet(),
+                "the JuLC scripts over the reference-script bound");
+        FourWay.OVER_BOUND.forEach((c, m) -> assertEquals(m[1], m[0], c + ": the deploy path's exact refusal"));
+        // No skipped context.
         assertEquals(List.of(), AikenLeg.untranslatedProblems(AikenLeg.LEG_UNTRANSLATED, List.of()), "the contexts the M4 leg skipped (none)");
         assertTrue(observed.sound(), "the JuLC run's observations are not evidence (started, completed, failed): " + observed);
         assertEquals(List.of(), AikenLeg.BROKEN, "observer processing failures (broken runs)");
