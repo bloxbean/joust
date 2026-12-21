@@ -166,6 +166,49 @@ class AikenContractsCompileTest {
         assertEquals(AikenContracts.project(List.of(original)).treeHash(), project.treeHash());
     }
 
+    /**
+     * Review C65 on #242: no public method of the processor substitutes a script hash into a description. DescriptionWriter
+     * has no withScriptHash, AikenContracts has no raw attachment, and no public method of any main class takes a
+     * description (a String) together with a hash (a String); AikenContracts' only public route to a final description
+     * is attach, then description(prepared, attached), and its other public static String method only removes the
+     * pending hash (one parameter).
+     */
+    @Test
+    void noPublicMethod_putsAHashIntoADescription() throws Exception {
+        for (Method m : org.julclang.state.processor.gen.DescriptionWriter.class.getDeclaredMethods()) {
+            assertFalse(m.getName().toLowerCase(java.util.Locale.ROOT).contains("scripthash"), "DescriptionWriter." + m);
+        }
+        for (Method m : AikenContracts.class.getDeclaredMethods()) {
+            if (m.getName().equals("attachRaw") || m.getName().equals("withScriptHash")) {
+                assertTrue(Modifier.isPrivate(m.getModifiers()), "AikenContracts." + m + " must be private");
+            }
+            if (Modifier.isPublic(m.getModifiers()) && Modifier.isStatic(m.getModifiers()) && m.getReturnType() == String.class) {
+                assertTrue(m.getName().equals("description") && Arrays.equals(m.getParameterTypes(),
+                                new Class<?>[]{AikenContracts.Prepared.class, AikenContracts.Attached.class})
+                                || m.getName().equals("withoutScriptHash") && Arrays.equals(m.getParameterTypes(), new Class<?>[]{String.class}),
+                        "a public route to a description: AikenContracts." + m);
+            }
+        }
+        // Every main class of the processor: no public method taking two Strings whose name speaks of a hash.
+        Path classes = Path.of(AikenContracts.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        assertTrue(Files.isDirectory(classes), classes.toString());
+        int scanned = 0;
+        try (var files = Files.walk(classes)) {
+            for (Path f : files.filter(x -> x.toString().endsWith(".class")).toList()) {
+                String name = classes.relativize(f).toString().replace(java.io.File.separatorChar, '.').replaceAll("\\.class$", "");
+                Class<?> k = Class.forName(name, false, AikenContracts.class.getClassLoader());
+                scanned++;
+                for (Method m : k.getDeclaredMethods()) {
+                    if (!Modifier.isPublic(m.getModifiers())) continue;
+                    long strings = Arrays.stream(m.getParameterTypes()).filter(t -> t == String.class).count();
+                    assertFalse(strings >= 2 && m.getName().toLowerCase(java.util.Locale.ROOT).contains("hash"),
+                            "a public method that takes a description and a hash: " + m);
+                }
+            }
+        }
+        assertTrue(scanned > 50, "scanned " + scanned + " classes");
+    }
+
     /** No public way to hand attachment a blueprint, and the compilation objects are made only by AikenContracts. */
     @Test
     void theSharedBoundary_takesNoRawBlueprint() {
