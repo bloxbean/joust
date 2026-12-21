@@ -19,8 +19,8 @@ import java.util.stream.Stream;
  * #244 r12 C173: which functions of an Aiken project a validator reaches, across modules and import aliases. Every module
  * under {@code lib/} is read: its functions and constants, and its imports ({@code use a/b}, {@code use a/b as x},
  * {@code use a/b.{f, T}}). A definition reaches every function it names, called or passed as a value (a name, not only
- * {@code name(}), in its own module, through an alias ({@code x.f}) or by an unqualified import ({@code f}); a root (a
- * validator's or transitions module's text) reaches the closure.
+ * {@code name(}), after a spread too ({@code ..f(a)}, C179), in its own module, through an alias ({@code x.f}) or by an
+ * unqualified import ({@code f}); a root (a validator's or transitions module's text) reaches the closure.
  * <p>
  * Over-approximating is the safe direction (a function counted as reached loses a pin's exemption: the survivor fails).
  * What the reader cannot resolve, it refuses: an import of a project path with no module, or a qualified lower-case name
@@ -110,10 +110,19 @@ final class AikenReach {
         return String.join("\n", text.lines().filter(l -> !l.strip().startsWith("//")).toList());
     }
 
+    /**
+     * Aiken's spread ({@code ..}: {@code [x, ..f(a)]}, {@code [a, ..rest]}, {@code T { ..base, f: v }}, {@code T { a, .. }})
+     * is not a qualified name's dot: #244 r13 C179 (Codex r11) found a name after {@code ..} dropped. Each {@code ..} reads
+     * as a separator, so the name after it is read like any other.
+     */
+    static String spreadApart(String body) {
+        return body.replace("..", "  ");
+    }
+
     /** The definitions ({@code module.fn}) a body of {@code module} names; a root's module is its importer's view. */
     private Set<String> named(Module m, String module, String body) {
         var out = new LinkedHashSet<String>();
-        Matcher n = NAME.matcher(body);
+        Matcher n = NAME.matcher(spreadApart(body));
         while (n.find()) {
             String a = n.group(1), b = n.group(2);
             if (b != null && m.aliases().containsKey(a)) {

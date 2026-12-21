@@ -6,20 +6,24 @@ the module's test package, unfiltered (TestInventory), and writes each test's cl
 (build/test-inventory/inventory.json). A test the check cannot match one to one with a testcase (a dynamic test's
 factory, a parameterized or other template, a nested class) is listed as refused, and the check fails on it.
 
-Every discovered test must have exactly one <testcase> in the reports, and the reports no testcase the inventory lacks.
-A required class (AikenBuildModesParityTest, the M3 fixtures with mutation runs, the closing step) and every class the
-shard file names (a fixture's recorders) must pass every test, none skipped; another class may skip, never fail.
+Every discovered test must have exactly one passing <testcase> in the reports, and the reports no testcase the
+inventory lacks. No test may skip but the reporting-only AikenCorpusSizeReport.sizes() (SKIP_ALLOWED, by exact name:
+it measures script sizes only under -Djoust.sizes=true). The required classes (AikenBuildModesParityTest, the M3 fixtures
+with mutation runs, the closing step: NEED) must each be in the inventory, whatever the shard file says (r13 C176).
 
 CI runs the suite in shards (.github/ci/processor-aiken-shards.txt, the aiken-processor matrix): a named shard runs the
 classes its line names, `rest` every other class, and the closing step runs in every shard. Each shard checks its own
 report directory (--shard NAME): every class it should run, in full, and no class of another shard. aiken-processor-check
 checks the union (--union NAME=DIR ...): every shard reported, the same inventory in each, every discovered test exactly
 once (the closing step's once per shard), and each mutation-tested validator closed in exactly one shard, its kind check
-run wherever a validator closed.
+run wherever a validator closed. The union also needs a reference inventory (--reference), discovered by
+aiken-processor-check itself on the checked-out commit without running a test: every shard's inventory must equal it
+(r13 C177), and each artifact must hold exactly one inventory (C180).
 
     python3 .github/ci/check-processor-aiken.py [--root DIR]                      # the whole suite, one report directory
     python3 .github/ci/check-processor-aiken.py --shard NAME [--root DIR]         # one shard's report directory
-    python3 .github/ci/check-processor-aiken.py --union NAME=DIR ... [--root DIR]  # every shard's artifact directory
+    python3 .github/ci/check-processor-aiken.py --union NAME=DIR ... --reference INVENTORY [--root DIR]
+                                                                                  # every shard's artifact directory
 
 Its tests: scripts/test/processor_aiken_check_test.py.
 """
@@ -42,6 +46,8 @@ REST = 'rest'
 NEED = ['AikenBuildModesParityTest', 'AikenBatchEvaluationTest', 'AikenDeskEvaluationTest', 'AikenGuildEvaluationTest',
         'AikenKeyedEvaluationTest', 'AikenKeysEvaluationTest', 'AikenMigrationEvaluationTest', 'AikenOwnedEvaluationTest',
         'AikenPurposeGovernorsEvaluationTest', 'AikenPurposesEvaluationTest', CLOSING]
+# The only tests that may skip, by class and testcase name: a size report that runs only under -Djoust.sizes=true.
+SKIP_ALLOWED = {('AikenCorpusSizeReport', 'sizes()')}
 VALIDATORS = ['Bank', 'Desk', 'Drifter', 'Elder', 'Guild', 'Heir', 'Keys', 'Pool', 'Registry', 'Rewarder', 'Settler', 'Staked']
 
 CLOSED = re.compile(r'^D10 closing: t\.aiken\.(\w+)Validator: .*all consumed.*each run alone on every vector', re.M)
@@ -98,12 +104,7 @@ def reports(directory):
     return out
 
 
-def strict(root, c):
-    """A class that must pass every test, none skipped: required, or named by the shard file (a fixture's recorder)."""
-    return c in NEED or any(c in cs for cs in shards(root).values())
-
-
-def check_class(c, want, rs, strict_class):
+def check_class(c, want, rs):
     """Class c's reports rs (a list) against its discovered testcase names want. Returns (problems, line)."""
     if not rs:
         return [f'{c}: no report'], None
@@ -120,8 +121,10 @@ def check_class(c, want, rs, strict_class):
     failed = sorted(tc.get('name') for tc in cases if tc.find('failure') is not None or tc.find('error') is not None)
     if any(tc.get('classname') not in (None, f'{PACKAGE}.{c}') for tc in cases):
         problems.append(f'{c}: a testcase of another class')
-    if strict_class and (int(r.get('skipped', 0)) or skipped):
-        problems.append(f'{c}: skipped {skipped or r.get("skipped")}')
+    # #244 r13 C178: no skip but the reporting-only size report, by exact name.
+    refused_skips = [n for n in skipped if (c, n) not in SKIP_ALLOWED]
+    if refused_skips or int(r.get('skipped', 0)) > len(skipped):
+        problems.append(f'{c}: skipped {refused_skips or r.get("skipped")}')
     if int(r.get('failures', 0)) + int(r.get('errors', 0)) or failed:
         problems.append(f'{c}: failed {failed or (r.get("failures"), r.get("errors"))}')
     if missing:
@@ -158,10 +161,17 @@ def assigned(root, shard, inventory):
     return [c for c in named[shard] if c != CLOSING] + [CLOSING]
 
 
-def inventory_in(directory, root):
-    """A shard artifact's inventory (any depth), else the one under root."""
+def inventory_in(directory):
+    """A shard artifact's inventory (any depth): exactly one (C180), else (None, the problem)."""
     found = sorted(Path(directory).rglob('inventory.json'))
-    return found[0] if found else Path(root) / INVENTORY
+    if len(found) != 1:
+        return None, f'{len(found)} inventories in {directory}: exactly one'
+    return found[0], None
+
+
+def need_problems(inventory):
+    """#244 r13 C176: every required class has discovered tests, whatever the shard file assigns."""
+    return [f'{c}: no test in the inventory (a required class)' for c in NEED if c not in inventory]
 
 
 def check_shard(root, shard, directory, inventory_path=None, inventory=None):
@@ -169,8 +179,13 @@ def check_shard(root, shard, directory, inventory_path=None, inventory=None):
     the validators its closing step closed). With inventory (the union's), its file is not read again."""
     problems = []
     if inventory is None:
-        inventory, problems = load_inventory(inventory_path or inventory_in(directory, root))
+        if inventory_path is None:
+            inventory_path, missing = inventory_in(directory)
+            if missing:
+                return [f'shard {shard}: {missing}'], [], []
+        inventory, problems = load_inventory(inventory_path)
         problems = [f'shard {shard}: {p}' for p in problems]
+    problems += [f'shard {shard}: {p}' for p in need_problems(inventory)]
     mine = assigned(root, shard, inventory)
     if mine is None:
         return problems + [f'no shard {shard} in {SHARDS}'], [], []
@@ -180,7 +195,7 @@ def check_shard(root, shard, directory, inventory_path=None, inventory=None):
         if c not in inventory:
             problems.append(f'shard {shard}: {c} has no test in the inventory')
             continue
-        p, line = check_class(c, inventory[c], reps.get(c, []), strict(root, c))
+        p, line = check_class(c, inventory[c], reps.get(c, []))
         problems += [f'shard {shard}: {x}' for x in p]
         if line:
             lines.append(f'shard {shard}: {line}')
@@ -193,20 +208,30 @@ def check_shard(root, shard, directory, inventory_path=None, inventory=None):
     return problems, lines, vs
 
 
-def check_union(root, dirs):
-    """Every shard's artifact directory (dirs: shard name -> directory)."""
+def check_union(root, dirs, reference):
+    """Every shard's artifact directory (dirs: shard name -> directory), against the reference inventory discovered on the
+    checked-out commit (C177: the shards' inventories must equal it, else a stale or edited inventory, the same in every
+    shard, would pass a partial run)."""
     problems, lines = [], []
     named = shards(root)
     expected = list(named) + [REST]
     if sorted(dirs) != sorted(expected):
         problems.append(f'shards reported {sorted(dirs)}, but {SHARDS} names {sorted(expected)}')
-    inventories = {s: inventory_in(d, root) for s, d in dirs.items()}
-    texts = {s: (p.read_text() if p.is_file() else None) for s, p in inventories.items()}
-    if len(set(texts.values())) > 1:
-        problems.append(f'the shards discovered different inventories: {sorted(s for s in texts)}')
-    first = next(iter(inventories.values()), Path(root) / INVENTORY)
-    inventory, inv_problems = load_inventory(first)
-    problems += inv_problems
+    inventory, inv_problems = load_inventory(reference)
+    problems += [f'the reference inventory: {p}' for p in inv_problems]
+    want = json.loads(Path(reference).read_text()) if not inv_problems else None
+    for s, d in sorted(dirs.items()):
+        path, missing = inventory_in(d)
+        if missing:
+            problems.append(f'shard {s}: {missing}')
+            continue
+        try:
+            got = json.loads(path.read_text())
+        except ValueError:
+            got = None
+        if want is not None and got != want:
+            problems.append(f'shard {s}: its inventory is not the reference inventory discovered on this commit')
+    problems += need_problems(inventory)
     listed = [c for cs in named.values() for c in cs]
     for s, cs in named.items():
         for c in cs:
@@ -253,13 +278,11 @@ def check(root='.', directory=None, inventory_path=None):
         if c not in inventory:
             problems.append(f'{c} ran, but has no discovered test')
             continue
-        p, line = check_class(c, inventory[c], reps.get(c, []), strict(root, c))
+        p, line = check_class(c, inventory[c], reps.get(c, []))
         problems += p
-        if line and strict(root, c):
+        if line and (c in NEED or any(c in cs for cs in shards(root).values())):
             lines.append(line)
-    for c in NEED:
-        if c not in inventory:
-            problems.append(f'{c}: no test in the inventory')
+    problems += need_problems(inventory)
     vs, closing, kinds = closed(reps.get(CLOSING))
     problems += kinds_problem(vs, kinds)
     for v in VALIDATORS:
@@ -273,11 +296,14 @@ def main(argv=None):
     a.add_argument('--root', default='.')
     a.add_argument('--shard')
     a.add_argument('--union', nargs='+', metavar='NAME=DIR')
+    a.add_argument('--reference')
     a.add_argument('legacy_root', nargs='?')
     args = a.parse_args(argv)
     root = args.legacy_root or args.root
     if args.union:
-        problems, lines = check_union(root, dict(x.split('=', 1) for x in args.union))
+        if not args.reference:
+            a.error('--union needs --reference (the inventory discovered on the checked-out commit)')
+        problems, lines = check_union(root, dict(x.split('=', 1) for x in args.union), args.reference)
     elif args.shard:
         problems, lines, _ = check_shard(root, args.shard, Path(root) / RESULTS, Path(root) / INVENTORY)
     else:

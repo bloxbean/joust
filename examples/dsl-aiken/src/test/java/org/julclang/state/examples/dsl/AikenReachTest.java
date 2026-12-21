@@ -110,6 +110,48 @@ class AikenReachTest {
         assertTrue(AikenMutationTest.pinnedM3Only(PIN, Set.of(PIN), Set.of(PIN), none));
     }
 
+    // Codex r11 C179: the call after a list spread (value.ak, objects.ak use the form); accepted by the pinned formatter.
+    static final String SPREAD = """
+            use joust/instance
+
+            pub fn wrapped(addr, policy) {
+              [True, ..flags(addr, policy)]
+            }
+
+            fn flags(addr, policy) {
+              [instance.is_state_address_of(addr, policy, False)]
+            }
+
+            pub fn record_update(base) {
+              Thing { ..instance.unrelated(), a: 1 }
+            }
+            """;
+
+    static final String SPREAD_VALIDATOR = """
+            use joust/objects
+
+            validator spread {
+              spend(datum, redeemer, own, self) {
+                objects.wrapped(own, #"00") == []
+              }
+            }
+            """;
+
+    @Test
+    void aSurvivingPinnedMutant_reachedThroughASpread_isNotExempt() {
+        var reach = AikenReach.of(Map.of("joust/instance", INSTANCE, "joust/objects", SPREAD));
+        assertTrue(reach.reaches(List.of(SPREAD_VALIDATOR), "joust/objects", "flags"));
+        assertTrue(reach.reaches(List.of(SPREAD_VALIDATOR), "joust/instance", "is_state_address_of"));
+        assertTrue(reach.reaches(List.of(SPREAD_VALIDATOR), "joust/instance", "is_staked"));
+        var reached = new java.util.TreeSet<String>();
+        if (reach.reaches(List.of(SPREAD_VALIDATOR), "joust/instance", "is_state_address_of")) reached.add(PIN);
+        assertFalse(AikenMutationTest.pinnedM3Only(PIN, Set.of(PIN), Set.of(PIN), reached));
+        // A record update's spread base, qualified: followed too.
+        String update = "use joust/objects\n\nvalidator u {\n  spend(d, r, o, s) {\n    objects.record_update(s)\n  }\n}\n";
+        assertTrue(reach.reaches(List.of(update), "joust/instance", "unrelated"));
+        assertEquals("[True,   flags(a)]", AikenReach.spreadApart("[True, ..flags(a)]"));
+    }
+
     @Test
     void whatCannotBeResolved_isRefused() {
         // An import of a project path with no module: reachability not established.

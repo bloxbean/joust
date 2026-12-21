@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""check-processor-aiken.py's own tests (#244 r10 C170, r12 C171/C172): a synthetic JUnit inventory and reports, no Gradle.
+"""check-processor-aiken.py's own tests (#244 r10 C170, r12 C171/C172, r13 C176-C178/C180): a synthetic JUnit inventory and
+reports, no Gradle.
 
 The inventory's own regressions (qualified, inherited, factory, parameterized and nested tests, from JUnit's discovery)
 are julc-state-processor's TestInventoryTest.
@@ -22,10 +23,11 @@ spec.loader.exec_module(check)
 P = check.PACKAGE
 RECORDER = 'AikenStrictFirstReadsTest'
 OTHER = 'AikenOtherTest'
+SIZES = 'AikenCorpusSizeReport'
 SHARDS = {'mut-a': ['AikenGuildEvaluationTest', 'AikenKeysEvaluationTest', RECORDER],
           'mut-b': ['AikenKeyedEvaluationTest', 'AikenDeskEvaluationTest']}
 CLOSED_IN = {'mut-a': ['Guild', 'Keys'], 'mut-b': ['Registry', 'Desk']}
-CLASSES = check.NEED + [RECORDER, OTHER]
+CLASSES = check.NEED + [RECORDER, OTHER, SIZES]
 
 
 def methods(c):
@@ -33,12 +35,15 @@ def methods(c):
         return ['everyRecordedVector_isConsumedByAMutationRun', 'aBrokenVerdict_beside_aKill_isRecorded']
     if c == RECORDER:
         return ['aSharedRead_readsTheFirstOutputFirst', 'heirReads', 'registryReads']
+    if c == SIZES:
+        return ['sizes', 'other']
     return [f'{c[5:9].lower()}_case{i}' for i in range(3)]
 
 
-def inventory(classes=CLASSES, extra=(), refused=()):
+def inventory(classes=CLASSES, extra=(), refused=(), drop=()):
+    """drop: (class, method) pairs left out (a stale or edited inventory)."""
     tests = [{'class': f'{P}.{c}', 'method': m, 'name': m + '()', 'uniqueId': f'[engine:junit-jupiter]/[class:{P}.{c}]/[method:{m}()]'}
-             for c in classes for m in methods(c)] + list(extra)
+             for c in classes for m in methods(c) if (c, m) not in drop] + list(extra)
     return json.dumps({'tests': tests, 'refused': list(refused)})
 
 
@@ -122,7 +127,8 @@ class UnshardedCheckTest(unittest.TestCase):
         self.assertTrue(any("testcases no discovered test has: ['initializationError']" in x for x in p), p)
         self.assertTrue(any('AikenOwnedEvaluationTest: failed' in x for x in p), p)
 
-    def test_aSkip_failsARequiredOrListedClass_butNotAnother(self):
+    def test_aSkip_failsEveryClass_butTheSizeReportsOneTest(self):
+        # Codex r11 C178: a skip fails any discovered test, listed or not; only AikenCorpusSizeReport.sizes() may skip.
         names = methods('AikenGuildEvaluationTest')
         p = self.run_with(reports={'AikenGuildEvaluationTest': [(names[0] + '()', 'skipped')] + [(n + '()', '') for n in names[1:]]})
         self.assertEqual(["AikenGuildEvaluationTest: skipped ['guil_case0()']"], p)
@@ -130,9 +136,13 @@ class UnshardedCheckTest(unittest.TestCase):
         p = self.run_with(reports={RECORDER: [(rec[0] + '()', 'skipped')] + [(n + '()', '') for n in rec[1:]]})
         self.assertEqual([f"{RECORDER}: skipped ['aSharedRead_readsTheFirstOutputFirst()']"], p)
         other = methods(OTHER)
-        self.assertEqual([], self.run_with(reports={OTHER: [(other[0] + '()', 'skipped')] + [(n + '()', '') for n in other[1:]]}))
+        p = self.run_with(reports={OTHER: [(n + '()', 'skipped') for n in other]})
+        self.assertEqual([f"{OTHER}: skipped {[n + '()' for n in other]}"], p)
         p = self.run_with(reports={OTHER: [(other[0] + '()', 'failure')] + [(n + '()', '') for n in other[1:]]})
         self.assertEqual([f"{OTHER}: failed ['{other[0]}()']"], p)
+        self.assertEqual([], self.run_with(reports={SIZES: [('sizes()', 'skipped'), ('other()', '')]}))
+        p = self.run_with(reports={SIZES: [('sizes()', ''), ('other()', 'skipped')]})
+        self.assertEqual([f"{SIZES}: skipped ['other()']"], p)
 
     def test_aPartialRecorder_fails(self):
         # Codex r10 C172: a recorder cut to one method (its Heir and Registry reads gone) fails.
@@ -151,6 +161,12 @@ class UnshardedCheckTest(unittest.TestCase):
         p = self.run_with(closing=closing_for(check.VALIDATORS).replace('t.aiken.PoolValidator', 't.aiken.PoolX'))
         self.assertEqual(['the closing step did not close Pool'], p)
 
+    def test_aRequiredClass_absentFromTheInventoryAndReports_fails(self):
+        # Codex r11 C176: AikenBuildModesParityTest gone from discovery (say, made abstract) and from the reports.
+        classes = [c for c in CLASSES if c != 'AikenBuildModesParityTest']
+        p = self.run_with(reports={'AikenBuildModesParityTest': None}, inv=inventory(classes))
+        self.assertEqual(['AikenBuildModesParityTest: no test in the inventory (a required class)'], p)
+
     def test_theKindCheck_isNeeded(self):
         p = self.run_with(closing=closing_for(check.VALIDATORS, kinds=False))
         self.assertEqual(['the closing step closed validators but checked no kind point'], p)
@@ -165,7 +181,10 @@ class ShardedCheckTest(unittest.TestCase):
         ran[check.REST] = [c for c in CLASSES if c not in taken]
         return ran
 
-    def run_with(self, shards=None, ran=None, closed_in=None, drop=(), extra_dirs=(), keep=None, no_kinds=(), inv=None, invs=None):
+    def run_with(self, shards=None, ran=None, closed_in=None, drop=(), extra_dirs=(), keep=None, no_kinds=(), inv=None, invs=None,
+                 reference=None, skip=(), inventories=1):
+        """reference: the inventory discovered on the commit (default: the full one); skip: classes reported skipped;
+        inventories: how many inventory files each artifact holds."""
         shards = SHARDS if shards is None else shards
         closed_in = dict(CLOSED_IN, **{check.REST: [v for v in check.VALIDATORS if v not in sum(CLOSED_IN.values(), [])]}) \
             if closed_in is None else closed_in
@@ -178,18 +197,22 @@ class ShardedCheckTest(unittest.TestCase):
                     continue
                 d = Path(root) / 'results' / shard
                 for c in classes:
-                    cases = [(n + '()', '') for n in (keep or {}).get(c, methods(c))]
+                    cases = [(n + '()', 'skipped' if c in skip else '') for n in (keep or {}).get(c, methods(c))]
                     write(d / 'test-results' / 'test', c, cases,
                           closing_for(closed_in.get(shard, []), shard not in no_kinds) if c == check.CLOSING else '')
-                (d / 'test-inventory').mkdir(parents=True, exist_ok=True)
-                (d / 'test-inventory' / 'inventory.json').write_text((invs or {}).get(shard, inv if inv is not None else inventory()))
+                for i in range(inventories):
+                    (d / f'test-inventory{i or ""}').mkdir(parents=True, exist_ok=True)
+                    (d / f'test-inventory{i or ""}' / 'inventory.json').write_text(
+                        (invs or {}).get(shard, inv if inv is not None else inventory()))
                 dirs[shard] = str(d)
             for name in extra_dirs:
                 d = Path(root) / 'results' / name
                 (d / 'test-inventory').mkdir(parents=True)
                 (d / 'test-inventory' / 'inventory.json').write_text(inventory())
                 dirs[name] = str(d)
-            return check.check_union(root, dirs)[0]
+            ref = Path(root) / 'reference.json'
+            ref.write_text(reference if reference is not None else inventory())
+            return check.check_union(root, dirs, ref)[0]
 
     def test_aCompleteUnion_passes(self):
         self.assertEqual([], self.run_with())
@@ -245,9 +268,43 @@ class ShardedCheckTest(unittest.TestCase):
         p = self.run_with(extra_dirs=('mut-c',))
         self.assertTrue(any('no shard mut-c' in x for x in p), p)
 
+    def test_unanimouslyStaleInventories_withMatchingPartialReports_fail(self):
+        # Codex r11 C177: the three inventories edited alike (a test left out) with the reports cut to match: each shard
+        # agrees with the others, but not with the inventory discovered on the commit.
+        cut = {('AikenGuildEvaluationTest', 'guil_case2'), (RECORDER, 'heirReads'), (RECORDER, 'registryReads')}
+        stale = inventory(drop=cut)
+        p = self.run_with(inv=stale, keep={'AikenGuildEvaluationTest': ['guil_case0', 'guil_case1'],
+                                           RECORDER: ['aSharedRead_readsTheFirstOutputFirst']})
+        self.assertIn('shard mut-a: its inventory is not the reference inventory discovered on this commit', p)
+        self.assertIn(f"shard mut-a: {RECORDER}: discovered tests with no testcase in the report: ['heirReads()', 'registryReads()']", p)
+        self.assertIn("shard mut-a: AikenGuildEvaluationTest: discovered tests with no testcase in the report: ['guil_case2()']", p)
+        self.assertEqual(3, sum('not the reference inventory' in x for x in p), p)
+
+    def test_aRequiredClass_absentEverywhere_fails(self):
+        # Codex r11 C176: AikenBuildModesParityTest gone from every inventory (the reference too) and from rest's reports.
+        classes = [c for c in CLASSES if c != 'AikenBuildModesParityTest']
+        ran = self.default_ran()
+        ran[check.REST] = [c for c in ran[check.REST] if c != 'AikenBuildModesParityTest']
+        p = self.run_with(ran=ran, inv=inventory(classes), reference=inventory(classes))
+        self.assertIn('AikenBuildModesParityTest: no test in the inventory (a required class)', p)
+        self.assertIn('shard rest: AikenBuildModesParityTest: no test in the inventory (a required class)', p)
+
+    def test_unlistedRestClasses_allSkipped_fail(self):
+        # Codex r11 C178: every test of the unlisted rest classes skipped.
+        p = self.run_with(skip={OTHER, SIZES})
+        self.assertIn(f"shard rest: {OTHER}: skipped {[n + '()' for n in methods(OTHER)]}", p)
+        self.assertIn(f"shard rest: {SIZES}: skipped ['other()']", p)
+
+    def test_anArtifactWithNoInventoryOrTwo_fails(self):
+        # C180: exactly one inventory per artifact, no fallback to the checkout's.
+        p = self.run_with(inventories=0)
+        self.assertIn(f'shard mut-a: 0 inventories in', ' '.join(p))
+        p = self.run_with(inventories=2)
+        self.assertIn(f'shard rest: 2 inventories in', ' '.join(p))
+
     def test_differentInventories_fail(self):
         p = self.run_with(invs={'mut-a': inventory(extra=[{'class': f'{P}.{OTHER}', 'method': 'x', 'name': 'x()', 'uniqueId': 'x'}])})
-        self.assertTrue(any('different inventories' in x for x in p), p)
+        self.assertEqual(['shard mut-a: its inventory is not the reference inventory discovered on this commit'], p)
 
     def test_theClosingStep_missingFromAShard_fails(self):
         ran = self.default_ran()
