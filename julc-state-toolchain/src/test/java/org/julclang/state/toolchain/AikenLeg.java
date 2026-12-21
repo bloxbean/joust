@@ -317,7 +317,7 @@ final class AikenLeg {
                 // #253 C141: the record carries it, so the native pass keeps it in parity coverage but never takes it as
                 // kill evidence.
                 julcRecord.put("untranslated", true);
-                return;
+                return null;
             }
             EvalResult a = ValidatorTest.evaluate(aiken.program(), aikenContext);
             int[] t = TALLY.computeIfAbsent(contract, k -> new int[4]);
@@ -359,9 +359,10 @@ final class AikenLeg {
                 var au = consumed(a);
                 M3_BUDGETS.merge(arm, new long[]{ju.cpuSteps(), au.cpuSteps(), ju.memoryUnits(), au.memoryUnits()}, AikenLeg::eachMax);
             }
-            // A disagreement is recorded (the summary fails on it), never thrown into the test (#253 r3: an observer's
-            // throwable crosses no boundary).
+            // A disagreement is recorded (the summary fails on it) and thrown outside the processing boundary (m1d
+            // 21f90e7d, C197): nothing inside it is exempt.
             if (problem != null) MISMATCHES.add(problem);
+            return problem;
         }));
     }
 
@@ -1270,14 +1271,15 @@ final class AikenLeg {
     private static List<String> expectedUntranslated() {
         String test = "[engine:junit-jupiter]/[class:org.julclang.state.toolchain.JscV2M3cAttackTest]/[method:aCertificatePastConway_isRefused_notTakenByTheLastArm()]";
         // #234 r12 (e5f1e35c): retarget validates the whole V3 context first, so a TxCert tag past Conway's (0-10) is
-        // refused as malformed, the certificate's own script credential masked (it is the JuLC build's hash).
-        String why = " CERTIFY (certifying): not retargeted: malformed: a TxCert of another shape: ConstrData[tag=";
-        String cred = ", fields=[ConstrData[tag=1, fields=[BytesData[<hash>]]]";
+        // refused as malformed, the certificate's own script credential masked (it is the JuLC build's hash). #234 r14
+        // (87f8a8ae): the message renders the data briefly (to a bounded depth and length).
+        String why = " CERTIFY (certifying): not retargeted: malformed: a TxCert of another shape: Constr ";
+        String cred = " [Constr 1 [#<hash>]";
         var out = new ArrayList<String>();
         int i = 1;
-        for (int tag : new int[]{11, 12, 255}) out.add("StakedVault " + test + " #" + i++ + why + tag + cred + ", ConstrData[tag=1, fields=[]]]]");
+        for (int tag : new int[]{11, 12, 255}) out.add("StakedVault " + test + " #" + i++ + why + tag + cred + ", Constr 1 []]");
         i = 6;
-        for (int tag : new int[]{11, 12}) out.add("Steward " + test + " #" + i++ + why + tag + cred + "]]");
+        for (int tag : new int[]{11, 12}) out.add("Steward " + test + " #" + i++ + why + tag + cred + "]");
         return List.copyOf(out);
     }
 
@@ -1373,6 +1375,7 @@ final class AikenLeg {
         harness.observer((key, context, result) -> broken(contract, key, () -> {
             // #253 C187: as observed (built in ledger order), never reordered here
             record(contract, key, harness.program(), harness.policy(), context, result, paramsData, staked);
+            return null;
         }));
     }
 
@@ -1786,52 +1789,70 @@ final class AikenLeg {
     /** This JVM's observer processing (the M3 leg's and the native pass's observers). */
     static final Ledger OBSERVED = new Ledger();
 
-    static void broken(String contract, String key, Runnable body) {
+    static void broken(String contract, String key, java.util.function.Supplier<String> body) {
         broken(OBSERVED, contract, key, body);
     }
 
-    static void broken(Ledger ledger, String contract, String key, Runnable body) {
+    /** An unmutated run's own disagreement, thrown outside the processing boundary (m1d 21f90e7d, #234 r15 C197). */
+    static final class VerdictFailure extends AssertionError {
+        VerdictFailure(String message) {
+            super(message);
+        }
+    }
+
+    /** An observer's processing failed; thrown after the failure is counted and recorded, so the test fails with it. */
+    static final class ObserverFailure extends AssertionError {
+        ObserverFailure(Throwable cause) {
+            super("ADR-0026: the Aiken leg's observer failed (see AikenLeg.BROKEN)", cause);
+        }
+    }
+
+    /**
+     * One observation (m1d 21f90e7d, #234 r15 C196-C198), fail closed by construction: counted as started first and as
+     * completed by the very last statement of its processing ({@code body}, which returns the evaluation's disagreement or
+     * null), so a throwable from the processing, an Error included and nothing exempt, leaves it uncompleted, which makes
+     * the run unsound whatever is or is not recorded. The failure is then recorded best-effort ({@link #failed}) and the test
+     * fails with an {@link ObserverFailure} (a VirtualMachineError other than a stack overflow: the original, rethrown). The
+     * disagreement is thrown outside the boundary, as a {@link VerdictFailure}, after the observation completed (and is in
+     * {@link #MISMATCHES}).
+     */
+    static void broken(Ledger ledger, String contract, String key, java.util.function.Supplier<String> body) {
         ledger.started.incrementAndGet();
+        String difference;
         try {
-            body.run();
-            ledger.completed.incrementAndGet();
+            difference = body.get();
+            ledger.completed.incrementAndGet();   // the very last statement: all processing succeeded
         } catch (Throwable e) {
             ledger.failed.incrementAndGet();
-            report(() -> currentTest + " " + contract + " " + key, e);
+            failed(BROKEN, e, () -> currentTest + " " + contract + " " + key);
+            throw new ObserverFailure(e);
         }
+        if (difference != null) throw new VerdictFailure("ADR-0026 verdict and trace equality (four-way Aiken leg, M3): " + difference);
     }
+
+    /** The description of a failure that could not be described (its rendering failed too). */
+    static final String UNDESCRIBED = "an observer failure that could not be described";
 
     /**
-     * Records {@code e} as a broken run without ever throwing (the ledger already counts it): a description that fails is
-     * replaced by the class name, a report that fails is dropped; a VM error other than a StackOverflowError is rethrown.
+     * Records a failure's description in {@code errors}, best-effort (m1d 21f90e7d, #234 r15 C196): the ledger already
+     * counts it. Renders neither the throwable's toString nor anything unguarded: any failure while describing or
+     * recording, a stack overflow included, leaves {@link #UNDESCRIBED}. A VirtualMachineError other than a stack overflow
+     * is then rethrown, the original one.
      */
-    static void report(java.util.function.Supplier<String> where, Throwable e) {
+    static void failed(List<String> errors, Throwable e, java.util.function.Supplier<String> where) {
+        Throwable fatal = e instanceof VirtualMachineError && !(e instanceof StackOverflowError) ? e : null;
+        String x = UNDESCRIBED;
         try {
-            brokenRun(where.get(), e);
-        } catch (VirtualMachineError vm) {
-            if (!(vm instanceof StackOverflowError)) throw vm;
-        } catch (Throwable ignored) {
-            // counted by the ledger; the description is lost
+            x = where.get() + ": " + e.getClass().getName() + ": " + e.getMessage();
+        } catch (Throwable f) {
+            if (fatal == null && f instanceof VirtualMachineError && !(f instanceof StackOverflowError)) fatal = f;
         }
-    }
-
-    /** {@code e}'s description, or its class name when its toString() throws. */
-    static String describe(Throwable e) {
         try {
-            return String.valueOf(e);
-        } catch (Throwable t) {
-            return e.getClass().getName() + " (its toString() threw " + t.getClass().getName() + ")";
+            errors.add(x);
+        } catch (Throwable f) {
+            if (fatal == null && f instanceof VirtualMachineError && !(f instanceof StackOverflowError)) fatal = f;
         }
-    }
-
-    /**
-     * #253 (the coordinator's r3 note, #234's Codex): any Throwable from observer processing or from a replayed evaluation
-     * (an exception, an AssertionError, a StackOverflowError on deep data) is recorded as a broken run and never becomes a
-     * verdict, a trace or a kill; a VM error other than a StackOverflowError (out of memory) is rethrown after recording.
-     */
-    static void brokenRun(String where, Throwable e) {
-        BROKEN.add(where + ": " + describe(e));
-        if (e instanceof VirtualMachineError vm && !(vm instanceof StackOverflowError)) throw vm;
+        if (fatal instanceof VirtualMachineError vm) throw vm;
     }
 
     /** The native pass's evaluations of the stakeSelf contracts, for {@link #pinnedMutantKills}. */
@@ -1892,7 +1913,7 @@ final class AikenLeg {
                 ledger.completed.incrementAndGet();
             } catch (Throwable t) {
                 ledger.failed.incrementAndGet();   // never a kill; the caller exports no kills from an unsound ledger
-                report(() -> "pinned mutant replay " + e.at() + " " + e.contract() + " " + e.key(), t);
+                failed(BROKEN, t, () -> "pinned mutant replay " + e.at() + " " + e.contract() + " " + e.key());
             }
         }
         return killing;

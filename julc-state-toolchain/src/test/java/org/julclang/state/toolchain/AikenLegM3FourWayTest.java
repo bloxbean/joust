@@ -148,6 +148,10 @@ class AikenLegM3FourWayTest {
         assertEquals(List.of(), failures, "four-way tests with the M3 Aiken leg on");
         assertTrue(s.getTestsSucceededCount() > 0, "no four-way test ran");
         assertEquals(0, s.getTestsAbortedCount(), "four-way tests aborted (an assumption failed): " + perClass.keySet());
+        // #253 (m1d C203, from the coordinator): containers count too; a failed or aborted class or container (its tests
+        // never started) is not a run. Nothing is explained here: every failure above fails the summary.
+        assertEquals(0, s.getContainersFailedCount(), "containers failed");
+        assertEquals(0, s.getContainersAbortedCount(), "containers aborted");
         assertEquals(0, s.getTestsSkippedCount(), "four-way tests skipped");
         for (Class<?> c : CLASSES) {
             int[] t = perClass.get(c.getSimpleName());

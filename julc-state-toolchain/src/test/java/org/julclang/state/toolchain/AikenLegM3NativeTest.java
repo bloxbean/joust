@@ -134,6 +134,10 @@ class AikenLegM3NativeTest {
         assertEquals(List.of(), mismatches, "the Aiken builds' native runs disagree with the JuLC run");
         assertEquals(List.of(), failures, "the M3 tests on the Aiken builds");
         assertEquals(0, s.getTestsAbortedCount(), "tests aborted");
+        // #253 (m1d C203, from the coordinator): containers count too; a failed or aborted class or container (its tests
+        // never started) is not a run. Nothing is explained here: every failure above fails the summary.
+        assertEquals(0, s.getContainersFailedCount(), "containers failed");
+        assertEquals(0, s.getContainersAbortedCount(), "containers aborted");
         assertEquals(0, s.getTestsSkippedCount(), "tests skipped");
         assertEquals(traces ? TRACED_OVER_BOUND : Set.of(), AikenLeg.NATIVE_OVER_BOUND.keySet(), "the Aiken scripts over the reference-script bound");
         for (Class<?> c : AikenLegM3FourWayTest.CLASSES) {

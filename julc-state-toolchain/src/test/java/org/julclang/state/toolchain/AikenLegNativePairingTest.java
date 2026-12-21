@@ -173,24 +173,31 @@ class AikenLegNativePairingTest {
     }
 
     /**
-     * #253 (C143/C194, and #234's Codex on Errors): any Throwable from an observer's processing (an exception, an
-     * AssertionError, a StackOverflowError on deep data) is a broken run, recorded and never thrown into the test, where it
-     * could pass for a refusal; a VM error other than a StackOverflowError is rethrown after it is recorded.
+     * #253 (m1d 21f90e7d, #234 r15 C196-C198): any Throwable from an observer's processing (an exception, an AssertionError,
+     * a StackOverflowError on deep data), nothing exempt, leaves the observation uncompleted, is recorded and fails the test
+     * with an ObserverFailure (never taken for a refusal: the run is unsound whatever the test does with it); a VM error
+     * other than a stack overflow is rethrown, the original. A disagreement is thrown outside the boundary, after the
+     * observation completed.
      */
     @Test
-    void anObserverFailure_isABrokenRun_errorsIncluded() {
+    void anObserverFailure_leavesTheObservationUncompleted_errorsIncluded() {
         int before = AikenLeg.BROKEN.size();
         var ledger = new AikenLeg.Ledger();
-        AikenLeg.broken(ledger, "C", "MINT", () -> { throw new ArithmeticException("BigInteger out of int range"); });
-        AikenLeg.broken(ledger, "C", "MINT", () -> { throw new AssertionError("a disagreement"); });
-        AikenLeg.broken(ledger, "C", "MINT", () -> { throw new StackOverflowError(); });
+        var arithmetic = new ArithmeticException("BigInteger out of int range");
+        assertSame(arithmetic, assertThrows(AikenLeg.ObserverFailure.class, () -> AikenLeg.broken(ledger, "C", "MINT", () -> { throw arithmetic; })).getCause());
+        assertThrows(AikenLeg.ObserverFailure.class, () -> AikenLeg.broken(ledger, "C", "MINT", () -> { throw new AikenLeg.VerdictFailure("inside"); }));
+        assertThrows(AikenLeg.ObserverFailure.class, () -> AikenLeg.broken(ledger, "C", "MINT", () -> { throw new StackOverflowError(); }));
         var oom = new OutOfMemoryError("test");
         assertSame(oom, assertThrows(OutOfMemoryError.class, () -> AikenLeg.broken(ledger, "C", "MINT", () -> { throw oom; })));
-        AikenLeg.broken(ledger, "C", "MINT", () -> { });
-        assertEquals(new AikenLeg.Observations(5, 1, 4), ledger.snapshot());
+        assertEquals(new AikenLeg.Observations(4, 0, 4), ledger.snapshot());
+        AikenLeg.broken(ledger, "C", "MINT", () -> null);
+        var verdict = assertThrows(AikenLeg.VerdictFailure.class, () -> AikenLeg.broken(ledger, "C", "MINT", () -> "C MINT: the Aiken validator accepts"));
+        assertTrue(verdict.getMessage().endsWith("C MINT: the Aiken validator accepts"));
+        assertEquals(new AikenLeg.Observations(6, 2, 4), ledger.snapshot(), "a disagreement is a completed observation");
+        assertFalse(ledger.snapshot().sound());
         var added = new ArrayList<>(AikenLeg.BROKEN.subList(before, AikenLeg.BROKEN.size()));
         assertEquals(4, added.size(), added.toString());
-        assertTrue(added.get(0).contains("ArithmeticException") && added.get(1).contains("AssertionError")
+        assertTrue(added.get(0).contains("ArithmeticException: BigInteger out of int range") && added.get(1).contains("VerdictFailure")
                 && added.get(2).contains("StackOverflowError") && added.get(3).contains("OutOfMemoryError"), added.toString());
         AikenLeg.BROKEN.subList(before, AikenLeg.BROKEN.size()).clear();
     }
@@ -209,18 +216,22 @@ class AikenLegNativePairingTest {
     }
 
     /**
-     * #253 (the coordinator's fail-closed note, #234 Codex r14): a failure that cannot be described still counts: the
-     * ledger is unsound, the report falls back to the class name, and nothing is thrown into the test; the same for a
-     * replay, which then yields no kill.
+     * #253 (the coordinator's fail-closed note, #234 Codex r14/r15): a failure that cannot be described still counts: the
+     * ledger is unsound and the record is UNDESCRIBED; the same for a replay, which then yields no kill.
      */
     @Test
     void aThrowableWhoseToStringThrows_leavesTheRunUnsound_neverAKill() {
         int before = AikenLeg.BROKEN.size();
         var ledger = new AikenLeg.Ledger();
-        assertDoesNotThrow(() -> AikenLeg.broken(ledger, "C", "MINT", () -> { throw new Unprintable(); }));
+        var unprintable0 = new Unprintable();
+        assertSame(unprintable0, assertThrows(AikenLeg.ObserverFailure.class, () -> AikenLeg.broken(ledger, "C", "MINT", () -> { throw unprintable0; })).getCause());
         assertEquals(new AikenLeg.Observations(1, 0, 1), ledger.snapshot());
         assertFalse(ledger.snapshot().sound());
-        assertTrue(AikenLeg.BROKEN.get(before).contains(Unprintable.class.getName() + " (its toString() threw"), AikenLeg.BROKEN.get(before));
+        assertEquals(AikenLeg.UNDESCRIBED, AikenLeg.BROKEN.get(before));
+        // A description that overflows the stack (a where that recurses) leaves UNDESCRIBED too, and nothing escapes.
+        var list = new ArrayList<String>();
+        AikenLeg.failed(list, new IllegalStateException("x"), () -> { throw new StackOverflowError(); });
+        assertEquals(List.of(AikenLeg.UNDESCRIBED), list);
         var replay = new AikenLeg.Ledger();
         var evals = List.of(staked(0, false, List.of("a")), staked(1, false, List.of("b")));
         java.util.function.Function<AikenLeg.StakedEvaluation, AikenLeg.Outcome> unprintable = e -> {
