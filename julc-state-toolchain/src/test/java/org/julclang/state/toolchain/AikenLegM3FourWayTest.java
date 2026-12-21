@@ -43,7 +43,11 @@ import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass
 class AikenLegM3FourWayTest {
 
     /** #253 C122: the M3 calls refused by both validators before any require (I8 r22), by contract, key and how. */
-    static final Set<String> EXPECTED_BEFORE_REQUIRE = new TreeSet<>(List.of());
+    static final Set<String> EXPECTED_BEFORE_REQUIRE = new TreeSet<>(List.of(
+            // examples/token's port (an M3 class's helper legs): the JVM's require; the validator refuses untraced first (as in
+            // AikenLegFourWayTest's list), no Aiken build of Token.
+            "Token: cannot burn that much [untraced, no Aiken leg]",
+            "Token: insufficient balance [untraced, no Aiken leg]"));
 
 
     /**
@@ -167,9 +171,6 @@ class AikenLegM3FourWayTest {
         AikenLeg.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken leg m3]   rule 8 refuse-more: " + x));
         AikenLeg.RAW_I8_EXCEPTIONS.stream().sorted().forEach(x -> System.out.println("[aiken leg m3]   rule 8 I8 exception: " + x));
         AikenLeg.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken leg m3]   RULE 8 PROBLEM: " + x));
-        assertEquals(List.of(), AikenLeg.RAW_PROBLEMS.stream().sorted().toList(), "rule 8 over M3");
-        assertEquals(0, all[2], "rule 8 over M3: the Aiken validator accepts an edit the JuLC validator refuses");
-        if (AikenLeg.RAW) assertEquals(new TreeSet<>(AikenLeg.M3), new TreeSet<>(AikenLeg.M3_RAW_CONTRACTS), "rule 8 over M3: the contracts edited");
         // #253 C122 (ADR-0026 I8, #245 C85 and r22): the JVM's require key against both validators' refusals, every M3 call
         // the four-way classes and PurposeLegs make, in both builds; the calls refused before any require exactly the pinned.
         System.out.println("[aiken leg m3] I8 against the JVM: " + FourWay.JVM_KEY_CHECKS.get() + " calls refused by a require on the JVM, its"
@@ -178,6 +179,9 @@ class AikenLegM3FourWayTest {
         new TreeSet<>(FourWay.JVM_KEY_BEFORE).forEach(x -> System.out.println("[aiken leg m3]   refused before the require: " + x));
         assertEquals(EXPECTED_BEFORE_REQUIRE, new TreeSet<>(FourWay.JVM_KEY_BEFORE_IDS), "I8: the M3 calls refused before any require");
         assertTrue(FourWay.JVM_KEY_CHECKS_AIKEN.get() > 0, "I8: no JVM require key checked on the M3 Aiken validators");
+        assertEquals(List.of(), AikenLeg.RAW_PROBLEMS.stream().sorted().toList(), "rule 8 over M3");
+        assertEquals(0, all[2], "rule 8 over M3: the Aiken validator accepts an edit the JuLC validator refuses");
+        if (AikenLeg.RAW) assertEquals(new TreeSet<>(AikenLeg.M3), new TreeSet<>(AikenLeg.M3_RAW_CONTRACTS), "rule 8 over M3: the contracts edited");
         assertEquals(List.of(), failures, "four-way tests with the M3 Aiken leg on");
         assertTrue(s.getTestsSucceededCount() > 0, "no four-way test ran");
         assertEquals(0, s.getTestsAbortedCount(), "four-way tests aborted (an assumption failed): " + perClass.keySet());
