@@ -111,8 +111,9 @@ class AikenConsumerTest {
         String hash = new ObjectMapper().readTree(classes.resolve("META-INF/joust/onchain/org.julclang.state.examples.dsl.Counter2.json")
                 .toFile()).get("scriptHash").asText();
         var fixture = new ObjectMapper().readTree(Path.of(System.getProperty("joust.aiken.fixture")).toFile());
-        var hashes = fixture.has("scriptHashes") && fixture.get("scriptHashes").has("silent")
-                ? fixture.get("scriptHashes").get("silent") : fixture.get("scriptHashes");
+        // The deployable build's hashes (#230 review round 4: the default build, -t compact without check names).
+        var hashes = fixture.has("scriptHashes") && fixture.get("scriptHashes").has("default")
+                ? fixture.get("scriptHashes").get("default") : fixture.get("scriptHashes");
         assertEquals(hashes.get("Counter2").asText(), hash, "the consumer's Counter2 has the fixture's Aiken hash (D5)");
 
         BuildResult second = runner("compileJava", "--configuration-cache", "-Pjoust.aiken=tools/aiken").build();
