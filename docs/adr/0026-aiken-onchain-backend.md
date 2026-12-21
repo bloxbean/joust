@@ -455,7 +455,12 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
 `@aiken-lang/aiken` dev dependency at the pinned version, or `PATH`; F12), then `attachScripts` (D6).
 `create-joust --onchain aiken` adds the dependency and the config line. In a page or worker (the browser engine, the
 playground) there is no Aiken compiler (F12): an `aiken` build there is refused with a message (Q5); the runtime
-engine itself is unaffected, since it never compiles validators.
+engine itself is unaffected, since it never compiles validators. *(r24, M4)* The toolchain's Web Image stays free of
+every Aiken class and of process launching. The npm path uses a second, Node-only image (the Aiken toolchain engine,
+shipped in an optional package that `create-joust --onchain aiken` adds) that carries the Aiken emitter and both
+phases but still cannot launch a process: the CLI's JavaScript runs the pinned compiler between the phases, and phase
+two re-checks the project tree, the support library, the stdlib and the compiler version on the returned bytes with
+the same checks the JVM path runs. The npm playground refuses `"onchain": "aiken"`, as pages and workers do.
 
 ### D12 (r3, rewritten in r4). Decisions made during implementation
 
@@ -841,3 +846,5 @@ original, check by check, in the PR that ports it.
   `require`; a refusal before any `require` is compared Aiken against JuLC, trace list for trace list.
 - **r23** (2026-12-21; from #245 Codex r1, C83): a REDECODE check that cannot raise its key on any input becomes an
   individually named equivalent with a proof and an untraced both-refuse vector, in place of a citation.
+- **r24** (2026-12-21; M4a design): D11's npm path runs a Node-only Aiken toolchain image in an optional package; the
+  browser image stays Aiken-free; the compiler runs in the CLI between the phases; the playground refuses `aiken`.
