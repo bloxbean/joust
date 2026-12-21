@@ -111,6 +111,7 @@ final class AikenMutants {
      * r6a allows for Keys' Touch/Rename). The kind is killed alone elsewhere (Staked, Desk).
      */
     static void assertSettlePaysNothing(AikenBackendEndToEndTest.Built b, String name) throws Exception {
+        built(b, name);
         String src = Files.readString(b.project().resolve("validators/" + name + ".ak"));
         int calls = 0;
         for (int at = src.indexOf("j__settle("); at >= 0; at = src.indexOf("j__settle(", at + 1)) {
@@ -137,6 +138,19 @@ final class AikenMutants {
         synchronized (VECTORS) {
             SCOPED.computeIfAbsent(validator, k -> new TreeSet<>()).add(point);
         }
+    }
+
+    /**
+     * #244 r9: the build a mutation assertion runs on. A fixture's {@code @AfterAll} still runs when its {@code @BeforeAll}
+     * built nothing. Without the pinned compiler and with {@code joust.aiken.required} false, the assertion skips, as the
+     * evaluation tests do ({@link AikenTestSupport#aiken()} aborts). With the compiler required and missing, that call
+     * fails. With the compiler there, a missing build is a failure that names the fixture, never a NullPointerException.
+     */
+    static AikenBackendEndToEndTest.Built built(AikenBackendEndToEndTest.Built b, String contract) {
+        if (b != null) return b;
+        AikenTestSupport.aiken();
+        throw new AssertionError(contract + ": the fixture's @BeforeAll built no validator (its failure is reported with the class);"
+                + " the mutation assertions cannot run");
     }
 
     /** The validators whose closing step has run. */
@@ -344,6 +358,7 @@ final class AikenMutants {
      */
     static List<String> survivors(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors,
                                   java.util.function.Predicate<String> scope, String... others) throws Exception {
+        built(b, contract);
         assertTrue(!vectors.isEmpty(), contract + ": no vectors were recorded");
         var sources = new ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
         for (String o : others) {
@@ -542,6 +557,7 @@ final class AikenMutants {
      */
     static void assertGroup(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors,
                             Set<String> points, List<Edit> edits, String... others) throws Exception {
+        built(b, contract);
         var sources = new ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
         for (String o : others) {
             String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
@@ -638,6 +654,7 @@ final class AikenMutants {
      */
     static void assertMaskPair(AikenBackendEndToEndTest.Built b, String contract, boolean traces, String point, String libPath,
                                java.util.function.UnaryOperator<String> library, List<Vector> vectors, String... others) throws Exception {
+        built(b, contract);
         var sources = new ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
         for (String o : others) {
             String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
@@ -676,6 +693,7 @@ final class AikenMutants {
      */
     static List<List<String>> assertRedecode(AikenBackendEndToEndTest.Built b, String contract, boolean traces, String point, Vector vector,
                                              String... others) throws Exception {
+        built(b, contract);
         var sources = new ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
         for (String o : others) {
             String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
@@ -745,6 +763,7 @@ final class AikenMutants {
      */
     static void assertKilled(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors, Set<String> ids,
                              String... others) throws Exception {
+        built(b, contract);
         var sources = new ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
         for (String o : others) {
             String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
@@ -839,6 +858,7 @@ final class AikenMutants {
      */
     static void assertKinds(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors,
                             Map<String, Set<String>> exempt, List<Vector> tagged, String... others) throws Exception {
+        built(b, contract);
         var sources = new ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
         for (String o : others) {
             String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
@@ -960,6 +980,7 @@ final class AikenMutants {
      */
     static void assertNoSurvivor(AikenBackendEndToEndTest.Built b, String contract, boolean traces, List<Vector> vectors,
                                  java.util.function.Predicate<String> scope, Set<String> equivalent, String... others) throws Exception {
+        built(b, contract);
         java.util.function.Predicate<String> notKind = p -> !p.startsWith("kind:");
         var s = survivors(b, contract, traces, vectors, notKind.and(scope), others);
         System.out.println("D10 " + contract + " survivors (" + s.size() + "):\n  " + String.join("\n  ", s));

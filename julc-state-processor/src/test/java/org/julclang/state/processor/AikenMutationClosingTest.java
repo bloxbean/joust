@@ -40,6 +40,9 @@ class AikenMutationClosingTest {
     @Order(1)
     @org.junit.jupiter.api.Timeout(value = 60, unit = java.util.concurrent.TimeUnit.MINUTES)
     void everyRecordedVector_isConsumedByAMutationRun() throws Exception {
+        // #244 r9: without the pinned compiler (not required) no mutation run ran: the closing step skips, as they did;
+        // required and missing, this fails.
+        AikenTestSupport.aiken();
         // #244 r8 C102: from here on, no validator takes its first mutation run (it would never be closed).
         AikenMutants.closingBegins();
         var failures = new java.util.ArrayList<String>();

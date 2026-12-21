@@ -247,6 +247,9 @@ final class AikenRawContextGate {
             String name = context.getRequiredTestClass().getName();
             int[] t = TALLY.get(name);
             if (t == null || t[0] == 0) {
+                // #244 r9: without the pinned compiler (not required) the class's tests skipped, and so does this check
+                // (AikenTestSupport.aiken() aborts); required and missing, that call fails. With the compiler, a failure.
+                AikenTestSupport.aiken();
                 throw new AssertionError(name + ": no arm reached the raw-context gate (ADR-0026 D10 rule 8)");
             }
             System.out.println("[aiken raw] " + name.replaceAll(".*\\.", "") + ": " + t[1] + " edited contexts over " + t[0]
