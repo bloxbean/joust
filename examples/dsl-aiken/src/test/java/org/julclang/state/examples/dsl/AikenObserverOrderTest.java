@@ -237,4 +237,173 @@ class AikenObserverOrderTest {
             OverflowingScenario.armed = false;
         }
     }
+
+    /** A throwable whose description fails: {@code toString} and {@code getMessage} throw {@code thrown} (Codex r14 C196). */
+    static final class Undescribable extends AssertionError {
+        final java.util.function.Supplier<RuntimeException> thrown;
+        final Error error;
+
+        Undescribable(java.util.function.Supplier<RuntimeException> thrown, Error error) {
+            this.thrown = thrown;
+            this.error = error;
+        }
+
+        @Override
+        public String getMessage() {
+            if (error != null) throw error;
+            throw thrown.get();
+        }
+
+        @Override
+        public String toString() {
+            return getMessage();
+        }
+    }
+
+    /** A VirtualMachineError whose description fails too. */
+    static final class UndescribableVm extends InternalError {
+        @Override
+        public String getMessage() {
+            throw new IllegalStateException("toString fails");
+        }
+
+        @Override
+        public String toString() {
+            return getMessage();
+        }
+    }
+
+    /**
+     * Runs Counter2's increment in a mutation sink, adds an earlier disagreement to it (the Aiken leg accepting what JuLC
+     * refuses), then evaluates the same context with {@code injected} thrown inside the observer's processing.
+     */
+    static AikenLegs.Sink afterADisagreement(Throwable injected, Class<? extends Throwable> escapes) {
+        var sink = new AikenLegs.Sink();
+        AikenLegs.MUTANT.set(new AikenLegs.Mutant("(no mutant: the observer regression)", null, sink));
+        try {
+            StateHarness<Counter2.State> h = AikenLegs.of(Counter2Client.SPEC);
+            var s = new Counter2.State(BigInteger.valueOf(4), OWNER);
+            var live = h.live(s, BigInteger.valueOf(3_000_000));
+            h.evaluate(h.act(live, new Counter2Validator.Increment(BigInteger.valueOf(5)), Counter2.increment(s, BigInteger.valueOf(5)), null, null));
+            AikenLegs.Run base = sink.runs().get(0);
+            assertTrue(sink.complete() && !sink.uncompared(), "the run so far is evidence");
+            sink.runs().add(new AikenLegs.Run(base.contract(), base.key(), base.call(), true, false, null, null, 0, 0, 0, 0,
+                    base.context(), base.source(), base.seq() + 1));
+            AikenLegs.FAULT.set(() -> {
+                if (injected instanceof Error e) throw e;
+                throw (RuntimeException) injected;
+            });
+            try {
+                if (escapes == null) {
+                    assertDoesNotThrow(() -> h.evaluateContext(base.key(), base.context()), "escaped the observer");
+                } else {
+                    Throwable t = assertThrows(escapes, () -> h.evaluateContext(base.key(), base.context()));
+                    assertSame(injected, t, "the original VirtualMachineError, rethrown");
+                }
+            } finally {
+                AikenLegs.FAULT.remove();
+            }
+            assertFalse(sink.complete(), "the failed observation never completed");
+            assertEquals(sink.started().get() - 1, sink.completed().get());
+            assertTrue(sink.uncompared(), "never compared, never a kill, whatever its verdicts");
+            return sink;
+        } finally {
+            AikenLegs.MUTANT.remove();
+        }
+    }
+
+    /**
+     * #234 r15 (Codex r14 C196, C197): an observation's failure breaks the run by construction (started, never completed),
+     * whatever happens while it is described or recorded: a throwable whose toString and getMessage throw, the same as a
+     * VirtualMachineError (rethrown, the original, the run broken first), a stack overflow while describing it, and the
+     * verdict exception itself thrown inside a mutation run's processing (no exemption). Rule 8's deferred edits likewise.
+     */
+    @Test
+    void anObservationThatFails_breaksTheRun_evenWhenItsFailureCannotBeDescribed() {
+        var sink = afterADisagreement(new Undescribable(() -> new IllegalStateException("toString fails"), null), null);
+        assertEquals(List.of(AikenLegs.UNDESCRIBED), sink.observerErrors());
+        sink = afterADisagreement(new Undescribable(null, new StackOverflowError("while describing")), null);
+        assertEquals(List.of(AikenLegs.UNDESCRIBED), sink.observerErrors());
+        sink = afterADisagreement(new UndescribableVm(), UndescribableVm.class);
+        assertEquals(List.of(AikenLegs.UNDESCRIBED), sink.observerErrors());
+        sink = afterADisagreement(new AikenLegs.VerdictFailure("injected inside a mutation run"), null);
+        assertEquals(1, sink.observerErrors().size());
+        assertTrue(sink.observerErrors().get(0).contains("injected inside a mutation run"), sink.observerErrors().get(0));
+
+        // Rule 8's deferred edits: a failure there, undescribable, leaves its observation uncompleted.
+        var raw = new AikenLegs.Sink();
+        raw.rawPending().add(() -> { throw new Undescribable(() -> new IllegalStateException("toString fails"), null); });
+        raw.rawPending().add(() -> { });
+        raw.runRaw();
+        assertEquals(2, raw.started().get());
+        assertEquals(1, raw.completed().get());
+        assertTrue(raw.uncompared());
+        var vm = new AikenLegs.Sink();
+        var fatal = new UndescribableVm();
+        vm.rawPending().add(() -> { throw fatal; });
+        assertSame(fatal, assertThrows(UndescribableVm.class, vm::runRaw));
+        assertFalse(vm.complete());
+    }
+
+    /**
+     * #234 r15 (Codex r14 C198): a run is evidence only when every observation completed, nothing is untranslated or
+     * failed, and no scenario failed; kill() decides it once, before exporting anything.
+     */
+    @Test
+    void aRunIsEvidence_onlyComplete_andWithoutAScenarioFailure() {
+        var sink = new AikenLegs.Sink();
+        sink.started().incrementAndGet();
+        sink.completed().incrementAndGet();
+        assertTrue(AikenMutationTest.evidence(sink, new Scenarios.Result(1, List.of(), List.of())));
+        assertTrue(AikenMutationTest.evidence(sink, new Scenarios.Result(1, List.of(), List.of("explained by its own verdict difference"))));
+        assertFalse(AikenMutationTest.evidence(sink, new Scenarios.Result(1, List.of("a StackOverflowError while reporting"), List.of())));
+        sink.started().incrementAndGet();
+        assertFalse(AikenMutationTest.evidence(sink, new Scenarios.Result(1, List.of(), List.of())), "an observation never completed");
+    }
+
+    /**
+     * #234 r15 (Codex r14 C199): a 100,000-level opaque inline datum through rule 8 in a mutation run (the mutant: the
+     * unmutated Aiken script) is compared, edit by edit, without a stack overflow: the raw cache never keys a context that
+     * deep (evaluated uncached), and the run stays complete with no disagreement: neither a kill nor a broken run.
+     */
+    @Test
+    void aDeepOpaqueDatum_throughRule8_isCompared_neverAKill() {
+        AikenLegs.Run base;
+        var first = new AikenLegs.Sink();
+        AikenLegs.MUTANT.set(new AikenLegs.Mutant("(no mutant: the observer regression)", null, first));
+        try {
+            StateHarness<Counter2.State> h = AikenLegs.of(Counter2Client.SPEC);
+            var s = new Counter2.State(BigInteger.valueOf(4), OWNER);
+            var live = h.live(s, BigInteger.valueOf(3_000_000));
+            h.evaluate(h.act(live, new Counter2Validator.Increment(BigInteger.valueOf(5)), Counter2.increment(s, BigInteger.valueOf(5)), null, null));
+            base = first.runs().get(0);
+        } finally {
+            AikenLegs.MUTANT.remove();
+        }
+        PlutusData deep = PlutusData.integer(7);
+        for (int i = 0; i < 100_000; i++) deep = new PlutusData.ConstrData(0, List.of(deep));
+        PlutusData ctx = withInlineDatum(base.context(), deep);
+
+        var sink = new AikenLegs.Sink();
+        AikenLegs.MUTANT.set(new AikenLegs.Mutant("Counter2", Counter2Client.SPEC.scriptCborHex(), sink));
+        long uncached = AikenLegs.RAW_UNCACHED.get();
+        try {
+            StateHarness<Counter2.State> h = AikenLegs.of(Counter2Client.SPEC);
+            h.evaluateContext(base.key(), ctx);
+            assertEquals(1, sink.runs().size());
+            assertTrue(sink.runs().get(0).aiken() && sink.runs().get(0).julc(), "accepted on both legs");
+            assertEquals(1, sink.rawPending().size(), "rule 8 takes it as its arm's first accepted context");
+            sink.runRaw();
+        } finally {
+            AikenLegs.MUTANT.remove();
+        }
+        assertEquals(List.of(), sink.observerErrors());
+        assertTrue(sink.complete(), sink.started() + " started, " + sink.completed() + " completed");
+        assertFalse(sink.uncompared());
+        long raw = sink.runs().stream().filter(r -> r.key().startsWith("raw ")).count();
+        assertTrue(raw > 10, raw + " edits compared");
+        assertTrue(sink.runs().stream().allMatch(AikenLegs.Run::agree), "no disagreement: never a kill");
+        assertTrue(sink.verdicts().isEmpty(), sink.verdicts().toString());
+        assertTrue(AikenLegs.RAW_UNCACHED.get() - uncached >= raw, "every edit evaluated uncached");
+    }
 }

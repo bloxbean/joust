@@ -706,9 +706,10 @@ class ScriptContextsTest {
     /**
      * #234 r14: a deep but valid opaque payload (100,000 levels: as the redeemer, a redeemer map value, a datum map value, an
      * inline datum and the spending datum) stays opaque: never walked, the context retargeted with the very payloads kept;
-     * deep data at a checked position (a certificate's credential, a signatory, a value's quantity) is refused as malformed,
-     * and deep data where V3 leaves it arbitrary outside the opaque positions (a parameter change's parameters) is refused as
-     * too deep; neither ever overflows the stack.
+     * deep data at a checked position (a certificate's credential, a signatory, a value's tokens) is refused as too deep
+     * (r15 C201: depth before the structural diagnostic, which shallow malformed data keeps), and so is deep data where V3
+     * leaves it arbitrary outside the opaque positions (a parameter change's parameters); the residual search is iterative
+     * (C200); nothing ever overflows the stack.
      */
     @Test
     void retarget_deepData_opaqueIsKept_checkedIsRefused_neverAStackOverflow() {
@@ -729,11 +730,30 @@ class ScriptContextsTest {
         PlutusData deepCtx = ctx;
         assertDoesNotThrow(() -> ScriptContexts.valuesInLedgerOrder(deepCtx), "the values' order read without walking the payloads");
 
+        // #234 r15 C201: at a checked position, excessive depth takes precedence over the structural diagnostic, and shallow
+        // malformed data keeps it.
         PlutusData deepList = new PlutusData.ListData(List.of(nested(100_000, i(0))));
-        refused(set(base, List.of(new Step('f', 0, false), new Step('f', 5, false), new Step('i', 0, false), new Step('f', 0, false)), deep),
-                "a certificate's credential 100,000 levels deep");
-        refused(set(base, List.of(new Step('f', 0, false), new Step('f', 8, false), new Step('i', 0, false)), deepList), "a deep signatory");
-        refused(set(base, List.of(new Step('f', 0, false), new Step('f', 4, false), new Step('v', 0, false)), deep), "a deep mint policy's tokens");
+        List<Step> credential = List.of(new Step('f', 0, false), new Step('f', 5, false), new Step('i', 0, false), new Step('f', 0, false));
+        List<Step> signatory = List.of(new Step('f', 0, false), new Step('f', 8, false), new Step('i', 0, false));
+        List<Step> tokens = List.of(new Step('f', 0, false), new Step('f', 4, false), new Step('v', 0, false));
+        for (var c : List.of(java.util.Map.entry(credential, deep), java.util.Map.entry(signatory, deepList), java.util.Map.entry(tokens, deep))) {
+            var e = assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(set(base, c.getKey(), c.getValue()), A, B));
+            assertTrue(e.getMessage().startsWith("not retargeted: too deep"), c.getKey() + ": " + e.getMessage());
+            var shallow = assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(set(base, c.getKey(), nested(3, i(0))), A, B));
+            assertTrue(shallow.getMessage().startsWith("not retargeted: malformed"), c.getKey() + ": " + shallow.getMessage());
+        }
+        // The cut is positional, never by identity: the very object of an opaque payload, deep, at a checked position too.
+        var shared = assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(set(deepCtx, credential, deep), A, B));
+        assertTrue(shared.getMessage().startsWith("not retargeted: too deep"), shared.getMessage());
+        // A deep opaque payload around which the shape is not V3's is measured whole: refused as too deep, never walked.
+        PlutusData badOutput = c(0, c(0, script(OTHER), NONE), map(b(new byte[0]), map(b(new byte[0]), i(5))), c(2, deep));   // 3 fields
+        var bad = assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(set(base, List.of(new Step('f', 0, false),
+                new Step('f', 2, false), new Step('i', 2, false)), badOutput), A, B));
+        assertTrue(bad.getMessage().startsWith("not retargeted: too deep"), bad.getMessage());
+        // #234 r15 C200: the residual search is iterative.
+        assertEquals("" + ".0".repeat(100_000), ScriptContexts.where(deep, A, ""));
+        assertTrue(ScriptContexts.mentions(deep, A));
+        assertFalse(ScriptContexts.mentions(deep, B));
         // A parameter change's parameters (field 1 of GovernanceAction 0): arbitrary data, residual-checked, so bounded.
         List<Step> params = List.of(new Step('f', 0, false), new Step('f', 13, false), new Step('i', 0, false), new Step('f', 2, false), new Step('f', 1, false));
         assertDoesNotThrow(() -> ScriptContexts.retarget(set(base, params, nested(ScriptContexts.MAX_DEPTH - 20, i(0))), A, B), "within the bound");

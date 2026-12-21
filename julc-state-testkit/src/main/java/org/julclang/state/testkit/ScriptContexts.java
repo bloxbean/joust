@@ -148,19 +148,57 @@ public final class ScriptContexts {
      * PlutusV3 ScriptContext: every constructor's tag and exact arity, every field's type, outside {@link #OPAQUE}.
      */
     public static void validate(PlutusData scriptContext) {
+        // #234 r14, r15 (C201): first, how deep the data outside the opaque positions nests, measured without recursion, so
+        // excessive depth takes precedence over any structural diagnostic of the data it nests. The opaque payloads are cut
+        // out by position (where the shape around them is a V3 one; elsewhere nothing is cut and all is measured), never
+        // walked, however deep. The typed shapes are shallow (~12 levels), so only data a V3 context leaves arbitrary
+        // outside the opaque positions (a parameter change's parameters) or data malformed by nesting can be this deep.
+        // Every later walk (the shape checks, renaming, the redeemer keys' encodings, the residual check) visits bounded data.
+        if (depth(opaqueOutLoose(scriptContext), MAX_DEPTH) > MAX_DEPTH) {
+            throw new IllegalArgumentException("not retargeted: too deep: the data outside the opaque positions nests deeper than "
+                    + MAX_DEPTH + " levels");
+        }
         ConstrData sc = con(scriptContext, "a ScriptContext", 0, 3);
         txInfoShape(sc.fields().get(0));
         // field 1: the redeemer, opaque
         scriptInfoShape(sc.fields().get(2));
-        // #234 r14: what the later walks visit (renaming, the redeemer keys' encodings, the residual check) nests no deeper
-        // than MAX_DEPTH, measured without recursion. The typed shapes are shallow; only the data a V3 context leaves
-        // arbitrary outside the opaque positions (a parameter change's parameters) can be deep. The opaque payloads are
-        // replaced before the measure and never walked, however deep.
-        int depth = depth(opaqueOut(sc), MAX_DEPTH);
-        if (depth > MAX_DEPTH) {
-            throw new IllegalArgumentException("not retargeted: too deep: the data outside the opaque positions nests deeper than "
-                    + MAX_DEPTH + " levels");
+    }
+
+    /**
+     * {@link #opaqueOut} for data not yet validated: each opaque position replaced by a leaf where the shape around it is the
+     * V3 one, everything else kept as it is (positionally, never by identity: the same object elsewhere is measured).
+     */
+    static PlutusData opaqueOutLoose(PlutusData scriptContext) {
+        if (!(scriptContext instanceof ConstrData sc) || sc.fields().size() != 3) return scriptContext;
+        PlutusData info = sc.fields().get(0);
+        if (info instanceof ConstrData ti && ti.fields().size() == 16) {
+            var f = new ArrayList<>(ti.fields());
+            for (int i : new int[]{0, 1}) {
+                if (f.get(i) instanceof ListData l) {
+                    f.set(i, new ListData(l.items().stream().map(in -> in instanceof ConstrData c && c.fields().size() == 2
+                            ? new ConstrData(c.constructorTag(), List.of(c.fields().get(0), datumOutLoose(c.fields().get(1)))) : in).toList()));
+                }
+            }
+            if (f.get(2) instanceof ListData l) f.set(2, new ListData(l.items().stream().map(ScriptContexts::datumOutLoose).toList()));
+            for (int i : new int[]{9, 10}) {
+                if (f.get(i) instanceof MapData m) f.set(i, new MapData(m.entries().stream().map(e -> new Pair(e.key(), HIDDEN)).toList()));
+            }
+            info = new ConstrData(ti.constructorTag(), f);
         }
+        PlutusData si = sc.fields().get(2);
+        if (si instanceof ConstrData c && c.constructorTag().equals(java.math.BigInteger.ONE) && c.fields().size() == 2
+                && c.fields().get(1) instanceof ConstrData m && m.constructorTag().signum() == 0 && m.fields().size() == 1) {
+            si = new ConstrData(c.constructorTag(), List.of(c.fields().get(0), new ConstrData(m.constructorTag(), List.of(HIDDEN))));
+        }
+        return new ConstrData(sc.constructorTag(), List.of(info, HIDDEN, si));
+    }
+
+    private static PlutusData datumOutLoose(PlutusData txOut) {
+        if (!(txOut instanceof ConstrData o) || o.fields().size() != 4) return txOut;
+        if (!(o.fields().get(2) instanceof ConstrData d) || !d.constructorTag().equals(java.math.BigInteger.TWO) || d.fields().size() != 1) return txOut;
+        var f = new ArrayList<>(o.fields());
+        f.set(2, new ConstrData(d.constructorTag(), List.of(HIDDEN)));
+        return new ConstrData(o.constructorTag(), f);
     }
 
     /** The deepest nesting {@link #validate} lets the walks visit outside the opaque positions (a V3 context's typed part is ~12). */
@@ -170,7 +208,7 @@ public final class ScriptContexts {
      * {@code d}'s nesting depth (a leaf is 1), or {@code limit + 1} as soon as it is deeper than {@code limit}: an explicit
      * stack, so no data is too deep to measure.
      */
-    static int depth(PlutusData d, int limit) {
+    public static int depth(PlutusData d, int limit) {
         var stack = new java.util.ArrayDeque<Object[]>();
         stack.push(new Object[]{d, 1});
         int max = 0;
@@ -578,37 +616,39 @@ public final class ScriptContexts {
         return new MapData(entries);
     }
 
-    /** The path of the first place {@code d} holds the bytes {@code h} ({@code .i} a field, {@code [i]} an item, {@code {i}} an entry), or null. */
+    /**
+     * The path of the first place {@code d} holds the bytes {@code h} ({@code .i} a field, {@code [i]} an item, {@code {i}} an
+     * entry), in depth-first order, or null. #234 r15 C200: an explicit stack, so no data is too deep to search.
+     */
     static String where(PlutusData d, byte[] h, String path) {
-        switch (d) {
-            case BytesData b -> { return Arrays.equals(b.value(), h) ? path : null; }
-            case ConstrData c -> {
-                for (int i = 0; i < c.fields().size(); i++) {
-                    String w = where(c.fields().get(i), h, path + "." + i);
-                    if (w != null) return w;
+        var stack = new java.util.ArrayDeque<Object[]>();
+        stack.push(new Object[]{d, path});
+        while (!stack.isEmpty()) {
+            Object[] top = stack.pop();
+            String at = (String) top[1];
+            switch ((PlutusData) top[0]) {
+                case BytesData b -> {
+                    if (Arrays.equals(b.value(), h)) return at;
                 }
-                return null;
-            }
-            case ListData l -> {
-                for (int i = 0; i < l.items().size(); i++) {
-                    String w = where(l.items().get(i), h, path + "[" + i + "]");
-                    if (w != null) return w;
+                case ConstrData c -> {
+                    for (int i = c.fields().size() - 1; i >= 0; i--) stack.push(new Object[]{c.fields().get(i), at + "." + i});
                 }
-                return null;
-            }
-            case MapData m -> {
-                for (int i = 0; i < m.entries().size(); i++) {
-                    String w = where(m.entries().get(i).key(), h, path + "{" + i + "}.key");
-                    if (w == null) w = where(m.entries().get(i).value(), h, path + "{" + i + "}.value");
-                    if (w != null) return w;
+                case ListData l -> {
+                    for (int i = l.items().size() - 1; i >= 0; i--) stack.push(new Object[]{l.items().get(i), at + "[" + i + "]"});
                 }
-                return null;
+                case MapData m -> {
+                    for (int i = m.entries().size() - 1; i >= 0; i--) {
+                        stack.push(new Object[]{m.entries().get(i).value(), at + "{" + i + "}.value"});
+                        stack.push(new Object[]{m.entries().get(i).key(), at + "{" + i + "}.key"});
+                    }
+                }
+                default -> { }
             }
-            default -> { return null; }
         }
+        return null;
     }
 
-    /** Whether {@code d} holds the bytes {@code h} anywhere. */
+    /** Whether {@code d} holds the bytes {@code h} anywhere (iterative, as {@link #where}). */
     static boolean mentions(PlutusData d, byte[] h) {
         return where(d, h, "") != null;
     }
