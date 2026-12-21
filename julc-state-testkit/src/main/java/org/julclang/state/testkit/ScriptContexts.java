@@ -41,7 +41,13 @@ public final class ScriptContexts {
     /** {@code scriptContext} for the script whose hash is {@code to} instead of {@code from} (typed positions only). */
     public static PlutusData retarget(PlutusData scriptContext, byte[] from, byte[] to) {
         ConstrData sc = constr(scriptContext, 0, 3, "ScriptContext");
-        return new ConstrData(0, List.of(txInfo(sc.fields().get(0), from, to), sc.fields().get(1), scriptInfo(sc.fields().get(2), from, to)));
+        if (Arrays.equals(from, to)) return scriptContext;   // the identity (#234 review C24): nothing is renamed, nothing is left over
+        try {
+            return new ConstrData(0, List.of(txInfo(sc.fields().get(0), from, to), sc.fields().get(1), scriptInfo(sc.fields().get(2), from, to)));
+        } catch (ClassCastException | IndexOutOfBoundsException malformed) {
+            // #253 C132: a shape no position expects is refused as untranslatable, never passed on half-renamed.
+            throw new IllegalArgumentException("not retargeted: a malformed position (" + malformed.getMessage() + ")", malformed);
+        }
     }
 
     /** {@code scriptContext} with every value (outputs, resolved inputs, reference inputs, mint) in ledger order. */
@@ -92,126 +98,131 @@ public final class ScriptContexts {
         return new ConstrData(0, List.of(credential(a.fields().get(0), from, to), maybe(a.fields().get(1), s -> staking(s, from, to))));
     }
 
+    /**
+     * A staking credential: a StakingHash (0) of a credential is renamed there ({@link #credential}), every other field kept;
+     * a pointer (1) or another constructor is not renamed (#253 C132: naming the script there, it is refused).
+     */
     private static PlutusData staking(PlutusData d, byte[] from, byte[] to) {
-        ConstrData s = (ConstrData) d;
-        return s.tag() == 0 ? new ConstrData(0, List.of(credential(s.fields().get(0), from, to))) : s;   // StakingHash; a pointer has no hash
+        PlutusData r = d instanceof ConstrData s && s.tag() == 0 ? at(d, 0, c -> credential(c, from, to)) : d;
+        return residual(r, from, "a staking credential");
     }
 
     /**
      * A credential holding {@code from} becomes one holding {@code to}, under the same constructor (#253 V601: decided by
      * position: a key credential, 0, holding the script's hash is a vector's "own hash under the wrong constructor", and
-     * stays that for the other script).
+     * stays that for the other script). #253 C132: only field 0 is rewritten, every other field kept (never rebuilt from
+     * field 0); another constructor, or the hash anywhere else in it, is refused.
      */
     private static PlutusData credential(PlutusData d, byte[] from, byte[] to) {
-        ConstrData c = (ConstrData) d;
-        return c.tag() == 0 || c.tag() == 1 ? new ConstrData(c.tag(), List.of(hash(c.fields().get(0), from, to))) : c;
+        PlutusData r = d instanceof ConstrData c && (c.tag() == 0 || c.tag() == 1) ? at(d, 0, h -> hash(h, from, to)) : d;
+        return residual(r, from, "a credential");
     }
 
     /**
      * A script purpose (the redeemer map's keys): minting (0) a policy, rewarding (2) a credential; M3c: certifying (3) a
-     * certificate, voting (4) as a voter, proposing (5) a proposal procedure (the index stays).
+     * certificate, voting (4) as a voter, proposing (5) a proposal procedure (the index stays). #253 C132: each rewritten at
+     * its field, every other field kept; the hash left anywhere else refuses.
      */
     private static PlutusData purpose(PlutusData d, byte[] from, byte[] to) {
-        ConstrData p = (ConstrData) d;
-        return switch (p.tag()) {
-            case 0 -> new ConstrData(0, List.of(hash(p.fields().get(0), from, to)));
-            case 2 -> new ConstrData(2, List.of(credential(p.fields().get(0), from, to)));
+        if (!(d instanceof ConstrData p)) return residual(d, from, "a purpose");
+        PlutusData r = switch (p.tag()) {
+            case 0 -> at(p, 0, h -> hash(h, from, to));
+            case 2 -> at(p, 0, c -> credential(c, from, to));
             case 1 -> p;   // spending names an input
-            case 3 -> new ConstrData(3, List.of(p.fields().get(0), cert(p.fields().get(1), from, to)));
-            case 4 -> new ConstrData(4, List.of(voter(p.fields().get(0), from, to)));
-            case 5 -> new ConstrData(5, List.of(p.fields().get(0), proposal(p.fields().get(1), from, to)));
+            case 3 -> at(p, 1, c -> cert(c, from, to));
+            case 4 -> at(p, 0, v -> voter(v, from, to));
+            case 5 -> at(p, 1, x -> proposal(x, from, to));
             default -> unsupported(p, from, "a purpose of another kind");
         };
+        return residual(r, from, "a purpose");
     }
 
     /** The script info: as a purpose ({@link #purpose}), but spending (1) also carries the datum, which stays. */
     private static PlutusData scriptInfo(PlutusData d, byte[] from, byte[] to) {
-        ConstrData p = (ConstrData) d;
-        return p.tag() == 1 ? p : purpose(p, from, to);
+        return d instanceof ConstrData p && p.tag() == 1 ? p : purpose(d, from, to);
     }
 
     /**
      * A certificate (V3 TxCert): the staking credential of a (de)registration or delegation (0-3), the DRep credential of
      * a DRep's certificates (4-6), both committee credentials (9, 10), and a delegatee's DRep (2, 3). Pool certificates
-     * (7, 8) name key hashes.
+     * (7, 8) name key hashes. Every other field is kept.
      */
     private static PlutusData cert(PlutusData d, byte[] from, byte[] to) {
-        ConstrData c = (ConstrData) d;
-        var f = new ArrayList<>(c.fields());
-        switch (c.tag()) {
-            case 0, 1, 4, 5, 6, 10 -> f.set(0, credential(f.get(0), from, to));
-            case 2, 3 -> {
-                f.set(0, credential(f.get(0), from, to));
-                f.set(1, delegatee(f.get(1), from, to));
-            }
-            case 9 -> {
-                f.set(0, credential(f.get(0), from, to));
-                f.set(1, credential(f.get(1), from, to));
-            }
-            default -> { }
-        }
+        if (!(d instanceof ConstrData c)) return residual(d, from, "a certificate");
+        PlutusData r = switch (c.tag()) {
+            case 0, 1, 4, 5, 6, 10 -> at(c, 0, x -> credential(x, from, to));
+            case 2, 3 -> at(at(c, 0, x -> credential(x, from, to)), 1, x -> delegatee(x, from, to));
+            case 9 -> at(at(c, 0, x -> credential(x, from, to)), 1, x -> credential(x, from, to));
+            default -> c;
+        };
         // #253 V605: a pool certificate's key hashes (7, 8), a pool delegatee and another kind are not renamed: naming the
         // script there, the certificate is refused.
-        return residual(new ConstrData(c.tag(), f), from, "a certificate");
+        return residual(r, from, "a certificate");
     }
 
     /** A delegatee: stake (0) to a pool, vote (1) to a DRep, both (2). */
     private static PlutusData delegatee(PlutusData d, byte[] from, byte[] to) {
-        ConstrData c = (ConstrData) d;
+        if (!(d instanceof ConstrData c)) return d;
         return switch (c.tag()) {
-            case 1 -> new ConstrData(1, List.of(drep(c.fields().get(0), from, to)));
-            case 2 -> new ConstrData(2, List.of(c.fields().get(0), drep(c.fields().get(1), from, to)));
+            case 1 -> at(c, 0, x -> drep(x, from, to));
+            case 2 -> at(c, 1, x -> drep(x, from, to));
             default -> c;
         };
     }
 
     /** A DRep: a credential (0), or always abstain (1) or no confidence (2). */
     private static PlutusData drep(PlutusData d, byte[] from, byte[] to) {
-        ConstrData c = (ConstrData) d;
-        return c.tag() == 0 ? new ConstrData(0, List.of(credential(c.fields().get(0), from, to))) : c;
+        return d instanceof ConstrData c && c.tag() == 0 ? at(c, 0, x -> credential(x, from, to)) : d;
     }
 
     /** A voter: a committee member (0) or a DRep (1) by credential; a stake pool (2) by key hash. */
     private static PlutusData voter(PlutusData d, byte[] from, byte[] to) {
-        ConstrData c = (ConstrData) d;
-        return residual(c.tag() == 0 || c.tag() == 1 ? new ConstrData(c.tag(), List.of(credential(c.fields().get(0), from, to))) : c,
-                from, "a voter");
+        PlutusData r = d instanceof ConstrData c && (c.tag() == 0 || c.tag() == 1) ? at(c, 0, x -> credential(x, from, to)) : d;
+        return residual(r, from, "a voter");
     }
 
     /**
      * A proposal procedure (deposit, return credential, governance action): the return credential, and the action's
      * guardrail script hash (a parameter change, 0, or a treasury withdrawal, 2, whose withdrawal credentials too), and a
-     * committee update's (4) removed and added members' credentials.
+     * committee update's (4) removed and added members' credentials. Every other field is kept.
      */
     private static PlutusData proposal(PlutusData d, byte[] from, byte[] to) {
         ConstrData p = constr(d, 0, 3, "ProposalProcedure");
-        ConstrData a = (ConstrData) p.fields().get(2);
-        var af = new ArrayList<>(a.fields());
-        if (a.tag() == 0) af.set(2, maybe(af.get(2), h -> hash(h, from, to)));
-        if (a.tag() == 2) {
-            af.set(0, renamedKeys(af.get(0), k -> credential(k, from, to), "a treasury withdrawal"));
-            af.set(1, maybe(af.get(1), h -> hash(h, from, to)));
+        PlutusData a = p.fields().get(2);
+        int tag = a instanceof ConstrData ac ? ac.tag() : -1;
+        if (tag == 0) a = at(a, 2, m -> maybe(m, h -> hash(h, from, to)));
+        if (tag == 2) {
+            a = at(a, 0, m -> renamedKeys(m, k -> credential(k, from, to), "a treasury withdrawal"));
+            a = at(a, 1, m -> maybe(m, h -> hash(h, from, to)));
         }
         // An UpdateCommittee (4, #253 C123): the committee members removed (field 1, a list of cold credentials) and added
         // (field 2, a map from cold credential to its term's epoch); the quorum (3) and the terms stay.
-        if (a.tag() == 4) {
-            af.set(1, renamedItems(af.get(1), k -> credential(k, from, to), "a committee update's removed members"));
-            af.set(2, renamedKeys(af.get(2), k -> credential(k, from, to), "a committee update's added members"));
+        if (tag == 4) {
+            a = at(a, 1, l -> renamedItems(l, k -> credential(k, from, to), "a committee update's removed members"));
+            a = at(a, 2, m -> renamedKeys(m, k -> credential(k, from, to), "a committee update's added members"));
         }
         // A new constitution (5, #253 V601): its guardrail script (Constitution's field 0, an optional script hash) holding
         // the script's hash is the proposing script's own guardrail, for the other script too.
-        if (a.tag() == 5) {
-            ConstrData constitution = constr(af.get(1), 0, 1, "Constitution");
-            af.set(1, new ConstrData(0, List.of(maybe(constitution.fields().get(0), h -> hash(h, from, to)))));
-        }
+        if (tag == 5) a = at(a, 1, c -> at(c, 0, m -> maybe(m, h -> hash(h, from, to))));
         // #253 V605: any other position naming the script (another action kind, a parameter change's parameters) refuses.
-        return residual(new ConstrData(0, List.of(p.fields().get(0), credential(p.fields().get(1), from, to), new ConstrData(a.tag(), af))),
-                from, "a proposal procedure");
+        return residual(new ConstrData(0, List.of(p.fields().get(0), credential(p.fields().get(1), from, to), a)), from, "a proposal procedure");
     }
 
-    /** {@code renamed}, unless it still names {@code from} somewhere (#253 V605: a position not renamed is refused). */
-    private static PlutusData residual(ConstrData renamed, byte[] from, String what) {
-        return unsupported(renamed, from, what + ", at a position not retargeted,");
+    /** {@code renamed}, unless it still names {@code from} somewhere (#253 V605, C132: a position not renamed is refused). */
+    private static PlutusData residual(PlutusData renamed, byte[] from, String what) {
+        if (mentions(renamed, from)) throw new IllegalArgumentException("not retargeted: " + what + " naming the script at a position not retargeted");
+        return renamed;
+    }
+
+    /**
+     * {@code d} with its field {@code i} replaced by {@code f} of it, every other field kept (#253 C132: never rebuilt from
+     * field 0); {@code d} itself when it is no constructor or has no field {@code i} (a residual check then decides).
+     */
+    private static PlutusData at(PlutusData d, int i, java.util.function.UnaryOperator<PlutusData> f) {
+        if (!(d instanceof ConstrData c) || c.fields().size() <= i) return d;
+        var fs = new ArrayList<>(c.fields());
+        fs.set(i, f.apply(fs.get(i)));
+        return new ConstrData(c.tag(), fs);
     }
 
     private static PlutusData unsupported(ConstrData p, byte[] from, String what) {
@@ -314,10 +325,12 @@ public final class ScriptContexts {
     }
 
     private static PlutusData map(PlutusData list, java.util.function.UnaryOperator<PlutusData> f) {
+        if (!(list instanceof ListData)) throw new IllegalArgumentException("not retargeted: not a list: " + list);
         return new ListData(((ListData) list).items().stream().map(f).toList());
     }
 
     private static PlutusData keys(PlutusData d, java.util.function.UnaryOperator<PlutusData> f, byte[] from, byte[] to, String what) {
+        if (!(d instanceof MapData)) throw new IllegalArgumentException("not retargeted: " + what + " is not a map");
         var entries = new ArrayList<Pair>();
         for (Pair p : ((MapData) d).entries()) entries.add(new Pair(f.apply(p.key()), p.value()));
         var seen = new java.util.HashSet<String>();   // by encoding: a BytesData's array is not compared by value
@@ -334,6 +347,7 @@ public final class ScriptContexts {
      * hold it twice where the original held two keys); keys the map already repeats are carried as they are.
      */
     private static PlutusData renamedKeys(PlutusData d, java.util.function.UnaryOperator<PlutusData> f, String what) {
+        if (!(d instanceof MapData)) throw new IllegalArgumentException("not retargeted: " + what + " is not a map");
         var entries = new ArrayList<Pair>();
         var unchanged = new java.util.HashSet<String>();
         var renamed = new java.util.HashSet<String>();
@@ -354,6 +368,7 @@ public final class ScriptContexts {
      * encodes would hold it twice where the original held two members); items the list already repeats are carried.
      */
     private static PlutusData renamedItems(PlutusData d, java.util.function.UnaryOperator<PlutusData> f, String what) {
+        if (!(d instanceof ListData)) throw new IllegalArgumentException("not retargeted: " + what + " is not a list");
         var items = new ArrayList<PlutusData>();
         var unchanged = new java.util.HashSet<String>();
         var renamed = new java.util.HashSet<String>();
@@ -383,7 +398,6 @@ public final class ScriptContexts {
 
     /** An Optional (Some = constructor 0 with one field, None = constructor 1). */
     private static PlutusData maybe(PlutusData d, java.util.function.UnaryOperator<PlutusData> f) {
-        ConstrData c = (ConstrData) d;
-        return c.tag() == 0 ? new ConstrData(0, List.of(f.apply(c.fields().get(0)))) : c;
+        return d instanceof ConstrData c && c.tag() == 0 ? at(c, 0, f) : d;
     }
 }
