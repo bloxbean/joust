@@ -117,20 +117,33 @@ public final class AikenLegs {
      */
     record Sink(List<Run> runs, List<String> verdicts, List<String> orders, List<String> all, List<String> traces,
                 Map<String, String> confirmed, java.util.Set<String> sameKeys, java.util.Set<String> rawDone, List<Runnable> rawPending,
-                org.julclang.state.testkit.Untranslated untranslated, List<String> translationErrors, List<String> observerErrors) {
+                org.julclang.state.testkit.Untranslated untranslated, List<String> translationErrors, List<String> observerErrors,
+                java.util.concurrent.atomic.AtomicLong started, java.util.concurrent.atomic.AtomicLong completed) {
         Sink() {
             this(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ConcurrentHashMap<>(),
                     ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet(), new ArrayList<>(), new org.julclang.state.testkit.Untranslated(),
-                    java.util.Collections.synchronizedList(new ArrayList<>()), java.util.Collections.synchronizedList(new ArrayList<>()));
+                    java.util.Collections.synchronizedList(new ArrayList<>()), java.util.Collections.synchronizedList(new ArrayList<>()),
+                    new java.util.concurrent.atomic.AtomicLong(), new java.util.concurrent.atomic.AtomicLong());
         }
 
         /**
-         * Whether this run is broken for want of a comparison (#234 r11 C185, C186, r12 C192, r13 C194): a context the
-         * retargeting refused, a translation that failed while confirming a group member, or a failure of the observer
-         * itself. Such a run is never a kill, and none of its confirmations or same-key vectors counts as evidence.
+         * Whether every observation this run started (each evaluation the observer processed, each of rule 8's deferred edit
+         * sets) completed (#234 r15 C196-C198): an observation counts as completed by its very last statement, after all its
+         * processing succeeded, so one that failed, however (its failure's description or recording failing too), leaves
+         * started above completed. Fail-closed by construction: no record of the failure is needed to break the run.
+         */
+        boolean complete() {
+            return started.get() == completed.get();
+        }
+
+        /**
+         * Whether this run is broken for want of a comparison (#234 r11 C185, C186, r12 C192, r13 C194, r15): an observation
+         * that did not complete, a context the retargeting refused, a translation that failed while confirming a group
+         * member, or a recorded failure of the observer. Such a run is never a kill, and none of its confirmations or
+         * same-key vectors counts as evidence (AikenMutationTest.kill decides that once, with the scenarios' failures).
          */
         boolean uncompared() {
-            return untranslated.size() > 0 || !translationErrors.isEmpty() || !observerErrors.isEmpty();
+            return !complete() || untranslated.size() > 0 || !translationErrors.isEmpty() || !observerErrors.isEmpty();
         }
 
         /** Rule 8's edits recorded during the run, evaluated after it when its own vectors did not decide the mutant. */
@@ -138,14 +151,41 @@ public final class AikenLegs {
             var pending = List.copyOf(rawPending);
             rawPending.clear();
             for (Runnable r : pending) {
+                started.incrementAndGet();
                 try {
                     r.run();
+                    completed.incrementAndGet();   // the very last statement: the edits were all processed
                 } catch (Throwable e) {
-                    observerErrors.add("rule 8's edits: " + e);   // #234 r13 C194, r14: the run is broken, never a kill
-                    if (e instanceof VirtualMachineError vm && !(e instanceof StackOverflowError)) throw vm;
+                    failed(observerErrors, e, () -> "rule 8's edits");   // #234 r13 C194, r14, r15: the run is broken, never a kill
                 }
             }
         }
+    }
+
+    /** The description of an observer failure that could not be described (its rendering failed too). */
+    static final String UNDESCRIBED = "an observer failure that could not be described";
+
+    /**
+     * Records a failed observation's description in {@code errors}, best-effort (#234 r15 C196): the run is already broken
+     * (its observation never completed), so nothing here is needed for that. The description renders neither the
+     * throwable ({@code toString}, {@code getMessage} may be anything) nor anything else unguarded: any failure while
+     * describing or recording, a stack overflow included, leaves the constant {@link #UNDESCRIBED}. A VirtualMachineError
+     * other than a stack overflow is then rethrown, the original one, so the run fails loudly.
+     */
+    static void failed(List<String> errors, Throwable e, java.util.function.Supplier<String> where) {
+        Throwable fatal = e instanceof VirtualMachineError && !(e instanceof StackOverflowError) ? e : null;
+        String x = UNDESCRIBED;
+        try {
+            x = where.get() + ": " + e.getClass().getName() + ": " + e.getMessage();
+        } catch (Throwable f) {
+            if (fatal == null && f instanceof VirtualMachineError && !(f instanceof StackOverflowError)) fatal = f;
+        }
+        try {
+            errors.add(x);
+        } catch (Throwable f) {
+            if (fatal == null && f instanceof VirtualMachineError && !(f instanceof StackOverflowError)) fatal = f;
+        }
+        if (fatal instanceof VirtualMachineError vm) throw vm;
     }
 
     /**
@@ -215,6 +255,20 @@ public final class AikenLegs {
     /** A raw edit's full identity: the arm, the edit (index and name) and the whole JuLC context it edits (D43: no hash). */
     record RawKey(String arm, int index, String edit, PlutusData context) {}
 
+    /**
+     * #234 r15 C199: the deepest context the raw cache keys by its whole value. The key's hashing and equality walk the
+     * context (opaque payloads included) recursively, so a deeper context is never cached ({@link #rawKey} gives null): its
+     * outcome is evaluated in every run, never shared. A cached key is the whole context compared exactly, so distinct
+     * transactions never share a result.
+     */
+    static final int RAW_KEY_DEPTH = 1_000;
+    /** Raw edits evaluated uncached for their context's depth. */
+    static final java.util.concurrent.atomic.AtomicLong RAW_UNCACHED = new java.util.concurrent.atomic.AtomicLong();
+
+    static RawKey rawKey(String arm, int index, String edit, PlutusData context) {
+        return ScriptContexts.depth(context, RAW_KEY_DEPTH) > RAW_KEY_DEPTH ? null : new RawKey(arm, index, edit, context);
+    }
+
     private static final Map<RawKey, RawBase> RAW_BASELINE = new ConcurrentHashMap<>();
     /** Keys whose cached outcome was evaluated again from cold in a mutation run, and the outcomes that differed (D43). */
     static final java.util.Set<RawKey> RAW_RECHECKED = ConcurrentHashMap.newKeySet();
@@ -226,6 +280,10 @@ public final class AikenLegs {
      * records any difference: a warm cache must give what a cold one gives.
      */
     static RawBase rawBase(RawKey key, java.util.function.Supplier<EvalResult> j, java.util.function.Supplier<EvalResult> a, boolean recheck) {
+        if (key == null) {   // a context too deep to key (C199): evaluated, never cached
+            RAW_UNCACHED.incrementAndGet();
+            return RawBase.of(j.get(), a.get());
+        }
         boolean[] fresh = {false};
         RawBase base = RAW_BASELINE.computeIfAbsent(key, k -> {
             fresh[0] = true;
@@ -288,7 +346,7 @@ public final class AikenLegs {
         for (int i = 0; i < variants.size(); i++) {
             var v = variants.get(i);
             PlutusData jc = v.edit().apply(julcContext, k -> k), ac = v.edit().apply(aikenContext, rename);
-            RawKey key = new RawKey(arm, i, v.list() + ": " + v.name(), julcContext);
+            RawKey key = rawKey(arm, i, v.list() + ": " + v.name(), julcContext);
             String vector = "raw " + arm + " [" + v.list() + ": " + v.name() + "]";
             if (sink != null) {
                 // The unmutated Aiken script on the same edit: the leg the baseline evaluated (same script, same policy).
@@ -400,7 +458,15 @@ public final class AikenLegs {
         if (!Arrays.equals(aikenPolicy, aiken.policy())) throw new IllegalStateException(spec.name() + ": the harness is not the Aiken leg");
         String contract = spec.name();
         h.observer((key, context, result) -> {
+            // #234 r15 C196-C198: fail-closed by construction. An observation counts as started first and as completed by the
+            // very last statement of its processing; any throwable from the processing leaves it uncompleted, which breaks a
+            // mutation run whatever else is or is not recorded. The unmutated run's own verdict or trace difference (C197) is
+            // thrown outside the processing boundary: nothing inside it, in a mutation run or not, is exempt.
+            if (sink != null) sink.started().incrementAndGet();
+            String difference = null;
             try {
+              observe:
+              {
                 FAULT.get().run();   // a regression's injected failure (#234 r13 C194); a no-op otherwise
                 // Both legs see the same transaction (#234 review C4, C5): for the JuLC leg only the typed script-hash positions
                 // retargeted (never a redeemer or a datum). #234 r12 C187: the context is retargeted as it was observed, never
@@ -426,7 +492,7 @@ public final class AikenLegs {
                     var skip = new org.julclang.state.testkit.Untranslated.Skip(contract, testSource(), callName, SEQ.incrementAndGet(),
                             String.valueOf(untranslatable.getMessage()));
                     (sink != null ? sink.untranslated() : CAPTURE.get() != null ? CAPTURE.get() : UNTRANSLATED).add(skip);
-                    return;
+                    break observe;
                 }
                 EvalResult a = result;
                 EvalResult j = ValidatorTest.evaluate(julc.program(), julcContext);
@@ -492,7 +558,7 @@ public final class AikenLegs {
                     if (verdict != null) sink.verdicts().add(verdict);
                     if (traceDiff != null && order == null) sink.traces().add(traceDiff);
                     for (String x : new String[]{order, verdict, problem}) if (x != null) sink.all().add(x);
-                    return;
+                    break observe;
                 }
                 if (order != null) {
                     MISMATCHES.add(order);
@@ -503,22 +569,20 @@ public final class AikenLegs {
                     VERDICT_MISMATCHES.add(verdict);
                 }
                 if (problem != null) MISMATCHES.add(problem);
-                String first = order != null ? order : verdict != null ? verdict : problem;
-                if (first != null) throw new VerdictFailure("ADR-0026 verdict equality: " + first);
-            } catch (VerdictFailure unmutatedDifference) {
-                throw unmutatedDifference;   // an unmutated run's own verdict or trace difference: the test fails with it
+                difference = order != null ? order : verdict != null ? verdict : problem;
+              }
+                if (sink != null) sink.completed().incrementAndGet();   // the very last statement: all processing succeeded
             } catch (Throwable e) {
-                // #234 r13 C194, r14: any failure while the observer processes an evaluation (retargeting, naming the call,
-                // comparing, confirming, recording), an Error included (a StackOverflowError, an AssertionError), is never left
-                // to the scenario, where a mutation run would count it as explained after a verdict difference of the same
-                // test: a mutation run records it in its own sink (the run is broken, never a kill); an unmutated run records
-                // it and fails the test. A VirtualMachineError other than a stack overflow is rethrown once recorded.
-                String x = contract + " " + key + " in " + testSource() + ": " + e;
-                if (sink != null) sink.observerErrors().add(x);
-                else OBSERVER_ERRORS.add(x);
-                if (e instanceof VirtualMachineError vm && !(e instanceof StackOverflowError)) throw vm;
-                if (sink == null) throw new AssertionError("ADR-0026: the Aiken leg's observer failed: " + x, e);
+                // #234 r13 C194, r14, r15: any throwable while the observer processes an evaluation (retargeting, naming the
+                // call, comparing, confirming, recording), an Error included, is never left to the scenario, where a mutation
+                // run would count it as explained after a verdict difference of the same test. The observation stays
+                // uncompleted (a mutation run is broken, never a kill); its description is recorded best-effort; a
+                // VirtualMachineError other than a stack overflow is rethrown, the original; an unmutated run fails its test.
+                failed(sink != null ? sink.observerErrors() : OBSERVER_ERRORS, e, () -> contract + " " + key + " in " + testSource());
+                if (sink == null) throw new AssertionError("ADR-0026: the Aiken leg's observer failed (see OBSERVER_ERRORS)", e);
+                return;
             }
+            if (difference != null) throw new VerdictFailure("ADR-0026 verdict equality: " + difference);
         });
         return h;
     }
