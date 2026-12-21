@@ -60,8 +60,11 @@ class AikenDecodeBoundaryTest {
     @TempDir
     static Path tmp;
     static Path dir;
-    static Blueprint blueprint;
-    static Program validator;
+    /**
+     * #245 r3 V512: the fixture built at every trace level the suites use (the D10 entries resting on it are relied on in
+     * the traced runs too), each test measured at each.
+     */
+    static final Map<TraceLevel, Blueprint> BLUEPRINTS = new java.util.EnumMap<>(TraceLevel.class);
 
     static final byte[] K = fill(28, 0x11), S = fill(28, 0x22), POLICY = fill(28, 0x33), INSTANCE = fill(32, 0x44);
 
@@ -70,12 +73,11 @@ class AikenDecodeBoundaryTest {
         TestAiken.compiler();
         dir = AikenProject.builder("joust/decode").files(TestAiken.fixture("decode", "lib/decode/probe.ak", "validators/decode.ak")).build()
                 .writeTo(tmp.resolve("decode"));
-        blueprint = TestAiken.compiler().build(dir, TraceLevel.SILENT);
-        validator = program("decode");
+        for (TraceLevel l : TraceLevel.values()) BLUEPRINTS.put(l, TestAiken.compiler().build(dir, l));
     }
 
-    static Program program(String name) {
-        String code = blueprint.validator("decode." + name).compiledCode();
+    static Program program(TraceLevel level, String name) {
+        String code = BLUEPRINTS.get(level).validator("decode." + name).compiledCode();
         byte[] cbor = HexFormat.of().parseHex(code);
         int flat = ScriptHandOff.flatSize(code);
         return UplcFlatDecoder.decodeProgram(Arrays.copyOfRange(cbor, cbor.length - flat, cbor.length));
@@ -93,8 +95,8 @@ class AikenDecodeBoundaryTest {
         return b;
     }
 
-    static Program fn(String name) {
-        return TestAiken.exported(TestAiken.compiler().export(dir, "decode/probe", name, TraceLevel.SILENT));
+    static Program fn(TraceLevel level, String name) {
+        return TestAiken.exported(TestAiken.compiler().export(dir, "decode/probe", name, level));
     }
 
     // ---- data ------------------------------------------------------------------------------------------------------
@@ -150,6 +152,22 @@ class AikenDecodeBoundaryTest {
         m.put("the record missing a field", constr(0, address(key(), NONE), c));
         m.put("the record with an extra field", constr(0, address(key(), NONE), c, integer(7), integer(8)));
         m.put("the integer a byte string", constr(0, address(key(), NONE), c, bytes(new byte[]{7})));
+        // #245 r3 V512 (Fable's further shapes): empty and two-field staking parts, a credential with no field, and data of
+        // another kind at each position.
+        m.put("a staking option Some with no field", holder(address(key(), constr(0)), c));
+        m.put("a staking option Some with two fields", holder(address(key(), constr(0, constr(0, key()), integer(1))), c));
+        m.put("a staking hash with no field", holder(address(key(), constr(0, constr(0))), c));
+        // #245 r3 (stake_data's fields == [] branch result): a staking option None that carries a field.
+        m.put("a staking option None with a field", holder(address(key(), constr(1, integer(0))), c));
+        m.put("a staking option None with a credential", holder(address(key(), constr(1, constr(0, key()))), c));
+        m.put("a payment credential with no field", holder(address(cred(0), NONE), c));
+        m.put("a credential with no field", holder(address(key(), NONE), cred(1)));
+        m.put("the address an integer", holder(integer(1), c));
+        m.put("the payment credential bytes", holder(address(bytes(K), NONE), c));
+        m.put("the staking option a list", holder(address(key(), PlutusData.list()), c));
+        m.put("the staking credential an integer", holder(address(key(), constr(0, integer(3))), c));
+        m.put("the credential a map", holder(address(key(), NONE), new PlutusData.MapData(List.of())));
+        m.put("the record an integer", integer(7));
         return m;
     }
 
@@ -165,32 +183,38 @@ class AikenDecodeBoundaryTest {
 
     // ---- the validator ---------------------------------------------------------------------------------------------
 
-    static boolean mintAccepted(PlutusData params, PlutusData redeemer) {
-        return accepts(validator, params, ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(redeemer).buildPlutusData());
+    static boolean mintAccepted(TraceLevel level, PlutusData params, PlutusData redeemer) {
+        return accepts(program(level, "decode"), params, ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(redeemer).buildPlutusData());
     }
 
     @Test
     void aHandlersTypedRedeemer_isDecodedInFull_beforeItsBodyRuns() {
         PlutusData params = cred(0, bytes(K));
-        for (var e : decodable().entrySet()) assertThat(mintAccepted(params, e.getValue())).as(e.getKey()).isTrue();
-        for (var e : malformed().entrySet()) assertThat(mintAccepted(params, e.getValue())).as(e.getKey()).isFalse();
+        for (TraceLevel l : TraceLevel.values()) {
+            for (var e : decodable().entrySet()) assertThat(mintAccepted(l, params, e.getValue())).as(l + ": " + e.getKey()).isTrue();
+            for (var e : malformed().entrySet()) assertThat(mintAccepted(l, params, e.getValue())).as(l + ": " + e.getKey()).isFalse();
+        }
     }
 
     @Test
     void anExpectedState_isDecodedInFull() {
-        Program state = fn("state");
-        for (var e : decodable().entrySet()) {
-            assertThat(TestAiken.show(TestAiken.apply(state, e.getValue()).value())).as(e.getKey()).isEqualTo("C1[]");
+        for (TraceLevel l : TraceLevel.values()) {
+            Program state = fn(l, "state");
+            for (var e : decodable().entrySet()) {
+                assertThat(TestAiken.show(TestAiken.apply(state, e.getValue()).value())).as(l + ": " + e.getKey()).isEqualTo("C1[]");
+            }
+            for (var e : malformed().entrySet()) assertThat(TestAiken.apply(state, e.getValue()).failed()).as(l + ": " + e.getKey()).isTrue();
         }
-        for (var e : malformed().entrySet()) assertThat(TestAiken.apply(state, e.getValue()).failed()).as(e.getKey()).isTrue();
     }
 
     @Test
     void validatorParams_areNotDecoded() {
         // The handler runs (and accepts) whatever the params hold: a credential of another constructor, of another arity,
         // not a constructor at all.
-        for (PlutusData p : List.of(cred(2, bytes(K)), cred(17, bytes(K)), cred(0, integer(5)), cred(1, bytes(K), bytes(K)), integer(9))) {
-            assertThat(mintAccepted(p, HONEST)).as(TestAiken.show(p)).isTrue();
+        for (TraceLevel l : TraceLevel.values()) {
+            for (PlutusData p : List.of(cred(2, bytes(K)), cred(17, bytes(K)), cred(0, integer(5)), cred(1, bytes(K), bytes(K)), integer(9))) {
+                assertThat(mintAccepted(l, p, HONEST)).as(l + ": " + TestAiken.show(p)).isTrue();
+            }
         }
     }
 
@@ -211,14 +235,16 @@ class AikenDecodeBoundaryTest {
     void authorized_failsOnACredentialOfAnotherConstructor_whichNoWithdrawalHolds() {
         PlutusData ctx = ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(integer(0))
                 .withdrawal(new Credential.ScriptCredential(new ScriptHash(K)), BigInteger.ZERO).buildPlutusData();
-        // The check: a constructor-2 credential (a params field, undecoded) fails.
-        assertThat(accepts(program("authorized"), cred(2, bytes(K)), ctx)).isFalse();
-        // What its script branch would read without the check: the withdrawals, compared as data, hold the script's
-        // credential (constructor 1) and never a constructor-2 one (the ledger writes constructors 0 and 1 only), so it
-        // would answer False.
-        Program withdrawn = program("withdrawn");
-        assertThat(accepts(withdrawn, cred(1, bytes(K)), ctx)).isTrue();
-        assertThat(accepts(withdrawn, cred(2, bytes(K)), ctx)).isFalse();
+        for (TraceLevel l : TraceLevel.values()) {
+            // The check: a constructor-2 credential (a params field, undecoded) fails.
+            assertThat(accepts(program(l, "authorized"), cred(2, bytes(K)), ctx)).as(l.name()).isFalse();
+            // What its script branch would read without the check: the withdrawals, compared as data, hold the script's
+            // credential (constructor 1) and never a constructor-2 one (the ledger writes constructors 0 and 1 only), so it
+            // would answer False.
+            Program withdrawn = program(l, "withdrawn");
+            assertThat(accepts(withdrawn, cred(1, bytes(K)), ctx)).as(l.name()).isTrue();
+            assertThat(accepts(withdrawn, cred(2, bytes(K)), ctx)).as(l.name()).isFalse();
+        }
     }
 
     @Test
@@ -231,15 +257,17 @@ class AikenDecodeBoundaryTest {
         var second = new TxInInfo(new TxOutRef(new TxId(fill(32, 0x62)), BigInteger.ZERO), holder);
         PlutusData ctx = ScriptContextTestBuilder.minting(new PolicyId(POLICY)).redeemer(integer(0)).referenceInput(first).referenceInput(second)
                 .buildPlutusData();
-        Program read = program("read");
-        assertThat(accepts(read, bytes(INSTANCE), ctx)).isTrue();
-        // The first reference input's payment credential of constructor 2 (no ledger writes one): the read fails, though a
-        // well-formed holder follows.
-        PlutusData tx = field(ctx, 0);
-        var items = new java.util.ArrayList<>(((PlutusData.ListData) field(tx, 1)).items());
-        PlutusData in = items.get(0), out = field(in, 1), addr = field(out, 0);
-        items.set(0, withField(in, 1, withField(out, 0, withField(addr, 0, new PlutusData.ConstrData(BigInteger.TWO, ((PlutusData.ConstrData) field(addr, 0)).fields())))));
-        PlutusData edited = withField(ctx, 0, withField(tx, 1, new PlutusData.ListData(items)));
-        assertThat(accepts(read, bytes(INSTANCE), edited)).isFalse();
+        for (TraceLevel l : TraceLevel.values()) {
+            Program read = program(l, "read");
+            assertThat(accepts(read, bytes(INSTANCE), ctx)).as(l.name()).isTrue();
+            // The first reference input's payment credential of constructor 2 (no ledger writes one): the read fails, though a
+            // well-formed holder follows.
+            PlutusData tx = field(ctx, 0);
+            var items = new java.util.ArrayList<>(((PlutusData.ListData) field(tx, 1)).items());
+            PlutusData in = items.get(0), out = field(in, 1), addr = field(out, 0);
+            items.set(0, withField(in, 1, withField(out, 0, withField(addr, 0, new PlutusData.ConstrData(BigInteger.TWO, ((PlutusData.ConstrData) field(addr, 0)).fields())))));
+            PlutusData edited = withField(ctx, 0, withField(tx, 1, new PlutusData.ListData(items)));
+            assertThat(accepts(read, bytes(INSTANCE), edited)).as(l.name()).isFalse();
+        }
     }
 }

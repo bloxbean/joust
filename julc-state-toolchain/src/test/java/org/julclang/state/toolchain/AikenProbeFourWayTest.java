@@ -304,6 +304,24 @@ class AikenProbeFourWayTest {
         // Two staking hashes, the same and different.
         ok(f.check("same", addrs(hashed, hashed), List.of(), at(CALLER, 0, 0), null));
         ok(f.check("differ", addrs(hashed, staked(OWNER)), List.of(), at(CALLER, 0, 0), null));
+        // #245 r3 C103: a key and a script credential of the same hash bytes are different payment credentials
+        // (same_credential_data's ta == tb decides it alone), in both orders, with their differ controls.
+        var keyed = new org.julclang.state.dsl.v2.Interpreter.AddrV(new org.julclang.state.dsl.v2.Interpreter.CredV(false, Bytes.of(OWNER)),
+                org.julclang.state.dsl.v2.Interpreter.Opt.NONE);
+        var scripted = new org.julclang.state.dsl.v2.Interpreter.AddrV(new org.julclang.state.dsl.v2.Interpreter.CredV(true, Bytes.of(OWNER)),
+                org.julclang.state.dsl.v2.Interpreter.Opt.NONE);
+        refused(f, "same", addrs(keyed, scripted), List.of(), at(CALLER, 0, 0), null, "different");
+        refused(f, "same", addrs(scripted, keyed), List.of(), at(CALLER, 0, 0), null, "different");
+        ok(f.check("differ", addrs(keyed, scripted), List.of(), at(CALLER, 0, 0), null));
+        ok(f.check("differ", addrs(scripted, keyed), List.of(), at(CALLER, 0, 0), null));
+        ok(f.check("same", addrs(scripted, scripted), List.of(), at(CALLER, 0, 0), null));
+        // #245 r3 C103: an enterprise address against one with a staking hash, the same payment credential: different
+        // (same_stake's tb == 1 decides the enterprise-first order alone; the staked-first order its other branch).
+        refused(f, "same", addrs(keyed, hashed), List.of(), at(CALLER, 0, 0), null, "different");
+        refused(f, "same", addrs(hashed, keyed), List.of(), at(CALLER, 0, 0), null, "different");
+        ok(f.check("differ", addrs(keyed, hashed), List.of(), at(CALLER, 0, 0), null));
+        ok(f.check("differ", addrs(hashed, keyed), List.of(), at(CALLER, 0, 0), null));
+        ok(f.check("same", addrs(keyed, keyed), List.of(), at(CALLER, 0, 0), null));
         f.mutants("init", null, List.of(hashed, hashed), at(OWNER, 0, 0), OWNER);
         f.mutants("same", addrs(p123, p123), List.of(), at(CALLER, 0, 0), null);
         f.mutants("differ", addrs(p123, p124), List.of(), at(CALLER, 0, 0), null);

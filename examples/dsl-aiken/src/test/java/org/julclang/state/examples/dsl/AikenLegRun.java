@@ -22,6 +22,13 @@ final class AikenLegRun {
     private AikenLegRun() {}
 
     /** The JVMs: half the cores, at least 1 and at most 8 (each builds the four-way legs once, about 1 GB). */
+    /**
+     * The mutation test's deadline ({@link System#nanoTime}), set when it starts: the children wait until it. Unset, the
+     * default is the test's whole budget from now.
+     */
+    static final java.util.concurrent.atomic.AtomicLong DEADLINE = new java.util.concurrent.atomic.AtomicLong(
+            System.nanoTime() + TimeUnit.MINUTES.toNanos(AikenMutationTest.TEST_MINUTES - 5));
+
     static final int JVMS = Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors() / 2));
     /** Per contract: its four-way tests and the evaluations of their unmutated run (the first JVM's baseline). */
     static final Map<String, int[]> BASELINE = new TreeMap<>();
@@ -53,9 +60,12 @@ final class AikenLegRun {
         }
         for (int k = 0; k < n; k++) {
             Process p = procs.get(k);
-            if (!p.waitFor(50, TimeUnit.MINUTES)) {
+            // #245 r3: the children share the mutation test's budget (AikenMutationTest.TEST_MINUTES): each waits until its
+            // deadline, so the test's own limit and CI's allowance are the only ones (no separate, shorter per-child limit).
+            long left = DEADLINE.get() - System.nanoTime();
+            if (!p.waitFor(Math.max(0, left), TimeUnit.NANOSECONDS)) {
                 procs.forEach(Process::destroyForcibly);
-                throw new IllegalStateException("AikenLegMutants did not finish in 50 minutes (" + work + ")");
+                throw new IllegalStateException("AikenLegMutants did not finish by the mutation test's deadline (" + work + ")");
             }
             if (p.exitValue() != 0) {
                 throw new IllegalStateException("AikenLegMutants exited " + p.exitValue() + ": "

@@ -49,7 +49,9 @@ class AikenLegFourWayTest {
             // ADR-0026 M2: the forcing guards (a checked input decoded only to be refused, malformed, on both validators).
             "JscV2M2ForcingGuardTest", Set.of("anIntParamsField_decodedOnlyToBeChecked_refusesItsCall",
                     "anInstanceHashOrValueParamsField_decodedOnlyToBeChecked_refusesItsCall",
-                    "aReadStateOfAnotherShape_whoseDecodedValueIsUnused_refusesItsCall"),
+                    "aReadStateOfAnotherShape_whoseDecodedValueIsUnused_refusesItsCall",
+                    "aCredentialParamsField_ofAnotherConstructor_refusesTheInit", "aReadInstanceOfAnotherLength_isRefusedByTheRead",
+                    "anAuthorizedParamsCredential_ofAnotherConstructor_isRefusedByAuthorized"),
             "AikenProbeFourWayTest", AikenProbeFourWayTest.REQUIRED);
     /** The least contexts each contract's Aiken leg evaluates (the vectors at this revision; more is fine, fewer is not). */
     static final java.util.Map<String, Integer> MIN_CONTEXTS = java.util.Map.of("Branches", 48, "Counter2", 22, "Escrow", 264, "Oracle", 75,
@@ -186,6 +188,16 @@ class AikenLegFourWayTest {
                 + " refuse-more class; " + AikenLeg.RAW_PROBLEMS.size() + " problems");
         perList.forEach((l, t) -> System.out.println("[aiken leg]   raw list " + l + ": " + t[0] + " edits, " + t[1] + " equal, " + t[2]
                 + " accepted by Aiken alone, " + t[3] + " refused by Aiken alone"));
+        // #245 r3 C104: a reference input of payment credential constructor 2 ahead of the read instance's holder (another
+        // out-ref, the holder kept after it): both validators refuse it on every reading contract (reads.holds_instance's
+        // constructor check, JuLC's isScriptAddress switch), never skipped over to the holder.
+        new TreeMap<>(AikenLeg.RAW_BEFORE).forEach((k, b) -> System.out.println("[aiken leg]   raw malformed copy before (" + k.replace('\t', ' ')
+                + "): " + b[0] + " both refuse, " + b[1] + " both accept, " + b[2] + " differ"));
+        for (String reader : List.of("Kiosk", "Tipper", "StashReader")) {
+            int[] b = AikenLeg.RAW_BEFORE.get(reader + "\treference inputs");
+            assertTrue(b != null && b[0] > 0, reader + ": no reference input of constructor 2 ahead of the holder, refused by both");
+            assertEquals(0, b[2], reader + ": a malformed copy ahead of a reference input decided differently");
+        }
         new TreeMap<>(AikenLeg.RAW_ARMS).forEach((k, t) -> System.out.println("[aiken leg]   raw arm kind " + k + ": " + t[0] + " edits"));
         perContract.forEach((c, t) -> System.out.println("[aiken leg]   raw contract " + c + ": " + t[0] + " edits, " + t[1] + " equal"));
         AikenLeg.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken leg]   raw refuse-more: " + x));

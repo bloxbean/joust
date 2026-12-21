@@ -252,13 +252,50 @@ class AikenMutationTest {
      * sequential run), and the test has its own time limit, sized for the CI runner rather than the build's 10-minute
      * default for a hung test.
      */
+    /**
+     * #245 r3: the workflow's traced mutation step allows at least {@link #TEST_MINUTES} plus {@link #CI_STEP_MARGIN_MINUTES},
+     * and its job more than the step: the inner limits always fire first, as a test failure with its diagnostics.
+     */
+    @Test
+    void theCiAllowance_coversTheInnerLimits() throws Exception {
+        Path wf = Path.of(AikenLegs.prop("joust.aiken.leg.dir")).resolve("../.github/workflows/build.yml").normalize();
+        List<String> lines = java.nio.file.Files.readAllLines(wf);
+        int step = -1, job = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            String l = lines.get(i).strip();
+            if (l.startsWith("- name: Test the M1 and M2 contracts traced, with their mutants")) {
+                for (int k = i + 1; k < lines.size() && !lines.get(k).strip().startsWith("- name:"); k++) {
+                    String x = lines.get(k).strip();
+                    if (x.startsWith("timeout-minutes:")) step = Integer.parseInt(x.substring(16).strip());
+                }
+                for (int k = i - 1; k >= 0 && job < 0; k--) {
+                    String x = lines.get(k).strip();
+                    if (x.startsWith("timeout-minutes:") && lines.get(k).indexOf('t') == 4) job = Integer.parseInt(x.substring(16).strip());
+                }
+            }
+        }
+        assertTrue(step >= TEST_MINUTES + CI_STEP_MARGIN_MINUTES, wf + ": the traced mutation step allows " + step + " minutes, the test "
+                + TEST_MINUTES + " plus " + CI_STEP_MARGIN_MINUTES);
+        assertTrue(job > step, wf + ": the job allows " + job + " minutes, the step " + step);
+    }
+
     private static final Object STILLBORN = new Object();
     static final int PARALLEL = Math.max(2, Runtime.getRuntime().availableProcessors());
 
+    /**
+     * #245 r3 (Codex's timeout note): one budget for the mutation run, inside CI's. The workflow's traced step allows 240
+     * minutes (the job 330); the test gets 210 of them (the step's builds and the module's other tests keep 30), and the
+     * toolchain leg's child JVMs wait until the test's own deadline less 5 minutes ({@link AikenLegRun#DEADLINE}), never a
+     * separate per-child limit. {@link #theCiAllowance_coversTheInnerLimits} reads the workflow and holds this.
+     */
+    static final int TEST_MINUTES = 210;
+    static final int CI_STEP_MARGIN_MINUTES = 30;
+
     @Test
-    @org.junit.jupiter.api.Timeout(value = 120, unit = java.util.concurrent.TimeUnit.MINUTES)
+    @org.junit.jupiter.api.Timeout(value = TEST_MINUTES, unit = java.util.concurrent.TimeUnit.MINUTES)
     void everyAikenCheckIsKilledBySomeScenario() throws Exception {
         assumeTrue(Boolean.parseBoolean(System.getProperty("joust.aiken.mutants", "true")), "-PaikenMutants=false");
+        AikenLegRun.DEADLINE.set(System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(TEST_MINUTES - 5));
         AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
         var contracts = new ArrayList<>(AikenParityTest.SCENARIOS);
         contracts.addAll(AikenLegs.PROBES);
@@ -582,29 +619,40 @@ class AikenMutationTest {
         try (var w = java.nio.file.Files.walk(PROJECT)) {
             files = w.filter(p -> p.toString().endsWith(".ak") && !PROJECT.relativize(p).toString().replace('\\', '/').startsWith("build/")).sorted().toList();
         }
-        Pattern call = Pattern.compile("\\b(\\w+)\\.(address_ok|same_address|same_credential|payment_key|payment_script|credential_cases|hash_of)\\(");
+        // #245 r3 C110: resolved as reachability resolves them (refs): any qualifier or alias of joust/address, an imported
+        // name or its alias, a call or a function value. A function value cannot be reviewed by its arguments: it is listed
+        // as such, and fails the comparison until reviewed.
+        var helpers = java.util.Set.of("address_ok", "same_address", "same_credential", "payment_key", "payment_script", "credential_cases", "hash_of");
+        var modules = supportModuleTexts();
+        var bodies = new LinkedHashMap<String, String>();
+        for (var m : modules.entrySet()) functionBodies(m.getValue()).forEach((fn, body) -> bodies.put(m.getKey() + "." + fn, body));
         var found = new ArrayList<String>();
         for (Path p : files) {
             String rel = PROJECT.relativize(p).toString().replace('\\', '/');
             if (rel.equals("lib/joust/address.ak")) continue;
+            // The module's code with its test blocks and comment lines blanked (positions kept).
+            String[] lines = read(p).split("\n", -1);
             boolean inTest = false;
-            for (String line : read(p).split("\n", -1)) {
+            for (int i = 0; i < lines.length; i++) {
+                String line = lines[i];
+                boolean blank = inTest || line.startsWith("test ") || line.strip().startsWith("//");
                 if (line.startsWith("test ")) inTest = true;
-                else if (inTest && line.equals("}")) {
-                    inTest = false;
+                else if (inTest && line.equals("}")) inTest = false;
+                if (blank) lines[i] = " ".repeat(line.length());
+            }
+            String code = String.join("\n", lines);
+            for (Ref r : refs(names(modules.keySet(), bodies, read(p)), bodies, code, null)) {
+                if (!r.fn().startsWith("address.") || !helpers.contains(r.fn().substring("address.".length()))) continue;
+                if (!r.call()) {
+                    found.add(rel + ": a function value " + code.substring(r.start(), r.end()) + " (" + r.fn() + ")");
                     continue;
                 }
-                if (inTest || line.strip().startsWith("//")) continue;
-                Matcher m = call.matcher(line);
-                while (m.find()) {
-                    if (!List.of("jaddr", "address", "addr").contains(m.group(1))) continue;
-                    int depth = 0, end = m.end() - 1;
-                    for (; end < line.length(); end++) {
-                        if (line.charAt(end) == '(') depth++;
-                        else if (line.charAt(end) == ')' && --depth == 0) break;
-                    }
-                    found.add(rel + ": " + line.substring(m.start(), Math.min(end + 1, line.length())));
+                int depth = 0, end = code.indexOf('(', r.end());
+                for (; end < code.length(); end++) {
+                    if (code.charAt(end) == '(') depth++;
+                    else if (code.charAt(end) == ')' && --depth == 0) break;
                 }
+                found.add(rel + ": " + code.substring(r.start(), Math.min(end + 1, code.length())).replaceAll("\\s*\n\\s*", ""));
             }
         }
         java.util.Collections.sort(found);
@@ -687,9 +735,15 @@ class AikenMutationTest {
             for (String id : List.of("reads.foreign_state: bytearray.length(instance) == 32", "reads.foreign_state: builtin.fst_pair(shape) == 0",
                     "reads.foreign_state: list.length(builtin.snd_pair(shape)) == fields", "reads.holds_instance: expect tag == 0 || tag == 1",
                     "auth.authorized: expect tag == 0 || tag == 1", "effects.lifecycle_token_of: builtin.un_i_data(builtin.snd_pair(t)) == 1",
-                    "effects.lifecycle_token_of: guard ok", "effects.lifecycle_token_of: guard entries == 1")) {
+                    "effects.lifecycle_token_of: guard ok", "effects.lifecycle_token_of: guard entries == 1",
+                    // #245 r3 C103: Boolean results inside a branch.
+                    "address.same_credential_data: ta == tb", "address.same_stake: tb == 1")) {
                 assertTrue(ids.contains(id), "no support mutant " + id);
             }
+            System.out.println("[aiken mutants] branch results (#245 r3 C103): " + new java.util.TreeSet<>(BRANCH_RESULTS));
+            System.out.println("[aiken mutants] branch results not made (no check: a bare name, arithmetic, another module's call): "
+                    + new java.util.TreeSet<>(BRANCH_NOT_MADE));
+            System.out.println("[aiken mutants] identical rewrites, run once (#245 r3): " + new java.util.TreeMap<>(SAME_SOURCE));
             assertEquals(java.util.Set.of(), EXPECT_AND_UNREWRITTEN, "expect and entries not rewritten");
         }
     }
@@ -717,6 +771,15 @@ class AikenMutationTest {
         assertTrue(reached.contains("value.from_ledger"), "value.from_ledger is reached through effects.ledger");
         // An alias (reads: use joust/instance as joust_instance) resolves to its module.
         assertTrue(reachable(modules, "use joust/reads\nfn f() { reads.foreign_state(a, b, c, d) }").contains("instance.ledger_tokens_data"));
+        // #245 r3 C110: an imported function's alias and a qualified function value resolve to their canonical functions;
+        // an unsupported import fails closed.
+        var viaQualifier = reachable(modules, "use joust/address as jaddr\nfn f() { jaddr.same_address(a, b) }");
+        assertTrue(viaQualifier.contains("address.same_address") && viaQualifier.size() > 1, viaQualifier.toString());
+        assertEquals(viaQualifier, reachable(modules, "use joust/address.{same_address as eq}\nfn f() { eq(a, b) }"), "an imported alias");
+        assertEquals(viaQualifier, reachable(modules, "use joust/address.{same_address}\nfn f() { list.any(xs, same_address) }"), "an imported function value");
+        var value = reachable(modules, "use joust/value as jv\nfn f() { list.map(xs, jv.from_ledger) }");
+        assertTrue(value.contains("value.from_ledger"), "a qualified function value: " + value);
+        assertThrows(IllegalStateException.class, () -> reachable(modules, "use joust/address.{no_such_fn}\nfn f() { no_such_fn(a) }"));
         var unreached = new java.util.TreeSet<String>();
         for (String module : ADAPTERS) {
             for (var sm : supportMutants(module, modules.get(module))) {
@@ -1297,43 +1360,91 @@ class AikenMutationTest {
     }
 
     /**
-     * The support functions {@code code} calls: {@code imports} is the text whose {@code use} lines resolve qualifiers;
-     * {@code self}, when not null, is the support module {@code code} is a function of, whose unqualified calls of the
-     * module's own functions (and functions passed by name) count too.
+     * The support functions {@code code} refers to ({@link #refs}: calls and function values): {@code imports} is the text
+     * whose {@code use} lines resolve qualifiers and imported names; {@code self}, when not null, is the support module
+     * {@code code} is a function of, whose unqualified references to the module's own functions count too.
      */
     static java.util.Set<String> calls(java.util.Set<String> modules, Map<String, String> bodies, String imports, String code, String self) {
-        var qualifiers = new java.util.HashMap<String, String>();   // qualifier -> module
-        var unqualified = new java.util.HashMap<String, String>();  // fn -> module
+        var out = new java.util.TreeSet<String>();
+        for (Ref r : refs(names(modules, bodies, imports), bodies, code, self)) out.add(r.fn());
+        return out;
+    }
+
+    /**
+     * #245 r3 C110: the names by which a module's {@code use joust/<m>} lines refer to support functions: {@code qualifiers}
+     * (a module's name, or its {@code as} alias) to the module; {@code functions} (an imported name, or its {@code as}
+     * alias: {@code use joust/address.{same_address as eq}}) to the canonical {@code module.fn}.
+     */
+    record Names(Map<String, String> qualifiers, Map<String, String> functions) {}
+
+    static Names names(java.util.Set<String> modules, Map<String, String> bodies, String imports) {
+        var qualifiers = new java.util.HashMap<String, String>();
+        var functions = new java.util.HashMap<String, String>();
         Matcher u = Pattern.compile("(?m)^use joust/(\\w+)(?:\\.\\{([^}]*)\\})?(?:\\s+as\\s+(\\w+))?").matcher(imports);
         while (u.find()) {
             String m = u.group(1);
             if (!modules.contains(m)) continue;
             qualifiers.put(u.group(3) != null ? u.group(3) : m, m);
-            if (u.group(2) != null) {
-                for (String nm : u.group(2).split(",")) {
-                    String t = nm.strip();
-                    if (!t.isEmpty() && Character.isLowerCase(t.charAt(0))) unqualified.put(t, m);
-                }
+            if (u.group(2) == null) continue;
+            for (String item : u.group(2).split(",")) {
+                String t = item.strip();
+                if (t.isEmpty() || Character.isUpperCase(t.charAt(0))) continue;   // a type, or a constructor
+                Matcher a = Pattern.compile("^(\\w+)(?:\\s+as\\s+(\\w+))?$").matcher(t);
+                // Fail closed (C110): an import of another form, or of a lowercase name that is no function or constant of
+                // the module, is not resolved by guesswork.
+                if (!a.matches()) throw new IllegalStateException("use joust/" + m + ": an import of an unsupported form: " + t);
+                String fn = m + "." + a.group(1);
+                if (bodies.containsKey(fn)) functions.put(a.group(2) != null ? a.group(2) : a.group(1), fn);
+                else if (!constOf(m, a.group(1))) throw new IllegalStateException("use joust/" + m + ": " + t + " is no function or constant of the module");
             }
         }
-        var out = new java.util.TreeSet<String>();
-        Matcher q = Pattern.compile("(?<![\\w.])(\\w+)\\.(\\w+)\\(").matcher(code);
+        return new Names(qualifiers, functions);
+    }
+
+    /** Whether support module {@code m} defines the constant {@code name}. */
+    static boolean constOf(String m, String name) {
+        Path p = PROJECT.resolve("lib/joust/" + m + ".ak");
+        return java.nio.file.Files.exists(p) && Pattern.compile("(?m)^(?:pub )?const " + Pattern.quote(name) + "\\b").matcher(read(p)).find();
+    }
+
+    /** #245 r3 C110: one reference to a support function in a text: the canonical {@code module.fn}, where its name is. */
+    record Ref(String fn, int start, int end, boolean call) {}
+
+    /**
+     * Every reference of {@code code} to a support function: a call or a function value (passed by name: {@code
+     * list.map(xs, jv.from_ledger)}), by a qualifier ({@code jaddr.same_address}), by an imported name or its alias
+     * ({@code eq} for {@code same_address as eq}), or, inside support module {@code self}, by the module's own function
+     * names. (An import that cannot be resolved fails closed in {@link #names}.)
+     */
+    static List<Ref> refs(Names n, Map<String, String> bodies, String code, String self) {
+        var out = new ArrayList<Ref>();
+        Matcher q = Pattern.compile("(?<![\\w.])(\\w+)\\.(\\w+)\\b(?!\\.)").matcher(code);
+        var qualified = new java.util.HashSet<Integer>();
         while (q.find()) {
-            String m = qualifiers.get(q.group(1));
-            if (m != null && bodies.containsKey(m + "." + q.group(2))) out.add(m + "." + q.group(2));
+            String m = n.qualifiers().get(q.group(1));
+            if (m == null || !Character.isLowerCase(q.group(2).charAt(0))) continue;
+            qualified.add(q.start(2));
+            String fn = m + "." + q.group(2);
+            // Not a function of the module: a constant, or a field of a local that shares the module's name (funds.policy):
+            // no support function is referred to.
+            if (bodies.containsKey(fn)) out.add(new Ref(fn, q.start(), q.end(), callAt(code, q.end())));
         }
-        Matcher b = Pattern.compile("(?<![\\w.])(\\w+)\\(").matcher(code);
+        Matcher b = Pattern.compile("(?<![\\w.])(\\w+)\\b").matcher(code);
         while (b.find()) {
-            String fn = b.group(1);
-            if (unqualified.containsKey(fn) && bodies.containsKey(unqualified.get(fn) + "." + fn)) out.add(unqualified.get(fn) + "." + fn);
-            if (self != null && bodies.containsKey(self + "." + fn)) out.add(self + "." + fn);
-        }
-        // A function passed by name (list.foldl(xs, acc, step)): a module function named as an argument is reached too.
-        if (self != null) {
-            Matcher r = Pattern.compile("(?<![\\w.])(\\w+)(?=\\s*[,)])").matcher(code);
-            while (r.find()) if (bodies.containsKey(self + "." + r.group(1))) out.add(self + "." + r.group(1));
+            String name = b.group(1);
+            if (qualified.contains(b.start(1))) continue;
+            String fn = n.functions().get(name);
+            if (fn == null && self != null && bodies.containsKey(self + "." + name)) fn = self + "." + name;
+            if (fn != null) out.add(new Ref(fn, b.start(), b.end(), callAt(code, b.end())));
         }
         return out;
+    }
+
+    /** Whether the name ending at {@code at} is called ({@code (} next, after spaces). */
+    static boolean callAt(String code, int at) {
+        int i = at;
+        while (i < code.length() && code.charAt(i) == ' ') i++;
+        return i < code.length() && code.charAt(i) == '(';
     }
 
     /** A module's functions and their bodies, each up to the next function (its tests and comments left out). */
@@ -1594,6 +1705,7 @@ class AikenMutationTest {
         int codeLines = (int) text.substring(0, end).chars().filter(ch -> ch == '\n').count();
         var out = new ArrayList<SupportMutant>();
         var seen = new java.util.HashMap<String, Integer>();
+        var sources = new java.util.HashMap<String, String>();
         boolean[] written = {false};   // a REWRITES entry: written for its line by hand, so made even on an unbalanced line
         java.util.function.BiConsumer<String[], String> add = (copy, label) -> {
             // A line-wise rewrite of a line that is part of a construct over several lines (an unbalanced line) is not a
@@ -1609,9 +1721,21 @@ class AikenMutationTest {
                 }
                 break;
             }
+            String source = String.join("\n", copy);
+            // #245 r3: a rewrite identical to an earlier one of the module is the same mutation (a guard and the plain
+            // condition of one `if`, say): never run twice, recorded as an alias of the first (SAME_SOURCE).
+            // Each occurrence of a label is numbered, an alias's too: every id is the one it had before identical rewrites were
+            // merged, and two aliases of one label never share a key.
             int n = seen.merge(label, 1, Integer::sum);
-            out.add(new SupportMutant(label.substring(label.indexOf('.') + 1, label.indexOf(':')), label + (n > 1 ? " #" + n : ""),
-                    String.join("\n", copy)));
+            String id = label + (n > 1 ? " #" + n : "");
+            String earlier = sources.get(source);
+            if (earlier != null) {
+                String prior = SAME_SOURCE.putIfAbsent(id, earlier);   // the same on every enumeration of the module
+                if (prior != null && !prior.equals(earlier)) throw new IllegalStateException("an alias id of two rewrites: " + id);
+                return;
+            }
+            sources.put(source, id);
+            out.add(new SupportMutant(label.substring(label.indexOf('.') + 1, label.indexOf(':')), id, source));
         };
         Pattern header = Pattern.compile("^(?:pub )?fn (\\w+)\\(");
         // M2's modules also bind a conjunction (let shape = a && b) and match lists ([] -> ok && ..., [x, ..rest] -> ...): the
@@ -1964,6 +2088,19 @@ class AikenMutationTest {
                     continue;
                 }
                 if (st.matches("[)\\]},]+")) continue;   // the end of a call or a list over several lines
+                // #245 r3 C103 (M2's modules): a Boolean result standing alone in an if/else branch (the line after the
+                // branch's `{`, the line before its `}`), other than the body's last line: as True, each its own mutant
+                // (same_credential_data's `ta == tb`, same_stake's `tb == 1`).
+                if (!M1_MODULES.contains(module) && before > 0 && k != body.get(body.size() - 1) && branchResult(lines, k, close)
+                        && !boolResult(text, st)) {
+                    BRANCH_NOT_MADE.add(label + st);
+                } else if (!M1_MODULES.contains(module) && before > 0 && k != body.get(body.size() - 1) && branchResult(lines, k, close)) {
+                    String[] copy = lines.clone();
+                    copy[k] = indent + "True";
+                    add.accept(copy, label + st);
+                    BRANCH_RESULTS.add(label + st);
+                    continue;
+                }
                 Matcher m = arm.matcher(l);
                 if (!m.matches()) continue;
                 String prefix = m.group(2) == null ? "" : m.group(2), core = m.group(3), suffix = m.group(4) == null ? "" : m.group(4);
@@ -2016,6 +2153,48 @@ class AikenMutationTest {
             i = close;
         }
         return out;
+    }
+
+    /** #245 r3: support mutants whose rewritten source equals an earlier mutant's of the module: alias -> the mutant run. */
+    static final Map<String, String> SAME_SOURCE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** #245 r3 C103: the Boolean branch results made a mutant of their own (reported, and pinned by the inventory test). */
+    static final java.util.Set<String> BRANCH_RESULTS = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * #245 r3 C103: whether line {@code k} is a branch's whole result: the nearest code line above opens an if/else branch
+     * ({@code if <c> {}, {@code } else if <c> {}, {@code } else {}; not a {@code let x = if}), the nearest below closes it,
+     * and the line is one balanced expression that is no literal, fail, binding or block.
+     */
+    /** #245 r3 C103: branch results not made: a bare name, an arithmetic or another module's call (none of them a check). */
+    static final java.util.Set<String> BRANCH_NOT_MADE = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * #245 r3 C103: whether a branch result is a Boolean check: a comparison at its top level, or a call of a function of
+     * the same module declared {@code -> Bool}.
+     */
+    static boolean boolResult(String module, String st) {
+        for (String op : List.of(" == ", " != ", " <= ", " >= ", " < ", " > ")) {
+            int at = st.indexOf(op);
+            if (at > 0 && unmatched(st.substring(0, at)).isEmpty()) return true;
+        }
+        Matcher call = Pattern.compile("^!?(\\w+)\\(.*\\)$").matcher(st);
+        if (!call.matches()) return false;
+        return Pattern.compile("(?m)^(?:pub )?fn " + call.group(1) + "\\([^{]*\\)\\s*->\\s*Bool\\s*\\{").matcher(module).find();
+    }
+
+    static boolean branchResult(String[] lines, int k, int close) {
+        String st = lines[k].strip();
+        if (st.isEmpty() || st.equals("True") || st.equals("False") || st.endsWith("{") || st.endsWith(",") || !unmatched(st).isEmpty()) return false;
+        if (st.matches("^(fail|let|expect|when|if|trace|todo|and|or)\\b.*") || st.startsWith("//") || st.startsWith("}")) return false;
+        int p = k - 1;
+        while (p > 0 && (lines[p].isBlank() || lines[p].strip().startsWith("//"))) p--;
+        String prev = lines[p].strip();
+        boolean opens = (prev.startsWith("if ") || prev.startsWith("} else")) && prev.endsWith("{");
+        if (!opens) return false;
+        int n = k + 1;
+        while (n < close && (lines[n].isBlank() || lines[n].strip().startsWith("//"))) n++;
+        return n <= close && lines[n].strip().startsWith("}");
     }
 
     static int count(String s, char c) {

@@ -937,7 +937,11 @@ final class FourWay {
      * approves). Then evaluated.
      */
     StateHarness.Verdict evaluate(String method, org.julclang.state.testkit.TxModel tx) {
-        return harness.evaluate(signedAndApproved(method, tx));
+        try {
+            return harness.evaluate(signedAndApproved(method, tx));
+        } finally {
+            own.clear();   // #245 r3 C106: the references encoded for this transaction end with its evaluation
+        }
     }
 
     /** {@code tx} with {@link #evaluate(String, org.julclang.state.testkit.TxModel)}'s signers and approvers. */
@@ -1047,14 +1051,31 @@ final class FourWay {
 
     /** The same, with records and variants as nested classes of {@code c} (the port's, or its Java example's). */
     Object java(Object v, Class<?> c) {
+        // #245 r3 C106: a top-level value's own-script references, declared by its D5 encoding (the codec's form of the Java
+        // value); a value with no such encoding declares none, so a mention it makes is refused, never renamed.
+        if (javaDepth++ == 0 && harness != null) {
+            try {
+                raw(v);
+            } catch (RuntimeException noDataForm) {
+                // nothing declared
+            }
+        }
+        try {
+            return javaNode(v, c);
+        } finally {
+            javaDepth--;
+        }
+    }
+
+    /** {@link #java(Object, Class)}'s depth: 0 outside it. */
+    private int javaDepth;
+
+    private Object javaNode(Object v, Class<?> c) {
         try {
             return switch (v) {
                 case BigInteger i -> i;
                 case Boolean x -> x;
-                case Bytes x -> {
-                    if (harness != null && java.util.Arrays.equals(x.bytes(), harness.policy())) AikenLeg.typedOwnBytes(x.bytes());
-                    yield x.bytes();
-                }
+                case Bytes x -> x.bytes();
                 case Opt o -> o.present() ? Optional.of(java(o.value(), c)) : Optional.empty();
                 case List<?> l -> {
                     if (l.isEmpty()) yield JulcList.empty();
@@ -1121,22 +1142,73 @@ final class FourWay {
      * key, reaches the transition program and the validator as an attacker would send it (J15).
      */
     org.julclang.core.PlutusData raw(Object v) {
+        if (rawFound != null) return rawNode(v);   // inside a top-level value's encoding
+        rawFound = new ArrayList<>();
+        try {
+            var out = rawNode(v);
+            own.declare(out, rawFound);
+            return out;
+        } finally {
+            rawFound = null;
+            rawAt.clear();
+        }
+    }
+
+    /**
+     * #245 r3 C106: this FourWay's typed own-script references for the evaluation it is building ({@link AikenLeg.OwnScope}):
+     * declared by {@link #raw} for each top-level value it encodes, captured by the leg's observer, cleared when the
+     * evaluation (or the call) ends.
+     */
+    final AikenLeg.OwnScope own = new AikenLeg.OwnScope();
+    /** The position in the top-level value {@link #raw} is encoding, and the own-script references found in it so far. */
+    private final java.util.ArrayDeque<Integer> rawAt = new java.util.ArrayDeque<>();
+    private List<int[]> rawFound;
+
+    /** A typed own-script reference at the current position followed by {@code tail}. */
+    private void ownAt(int... tail) {
+        int[] p = new int[rawAt.size() + tail.length];
+        int k = 0;
+        for (int i : rawAt) p[k++] = i;
+        for (int i : tail) p[k++] = i;
+        rawFound.add(p);
+    }
+
+    /** Child {@code i} of the current position, encoded. */
+    private org.julclang.core.PlutusData rawChild(int i, Object v) {
+        rawAt.addLast(i);
+        try {
+            return rawNode(v);
+        } finally {
+            rawAt.removeLast();
+        }
+    }
+
+    private org.julclang.core.PlutusData rawNode(Object v) {
         return switch (v) {
             case BigInteger i -> org.julclang.core.PlutusData.integer(i);
             case Boolean x -> org.julclang.core.PlutusData.constr(x ? 1 : 0);
             case Bytes x -> {
-                // #245 r2 C101: a value the test built from this contract's own hash is a typed own-script reference.
-                if (harness != null && java.util.Arrays.equals(x.bytes(), harness.policy())) AikenLeg.typedOwnBytes(x.bytes());
+                // #245 r2 C101, r3 C106: a value the test built from this contract's own hash (its only source: the harness's
+                // policy) is a typed own-script reference, at this position only.
+                if (harness != null && java.util.Arrays.equals(x.bytes(), harness.policy())) ownAt();
                 yield org.julclang.core.PlutusData.bytes(x.bytes());
             }
-            case Opt o -> o.present() ? org.julclang.core.PlutusData.constr(0, raw(o.value())) : org.julclang.core.PlutusData.constr(1);
-            case List<?> l -> new org.julclang.core.PlutusData.ListData(l.stream().map(this::raw).toList());
+            case Opt o -> o.present() ? org.julclang.core.PlutusData.constr(0, rawChild(0, o.value())) : org.julclang.core.PlutusData.constr(1);
+            case List<?> l -> {
+                var xs = new ArrayList<org.julclang.core.PlutusData>(l.size());
+                for (int i = 0; i < l.size(); i++) xs.add(rawChild(i, l.get(i)));
+                yield new org.julclang.core.PlutusData.ListData(xs);
+            }
             case MapV m -> {
                 var pairs = new ArrayList<org.julclang.core.PlutusData.Pair>();
-                for (int i = 0; i < m.keys().size(); i++) pairs.add(new org.julclang.core.PlutusData.Pair(raw(m.keys().get(i)), raw(m.values().get(i))));
+                for (int i = 0; i < m.keys().size(); i++) pairs.add(new org.julclang.core.PlutusData.Pair(rawChild(2 * i, m.keys().get(i)), rawChild(2 * i + 1, m.values().get(i))));
                 yield new org.julclang.core.PlutusData.MapData(pairs);
             }
-            case Rec r -> new org.julclang.core.PlutusData.ConstrData(interp.tag(r.type()), r.fields().stream().map(this::raw).toList());
+            case Rec r -> {
+                var fs = new ArrayList<org.julclang.core.PlutusData>(r.fields().size());
+                for (int i = 0; i < r.fields().size(); i++) fs.add(rawChild(i, r.fields().get(i)));
+                yield new org.julclang.core.PlutusData.ConstrData(interp.tag(r.type()), fs);
+            }
             // M2c (D5): a value as data, in its wire form: each policy's token names by their encoding (shorter first, then
             // bytewise), as cardano-client-lib writes a datum; written here from the rule, independently of ValueAdapter.toWire.
             case ValueV x -> {
@@ -1153,11 +1225,12 @@ final class FourWay {
                 yield new org.julclang.core.PlutusData.MapData(ps);
             }
             case CredV x -> {
-                AikenLeg.typedCredential(x);
+                // A script credential of this contract's own hash: its hash (field 0) is a typed own-script reference.
+                if (x.script() && harness != null && java.util.Arrays.equals(x.hash().bytes(), harness.policy())) ownAt(0);
                 yield org.julclang.core.PlutusData.constr(x.script() ? 1 : 0, org.julclang.core.PlutusData.bytes(x.hash().bytes()));
             }
-            case AddrV x -> org.julclang.core.PlutusData.constr(0, raw(x.payment()), x.stake().present()
-                    ? org.julclang.core.PlutusData.constr(0, x.stake().value() instanceof StakeHash h ? org.julclang.core.PlutusData.constr(0, raw(h.credential()))
+            case AddrV x -> org.julclang.core.PlutusData.constr(0, rawChild(0, x.payment()), x.stake().present()
+                    ? org.julclang.core.PlutusData.constr(0, x.stake().value() instanceof StakeHash h ? org.julclang.core.PlutusData.constr(0, stakeHash(h))
                     : org.julclang.core.PlutusData.constr(1, org.julclang.core.PlutusData.integer(((StakePtr) x.stake().value()).slot()),
                             org.julclang.core.PlutusData.integer(((StakePtr) x.stake().value()).txIndex()),
                             org.julclang.core.PlutusData.integer(((StakePtr) x.stake().value()).certIndex())))
@@ -1167,6 +1240,18 @@ final class FourWay {
                     org.julclang.core.PlutusData.bytes(x.id().bytes()));
             default -> throw new IllegalArgumentException("no argument form for " + v);
         };
+    }
+
+    /** A staking hash's credential, at its place in an address: field 1 (the staking option), 0, 0. */
+    private org.julclang.core.PlutusData stakeHash(StakeHash h) {
+        rawAt.addLast(1);
+        rawAt.addLast(0);
+        try {
+            return rawChild(0, h.credential());
+        } finally {
+            rawAt.removeLast();
+            rawAt.removeLast();
+        }
     }
 
     // ------------------------------------------------------------------ native assets (M2)
@@ -1188,7 +1273,6 @@ final class FourWay {
     }
 
     static Credential credential(CredV c) {
-        AikenLeg.typedCredential(c);
         return c.script() ? new Credential.ScriptCredential(new ScriptHash(c.hash().bytes())) : new Credential.PubKeyCredential(new PubKeyHash(c.hash().bytes()));
     }
 
@@ -2609,10 +2693,12 @@ final class FourWay {
      * transaction passes the attack suite ({@link org.julclang.state.testkit.Attacks}). Returns the mutants rejected.
      */
     int mutants(String method, Rec state, List<Object> args, Tx t, byte[] signer) throws Exception {
+        own.clear();   // #245 r3 C106
         try {
             return assets ? mutantsAssets(method, state, args, t, signer) : mutantsPlain(method, state, args, t, signer);
         } finally {
             as(null, null);
+            own.clear();
         }
     }
 
@@ -3029,10 +3115,12 @@ final class FourWay {
     }
 
     String check(String method, Rec state, List<Object> args, Tx t, byte[] signer, Rec candidate) throws Exception {
+        own.clear();   // #245 r3 C106: a call starts with no own-script reference, and leaves none
         try {
             return checkOnce(method, state, args, t, signer, candidate);
         } finally {
             as(null, null);
+            own.clear();
         }
     }
 
@@ -3179,6 +3267,14 @@ final class FourWay {
      * and the caller, and approved by {@link #approvers}.
      */
     private StateHarness.Verdict evaluate(String method, Tx t, byte[] signer, org.julclang.state.testkit.TxModel tx) {
+        try {
+            return evaluateOnce(method, t, signer, tx);
+        } finally {
+            own.clear();   // #245 r3 C106: the references encoded for this transaction end with its evaluations (the attacks too)
+        }
+    }
+
+    private StateHarness.Verdict evaluateOnce(String method, Tx t, byte[] signer, org.julclang.state.testkit.TxModel tx) {
         signedAndApproved(method, tx);
         Tx ti = itx(t, signer);
         if (ti != null && (signer != null || signers != null) && tx.signers.stream().noneMatch(k -> java.util.Arrays.equals(k, ti.caller().bytes()))) {

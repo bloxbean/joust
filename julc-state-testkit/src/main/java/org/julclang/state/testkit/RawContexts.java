@@ -212,6 +212,15 @@ public final class RawContexts {
                     xs.add(at + 1, withField(x, 1, withField(o, 0, withField(field(o, 0), 0, retag(field(field(o, 0), 0), 2)))));
                     return xs;
                 })));
+                // #245 r3 C104: the same malformed copy BEFORE it, the well-formed entry kept after: a helper dispatching on the
+                // payment credential (reads.holds_instance, a reference input's) meets the malformed one first and must fail
+                // on it, as JuLC's switch does, not pass it over to the holder.
+                out.add(new Variant(list, list + " " + at + " copied before it (another out-ref) with payment credential tag 2", (c, k) -> editList(c, field, xs -> {
+                    PlutusData x = moved.apply(xs.get(at));
+                    PlutusData o = field(x, 1);
+                    xs.add(at, withField(x, 1, withField(o, 0, withField(field(o, 0), 0, retag(field(field(o, 0), 0), 2)))));
+                    return xs;
+                })));
             }
         }
         if (scriptContext instanceof ConstrData sc && sc.fields().size() == 3 && sc.fields().get(2) instanceof ConstrData si) {

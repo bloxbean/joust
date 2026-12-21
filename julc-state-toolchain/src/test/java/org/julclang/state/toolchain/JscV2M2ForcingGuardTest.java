@@ -177,6 +177,32 @@ class JscV2M2ForcingGuardTest {
     }
 
     /**
+     * #245 r3 C105: auth.authorized's constructor check, on the paths that reach it with an undecoded credential (Aiken does
+     * not decode a validator's params). Treasury.freeze with a guardian of constructor 2 over the guardian's own 28-byte
+     * hash (not the contract's script, not a verifier), the guardian's constructor-1 twin withdrawn from: no withdrawal key
+     * is that credential. Council.audit with an auditor of constructor 2 over the auditor's key hash, the auditor signing.
+     * Both validators refuse each (Aiken's expect tag == 0 || tag == 1; JuLC's authorized switch), the honest params, on
+     * the same path, are accepted. Each refusal also kills the D10 groups auth-tag2-Treasury and auth-tag2-Council: without
+     * the constructor check, Aiken's two-way when takes the credential for Script(hash) and refuses only through withdrawn.
+     */
+    @Test
+    void anAuthorizedParamsCredential_ofAnotherConstructor_isRefusedByAuthorized() throws Exception {
+        int n = 0;
+        var t = JscV2M2bFourWayTest.LEGS.get("Treasury");
+        Rec board = treasury(keys(JscV2M2bFourWayTest.A, JscV2M2bFourWayTest.B, JscV2M2bFourWayTest.C), 2, false);
+        n += paramsGuard(t, "Treasury.freeze with a guardian of constructor 2 (its tag-1 twin withdrawn from)", 0,
+                constr(2, bytes(JscV2M2bFourWayTest.GUARDIAN)), () -> t.as(List.of(), List.of(JscV2M2bFourWayTest.GUARDIAN))
+                        .rawCall("freeze", board, List.of(true), null, JscV2M2bFourWayTest.A));
+        var c = JscV2M2bFourWayTest.LEGS.get("Council");
+        Rec s = council(keyCred(JscV2M2bFourWayTest.KEEPER), keys(JscV2M2bFourWayTest.A, JscV2M2bFourWayTest.B), 1,
+                JscV2M2bFourWayTest.ada(20));
+        n += paramsGuard(c, "Council.audit with an auditor of constructor 2 (the auditor signing)", 2,
+                constr(2, bytes(JscV2M2bFourWayTest.AUDITOR)), () -> c.as(null, null).rawCall("audit", s, List.of(), null,
+                        JscV2M2bFourWayTest.AUDITOR));
+        assertEquals(2, n);
+    }
+
+    /**
      * #245 r2 (D10, reads.foreign_state's instance length): Kiosk's oracle params field with a 31-byte instance, and the
      * reference input holding a token of that 31-byte name under the oracle's policy (no Oracle validator mints one: the
      * transaction is the harness's). foreign_state's length check is its only refusal (Kiosk.buy decodes no Instance
