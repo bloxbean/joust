@@ -57,8 +57,141 @@ final class AikenMutants {
     }
 
     private static void add(Program aiken, Vector v) {
+        String key = key(aiken);
         synchronized (VECTORS) {
-            VECTORS.computeIfAbsent(key(aiken), k -> new java.util.LinkedHashSet<>()).add(v);
+            boolean fresh = VECTORS.computeIfAbsent(key, k -> new java.util.LinkedHashSet<>()).add(v);
+            // #244 r6 C70: once the closing step has run, a new vector of a mutation-tested validator could never be
+            // consumed: the test recording it fails.
+            if (fresh && CLOSED.contains(key) && OWNERS.containsKey(key)) {
+                throw new AssertionError(key + ": a vector recorded after the closing step (AikenMutationClosingTest) ran: "
+                        + "no mutation run will consume it (D10 rule 8)");
+            }
+        }
+    }
+
+    /** The vectors each validator's mutation runs consumed (#244 r6 C70), by validator class. */
+    private static final Map<String, java.util.Set<Vector>> CONSUMED = new java.util.HashMap<>();
+
+    /** The mutation runs of each validator: a replay re-runs them on every vector recorded by then. */
+    private static final Map<String, java.util.LinkedHashMap<String, Replay>> OWNERS = new java.util.HashMap<>();
+
+    /** The validators whose closing step has run. */
+    private static final java.util.Set<String> CLOSED = new java.util.HashSet<>();
+
+    /** A mutation run to re-run: its fixture's {@code @AfterAll} method (named, for the report). */
+    interface Replay {
+        void run() throws Exception;
+    }
+
+    /** Notes that a mutation run of {@code validator} consumed {@code vectors}; {@code replay} re-runs it. */
+    static void consumed(String validator, java.util.Collection<Vector> vectors, String run, Replay replay) {
+        synchronized (VECTORS) {
+            CONSUMED.computeIfAbsent(validator, k -> new java.util.HashSet<>()).addAll(vectors);
+            OWNERS.computeIfAbsent(validator, k -> new java.util.LinkedHashMap<>()).putIfAbsent(run, replay);
+        }
+    }
+
+    /**
+     * The mutation run calling: the innermost frame on the stack that is a fixture's {@code @AfterAll} method (every
+     * mutation run is one, D10). Its replay invokes that method again.
+     */
+    private static java.util.Map.Entry<String, Replay> caller() {
+        return StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).walk(s -> s
+                .filter(f -> {
+                    try {
+                        var m = f.getDeclaringClass().getDeclaredMethod(f.getMethodName());
+                        return java.lang.reflect.Modifier.isStatic(m.getModifiers())
+                                && m.isAnnotationPresent(org.junit.jupiter.api.AfterAll.class);
+                    } catch (NoSuchMethodException e) {
+                        return false;
+                    }
+                })
+                .findFirst()
+                .map(f -> {
+                    Class<?> c = f.getDeclaringClass();
+                    String name = f.getMethodName();
+                    Replay r = () -> {
+                        var m = c.getDeclaredMethod(name);
+                        m.setAccessible(true);
+                        try {
+                            m.invoke(null);
+                        } catch (java.lang.reflect.InvocationTargetException e) {
+                            if (e.getCause() instanceof Exception x) throw x;
+                            if (e.getCause() instanceof Error x) throw x;
+                            throw e;
+                        }
+                    };
+                    return java.util.Map.entry(c.getSimpleName() + "." + name, r);
+                })
+                .orElseThrow(() -> new AssertionError("a mutation run outside a fixture's @AfterAll method")));
+    }
+
+    /**
+     * #244 r6 C70, D10 rule 8: the closing step for {@code validator}, after every suite has run. Each vector recorded on any
+     * build of it (params included; the raw-context gate's edits among them) must be among those its mutation runs
+     * consumed. Suites that run after the fixture (another build of the validator, e.g. AikenSpendBoundaryM3Test's Pool)
+     * add vectors: with {@code replay}, the mutation runs are run again on every vector recorded, and the sets must then
+     * be equal; without it, any vector missing fails. Returns a line for the report. A validator closed takes no new vector.
+     */
+    static String close(String validator, boolean replay) throws Exception {
+        java.util.List<Replay> runs;
+        java.util.Set<Vector> missing;
+        String names;
+        synchronized (VECTORS) {
+            var owners = OWNERS.get(validator);
+            assertTrue(owners != null, validator + ": no mutation run");
+            runs = List.copyOf(owners.values());
+            names = String.join(", ", owners.keySet());
+            missing = missing(validator);
+        }
+        int late = missing.size();
+        if (late > 0) {
+            assertTrue(replay, validator + ": " + late + " vectors recorded after its mutation runs (" + names + ") and not consumed (D10 rule 8)");
+            for (Replay r : runs) r.run();
+            synchronized (VECTORS) {
+                missing = missing(validator);
+            }
+            assertEquals(0, missing.size(), validator + ": " + missing.size() + " vectors still not consumed after replaying " + names);
+        }
+        int total;
+        synchronized (VECTORS) {
+            CLOSED.add(validator);
+            total = VECTORS.get(validator).size();
+            assertTrue(CONSUMED.get(validator).containsAll(VECTORS.get(validator)), validator + ": a vector recorded and not consumed");
+        }
+        return validator + ": " + total + " vectors recorded, all consumed" + (late == 0 ? "" : " (" + late + " recorded after "
+                + names + ", replayed)");
+    }
+
+    private static java.util.Set<Vector> missing(String validator) {
+        var m = new java.util.LinkedHashSet<>(VECTORS.getOrDefault(validator, new java.util.LinkedHashSet<>()));
+        m.removeAll(CONSUMED.getOrDefault(validator, java.util.Set.of()));
+        return m;
+    }
+
+    /** The validators with a mutation run, and those with vectors but none (keys, sorted). */
+    static List<String> owned() {
+        synchronized (VECTORS) {
+            return new TreeSet<>(OWNERS.keySet()).stream().toList();
+        }
+    }
+
+    static List<String> unowned() {
+        synchronized (VECTORS) {
+            var s = new TreeSet<>(VECTORS.keySet());
+            s.removeAll(OWNERS.keySet());
+            return List.copyOf(s);
+        }
+    }
+
+    /** Test support: forgets {@code validator} (the closing step's own regression uses a probe validator). */
+    static void forget(String validator) {
+        synchronized (VECTORS) {
+            VECTORS.remove(validator);
+            RAW_BY.remove(validator);
+            CONSUMED.remove(validator);
+            OWNERS.remove(validator);
+            CLOSED.remove(validator);
         }
     }
 
@@ -124,6 +257,8 @@ final class AikenMutants {
         long missing = recorded.stream().filter(v -> !consumed.contains(v)).count();
         assertTrue(!recorded.isEmpty(), contract + ": the raw-context gate recorded no edited context for this validator");
         assertEquals(0, missing, contract + ": raw-context edits recorded but not run (" + recorded.size() + " recorded)");
+        var run = caller();
+        consumed("t.aiken." + contract + "Validator", vectors, run.getKey(), run.getValue());
         System.out.println("D10 " + contract + ": " + vectors.size() + " vectors (deduplicated), " + raw + " of them the raw-context gate's edits; "
                 + recorded.size() + " recorded on its builds, all consumed");
         var survivors = new ArrayList<String>();

@@ -140,7 +140,7 @@ class AikenDslCorpusTest {
         var untyped = new ArrayList<String>();
         int[] reads = {0};
         boolean sanity = false, priorSanity = false, arrivingSanity = false;
-        int renameSanity = 0, flippedSanity = 0, crossSanity = 0;
+        int renameSanity = 0, flippedSanity = 0, crossSanity = 0, swapSanity = 0;
         for (Path f : bindings) {
             var binding = AikenBindingReader.parse(Files.readAllBytes(f));
             String c = binding.contract().substring(binding.contract().lastIndexOf('.') + 1);
@@ -205,6 +205,18 @@ class AikenDslCorpusTest {
                             c + ": the check misses an arriving object taken from another arm's redeemer field");
                     crossSanity++;
                 }
+                // #244 r6 C71: the arriving object's field binding swapped with another field's in the same arm head
+                // (id: r__other, other: r__id): every helper still reads r__id, now bound from the other field.
+                // The corpus's admitting actions take one argument: a second field (other: r__other) is added first; the
+                // head with it unswapped passes, so only the swap is refused.
+                String[] pair = swapFields(gen.source());
+                if (pair != null) {
+                    assertEquals(List.of(), AikenTypedReads.check(pair[0], binding, new int[1], ir.stakeSelf()),
+                            c + ": a second field in the arm head, unswapped");
+                    assertTrue(!AikenTypedReads.check(pair[1], binding, new int[1], ir.stakeSelf()).isEmpty(),
+                            c + ": the check misses an arriving object bound from another field of its own arm");
+                    swapSanity++;
+                }
             }
             var call = AikenTypedReads.CALL.matcher(gen.source());
             if (call.find()) {
@@ -220,6 +232,8 @@ class AikenDslCorpusTest {
         assertTrue(flippedSanity > 0 && crossSanity > 0, "r5 C49 negative mutations: flipped stakeSelf " + flippedSanity + ", cross-arm "
                 + crossSanity);
         System.out.println("[C49] negative mutations: flipped stakeSelf " + flippedSanity + ", cross-arm arriving object " + crossSanity);
+        assertTrue(swapSanity > 0, "r6 C71 negative mutations: swapped field bindings " + swapSanity);
+        System.out.println("[C71] negative mutations: the arriving object's field binding swapped " + swapSanity);
         System.out.println("[aiken] typed reads: " + reads[0] + " transition arguments, each bound by its typed read");
         System.out.println("[aiken] every example: " + bindings.size() + " bindings, " + purposes + " with purpose handlers");
         assertEquals(all.size(), bindings.size(), "a binding per contract");
@@ -260,6 +274,43 @@ class AikenDslCorpusTest {
      * Review r5 C49: {@code ak} with its first arriving read's object replaced, in its own arm's arrives_here and
      * arriving_value, by a redeemer field another arm binds and this arm does not (null: no such field).
      */
+    /**
+     * #244 r6 C71: {unswapped, swapped}: the arm head of the first arriving read with a second field bound beside the
+     * arriving object's (its own when it has one; else {@code other: r__other} added before ctx), then the two fields'
+     * locals swapped ({@code id: r__other, other: r__id}). Null when no arm reads an arriving object.
+     */
+    static String[] swapFields(String ak) {
+        String[] lines = ak.split("\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            var bm = java.util.regex.Pattern.compile("objects\\.arriving_value\\(self, policy, (r__\\w+),").matcher(lines[i]);
+            if (!bm.find()) continue;
+            int[] arm = AikenTypedReads.arm(lines, i);
+            if (arm == null) return null;
+            String pattern = AikenTypedReads.head(lines[arm[0]]).group(3);
+            if (pattern == null) return null;
+            String x = bm.group(1), label = x.substring("r__".length());
+            String own = label + ": " + x;
+            if (!java.util.Arrays.asList(pattern.split(", ")).contains(own)) return null;
+            String other = null;
+            for (String f : pattern.split(", ")) if (f.matches("\\w+: r__\\w+") && !f.equals(own)) { other = f; break; }
+            String widened = pattern;
+            if (other == null) {
+                other = "other: r__other";
+                widened = pattern.replace(own, own + ", " + other);
+            }
+            String[] kv = other.split(": ");
+            String swapped = widened.replace(own, "\u0000").replace(other, kv[0] + ": " + x).replace("\u0000", label + ": " + kv[1]);
+            String head = lines[arm[0]];
+            var unswappedLines = lines.clone();
+            unswappedLines[arm[0]] = head.replace("{ " + pattern + " }", "{ " + widened + " }");
+            var swappedLines = lines.clone();
+            swappedLines[arm[0]] = head.replace("{ " + pattern + " }", "{ " + swapped + " }");
+            if (swappedLines[arm[0]].equals(head)) return null;
+            return new String[]{String.join("\n", unswappedLines), String.join("\n", swappedLines)};
+        }
+        return null;
+    }
+
     static String crossArm(String ak) {
         String[] lines = ak.split("\n", -1);
         for (int i = 0; i < lines.length; i++) {

@@ -190,8 +190,15 @@ final class AikenTypedReads {
                 }
                 String object = bm.group(2);
                 if (!object.equals(firstArg)) out.add("reads arriving__ for " + object + ", " + consumer.function() + "'s object is " + firstArg + ": " + l);
-                if (!Pattern.compile("(^|, )\\w+: " + Pattern.quote(object) + "(,|$)").matcher(pattern).find()) {
-                    out.add("reads arriving__ for " + object + ", which its arm's redeemer pattern does not bind: " + l);
+                // #244 r6 C71: bound by the field of the consuming method's first argument (the label the local is named
+                // for), and by no other field.
+                String label = object.substring("r__".length());
+                if (!Pattern.compile("(^|, )" + Pattern.quote(label) + ": " + Pattern.quote(object) + "(,|$)").matcher(pattern).find()) {
+                    out.add("reads arriving__ for " + object + ", which its arm's redeemer pattern does not bind from the field " + label + ": " + l);
+                }
+                Matcher others = Pattern.compile("(^|, )(\\w+): " + Pattern.quote(object) + "(,|$)").matcher(pattern);
+                while (others.find()) {
+                    if (!others.group(2).equals(label)) out.add("binds " + object + " from the field " + others.group(2) + " too: " + l);
                 }
                 if (!scope.contains("let arrives__ = objects.arrives_here(self, policy, " + object + ", id, ")) {
                     out.add("reads arriving__ for " + object + ", not the object arrives_here checks in its arm: " + l);
