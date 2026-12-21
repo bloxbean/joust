@@ -459,8 +459,70 @@ public final class StateHarness<S> {
 
     private EvalResult run(String key, PlutusData scriptContext) {
         EvalResult r = ValidatorTest.evaluate(program, scriptContext);
-        if (observer != null) observer.observe(key, scriptContext, r);
+        // #234 r16 C202: every evaluation of the validator has an id (this JVM's), told to the observer while it observes and
+        // recorded for the verdict assertion that asked for it (VerdictAssertion#observations).
+        long id = OBSERVATIONS.incrementAndGet();
+        var recent = RECENT.get();
+        if (recent != null) recent.add(id);
+        if (observer != null) {
+            Long before = OBSERVING.get();
+            OBSERVING.set(id);
+            try {
+                observer.observe(key, scriptContext, r);
+            } finally {
+                if (before == null) OBSERVING.remove();
+                else OBSERVING.set(before);
+            }
+        }
         return r;
+    }
+
+    private static final java.util.concurrent.atomic.AtomicLong OBSERVATIONS = new java.util.concurrent.atomic.AtomicLong();
+    private static final ThreadLocal<Long> OBSERVING = new ThreadLocal<>();
+    private static final ThreadLocal<List<Long>> RECENT = new ThreadLocal<>();
+
+    /** The id of the evaluation being observed on this thread (inside an {@link EvaluationObserver}), or 0 outside one. */
+    public static long observation() {
+        Long id = OBSERVING.get();
+        return id == null ? 0 : id;
+    }
+
+    /** What {@code evaluation} returned, and the ids of the evaluations of the validator it ran on this thread. */
+    record Observed<T>(T value, long[] ids) {}
+
+    static <T> Observed<T> observed(java.util.function.Supplier<T> evaluation) {
+        List<Long> before = RECENT.get();
+        var ids = new ArrayList<Long>();
+        RECENT.set(ids);
+        T value;
+        try {
+            value = evaluation.get();
+        } finally {
+            if (before == null) RECENT.remove();
+            else RECENT.set(before);
+        }
+        if (before != null) before.addAll(ids);
+        return new Observed<>(value, ids.stream().mapToLong(Long::longValue).toArray());
+    }
+
+    /**
+     * #234 r16 C202: the failure of a verdict assertion ({@link #assertAccepted}, {@link #assertRejected},
+     * {@link Attacks#assertAllRejected}), thrown only there, carrying the ids of the evaluations whose verdicts it judged
+     * ({@link #observation}). A second backend's mutation run explains a scenario's failure by a recorded verdict
+     * difference only when the failure is this, unwrapped, naming an evaluation whose verdicts differed.
+     */
+    public static final class VerdictAssertion extends org.opentest4j.AssertionFailedError {
+        private final long[] observations;
+
+        VerdictAssertion(String message, long[] observations) {
+            super(message);
+            this.observations = observations.clone();
+        }
+
+        /** The ids of the evaluations whose verdicts the assertion judged. */
+        public long[] observations() {
+            return observations.clone();
+        }
     }
 
     public Verdict evaluate(TxModel tx) {
@@ -506,14 +568,16 @@ public final class StateHarness<S> {
     }
 
     public Verdict assertAccepted(TxModel tx) {
-        Verdict v = evaluate(tx);
-        if (!v.accepted()) fail("expected the transaction to be accepted:\n" + v);
+        Observed<Verdict> o = observed(() -> evaluate(tx));
+        Verdict v = o.value();
+        if (!v.accepted()) throw new VerdictAssertion("expected the transaction to be accepted:\n" + v, o.ids());
         return v;
     }
 
     public void assertRejected(TxModel tx, String what) {
-        Verdict v = evaluate(tx);
-        if (v.accepted()) fail("expected rejection (" + what + ") but every script accepted:\n" + v);
+        Observed<Verdict> o = observed(() -> evaluate(tx));
+        Verdict v = o.value();
+        if (v.accepted()) throw new VerdictAssertion("expected rejection (" + what + ") but every script accepted:\n" + v, o.ids());
     }
 
     private Credential verifierCredential() {
