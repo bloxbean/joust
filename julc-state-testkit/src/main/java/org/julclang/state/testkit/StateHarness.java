@@ -458,12 +458,19 @@ public final class StateHarness<S> {
     }
 
     private EvalResult run(String key, PlutusData scriptContext) {
+        return run(key, scriptContext, null);
+    }
+
+    /**
+     * Evaluates this harness's validator on {@code scriptContext}. #234 r16 C202, r17 C206: every evaluation has an id (this
+     * JVM's), told to the observer while it observes, and added to {@code ids} (the verdict this result makes up; null: none)
+     * before the observer runs. The ids travel with the results, never through thread state: an observer's own (nested)
+     * evaluations, on this or another harness, never join the enclosing verdict's.
+     */
+    private EvalResult run(String key, PlutusData scriptContext, List<Long> ids) {
         EvalResult r = ValidatorTest.evaluate(program, scriptContext);
-        // #234 r16 C202: every evaluation of the validator has an id (this JVM's), told to the observer while it observes and
-        // recorded for the verdict assertion that asked for it (VerdictAssertion#observations).
         long id = OBSERVATIONS.incrementAndGet();
-        var recent = RECENT.get();
-        if (recent != null) recent.add(id);
+        if (ids != null) ids.add(id);
         if (observer != null) {
             Long before = OBSERVING.get();
             OBSERVING.set(id);
@@ -479,7 +486,6 @@ public final class StateHarness<S> {
 
     private static final java.util.concurrent.atomic.AtomicLong OBSERVATIONS = new java.util.concurrent.atomic.AtomicLong();
     private static final ThreadLocal<Long> OBSERVING = new ThreadLocal<>();
-    private static final ThreadLocal<List<Long>> RECENT = new ThreadLocal<>();
 
     /** The id of the evaluation being observed on this thread (inside an {@link EvaluationObserver}), or 0 outside one. */
     public static long observation() {
@@ -487,34 +493,24 @@ public final class StateHarness<S> {
         return id == null ? 0 : id;
     }
 
-    /** What {@code evaluation} returned, and the ids of the evaluations of the validator it ran on this thread. */
-    record Observed<T>(T value, long[] ids) {}
-
-    static <T> Observed<T> observed(java.util.function.Supplier<T> evaluation) {
-        List<Long> before = RECENT.get();
-        var ids = new ArrayList<Long>();
-        RECENT.set(ids);
-        T value;
-        try {
-            value = evaluation.get();
-        } finally {
-            if (before == null) RECENT.remove();
-            else RECENT.set(before);
-        }
-        if (before != null) before.addAll(ids);
-        return new Observed<>(value, ids.stream().mapToLong(Long::longValue).toArray());
-    }
+    /** A verdict and the ids of exactly the evaluations of this harness's validator whose results make it up (#234 r17 C206). */
+    record Judged(Verdict verdict, long[] ids) {}
 
     /**
-     * #234 r16 C202: the failure of a verdict assertion ({@link #assertAccepted}, {@link #assertRejected},
-     * {@link Attacks#assertAllRejected}), thrown only there, carrying the ids of the evaluations whose verdicts it judged
-     * ({@link #observation}). A second backend's mutation run explains a scenario's failure by a recorded verdict
-     * difference only when the failure is this, unwrapped, naming an evaluation whose verdicts differed.
+     * #234 r16 C202, r17 C207: the failure of a verdict assertion ({@link #assertAccepted}, {@link #assertRejected},
+     * {@link Attacks#assertAllRejected}), created only there ({@link #verdictFailure}), carrying the ids of the evaluations
+     * whose results the assertion judged. A second backend's mutation run explains a scenario's failure by a recorded verdict
+     * difference only when the failure is exactly an instance issued during that test ({@link #issued}), unwrapped, naming
+     * an evaluation whose verdicts differed. Provenance against honest mistakes (a saved assertion rethrown by a later test, a
+     * copy): test code is trusted, so a deliberately forged or replayed marker is out of scope.
      */
     public static final class VerdictAssertion extends org.opentest4j.AssertionFailedError {
         private final long[] observations;
 
-        VerdictAssertion(String message, long[] observations) {
+        /** The instances issued since the current test started ({@link #startTest}); null: no run tracks them. */
+        private static volatile java.util.Set<VerdictAssertion> issuedInTest;
+
+        private VerdictAssertion(String message, long[] observations) {
             super(message);
             this.observations = observations.clone();
         }
@@ -523,14 +519,39 @@ public final class StateHarness<S> {
         public long[] observations() {
             return observations.clone();
         }
+
+        /** A test boundary of a run that attributes failures: forgets every instance issued before it. */
+        public static void startTest() {
+            issuedInTest = java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
+        }
+
+        /** Whether {@code x} is exactly an instance a verdict check issued since the last {@link #startTest} (by identity). */
+        public static boolean issued(Throwable x) {
+            var s = issuedInTest;
+            return x instanceof VerdictAssertion && s != null && s.contains(x);
+        }
+    }
+
+    /** Creates (and registers for the running test) a verdict check's failure (#234 r17 C207); only verdict checks call it. */
+    static VerdictAssertion verdictFailure(String message, long[] judged) {
+        var a = new VerdictAssertion(message, judged);
+        var s = VerdictAssertion.issuedInTest;
+        if (s != null) s.add(a);
+        return a;
     }
 
     public Verdict evaluate(TxModel tx) {
+        return judge(tx).verdict();
+    }
+
+    /** {@link #evaluate}, with the ids of the evaluations whose results make up the verdict (#234 r17 C206). */
+    Judged judge(TxModel tx) {
         var results = new LinkedHashMap<String, EvalResult>();
+        var ids = new ArrayList<Long>();
         String ledger = ledgerRules ? ledgerProblem(tx) : null;
         if (ledger != null) {
             results.put("LEDGER", new EvalResult.Failure("the ledger refuses this transaction: " + ledger, new org.julclang.vm.ExBudget(0, 0), List.of()));
-            return new Verdict(results);
+            return new Judged(new Verdict(results), new long[0]);
         }
         var spending = coverage == null ? null : new ArrayList<PlutusData>();
         for (var e : tx.spendRedeemers.entrySet()) {
@@ -544,11 +565,11 @@ public final class StateHarness<S> {
             }
             PlutusData datum = in.resolved().datum() instanceof OutputDatum.OutputDatumInline d ? d.datum() : null;
             var b = ScriptContextTestBuilder.spending(e.getKey(), datum).redeemer(e.getValue());
-            results.put(Verdict.spendKey(e.getKey()), run(Verdict.spendKey(e.getKey()), built(fill(b, tx))));
+            results.put(Verdict.spendKey(e.getKey()), run(Verdict.spendKey(e.getKey()), built(fill(b, tx)), ids));
         }
         if (tx.mintRedeemer != null) {
             var b = ScriptContextTestBuilder.minting(new PolicyId(policy)).redeemer(tx.mintRedeemer);
-            results.put("MINT", run("MINT", built(fill(b, tx))));
+            results.put("MINT", run("MINT", built(fill(b, tx)), ids));
         }
         if (tx.mapClaims != null) {
             var b = ScriptContextTestBuilder.rewarding(verifierCredential()).redeemer(claimsData(tx));
@@ -564,20 +585,20 @@ public final class StateHarness<S> {
             for (var redeemer : spending) coverage.observe("spend", redeemer, accepted);
             if (tx.mintRedeemer != null) coverage.observe("mint", tx.mintRedeemer, accepted);
         }
-        return verdict;
+        return new Judged(verdict, ids.stream().mapToLong(Long::longValue).toArray());
     }
 
     public Verdict assertAccepted(TxModel tx) {
-        Observed<Verdict> o = observed(() -> evaluate(tx));
-        Verdict v = o.value();
-        if (!v.accepted()) throw new VerdictAssertion("expected the transaction to be accepted:\n" + v, o.ids());
+        Judged j = judge(tx);
+        Verdict v = j.verdict();
+        if (!v.accepted()) throw verdictFailure("expected the transaction to be accepted:\n" + v, j.ids());
         return v;
     }
 
     public void assertRejected(TxModel tx, String what) {
-        Observed<Verdict> o = observed(() -> evaluate(tx));
-        Verdict v = o.value();
-        if (v.accepted()) throw new VerdictAssertion("expected rejection (" + what + ") but every script accepted:\n" + v, o.ids());
+        Judged j = judge(tx);
+        Verdict v = j.verdict();
+        if (v.accepted()) throw verdictFailure("expected rejection (" + what + ") but every script accepted:\n" + v, j.ids());
     }
 
     private Credential verifierCredential() {

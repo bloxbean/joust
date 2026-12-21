@@ -230,20 +230,71 @@ class AikenObserverOrderTest {
         return assertThrows(StateHarness.VerdictAssertion.class, () -> h.assertRejected(tx, "a valid increment"));
     }
 
+    /** {@code v}'s ids added to {@code recorded} (as a mutation run records the differences), then {@code v}. */
+    static <T extends StateHarness.VerdictAssertion> T recordedIn(java.util.Set<Long> recorded, T v) {
+        for (long id : v.observations()) recorded.add(id);
+        return v;
+    }
+
     /**
-     * #234 r16 (Codex r15 C202): explicit attribution. With a recorded verdict difference in the run, only the harness's
-     * verdict assertion, unwrapped and naming that evaluation, explains its test's failure; a verdict assertion naming
-     * another evaluation, an unrelated IllegalStateException or AssertionError, a StackOverflowError wrapped by
-     * assertDoesNotThrow or thrown directly, a verdict assertion wrapped or with something suppressed: each is a failure.
+     * An unrelated verdict assertion (Counter2's valid increment asserted rejected) whose evaluation's observer evaluates
+     * another transaction on a second harness ({@code nested}: through evaluate or assertAccepted), and that nested
+     * evaluation is a recorded difference (Codex r16 C206's pattern: the leg's own).
+     */
+    static StateHarness.VerdictAssertion anUnrelatedAssertionWithANestedEvaluation(java.util.Set<Long> recorded, boolean viaAssertAccepted) {
+        StateHarness<Counter2.State> inner = StateHarness.of(Counter2Client.SPEC);
+        inner.observer((key, ctx, result) -> recorded.add(StateHarness.observation()));   // the nested evaluation differs
+        var s = new Counter2.State(BigInteger.valueOf(4), OWNER);
+        var innerTx = inner.act(inner.live(s, BigInteger.valueOf(3_000_000)), new Counter2Validator.Increment(BigInteger.valueOf(5)),
+                Counter2.increment(s, BigInteger.valueOf(5)), null, null);
+        StateHarness<Counter2.State> outer = StateHarness.of(Counter2Client.SPEC);
+        outer.observer((key, ctx, result) -> {
+            if (viaAssertAccepted) inner.assertAccepted(innerTx);
+            else inner.evaluate(innerTx);
+        });
+        var tx = outer.act(outer.live(s, BigInteger.valueOf(3_000_000)), new Counter2Validator.Increment(BigInteger.valueOf(5)),
+                Counter2.increment(s, BigInteger.valueOf(5)), null, null);
+        int before = recorded.size();
+        var v = assertThrows(StateHarness.VerdictAssertion.class, () -> outer.assertRejected(tx, "a valid increment"));
+        assertTrue(recorded.size() > before, "the nested evaluation was recorded as a difference");
+        return v;
+    }
+
+    /** {@code v} serialised and read back: a copy, not the instance the verdict check issued. */
+    static Throwable copyOf(Throwable v) {
+        try {
+            var bytes = new java.io.ByteArrayOutputStream();
+            try (var out = new java.io.ObjectOutputStream(bytes)) {
+                out.writeObject(v);
+            }
+            try (var in = new java.io.ObjectInputStream(new java.io.ByteArrayInputStream(bytes.toByteArray()))) {
+                return (Throwable) in.readObject();
+            }
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * #234 r16 (Codex r15 C202), r17 (Codex r16 C206, C207): explicit attribution. With a recorded verdict difference in the
+     * run, only the harness's verdict assertion issued in the failing test, unwrapped and naming that evaluation, explains
+     * the test's failure. Each of these is a failure: a verdict assertion naming another evaluation; an unrelated
+     * IllegalStateException or AssertionError; a StackOverflowError wrapped by assertDoesNotThrow or thrown directly; a
+     * verdict assertion wrapped or with something suppressed; an unrelated verdict assertion whose observer ran a nested
+     * evaluate() or assertAccepted() that is a recorded difference (C206); a genuine assertion issued by an earlier test and
+     * rethrown, and a serialised copy of one issued in this test (C207).
      */
     @Test
     void onlyAnUnwrappedVerdictAssertion_namingARecordedDifference_isExplained() throws Exception {
-        var va = aVerdictAssertion();
+        var recorded = java.util.concurrent.ConcurrentHashMap.<Long>newKeySet();
+        var va = recordedIn(recorded, aVerdictAssertion());   // issued before (outside) the scenario's test
         assertTrue(va.observations().length > 0, "the assertion names the evaluations it judged");
-        var recorded = new java.util.HashSet<Long>();
-        for (long id : va.observations()) recorded.add(id);
         java.util.function.LongPredicate disagreed = recorded::contains;
         var cases = new java.util.LinkedHashMap<String, java.util.function.Supplier<Throwable>>();
+        cases.put("an unrelated verdict assertion with a nested evaluate()", () -> anUnrelatedAssertionWithANestedEvaluation(recorded, false));
+        cases.put("an unrelated verdict assertion with a nested assertAccepted()", () -> anUnrelatedAssertionWithANestedEvaluation(recorded, true));
+        cases.put("a genuine verdict assertion issued by an earlier test, rethrown", () -> va);
+        cases.put("a serialised copy of a verdict assertion issued in this test", () -> copyOf(recordedIn(recorded, aVerdictAssertion())));
         cases.put("a verdict assertion naming another evaluation", AikenObserverOrderTest::aVerdictAssertion);
         cases.put("an unrelated IllegalStateException", () -> new IllegalStateException("unrelated"));
         cases.put("an unrelated AssertionError", () -> new AssertionError("unrelated"));
@@ -264,7 +315,7 @@ class AikenObserverOrderTest {
             return v;
         });
         try {
-            AttributionScenario.armed = () -> va;
+            AttributionScenario.armed = () -> recordedIn(recorded, aVerdictAssertion());
             var r = Scenarios.runMethods(List.of(AttributionScenario.class.getDeclaredMethod("fails")), true, disagreed);
             assertEquals(1, r.explained().size(), "the verdict assertion naming the recorded difference: " + r);
             assertEquals(List.of(), r.failures());
@@ -273,6 +324,7 @@ class AikenObserverOrderTest {
                 r = Scenarios.runMethods(List.of(AttributionScenario.class.getDeclaredMethod("fails")), true, disagreed);
                 assertEquals(List.of(), r.explained(), c.getKey());
                 assertEquals(1, r.failures().size(), c.getKey() + ": " + r.failures());
+                assertFalse(AikenMutationTest.evidence(new AikenLegs.Sink(), r), c.getKey() + ": no kill");
             }
         } finally {
             AttributionScenario.armed = null;
@@ -336,6 +388,8 @@ class AikenObserverOrderTest {
             }
             assertTrue(sink.complete() && !sink.uncompared(), mode + ": the observations themselves are complete");
             assertTrue(r.failures().stream().anyMatch(f -> f.contains("container(s) aborted")), mode + ": " + r.failures());
+            // #234 r17 C208: the container diagnostic is no failed event: the reconciliation stays clean.
+            assertTrue(r.failures().stream().noneMatch(f -> f.contains("not recorded")), mode + ": " + r.failures());
             assertFalse(AikenMutationTest.evidence(sink, r), mode + ": never evidence");
         }
     }
