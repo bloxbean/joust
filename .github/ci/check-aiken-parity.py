@@ -131,6 +131,7 @@ def check_raw(out, who):
                       f" {refuse_more} refused by it alone in a refuse-more class")
 
 
+BASELINE_UNTRANSLATED = re.compile(r'\[aiken mutants\] baseline untranslated: (\d+) contexts skipped')
 UNTRANSLATED = re.compile(r'\[(aiken parity|aiken leg|aiken mutants|five-way aiken)\] untranslated: (\d+) contexts skipped')
 # #234 r11 C180: the contexts a leg may skip because the retargeting refuses them, by summary ({who}: stable identities, as
 # Untranslated.Skip.stable() prints them). None at M1: any skip fails the gate, whatever the remaining coverage.
@@ -230,6 +231,12 @@ def check_parity(root, traced=False, mutants=True):
             if broken:
                 problems.append(f"mutants: {broken} broken runs")
             problems += check_untranslated(out, 'mutants')
+            # #234 r12 C191: the mutation baseline's own skips, gated before any mutant ran, are in the report too.
+            base = BASELINE_UNTRANSLATED.search(out)
+            if not base:
+                problems.append("mutants: the baseline's untranslated line is missing ([aiken mutants] baseline untranslated:)")
+            elif int(base.group(1)):
+                problems.append(f"mutants: {base.group(1)} contexts the unmutated baseline could not compare")
         d10 = D10.search(out)
         if not d10:
             problems.append("the D10 line is missing (kills by verdict and by trace, group mutants)")

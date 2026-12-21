@@ -383,15 +383,17 @@ public final class AikenLegs {
         if (!Arrays.equals(aikenPolicy, aiken.policy())) throw new IllegalStateException(spec.name() + ": the harness is not the Aiken leg");
         String contract = spec.name();
         h.observer((key, context, result) -> {
-            // Both legs see the same transaction as the ledger would hold it (#234 review C4, C5): values in ledger order,
-            // and for the JuLC leg only the typed script-hash positions retargeted (never a redeemer or a datum).
-            // #234 r11 C184: the structural checks come first, inside the skip-and-report boundary: ledgerOrdered refuses a
-            // malformed value (never repairing it), and only a well-formed value merely out of order is put in ledger order
-            // (the ledger holds no other; such a transaction is counted in REORDERED and its as-built verdict compared, C11).
-            PlutusData aikenContext, julcContext;
+            // Both legs see the same transaction (#234 review C4, C5): for the JuLC leg only the typed script-hash positions
+            // retargeted (never a redeemer or a datum). #234 r12 C187: the context is retargeted as it was observed, never
+            // repaired: the harness puts an ordinary transaction's values in ledger order where it builds it
+            // (StateHarness.built), and a context a test supplies as data (a malformed vector) stays as it is: retarget
+            // validates it whole and refuses what it cannot translate faithfully (a value out of ledger order naming the
+            // script among them); one it keeps is evaluated as given by both validators (counted in REORDERED).
+            PlutusData aikenContext = context, julcContext;
+            boolean ordered;
             try {
-                aikenContext = ScriptContexts.ledgerOrdered(context);
-                julcContext = ScriptContexts.retarget(aikenContext, aikenPolicy, julc.policy());
+                julcContext = ScriptContexts.retarget(context, aikenPolicy, julc.policy());
+                ordered = ScriptContexts.ledgerOrdered(context).equals(context);
             } catch (IllegalArgumentException | ClassCastException | IndexOutOfBoundsException untranslatable) {
                 // #234 r10, r11 (C185): a context retarget refuses (the script's hash at a position it does not rename, a
                 // malformed position, a value out of ledger order naming it) is not guessed: skipped, never counted, and each
@@ -404,13 +406,12 @@ public final class AikenLegs {
                 }
                 var skip = new org.julclang.state.testkit.Untranslated.Skip(contract, testSource(), callName, SEQ.incrementAndGet(),
                         String.valueOf(untranslatable.getMessage()));
-                (sink == null ? UNTRANSLATED : sink.untranslated()).add(skip);
+                (sink != null ? sink.untranslated() : CAPTURE.get() != null ? CAPTURE.get() : UNTRANSLATED).add(skip);
                 return;
             }
-            boolean ordered = aikenContext.equals(context);
-            EvalResult a = ordered ? result : ValidatorTest.evaluate(aiken.program(), aikenContext);
+            EvalResult a = result;
             EvalResult j = ValidatorTest.evaluate(julc.program(), julcContext);
-            if (!ordered) REORDERED.incrementAndGet();
+            if (!ordered && sink == null) REORDERED.incrementAndGet();
             String expected = EXPECTED.get();
             Run run = new Run(contract, key, call(spec.validatorClass(), key, context), a.isSuccess(), j.isSuccess(), lastTrace(a), lastTrace(j),
                     a.budgetConsumed().cpuSteps(), a.budgetConsumed().memoryUnits(), j.budgetConsumed().cpuSteps(), j.budgetConsumed().memoryUnits(),
@@ -436,11 +437,8 @@ public final class AikenLegs {
             }
             // #234 review C23: the ordering problem and the verdict problem are recorded independently (a kill must not
             // hide an ordering failure of the same run); the trace comparison applies when the verdicts agree.
+            // #234 r12 C187: no context is re-evaluated in another order, so no ordering problem arises here (kept null).
             String order = null, verdict = null, problem = null, traceDiff = null;
-            if (!ordered && a.isSuccess() != result.isSuccess()) {
-                order = contract + " " + key + ": the test's transaction is not in ledger order, and in ledger order the Aiken validator "
-                        + (a.isSuccess() ? "accepts" : "refuses") + " it (as built: " + describe(result) + ")";
-            }
             if (!run.agree()) {
                 verdict = contract + " " + key + ": the Aiken validator " + (run.aiken() ? "ACCEPTS" : "refuses") + " what the JuLC validator "
                         + (run.julc() ? "accepts" : "refuses") + " (Aiken: " + describe(a) + "; JuLC: " + describe(j) + ")";
@@ -468,7 +466,7 @@ public final class AikenLegs {
                 }
             }
             if (expected != null && !run.aiken()) EXPECTED_CHECKED.incrementAndGet();
-            // #234 review C11: a kill is a disagreement of the two legs on the same ledger-ordered context; a test's
+            // #234 review C11: a kill is a disagreement of the two legs on the same context (r12: as observed); a test's
             // context that is out of order and evaluates otherwise as built is a broken run, never a kill.
             if (sink != null) {   // a mutation run: recorded in its own sink, never thrown
                 if (order != null) sink.orders().add(order);
@@ -497,7 +495,7 @@ public final class AikenLegs {
      * compared by trace class in both builds (I8; #230 review round 4, D7).
      */
     static final boolean TRACES = Boolean.getBoolean("joust.aiken.traces");
-    /** Transactions a test built out of ledger order, evaluated again in ledger order. */
+    /** Contexts observed out of ledger order (a test's own data: the harness orders what it builds), evaluated as given. */
     static final java.util.concurrent.atomic.AtomicInteger REORDERED = new java.util.concurrent.atomic.AtomicInteger();
     /**
      * The contexts {@link ScriptContexts} refuses to translate (#234 r10): skipped, never counted, every occurrence recorded
@@ -507,6 +505,11 @@ public final class AikenLegs {
     static final org.julclang.state.testkit.Untranslated UNTRANSLATED = new org.julclang.state.testkit.Untranslated();
     /** The untranslated contexts expected ({@link org.julclang.state.testkit.Untranslated.Skip#stable}): none at M1. */
     static final List<String> EXPECTED_UNTRANSLATED = List.of();
+    /**
+     * #234 r12 C191: where this thread's unmutated runs record their skips instead of {@link #UNTRANSLATED} (the mutation
+     * baseline, which runs after the parity summary has gated {@link #UNTRANSLATED}, captures and gates its own).
+     */
+    static final ThreadLocal<org.julclang.state.testkit.Untranslated> CAPTURE = new ThreadLocal<>();
     /** Contexts a test built out of ledger order whose as-built Aiken verdict differs from the ordered one (C11). */
     public static final List<String> ORDER_MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
     /** The verdict mismatches only (no trace differences): what kills a mutant (#234 review C6). */
