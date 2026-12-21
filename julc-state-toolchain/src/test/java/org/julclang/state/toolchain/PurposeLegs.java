@@ -209,7 +209,13 @@ final class PurposeLegs {
         } catch (Interpreter.Refused e) {
             bodyOut = "refused";
         }
+        lastJvmKey = null;
         assertEquals(bodyOut, jvm(method, args, t, f.cls), "JVM vs interpreter: " + what);
+        // #253 C122 (ADR-0026 I8, #245 C85): a require's refusal names the same key on the JVM as in the interpreter, and,
+        // below, in both validators' refusals, in both builds.
+        String requireKey = refused != null && refused.refusal().startsWith("require:") ? refused.refusal().split(":", 4)[3] : null;
+        String jvmKey = lastJvmKey;
+        if (requireKey != null) assertEquals(requireKey, jvmKey, "I8: the JVM's require key against the interpreter's: " + what);
         if (f.reference != null) {
             // The Java example's handler (examples/staking), on the same vector: a difference is recorded, each test states which.
             String ref = jvm(method, args, t, f.reference);
@@ -220,9 +226,19 @@ final class PurposeLegs {
                     program(method, args), "transition program vs interpreter: " + what);
         }
         f.jsCalls.add(JsLeg.call(method, null, args, ti, f.params, want, o, refused, what));
-        var verdict = validator(kind, method, args, t, body);
+        boolean keyed = requireKey != null && AikenLeg.MUTANT.get() == null;
+        if (keyed) AikenLeg.REFUSALS.set(new ArrayList<>());
+        if (keyed) AikenLeg.REFUSAL_TRACES.set(new ArrayList<>());
+        StateHarness.Verdict verdict;
+        try {
+            verdict = validator(kind, method, args, t, body);
+            f.lastVerdict = verdict;
+            if (keyed) f.jvmKeyParity(requireKey, AikenLeg.REFUSALS.get(), AikenLeg.REFUSAL_TRACES.get(), what);
+        } finally {
+            AikenLeg.REFUSALS.remove();
+            AikenLeg.REFUSAL_TRACES.remove();
+        }
         f.validatorRuns++;
-        f.lastVerdict = verdict;
         assertEquals(!want.equals("refused"), verdict.accepted(), "validator vs interpreter: " + what + " " + verdict);
         f.calls++;
         if (want.equals("refused")) {
@@ -265,10 +281,21 @@ final class PurposeLegs {
             Object r = m.invoke(null, call.toArray());
             return r instanceof JulcList<?> l ? "ok:" + sendsHex((JulcList<Send>) l) : "ok:" + r;
         } catch (InvocationTargetException e) {
-            if (e.getCause() instanceof RequireException || e.getCause() instanceof ArithmeticException) return "refused";
+            // #253 C122: the generated method's own refusal key (a require's message; FourWay.NO_KEY for arithmetic).
+            if (e.getCause() instanceof RequireException r) {
+                lastJvmKey = r.getMessage();
+                return "refused";
+            }
+            if (e.getCause() instanceof ArithmeticException) {
+                lastJvmKey = FourWay.NO_KEY;
+                return "refused";
+            }
             throw e;
         }
     }
+
+    /** #253 C122: the key of the last {@link #jvm} refusal (null: it accepted). */
+    String lastJvmKey;
 
     /** A withdrawal's transition program (no Ctx): (target, shared, Constr 0 [params, amount, args…], ctx). */
     String program(String method, List<Object> args) {

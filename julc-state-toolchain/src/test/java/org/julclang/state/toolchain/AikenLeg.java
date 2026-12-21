@@ -954,6 +954,15 @@ final class AikenLeg {
                 if (DUMP != null) dump(contract, key, julcContext, julcPolicy, aiken.policy(), paramsData, authorizations(contract));
             } else if (!a.isSuccess()) {
                 List<String> at = traces(a), jt = traces(j);
+                // #253 C122 (with #245 C85): this call's refusals, for FourWay.jvmKeyParity (the JVM's require key against
+                // both validators', in both builds), as the M1/M2 observer records them.
+                List<String> refusals = REFUSALS.get();
+                if (refusals != null) refusals.add(at.isEmpty() ? "\u0000untraced" : traceClass(at.get(at.size() - 1)));
+                List<List<String>> pairs = REFUSAL_TRACES.get();
+                if (pairs != null) {
+                    pairs.add(List.copyOf(at));
+                    pairs.add(List.copyOf(jt));
+                }
                 if (!at.equals(jt) && at.isEmpty() && UNTRACED_SCOPE.get() != null && jt.equals(UNTRACED_JULC.get())) {
                     // A pinned I8 exception around the evaluation (untracedRefusal): both refuse, Aiken untraced, JuLC's
                     // trace list exactly the pinned one.

@@ -42,6 +42,10 @@ import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass
  */
 class AikenLegM3FourWayTest {
 
+    /** #253 C122: the M3 calls refused by both validators before any require (I8 r22), by contract, key and how. */
+    static final Set<String> EXPECTED_BEFORE_REQUIRE = new TreeSet<>(List.of());
+
+
     /**
      * The four-way test classes that build M3 contracts of examples/dsl, and (#253 C125) the M3 attack suites and Jar's
      * scenario, whose harnesses carry the leg too ({@link AikenLeg#of}; JscV2M3bAttackTest's through FourWay).
@@ -146,6 +150,14 @@ class AikenLegM3FourWayTest {
         AikenLeg.REFUSE_MORE.forEach(m -> System.out.println("[aiken leg m3]   REFUSE-MORE (D12, stated by the test) " + m));
         AikenLeg.UNTRACED.forEach(m -> System.out.println("[aiken leg m3]   I8 EXCEPTION (D12, stated by the test) " + m));
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
+        // #253 C122 (ADR-0026 I8, #245 C85 and r22): the JVM's require key against both validators' refusals, every M3 call
+        // the four-way classes and PurposeLegs make, in both builds; the calls refused before any require exactly the pinned.
+        System.out.println("[aiken leg m3] I8 against the JVM: " + FourWay.JVM_KEY_CHECKS.get() + " calls refused by a require on the JVM, its"
+                + " key traced by the JuLC validator; " + FourWay.JVM_KEY_CHECKS_AIKEN.get() + " of them by the Aiken validator too; "
+                + FourWay.JVM_KEY_BEFORE.size() + " refused by both before any require");
+        new TreeSet<>(FourWay.JVM_KEY_BEFORE).forEach(x -> System.out.println("[aiken leg m3]   refused before the require: " + x));
+        assertEquals(EXPECTED_BEFORE_REQUIRE, new TreeSet<>(FourWay.JVM_KEY_BEFORE_IDS), "I8: the M3 calls refused before any require");
+        assertTrue(FourWay.JVM_KEY_CHECKS_AIKEN.get() > 0, "I8: no JVM require key checked on the M3 Aiken validators");
         assertEquals(List.of(), failures, "four-way tests with the M3 Aiken leg on");
         assertTrue(s.getTestsSucceededCount() > 0, "no four-way test ran");
         assertEquals(0, s.getTestsAbortedCount(), "four-way tests aborted (an assumption failed): " + perClass.keySet());
