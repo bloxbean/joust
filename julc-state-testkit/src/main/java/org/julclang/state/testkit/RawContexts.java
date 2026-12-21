@@ -49,7 +49,10 @@ public final class RawContexts {
     /** The TxInfo positions edited, by name (V3 field order), then the script info (the spend's datum argument). */
     public static final List<String> LISTS = List.of("inputs", "reference inputs", "outputs", "fee", "mint", "certificates",
             "withdrawals", "validity range", "signatories", "redeemers", "datums", "transaction id", "votes",
-            "proposal procedures", "treasury", "script info");
+            "proposal procedures", "treasury", "script info", "redeemer values");
+
+    /** How deep {@link #redeemerLists} looks into a redeemer's value for a list (a field's list's element's field's list). */
+    static final int REDEEMER_DEPTH = 4;
 
     static final PlutusData J_INT = new IntData(BigInteger.valueOf(-7));
     static final PlutusData J_TAG = new ConstrData(87, List.of());
@@ -107,6 +110,7 @@ public final class RawContexts {
             map(out, LISTS.get(field), field, m);
         }
         extra(out, scriptContext, info);
+        if (n > 9 && info.fields().get(9) instanceof MapData rs) redeemerLists(out, rs);
         for (int field : new int[]{3, 7, 11, 14, 15}) {
             if (field >= n) continue;
             String list = field >= 14 ? "treasury" : LISTS.get(field);
@@ -536,6 +540,89 @@ public final class RawContexts {
                 }))));
             }
         }
+    }
+
+    /**
+     * The lists inside each redeemer's value (#245 C87), which helpers read as transaction data (a quorum's approvals, the
+     * output registry's claims): for every list within {@link #REDEEMER_DEPTH} levels of a value's constructor fields and
+     * list items, a malformed element inserted at every position (before and after any match), each element replaced,
+     * and each field of an element that is a constructor replaced. Reported as the list {@code redeemer values}.
+     */
+    private static void redeemerLists(List<Variant> out, MapData rs) {
+        for (int i = 0; i < rs.entries().size(); i++) {
+            var paths = new ArrayList<List<Integer>>();
+            listsIn(rs.entries().get(i).value(), new ArrayList<>(), paths, 0);
+            for (List<Integer> path : paths) {
+                ListData l = (ListData) at(rs.entries().get(i).value(), path);
+                int entry = i;
+                String where = "redeemer " + i + " list " + path;
+                for (int k = 0; k <= l.items().size(); k++) {
+                    for (PlutusData j : List.of(J_INT, J_TAG)) {
+                        int kk = k;
+                        out.add(new Variant("redeemer values", where + ": malformed element " + describe(j) + " at " + k,
+                                (c, key) -> editRedeemerList(c, entry, path, xs -> {
+                                    xs.add(kk, j);
+                                    return xs;
+                                })));
+                    }
+                }
+                for (int k = 0; k < l.items().size(); k++) {
+                    int kk = k;
+                    out.add(new Variant("redeemer values", where + ": element " + k + " replaced by " + describe(J_INT),
+                            (c, key) -> editRedeemerList(c, entry, path, xs -> {
+                                xs.set(kk, J_INT);
+                                return xs;
+                            })));
+                    if (l.items().get(k) instanceof ConstrData e) {
+                        for (int f = 0; f < e.fields().size(); f++) {
+                            int ff = f;
+                            PlutusData j = e.fields().get(f) instanceof ConstrData ? J_INT : J_TAG;
+                            out.add(new Variant("redeemer values", where + ": element " + k + " field " + f + " replaced by " + describe(j),
+                                    (c, key) -> editRedeemerList(c, entry, path, xs -> {
+                                        xs.set(kk, withField(xs.get(kk), ff, j));
+                                        return xs;
+                                    })));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** The paths (constructor field or list item indices) of the lists in {@code d}, to {@link #REDEEMER_DEPTH} levels. */
+    private static void listsIn(PlutusData d, List<Integer> path, List<List<Integer>> out, int depth) {
+        if (depth > REDEEMER_DEPTH) return;
+        List<PlutusData> kids = d instanceof ConstrData c ? c.fields() : d instanceof ListData l ? l.items() : List.of();
+        if (d instanceof ListData) out.add(List.copyOf(path));
+        for (int i = 0; i < kids.size(); i++) {
+            path.add(i);
+            listsIn(kids.get(i), path, out, depth + 1);
+            path.remove(path.size() - 1);
+        }
+    }
+
+    private static PlutusData at(PlutusData d, List<Integer> path) {
+        for (int i : path) d = d instanceof ConstrData c ? c.fields().get(i) : ((ListData) d).items().get(i);
+        return d;
+    }
+
+    private static PlutusData update(PlutusData d, List<Integer> path, int from, UnaryOperator<PlutusData> f) {
+        if (from == path.size()) return f.apply(d);
+        int i = path.get(from);
+        if (d instanceof ConstrData c) return withField(c, i, update(c.fields().get(i), path, from + 1, f));
+        var xs = new ArrayList<>(((ListData) d).items());
+        xs.set(i, update(xs.get(i), path, from + 1, f));
+        return new ListData(xs);
+    }
+
+    /** {@code c} with the list at {@code path} in redeemer {@code entry}'s value edited by {@code f}. */
+    private static PlutusData editRedeemerList(PlutusData c, int entry, List<Integer> path,
+                                               java.util.function.Function<List<PlutusData>, List<PlutusData>> f) {
+        return editField(c, 9, m -> mapEdit(m, es -> {
+            Pair p = es.get(entry);
+            es.set(entry, new Pair(p.key(), update(p.value(), path, 0, x -> new ListData(f.apply(new ArrayList<>(((ListData) x).items()))))));
+            return es;
+        }));
     }
 
     // ---- data helpers ----------------------------------------------------------------------------------------------

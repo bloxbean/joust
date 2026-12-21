@@ -1,6 +1,8 @@
 jsc 1
 package org.julclang.state.examples.dsl
 
+import { isEmpty, withoutLovelace, scale } from "std/value"
+
 // TEST ONLY. Not an example: never deployed, never shipped, not in examples/dsl and not in the size table (ADR-0026 D10,
 // #245). A probe of examples:dsl-aiken whose scenarios are the toolchain's four-way tests (AikenProbeFourWayTest). Each
 // action lets one check of the Aiken value library or one generated effect check be the only check that refuses some
@@ -52,5 +54,18 @@ contract Settle(maxDatumBytes = 512, assetSlots = 4) {
   action give(name: Bytes, k: Int) open {
     send(wallet(caller), Value.asset(funds.policy, name, k))
     return state
+  }
+
+  // #245 C81: each value operation's own check of its operands (its JuLC twin's UnValueData) on a value of the checked
+  // policy p, the result discarded. With p of 33 bytes the #input check, insert_raw's key check and that operation's own
+  // check each refuse alone, and the call is accepted only with all three gone (D10 groups site-<k>).
+  action site(p: Hash, a: Bytes, k: Int) open {
+    const v = Value.asset(p, a, 1)
+    const r = if k == 0 { Value.lovelace(v.lovelace + 1) } else if k == 1 { Value.lovelace(v.of(p, a)) } else if k == 2 { scale(2, v) }
+      else if k == 3 { withoutLovelace(v) } else if k == 4 { v + Value.none() } else if k == 5 { Value.none() + v }
+      else if k == 6 { v - Value.none() } else if k == 7 { Value.none() - v }
+      else if k == 8 { if v.covers(Value.none()) { v } else { Value.none() } }
+      else { if Value.lovelace(1).covers(v) { v } else { Value.none() } }
+    return { ...state, kept: if isEmpty(r) { kept } else { kept } }
   }
 }

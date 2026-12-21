@@ -22,6 +22,7 @@ import static org.julclang.state.toolchain.JscV2M1aFourWayTest.n;
 import static org.julclang.state.toolchain.JscV2M2FourWayTest.ok;
 import static org.julclang.state.toolchain.JscV2M2FourWayTest.prefixed;
 import static org.julclang.state.toolchain.JscV2M2FourWayTest.vv;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -70,7 +71,7 @@ class AikenProbeFourWayTest {
         MODULES = JscModules.of(srcs);
         SOURCES = srcs;
         var params = Map.of(
-                "Booth", rec("Config", JscV2M2cFourWayTest.inst(JscV2M2cFourWayTest.POT_POLICY, JscV2M2cFourWayTest.POT_ID), n(500)));
+                "Booth", boothConfig(JscV2M2cFourWayTest.inst(JscV2M2cFourWayTest.POT_POLICY, JscV2M2cFourWayTest.POT_ID), POT2, 500));
         for (var c : r.contracts()) {
             TRANSITIONS.put(c.name(), c.transitions());
             if (!List.of("Settle", "Booth").contains(c.name())) continue;
@@ -159,16 +160,59 @@ class AikenProbeFourWayTest {
             refused(f, "give", s, bad, with(f, CALLER, 0, 3_000_000, none, ownHeld), CALLER, "domain:send");
         }
 
+        // #245 C81: the value library's checks at their edges, each the only refusal of some call, alone or in a D10 group
+        // with what masks it. value.contains_raw's sign check on b: covering a negative quantity (ValueContains refuses it).
+        refused(f, "covers", s, List.of(p, q, A, B, n(-1)), with(f, CALLER, 0, 0, none, none), null, "domain:covers");
+        // A 33-byte name, refused by insert_raw's key check alone and by valid's (covers' operands) alone (group name33-covers).
+        assertEquals("refused", f.check("covers", s, List.of(p, q, Bytes.of(JscV2M2FourWayTest.bytes(33, 0x0A)), B, n(1)),
+                with(f, CALLER, 0, 0, none, none), null));
+        // A 33-byte policy: covers' #input check, insert_raw's and valid's policy checks (group policy33-covers).
+        refused(f, "covers", s, List.of(Bytes.of(JscV2M2FourWayTest.bytes(33, 0x01)), q, A, B, n(1)), with(f, CALLER, 0, 0, none, none),
+                null, "input:p");
+        // value.reserved's length: a one-byte name of the own policy starting with 0x4F is no reserved kind, sent.
+        byte[] oh = new byte[]{0x4F};
+        ok(f.check("give", s, List.of(Bytes.of(oh), n(1)), with(f, CALLER, 0, 3_000_000, none, vv(own, oh, n(5))), CALLER));
+        // value.acceptable_asset's and value.tokens_ok's own-policy condition: a 32-byte name under another policy is accepted.
+        byte[] n32 = JscV2M2FourWayTest.bytes(32, 0x33);
+        ok(f.check("take1", s, List.of(p, Bytes.of(n32), n(1)), with(f, CALLER, 0, 0, vv(P, n32, n(1)), none), CALLER));
+        ok(f.check("take", s, List.of(p, q, Bytes.of(n32), B, n(0)), with(f, CALLER, 0, 0, vv(P, n32, n(1), Q, n32, n(1)), none), CALLER));
+        // value.tokens_ok's reserved check and method_value's (group accept-reserved-take): take accepting, as a computed
+        // value, a reserved name of the own policy, offered.
+        Bytes res29 = Bytes.of(prefixed(29, 0x4F));
+        refused(f, "take", s, List.of(Bytes.of(own), q, res29, B, n(0)), with(f, CALLER, 0, 0, vv(own, res29.value(), n(1), Q, res29.value(), n(1)), none),
+                CALLER, "domain:accept");
+        // value.acceptable_asset's q > 0 and method_value's (group accept-negative-take1): take1 accepting -1, offered -1,
+        // the instance holding 1 (a withdrawal by a negative accept).
+        refused(f, "take1", s, List.of(p, A, n(-1)), with(f, CALLER, 0, 0, vv(P, A, n(-1)), vv(P, A, n(1))), CALLER, "domain:accept");
+        // value.acceptable_asset's policy length, take1's #input check and method_value's lovelace check (group
+        // accept-ada-take1): take1 accepting lovelace.
+        refused(f, "take1", s, List.of(Bytes.of(new byte[0]), Bytes.of(new byte[0]), n(1)), with(f, CALLER, 0, 0, vv(new byte[0], new byte[0], n(1)), none),
+                CALLER, "input:p");
+        // Each value operation's own check of its operands (groups site-<k>): honest, then a 33-byte policy.
+        for (int k = 0; k < 10; k++) {
+            ok(f.check("site", s, List.of(p, A, n(k)), with(f, CALLER, 0, 0, none, none), null));
+            refused(f, "site", s, List.of(Bytes.of(JscV2M2FourWayTest.bytes(33, 0x01)), A, n(k)), with(f, CALLER, 0, 0, none, none), null, "input:p");
+        }
+
         f.mutants("init", null, List.of(p, q, A, B, n(1)), with(f, OWNER, 0, 0, none, none), OWNER);
         f.mutants("covers", s, List.of(p, q, A, B, n(1)), with(f, CALLER, 0, 0, none, none), null);
         f.mutants("holds", s, List.of(p, A), with(f, CALLER, 0, 0, none, none), null);
         f.mutants("take", s, List.of(p, q, A, B, n(0)), with(f, CALLER, 0, 0, offered, none), CALLER);
         f.mutants("take1", s, List.of(p, A, n(1)), with(f, CALLER, 0, 0, vv(P, A, n(1)), none), CALLER);
         f.mutants("give", s, List.of(COIN, n(3)), with(f, CALLER, 0, 3_000_000, none, ownHeld), CALLER);
+        f.mutants("site", s, List.of(p, A, n(4)), with(f, CALLER, 0, 0, none, none), null);
         JscV2M2FourWayTest.report(f);
     }
 
     // ------------------------------------------------------------------ Booth: a fee that rounds to zero
+
+    /** #245 C81: another pot instance (the pot's policy, another name), Booth's pot2. */
+    static final org.julclang.state.dsl.v2.Interpreter.InstV POT2 = JscV2M2cFourWayTest.inst(JscV2M2cFourWayTest.POT_POLICY,
+            JscV2M2FourWayTest.bytes(32, 0x5A));
+
+    static Rec boothConfig(Object pot, Object pot2, int bps) {
+        return rec("Config", pot, pot2, n(bps));
+    }
 
     @Test
     void booth_aFeeThatRoundsToZero_andADepositOfAnyAmount() throws Exception {
@@ -188,11 +232,57 @@ class AikenProbeFourWayTest {
         // feeBps 0 and 10000 are refused by the init's require alone (a Booth leg per params).
         for (int bps : new int[]{0, 10_000}) {
             var g = new FourWay("Booth", SOURCES.get("Booth.jsc"), TRANSITIONS.get("Booth"),
-                    rec("Config", JscV2M2cFourWayTest.inst(JscV2M2cFourWayTest.POT_POLICY, JscV2M2cFourWayTest.POT_ID), n(bps)), MODULES);
+                    boothConfig(JscV2M2cFourWayTest.inst(JscV2M2cFourWayTest.POT_POLICY, JscV2M2cFourWayTest.POT_ID), POT2, bps), MODULES);
             refused(g, "init", null, List.of(), at(OWNER, 0, 0), OWNER, "fee in (0, 100%)");
         }
         f.mutants("sell", booth, List.of(n(10_000_000)), at(CALLER, 10_000_000, 0), CALLER);
         f.mutants("tip", booth, List.of(n(1_000)), at(CALLER, 1_000, 0), CALLER);
+        // #245 C88 and C81: tip2, two deposits in one call, into the pot and pot2 (another instance of the pot's policy).
+        ok(f.check("tip2", booth, List.of(n(1_000), n(2_000)), at(CALLER, 3_000, 0), CALLER));
+        refused(f, "tip2", booth, List.of(n(0), n(2_000)), at(CALLER, 2_000, 0), CALLER, "domain:deposit");
+        refused(f, "tip2", booth, List.of(n(1_000), n(0)), at(CALLER, 1_000, 0), CALLER, "domain:deposit");
+        refused(f, "tip2", booth, List.of(n(-5), n(2_000)), at(CALLER, 0, 0), CALLER, "domain:deposit");
+        refused(f, "tip2", booth, List.of(n(1_000), n(-5)), at(CALLER, 0, 0), CALLER, "domain:deposit");
+        f.mutants("tip2", booth, List.of(n(1_000), n(2_000)), at(CALLER, 3_000, 0), CALLER);
+        // Booth legs whose params make one of made_all's checks the only refusal (or the only difference) of a call.
+        var pot = JscV2M2cFourWayTest.inst(JscV2M2cFourWayTest.POT_POLICY, JscV2M2cFourWayTest.POT_ID);
+        // The differential row of made_all's distinct (#245 C88): pot2 is the pot, so tip2 deposits into it twice, which both
+        // interpreters compute and both validators refuse (the Aiken leg compares the verdicts and the refusals' traces, in
+        // both builds).
+        var g = new FourWay("Booth", SOURCES.get("Booth.jsc"), TRANSITIONS.get("Booth"), boothConfig(pot, pot, 500), MODULES);
+        g.transactionLevel("tip2", booth, List.of(n(1_000), n(2_000)), at(CALLER, 3_000, 0), CALLER);
+        // pot2 is the pot's instance name under another policy (distinct's policy comparison): accepted.
+        g = new FourWay("Booth", SOURCES.get("Booth.jsc"), TRANSITIONS.get("Booth"),
+                boothConfig(pot, JscV2M2cFourWayTest.inst(JscV2M2FourWayTest.bytes(28, 0x5B), JscV2M2cFourWayTest.POT_ID), 500), MODULES);
+        ok(g.check("tip2", booth, List.of(n(1_000), n(2_000)), at(CALLER, 3_000, 0), CALLER));
+        // The pot named as the booth's own instance, under the pot's policy (not_self's policy comparison): accepted.
+        g = new FourWay("Booth", SOURCES.get("Booth.jsc"), TRANSITIONS.get("Booth"),
+                boothConfig(JscV2M2cFourWayTest.inst(JscV2M2cFourWayTest.POT_POLICY, f.harness.instanceId()), POT2, 500), MODULES);
+        assertArrayEquals(f.harness.instanceId(), g.harness.instanceId(), "every Booth leg makes the same instance");
+        ok(g.check("tip", booth, List.of(n(1_000)), at(CALLER, 1_000, 0), CALLER));
+        // A pot whose instance name has 31 bytes (no init checks it; made_all's length check alone refuses the deposit).
+        g = new FourWay("Booth", SOURCES.get("Booth.jsc"), TRANSITIONS.get("Booth"),
+                boothConfig(JscV2M2cFourWayTest.inst(JscV2M2cFourWayTest.POT_POLICY, JscV2M2FourWayTest.bytes(31, 0x1D)), POT2, 500), MODULES);
+        g.transactionLevel("tip", booth, List.of(n(1_000)), at(CALLER, 1_000, 0), CALLER);
+        // made_all's not_self, under a counterfactual own hash (AikenLeg.OWN_AS: both validators read this contract's own
+        // hash as the pot's policy), which no ledger can hold: a params field naming the contract's own policy. A tip into
+        // the pot (another instance name under that policy) is accepted by both, which d.instance == id decides; a tip into
+        // the booth itself (the pot named as the booth, under that policy) is refused by both, which not_self decides.
+        var seen = new java.util.ArrayList<Boolean>();
+        AikenLeg.OWN_AS.set(JscV2M2cFourWayTest.POT_POLICY);
+        AikenLeg.OWN_AS_JULC.set(seen);
+        try {
+            ok(f.check("tip", booth, List.of(n(1_000)), at(CALLER, 1_000, 0), CALLER));
+            assertTrue(seen.isEmpty() || seen.getFirst(), "under the pot's policy as its own, the JuLC validator accepts a tip into the pot: " + seen);
+            seen.clear();
+            g = new FourWay("Booth", SOURCES.get("Booth.jsc"), TRANSITIONS.get("Booth"),
+                    boothConfig(JscV2M2cFourWayTest.inst(JscV2M2cFourWayTest.POT_POLICY, f.harness.instanceId()), POT2, 500), MODULES);
+            g.transactionLevel("tip", booth, List.of(n(1_000)), at(CALLER, 1_000, 0), CALLER);
+            assertTrue(!seen.contains(true), "under the pot's policy as its own, the JuLC validator refuses a tip into itself: " + seen);
+        } finally {
+            AikenLeg.OWN_AS.remove();
+            AikenLeg.OWN_AS_JULC.remove();
+        }
         JscV2M2FourWayTest.report(f);
     }
 

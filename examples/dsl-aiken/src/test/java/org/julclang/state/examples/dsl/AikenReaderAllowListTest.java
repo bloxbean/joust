@@ -76,11 +76,28 @@ class AikenReaderAllowListTest {
                 + " claim");
         allow("lib/joust/effects.ak|deposits_made|aiken/collection/list.foldl", VG + "2222 depositsMade counts every claim of the registry");
         allow("lib/joust/effects.ak|deposits_made|aiken/collection/list.is_empty", "not transaction data: deposits is the transition's result");
-        allow("lib/joust/effects.ak|fold_policies|aiken/collection/list.is_empty", "not transaction data: a method value (the transition's)");
+        // #245 C89: the scan now takes every name a tuple binds from a call as a possible empty list; these compare Ints.
+        allow("lib/joust/effects.ak|deposits_made|[]:ok && mine == made", VG + "2222 depositsMade's ok && mine == made: made is"
+                + " made_all's count (an Int, bound from its tuple), no empty-list test");
+        allow("lib/joust/effects.ak|index_with|[]:if count == 1 {", VG + "2143 indexWith's count == 1: an Int bound from the fold's"
+                + " tuple, no empty-list test");
+        allow("lib/joust/effects.ak|keep_at|[]:list.filter(ds, fn(d) { claim_output(d) == at })", VG + "2176 keepAt's claim output =="
+                + " at: at is the Int index index_with returns, no empty-list test");
+        allow("lib/joust/effects.ak|lifecycle_token_of|[]:if ok && entries == 1 {", VG + "1914 lifecycleTokenOf's entries == 1: an Int"
+                + " bound from the fold's tuple, no empty-list test");
+        allow("lib/joust/effects.ak|made_all|[]:let hit = claim_by(cl) == by && claim_output(cl) == at && value.data(", VG + "2222"
+                + " depositsMade's claim match: claim_output(cl) == at compares the Int index index_with returns, no empty-list test");
+        allow("lib/joust/effects.ak|fold_policies|aiken/collection/list.is_empty", VG + "1982 foldPolicies' Builtins.nullList(unMapData(sndPair(pair))):"
+                + " the same emptiness test of the same policy's token map, one element read, as list.is_empty; the value is a method value,"
+                + " the transition's or (made_all, #245 C88) a registry claim's claim_value, decoded by a typed expect first");
         allow("lib/joust/effects.ak|index_with|aiken/collection/list.foldl", VG + "2143 indexWith reads every output");
         allow("lib/joust/effects.ak|keep_at|aiken/collection/list.filter", VG + "2176 keepAt recurses over every claim");
         allow("lib/joust/effects.ak|lifecycle_token_of|aiken/collection/list.foldl", VG + "1914 lifecycleTokenOf reads every token of the policy");
-        allow("lib/joust/effects.ak|made_all|aiken/collection/list.any", "not transaction data: more is the rest of the transition's deposits");
+        allow("lib/joust/effects.ak|made_all|aiken/collection/list.any", VG + "2245 depositsMade's distinct loop (for e : rest) reads every"
+                + " later deposit where list.any stops at the first duplicate (#245 C88): unobservable, since more is the rest of the"
+                + " transition's own deposits (records it built, every field typed: the comparison cannot fail on any element), so the"
+                + " Bool is the same and no later element can fail; duplicate deposits: the differential row"
+                + " AikenProbeFourWayTest.booth_aFeeThatRoundsToZero_andADepositOfAnyAmount, the probe Booth's tip2 on a leg whose pot2 is the pot (equal verdicts and traces in both builds)");
         allow("lib/joust/effects.ak|made_all|aiken/collection/list.foldl", VG + "2222 depositsMade's loops read every input and every claim");
         allow("lib/joust/effects.ak|mint_matches|aiken/collection/list.is_empty", "not transaction data: declared is the method's mint value");
         allow("lib/joust/effects.ak|mint_matches|aiken/collection/pairs.get_first", VG + "2122 tx.redeemers().get(Minting(policy)): the first"
@@ -133,7 +150,7 @@ class AikenReaderAllowListTest {
         allow("lib/joust/reads.ak|reading|cardano/transaction.placeholder", FIXTURE + "a Transaction for the foreign-state tests");
         // generated validators
         allow("validators|*|aiken/collection/list.foldl", VG + "493 ContextsLib.findOwnInput (julc-stdlib ContextsLib.java:145): every input read, the last match kept, as the fold");
-        allow("validators|*|[]:let ok__5 = instance.inline_datum(output) == initial_data && instance.datum_fits(initial, max_datum_bytes)",
+        allow("validators|*|[]:let ok__N = instance.inline_datum(output) == initial_data && instance.datum_fits(initial, max_datum_bytes)",
                 VG + "467 Builtins.equalsData(OutputLib.getInlineDatum(out), initial): no empty-list test but the init's whole datum"
                 + " compared, as JuLC compares it; the scan counts initial_data as a possible empty list only because funds, an"
                 + " argument of the init, has deposits: [] (#234 V211: a name whose right side holds an empty list is one)");
@@ -384,10 +401,16 @@ class AikenReaderAllowListTest {
                     && !(i + 2 < t.size() && (t.get(i + 2).is(".") || t.get(i + 2).is("(")));
             boolean emptyBefore = cmp && i >= 2 && t.get(i - 2).is("[") && t.get(i - 1).is("]")
                     || cmp && i >= 1 && t.get(i - 1).kind() == 'i' && empties.contains(t.get(i - 1).text()) && !(i >= 2 && t.get(i - 2).is("."));
-            if (emptyAfter || emptyBefore) {
+            // #245 C89: a tuple's element read by projection (t.1st, x.2nd) may be an empty list whatever the scanner bound:
+            // a comparison with one is a site (more sites, never fewer).
+            boolean projection = cmp && (i + 3 < t.size() && t.get(i + 1).kind() == 'i' && t.get(i + 2).is(".") && ordinal(t.get(i + 3))
+                    || i >= 2 && ordinal(t.get(i - 1)) && t.get(i - 2).is("."));
+            if (emptyAfter || emptyBefore || projection) {
                 String code = k.line() - 1 < lines.length ? lines[k.line() - 1] : "";
                 int comment = commentStart(code);
-                found.computeIfAbsent(file + "|" + owner + "|[]:" + (comment < 0 ? code : code.substring(0, comment)).strip(),
+                // #245 V503: a generated check's local (ok__5) is keyed without its number, which a renumbering changes.
+                String site = (comment < 0 ? code : code.substring(0, comment)).strip().replaceAll("\\bok__\\d+\\b", "ok__N");
+                found.computeIfAbsent(file + "|" + owner + "|[]:" + site,
                         x -> new TreeSet<>()).add(where);
             }
         }
@@ -416,9 +439,11 @@ class AikenReaderAllowListTest {
             boolean grew = false;
             for (int k = 0; k < names.size(); k++) {
                 String name = t.get(names.get(k).get(0)).text();
+                // #245 C89: a tuple from anything but a literal (a call, a name, a fold) may hold an empty list in any
+                // element, whether or not its expression shows one: every name it binds is taken as empty (more sites).
                 boolean empty = values != null && values.size() == names.size()
                         ? holdsEmpty(t, values.get(k).get(0), values.get(k).get(values.get(k).size() - 1), empties)
-                        : holdsEmpty(t, r, end, empties);
+                        : true;
                 if (empty && !name.equals("_") && empties.add(name)) grew = true;
             }
             return grew;
@@ -472,6 +497,11 @@ class AikenReaderAllowListTest {
         if (d != 0) return null;
         if (!cur.isEmpty()) out.add(cur);
         return out.size() >= 2 ? out : null;
+    }
+
+    /** A tuple projection's ordinal ({@code 1st}, {@code 2nd}, {@code 3rd}, {@code 4th}, ...). */
+    static boolean ordinal(Tok x) {
+        return x.kind() == 'n' && x.text().matches("\\d+(st|nd|rd|th)");
     }
 
     /** Whether t[from..to] holds {@code []} or a name bound to the empty list. */
@@ -805,6 +835,35 @@ class AikenReaderAllowListTest {
                 """, problems);
         assertEquals(List.of(), problems);
         assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:a != xs && b == [1]"), found.keySet());
+    }
+
+    @Test
+    void aTupleFromACall_andAProjection_areSites() {
+        // #245 C89 (Codex): a tuple from a call whose body is elsewhere binds every name as possibly empty, and a projection
+        // compared with anything is a site, whatever the tuple was bound to.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                fn defaults() -> (List<Int>, Int) {
+                  ([], 1)
+                }
+
+                pub fn f(xs: List<Int>) -> Bool {
+                  let (empty, _) = defaults()
+                  xs == empty
+                }
+
+                pub fn g(xs: List<Int>) -> Bool {
+                  let t = (xs, 1)
+                  xs == t.1st
+                }
+
+                pub fn h(xs: List<Int>, t: (List<Int>, Int)) -> Bool {
+                  t.1st != xs
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:xs == t.1st",
+                "lib/joust/instance.ak|h|[]:t.1st != xs"), found.keySet());
     }
 
     @Test

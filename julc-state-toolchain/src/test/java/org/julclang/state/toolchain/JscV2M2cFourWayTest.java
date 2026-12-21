@@ -589,9 +589,26 @@ class JscV2M2cFourWayTest {
         Rec reader = rec("State", n(0));
         ok(r.check("init", null, List.of(), at(fill(0x0A), 0, 0), fill(0x0A)));
         ok(r.check("peek", reader, List.of(), at(BUYER, 0, 0).withReads(Map.of("stash", rec("Stash.State", n(7), held))), null));
-        assertEquals("refused", r.check("peek", reader, List.of(), at(BUYER, 0, 0).withReads(Map.of("stash",
-                rec("Stash.State", n(7), vv(new byte[]{1}, N01, n(1))))), null));
+        // ADR-0026 r23 (#245 C83): the vector on which StashReader's read check fails itself (a tag-0 read state of Stash's
+        // arity, its Value's policy 1 byte long: check__value's from_data fails, foreign_state passes); without the check the
+        // decoder's from_data of the same field fails; both refuse untraced (the mutation run records it by this name).
+        AikenLeg.VECTOR.set("stashreader-malformed-value");
+        try {
+            assertEquals("refused", r.check("peek", reader, List.of(), at(BUYER, 0, 0).withReads(Map.of("stash",
+                    rec("Stash.State", n(7), vv(new byte[]{1}, N01, n(1))))), null));
+        } finally {
+            AikenLeg.VECTOR.remove();
+        }
         assertEquals("input:got", r.lastRefusal);
+        assertFalse(r.lastVerdict.toString().contains("#read:"), "refused untraced, by the check's own failure: " + r.lastVerdict);
+        // #245 C83: a read state of another constructor (tag 1) with Stash's fields, its Value well formed, never reaches
+        // StashReader's read check: the reference input's own check (I39, JuLC's foreignState, Aiken's reads.foreign_state:
+        // constructor 0 and the field count) refuses it first, untraced, on both validators. So does a read state of
+        // another arity; and the read check itself answers True or fails (check__value), so no vector refuses with its key.
+        var stashData = (org.julclang.core.PlutusData.ConstrData) r.memoData(rec("Stash.State", n(7), held));
+        assertFalse(r.readerRaw("peek", reader, List.of(), at(BUYER, 0, 0).withReads(Map.of("stash", rec("Stash.State", n(7), held))), "stash",
+                new org.julclang.core.PlutusData.ConstrData(1, stashData.fields()), null), "a read state of tag 1: " + r.lastVerdict);
+        assertFalse(r.lastVerdict.toString().contains("#read:"), "refused before the read check: " + r.lastVerdict);
         r.mutants("peek", reader, List.of(), at(BUYER, 0, 0).withReads(Map.of("stash", rec("Stash.State", n(7), held))), null);
         JsLeg.check(r);
         System.out.println("[M2c five-way] Stash: " + refused + " params refused by the init on every leg (input:params; the mint validator"

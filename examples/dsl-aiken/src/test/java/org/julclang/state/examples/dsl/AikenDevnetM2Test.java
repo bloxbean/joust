@@ -94,7 +94,8 @@ class AikenDevnetM2Test {
         tx("Treasury freeze, by the guardian's key", t.freeze(guardian, true, Authorization.key(guardian)).txHash());
         assertThrows(Exception.class, () -> t.pay(a, Keys.pkh(guardian), ada(1), b), "frozen");
         tx("Treasury unfreeze", t.freeze(guardian, false, Authorization.key(guardian)).txHash());
-        tx("Treasury rotate to the guardian alone", t.rotate(a, keys(guardian), BigInteger.ONE, b).txHash());
+        // #245 V501: rotate reads no Ctx, so its caller is not a required signer: the council's quorum signs as cosigners.
+        tx("Treasury rotate to the guardian alone", t.rotate(a, keys(guardian), BigInteger.ONE, a, b).txHash());
         tx("Treasury close by the new council", t.close(guardian, Keys.pkh(a)).txHash());
         assertThrows(InstanceNotFoundException.class, t::state);
     }
@@ -122,15 +123,18 @@ class AikenDevnetM2Test {
     @Test
     void coins_nativeAssets() {
         var runtime = DevKit.runtime();
-        Account owner = DevKit.fundedAccount(200);
-        var beneficiary = new org.julclang.ledger.Address(keyCred(owner), java.util.Optional.empty());
+        Account owner = DevKit.fundedAccount(200), heir = DevKit.fundedAccount(10);
+        // #245 V501: the beneficiary is another key than the caller's: redeem's send of the tokens to the caller's own
+        // enterprise address meets QuickTx's change at that address ("Multiple outputs found with same change address").
+        var beneficiary = new org.julclang.ledger.Address(keyCred(heir), java.util.Optional.empty());
         var coins = CoinsClient.deploy(runtime, owner, beneficiary);
         aiken(CoinsClient.SPEC, null, coins.instance().contract().policyId());
         byte[] own = HexUtil.decodeHexString(coins.instance().contract().policyId());
         byte[] label = coins.state().label();
         // Own tokens: minted into the state, one sent out.
         byte[] t1 = "t1".getBytes(StandardCharsets.UTF_8);
-        tx("Coins forge(t1, 5, 0)", coins.forge(owner, t1, BigInteger.valueOf(5), BigInteger.ZERO).txHash());
+        // #245 V501: a burn of 0 is refused (#mint), so the net mint of 5 is 6 minted and 1 burnt.
+        tx("Coins forge(t1, 6, 1)", coins.forge(owner, t1, BigInteger.valueOf(6), BigInteger.ONE).txHash());
         tx("Coins give(t1, 2)", coins.give(owner, t1, BigInteger.TWO).txHash());
         assertEquals(BigInteger.valueOf(3), Assets.quantity(coins.fullValue(), own, t1));
         // A user token offered (lodge: receipts minted to the caller), then redeemed (receipts burnt, the tokens sent on).
@@ -193,13 +197,14 @@ class AikenDevnetM2Test {
         var params = new Council.Config(keys(a, b), BigInteger.TWO, keyCred(auditor), ada(50));
         var council = CouncilClient.deploy(runtime, params, owner, keys(a, b), BigInteger.ONE, keyCred(keeper));
         aiken(CouncilClient.SPEC, params, council.instance().contract().policyId());
-        tx("Council spend([], 0), the board's quorum of 2", council.spend(a, JulcList.empty(), BigInteger.ZERO, b).txHash());
-        assertThrows(Exception.class, () -> council.spend(a, JulcList.empty(), BigInteger.ZERO), "one board signer of 2");
+        // #245 V501: spend and setMembers read no Ctx, so the caller is not a required signer: only the cosigners count.
+        tx("Council spend([], 0), the board's quorum of 2", council.spend(a, JulcList.empty(), BigInteger.ZERO, a, b).txHash());
+        assertThrows(Exception.class, () -> council.spend(a, JulcList.empty(), BigInteger.ZERO, a), "one board signer of 2");
         tx("Council stamp, the keeper's key", council.stamp(keeper, Authorization.key(keeper)).txHash());
         assertThrows(Exception.class, () -> council.stamp(c, Authorization.key(c)), "not the keeper");
         tx("Council audit, the auditor's key", council.audit(auditor, Authorization.key(auditor)).txHash());
-        tx("Council setMembers(a, b, c; 2), a member's quorum of 1", council.setMembers(a, keys(a, b, c), BigInteger.TWO).txHash());
-        assertThrows(Exception.class, () -> council.setMembers(a, keys(a), BigInteger.ONE), "now 2 members must sign");
+        tx("Council setMembers(a, b, c; 2), a member's quorum of 1", council.setMembers(a, keys(a, b, c), BigInteger.TWO, a).txHash());
+        assertThrows(Exception.class, () -> council.setMembers(a, keys(a), BigInteger.ONE, a), "now 2 members must sign");
         tx("Council close", council.close(owner).txHash());
         assertThrows(InstanceNotFoundException.class, council::state);
     }

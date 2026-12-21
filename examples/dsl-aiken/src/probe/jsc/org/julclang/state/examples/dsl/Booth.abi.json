@@ -8,6 +8,7 @@
     ] },
   "params": { "name": "Config", "constr": 0, "fields": [
       { "name": "pot", "type": "Instance<Pot>", "data": "ForeignInstance" },
+      { "name": "pot2", "type": "Instance<Pot>", "data": "ForeignInstance" },
       { "name": "feeBps", "type": "Int", "data": "int" }
     ] },
   "redeemers": {
@@ -18,6 +19,11 @@
         ] },
       { "name": "Tip", "constr": 1, "fields": [
           { "name": "amount", "type": "Int", "data": "int" },
+          { "name": "ctx", "type": "Ctx", "data": "Ctx" }
+        ] },
+      { "name": "Tip2", "constr": 2, "fields": [
+          { "name": "a", "type": "Int", "data": "int" },
+          { "name": "b", "type": "Int", "data": "int" },
           { "name": "ctx", "type": "Ctx", "data": "Ctx" }
         ] }
     ],

@@ -87,11 +87,17 @@ ADR-0026 D10 (r6) adds these:
 - **Rule 9, the static reader allow-list (`AikenReaderAllowListTest`).** The scan tokenises each module and reads every
   declaration but the tests (skipped whole), resolves imports and aliases, and fails closed on a form it cannot read.
 
-Three harness facilities exist only for these runs (test code; none is reachable from a deployment):
+Four facilities exist only for these runs (test code, or main code reachable from tests alone; none is reachable from a
+deployment):
 - `StateHarness.unpaidNegativePayouts` and its sends' twin `StateHarness.unsentNegativeSends` (#234 V208), both off by
   default and on only in mutation runs: a would-be transaction that pays or sends a negative amount leaves that output
   out, so the validators decide it (`payout.paid`, the settle's `method_value`) instead of the ledger rule on negative
   quantities (`HarnessNegativePayoutTest`, `HarnessNegativeSendTest`).
+- The reference interpreter's skip hook (#245 V502). It lets the checks a predicate names pass, so FourWay can compute what
+  a refused call would produce without its check: the would-be transaction the validators must refuse by that check, and
+  that a mutant without it accepts. It is private to `Interpreter` (julc-state-dsl), reached only through the
+  package-private `Interpreter.skipping` and julc-state-toolchain's test-only `InterpreterSkip`; `JscV2NegativePayTest`
+  checks that no main source calls it. FourWay uses it only with the Aiken leg on (aikenLegTest and the mutation runs).
 - `EvaluationScripts.forEvaluationOnly(spec, params)` (julc-state-testkit). It applies a traced (debug) Aiken build's
   params with no size bound, so the harness can evaluate a script over the 15,000-byte reference-script bound: the traced
   compact Coins script is 15,610 bytes after m2b r8. The runtime has no such way: `StateContractHandle.scriptFor` refuses
@@ -105,28 +111,38 @@ Counter2.jsc through `joust { onchain = 'aiken' }` and checks its hash against `
 it in the `aiken` job (`.github/ci/check-aiken-parity.py` checks that it ran and prints the leg count), and the DevKit
 tests in a DevKit shard.
 
-## Results (2026-12-21, m2d at #245 with #242 r4 and #244 C41 merged; every Aiken build `-t compact`, D7)
+## Results (2026-12-21, m2d at #245 after review r1; every Aiken build `-t compact`, D7)
 
 - **Verdict equality: 5,054 evaluations, 0 mismatches** (default build; the traced build gives the same 5,054, 0
   mismatches). Transactions a test built out of ledger order (268) were evaluated again in ledger order, with the same
   verdict, and 196 refusals were checked against the key the JVM refused with.
-- **I8 (traces in both builds, D13): 4,130 refusals, 243 compared by trace class, all equal and all 243 tied to their
-  one `.jsc` site** (no key repeats within a method); the other 3,887 are untraced on both legs (a failing `expect` or
-  builtin, which no check names).
-- **Rule 8 (raw contexts): 11,084 edited contexts over 54 arms of 9 contracts, 0 accepted by the Aiken validator
-  alone.** 36 are refused by it alone, all in D12 class 2 (the own state's datum under another constructor, which
+- **I8 (traces in both builds, D13): 4,130 refusals; in the traced build 2,829 compared by trace class, all equal, and
+  the 243 traced require refusals each tied to their one `.jsc` site** (no key repeats within a method); 1,301 are
+  untraced on both legs (a failing `expect` or builtin, which no check names). The default build compares the 243 keyed
+  refusals (the require keys are kept in every build).
+- **Rule 8 (raw contexts): 11,101 edited contexts over 54 arms of 9 contracts, 0 accepted by the Aiken validator
+  alone** (the 17 more since r1: the lists inside each redeemer's value, #245 C87). 36 are refused by it alone, all in D12 class 2 (the own state's datum under another constructor, which
   Aiken's typed decode refuses and JuLC's field reads pass). The M2 contracts' edits run on the toolchain's four-way legs.
-- **Four-way leg (`aikenLegTest`): 24,423 contexts over 25 contracts (the two test-only probes included), 0
-  mismatches**, from 53 four-way tests (none failed, aborted or skipped). Its rule 8: 30,556 edited contexts over 139
-  arms, 0 accepted by the Aiken validator alone, 77 refused by it alone, all in D12 class 2. Both legs take each
+- **Four-way leg (`aikenLegTest`, both builds): 24,904 contexts over 25 contracts (the two test-only probes included), 0
+  mismatches** (none failed, aborted or skipped). Its rule 8: 31,650 edited contexts over 141 arms, 0 accepted by the
+  Aiken validator alone, 89 refused by it alone, all in a D12 refuse-more class. Raw I8 (#245 C86): 14,253 edits refused
+  by both naming the same check (default build; traced: 14,221, and 32 D12 class 2 crossed cases). I8 against the JVM
+  (#245 C85): 501 calls refused by a require on the JVM name it on the JuLC validator, 263 on the Aiken validator too;
+  8 are refused by both before any require (r22: Coins, Dex and Treasury by the ledger's rule on negative quantities,
+  Ledger, Token and Shelf by the JuLC validator untraced, `MerkleMaps.missing`), compared Aiken against JuLC trace list
+  for trace list. Both legs take each
   contract's arms from its description (D44: every arm edited, every required list under every arm kind).
-- **Mutants (tr33: traced, M1 and M2 scope, 27 contracts with the probes): 973 mutants (895 single, 78 groups), 804
-  killed, 91 survived, all 91 listed as equivalent in `D10Lists`; 0 D10 problems.** 720 are killed by a verdict, 78 by
-  a trace class alone, 6 by a support-library unit test alone; 78 group mutants, all killed by a verdict with every
-  member confirmed. Every `#pay`, `#funds` and `#send` instance is a confirmed member of a group killed by a verdict
-  (#234 V208), except four checks whose entries state, each with its argument, that no group can exist (D63: Wards
-  `spread`'s literal pay, Tipper `refund`'s literal bonus, Coins `probe`'s `accept(funds.received)`, Dex
-  `swapAdaForToken`'s send, unreachable for a reserved name by `lifecycle_token_of`, I27). Rule 3 covers every mutant of a kind whose kills are all trace or boundary kills, the surviving ones
+- **Mutants (traced, M1 and M2 scope, 27 contracts with the probes, after review r1): 1,165 mutants (1,056 single:
+  556 validator checks, 283 support-library checks, 217 transition requires; 109 groups), 947 killed, 109 survived, all
+  109 listed as equivalent in `D10Lists`; 0 D10 problems, 0 that did not compile, 0 broken runs.** 842 are killed by a
+  verdict, 90 by a trace class alone, 15 by a support-library unit test alone; 109 group mutants, all killed by a verdict
+  with every member confirmed. Since r1 (#245 C80, C81) the inventory holds every literal failure site of a transitions
+  module, every conjunct of `j__settle` (53 settle mutants over 10 contracts) and every reachable support check, multi-line
+  ones and tuple-returning helpers included; the test-only probes' `Settle.site` and `Booth.tip2`, FourWay's deposit
+  attacks and `AikenLeg.OWN_AS` (a counterfactual own hash, for `made_all`'s `not_self`) decide the new ones. Every `#pay`, `#funds` and `#send` instance is a confirmed member of a group killed by a verdict
+  (#234 V208), except three checks whose entries state, each with its argument, that no group can exist (D63: Wards
+  `spread`'s literal pay, Tipper `refund`'s literal bonus, Coins `probe`'s `accept(funds.received)`; Dex
+  `swapAdaForToken`'s send is now the confirmed group `send-Dex-swapAda`, #245 C82/V500). Rule 3 covers every mutant of a kind whose kills are all trace or boundary kills, the surviving ones
   included (#234 final pass D53): `#pay`, `#funds` and `#send` can have no verdict kill, as `payout.paid` and the settle
   check what each of them checks after every instance, by construction, so they are DEAD exemptions whose groups are
   confirmed member by member (`pay-Probe` and `settle-*` on the test-only probes, where no contract code masks them, and
@@ -134,18 +150,21 @@ tests in a DevKit shard.
   effect check with the settle are confirmed on the probe Settle (`settle-take1`, `same-take1`, `settle-give`,
   `sendable-give`), the fee-zero pair on the probe Booth (`booth-fee-zero`, `deposit-q-tip`); the value library's
   recursive walks are killed by a verdict there (and Stash's later-policy params for `ledger_policies`). `mintable`'s
-  length conjunct is a BUILTIN exemption: `mint_add` refuses a name over 32 bytes at once on every `#mint` path
-  (`value.ak#mint_add_refuses_a_name_over_32_bytes`); `effects.by_action`'s non-empty name is DEAD
+  length conjunct is the confirmed group `mintable-Coins-forge` (r21: every LEDGER or BUILTIN exemption records its
+  mask, and a check-masked condition is a group, #245 C84); `effects.by_action`'s non-empty name is DEAD
   (`lifecycle_token_of` returns only a reserved name). The rule-4 recheck of the LEDGER exemptions (`context.forced`,
   `is_finite`'s guard, `credential_tag`'s guard, the `effects.is_tag` guards) evaluated each mutant on rule 8's edits:
   none accepts what the original refuses. The raw baseline cache gave what a cold evaluation gives on all 11,012
   edits rechecked (D43).
-- **Rule 9 (reader allow-list): 63 sites over every module of the kept project** (the 17 support modules and the 27
-  contracts' validators and transitions), each on the allow-list with its reason; the scan reads every declaration but
+- **Rule 9 (reader allow-list): 68 sites over every module of the kept project** (the 17 support modules and the 27
+  contracts' validators and transitions; 5 more since r1, from #245 C89's tuple scan), each on the allow-list with its reason; the scan reads every declaration but
   the tests (D54), and fails closed on a binding it cannot follow (D66, V211: a constructor, record or list pattern, a
   nested tuple, an `expect`, or a `when` subject holding an empty list).
 - **DevKit.** Counter2 (deploy, two increments, reset, close) and Oracle (deploy, post, close) ran through
   `AikenDevnetTest`. Vault and Escrow ran through their examples' own DevKit flows. The node evaluated the Aiken scripts.
+  `AikenDevnetM2Test` (#245 V501) ran with DevKit up: Coins, Council, Crowdfund, Treasury, Stall with its Pot, and Kiosk
+  with its Oracle, 6 of 6 in the default build. In the traced build 5 of 6: the traced Coins script, params applied, is
+  15,626 bytes, which the runtime refuses as a reference script (the 15,000-byte bound, unconditional since f93dfae4).
 
 ### Script sizes (bytes, flat-encoded, default build)
 

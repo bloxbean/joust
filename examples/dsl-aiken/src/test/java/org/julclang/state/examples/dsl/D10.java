@@ -27,9 +27,7 @@ import java.util.regex.Pattern;
  *   mutant fails the run (stale).</li>
  *   <li><b>Citations (F21.2).</b> A reason may rely on another check only if that check's own mutant is killed by a
  *   verdict, alone, in the same run; never on a listed equivalent. A citation is an exact mutant id, or a
- *   {@code ledger:}, {@code builtin:} or {@code bound:} note (a ledger rule, a builtin's own refusal, a bounded input), a
- *   {@code nokey:} note (a REDECODE kind's check that answers True or fails, and so never refuses with its key: no
- *   same-key vector can exist for it, and the decode after it fails on the same data), or
+ *   {@code ledger:}, {@code builtin:} or {@code bound:} note (a ledger rule, a builtin's own refusal, a bounded input), or
  *   {@code group:<name>}, a group killed by a verdict. A check killed only by its trace or by a support-library unit test
  *   (a boundary kill) may be cited when a group holding it is killed by a verdict.</li>
  *   <li><b>Groups.</b> Checks that mask one another (each one's mutant is killed only by its trace, I8) are also
@@ -55,8 +53,22 @@ final class D10 {
     /** An exact mutant id that survives without changing a verdict on any ledger transaction. */
     record Equivalent(String id, String scope, String reason, List<String> cites) {}
 
-    /** A kind exempt from F21.1, the boundary vector deciding it ({@code ak:<file>#<test>} or {@code java:<class>#<method>}). */
-    record Exemption(String kind, String scope, Exempt why, String reason, String boundary) {}
+    /**
+     * A kind exempt from F21.1, the boundary vector deciding it ({@code ak:<file>#<test>} or {@code java:<class>#<method>}),
+     * and (LEDGER and BUILTIN, ADR-0026 r21, #245 C84) what masks the condition once the check is gone: {@code ledger:<rule>}
+     * or {@code builtin:<builtin>}, which relieve rule 3, or {@code check:<what>}, a generated or library check, under which
+     * the kind is not relieved: its checks form a group under rule 3, confirmed member by member.
+     */
+    record Exemption(String kind, String scope, Exempt why, String reason, String boundary, String mask) {
+        Exemption(String kind, String scope, Exempt why, String reason, String boundary) {
+            this(kind, scope, why, reason, boundary, null);
+        }
+
+        /** r21: a LEDGER or BUILTIN exemption whose recorded mask is a generated or library check relieves nothing. */
+        boolean masksByCheck() {
+            return (why == Exempt.LEDGER || why == Exempt.BUILTIN) && mask != null && mask.startsWith("check:");
+        }
+    }
 
     /**
      * Mutants removed together (exact ids), on one contract (r6), killed by a verdict, each member confirmed: a vector on
@@ -71,6 +83,14 @@ final class D10 {
     private static final Pattern NAMED = Pattern.compile("(invariant|quorumShape):.*");
     private static final Pattern REQUIRE = Pattern.compile("\\w+ require \"(#\\w+):.*");
     private static final Pattern USER_REQUIRE = Pattern.compile("\\w+ require \".*");
+    /**
+     * ADR-0026 r23 (#245 C83): the REDECODE checks named individually as unable to raise their key; each needs its
+     * equivalent's r23 vector recorded by the run. No pattern, no kind-wide entry.
+     */
+    static final Set<String> R23 = Set.of("StashReader require \"#read:spend0.1\"");
+
+    /** A require mutant's own refusal key: {@code <C> require "<key>"} (a repeated key numbered after it). */
+    private static final Pattern OWN_KEY = Pattern.compile("\\w+ require \"(.*)\"(?: #\\d+)?");
     private static final Pattern CONJUNCT = Pattern.compile("\\w+ (mint|spend|withdraw|publish|vote|propose)(:\\w+)? (.+)");
 
     /** The kind of a mutant id (F21.1). */
@@ -156,6 +176,14 @@ final class D10 {
         }
         var exempt = new LinkedHashMap<String, Exemption>();
         for (var x : EXEMPT) if (inScope(x.scope(), m2)) exempt.put(x.kind(), x);
+        // ADR-0026 r21 (#245 C84): a LEDGER or BUILTIN exemption names what masks the condition; one masked by a generated
+        // or library check relieves no instance (rule 3 applies to its kind as to an unexempt one).
+        for (var x : exempt.values()) {
+            if ((x.why() == Exempt.LEDGER || x.why() == Exempt.BUILTIN)
+                    && (x.mask() == null || !(x.mask().startsWith("ledger:") || x.mask().startsWith("builtin:") || x.mask().startsWith("check:")))) {
+                problems.add("r21: the " + x.why() + " exemption of " + x.kind() + " records no mask (ledger:, builtin: or check:)");
+            }
+        }
         kinds.forEach((k, n) -> report.add(k + ": " + n[0] + " mutants, " + n[1] + " killed by a verdict, " + n[2] + " by a trace, " + n[3] + " by a unit test"
                 + (exempt.containsKey(k) ? " (exempt: " + exempt.get(k).why() + ")" : "")));
         // Rule 3 (r6): a member is confirmed when its group is killed by a verdict and the member's pair was recorded.
@@ -171,7 +199,8 @@ final class D10 {
         }
         for (var e : kinds.entrySet()) {
             int[] n = e.getValue();
-            Exemption x = exempt.get(e.getKey());
+            Exemption listed = exempt.get(e.getKey());
+            Exemption x = listed != null && listed.masksByCheck() ? null : listed;   // r21: masked by a check, rule 3 applies
             // A kind whose kills are all trace or boundary kills counts as killed only when each of its mutants is a
             // confirmed member of a group killed by a verdict (rule 3, r6): every mutant of the kind, the surviving ones
             // (listed equivalents) included, not only the ones a trace or a unit test killed (#234 final pass D53).
@@ -197,13 +226,25 @@ final class D10 {
             if (x != null && x.why() == Exempt.REDECODE) {
                 for (String id : all) {
                     if (!kind(id).equals(e.getKey())) continue;
-                    boolean same = sameKeys.getOrDefault(id, Set.of()).stream().anyMatch(c -> c.startsWith(e.getKey() + ":"));
-                    // A check that answers True or fails never refuses with its key, so no same-key vector can exist: its
-                    // equivalent entry must say so (nokey:), and cite what fails on the same data after it.
-                    Equivalent eq = equivalent(id, m2);
-                    boolean noKey = eq != null && eq.cites().stream().anyMatch(c -> c.startsWith("nokey:"));
-                    if (!same && !noKey) problems.add("REDECODE " + e.getKey() + ": no vector on which " + id + " and the validator both refuse with "
-                            + e.getKey() + " (a traced run records it)");
+                    // Rule 4 (r20; #245 C83): a vector on which the mutant and the validator both refuse with this check's
+                    // own key, exactly (another check of the kind does not stand for it); no citation replaces the vector.
+                    Matcher own = OWN_KEY.matcher(id);
+                    String key = own.matches() ? own.group(1) : null;
+                    boolean same = key != null && sameKeys.getOrDefault(id, Set.of()).contains(key);
+                    // r23: a check that cannot raise its key (True or an untraced failure, every failure repeated by the later
+                    // decode on the same value), named individually: its equivalent cites the vector (r23:<name>) on which
+                    // the check's own failure occurs and the mutant and the unmutated validator both refuse untraced.
+                    Equivalent eq = equivalentIn(EQUIVALENT, id, m2);
+                    var r23 = eq == null ? List.<String>of() : eq.cites().stream().filter(c -> c.startsWith("r23:")).toList();
+                    if (!same && !r23.isEmpty()) {
+                        if (!R23.contains(id)) problems.add("r23: " + id + " is not a check named individually for r23");
+                        else if (r23.stream().noneMatch(c -> sameKeys.getOrDefault(id, Set.of()).contains("(untraced) " + c.substring(4)))) {
+                            problems.add("r23: no recorded vector " + r23 + " on which " + id + " and the validator both refuse untraced");
+                        }
+                        continue;
+                    }
+                    if (!same) problems.add("REDECODE " + e.getKey() + ": no vector on which " + id + " and the validator both refuse with "
+                            + (key == null ? "its key" : key) + " (a run records it)");
                 }
             }
             if (x != null && x.why() == Exempt.DEAD) {
@@ -242,7 +283,7 @@ final class D10 {
             Equivalent e = equivalentIn(EQUIVALENT, id, m2);
             if (e == null) continue;   // unexplained: the caller lists those
             for (String cite : e.cites()) {
-                if (cite.startsWith("ledger:") || cite.startsWith("builtin:") || cite.startsWith("bound:") || cite.startsWith("nokey:")) continue;
+                if (cite.startsWith("ledger:") || cite.startsWith("builtin:") || cite.startsWith("bound:") || cite.startsWith("r23:")) continue;
                 if (cite.startsWith("group:")) {
                     String gn = cite.substring(6);
                     var g = GROUPS.stream().filter(x -> x.name().equals(gn)).findFirst().orElse(null);

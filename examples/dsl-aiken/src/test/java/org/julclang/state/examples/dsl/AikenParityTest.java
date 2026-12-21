@@ -416,6 +416,9 @@ class AikenParityTest {
                     + " accepted by Aiken alone, " + t[3] + " refused by Aiken alone"));
             perContract.forEach((c, t) -> System.out.println("[aiken parity]   raw contract " + c + ": " + t[0] + " edits, " + t[1] + " equal"));
             AikenLegs.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken parity]   raw refuse-more: " + x));
+            System.out.println("[aiken parity] raw I8 (#245 C86): " + AikenLegs.RAW_SAME_REFUSAL.get() + " edits both refuse naming the same check, "
+                    + AikenLegs.RAW_I8_EXCEPTIONS.size() + " a D12 I8 exception");
+            AikenLegs.RAW_I8_EXCEPTIONS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   raw I8 exception: " + x));
             AikenLegs.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   RAW PROBLEM: " + x));
             for (String l : org.julclang.state.testkit.RawCoverage.REQUIRED) {
                 assertTrue(perList.containsKey(l) && perList.get(l)[0] > 0, "rule 8: no edited context for " + l);

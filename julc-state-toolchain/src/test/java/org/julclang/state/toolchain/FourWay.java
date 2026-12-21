@@ -617,6 +617,77 @@ final class FourWay {
      * after the body (the key's length, signer and place, the output checks) are told apart by the interpreters only.
      * Modifier and output-check classes are not compared here (the validator does not trace them).
      */
+    /** Calls whose validators' refusals were checked against the JVM's require key (I8, both builds). */
+    static final java.util.concurrent.atomic.AtomicInteger JVM_KEY_CHECKS = new java.util.concurrent.atomic.AtomicInteger();
+    /** Of those, the calls whose Aiken leg ran and named the key too. */
+    static final java.util.concurrent.atomic.AtomicInteger JVM_KEY_CHECKS_AIKEN = new java.util.concurrent.atomic.AtomicInteger();
+
+    /**
+     * ADR-0026 I8 (#245 C85), in both builds: when the validator refuses a call the JVM refused with a require's key, and
+     * its refusal reaches a require (a traced message of the contract's), that require is the JVM's: on the JuLC validator
+     * and, when its leg ran, the Aiken validator ({@code aiken}: the refusing Aiken evaluations' last traces,
+     * {@link AikenLeg#REFUSALS}). A transaction that both validators refuse before any require (its proposed outcome is
+     * refused by a check of the transaction, untraced or named) is counted apart ({@link #JVM_KEY_BEFORE}) and listed.
+     */
+    void jvmKeyParity(String key, List<String> aiken, List<List<String>> traces, String what) {
+        StateHarness.Verdict v = lastVerdict;
+        if (v == null || v.accepted()) return;
+        var julc = new ArrayList<String>();
+        for (var e : v.results().entrySet()) if (!e.getValue().isSuccess()) julc.addAll(e.getValue().traces());
+        var requires = requireMessages();
+        var julcKeys = julc.stream().map(AikenLeg::traceClass).filter(requires::contains).distinct().toList();
+        var aikenKeys = aiken == null ? List.<String>of() : aiken.stream().filter(requires::contains).distinct().toList();
+        if (julcKeys.isEmpty() && aikenKeys.isEmpty()) {
+            // ADR-0026 r22 (I8): the JVM-key clause applies where JuLC's validator refuses at a require; a refusal before any
+            // require is compared Aiken against JuLC, trace list for trace list. Either no script ran (the harness's ledger rules refuse the transaction: an output
+            // with a negative quantity, the proposal of a refused call), or a script refused it untraced; where the Aiken leg
+            // ran, both validators agree exactly, verdict (AikenLeg's own check) and every trace, in both builds.
+            for (int k = 0; traces != null && k + 1 < traces.size(); k += 2) {
+                assertEquals(traces.get(k + 1), traces.get(k), "I8, refused before the require \"" + key + "\": Aiken's traces against JuLC's: " + what);
+            }
+            boolean ledger = v.results().containsKey("LEDGER");
+            JVM_KEY_BEFORE.add(name + ": " + key + " (" + (ledger ? "the ledger refuses it, no script runs" : "the JuLC validator refuses it untraced, "
+                    + (traces == null || traces.isEmpty() ? "no Aiken leg" : traces.size() / 2 + " Aiken evaluations with the same traces")) + "; " + failing(v) + ")");
+            if (Boolean.getBoolean("joust.failedTerm")) System.out.println("[I8 before] " + name + ": " + key + "\n" + v);
+            return;
+        }
+        // One refusing purpose: its require is the JVM's. Several (a move between two instances of the contract, ADR-0012:
+        // each spend checks its own side of the proposed transaction): one of them names the JVM's require, and the Aiken
+        // validator names no require the JuLC validator does not (AikenLeg compares each evaluation's trace as well).
+        long refusing = v.results().values().stream().filter(r -> !r.isSuccess()).count();
+        if (refusing <= 1) {
+            assertEquals(List.of(key), julcKeys, "I8: the JVM refused with \"" + key + "\", the JuLC validator's refusal names " + julcKeys + ": " + what + "\n" + v);
+        } else {
+            assertTrue(julcKeys.contains(key), "I8: the JVM refused with \"" + key + "\", none of the JuLC validator's " + refusing
+                    + " refusing purposes names it: " + julcKeys + ": " + what + "\n" + v);
+        }
+        if (aiken != null && !aiken.isEmpty()) {
+            if (refusing <= 1) {
+                assertEquals(List.of(key), aikenKeys, "I8: the JVM refused with \"" + key + "\", the Aiken validator's refusals name " + aiken + ": " + what);
+            } else {
+                assertTrue(aikenKeys.contains(key) && julcKeys.containsAll(aikenKeys), "I8: the JVM refused with \"" + key
+                        + "\", the Aiken validator's refusals name " + aiken + ", the JuLC validator's " + julcKeys + ": " + what);
+            }
+            JVM_KEY_CHECKS_AIKEN.incrementAndGet();
+        }
+        JVM_KEY_CHECKS.incrementAndGet();
+    }
+
+    /** The failing purposes of a verdict, each with its error and traces. */
+    static String failing(StateHarness.Verdict v) {
+        var b = new StringBuilder();
+        for (var e : v.results().entrySet()) {
+            if (e.getValue().isSuccess()) continue;
+            if (b.length() > 0) b.append("; ");
+            b.append(e.getKey()).append(": ").append(e.getValue().traces()).append(" ")
+                    .append(e.getValue() instanceof org.julclang.vm.EvalResult.Failure fl ? fl.error() : e.getValue().getClass().getSimpleName());
+        }
+        return b.toString();
+    }
+
+    /** Calls refused by a require on the JVM whose transaction both validators refuse before any require (listed). */
+    static final java.util.Set<String> JVM_KEY_BEFORE = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     void keyedParity(String method, String cls, StateHarness.Verdict v, String what) {
         if (keyedType(method) == null || v == null) return;
         var failing = v.results().entrySet().stream().filter(e -> !e.getValue().isSuccess()).toList();
@@ -1151,6 +1222,13 @@ final class FourWay {
 
     /** The last JVM call's raw result (null when it refused): its next state is {@code nextState(r)}. */
     Object lastJvmResult;
+    /**
+     * ADR-0026 I8 (#245 C85): the JVM's refusal of the last {@link #jvm} call, kept: a {@code require}'s key (the
+     * RequireException's message), {@link #NO_KEY} for a builtin's or an arithmetic failure, null when it accepted.
+     */
+    String lastJvmKey;
+    static final String NO_KEY = "\u0000no key";
+    private String invokeRefusal;
 
     /** The next state of a JVM result (the record itself, or an outcome's state). */
     static Object nextStateOf(Object r) throws Exception {
@@ -1353,9 +1431,19 @@ final class FourWay {
         try {
             return method(method).invoke(null, call.toArray());
         } catch (InvocationTargetException e) {
-            if (e.getCause() instanceof RequireException || e.getCause() instanceof ArithmeticException) return null;
+            if (e.getCause() instanceof RequireException r) {
+                invokeRefusal = r.getMessage();
+                return null;
+            }
+            if (e.getCause() instanceof ArithmeticException) {
+                invokeRefusal = NO_KEY;
+                return null;
+            }
             // A builtin's failure on the JVM (as on-chain): integerToByteString past 8,192 bytes (review C4).
-            if (e.getCause() instanceof IllegalArgumentException x && x.getMessage() != null && x.getMessage().startsWith("integerToByteString")) return null;
+            if (e.getCause() instanceof IllegalArgumentException x && x.getMessage() != null && x.getMessage().startsWith("integerToByteString")) {
+                invokeRefusal = NO_KEY;
+                return null;
+            }
             if (e.getCause() instanceof RuntimeException r) throw r;
             throw e;
         }
@@ -1405,8 +1493,10 @@ final class FourWay {
         String kind = kindOf(method);
         Object before = state == null ? null : java(state);
         var ms = new MerkleSupport(store);
+        invokeRefusal = null;
         Object r = run(ms, method, before, args, t);
         lastJvmResult = r;
+        lastJvmKey = r == null ? invokeRefusal : null;
         if (r == null) return "refused";
         if (kind.equals("view")) return "ok:" + data(r).serializeToHex();
         // M3a2: the subject is the state or the method's owned type; its maps are stored as the runtime stores them.
@@ -1612,24 +1702,25 @@ final class FourWay {
                 paysJ = outcomePayouts(r) == null ? JulcList.empty() : outcomePayouts(r);
             }
         }
-        // ADR-0026 M2: with the Aiken leg on, a refused call proposes what it would produce without its first failing
-        // require or effect check (Interpreter.SKIP), when that is all that refuses it: the validators must refuse that
-        // outcome by the check itself (on the Aiken leg, a mutant without the check accepts it).
+        // ADR-0026 M2: with the Aiken leg on (aikenLegTest and the mutation runs only; never in an ordinary test run), a
+        // refused call proposes what it would produce without its first failing require or effect check (the interpreter's
+        // test-only skip hook, InterpreterSkip, #245 V502), when that is all that refuses it: the validators must refuse
+        // that outcome by the check itself (on the Aiken leg, a mutant without the check accepts it). The unmutated leg
+        // evaluates the same would-be transactions a mutation run does, so a mutant's kill is a difference on a transaction
+        // both unmutated validators are shown to refuse alike (I8).
         if (!ok && o == null && unguardedNext == null && !hasMaps() && List.of("init", "action", "destroy").contains(kind)
                 && AikenLeg.attacks(this)) {
             // The mutant's own check, every time (a mutation run, AikenLegMutants), else the first failing check alone.
             var mutant = AikenLeg.MUTANT.get();
             int[] once = {1};
-            Interpreter.SKIP.set(mutant != null && mutant.skip() != null ? mutant.skip() : refusal -> once[0]-- > 0);
             try {
-                o = interp.transition(method, state, args, t);
+                o = org.julclang.state.dsl.v2.InterpreterSkip.transition(interp,
+                        mutant != null && mutant.skip() != null ? mutant.skip() : refusal -> once[0]-- > 0, method, state, args, t);
                 ok = true;
                 nextJ = o.value() == null || kind.equals("destroy") ? null : java(o.value());
                 paysJ = payouts(o.payouts());
             } catch (RuntimeException notOne) {   // refused again (more than one check fails) or not computable
                 o = null;
-            } finally {
-                Interpreter.SKIP.remove();
             }
         }
         // M3 final pass (MD2): an init migrate's transaction is the test's adoption on either path (its Adopt carries no Funds).
@@ -1957,13 +2048,33 @@ final class FourWay {
     private List<DepositClaim> composedClaims(String method, org.julclang.state.testkit.TxModel tx, Tx t, Transition<?> tr, StateHarness.Held h) {
         var claims = new ArrayList<DepositClaim>();
         int k = 0;
+        // #245 C88/C81: as the runtime composes them, deposits into one instance are one spend of it, whose continuing output
+        // holds them all, each claimed on that output; a deposit into this instance itself is claimed on its own continuing
+        // output (no other spend; its value is not added there, since the validator's value equation does not add it).
+        var at = new java.util.HashMap<InstV, Integer>();
+        // #245 C81: under a counterfactual own hash (AikenLeg.OWN_AS), a deposit into that hash and this instance's name is
+        // into this instance itself.
+        byte[] as = AikenLeg.OWN_AS.get();
+        byte[] self = as != null ? as : harness.policy();
         for (Deposit d : tr.deposits()) {
             InstV inst = new InstV(Bytes.of(d.policy()), Bytes.of(d.instance()));
-            tx.inputs.add(new TxInInfo(new org.julclang.ledger.TxOutRef(new org.julclang.ledger.TxId(StateHarness.fill(32, 0x70 + k)), BigInteger.ZERO),
-                    instanceAt(inst, Assets.none())));
-            tx.outputs.add(instanceAt(inst, d.value()));
-            claims.add(new DepositClaim(BigInteger.valueOf(tx.outputs.size() - 1), h.ref(), d.value(), d.memo()));
-            k++;
+            int out;
+            if (java.util.Arrays.equals(d.policy(), self) && java.util.Arrays.equals(d.instance(), harness.instanceId())
+                    && tx.stateOutput >= 0) {
+                out = tx.stateOutput;
+            } else if (at.containsKey(inst)) {
+                out = at.get(inst);
+                TxOut o = tx.outputs.get(out);
+                tx.outputs.set(out, new TxOut(o.address(), Assets.add(o.value(), d.value()), o.datum(), o.referenceScript()));
+            } else {
+                tx.inputs.add(new TxInInfo(new org.julclang.ledger.TxOutRef(new org.julclang.ledger.TxId(StateHarness.fill(32, 0x70 + k)), BigInteger.ZERO),
+                        instanceAt(inst, Assets.none())));
+                tx.outputs.add(instanceAt(inst, d.value()));
+                out = tx.outputs.size() - 1;
+                at.put(inst, out);
+                k++;
+            }
+            claims.add(new DepositClaim(BigInteger.valueOf(out), h.ref(), d.value(), d.memo()));
         }
         if (interp.receives(method) && t != null && t.funds() != null && !t.funds().deposits().isEmpty() && tx.stateOutput >= 0) {
             Funds f = javaFunds(t);
@@ -2949,6 +3060,10 @@ final class FourWay {
         String body = modifier ? interpreted(method, state, args, ti) : want;
         if (o != null) JsLeg.canonical(o.value(), what);
         assertEquals(body, jvm(method, state, args, t), "JVM vs interpreter: " + what);
+        // ADR-0026 I8 (#245 C85): a require's refusal names the same key on the JVM as in the interpreters (the .jsc site's
+        // message), and, below, in both validators' refusals, in both builds.
+        String requireKey = refused != null && refused.refusal().startsWith("require:") ? refused.refusal().split(":", 4)[3] : null;
+        if (requireKey != null) assertEquals(requireKey, lastJvmKey, "I8: the JVM's require key against the interpreter's: " + what);
         jsCalls.add(JsLeg.call(method, state, args, ti, params, want, o, refused, what));
         if (reference != null) {
             String ref = javaReference(method, state, args, t);
@@ -2957,7 +3072,17 @@ final class FourWay {
         }
         if (!kindOf(method).equals("view")) {
             assertEquals(body, transition(method, state, args, t), "transition program vs interpreter: " + what);
-            Boolean accepted = validator(method, state, args, t, signer, candidate);
+            boolean keyed = requireKey != null && AikenLeg.MUTANT.get() == null;
+            if (keyed) AikenLeg.REFUSALS.set(new ArrayList<>());
+            if (keyed) AikenLeg.REFUSAL_TRACES.set(new ArrayList<>());
+            Boolean accepted;
+            try {
+                accepted = validator(method, state, args, t, signer, candidate);
+            } finally {
+                if (keyed) jvmKeyParity(requireKey, AikenLeg.REFUSALS.get(), AikenLeg.REFUSAL_TRACES.get(), what);
+                AikenLeg.REFUSALS.remove();
+                AikenLeg.REFUSAL_TRACES.remove();
+            }
             if (transactionLevel) {
                 assertEquals(Boolean.FALSE, accepted, "a transaction-level failure: the validator (or the ledger) refuses " + what + " " + lastVerdict);
             } else if (accepted != null) {
@@ -3081,8 +3206,94 @@ final class FourWay {
                 assertFalse(v.accepted(), name + "." + method + ": " + e.getKey() + " accepted\n" + v);
                 attacksRejected++;
             }
+            for (var e : depositAttacks(tx, method).entrySet()) {
+                var v = harness.evaluate(e.getValue());
+                assertFalse(v.accepted(), name + "." + method + ": " + e.getKey() + " accepted\n" + v);
+                attacksRejected++;
+            }
+            // #245 C81: honest variants of an accepted transaction, which both validators accept (a mutant that refuses one is
+            // killed by the verdict).
+            for (var e : depositVariants(tx).entrySet()) {
+                var v = harness.evaluate(e.getValue());
+                assertTrue(v.accepted(), name + "." + method + ": " + e.getKey() + " refused\n" + v);
+                variantsAccepted++;
+            }
         }
         return verdict;
+    }
+
+    /** #245 C81: the honest deposit variants accepted ({@link #depositVariants}). */
+    int variantsAccepted;
+
+    /** The claims of the deposits {@code tx}'s call makes (on other instances' outputs), in registry order. */
+    private static List<DepositClaim> madeClaims(org.julclang.state.testkit.TxModel tx) {
+        var out = new ArrayList<DepositClaim>();
+        if (tx.depositClaims != null) for (var c : tx.depositClaims) if (c.output().intValue() != tx.stateOutput) out.add(c);
+        return out;
+    }
+
+    /** A spent input of {@code tx} other than {@code by}: another depositor the output verifier accepts. */
+    private static org.julclang.ledger.TxOutRef otherInput(org.julclang.state.testkit.TxModel tx, org.julclang.ledger.TxOutRef by) {
+        for (var i : tx.inputs) if (!i.outRef().equals(by)) return i.outRef();
+        return null;
+    }
+
+    private static org.julclang.state.testkit.TxModel withDepositClaims(org.julclang.state.testkit.TxModel tx, List<DepositClaim> claims) {
+        var t = tx.copy();
+        var cs = new ArrayList<>(claims);
+        cs.sort(java.util.Comparator.comparing(DepositClaim::output));   // the output verifier's order (stable)
+        t.depositClaims = cs;
+        return t;
+    }
+
+    /**
+     * #245 C81 (effects.made_all, effects.no_deposits_at): attacks on the registry claims of an accepted transaction, each
+     * refused by the validator: for each deposit the call makes, its claim naming another output while another depositor's
+     * identical claim names the deposit's (only the claim's by tells them apart), and its claim's memo replaced; and, on a
+     * call that receives nothing in a contract that receives deposits, a deposit claimed on its continuing output.
+     */
+    private Map<String, org.julclang.state.testkit.TxModel> depositAttacks(org.julclang.state.testkit.TxModel tx, String method) {
+        var out = new LinkedHashMap<String, org.julclang.state.testkit.TxModel>();
+        var made = madeClaims(tx);
+        for (int i = 0; i < made.size(); i++) {
+            DepositClaim c = made.get(i);
+            var x = otherInput(tx, c.by());
+            if (x != null && tx.stateOutput >= 0 && tx.stateOutput != c.output().intValue()) {
+                var cs = new ArrayList<>(tx.depositClaims);
+                cs.remove(c);
+                cs.add(new DepositClaim(BigInteger.valueOf(tx.stateOutput), c.by(), c.value(), c.memo()));
+                cs.add(new DepositClaim(c.output(), x, c.value(), c.memo()));
+                out.put("deposit " + i + "'s claim on another output, another depositor's identical claim on its own", withDepositClaims(tx, cs));
+            }
+            var cs = new ArrayList<>(tx.depositClaims);
+            cs.set(cs.indexOf(c), new DepositClaim(c.output(), c.by(), c.value(), org.julclang.core.PlutusData.constr(7)));
+            out.put("deposit " + i + "'s claim with another memo", withDepositClaims(tx, cs));
+        }
+        boolean receivesAny = interp.methods().keySet().stream().anyMatch(interp::receives);
+        if (receivesAny && method != null && !interp.receives(method) && tx.kind == org.julclang.state.testkit.TxModel.Kind.ACTION
+                && tx.stateOutput >= 0 && !tx.inputs.isEmpty()) {
+            var x = tx.inputs.get(0).outRef();
+            var cs = tx.depositClaims == null ? new ArrayList<DepositClaim>() : new ArrayList<>(tx.depositClaims);
+            cs.add(new DepositClaim(BigInteger.valueOf(tx.stateOutput), x, Assets.lovelace(BigInteger.valueOf(1_000_000)),
+                    org.julclang.core.PlutusData.constr(0)));
+            out.put("a deposit claimed on the output of a call that receives none", withDepositClaims(tx, cs));
+        }
+        return out;
+    }
+
+    /** #245 C81 (effects.deposits_made's mine): for each deposit the call makes, another depositor's claim beside it. */
+    private Map<String, org.julclang.state.testkit.TxModel> depositVariants(org.julclang.state.testkit.TxModel tx) {
+        var out = new LinkedHashMap<String, org.julclang.state.testkit.TxModel>();
+        var made = madeClaims(tx);
+        for (int i = 0; i < made.size(); i++) {
+            DepositClaim c = made.get(i);
+            var x = otherInput(tx, c.by());
+            if (x == null) continue;
+            var cs = new ArrayList<>(tx.depositClaims);
+            cs.add(new DepositClaim(c.output(), x, Assets.lovelace(BigInteger.valueOf(1_000_000)), c.memo()));
+            out.put("another depositor's claim beside deposit " + i + "'s", withDepositClaims(tx, cs));
+        }
+        return out;
     }
 
     /** {@code d} with its first Map of 28-byte keys and integer values made non-canonical, by how (none: no such map). */

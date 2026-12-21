@@ -104,7 +104,9 @@ public final class AikenLegMutants {
             var evaluated = b.putObject("evaluated");
             baseline.evaluated().forEach((c, n) -> evaluated.put(c, n[0]));
             var broken = b.putArray("broken");
-            failures.forEach(broken::add);
+            // A test skipped or aborted in the baseline is no contract's scenario (only the passing ones are recorded), so
+            // it breaks nothing here; in a mutant's run every selected test must pass (C90).
+            failures.stream().filter(f -> !f.contains(": skipped (") && !f.contains(": aborted (")).forEach(broken::add);
             baseline.mismatches().forEach(m -> broken.add("an unmutated disagreement: " + m));
             baseline.traces().forEach(m -> broken.add("an unmutated trace difference (I8): " + m));
             lines.add(JSON.writeValueAsString(b));
@@ -153,6 +155,12 @@ public final class AikenLegMutants {
             mutant.confirmed().forEach(confirmed::putIfAbsent);
             sameKeys.addAll(mutant.sameKeys());
             if (evaluated == null || evaluated[0] == 0) broken.add(m.get("id").asText() + " on " + c + ": no evaluation reached the leg");
+            // #245 C90: a selected test that fails, aborts, is skipped or never finishes breaks the run, with or without a
+            // verdict difference (a kill is never read from a run that did not complete).
+            if (!failures.isEmpty()) {
+                broken.add(m.get("id").asText() + " on " + c + ": " + failures.size() + " test failures" + (verdict ? " (with a verdict difference)" : "")
+                        + ", first: " + failures.get(0));
+            }
             if (verdict) {
                 by = c;
                 break;
@@ -160,10 +168,6 @@ public final class AikenLegMutants {
             if (traceBy == null && mutant.traces().stream().anyMatch(x -> x.startsWith(c + " "))) {
                 traceBy = c;
                 traceDetail = mutant.traces().stream().filter(x -> x.startsWith(c + " ")).findFirst().orElse("");
-            }
-            if (!failures.isEmpty()) {
-                broken.add(m.get("id").asText() + " on " + c + ": " + failures.size() + " test failures without a verdict difference, first: "
-                        + failures.get(0));
             }
         }
         ObjectNode r = JSON.createObjectNode().put("id", m.get("id").asText());
@@ -195,15 +199,34 @@ public final class AikenLegMutants {
                 .configurationParameter("junit.jupiter.execution.timeout.mode", "disabled").build();
         var summary = new SummaryGeneratingListener();
         Map<String, Set<String>> seen = new ConcurrentHashMap<>();
+        // #245 C90: every test that does not finish successfully (failed, aborted, skipped), each recorded.
+        var notPassed = java.util.Collections.synchronizedList(new ArrayList<String>());
+        var finished = ConcurrentHashMap.<String>newKeySet();
         TestExecutionListener record = new TestExecutionListener() {
+            int before;
+
             @Override
             public void executionStarted(TestIdentifier t) {
                 if (t.isTest()) AikenLeg.ATTACHED.set(new HashSet<>());
+                if (t.isTest()) before = mutant.mismatches().size();
+            }
+
+            @Override
+            public void executionSkipped(TestIdentifier t, String reason) {
+                notPassed.add(t.getDisplayName() + ": skipped (" + reason + ")");
             }
 
             @Override
             public void executionFinished(TestIdentifier t, TestExecutionResult result) {
+                if (result.getStatus() == TestExecutionResult.Status.ABORTED) {
+                    notPassed.add(t.getDisplayName() + ": aborted (" + result.getThrowable().map(Object::toString).orElse("") + ")");
+                }
+                // A failure is the run's unless this test recorded a verdict difference of its own before it (#245 C90).
+                if (result.getStatus() == TestExecutionResult.Status.FAILED && !(t.isTest() && mutant.mismatches().size() > before)) {
+                    notPassed.add(t.getDisplayName() + ": " + result.getThrowable().map(Object::toString).orElse("failed"));
+                }
                 if (!t.isTest()) return;
+                finished.add(t.getUniqueId());
                 Set<String> attached = AikenLeg.ATTACHED.get();
                 AikenLeg.ATTACHED.remove();
                 if (byContract != null && attached != null && result.getStatus() == TestExecutionResult.Status.SUCCESSFUL) {
@@ -218,8 +241,13 @@ public final class AikenLegMutants {
             AikenLeg.MUTANT.remove();
         }
         if (byContract != null) byContract.putAll(seen);
-        var failures = new ArrayList<String>();
-        for (var f : summary.getSummary().getFailures()) failures.add(f.getTestIdentifier().getDisplayName() + ": " + f.getException());
+        var failures = new ArrayList<String>(notPassed);
+        // A selected test (a unique id from the baseline) that never ran to its end: discovery lost it, or a container failed.
+        for (DiscoverySelector sel : selectors) {
+            if (sel instanceof org.junit.platform.engine.discovery.UniqueIdSelector u && !finished.contains(u.getUniqueId().toString())) {
+                failures.add(u.getUniqueId() + ": selected, never finished");
+            }
+        }
         return failures;
     }
 

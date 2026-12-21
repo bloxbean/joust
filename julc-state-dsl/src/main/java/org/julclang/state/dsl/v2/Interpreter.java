@@ -456,9 +456,32 @@ public final class Interpreter {
      * ADR-0026 M2 (the Aiken leg's mutation run, julc-state-toolchain's tests): per thread, a failing require, effect
      * check (accept, accepted, pay, send, deposit, mint), checked input or invariant whose refusal ({@code kind:detail}) the predicate
      * takes passes, so a test can compute what a refused call would produce without that check. Null (the default):
-     * every check refuses.
+     * every check refuses. Private (#245 V502): no production code can switch a check off. Tests reach it only through
+     * {@link #skipping(java.util.function.Predicate, java.util.function.Supplier)}, package-private, which this package's
+     * tests call (julc-state-dsl's, and julc-state-toolchain's test-only accessor {@code InterpreterSkip}).
      */
-    public static final ThreadLocal<java.util.function.Predicate<String>> SKIP = new ThreadLocal<>();
+    private static final ThreadLocal<java.util.function.Predicate<String>> SKIP = new ThreadLocal<>();
+
+    /**
+     * TEST ONLY (ADR-0026 D10's opt-ins, #245 V502): runs {@code run} with the checks {@code skip} takes passing, on this
+     * thread (and the evaluator's, {@link #deep}), and restores the previous setting after. Package-private: no main source
+     * calls it (JscV2NegativePayTest checks that).
+     */
+    static <T> T skipping(java.util.function.Predicate<String> skip, java.util.function.Supplier<T> run) {
+        var prior = SKIP.get();
+        SKIP.set(java.util.Objects.requireNonNull(skip, "skip"));
+        try {
+            return run.get();
+        } finally {
+            if (prior == null) SKIP.remove();
+            else SKIP.set(prior);
+        }
+    }
+
+    /** TEST ONLY: whether checks are being skipped on this thread. */
+    static boolean skippingNow() {
+        return SKIP.get() != null;
+    }
 
     private static boolean skip(String refusal) {
         var p = SKIP.get();

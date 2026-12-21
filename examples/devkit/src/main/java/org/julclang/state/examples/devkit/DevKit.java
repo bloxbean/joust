@@ -248,15 +248,15 @@ public final class DevKit {
             for (var u : utxos.getValue()) {
                 for (var amt : u.getAmount()) totals.merge(amt.getUnit(), amt.getQuantity(), java.math.BigInteger::add);
             }
+            // Every unit, the enterprise lovelace included: the fee then comes from a base-address UTxO, whose change is
+            // well over the min-ADA. Paying the tokens alone could leave a change under the min-ADA beside the payment at
+            // the same base address, which QuickTx cannot balance ("Multiple outputs found with same change address").
             var amounts = new java.util.ArrayList<com.bloxbean.cardano.client.api.model.Amount>();
-            totals.forEach((unit, q) -> {
-                if (!unit.equals("lovelace")) amounts.add(new com.bloxbean.cardano.client.api.model.Amount(unit, q));
-            });
-            // Spend the enterprise UTxOs explicitly; the base address tops up the min-ADA and pays the fee.
+            totals.forEach((unit, q) -> amounts.add(new com.bloxbean.cardano.client.api.model.Amount(unit, q)));
+            // Spend the enterprise UTxOs explicitly; the base address pays the fee.
             var tx = new com.bloxbean.cardano.client.quicktx.Tx()
                     .collectFrom(utxos.getValue())
-                    .payToAddress(a.baseAddress(), amounts.isEmpty()
-                            ? java.util.List.of(com.bloxbean.cardano.client.api.model.Amount.ada(1)) : amounts)
+                    .payToAddress(a.baseAddress(), amounts)
                     .from(a.baseAddress());
             var r = new com.bloxbean.cardano.client.quicktx.QuickTxBuilder(backend()).compose(tx)
                     .withSigner(com.bloxbean.cardano.client.function.helper.SignerProviders.signerFrom(a))

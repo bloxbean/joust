@@ -94,7 +94,7 @@ final class AikenLeg {
      */
     /**
      * A mutant on the leg: its scripts, what it saw, and (a transition require's mutant) the refusals the interpreter
-     * skips when FourWay builds a refused call's would-be transaction ({@code Interpreter.SKIP}; null: the first alone).
+     * skips when FourWay builds a refused call's would-be transaction (the interpreter's test-only skip hook, InterpreterSkip; null: the first alone).
      */
     record Mutant(Map<String, String> scripts, List<String> mismatches, Map<String, int[]> evaluated, Map<String, Script> built,
                   java.util.function.Predicate<String> skip, List<String> traces, Set<String> rawDone, Map<String, String> allBut,
@@ -173,6 +173,31 @@ final class AikenLeg {
      * the same edits for the mutated contract: a verdict difference on an edit the unmutated scripts agree on kills.
      */
     static final boolean RAW = !"false".equals(System.getProperty("joust.aiken.leg.raw", "true"));
+    /**
+     * Set by {@link FourWay} around a call the JVM refused with a require's key: each refusing Aiken evaluation's check (its
+     * last trace's class), so the call's key is checked on the Aiken validator too (I8, both builds; #245 C85).
+     */
+    static final ThreadLocal<List<String>> REFUSALS = new ThreadLocal<>();
+    /**
+     * ADR-0026 r23 (#245 C83): a named vector of a four-way test, set around its call. A mutation run records, for the
+     * mutant, {@code (untraced) <name>} when the mutant and the unmutated validator both refuse it untraced: the evidence
+     * D10 requires for a REDECODE check that cannot raise its key.
+     */
+    static final ThreadLocal<String> VECTOR = new ThreadLocal<>();
+
+    /**
+     * #245 C81: a counterfactual own script hash, set around a four-way call. Both validators (JuLC and Aiken, mutated or
+     * not) evaluate the call's contexts with this contract's own hash renamed to it, as {@link ScriptContexts} retargets a
+     * context to a build's hash; a validator reads its own hash only from the context. It reaches what no ledger can hold:
+     * a params field naming the contract's own policy (a script hash inside the parameters applied to that script), so
+     * that made_all's not_self comparisons are decided by a verdict. Test-only; rule 8 and the budgets skip such contexts.
+     */
+    static final ThreadLocal<byte[]> OWN_AS = new ThreadLocal<>();
+
+    /** The JuLC validator's verdicts on the spend contexts evaluated under {@link #OWN_AS}, in order, when set. */
+    static final ThreadLocal<List<Boolean>> OWN_AS_JULC = new ThreadLocal<>();
+    /** With {@link #REFUSALS}: each refusing evaluation's full trace lists, Aiken's then JuLC's (#245 C85). */
+    static final ThreadLocal<List<List<String>>> REFUSAL_TRACES = new ThreadLocal<>();
     static final Set<String> RAW_DONE = ConcurrentHashMap.newKeySet();
     /** Per contract and list: edits, equal verdicts, Aiken alone accepts, Aiken alone refuses (a refuse-more class). */
     static final Map<String, int[]> RAW_TALLY = new ConcurrentHashMap<>();
@@ -184,11 +209,43 @@ final class AikenLeg {
      * One raw edit's unmutated outcome, complete and immutable (#234 final pass D43): both verdicts and the JuLC refusal's
      * key. The baseline and the mutation runs fill it by the same operation ({@link #rawBase}).
      */
-    record RawBase(boolean julc, boolean aiken, String julcKey) {
+    record RawBase(boolean julc, boolean aiken, String julcKey, List<String> julcTraces, List<String> aikenTraces) {
         static RawBase of(EvalResult j, EvalResult a) {
             String last = lastTrace(j);
-            return new RawBase(j.isSuccess(), a.isSuccess(), last == null ? null : traceClass(last));
+            return new RawBase(j.isSuccess(), a.isSuccess(), last == null ? null : traceClass(last), traces(j), traces(a));
         }
+
+        /** The Aiken refusal's check (its last trace's class), or null. */
+        String aikenKey() {
+            return aikenTraces.isEmpty() ? null : traceClass(aikenTraces.get(aikenTraces.size() - 1));
+        }
+
+        /** Both refuse naming the same check (or both untraced): the baseline a mutant's refusal is compared with (#245 C86). */
+        boolean sameRefusal() {
+            return !julc && !aiken && java.util.Objects.equals(julcKey, aikenKey());
+        }
+    }
+
+    private static List<String> traces(EvalResult r) {
+        return r.traces() == null ? List.of() : List.copyOf(r.traces());
+    }
+
+    /** Raw edits both validators refuse naming the same check, and those whose difference D12 lists (#245 C86). */
+    static final java.util.concurrent.atomic.AtomicInteger RAW_SAME_REFUSAL = new java.util.concurrent.atomic.AtomicInteger();
+    static final List<String> RAW_I8_EXCEPTIONS = java.util.Collections.synchronizedList(new ArrayList<>());
+
+    /**
+     * ADR-0026 D12's I8 exceptions a raw edit can reach (#245 C86), or null: the crossed cases of classes 1 and 2, an edit
+     * of the own state's or a read state's datum on a transaction JuLC refuses later, where the Aiken validator's entry
+     * check or typed decode refuses first (untraced, or with its {@code #params:} or {@code #read:} trace).
+     */
+    static String i8Exception(RawContexts.Variant v, PlutusData context, String aikenKey) {
+        String c = refuseMoreClass(v, context);
+        if (c == null) return null;
+        // Class 3's crossed case (r17): the claim's typed decode refuses first, untraced.
+        if (c.startsWith("D12 class 3")) return aikenKey == null ? "a crossed case of " + c : null;
+        if (aikenKey != null && !aikenKey.startsWith("#params:") && !aikenKey.startsWith("#read:")) return null;
+        return "a crossed case of " + c;
     }
 
     /** A raw edit's full identity: the arm, the edit (index and name) and the whole JuLC context it edits (D43: no hash). */
@@ -235,6 +292,8 @@ final class AikenLeg {
      * and 2: a read state (a reference input's datum) or the own state (the own input's datum) decoded at entry.
      */
     static String refuseMoreClass(RawContexts.Variant v, PlutusData context) {
+        String claim = depositClaimBy(v, context);
+        if (claim != null) return claim;
         var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag 3|field replaced by .*)$").matcher(v.name());
         if (!m.matches()) return null;
         if (m.group(1).equals("reference inputs")) return "D12 class 1/2: a read state decoded at entry";
@@ -245,6 +304,27 @@ final class AikenLeg {
         if (purpose.tag() != 1) return null;
         PlutusData in = ((PlutusData.ListData) info.fields().get(0)).items().get(Integer.parseInt(m.group(2)));
         return ((PlutusData.ConstrData) in).fields().get(0).equals(purpose.fields().get(0)) ? "D12 class 2: the own state's typed decode" : null;
+    }
+
+    /**
+     * D12 class 3 (#245 C87's edits): a deposit claim's {@code by} (field 1) replaced inside the output registry, the
+     * Rewarding redeemer of a script whose value is {@code OutputClaims} ({@code Constr 0 [sends, deposits]}), its
+     * deposits (list 1) holding {@code DepositClaim}s ({@code Constr 0 [I output, by, value, memo]}). Or null.
+     */
+    static String depositClaimBy(RawContexts.Variant v, PlutusData context) {
+        if (!v.list().equals("redeemer values")) return null;
+        var m = java.util.regex.Pattern.compile("^redeemer (\\d+) list \\[1\\]: element (\\d+) field 1 replaced by .*$").matcher(v.name());
+        if (!m.matches()) return null;
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
+        if (!(info.fields().get(9) instanceof PlutusData.MapData rs)) return null;
+        var entry = rs.entries().get(Integer.parseInt(m.group(1)));
+        if (!(entry.key() instanceof PlutusData.ConstrData purpose) || purpose.tag() != 2
+                || !(purpose.fields().get(0) instanceof PlutusData.ConstrData cred) || cred.tag() != 1) return null;
+        if (!(entry.value() instanceof PlutusData.ConstrData oc) || oc.tag() != 0 || oc.fields().size() != 2
+                || !(oc.fields().get(1) instanceof PlutusData.ListData ds)) return null;
+        if (!(ds.items().get(Integer.parseInt(m.group(2))) instanceof PlutusData.ConstrData dc) || dc.fields().size() != 4
+                || !(dc.fields().get(1) instanceof PlutusData.ConstrData by) || by.fields().size() != 2) return null;
+        return "D12 class 3: a deposit claim with a malformed by";
     }
 
     private static void raw(String contract, String arm, Script aiken, Script built, Program julc, PlutusData julcContext,
@@ -278,6 +358,13 @@ final class AikenLeg {
                     // Both refuse: with the same key, a same-key vector (REDECODE, r6; every build keeps the keys, D7).
                     String at = lastTrace(ar), jk = base.julcKey();
                     if (at != null && traceClass(at).equals(jk)) mutant.sameKeys().add(jk);
+                    // I8 on an edit (#245 C86), traced runs: where both unmutated validators refuse naming the same check, a
+                    // mutant naming another (or refusing untraced where they name one) is killed by its trace.
+                    String ak = at == null ? null : traceClass(at);
+                    if (TRACES && base.sameRefusal() && !java.util.Objects.equals(ak, jk)) {
+                        mutant.traces().add(contract + " raw " + arm + " [" + v.list() + ": " + v.name() + "]: Aiken traces " + at + ", JuLC " + jk
+                                + " (Aiken's traces: " + ar.traces() + ")");
+                    }
                 }
                 int[] e = mutant.evaluated().computeIfAbsent(contract, k -> new int[1]);
                 synchronized (e) {
@@ -314,6 +401,18 @@ final class AikenLeg {
                 String c = refuseMoreClass(v, julcContext);
                 if (c == null) RAW_PROBLEMS.add(what + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + a.traces() + ")");
                 else RAW_REFUSE_MORE.add(what + " (" + c + ")");
+            } else if (!a.isSuccess()) {
+                // I8 on ill-typed data (#245 C86): where both refuse, the refusals name the same check (in both builds: the
+                // keys are kept, D7), or the difference is one D12 lists.
+                String at = lastTrace(a), jt = lastTrace(j);
+                String aKey = at == null ? null : traceClass(at), jk = jt == null ? null : traceClass(jt);
+                if (java.util.Objects.equals(aKey, jk)) {
+                    RAW_SAME_REFUSAL.incrementAndGet();
+                } else {
+                    String x = i8Exception(v, julcContext, aKey);
+                    if (x == null) RAW_PROBLEMS.add(what + ": both refuse, naming different checks (I8): Aiken " + a.traces() + ", JuLC " + j.traces());
+                    else RAW_I8_EXCEPTIONS.add(what + " (" + x + "; Aiken " + aKey + ", JuLC " + jk + ")");
+                }
             }
         }
     }
@@ -447,10 +546,15 @@ final class AikenLeg {
                             k -> build(f.spec, params, mutant.scripts().get(contract)));
             // The same transaction for both scripts (#234 review C4, C5): values in ledger order, and only the typed
             // script-hash positions retargeted ({@link ScriptContexts}), never a redeemer or a datum.
-            PlutusData julcContext = ScriptContexts.ledgerOrdered(context);
-            boolean ordered = julcContext.equals(context);
-            EvalResult j = ordered ? result : ValidatorTest.evaluate(f.harness.program(), julcContext);
-            PlutusData aikenContext = ownScript(ScriptContexts.retargetWithRuntime(julcContext, julcPolicy, aiken.policy()), julcPolicy, aiken.policy());
+            PlutusData ledgerContext = ScriptContexts.ledgerOrdered(context);
+            boolean ordered = ledgerContext.equals(context);
+            byte[] as = OWN_AS.get();
+            // #245 C81: under a counterfactual own hash, both validators see the context retargeted to it.
+            PlutusData julcContext = as == null ? ledgerContext : ownScript(ScriptContexts.retargetWithRuntime(ledgerContext, julcPolicy, as), julcPolicy, as);
+            EvalResult j = as == null && ordered ? result : ValidatorTest.evaluate(f.harness.program(), julcContext);
+            if (as != null && OWN_AS_JULC.get() != null && key.startsWith("SPEND")) OWN_AS_JULC.get().add(j.isSuccess());
+            PlutusData aikenContext = as != null ? julcContext
+                    : ownScript(ScriptContexts.retargetWithRuntime(julcContext, julcPolicy, aiken.policy()), julcPolicy, aiken.policy());
             EvalResult a = ValidatorTest.evaluate(aiken.program(), aikenContext);
             if (mutant != null) {
                 // A mutation run: the kill is a disagreement on the ledger-ordered context (the JuLC verdict is the baseline's).
@@ -462,7 +566,8 @@ final class AikenLeg {
                     mutant.mismatches().add(contract + " " + key + ": Aiken " + (a.isSuccess() ? "accepts" : "refuses") + ", JuLC "
                             + (j.isSuccess() ? "accepts" : "refuses"));
                     if (a.isSuccess() && !mutant.allBut().isEmpty() && mutant.scripts().containsKey(contract)) {
-                        confirm(mutant, f.spec, params, p -> ownScript(ScriptContexts.retargetWithRuntime(julcContext, julcPolicy, p), julcPolicy, p),
+                        confirm(mutant, f.spec, params, p -> as != null ? julcContext
+                                        : ownScript(ScriptContexts.retargetWithRuntime(julcContext, julcPolicy, p), julcPolicy, p),
                                 contract + " " + key);
                     }
                 } else if (!a.isSuccess()) {
@@ -470,12 +575,13 @@ final class AikenLeg {
                     // #230 review round 4 (D7), so it is recorded in both.
                     String at = lastTrace(a), jt = lastTrace(j);
                     if (at != null && jt != null && traceClass(at).equals(traceClass(jt))) mutant.sameKeys().add(traceClass(at));
+                    if (at == null && jt == null && VECTOR.get() != null) mutant.sameKeys().add("(untraced) " + VECTOR.get());
                     // A trace kill (I8), traced runs: both refuse, naming different checks, or only one names its check.
                     if (TRACES && ((at == null) != (jt == null) || at != null && !traceClass(at).equals(traceClass(jt)))) {
                         mutant.traces().add(contract + " " + key + ": Aiken traces " + at + ", JuLC " + jt + " (Aiken's traces: " + a.traces() + ")");
                     }
                 }
-                if (RAW && j.isSuccess() && mutant.scripts().containsKey(contract) && ledgerQuantities(julcContext)) {
+                if (RAW && as == null && j.isSuccess() && mutant.scripts().containsKey(contract) && ledgerQuantities(julcContext)) {
                     String arm = arm(contract, key, julcContext);
                     Program jp = f.harness.program();
                     var spec = f.spec;
@@ -486,7 +592,7 @@ final class AikenLeg {
             String call = CALL.get();
             // Rule 8's bases and the budget inputs are contexts the ledger could hold: never one whose inputs or outputs carry
             // a negative quantity (#234 V208: a harness-only vector's burn, accepted by the policy while its spend is refused).
-            boolean ledger = ledgerQuantities(julcContext);
+            boolean ledger = as == null && ledgerQuantities(julcContext);
             if (ledger && call != null && a.isSuccess() && j.isSuccess() && (key.startsWith("SPEND") || key.startsWith("MINT"))) {
                 BUDGETS.putIfAbsent(call + " (" + key.replaceAll(" .*", "") + ")", new long[]{j.budgetConsumed().cpuSteps(),
                         a.budgetConsumed().cpuSteps(), j.budgetConsumed().memoryUnits(), a.budgetConsumed().memoryUnits()});
@@ -509,15 +615,24 @@ final class AikenLeg {
                 }
             }
             String problem = null;
-            if (!ordered && j.isSuccess() != result.isSuccess()) {
+            if (as == null && !ordered && j.isSuccess() != result.isSuccess()) {
                 problem = contract + " " + key + ": the vector's transaction is not in ledger order, and in ledger order the JuLC validator "
                         + (j.isSuccess() ? "accepts" : "refuses") + " it";
             } else if (a.isSuccess() != j.isSuccess()) {
                 problem = contract + " " + key + ": the Aiken validator " + (a.isSuccess() ? "ACCEPTS" : "refuses")
                         + " what the JuLC validator " + (j.isSuccess() ? "accepts" : "refuses") + " (Aiken traces " + a.traces()
                         + ", JuLC traces " + j.traces() + ")";
-            } else if (TRACES && !a.isSuccess()) {
+            } else if (!a.isSuccess()) {
+                // ADR-0026 I8 in both builds (#245 C85): a refusal names the same check on both validators (the require keys
+                // are kept in every build, D7; the check names only with -Pjoust.traces).
                 String at = lastTrace(a), jt = lastTrace(j);
+                List<String> refusals = REFUSALS.get();
+                if (refusals != null) refusals.add(at == null ? "\u0000untraced" : traceClass(at));
+                List<List<String>> pairs = REFUSAL_TRACES.get();
+                if (pairs != null) {
+                    pairs.add(List.copyOf(a.traces()));
+                    pairs.add(List.copyOf(j.traces()));
+                }
                 if ((at == null) != (jt == null)) {
                     problem = contract + " " + key + ": a one-sided refusal trace (Aiken " + a.traces() + ", JuLC " + j.traces() + ")";
                 } else if (at != null && !traceClass(at).equals(traceClass(jt))) {
@@ -533,7 +648,7 @@ final class AikenLeg {
                 MISMATCHES.add(problem);
                 throw new AssertionError("ADR-0026 verdict equality (four-way Aiken leg): " + problem);
             }
-            if (illTyped && j.isSuccess()) illTyped(f, contract + " " + key, julcContext, f.harness.program(), aiken, julcPolicy, cborHex);
+            if (illTyped && as == null && j.isSuccess()) illTyped(f, contract + " " + key, julcContext, f.harness.program(), aiken, julcPolicy, cborHex);
         });
     }
 

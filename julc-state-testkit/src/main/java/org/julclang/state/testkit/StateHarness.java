@@ -435,8 +435,10 @@ public final class StateHarness<S> {
      * Off by default, and nothing but a mutation or parity test should turn it on (ADR-0026 D10 rule 3, #234 V208: the send
      * groups). The sends' twin of {@link #unpaidNegativePayouts}: on, a send whose value holds a negative quantity gets no
      * output (the continuing output keeps what it would have sent), so a would-be transaction of a mutant whose
-     * {@code #send} checks are gone stays one the ledger accepts and the validators decide it (the settle's
-     * {@code method_value} refuses a non-positive quantity) instead of the ledger rule. Off (the default), every send gets
+     * {@code #send} checks are gone is no longer refused by the harness's rule on negative quantities, and the validators
+     * decide it (the settle's {@code method_value} refuses a non-positive quantity). The harness does not model balance: for a
+     * native asset the continuing output then keeps more than the input held, so the transaction is a mutation vector, not
+     * one a ledger would necessarily accept (#245 V503). Off (the default), every send gets
      * its output and {@link #evaluate} refuses a negative one as the ledger does ({@link #ledgerProblem}).
      */
     public StateHarness<S> unsentNegativeSends(boolean on) {

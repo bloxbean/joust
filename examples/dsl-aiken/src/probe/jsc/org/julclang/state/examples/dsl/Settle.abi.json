@@ -39,6 +39,11 @@
           { "name": "name", "type": "Bytes", "data": "bytes" },
           { "name": "k", "type": "Int", "data": "int" },
           { "name": "ctx", "type": "Ctx", "data": "Ctx" }
+        ] },
+      { "name": "Site", "constr": 5, "fields": [
+          { "name": "p", "type": "Hash", "data": "bytes28" },
+          { "name": "a", "type": "Bytes", "data": "bytes" },
+          { "name": "k", "type": "Int", "data": "int" }
         ] }
     ],
     "mint": [

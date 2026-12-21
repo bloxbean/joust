@@ -165,6 +165,14 @@ class AikenLegFourWayTest {
         new TreeMap<>(AikenLeg.RAW_ARMS).forEach((k, t) -> System.out.println("[aiken leg]   raw arm kind " + k + ": " + t[0] + " edits"));
         perContract.forEach((c, t) -> System.out.println("[aiken leg]   raw contract " + c + ": " + t[0] + " edits, " + t[1] + " equal"));
         AikenLeg.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken leg]   raw refuse-more: " + x));
+        System.out.println("[aiken leg] I8 against the JVM (#245 C85, " + (AikenLeg.TRACES ? "traced" : "default") + " build): "
+                + FourWay.JVM_KEY_CHECKS.get() + " calls refused by a require on the JVM, its key traced by the JuLC validator; "
+                + FourWay.JVM_KEY_CHECKS_AIKEN.get() + " of them by the Aiken validator too; " + FourWay.JVM_KEY_BEFORE.size()
+                + " refused by both before any require (the proposed transaction refused by a check of the transaction)");
+        new java.util.TreeSet<>(FourWay.JVM_KEY_BEFORE).forEach(x -> System.out.println("[aiken leg]   refused before the require: " + x));
+        System.out.println("[aiken leg] raw I8 (#245 C86): " + AikenLeg.RAW_SAME_REFUSAL.get() + " edits both refuse naming the same check, "
+                + AikenLeg.RAW_I8_EXCEPTIONS.size() + " a D12 I8 exception");
+        AikenLeg.RAW_I8_EXCEPTIONS.stream().sorted().forEach(x -> System.out.println("[aiken leg]   raw I8 exception: " + x));
         AikenLeg.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken leg]   RAW PROBLEM: " + x));
         for (String l : RAW_REQUIRED) {
             int[] t = perList.get(l);

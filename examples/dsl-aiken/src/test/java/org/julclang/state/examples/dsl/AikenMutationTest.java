@@ -13,6 +13,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -442,9 +443,11 @@ class AikenMutationTest {
             System.out.println("[aiken mutants] " + ORDER_NOTED.size() + " killed mutants also met out-of-order contexts that they evaluate"
                     + " otherwise as built (the mutant's own difference, on contexts no ledger admits; the kill is on the ordered context)");
             ORDER_NOTED.forEach(n -> System.out.println("[aiken mutants]   order: " + n));
-            System.out.println("[aiken mutants] " + MULTILINE.size() + " support-library checks on lines of a construct over several"
-                    + " lines (not rewritten line-wise): " + new java.util.TreeSet<>(MULTILINE));
+            System.out.println("[aiken mutants] " + notMade().size() + " support-library candidates not made, each with its reviewed reason"
+                    + " (#245 C81): " + notMade());
             System.out.println("[aiken mutants] " + UNREACHED.size() + " adapter checks in functions no built contract calls (not run): " + UNREACHED);
+            System.out.println("[aiken mutants] " + SETTLE_DEAD.size() + " settlement checks true by construction on their contract (not made, #245 C81):");
+            new java.util.TreeSet<>(SETTLE_DEAD).forEach(x -> System.out.println("[aiken mutants]   settle dead: " + x));
             killedBy.forEach((k, n) -> System.out.println("[aiken mutants]   killed: " + k + " x" + n));
             survivors.forEach(s -> {
                 String why = equivalent(s);
@@ -517,6 +520,34 @@ class AikenMutationTest {
     }
 
     /**
+     * #245 C81: every asset contract's settlement checks (inside fn j__settle) are mutants, or hold by construction on the
+     * contract (every call's literals), listed; every forced binding of the function is one or the other.
+     */
+    @Test
+    void settleMutants_areTheChecksInsideTheSettlement() {
+        var ids = new java.util.TreeSet<String>();
+        int withSettle = 0;
+        var all = new java.util.LinkedHashSet<>(AikenParityTest.CONTRACTS);
+        all.addAll(AikenLegs.PROBES);
+        all.addAll(AikenLegs.LEG_PROBES);
+        for (String c : all) {
+            Path f = PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak");
+            if (!Files.exists(f)) continue;
+            String text = read(f);
+            if (text.contains("\nfn j__settle(")) withSettle++;
+            settleMutants(c, "validators/" + AikenParityTest.module(c) + ".ak", text).forEach(m -> ids.add(m.id()));
+        }
+        System.out.println("[aiken mutants] settlement mutants (" + ids.size() + ", " + withSettle + " contracts with a settlement):");
+        ids.forEach(id -> System.out.println("[aiken mutants]   " + id));
+        new java.util.TreeSet<>(SETTLE_DEAD).forEach(x -> System.out.println("[aiken mutants]   settle dead: " + x));
+        if (M2) {
+            assertTrue(withSettle >= 10, "the M2 asset contracts have settlements: " + withSettle);
+            assertTrue(ids.contains("Coins spend settle:paid") && ids.contains("Dex spend settle:minted"), "known settlement checks: " + ids);
+            assertTrue(SETTLE_DEAD.stream().anyMatch(x -> x.startsWith("Booth spend settle:paid:")), "Booth never pays: " + SETTLE_DEAD);
+        }
+    }
+
+    /**
      * #234 review D1, C7: the support-library mutants are the checks inside the functions (Fable's single-conjunct list,
      * among them), and the time predicates are among them.
      */
@@ -528,6 +559,7 @@ class AikenMutationTest {
         }
         System.out.println("[aiken mutants] support-library mutants (" + ids.size() + "):");
         ids.forEach(id -> System.out.println("[aiken mutants]   " + id));
+        System.out.println("[aiken mutants] not made (#245 C81): " + notMade());
         for (String id : List.of("context.verify: signed", "context.verify: from_ok", "context.verify: to_ok",
                 "context.starts_at: finite_time(c) == t", "context.ends_at: finite_time(c) == t",
                 "context.verify: ctx.received >= 0",
@@ -556,6 +588,39 @@ class AikenMutationTest {
                 "instance.mints_exactly_one: ledger_tokens_data(mint, policy) == builtin.map_data(one) -> list.map(builtin.un_map_data(ledger_tokens_data(mint, policy)), builtin.fst_pair) == list.map(one, builtin.fst_pair)")) {
             assertTrue(ids.contains(id), "no support mutant " + id);
         }
+    }
+
+    /**
+     * #245 C80: a require whose condition spans several lines (Wards' "the sum or difference", an if expression) is
+     * mutated as one, and a literal failure site the parse does not take fails the enumeration.
+     */
+    @Test
+    void requires_overSeveralLines_areMutated_andEveryFailureSiteIsOne() {
+        String text = String.join("\n",
+                "fn t(n: Int, m: Int, add: Bool) -> Int {",
+                "  expect or {",
+                "      n > 0,",
+                "      fail @\"positive\",",
+                "    }",
+                "  expect or {",
+                "      n == (if add {",
+                "    n + m",
+                "  } else {",
+                "    n - m",
+                "  }),",
+                "      fail @\"the sum or difference\",",
+                "    }",
+                "  n",
+                "}");
+        var rs = requires(text);
+        assertEquals(List.of("positive", "the sum or difference"), rs.stream().map(Require::key).toList());
+        assertEquals("n == (if add { n + m } else { n - m })", rs.get(1).condition());
+        assertTrue(rs.get(1).mutated().contains("  expect or {\n      True,\n      fail @\"the sum or difference\","), rs.get(1).mutated());
+        assertFalse(rs.get(1).mutated().contains("n - m"), rs.get(1).mutated());
+        assertTrue(rs.get(0).mutated().contains("n - m") && rs.get(0).mutated().contains("      True,\n      fail @\"positive\","));
+        // A failure site that is no require's (a fail inside an if branch): never dropped silently.
+        String stray = "fn u(n: Int) -> Int {\n  if n > 0 {\n    n\n  } else {\n    fail @\"stray\",\n  }\n}";
+        assertThrows(org.opentest4j.AssertionFailedError.class, () -> requires(stray));
     }
 
     static long count(List<Mutant> ms, Kind k) {
@@ -599,7 +664,7 @@ class AikenMutationTest {
             AikenLegs.MUTANT.set(new AikenLegs.Mutant(c, scripts.get(c), sink, allBut));
             Scenarios.Result r;
             try {
-                r = Scenarios.run(List.of(c), false);
+                r = Scenarios.run(List.of(c), false, () -> (int) sink.runs().stream().filter(x -> x.contract().equals(c) && !x.agree()).count());
             } finally {
                 AikenLegs.MUTANT.remove();
             }
@@ -621,14 +686,17 @@ class AikenMutationTest {
                 if (verdict) orderNoted.add(note);
                 else broken.add(note);
             }
+            // #245 C90: a scenario that fails without a verdict difference of its own, aborts or is skipped breaks the run,
+            // whether or not another scenario differs (a kill is never read from a run with an unexplained failure). A
+            // scenario failing after its own verdict difference (an assertion seeing the mutant accept) is the kill.
+            if (!r.failures().isEmpty()) {
+                broken.add(m.id() + " on " + c + ": " + r.failures().size() + " scenario failures without a verdict difference of their own"
+                        + (verdict ? " (another scenario differs)" : "") + ", first: " + r.failures().get(0));
+            }
             if (verdict) return c;
             if (traced == null && order.isEmpty() && sink.traces().stream().anyMatch(x -> x.startsWith(c + " "))) {
                 traced = c + TRACE;
                 TRACE_DETAIL.put(m.id(), sink.traces().stream().filter(x -> x.startsWith(c + " ")).findFirst().orElse(""));
-            }
-            if (!r.failures().isEmpty()) {
-                broken.add(m.id() + " on " + c + ": " + r.failures().size() + " scenario failures without a verdict difference, first: "
-                        + r.failures().get(0));
             }
         }
         return traced;
@@ -813,6 +881,12 @@ class AikenMutationTest {
             }
         }
 
+        // #245 C81 (the M3 agent's addition): the asset path's settlement checks inside fn j__settle.
+        for (var e : validators.entrySet()) {
+            String c = e.getKey();
+            out.addAll(settleMutants(c, "validators/" + AikenParityTest.module(c) + ".ak", e.getValue()));
+        }
+
         assertEquals(List.of(), SHAPE, "validator arms whose checks do not pair with the recorded checks");
         // Support-library checks, inside each check function (#234 review D1, C7).
         var transitions = new LinkedHashMap<String, String>();
@@ -847,21 +921,65 @@ class AikenMutationTest {
             }
         }
 
-        // The emitted transitions' requires: expect or { <cond>, fail @"<key>", }.
-        Pattern req = Pattern.compile("(?m)^(\\s*)expect or \\{\\n(\\s*)(.+),\\n(\\s*)fail @\"([^\"]*)\",");
+        // The emitted transitions' requires: expect or { <cond>, fail @"<key>", }, the condition over one line or several.
         for (String c : contracts) {
             String file = transitionsFile(c);
             String text = read(PROJECT.resolve(file));
-            Matcher m = req.matcher(text);
             // Named by the refusal key (I8: the key both validators trace), numbered only when a key repeats.
             var seen = new java.util.HashMap<String, Integer>();
-            while (m.find()) {
-                int n = seen.merge(m.group(5), 1, Integer::sum);
-                String mutated = text.substring(0, m.start(3)) + "True" + text.substring(m.end(3));
-                out.add(new Mutant(Kind.REQUIRE, c + " require \"" + m.group(5) + "\"" + (n > 1 ? " #" + n : ""), file, mutated, List.of(c),
-                        m.group(3)));
+            for (Require r : requires(text)) {
+                int n = seen.merge(r.key(), 1, Integer::sum);
+                out.add(new Mutant(Kind.REQUIRE, c + " require \"" + r.key() + "\"" + (n > 1 ? " #" + n : ""), file, r.mutated(), List.of(c),
+                        r.condition()));
             }
         }
+        return out;
+    }
+
+    /** A transition's require: its refusal key, its condition (on one line) and the module with the condition as True. */
+    record Require(String key, String condition, String mutated) {}
+
+    /** A literal failure site of a transitions module: {@code fail @"<key>"}. */
+    static final Pattern FAIL_SITE = Pattern.compile("(?m)^\\s*fail @\"([^\"]*)\",?$");
+
+    /**
+     * The requires of a transitions module, in order (#245 C80): each {@code expect or {} whose first entry, a condition
+     * over one line or several (balanced), is followed by {@code fail @"<key>",} at the condition's indentation. Every
+     * literal failure site of the module must be one (reconciled here: a site the parse misses fails the enumeration,
+     * never a silent gap in the inventory).
+     */
+    static List<Require> requires(String text) {
+        String[] lines = text.split("\n", -1);
+        var out = new ArrayList<Require>();
+        for (int i = 0; i + 2 < lines.length; i++) {
+            if (!lines[i].strip().equals("expect or {")) continue;
+            String first = lines[i + 1];
+            String indent = first.substring(0, first.length() - first.stripLeading().length());
+            int end = -1;
+            for (int j = i + 2; j < lines.length; j++) {
+                Matcher f = FAIL_SITE.matcher(lines[j]);
+                if (f.matches() && lines[j].startsWith(indent) && !Character.isWhitespace(lines[j].charAt(indent.length()))) {
+                    end = j;
+                    break;
+                }
+                if (lines[j].strip().equals("}") && lines[j].length() - lines[j].stripLeading().length() < indent.length()) break;
+            }
+            if (end < 0) continue;
+            String joined = String.join("\n", java.util.Arrays.copyOfRange(lines, i + 1, end)).strip();
+            if (!joined.endsWith(",") || !balanced(joined)) continue;
+            String cond = joined.substring(0, joined.length() - 1);
+            Matcher f = FAIL_SITE.matcher(lines[end]);
+            if (!f.matches()) continue;
+            var copy = new ArrayList<String>(List.of(lines).subList(0, i + 1));
+            copy.add(indent + "True,");
+            copy.addAll(List.of(lines).subList(end, lines.length));
+            out.add(new Require(f.group(1), cond.replaceAll("\\s*\\n\\s*", " "), String.join("\n", copy)));
+        }
+        var sites = new ArrayList<String>();
+        Matcher f = FAIL_SITE.matcher(text);
+        while (f.find()) sites.add(f.group(1));
+        assertEquals(sites, out.stream().map(Require::key).toList(),
+                "#245 C80: every literal failure site of a transitions module is a require the enumeration mutates");
         return out;
     }
 
@@ -972,6 +1090,8 @@ class AikenMutationTest {
             // m2b r5 writes holds_instance's conjuncts over several lines: each is switched off by a rewrite of its own
             // line (the script hash, then the token map compared as data, which becomes an always-true comparison).
             new String[]{"reads", "holds_instance", "hash == policy && joust_instance", "True && joust_instance"},
+            // #245 C81: the quorum key's length, a || operand of the bad-key test (its other operand is a conjunct, rewritten).
+            new String[]{"auth", "quorum_well_formed", "bytearray.length(key) != 28 ||", "False ||"},
             new String[]{"reads", "holds_instance", "joust_instance.ledger_tokens_data(output.value, policy) == builtin.map_data(",
                     "builtin.map_data([]) != builtin.map_data("});
     /** A guard line: {@code if <cond> {} or {@code } else if <cond> {}. */
@@ -988,6 +1108,176 @@ class AikenMutationTest {
         return count(code, '(') == count(code, ')') && count(code, '{') == count(code, '}') && count(code, '[') == count(code, ']');
     }
 
+    /**
+     * #245 C81: the support-library candidates that are not made, each with its reviewed reason. Any other candidate the
+     * enumeration cannot rewrite fails it (a check is never dropped silently), and an entry no candidate needs is stale.
+     */
+    static final Map<String, String> NOT_MADE = Map.of(
+            "auth.approves: let approvals = builtin.un_list_data(builtin.head_list(builtin.snd_pair(builtin.un_constr_data(redeemer))))",
+            "a decode of the redeemer's approvals list, which the fold then reads (its three comparisons are mutated): no condition",
+            "effects.by_action: expect Some(rd) = pairs.get_first(self.redeemers, Spend(i.output_reference))",
+            "a binding (rd is read on the next line), not a Boolean check: the lookup fails where JuLC's tx.redeemers().get(Spending(..)) fails",
+            "instance.exact_value: let expected: Pairs<ByteArray, Pairs<ByteArray, Int>> = [Pair(#\"\", [Pair(#\"\", lovelace)]), Pair(policy, [Pair(id, 1)])]",
+            "the value the check compares with (actual == wanted, mutated): a construction, no condition");
+
+    /** The candidates not made in this run, with their reasons; fails on one without a reviewed reason. */
+    static java.util.TreeMap<String, String> notMade() {
+        var all = new java.util.TreeSet<String>();
+        all.addAll(MULTILINE);
+        all.addAll(GUARDS_ELSE);
+        all.addAll(SPANS_UNREWRITTEN);
+        var out = new java.util.TreeMap<String, String>();
+        var unreviewed = new java.util.TreeSet<String>();
+        for (String c : all) {
+            if (NOT_MADE.containsKey(c)) out.put(c, NOT_MADE.get(c));
+            else unreviewed.add(c);
+        }
+        assertEquals(java.util.Set.of(), unreviewed, "#245 C81: support-library candidates neither made nor listed in NOT_MADE");
+        if (M2) {
+            var stale = new java.util.TreeSet<>(NOT_MADE.keySet());
+            stale.removeAll(all);
+            assertEquals(java.util.Set.of(), stale, "#245 C81: stale NOT_MADE entries");
+        }
+        return out;
+    }
+
+    /** An expect of a Boolean call: {@code expect valid(v)} (no binding, no pattern). */
+    static final Pattern EXPECT_CHECK = Pattern.compile("^(\\s*expect )([a-z_][\\w.]*\\(.*\\))$");
+    /** The forcing calls an expect makes (a value computed where it is), not checks. */
+    static final Pattern FORCING = Pattern.compile("(?:\\w+\\.)?(?:(?:seq|seq_bool|forced|j__seq)\\(|if_then_else\\([^,]+, True, True\\)$"
+            + "|choose_data\\([^,]+, True, True, True, True, True\\)$)");
+
+    /** A guard's first line whose condition continues on the next ({@code if <cond...}, {@code } else if <cond...}). */
+    static final Pattern GUARD_START = Pattern.compile("^(\\s*(?:\\} else )?if )(.+)$");
+    /** Guards over several lines whose else branch, not the then branch, fails: listed (none is rewritten yet). */
+    static final java.util.Set<String> GUARDS_ELSE = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Expressions over several lines with no conjunct, not a result or an arm: listed. */
+    static final java.util.Set<String> SPANS_UNREWRITTEN = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** {@code line}'s brackets with each matched pair cancelled (string literals and a line comment out). */
+    static String unmatched(String line) {
+        String code = line.replaceAll("@?\"(?:[^\"\\\\]|\\\\.)*\"", "\"\"");
+        int c = code.indexOf("//");
+        if (c >= 0) code = code.substring(0, c);
+        var st = new StringBuilder();
+        for (char ch : code.toCharArray()) {
+            int o = "([{".indexOf(ch), x = ")]}".indexOf(ch);
+            if (o >= 0) st.append(ch);
+            else if (x >= 0) {
+                if (st.length() > 0 && st.charAt(st.length() - 1) == "([{".charAt(x)) st.setLength(st.length() - 1);
+                else st.append(ch);
+            }
+        }
+        return st.toString();
+    }
+
+    /**
+     * The last line of the expression starting at {@code k}: {@code k} itself unless the line leaves only parentheses or
+     * brackets open, closed by a later line before {@code close} with no line in between opening or closing a block.
+     */
+    static int expressionEnd(String[] lines, int k, int close) {
+        String u = unmatched(lines[k]);
+        if (u.isEmpty() || !u.matches("[(\\[]+") || lines[k].strip().startsWith("//")) return k;
+        String acc = lines[k];
+        for (int e = k + 1; e < close; e++) {
+            String ue = unmatched(lines[e]);
+            if (ue.contains("{") || ue.contains("}")) return k;
+            acc = acc + " " + lines[e].strip();
+            String ua = unmatched(acc);
+            if (ua.isEmpty()) return e;
+            if (!ua.matches("[(\\[]+")) return k;
+        }
+        return k;
+    }
+
+    /** Lines {@code k..last} as one line (the first line's indentation kept, the others stripped). */
+    static String joined(String[] lines, int k, int last) {
+        var b = new StringBuilder(lines[k].stripTrailing());
+        for (int e = k + 1; e <= last; e++) {
+            String x = lines[e].strip();
+            if (x.isEmpty()) continue;
+            boolean tight = b.length() > 0 && "([".indexOf(b.charAt(b.length() - 1)) >= 0 || x.startsWith(")") || x.startsWith("]") || x.startsWith(",");
+            b.append(tight ? "" : " ").append(x);
+        }
+        return b.toString().replace(",)", ")").replace(",]", "]");
+    }
+
+    /** {@code lines} with lines {@code k+1..last} emptied (a rewrite of a span writes its one line at {@code k}). */
+    static String[] span(String[] lines, int k, int last) {
+        String[] copy = lines.clone();
+        for (int e = k + 1; e <= last; e++) copy[e] = "";
+        return copy;
+    }
+
+    /**
+     * The operands ([start, end) spans, trimmed) of every chain of {@code op} ({@code &&} or {@code ||}) in {@code s}, at any
+     * bracket depth: an operand runs, at its own depth, to the next operator of its chain or of lower precedence, a comma, a
+     * brace, an assignment, an arrow or the enclosing bracket. String literals are opaque.
+     */
+    static List<int[]> operands(String s, String op) {
+        char[] m = s.toCharArray();
+        boolean in = false;
+        for (int i = 0; i < m.length; i++) {
+            if (m[i] == '"') in = !in;
+            else if (in) m[i] = 'x';
+        }
+        String t = new String(m);
+        String pat = " " + op + " ";
+        var stops = op.equals("&&") ? List.of(" && ", " || ") : List.of(" || ");
+        var spans = new java.util.LinkedHashMap<String, int[]>();
+        for (int p = t.indexOf(pat); p >= 0; p = t.indexOf(pat, p + 1)) {
+            int[] left = {operandStart(t, p, stops), p};
+            int[] right = {p + pat.length(), operandEnd(t, p + pat.length(), stops)};
+            for (int[] x : List.of(left, right)) {
+                while (x[0] < x[1] && t.charAt(x[0]) == ' ') x[0]++;
+                while (x[1] > x[0] && t.charAt(x[1] - 1) == ' ') x[1]--;
+                // #245 C81: an operand that is a when's subject (`a && when e is {`) is not a Bool: its arms follow in the
+                // block, and their checks are operands of their own (switching the subject off would be a syntax error).
+                if (x[1] > x[0] && t.startsWith("when ", x[0])) continue;
+                if (x[1] > x[0]) spans.putIfAbsent(x[0] + ":" + x[1], x);
+            }
+        }
+        return new ArrayList<>(spans.values());
+    }
+
+    static final List<String> BOUNDS = List.of(" = ", " -> ", "if ", "else ", " is ");
+
+    private static int operandStart(String t, int p, List<String> stops) {
+        int d = 0;
+        for (int i = p - 1; i >= 0; i--) {
+            char c = t.charAt(i);
+            if (")]}".indexOf(c) >= 0) d++;
+            else if ("([{".indexOf(c) >= 0) {
+                if (d == 0) return i + 1;
+                d--;
+            } else if (d == 0 && c == ',') return i + 1;
+            if (d == 0) {
+                for (String x : stops) if (t.startsWith(x, i) && i + x.length() <= p) return i + x.length();
+                for (String x : BOUNDS) if (t.startsWith(x, i) && i + x.length() <= p && !(x.equals(" = ") && i > 0 && "=!<>".indexOf(t.charAt(i)) >= 0)) return i + x.length();
+            }
+        }
+        return 0;
+    }
+
+    private static int operandEnd(String t, int q, List<String> stops) {
+        int d = 0;
+        for (int i = q; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if ("([{".indexOf(c) >= 0) {
+                if (d == 0 && c == '{' && i > 0 && t.charAt(i - 1) == ' ') return i;   // an if's or a when's block
+                d++;
+            } else if (")]}".indexOf(c) >= 0) {
+                if (d == 0) return i;
+                d--;
+            } else if (d == 0 && c == ',') return i;
+            if (d == 0) {
+                for (String x : stops) if (t.startsWith(x, i)) return i;
+                if (t.startsWith(" -> ", i)) return i;
+            }
+        }
+        return t.length();
+    }
+
     static List<SupportMutant> supportMutants(String module, String text) {
         int end = text.indexOf("\n// ---- tests");
         if (end < 0) end = text.length();
@@ -1002,7 +1292,9 @@ class AikenMutationTest {
             // A REWRITES entry that does not compile fails the run ("did not compile"), so it needs no such filter.
             for (int k = 0; k < lines.length && !M1_MODULES.contains(module) && !written[0]; k++) {
                 if (copy[k].equals(lines[k])) continue;
-                if (!balanced(lines[k]) || !balanced(copy[k])) {
+                // #245 C81: a rewrite keeps the line's unmatched brackets (an `if <cond> {` line keeps its brace, a conjunct
+                // of a call over several lines its open parenthesis); one that does not is not made, and must be listed.
+                if (!unmatched(lines[k]).equals(unmatched(copy[k]))) {
                     MULTILINE.add(label);
                     return;
                 }
@@ -1065,11 +1357,96 @@ class AikenMutationTest {
             // each `||` operand of the condition as False; an `if <cond> {` whose else branch is the fail: the condition as
             // True (as_key, as_hash).
             for (int k = open + 1; k < close; k++) {
+                // #245 C81: an `expect <check>(...)` statement (value's expect valid(v), address's expect credential_ok(pay)):
+                // the check as True. The forcing statements (seq, seq_bool, forced, if_then_else, choose_data) are not checks.
+                Matcher ex = EXPECT_CHECK.matcher(lines[k]);
+                if (ex.matches() && unmatched(ex.group(2)).isEmpty() && !FORCING.matcher(ex.group(2)).lookingAt()) {
+                    String[] copy = lines.clone();
+                    copy[k] = ex.group(1) + "True";
+                    add.accept(copy, label + "expect " + ex.group(2));
+                    continue;
+                }
                 Matcher g = GUARD.matcher(lines[k]);
-                if (!g.matches()) continue;
+                if (!g.matches()) {
+                    // #245 C81: a guard whose condition runs over several lines (to the line ending in " {" that closes its
+                    // brackets): each || operand at its top level as False, as one rewrite of the lines it spans.
+                    Matcher gs = GUARD_START.matcher(lines[k]);
+                    String head = lines[k].replaceFirst("^\\s*\\} else ", "");
+                    if (!gs.matches() || !unmatched(head).matches("[(\\[]+")) continue;
+                    int e = k;
+                    String joined = lines[k];
+                    while (e + 1 < close && !(joined.endsWith(" {") && unmatched(joined.replaceFirst("^\\s*\\} else ", "")).equals("{"))) {
+                        e++;
+                        joined = joined + " " + lines[e].strip();
+                    }
+                    Matcher gj = GUARD.matcher(joined);
+                    if (gj.matches() && !lines[e + 1].strip().startsWith("fail")) {
+                        // Its else branch fails: the condition as True.
+                        boolean made = false;
+                        int dd = 1;
+                        for (int j = e + 1; j < close; j++) {
+                            String sj = lines[j].strip();
+                            if (dd == 1 && sj.equals("} else {")) {
+                                if (lines[j + 1].strip().startsWith("fail")) {
+                                    String[] copy = span(lines, k, e);
+                                    copy[k] = gj.group(1) + "True" + gj.group(3);
+                                    written[0] = true;
+                                    add.accept(copy, label + "guard " + gj.group(2));
+                                    written[0] = false;
+                                    made = true;
+                                }
+                                break;
+                            }
+                            dd += count(lines[j], '{') - count(lines[j], '}');
+                            if (dd <= 0) break;
+                        }
+                        if (!made) {
+                            // A Boolean if over several lines (no fail): its condition's operands, each switched off the way
+                            // that weakens it: an || operand as False when the then branch is False (only_burns_reserved),
+                            // else an && operand as True (by_action's input selection).
+                            boolean thenFalse = lines[e + 1].strip().equals("False");
+                            String jc = gj.group(2);
+                            var ops = operands(jc, thenFalse ? "||" : "&&");
+                            for (int[] op : ops) {
+                                String[] copy = span(lines, k, e);
+                                copy[k] = gj.group(1) + jc.substring(0, op[0]) + (thenFalse ? "False" : "True") + jc.substring(op[1]) + gj.group(3);
+                                written[0] = true;
+                                add.accept(copy, label + jc.substring(op[0], op[1]));
+                                written[0] = false;
+                            }
+                            if (ops.isEmpty()) GUARDS_ELSE.add(label + "guard " + jc);
+                        }
+                        k = e;
+                        continue;
+                    }
+                    if (!gj.matches()) {
+                        GUARDS_ELSE.add(label + "guard " + joined.strip());
+                        k = e;
+                        continue;
+                    }
+                    String jc = gj.group(2);
+                    for (int[] op : operands(jc, "||")) {
+                        String[] copy = span(lines, k, e);
+                        copy[k] = gj.group(1) + jc.substring(0, op[0]) + "False" + jc.substring(op[1]) + gj.group(3);
+                        written[0] = true;
+                        add.accept(copy, label + "guard " + jc.substring(op[0], op[1]));
+                        written[0] = false;
+                    }
+                    k = e;
+                    continue;
+                }
                 String cond = g.group(2);
                 if (lines[k + 1].strip().startsWith("fail")) {
                     String[] ops = cond.split(" \\|\\| ");
+                    if (java.util.Arrays.stream(ops).anyMatch(x -> !unmatched(x).isEmpty())) {
+                        // #245 C81: an || inside brackets (fold_policies' guard): each operand of each chain, at its depth.
+                        for (int[] op : operands(cond, "||")) {
+                            String[] copy = lines.clone();
+                            copy[k] = g.group(1) + cond.substring(0, op[0]) + "False" + cond.substring(op[1]) + g.group(3);
+                            add.accept(copy, label + "guard " + cond.substring(op[0], op[1]));
+                        }
+                        continue;
+                    }
                     for (int o = 0; o < ops.length; o++) {
                         String[] parts = ops.clone();
                         parts[o] = "False";
@@ -1094,7 +1471,10 @@ class AikenMutationTest {
                     if (d <= 0) break;
                 }
             }
-            if (!signature.matches(".*\\)\\s*->\\s*Bool\\s*\\{\\s*$")) {
+            // #245 C81: a function returning a tuple with a Bool (made_all's (Int, Bool)) has its Boolean accumulators'
+            // conjuncts rewritten too (only those: its results are not Bool).
+            boolean tupleFn = signature.matches(".*\\)\\s*->\\s*\\(.*\\bBool\\b.*\\)\\s*\\{\\s*$");
+            if (!signature.matches(".*\\)\\s*->\\s*Bool\\s*\\{\\s*$") && !tupleFn) {
                 i = close;
                 continue;
             }
@@ -1104,7 +1484,88 @@ class AikenMutationTest {
             int andDepth = -1, d = 0;
             boolean branchy = false;
             for (int k = open + 1; k < close; k++) {
-                String l = lines[k], st = l.strip();
+                // #245 C81: an expression over several lines (a line leaving a parenthesis or bracket open, closed on a later
+                // line, with no block opened or closed in between) is read as one line, and rewritten as one.
+                Matcher gsk = GUARD_START.matcher(lines[k]);
+                if (gsk.matches() && unmatched(lines[k].replaceFirst("^\\s*\\} else ", "")).matches("[(\\[]+")) {
+                    // An if whose condition runs over several lines: the guard pass rewrites it; its block is read here.
+                    d += count(lines[k], '{') - count(lines[k], '}');
+                    continue;
+                }
+                int last = expressionEnd(lines, k, close);
+                String l = last == k ? lines[k] : joined(lines, k, last), st = l.strip();
+                if (last > k) {
+                    int beforeSpan = d;
+                    if (!tupleFn && andDepth >= 0 && beforeSpan == andDepth && st.endsWith(",")) {
+                        // An entry of an `and { }` over several lines: the entry as True.
+                        String[] copy = span(lines, k, last);
+                        copy[k] = l.substring(0, l.indexOf(st)) + "True,";
+                        written[0] = true;
+                        add.accept(copy, label + st.substring(0, st.length() - 1));
+                        written[0] = false;
+                    }
+                    for (int[] op : operands(l, "&&")) {
+                        String[] copy = span(lines, k, last);
+                        copy[k] = l.substring(0, op[0]) + "True" + l.substring(op[1]);
+                        written[0] = true;
+                        add.accept(copy, label + l.substring(op[0], op[1]));
+                        written[0] = false;
+                    }
+                    d += count(l, '{') - count(l, '}');
+                    if (!tupleFn && andDepth < 0 && d == 0 && last == body.get(body.size() - 1) && !st.startsWith("let ") && !st.startsWith("expect ")
+                            && operands(l, "&&").isEmpty() && !st.startsWith("}")) {
+                        // The body's result over several lines, with no conjunct: the whole result.
+                        String[] copy = span(lines, k, last);
+                        copy[k] = l.substring(0, l.indexOf(st)) + "True";
+                        written[0] = true;
+                        add.accept(copy, label + st);
+                        written[0] = false;
+                    } else if (lines[k - 1].strip().equals("expect") && !FORCING.matcher(st).lookingAt()) {
+                        // The formatter's `expect` on a line of its own, the check below it.
+                        String[] copy = span(lines, k, last);
+                        copy[k] = l.substring(0, l.indexOf(st)) + "True";
+                        written[0] = true;
+                        add.accept(copy, label + "expect " + st);
+                        written[0] = false;
+                    } else if (EXPECT_CHECK.matcher(l).matches() && !FORCING.matcher(EXPECT_CHECK.matcher(l).replaceFirst("$2")).lookingAt()) {
+                        // An expect of a check over several lines (is_tag's choose_data(..., False, ..., True)): as True.
+                        Matcher ex = EXPECT_CHECK.matcher(l);
+                        ex.matches();
+                        String[] copy = span(lines, k, last);
+                        copy[k] = ex.group(1) + "True";
+                        written[0] = true;
+                        add.accept(copy, label + "expect " + ex.group(2));
+                        written[0] = false;
+                    } else if (!tupleFn && operands(l, "&&").isEmpty() && !(andDepth >= 0 && beforeSpan == andDepth && st.endsWith(","))) {
+                        Matcher m = arm.matcher(l);
+                        if (m.matches() && m.group(2) != null && m.group(2).endsWith("-> ") && !m.group(2).startsWith("_") && m.group(5).isEmpty()
+                                && m.group(4) == null) {
+                            String[] copy = span(lines, k, last);
+                            copy[k] = m.group(1) + m.group(2) + "True";
+                            written[0] = true;
+                            add.accept(copy, label + m.group(3));
+                            written[0] = false;
+                        } else {
+                            SPANS_UNREWRITTEN.add(label + st);
+                        }
+                    }
+                    k = last;
+                    continue;
+                }
+                if (tupleFn) {
+                    // A tuple-returning helper: only conjunct lines, each operand as True.
+                    d += count(l, '{') - count(l, '}');
+                    if (st.startsWith("//")) continue;
+                    Matcher m = arm.matcher(l);
+                    if (m.matches() && m.group(3).contains(" && ")) {
+                        for (int[] op : operands(l, "&&")) {
+                            String[] copy = lines.clone();
+                            copy[k] = l.substring(0, op[0]) + "True" + l.substring(op[1]);
+                            add.accept(copy, label + l.substring(op[0], op[1]));
+                        }
+                    }
+                    continue;
+                }
                 int before = d;
                 d += count(l, '{') - count(l, '}');
                 if (st.isEmpty() || st.startsWith("//")) continue;
@@ -1135,10 +1596,20 @@ class AikenMutationTest {
                 if (!m.matches()) continue;
                 String prefix = m.group(2) == null ? "" : m.group(2), core = m.group(3), suffix = m.group(4) == null ? "" : m.group(4);
                 String comma = m.group(5);
-                if (core.equals("False") || core.equals("True") || core.isEmpty()) continue;
-                if (core.contains(" && ")) {
+                if (core.equals("False") || core.equals("True") || core.isEmpty() || core.equals("{")) continue;   // "{": a block arm, its checks rewritten inside
+                if (core.contains(" && ") && java.util.Arrays.stream(core.split(" && ")).anyMatch(x -> !unmatched(x).isEmpty())) {
+                    // #245 C81: an && inside brackets (tokens_ok's !(own && reserved(n))): each operand of each chain.
+                    for (int[] op : operands(l, "&&")) {
+                        String[] copy = lines.clone();
+                        copy[k] = l.substring(0, op[0]) + "True" + l.substring(op[1]);
+                        add.accept(copy, label + l.substring(op[0], op[1]));
+                    }
+                } else if (core.contains(" && ")) {
                     String[] ops = core.split(" && ");
                     for (int o = 0; o < ops.length; o++) {
+                        // #245 C81: a when's subject (`let by_own = any && when e is {`) is not a Bool operand: its arms
+                        // follow in the block, each rewritten on its own line.
+                        if (ops[o].startsWith("when ")) continue;
                         String[] parts = ops.clone();
                         parts[o] = "True";
                         String[] copy = lines.clone();
@@ -1160,13 +1631,15 @@ class AikenMutationTest {
                     add.accept(copy, label + st);
                 }
             }
-            if (out.size() == mutantsBefore) {
+            if (out.size() == mutantsBefore && !tupleFn) {
                 // A one-expression body over several lines (is_state_address): the whole body.
                 String[] copy = lines.clone();
                 String all = String.join(" ", body.stream().map(x -> lines[x].strip()).toList());
                 for (int k = open + 1; k < close; k++) copy[k] = "";
                 copy[open + 1] = "  True";
+                written[0] = true;   // #245 C81: the whole body replaced: no line-wise structure to keep
                 add.accept(copy, label + all);
+                written[0] = false;
             }
             i = close;
         }
@@ -1175,6 +1648,165 @@ class AikenMutationTest {
 
     static int count(String s, char c) {
         return (int) s.chars().filter(x -> x == c).count();
+    }
+
+    /**
+     * #245 C81: the settlement's checks that hold by construction on a contract, never made (every call of the contract's
+     * j__settle passes literals that make the check's shortcut True, or never reaches the branch): {@code <id>: why}.
+     */
+    static final java.util.Set<String> SETTLE_DEAD = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** A forced settlement check: {@code let <name> = <expr>}, then {@code expect j__bool(<name>)}. */
+    static final Pattern SETTLE_LET = Pattern.compile("^(  let ([a-z_]+) = )(.+)$");
+
+    /**
+     * #245 C81: the checks of {@code fn j__settle} (the asset path's settlement, which each spend arm calls as one conjunct,
+     * {@code settle:...}), each switched off where it is computed: {@code let <check> = True}, its id {@code <C> spend
+     * settle:<check>}. {@code value_ok} is mutated per branch ({@code if destroy}: the value and the burn, each operand;
+     * else the continuing output). Every forced binding of the function is one of these or fails the enumeration. A check
+     * whose shortcut operand ({@code payouts == []}, {@code !accepts}, {@code !mints}, {@code destroy}, {@code receiving}) is
+     * True on every call of the contract, as the calls' literal arguments show, or a branch no call takes, holds by
+     * construction: not made, listed in {@link #SETTLE_DEAD} with the calls' literals.
+     */
+    static List<Mutant> settleMutants(String c, String file, String text) {
+        var out = new ArrayList<Mutant>();
+        int def = text.indexOf("\nfn j__settle(");
+        if (def < 0) {
+            assertFalse(text.contains("j__settle("), c + ": j__settle called but not defined");
+            return out;
+        }
+        int sigEnd = text.indexOf(") -> Bool {", def);
+        var params = new ArrayList<String>();
+        for (String p : text.substring(text.indexOf('(', def) + 1, sigEnd).split(",")) {
+            if (!p.isBlank()) params.add(p.strip().split(":")[0].strip());
+        }
+        // Every call's arguments, by parameter.
+        var calls = new ArrayList<Map<String, String>>();
+        for (int at = text.indexOf("j__settle("); at >= 0; at = text.indexOf("j__settle(", at + 1)) {
+            if (at == def + 4) continue;   // the definition
+            int open = at + "j__settle".length(), depth = 0, start = open + 1;
+            var args = new ArrayList<String>();
+            for (int i = open; i < text.length(); i++) {
+                char ch = text.charAt(i);
+                if ("([{".indexOf(ch) >= 0) depth++;
+                else if (")]}".indexOf(ch) >= 0 && --depth == 0) {
+                    args.add(text.substring(start, i).strip());
+                    break;
+                } else if (ch == ',' && depth == 1) {
+                    args.add(text.substring(start, i).strip());
+                    start = i + 1;
+                }
+            }
+            if (!args.isEmpty() && args.get(args.size() - 1).isEmpty()) args.remove(args.size() - 1);
+            assertEquals(params.size(), args.size(), c + ": a j__settle call's arguments " + args + " for " + params);
+            var m = new LinkedHashMap<String, String>();
+            for (int k = 0; k < params.size(); k++) m.put(params.get(k), args.get(k));
+            calls.add(m);
+        }
+        assertFalse(calls.isEmpty(), c + ": j__settle is never called");
+        String[] lines = text.split("\n", -1);
+        int first = (int) text.substring(0, def + 1).chars().filter(ch -> ch == '\n').count();
+        int last = first;
+        while (!lines[last].equals("}")) last++;
+        var forced = new java.util.LinkedHashSet<String>();
+        for (int i = first; i < last; i++) {
+            Matcher x = Pattern.compile("^  expect j__bool\\(([a-z_]+)\\)$").matcher(lines[i]);
+            if (x.matches()) forced.add(x.group(1));
+        }
+        // The settlement's result: and { <check>, ... } (traced: debug.check(<check>, @"settle: <name>")), its last lines.
+        var checks = new java.util.LinkedHashSet<String>();
+        int conj = last - 1;
+        while (!lines[conj].equals("  and {")) conj--;
+        assertEquals("  }", lines[last - 1], c + ": the settlement ends with its conjunction");
+        for (int i = conj + 1; i < last - 1; i++) {
+            Matcher x = Pattern.compile("^    (?:debug\\.check\\()?([a-z_]+)(?:, @\"settle: ([A-Za-z]+)\"\\))?,$").matcher(lines[i]);
+            assertTrue(x.matches(), c + ": a settlement conjunct of another shape: " + lines[i]);
+            if (x.group(2) != null) assertEquals(camel(x.group(1)), x.group(2), c + ": the traced name");
+            checks.add(x.group(1));
+        }
+        assertTrue(checks.containsAll(forced), c + ": a forced binding " + forced + " outside the conjunction " + checks);
+        var made = new java.util.HashSet<String>();
+        for (int i = first; i < last; i++) {
+            Matcher l = SETTLE_LET.matcher(lines[i]);
+            if (!l.matches() || !checks.contains(l.group(2))) continue;
+            String name = l.group(2), check = camel(name), expr = l.group(3);
+            made.add(name);
+            String id = c + " spend settle:" + check;
+            if (name.equals("value_ok")) {
+                // if destroy { <value> && <burn ...> } else { <continues> }, the burn over several lines.
+                assertEquals("if destroy {", expr, id + ": the shape");
+                int elseAt = i + 1;
+                while (!lines[elseAt].equals("  } else {")) elseAt++;
+                assertEquals("  }", lines[elseAt + 2], id + ": the continuing branch is one line");
+                String destroyText = String.join("\n", Arrays.copyOfRange(lines, i + 1, elseAt));
+                int and = destroyText.indexOf(" && ");
+                assertTrue(and > 0 && destroyText.indexOf(" && ", and + 1) < 0, id + ": the destroy branch is two operands");
+                String ind = "    ";
+                boolean destroys = calls.stream().anyMatch(m -> !m.get("destroy").equals("False"));
+                boolean continues = calls.stream().anyMatch(m -> !m.get("destroy").equals("True"));
+                String[] variants = {
+                        ind + "True && " + destroyText.substring(and + 4),
+                        destroyText.substring(0, and) + " && True"};
+                String[] ids = {id + ":destroyValue", id + ":destroyBurn"};
+                for (int v = 0; v < 2; v++) {
+                    if (!destroys) {
+                        SETTLE_DEAD.add(ids[v] + ": no call destroys (destroy " + calls.stream().map(m -> m.get("destroy")).distinct().toList() + ")");
+                        continue;
+                    }
+                    var copy = new ArrayList<String>(Arrays.asList(lines).subList(0, i + 1));
+                    copy.add(variants[v]);
+                    copy.addAll(Arrays.asList(lines).subList(elseAt, lines.length));
+                    out.add(new Mutant(Kind.CONJUNCT, ids[v], file, String.join("\n", copy), List.of(c),
+                            v == 0 ? destroyText.substring(0, and).strip() : destroyText.substring(and + 4).strip()));
+                }
+                if (!continues) SETTLE_DEAD.add(id + ":continue: every call destroys");
+                else out.add(new Mutant(Kind.CONJUNCT, id + ":continue", file, replaceLine(lines, elseAt + 1, ind + "True"), List.of(c),
+                        lines[elseAt + 1].strip()));
+                continue;
+            }
+            assertTrue(balanced(expr), id + ": a check on one line: " + expr);
+            // A shortcut operand True on every call: the check holds by construction there.
+            var shortcuts = new ArrayList<String>();
+            for (int[] op : operands(expr, "||")) {
+                String o = expr.substring(op[0], op[1]);
+                if (o.matches("!?[a-z_]+|[a-z_]+ == \\[\\]")) shortcuts.add(o);
+            }
+            String always = null;
+            for (var m : calls) {
+                String hit = null;
+                for (String o : shortcuts) {
+                    String p = o.replaceAll("^!| == \\[\\]$", "");
+                    String a = m.get(p);
+                    assertNotNull(a, id + ": the shortcut " + o + " names no parameter");
+                    if (o.startsWith("!") ? a.equals("False") : o.endsWith("== []") ? a.equals("[]") : a.equals("True")) hit = o + " (" + p + " = " + a + ")";
+                }
+                if (hit == null) {
+                    always = null;
+                    break;
+                }
+                always = always == null ? hit : always;
+            }
+            if (always != null) {
+                SETTLE_DEAD.add(id + ": True by construction on every call of " + calls.size() + " (e.g. " + always + "): " + expr);
+                continue;
+            }
+            out.add(new Mutant(Kind.CONJUNCT, id, file, replaceLine(lines, i, l.group(1) + "True"), List.of(c), expr));
+        }
+        assertEquals(checks, made, c + ": every conjunct of j__settle is a settlement check this enumeration knows");
+        return out;
+    }
+
+    /** {@code value_ok} as {@code valueOk}. */
+    static String camel(String snake) {
+        var b = new StringBuilder();
+        boolean up = false;
+        for (char ch : snake.toCharArray()) {
+            if (ch == '_') up = true;
+            else {
+                b.append(up ? Character.toUpperCase(ch) : ch);
+                up = false;
+            }
+        }
+        return b.toString();
     }
 
     static String replaceLine(String[] lines, int i, String with) {

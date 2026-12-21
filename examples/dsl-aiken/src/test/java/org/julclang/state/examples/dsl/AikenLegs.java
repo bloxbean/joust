@@ -163,6 +163,27 @@ public final class AikenLegs {
     static final Map<String, int[]> RAW_TALLY = new ConcurrentHashMap<>();
     static final List<String> RAW_PROBLEMS = java.util.Collections.synchronizedList(new ArrayList<>());
     static final List<String> RAW_REFUSE_MORE = java.util.Collections.synchronizedList(new ArrayList<>());
+    /** Raw edits both validators refuse naming the same check (or both untraced), and those whose difference D12 lists. */
+    static final java.util.concurrent.atomic.AtomicInteger RAW_SAME_REFUSAL = new java.util.concurrent.atomic.AtomicInteger();
+    static final List<String> RAW_I8_EXCEPTIONS = java.util.Collections.synchronizedList(new ArrayList<>());
+
+    /** The check a refusal's traces name (its last trace's class), or null for an untraced refusal. */
+    static String refusalKey(List<String> traces) {
+        return traces == null || traces.isEmpty() ? null : traceClass(traces.get(traces.size() - 1));
+    }
+
+    /**
+     * ADR-0026 D12's I8 exceptions a raw edit can reach (#245 C86), or null: the crossed cases of classes 1 and 2, an edit
+     * of the own state's or a read state's datum (a D12 refuse-more position) on a transaction JuLC refuses later, where
+     * the Aiken validator's entry check or typed decode refuses first (untraced, or with its {@code #params:} or
+     * {@code #read:} trace).
+     */
+    static String i8Exception(RawContexts.Variant v, PlutusData context, String aikenKey) {
+        String c = refuseMoreClass(v, context);
+        if (c == null) return null;
+        if (aikenKey != null && !aikenKey.startsWith("#params:") && !aikenKey.startsWith("#read:")) return null;
+        return "a crossed case of " + c;
+    }
     /** Rule 8's coverage per arm and arm kind, against the contracts' arm inventory (#234 final pass D44). */
     static final RawCoverage RAW_COVERAGE = new RawCoverage();
 
@@ -303,6 +324,18 @@ public final class AikenLegs {
                 String c = refuseMoreClass(v, julcContext);
                 if (c == null) RAW_PROBLEMS.add(vector + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + b.aikenTraces() + ")");
                 else RAW_REFUSE_MORE.add(vector + " (" + c + ")");
+            } else if (!b.aiken()) {
+                // I8 on ill-typed data (#245 C86): where both refuse, the refusals name the same check (in both builds: the
+                // keys are kept, D7), or the difference is one D12 lists.
+                String ak = refusalKey(b.aikenTraces()), jk = refusalKey(b.julcTraces());
+                if (java.util.Objects.equals(ak, jk)) {
+                    RAW_SAME_REFUSAL.incrementAndGet();
+                } else {
+                    String x = i8Exception(v, julcContext, ak);
+                    if (x == null) RAW_PROBLEMS.add(vector + ": both refuse, naming different checks (I8): Aiken " + b.aikenTraces() + ", JuLC "
+                            + b.julcTraces());
+                    else RAW_I8_EXCEPTIONS.add(vector + " (" + x + "; Aiken " + ak + ", JuLC " + jk + ")");
+                }
             }
         }
     }

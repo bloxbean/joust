@@ -543,6 +543,13 @@ class JscV2M2FourWayTest {
         assertTrue(f.lastRefusal.endsWith(":slippage: output below minOut"), f.lastRefusal);
         assertEquals("refused", f.check("close", empty, List.of(), f.funds(at(OWNER, 0, -5_000_000), none, none), OWNER));
         assertEquals("domain:pay", f.lastRefusal);
+        // #245 C82 / V500 (group send-Dex-swapAda): only positive quantities. A state UTxO of 2,402,000 lovelace, under the
+        // deposit (balance 2,402,000 - minAda = -998,000 with the 3.4 ADA deposit), 1 ADA received, a reserve of 1 token and
+        // minOut -1000: out = 997,000,000 / -1,000,000 = -997, refused by the slippage require, by #send:spend2.1 and by
+        // the settle, each alone, and accepted with all three gone.
+        assertEquals(3_400_000L, minAda, "the deposit the vector is sized for");
+        assertEquals("refused", f.check("swapAdaForToken", funded, List.of(n(-1000)), f.funds(at(TRADER, 1_000_000, 2_402_000 - minAda), none, tokens(1)), TRADER));
+        assertTrue(f.lastRefusal.endsWith(":slippage: output below minOut"), f.lastRefusal);
         // A reserved LP name of the own policy: addLiquidity's mint and send of it (send-Dex-add).
         Rec reservedLp = rec("State", b(OWNER), Bytes.of(TOKEN_POLICY), TOKEN, Bytes.of(prefixed(29, 0x4F)), ada(100));
         assertEquals("refused", f.check("addLiquidity", reservedLp, List.of(n(100)), f.funds(at(LP, 10_000_000, 100_000_000), tokens(100), tokens(1000)), LP));
