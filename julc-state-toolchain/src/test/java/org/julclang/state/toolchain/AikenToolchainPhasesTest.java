@@ -6,6 +6,7 @@ import org.julclang.state.aiken.AikenException;
 import org.julclang.state.aiken.AikenPins;
 import org.julclang.state.aiken.Blueprint;
 import org.julclang.state.dsl.JscMain;
+import org.julclang.state.processor.AikenContracts;
 import org.julclang.state.dsl.v2.JscV2;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -563,6 +564,105 @@ class AikenToolchainPhasesTest {
         // The project returns copies.
         built.project().sources().clear();
         assertFalse(built.project().sources().isEmpty());
+    }
+
+    /** Counter2 and Vault (two M1 contracts) in one build, with their committed ABI manifests. */
+    static Map<String, String> counter2AndVault() throws Exception {
+        Map<String, String> files = new HashMap<>(counter2());
+        files.put(PKG + "Vault.jsc", Files.readString(EXAMPLES.resolve("Vault.jsc")));
+        files.put(PKG + "Vault.abi.json", Files.readString(EXAMPLES.resolve("Vault.abi.json")));
+        return files;
+    }
+
+    static AikenToolchain.Pending pending(AikenToolchain.Built b, String simpleName) {
+        return b.pending().stream().filter(p -> p.fqcn().endsWith("." + simpleName)).findFirst().orElseThrow();
+    }
+
+    /**
+     * Review C53 on #242: a final description comes only out of its own verified attachment. The shared
+     * AikenContracts.description refuses (JSC1404) an attachment of another contract of the same build (Vault's for
+     * Counter2), of the same contract in another build (a changed guard: the same names), and of an equal contract prepared
+     * again; and AikenContracts.Attached is no record, with no constructor outside AikenContracts.
+     */
+    @Test
+    void theFinalDescription_comesOnlyFromItsOwnAttachment(@TempDir Path work) throws Exception {
+        AikenCompiler compiler = compiler();
+        AikenToolchain.Built built = AikenToolchain.build(counter2AndVault(), Map.of());
+        assertTrue(built.ok(), built.result().diagnostics().toString());
+        AikenToolchain.Compiled compiled = AikenToolchain.compile(built, compiler, work.resolve("both"));
+        AikenContracts.Prepared counter = pending(built, "Counter2").prepared(), vault = pending(built, "Vault").prepared();
+        AikenContracts.Attached counterA = AikenContracts.attach(counter, compiled.compilation());
+        AikenContracts.Attached vaultA = AikenContracts.attach(vault, compiled.compilation());
+        assertNotEquals(counterA.handOff().scriptHash(), vaultA.handOff().scriptHash());
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        assertEquals(counterA.handOff().scriptHash(), json.readTree(AikenContracts.description(counter, counterA))
+                .path("x-joust").path("onchain").path("scriptHash").asText());
+        assertEquals(vaultA.handOff().scriptHash(), json.readTree(AikenContracts.description(vault, vaultA))
+                .path("x-joust").path("onchain").path("scriptHash").asText());
+        // Cross-contract: Vault's attachment never describes Counter2, nor Counter2's Vault.
+        assertNotOwn(counter, vaultA);
+        assertNotOwn(vault, counterA);
+        // The same contract with a changed guard, another build: the same holder and validator names, another script.
+        AikenToolchain.Built other = edited();
+        AikenToolchain.Compiled otherCompiled = AikenToolchain.compile(other, compiler, work.resolve("other"));
+        AikenContracts.Prepared changed = pending(other, "Counter2").prepared();
+        AikenContracts.Attached changedA = AikenContracts.attach(changed, otherCompiled.compilation());
+        assertEquals(counterA.handOff().validatorClass(), changedA.handOff().validatorClass());
+        assertNotEquals(counterA.handOff().scriptHash(), changedA.handOff().scriptHash());
+        assertNotOwn(counter, changedA);
+        assertNotOwn(changed, counterA);
+        // An equal contract prepared again (another phase one of the same files): attachment is by identity, not by name.
+        AikenToolchain.Built again = AikenToolchain.build(counter2AndVault(), Map.of());
+        assertNotOwn(pending(again, "Counter2").prepared(), counterA);
+        assertNotOwn(null, counterA);
+        assertThrows(AikenException.class, () -> AikenContracts.description(counter, null));
+        // No other way to make an attachment: no record, no public or protected constructor.
+        assertFalse(AikenContracts.Attached.class.isRecord());
+        assertTrue(java.lang.reflect.Modifier.isFinal(AikenContracts.Attached.class.getModifiers()));
+        for (var c : AikenContracts.Attached.class.getDeclaredConstructors()) {
+            assertTrue(java.lang.reflect.Modifier.isPrivate(c.getModifiers()), c.toString());
+        }
+    }
+
+    static void assertNotOwn(AikenContracts.Prepared p, AikenContracts.Attached a) {
+        var e = assertThrows(AikenException.class, () -> AikenContracts.description(p, a));
+        assertEquals(AikenException.BUILD, e.code(), e.getMessage());
+        assertTrue(e.getMessage().contains("the attachment is not"), e.getMessage());
+    }
+
+    /**
+     * Review C54 on #242: a phase two that refuses any one contract hands nothing off, whichever contract fails and
+     * whether it comes first or last: no resource, no pin, and phase one's contracts (no script, no script hash in the
+     * description, no manifest), never the contracts that did attach.
+     */
+    @Test
+    void aRefusedPhaseTwo_returnsNoAttachedContract_inEitherOrder(@TempDir Path work) throws Exception {
+        AikenCompiler compiler = compiler();
+        AikenToolchain.Built built = AikenToolchain.build(counter2AndVault(), Map.of());
+        assertTrue(built.ok(), built.result().diagnostics().toString());
+        AikenToolchain.Compiled compiled = AikenToolchain.compile(built, compiler, work.resolve("both"));
+        List<String> order = built.result().contracts().stream().map(Toolchain.Contract::name).toList();
+        assertEquals(java.util.Set.of("Counter2", "Vault"), java.util.Set.copyOf(order));
+        // Unrefused, both attach (the baseline).
+        AikenToolchain.Attached all = AikenToolchain.attachScripts(built, compiled);
+        assertTrue(all.result().ok(), all.result().diagnostics().toString());
+        assertEquals(2, all.result().contracts().stream().filter(c -> c.descriptionJson().contains("\"scriptHash\"")).count());
+        // The first contract refused, then the last: the other always attached before or after it.
+        for (String refused : order) {
+            AikenToolchain.Attached a = AikenToolchain.attachScripts(built, compiled, fqcn -> fqcn.endsWith("." + refused)
+                    ? new AikenException(AikenException.BUILD, "injected refusal of " + refused) : null);
+            assertFalse(a.result().ok(), refused);
+            assertTrue(a.resources().isEmpty(), refused + ": " + a.resources().keySet());
+            assertTrue(a.sources().isEmpty(), refused + ": " + a.sources().keySet());
+            assertTrue(a.result().diagnostics().stream().anyMatch(d -> AikenException.BUILD.equals(d.code())
+                    && d.message().contains("injected refusal of " + refused)), a.result().diagnostics().toString());
+            assertEquals(built.result().contracts(), a.result().contracts(), refused + ": phase one's contracts, unchanged");
+            for (Toolchain.Contract c : a.result().contracts()) {
+                assertEquals("", c.scriptCborHex(), refused + ": " + c.name());
+                assertNull(c.manifestJson(), refused + ": " + c.name());
+                assertFalse(c.descriptionJson().contains("scriptHash"), refused + ": " + c.name());
+            }
+        }
     }
 
     /** Counter2 with another guard (by > 1000): another script of the same contract. */

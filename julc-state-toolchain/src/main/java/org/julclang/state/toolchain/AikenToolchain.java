@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 
 /**
  * The toolchain's two phases under the Aiken backend (ADR-0026 D6), on the JVM only. {@link #build} is phase one: the
@@ -330,6 +331,11 @@ public final class AikenToolchain {
             this.compilation = compilation;
         }
 
+        /** The shared compilation (package-private: tests of the shared boundary). */
+        AikenContracts.Compilation compilation() {
+            return compilation;
+        }
+
         /** The tree hash of the project's sources the compiler built ({@link Built#projectTreeHash} of its phase one). */
         public String projectTreeHash() {
             return compilation.treeHash();
@@ -412,6 +418,14 @@ public final class AikenToolchain {
      * nothing is attached.
      */
     public static Attached attachScripts(Built built, Compiled compiled) {
+        return attachScripts(built, compiled, fqcn -> null);
+    }
+
+    /**
+     * {@link #attachScripts(Built, Compiled)}, with {@code fault} (tests only: review C54 on #242) giving, per contract, a
+     * refusal to raise once its script is attached (in place of the final description), or null.
+     */
+    static Attached attachScripts(Built built, Compiled compiled, Function<String, AikenException> fault) {
         Toolchain.Result r = built.result();
         if (!r.ok() || built.pending().isEmpty()) return new Attached(r);
         String mismatch = null;
@@ -459,6 +473,8 @@ public final class AikenToolchain {
             // The description names the script's hash (#230 final pass D38), as the processor writes it: the same shared step.
             String description;
             try {
+                AikenException injected = fault.apply(p.fqcn());
+                if (injected != null) throw injected;
                 description = AikenContracts.description(p.prepared(), a);
             } catch (RuntimeException e) {
                 diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, "JOUST could not describe " + c.name() + ": "
@@ -476,11 +492,12 @@ public final class AikenToolchain {
             if (warning != null) diagnostics.add(warning);
         }
         boolean ok = diagnostics.stream().noneMatch(d -> d.severity() == Toolchain.Severity.ERROR);
-        if (!ok) {   // fail closed: a build with an error hands nothing off
-            resources.clear();
-            sources.clear();
+        if (!ok) {
+            // Fail closed (review C54 on #242): a phase two with any error hands nothing off, no resource, no pin, and no
+            // contract with a script or a final description: phase one's contracts (no script hash) with the diagnostics.
+            return new Attached(new Toolchain.Result(false, r.contracts(), r.validators(), diagnostics, r.generated(), r.libraries()));
         }
-        return new Attached(new Toolchain.Result(ok, contracts, r.validators(), diagnostics, r.generated(), r.libraries()), resources, sources);
+        return new Attached(new Toolchain.Result(true, contracts, r.validators(), diagnostics, r.generated(), r.libraries()), resources, sources);
     }
 
     /** D7: the size limits measure the script actually deployed, here the Aiken one (I9): JSC9015, or null under the limit. */
