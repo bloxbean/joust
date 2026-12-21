@@ -98,6 +98,61 @@ public final class ScriptContexts {
         txInfoShape(sc.fields().get(0));
         // field 1: the redeemer, opaque
         scriptInfoShape(sc.fields().get(2));
+        // #234 r14: what the later walks visit (renaming, the redeemer keys' encodings, the residual check) nests no deeper
+        // than MAX_DEPTH, measured without recursion. The typed shapes are shallow; only the data a V3 context leaves
+        // arbitrary outside the opaque positions (a parameter change's parameters) can be deep. The opaque payloads are
+        // replaced before the measure and never walked, however deep.
+        int depth = depth(opaqueOut(sc), MAX_DEPTH);
+        if (depth > MAX_DEPTH) {
+            throw new IllegalArgumentException("not retargeted: too deep: the data outside the opaque positions nests deeper than "
+                    + MAX_DEPTH + " levels");
+        }
+    }
+
+    /** The deepest nesting {@link #validate} lets the walks visit outside the opaque positions (a V3 context's typed part is ~12). */
+    public static final int MAX_DEPTH = 256;
+
+    /**
+     * {@code d}'s nesting depth (a leaf is 1), or {@code limit + 1} as soon as it is deeper than {@code limit}: an explicit
+     * stack, so no data is too deep to measure.
+     */
+    static int depth(PlutusData d, int limit) {
+        var stack = new java.util.ArrayDeque<Object[]>();
+        stack.push(new Object[]{d, 1});
+        int max = 0;
+        while (!stack.isEmpty()) {
+            Object[] top = stack.pop();
+            int level = (Integer) top[1];
+            if (level > limit) return limit + 1;
+            max = Math.max(max, level);
+            switch ((PlutusData) top[0]) {
+                case ConstrData c -> c.fields().forEach(x -> stack.push(new Object[]{x, level + 1}));
+                case ListData l -> l.items().forEach(x -> stack.push(new Object[]{x, level + 1}));
+                case MapData m -> m.entries().forEach(e -> {
+                    stack.push(new Object[]{e.key(), level + 1});
+                    stack.push(new Object[]{e.value(), level + 1});
+                });
+                default -> { }
+            }
+        }
+        return max;
+    }
+
+    /**
+     * Whether every value of a validated context (resolved inputs, reference inputs, outputs, the mint) is in ledger order:
+     * {@code ledgerOrdered(sc).equals(sc)}, comparing only the values (#234 r14: never an equality walk of the opaque
+     * payloads, which may be arbitrarily deep).
+     */
+    public static boolean valuesInLedgerOrder(PlutusData scriptContext) {
+        ConstrData info = constr(constr(scriptContext, 0, 3, "ScriptContext").fields().get(0), 0, -1, "TxInfo");
+        var values = new ArrayList<PlutusData>();
+        for (int field : new int[]{0, 1}) {
+            for (PlutusData in : ((ListData) info.fields().get(field)).items()) values.add(((ConstrData) ((ConstrData) in).fields().get(1)).fields().get(1));
+        }
+        for (PlutusData out : ((ListData) info.fields().get(2)).items()) values.add(((ConstrData) out).fields().get(1));
+        values.add(info.fields().get(4));
+        for (PlutusData v : values) if (!orderedValue(v).equals(v)) return false;
+        return true;
     }
 
     private static void txInfoShape(PlutusData d) {
@@ -312,8 +367,48 @@ public final class ScriptContexts {
     }
 
     private static String brief(PlutusData d) {
-        String s = String.valueOf(d);
-        return s.length() > 160 ? s.substring(0, 160) + "..." : s;
+        // #234 r14: rendered to a bounded depth and length (the data may be arbitrarily deep: no toString of all of it).
+        var out = new StringBuilder();
+        render(d, 6, out);
+        return out.length() > 160 ? out.substring(0, 160) + "..." : out.toString();
+    }
+
+    private static void render(PlutusData d, int depth, StringBuilder out) {
+        if (out.length() > 200) return;
+        if (depth == 0) {
+            out.append("…");
+            return;
+        }
+        switch (d) {
+            case ConstrData c -> {
+                out.append("Constr ").append(c.constructorTag()).append(" [");
+                for (int i = 0; i < c.fields().size() && out.length() <= 200; i++) {
+                    if (i > 0) out.append(", ");
+                    render(c.fields().get(i), depth - 1, out);
+                }
+                out.append("]");
+            }
+            case ListData l -> {
+                out.append("[");
+                for (int i = 0; i < l.items().size() && out.length() <= 200; i++) {
+                    if (i > 0) out.append(", ");
+                    render(l.items().get(i), depth - 1, out);
+                }
+                out.append("]");
+            }
+            case MapData m -> {
+                out.append("{");
+                for (int i = 0; i < m.entries().size() && out.length() <= 200; i++) {
+                    if (i > 0) out.append(", ");
+                    render(m.entries().get(i).key(), depth - 1, out);
+                    out.append(": ");
+                    render(m.entries().get(i).value(), depth - 1, out);
+                }
+                out.append("}");
+            }
+            case BytesData b -> out.append("#").append(java.util.HexFormat.of().formatHex(b.value(), 0, Math.min(b.value().length, 40)));
+            default -> out.append(d);
+        }
     }
 
     // ------------------------------------------------------------------ rename (a validated context)
@@ -605,13 +700,13 @@ public final class ScriptContexts {
      * refused as malformed (never read as an ordering problem, never repaired).
      */
     static MapData valueShape(PlutusData d) {
-        if (!(d instanceof MapData m)) throw malformed("a value that is no map: " + d);
+        if (!(d instanceof MapData m)) throw malformed("a value that is no map: " + brief(d));
         for (Pair p : m.entries()) {
-            if (!(p.key() instanceof BytesData)) throw malformed("a value's policy is no byte string: " + p.key());
-            if (!(p.value() instanceof MapData tokens)) throw malformed("a value's tokens are no map: " + p.value());
+            if (!(p.key() instanceof BytesData)) throw malformed("a value's policy is no byte string: " + brief(p.key()));
+            if (!(p.value() instanceof MapData tokens)) throw malformed("a value's tokens are no map: " + brief(p.value()));
             for (Pair t : tokens.entries()) {
-                if (!(t.key() instanceof BytesData)) throw malformed("a value's token name is no byte string: " + t.key());
-                if (!(t.value() instanceof PlutusData.IntData)) throw malformed("a value's quantity is no integer: " + t.value());
+                if (!(t.key() instanceof BytesData)) throw malformed("a value's token name is no byte string: " + brief(t.key()));
+                if (!(t.value() instanceof PlutusData.IntData)) throw malformed("a value's quantity is no integer: " + brief(t.value()));
             }
         }
         return m;
@@ -638,13 +733,13 @@ public final class ScriptContexts {
 
     private static ConstrData constr(PlutusData d, int tag, int fields, String what) {
         if (!(d instanceof ConstrData c) || !c.constructorTag().equals(java.math.BigInteger.valueOf(tag)) || (fields >= 0 && c.fields().size() != fields)) {
-            throw new IllegalArgumentException("not retargeted: not a V3 " + what + ": " + d);
+            throw new IllegalArgumentException("not retargeted: not a V3 " + what + ": " + brief(d));
         }
         return c;
     }
 
     private static PlutusData map(PlutusData list, java.util.function.UnaryOperator<PlutusData> f) {
-        if (!(list instanceof ListData)) throw new IllegalArgumentException("not retargeted: not a list: " + list);
+        if (!(list instanceof ListData)) throw new IllegalArgumentException("not retargeted: not a list: " + brief(list));
         return new ListData(((ListData) list).items().stream().map(f).toList());
     }
 
@@ -654,7 +749,7 @@ public final class ScriptContexts {
         var seen = new java.util.HashSet<String>();   // by encoding: a BytesData's array is not compared by value
         for (Pair p : entries) {
             if (!seen.add(java.util.HexFormat.of().formatHex(org.julclang.core.cbor.PlutusDataCborEncoder.encode(p.key())))) {
-                throw new IllegalArgumentException("not retargeted: " + what + " would hold " + p.key() + " twice");
+                throw new IllegalArgumentException("not retargeted: " + what + " would hold " + brief(p.key()) + " twice");
             }
         }
         return new MapData(entries);

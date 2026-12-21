@@ -756,6 +756,53 @@ class ScriptContextsTest {
         refused(withInfo.apply(new PlutusData.ConstrData(java.math.BigInteger.ONE.shiftLeft(80), List.of(b(A)))), "a tag past an int");
     }
 
+    /** {@code n} constructors nested in one another around {@code leaf}, built without recursion. */
+    static PlutusData nested(int n, PlutusData leaf) {
+        PlutusData d = leaf;
+        for (int i = 0; i < n; i++) d = new PlutusData.ConstrData(0, List.of(d));
+        return d;
+    }
+
+    /**
+     * #234 r14: a deep but valid opaque payload (100,000 levels: as the redeemer, a redeemer map value, a datum map value, an
+     * inline datum and the spending datum) stays opaque: never walked, the context retargeted with the very payloads kept;
+     * deep data at a checked position (a certificate's credential, a signatory, a value's quantity) is refused as malformed,
+     * and deep data where V3 leaves it arbitrary outside the opaque positions (a parameter change's parameters) is refused as
+     * too deep; neither ever overflows the stack.
+     */
+    @Test
+    void retarget_deepData_opaqueIsKept_checkedIsRefused_neverAStackOverflow() {
+        PlutusData deep = nested(100_000, b(A));
+        PlutusData base = kitchenSink(c(1, ref(1), some(deep)));
+        List<List<Step>> opaque = List.of(
+                List.of(new Step('f', 1, false)),                                                            // the redeemer
+                List.of(new Step('f', 0, false), new Step('f', 9, false), new Step('m', 0, false)),          // a redeemer map value
+                List.of(new Step('f', 0, false), new Step('f', 10, false), new Step('m', 0, false)),         // a datum map value
+                List.of(new Step('f', 0, false), new Step('f', 2, false), new Step('i', 2, false), new Step('f', 2, false), new Step('f', 0, false)));  // an inline datum
+        PlutusData ctx = base;
+        for (List<Step> path : opaque) ctx = set(ctx, path, deep);
+        PlutusData moved = ScriptContexts.retarget(ctx, A, B);
+        for (List<Step> path : opaque) assertSame(deep, get(moved, path), "kept, never walked: " + path);
+        var si = (PlutusData.ConstrData) ((PlutusData.ConstrData) moved).fields().get(2);
+        assertSame(deep, ((PlutusData.ConstrData) si.fields().get(1)).fields().get(0), "the spending datum kept");
+        assertSame(ctx, ScriptContexts.retarget(ctx, A, A), "the identity");
+        PlutusData deepCtx = ctx;
+        assertDoesNotThrow(() -> ScriptContexts.valuesInLedgerOrder(deepCtx), "the values' order read without walking the payloads");
+
+        PlutusData deepList = new PlutusData.ListData(List.of(nested(100_000, i(0))));
+        refused(set(base, List.of(new Step('f', 0, false), new Step('f', 5, false), new Step('i', 0, false), new Step('f', 0, false)), deep),
+                "a certificate's credential 100,000 levels deep");
+        refused(set(base, List.of(new Step('f', 0, false), new Step('f', 8, false), new Step('i', 0, false)), deepList), "a deep signatory");
+        refused(set(base, List.of(new Step('f', 0, false), new Step('f', 4, false), new Step('v', 0, false)), deep), "a deep mint policy's tokens");
+        // A parameter change's parameters (field 1 of GovernanceAction 0): arbitrary data, residual-checked, so bounded.
+        List<Step> params = List.of(new Step('f', 0, false), new Step('f', 13, false), new Step('i', 0, false), new Step('f', 2, false), new Step('f', 1, false));
+        assertDoesNotThrow(() -> ScriptContexts.retarget(set(base, params, nested(ScriptContexts.MAX_DEPTH - 20, i(0))), A, B), "within the bound");
+        for (PlutusData p : List.of(nested(ScriptContexts.MAX_DEPTH, i(0)), deep)) {
+            var e = assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(set(base, params, p), A, B));
+            assertTrue(e.getMessage().startsWith("not retargeted: too deep"), e.getMessage());
+        }
+    }
+
     /**
      * Codex's r12 cases (#234 r13 C193): a script info of tag -1 (it indexed below the arity table) and of tag -2^31-1 (it
      * overflowed the narrowing), each refused as malformed, never another exception; so too a negative tag at a purpose
