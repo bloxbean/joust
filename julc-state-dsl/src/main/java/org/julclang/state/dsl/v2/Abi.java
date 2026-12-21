@@ -527,7 +527,15 @@ final class Abi {
             var m = marker.matcher(lines[i]);
             if (m.matches()) current = new int[]{Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2))};
             else if (lines[i].trim().equals("// (generated)")) current = null;
-            if (current != null) out.add(new int[]{i + 1, current[0], current[1]});
+            if (current != null) {
+                out.add(new int[]{i + 1, current[0], current[1]});
+            } else if (lines[i].startsWith("@" + JscV2.ONCHAIN_BINDING + "(") && i + 1 < lines.length) {
+                // #242 r8 V411: the Aiken mark (JscV2.marked) sits on the contract's type, just before the source-map comment
+                // of its @StateContract line: it maps where that line does, so a diagnostic javac or the processor puts at
+                // the type's start (the mark, its first annotation) keeps its .jsc position under aiken.
+                var next = marker.matcher(lines[i + 1]);
+                if (next.matches()) out.add(new int[]{i + 1, Integer.parseInt(next.group(1)), Integer.parseInt(next.group(2))});
+            }
         }
         return out;
     }

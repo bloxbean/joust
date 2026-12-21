@@ -210,6 +210,29 @@ class AikenToolchainPhasesTest {
     }
 
     /**
+     * #242 r8 V411: a diagnostic at the contract's type (Stash's "no @Destroy" warning) has the same .jsc position in the
+     * Aiken build as in the JuLC build: the mark, the type's first annotation, maps where its @StateContract line does.
+     */
+    @Test
+    void aTypeLevelDiagnostic_keepsItsJscPositionUnderAiken() throws Exception {
+        Map<String, String> files = Map.of(PKG + "Stash.jsc", Files.readString(EXAMPLES.resolve("Stash.jsc")),
+                PKG + "Stash.abi.json", Files.readString(EXAMPLES.resolve("Stash.abi.json")));
+        var plain = new java.util.HashMap<String, String>();
+        files.forEach((p, t) -> {
+            if (!p.endsWith(".abi.json")) plain.put(p, t);
+        });
+        Toolchain.Result julc = Toolchain.build(plain, Map.of());
+        Toolchain.Result aiken = AikenToolchain.build(files, Map.of()).result();
+        assertTrue(julc.ok(), julc.diagnostics().toString());
+        assertTrue(aiken.ok(), aiken.diagnostics().toString());
+        java.util.function.Function<Toolchain.Result, List<String>> typeLevel = r -> r.diagnostics().stream()
+                .filter(d -> d.message().contains("@Destroy")).map(d -> d.file() + ":" + d.line() + ":" + d.col()).toList();
+        assertFalse(typeLevel.apply(julc).isEmpty(), julc.diagnostics().toString());
+        assertFalse(typeLevel.apply(julc).get(0).contains(":-1:"), typeLevel.apply(julc).toString());
+        assertEquals(typeLevel.apply(julc), typeLevel.apply(aiken));
+    }
+
+    /**
      * #242 r8 C161: under aiken a transition that does not compile fails the build for every contract, hand-written Java
      * included (here Step1, whose generated nested record shadows it, beside the .jsc Counter2); a JuLC build of the same
      * Java keeps its warning.
