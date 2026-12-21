@@ -46,7 +46,7 @@ export function checkScriptPairing(description, unappliedHash) {
  * The problems of a deployment against its description: for an Aiken description, its shape (onchainOf); and, for a
  * contract without @Params (whose policy is its unapplied script's hash), a deployment policy other than the
  * description's scriptHash. A parameterized contract's policy is the applied script's, which the description does not
- * give. Empty when they agree.
+ * give. Empty when they agree, and for a description without an Aiken entry (or with no x-joust, or none): never throws.
  */
 export function deploymentProblems(description, deployment) {
   let o;
@@ -55,8 +55,10 @@ export function deploymentProblems(description, deployment) {
   } catch (e) {
     return [e.message];
   }
+  // No Aiken entry (a JuLC description, or none at all: no x-joust, no description) has nothing to pair (#230 V210).
+  if (!o) return [];
   const params = description['x-joust'].params;
-  if (!o || (params !== undefined && params !== null)) return [];
+  if (params !== undefined && params !== null) return [];
   if (deployment?.policy !== o.scriptHash) {
     const title = description?.preamble?.title ?? 'the contract';
     return [`${title}: the deployment's policy ${deployment?.policy} is not the script hash its description's build gave`
