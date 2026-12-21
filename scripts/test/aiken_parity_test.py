@@ -39,8 +39,14 @@ LEGS = LEGS + raw('parity') + RULE9 + UNTRANSLATED
 SITES = '[aiken parity] I8 sites: 900 traced refusals tied to their one .jsc site through the message map; 0 keys repeat\n'
 
 
-def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None):
-    cases = ''.join(f'<testcase name="t{i}">' + ('<skipped/>' if i < skipped else '') + '</testcase>' for i in range(tests))
+def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None, cases=None):
+    if cases is None:
+        cases = ''.join(f'<testcase name="t{i}">' + ('<skipped/>' if i < skipped else '') + '</testcase>' for i in range(tests))
+    else:   # cases: name -> 'ran', 'skipped' or 'failed'
+        tests, skipped = len(cases), sum(1 for v in cases.values() if v == 'skipped')
+        failures = sum(1 for v in cases.values() if v == 'failed')
+        cases = ''.join(f'<testcase name="{escape(n)}">' + ('<skipped/>' if v == 'skipped' else '<failure/>' if v == 'failed' else '')
+                        + '</testcase>' for n, v in cases.items())
     (directory / (file or f'TEST-org.julclang.{name}.xml')).write_text(
         f'<testsuite name="org.julclang.{name}" tests="{tests}" skipped="{skipped}" failures="{failures}" errors="0">{cases}'
         f'<system-out>{escape(out)}</system-out></testsuite>')
@@ -282,10 +288,15 @@ class FiveWayTest(unittest.TestCase):
 
     UNTR = '[five-way aiken] untranslated: 0 contexts skipped (retarget refuses them)\n'
 
-    def five(self, line=LINE, corpus=CORPUS, drop=(), untr=UNTR, **kw):
+    REGRESSION = {'aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()': 'ran', 'writeAControlPlan()': 'skipped',
+                  '[1] plan=control-seed-11.plan': 'ran'}
+
+    def five(self, line=LINE, corpus=CORPUS, drop=(), untr=UNTR, regression=REGRESSION, **kw):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'julc-state-toolchain/build/test-results/test'
             d.mkdir(parents=True)
+            if regression is not None:
+                suite(d, 'state.toolchain.' + check.FIVE_WAY_REGRESSION, cases=regression)
             for name in check.FIVE_WAY_NEED:
                 if name in drop:
                     continue
@@ -348,6 +359,18 @@ class FiveWayTest(unittest.TestCase):
                         suite(d, 'state.toolchain.' + n, out=out)
                     suite(d, 'other.' + name, failures=1, file=f'TEST-{order}.xml')
                     self.assertTrue(any('same name' in p for p in check.check_five_way(root)[0]), (name, order))
+
+    def test_theSavedCases_withTheC167Regression_areRequired(self):
+        # #242 r11 C170: the suite must run, nothing but the control writer may skip, and the regression must have run.
+        self.assertTrue(any('FiveWayRegressionTest did not run' in p for p in self.five(regression=None)))
+        skipped = dict(self.REGRESSION, **{'aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()': 'skipped'})
+        self.assertTrue(any('did not run' in p for p in self.five(regression=skipped)))
+        missing = {k: v for k, v in self.REGRESSION.items() if not k.startswith('aSaved')}
+        self.assertTrue(any('did not run' in p for p in self.five(regression=missing)))
+        failed = dict(self.REGRESSION, **{'[1] plan=control-seed-11.plan': 'failed'})
+        self.assertTrue(any('1 failed' in p for p in self.five(regression=failed)))
+        replay_skipped = dict(self.REGRESSION, **{'[1] plan=control-seed-11.plan': 'skipped'})
+        self.assertTrue(any('only' in p for p in self.five(regression=replay_skipped)))
 
     def test_bothCorpusTraceLevels_areRequired(self):
         self.assertTrue(any('trace levels' in p for p in self.five(corpus=self.CORPUS.splitlines(True)[0])))

@@ -155,7 +155,7 @@ class FiveWayFuzzTest {
         try {
             built = GeneratedContracts.built(plan);
         } catch (GeneratedContracts.BuildFailure e) {
-            var path = FuzzData.reproducer("FiveWayFuzzTest", e.getMessage());
+            var path = reproducer(e.getMessage());
             throw new AssertionError("a generated program does not build (" + path + "): " + e.getMessage().lines().findFirst().orElse(""), e);
         } catch (GeneratedContracts.OverScriptLimit e) {
             // Built both ways with the same script (I1), then refused by the runtime as too large to deploy: no on-chain
@@ -258,9 +258,21 @@ class FiveWayFuzzTest {
                 AIKEN_RUNS.merge(aikenProgram, run, (x, y) -> new int[]{x[0] + y[0], x[1] + y[1], x[2] + y[2]});
             }
         } catch (Throwable e) {
-            var path = FuzzData.reproducer("FiveWayFuzzTest", plan.describe() + "\nafter " + calls + " calls:\n" + e);
+            var path = reproducer(plan.describe() + "\nafter " + calls + " calls:\n" + e);
             throw new AssertionError("the legs disagree on a generated program (" + path + "): " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * #242 r11 C169: set by a deliberate negative regression (its failure is the expected outcome, never a finding), so
+     * the failing plan writes no reproducer under {@code build/fuzz} (where every {@code failure-*} file is a finding);
+     * the failure and its assertion are unchanged.
+     */
+    static final ThreadLocal<Boolean> NO_REPRODUCER = ThreadLocal.withInitial(() -> false);
+
+    private static Object reproducer(String text) {
+        if (NO_REPRODUCER.get()) return "no reproducer: a deliberate negative regression";
+        return FuzzData.reproducer("FiveWayFuzzTest", text);
     }
 
     /** Whether the generated method's body reads the validity window (an after/before require): read from its source. */

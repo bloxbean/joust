@@ -11,7 +11,8 @@ With --leg: `:julc-state-toolchain:aikenLegTest` ran its tests with no failure o
 toolchain's parity with examples:dsl-aiken, AikenSpreadOrderTest and AikenLegPairingTest), and the four-way tests ran with the Aiken leg on (none aborted or skipped),
 reaching it with a non-zero number of contexts.
 
-With --five-way (#242 review C2/C3/R2): `:julc-state-toolchain:test` ran FiveWayFuzzTest with the compiler required and
+With --five-way (#242 review C2/C3/R2): `:julc-state-toolchain:test` ran FiveWayFuzzTest (and, #242 r11 C170,
+FiveWayRegressionTest, its C167 regression run and only its control writer skipped) with the compiler required and
 the Aiken leg on: generated programs reached the Aiken validator (contexts on both validators, some accepted), ill-typed
 vectors ran, with no mismatch and no I2 violation; and the toolchain's corpus parity (M1 and M2, both trace levels) and
 its phase tests ran with no failure or skip.
@@ -262,7 +263,45 @@ FIVE_WAY = re.compile(r'^\s*\[five-way aiken\] required=(true|false) off=(true|f
 FIVE_WAY_START = re.compile(r'\[five-way aiken\] required=')
 # The toolchain tests the --five-way run needs, each run with no failure or skip.
 FIVE_WAY_NEED = {'FiveWayFuzzTest', 'AikenToolchainCorpusParityTest', 'AikenToolchainPhasesTest'}
+# #242 r11 C170: the saved five-way cases, run with the compiler required. Each must pass; only the control writer (a
+# maintenance step, on only with JOUST_WRITE_CONTROL_PLAN) may skip, and the C167 regression must have run.
+FIVE_WAY_REGRESSION = 'FiveWayRegressionTest'
+FIVE_WAY_REGRESSION_MAY_SKIP = {'writeAControlPlan()'}
+FIVE_WAY_REGRESSION_MUST_RUN = 'aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()'
 CORPUS_ROW = re.compile(r'\[M2c toolchain corpus traces=(true|false)\] (\d+) contracts')
+
+
+def testcases(directory, fqcn):
+    """The test cases of one class's report: name -> 'ran', 'skipped' or 'failed'."""
+    out = {}
+    for f in sorted(glob.glob(os.path.join(directory, '*.xml'))):
+        r = ET.parse(f).getroot()
+        if r.get('name') != fqcn:
+            continue
+        for case in r.iter('testcase'):
+            out[case.get('name')] = ('skipped' if case.find('skipped') is not None
+                                     else 'failed' if case.find('failure') is not None or case.find('error') is not None else 'ran')
+    return out
+
+
+def check_five_way_regressions(directory, s):
+    """#242 r11 C170: FiveWayRegressionTest ran with no failure, only the control writer skipped, and the C167 regression ran."""
+    c = FIVE_WAY_REGRESSION
+    fq = 'org.julclang.state.toolchain.' + c
+    others = sorted(n for n in s if simple(n) == c and n != fq)
+    problems = [f"{c}: other suites of the same name were reported too ({', '.join(others)})"] if others else []
+    r = s.get(fq)
+    if r is None:
+        return problems + [f"{c} did not run ({fq})"]
+    tests, failed, skipped, _ = r
+    if tests == 0 or failed:
+        problems.append(f"{c}: {tests} tests, {failed} failed")
+    extra = sorted(set(skipped) - FIVE_WAY_REGRESSION_MAY_SKIP)
+    if extra:
+        problems.append(f"{c}: skipped {extra} (only {sorted(FIVE_WAY_REGRESSION_MAY_SKIP)} may skip)")
+    if testcases(directory, fq).get(FIVE_WAY_REGRESSION_MUST_RUN) != 'ran':
+        problems.append(f"{c}: {FIVE_WAY_REGRESSION_MUST_RUN} did not run")
+    return problems
 
 
 def check_five_way(root):
@@ -288,6 +327,7 @@ def check_five_way(root):
         tests, failed, skipped, _ = r
         if tests == 0 or failed or skipped:
             problems.append(f"{c}: {tests} tests, {failed} failed, {len(skipped)} skipped")
+    problems += check_five_way_regressions(os.path.join(root, 'julc-state-toolchain/build/test-results/test'), s)
     out = by_simple.get('FiveWayFuzzTest', (0, 0, [], ''))[3]
     lines = FIVE_WAY.findall(out)
     starts = len(FIVE_WAY_START.findall(out))
