@@ -146,8 +146,39 @@ public final class AikenContracts {
         }
     }
 
-    /** The hand-off file and the build record of one contract, and the resource path each is written to. */
-    public record Attached(ScriptHandOff handOff, BuildRecord record, String recordPath) {
+    /**
+     * The hand-off file and the build record of one contract, the resource path each is written to, and the contract's
+     * final description (#230 final pass D38, D51). Made only by {@link #attach}, from one verified attachment (review
+     * C53 on #242): bound privately to the very {@link Prepared} it was attached for, whose description it carries with
+     * this script's hash ({@link #description}); nothing else can pair a description with another contract's script.
+     */
+    public static final class Attached {
+        private final Prepared prepared;
+        private final ScriptHandOff handOff;
+        private final BuildRecord record;
+        private final String recordPath;
+        private final String description;
+
+        private Attached(Prepared prepared, ScriptHandOff handOff, BuildRecord record, String recordPath, String description) {
+            this.prepared = prepared;
+            this.handOff = handOff;
+            this.record = record;
+            this.recordPath = recordPath;
+            this.description = description;
+        }
+
+        public ScriptHandOff handOff() {
+            return handOff;
+        }
+
+        public BuildRecord record() {
+            return record;
+        }
+
+        public String recordPath() {
+            return recordPath;
+        }
+
         /** The resources to write ({@code META-INF/plutus/…plutus.json} and the build record), path to text. */
         public Map<String, String> resources() {
             var out = new TreeMap<String, String>();
@@ -175,10 +206,16 @@ public final class AikenContracts {
     /**
      * {@code p}'s description with the hash of the script {@code a} attached (#230 final pass D38): {@code
      * x-joust.onchain.scriptHash}, which a runtime given the description and a script compares with that script's. Every
-     * host writes this one (the processor's Filer, the toolchain's result).
+     * host writes this one (the processor's Filer, the toolchain's result). It is the description {@link #attach} wrote
+     * for that very attachment, and {@code a} must have been attached for this very {@code p} (review C53 on #242: the
+     * same instance; an equal name, even an equal contract of another build, is refused with JSC1404).
      */
     public static String description(Prepared p, Attached a) {
-        return org.julclang.state.processor.gen.DescriptionWriter.withScriptHash(p.generated().descriptionJson(), a.handOff().scriptHash());
+        if (p == null || a == null || a.prepared != p) {
+            throw new AikenException(AikenException.BUILD, "the attachment is not " + (p == null ? "this contract" : p.fqcn())
+                    + "'s: a description takes the hash of the script attached for that very contract (AikenContracts.attach)");
+        }
+        return a.description;
     }
 
     /** The suffix of the pin class written beside a holder ({@code <Holder>Aiken}); the runtime reads the same name. */
@@ -645,7 +682,7 @@ public final class AikenContracts {
         private final String treeHash;
 
         private Project(List<Prepared> contracts, AikenProject project) {
-            this.contracts = List.copyOf(contracts);
+            this.contracts = contracts;   // project's own snapshot (List.copyOf), never the caller's list
             this.project = project;
             this.treeHash = AikenResources.treeHash(project.sources());
         }
@@ -716,13 +753,16 @@ public final class AikenContracts {
      * hand, not by {@link #prepare}, cannot bring a stale module, or a file of its own, into the project.
      */
     public static Project project(List<Prepared> contracts) {
-        if (contracts.isEmpty()) throw new IllegalArgumentException("no contract to build an Aiken project of");
+        // One snapshot of the caller's list (review C52 on #242), observed once: the checks, the assembly and the project's
+        // membership (which contracts attach may take) all read it, never the caller's list again.
+        List<Prepared> snapshot = List.copyOf(contracts);
+        if (snapshot.isEmpty()) throw new IllegalArgumentException("no contract to build an Aiken project of");
         var builder = AikenProject.builder("joust/contracts");
-        for (Prepared p : contracts) {
+        for (Prepared p : snapshot) {
             builder.files(checkModules(p.binding(), p.libFiles()));
             builder.file(p.validator().path(), p.validator().source());
         }
-        return new Project(contracts, builder.build());
+        return new Project(snapshot, builder.build());
     }
 
     /**
@@ -862,6 +902,15 @@ public final class AikenContracts {
         AikenWireCheck.check(blueprint, name, p.generated().descriptionJson(), p.binding(), p.validator().lifecycle(), p.validator().calls());
         var record = new BuildRecord(build.compilerVersion(), build.compilerSha256(), build.stdlibVersion(), build.stdlibTreeHash(),
                 build.joustVersion(), build.supportTreeHash(), build.traceLevel(), v.hash());
-        return new Attached(ScriptHandOff.of(p.holder(), v), record, BuildRecord.resourcePath(p.packageName(), p.name()));
+        ScriptHandOff handOff = ScriptHandOff.of(p.holder(), v);
+        String description;
+        try {
+            // The final description (#230 final pass D38, D51; review C53): this contract's, with this verified script's
+            // unapplied hash (the pin's), made here, in the one step that pairs the two.
+            description = org.julclang.state.processor.gen.DescriptionWriter.withScriptHash(p.generated().descriptionJson(), handOff.scriptHash());
+        } catch (RuntimeException e) {
+            throw new AikenException(AikenException.BUILD, "the description of " + p.fqcn() + " cannot take its script hash: " + e.getMessage(), e);
+        }
+        return new Attached(p, handOff, record, BuildRecord.resourcePath(p.packageName(), p.name()), description);
     }
 }
