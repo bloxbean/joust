@@ -410,15 +410,26 @@ public final class AikenLegs {
         var rename = RawContexts.renaming(julc.policy(), aikenPolicy);
         Leg unmutated = sink == null ? null : leg(spec, params);
         var contextKey = org.julclang.state.testkit.DataKey.of(julcContext);   // once: the context every edit of the arm edits
+        boolean julcHoldsAiken = leak(julcContext, aikenPolicy, "") != null;
+        if (leak(aikenContext, julc.policy(), "") != null) {
+            // The base itself carries the JuLC policy into the Aiken leg: every edit of this arm is untranslated.
+            String l = contract + " raw " + arm + ": untranslated: the base Aiken context names the JuLC script";
+            if (sink != null) sink.translationErrors().add(l);
+            else RAW_UNTRANSLATED.add(l);
+            return;
+        }
         for (int i = 0; i < variants.size(); i++) {
             var v = variants.get(i);
             PlutusData jc = v.edit().apply(julcContext, k -> k), ac = v.edit().apply(aikenContext, rename);
             RawKey key = new RawKey(arm, i, v.list() + ": " + v.name(), contextKey);
             String vector = "raw " + arm + " [" + v.list() + ": " + v.name() + "]";
             // #245 r4 (the m3b finding; fail closed): an edit must not carry one build's script hash into the other's context
-            // (a constant captured from the context the variants came from): untranslated, never a verdict.
+            // (a constant captured from the context the variants came from): untranslated, never a verdict. The variants come
+            // from the JuLC context, so the JuLC policy must not reach the Aiken context. The Aiken policy may stand in the
+            // JuLC context as user data (M1 renames no payload: M1VectorsAikenTest's argument equal to the own policy, the same
+            // bytes in both contexts); where the base JuLC context holds none, an edit may not bring it in either.
             String leak = leak(ac, julc.policy(), "the edited Aiken context");
-            if (leak == null) leak = leak(jc, aikenPolicy, "the edited JuLC context");
+            if (leak == null && !julcHoldsAiken) leak = leak(jc, aikenPolicy, "the edited JuLC context");
             if (leak != null) {
                 if (sink != null) sink.translationErrors().add(contract + " " + vector + ": " + leak);
                 else RAW_UNTRANSLATED.add(contract + " " + vector + ": " + leak);
@@ -560,9 +571,6 @@ public final class AikenLegs {
                 try {
                     julcContext = ScriptContexts.retargetWithRuntime(context, aikenPolicy, julc.policy());
                     ordered = ScriptContexts.valuesInLedgerOrder(context);   // #234 r14: the values only, never the payloads
-                    // #245 r4 (fail closed): no byte string naming the Aiken script may remain in the JuLC leg's context.
-                    String l = leak(julcContext, aikenPolicy, "the JuLC context");
-                    if (l != null) throw new IllegalArgumentException(l);
                 } catch (IllegalArgumentException | ClassCastException | IndexOutOfBoundsException untranslatable) {
                     // #234 r10, r11 (C185): a context retarget refuses (the script's hash at a position it does not rename, a
                     // malformed position, a value out of ledger order naming it) is not guessed: skipped, never counted, and each

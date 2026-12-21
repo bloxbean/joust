@@ -431,19 +431,48 @@ final class AikenLeg {
         var sc = (PlutusData.ConstrData) context;
         var info = (PlutusData.ConstrData) sc.fields().get(0);
         int at = Integer.parseInt(m.group(2));
-        if (m.group(1).equals("reference inputs")) {
-            PlutusData ref = ((PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(1)).items().get(at)).fields().get(0);
-            int n = arm.reads().indexOf(ref) + 1;
-            if (n == 0) return null;   // a reference input no read of this arm resolves to
-            return new org.julclang.state.testkit.RawI8.Position("1/2", "D12 class 1/2: a read state decoded at entry", arm.word(),
-                    "#read:" + arm.word() + "." + n, n);
-        }
-        // The own input's datum: the own state's typed decode (class 2). Another input's datum is no state of this script.
         var purpose = (PlutusData.ConstrData) sc.fields().get(2);
-        if (!purpose.constructorTag().equals(java.math.BigInteger.ONE)) return null;
-        PlutusData in = ((PlutusData.ListData) info.fields().get(0)).items().get(at);
-        return ((PlutusData.ConstrData) in).fields().get(0).equals(purpose.fields().get(0))
-                ? new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: the own state's typed decode", arm.word(), null, 0) : null;
+        boolean spend = purpose.constructorTag().equals(java.math.BigInteger.ONE);
+        List<PlutusData> ins = ((PlutusData.ListData) info.fields().get(0)).items();
+        // The spent input's script hash: the own policy (a spend's: its instance and objects are under it).
+        byte[] own = null;
+        if (spend) {
+            for (PlutusData i : ins) {
+                var c = (PlutusData.ConstrData) i;
+                if (c.fields().get(0).equals(purpose.fields().get(0))) own = org.julclang.state.testkit.RawArm.scriptHash((PlutusData.ConstrData) c.fields().get(1));
+            }
+        }
+        if (m.group(1).equals("reference inputs")) {
+            var ri = (PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(1)).items().get(at);
+            int n = arm.reads().indexOf(ri.fields().get(0)) + 1;
+            if (n > 0) {
+                return new org.julclang.state.testkit.RawI8.Position("1/2", "D12 class 1/2: a read state decoded at entry", arm.word(),
+                        "#read:" + arm.word() + "." + n, n);
+            }
+            // #245 r4 (M3): an owned call's shared state (policies.shared): the reference input at the own address holding
+            // the own instance token (D12 class 2, "shared ... object state").
+            var o = (PlutusData.ConstrData) ri.fields().get(1);
+            if (arm.shared() && own != null && Arrays.equals(org.julclang.state.testkit.RawArm.scriptHash(o), own)
+                    && org.julclang.state.testkit.RawArm.holdsInstance(o, own)) {
+                return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: an owned call's shared state (M3)", arm.word(), null, 0);
+            }
+            return null;   // a reference input no read or shared state of this arm resolves to
+        }
+        if (!spend) return null;
+        var in = (PlutusData.ConstrData) ins.get(at);
+        // The own input's datum: the own state's typed decode (class 2).
+        if (in.fields().get(0).equals(purpose.fields().get(0))) {
+            return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: the own state's typed decode", arm.word(), null, 0);
+        }
+        // #245 r4 (M3): a move's destination (policies.into): the input at the own address holding the own instance token the
+        // redeemer's field 0 names (D12 class 2, "a move's destination").
+        var o = (PlutusData.ConstrData) in.fields().get(1);
+        if (arm.into() && own != null && sc.fields().get(1) instanceof PlutusData.ConstrData r && !r.fields().isEmpty()
+                && r.fields().get(0) instanceof PlutusData.BytesData into && Arrays.equals(org.julclang.state.testkit.RawArm.scriptHash(o), own)
+                && Arrays.equals(org.julclang.state.testkit.RawArm.instanceName(o, own), into.value())) {
+            return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: a move's destination (M3)", arm.word(), null, 0);
+        }
+        return null;   // another input's datum is no state this arm decodes in a D12 class
     }
 
     /**
@@ -642,14 +671,21 @@ final class AikenLeg {
      */
     static org.julclang.state.testkit.RawArm rawArm(FourWay f, String contract, Object params, PlutusData julcContext) {
         PlutusData p = params == null ? null : params instanceof PlutusData pd ? pd : StateHarness.data(params);
-        return rawArm(contract, p, julcContext, f.harness.outputVerifierHash());
+        return rawArm(contract, p, julcContext, f.harness.outputVerifierHash(), f.aikenDescription);
     }
 
-    /** The same from the params as data and the output verifier's hash (M3's observer, #253). */
+    /**
+     * The same from the params as data and the output verifier's hash (M3's observer, #253), the description read from the
+     * contract's build, or {@code generated} (a generated program's, #245 r4) when not null.
+     */
     static org.julclang.state.testkit.RawArm rawArm(String contract, PlutusData p, PlutusData julcContext, byte[] outputVerifier) {
-        var d = DESCRIPTIONS.computeIfAbsent(contract, c -> {
+        return rawArm(contract, p, julcContext, outputVerifier, null);
+    }
+
+    static org.julclang.state.testkit.RawArm rawArm(String contract, PlutusData p, PlutusData julcContext, byte[] outputVerifier, String generated) {
+        var d = DESCRIPTIONS.computeIfAbsent(generated != null ? "generated:" + generated : contract, c -> {
             try {
-                return new ObjectMapper().readTree(java.nio.file.Files.readString(descriptionFile(c)));
+                return new ObjectMapper().readTree(generated != null ? generated : java.nio.file.Files.readString(descriptionFile(c)));
             } catch (IOException e) {
                 throw new java.io.UncheckedIOException(e);
             }

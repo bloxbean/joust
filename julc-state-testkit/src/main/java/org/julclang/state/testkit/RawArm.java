@@ -25,14 +25,22 @@ import java.util.List;
  *   {@code depositsOut}, {@code receives}: whether the arm reads the registry's send claims, the deposits its own input makes,
  *   the deposits into its continuing output;</li>
  *   <li>{@code ownRef} (a spend's out-ref) and {@code continuing} (the index of the output holding the instance token at the
- *   own address, -1 when none).</li>
+ *   own address, -1 when none);</li>
+ *   <li>{@code shared}, {@code into}: the description's policies (an owned call reading the instance's shared state; a
+ *   move, its destination at the redeemer's field 0), for D12 class 2's M3 positions.</li>
  * </ul>
  * {@link #NONE}: an arm with no read, governor or registry (nothing classifies on it).
  */
 public record RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
-                     boolean depositsOut, boolean receives, PlutusData ownRef, int continuing) {
+                     boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into) {
 
-    public static final RawArm NONE = new RawArm(null, List.of(), List.of(), null, false, false, false, null, -1);
+    public static final RawArm NONE = new RawArm(null, List.of(), List.of(), null, false, false, false, null, -1, false, false);
+
+    /** An arm with no M3 policy (shared, into). */
+    public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
+                  boolean depositsOut, boolean receives, PlutusData ownRef, int continuing) {
+        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, false, false);
+    }
 
     public RawArm {
         reads = java.util.Collections.unmodifiableList(new ArrayList<>(reads));
@@ -72,7 +80,7 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
             }
         }
         PlutusData ov = outputVerifier == null ? null : PlutusData.constr(1, PlutusData.bytes(outputVerifier));
-        if (call == null) return new RawArm(word, List.of(), List.of(), ov, false, false, false, ownRef, -1);
+        if (call == null) return new RawArm(word, List.of(), List.of(), ov, false, false, false, ownRef, -1, false, false);
         List<PlutusData> ins = ((ListData) info.fields().get(0)).items(), refs = ((ListData) info.fields().get(1)).items();
         // The own state: the own input's inline datum (a spend), for an authorizedBy naming a state field.
         PlutusData own = null;
@@ -104,8 +112,9 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
             if (Arrays.equals(scriptHash(o), ownHash) && holdsInstance(o, ownHash)) continuing = i;
         }
         JsonNode ret = call.path("returns");
+        JsonNode pol = call.path("policies");
         return new RawArm(word, reads, governors, ov, ret.path("sends").asBoolean(), ret.path("deposits").asBoolean(),
-                call.path("policies").path("receives").asBoolean(), ownRef, continuing);
+                pol.path("receives").asBoolean(), ownRef, continuing, pol.path("shared").asBoolean(), pol.path("into").asBoolean());
     }
 
     /** The index of the field titled {@code name} in the record a schema ({@code {"$ref": ...}}) names, or -1. */
@@ -128,20 +137,25 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
     }
 
     /** The script hash of a TxOut's payment credential, or null (a key, or malformed). */
-    static byte[] scriptHash(ConstrData txOut) {
+    public static byte[] scriptHash(ConstrData txOut) {
         if (!(txOut.fields().get(0) instanceof ConstrData a) || a.fields().isEmpty() || !(a.fields().get(0) instanceof ConstrData pc)
                 || !pc.constructorTag().equals(BigInteger.ONE) || pc.fields().size() != 1 || !(pc.fields().get(0) instanceof BytesData h)) return null;
         return h.value();
     }
 
-    static boolean holdsInstance(ConstrData txOut, byte[] policy) {
+    public static boolean holdsInstance(ConstrData txOut, byte[] policy) {
+        return instanceName(txOut, policy) != null;
+    }
+
+    /** The name of the instance token (32 bytes) of {@code policy} that a TxOut holds, or null. */
+    public static byte[] instanceName(ConstrData txOut, byte[] policy) {
         if (!(txOut.fields().get(1) instanceof MapData v)) return false;
         for (var p : v.entries()) {
             if (p.key() instanceof BytesData k && Arrays.equals(k.value(), policy) && p.value() instanceof MapData ts) {
-                for (var t : ts.entries()) if (t.key() instanceof BytesData n && n.value().length == 32) return true;
+                for (var t : ts.entries()) if (t.key() instanceof BytesData n && n.value().length == 32) return n.value();
             }
         }
-        return false;
+        return null;
     }
 
     /** The out-ref of the reference input at the instance's script address holding its token ({@code Constr 0 [policy, id]}). */
