@@ -94,10 +94,13 @@ class AikenLegFourWayTest {
         AikenLeg.tally().forEach((c, t) -> System.out.println("[aiken leg]   " + c + ": " + t[0] + " contexts, each on both validators ("
                 + t[1] + " accepted, " + t[2] + " refused; " + t[3] + " built out of ledger order, evaluated ordered), mismatches "
                 + AikenLeg.MISMATCHES.stream().filter(m -> m.startsWith(c + " ")).count()));
-        // #234 r10: the contexts the retargeting refuses, skipped and listed (never counted as equal).
-        int untranslated = AikenLeg.LEG_UNTRANSLATED.values().stream().mapToInt(List::size).sum();
-        System.out.println("[aiken leg] untranslated: " + untranslated + " contexts skipped (retarget refuses them)");
-        AikenLeg.LEG_UNTRANSLATED.forEach((c, l) -> l.forEach(x -> System.out.println("[aiken leg]   untranslated " + c + " " + x)));
+        // #234 r10, r11 (C180, C185): the contexts the retargeting refuses, skipped, each occurrence listed (never counted as
+        // equal), and gated: any not on the expected list (none at M1) fails, whatever the remaining coverage.
+        var skips = AikenLeg.LEG_UNTRANSLATED.all();
+        System.out.println("[aiken leg] untranslated: " + skips.size() + " contexts skipped (retarget refuses them)");
+        skips.forEach(x -> System.out.println("[aiken leg]   untranslated " + x));
+        assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(skips, AikenLeg.EXPECTED_UNTRANSLATED),
+                "contexts the leg could not compare (the retargeting refuses them)");
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
         assertEquals(List.of(), failures, "four-way tests with the Aiken leg on");
         assertTrue(s.getTestsSucceededCount() > 0, "no four-way test ran");
