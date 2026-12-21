@@ -53,8 +53,11 @@ public final class JscMain {
         return lowered(org.julclang.state.dsl.v2.JscV2.lower(source, fileName, id, modules, javaLibraries), fileName);
     }
 
-    /** {@link JscMain.Lowered} of the dsl's lowering (as {@link #lowerWithWarnings} returns it). */
-    static Lowered lowered(org.julclang.state.dsl.v2.JscV2.Lowered r, String fileName) {
+    /**
+     * {@link JscMain.Lowered} of the dsl's lowering (as {@link #lowerWithWarnings} returns it); public for the toolchain's
+     * Aiken phase, which lowers with {@code JscV2.lowerAiken} (ADR-0026 D6).
+     */
+    public static Lowered lowered(org.julclang.state.dsl.v2.JscV2.Lowered r, String fileName) {
         return new Lowered(r.java(), r.diagnostics().stream().map(w -> new Warning(w.line(), w.col(), w.code(), w.message())).toList(),
                 fileName, r.sourceMapJson(), r.abiJson(), r.irJson(), r.libraries());
     }
@@ -331,13 +334,25 @@ public final class JscMain {
                     + ": commit it beside the .jsc file");
             return null;
         }
-        if (!exists) {
-            return name + ":1:1: error[JSC0003]: no ABI manifest " + committed.getFileName() + " beside this file: the encoding of its datum"
+        return abiRefusal(old, abi, name, committed.getFileName().toString());
+    }
+
+    /**
+     * The ABI gate's refusal without the files (ADR-0018 D12), shared by generateJsc and the JVM toolchain
+     * ({@code AikenToolchain.build}, review C14 on #242): null when {@code committed} (the committed manifest's text, null
+     * when there is none) equals {@code abi}, the manifest the lowering computes; else the JSC0003 (none committed) or
+     * JSC0002 (different) diagnostic for the file {@code name}, naming the manifest {@code manifestName}.
+     */
+    public static String abiRefusal(String committed, String abi, String name, String manifestName) {
+        if (abi.equals(committed)) return null;
+        String file = manifestName.substring(manifestName.lastIndexOf('/') + 1);
+        if (committed == null) {
+            return name + ":1:1: error[JSC0003]: no ABI manifest " + file + " beside this file: the encoding of its datum"
                     + " and redeemers must be committed; create it with the acceptJscAbi task (npm: joust build --accept-abi), review it"
                     + " and commit it";
         }
-        return name + ":1:1: error[JSC0002]: the ABI manifest " + committed.getFileName() + " differs from the committed one at "
-                + firstDifference(old, abi) + ": a datum or redeemer encoding changed, which strands deployed instances; if the change"
+        return name + ":1:1: error[JSC0002]: the ABI manifest " + file + " differs from the committed one at "
+                + firstDifference(committed, abi) + ": a datum or redeemer encoding changed, which strands deployed instances; if the change"
                 + " is intended, accept it with the acceptJscAbi task (npm: joust build --accept-abi) and commit the new manifest";
     }
 

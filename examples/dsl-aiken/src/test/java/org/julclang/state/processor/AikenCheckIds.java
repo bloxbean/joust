@@ -37,7 +37,7 @@ public final class AikenCheckIds {
      * identifier by its traced name.
      */
     public record Generated(String name, String source, Map<String, List<String>> emitted, String traced,
-                            Map<String, Map<String, String>> idByTrace) {
+                            Map<String, Map<String, String>> idByTrace, Map<String, Map<String, Set<String>>> idsByTrace) {
 
         /**
          * The identifier ({@code arm id}, e.g. {@code spend:Close allocated:in+received}) of the check JuLC traces as
@@ -135,12 +135,21 @@ public final class AikenCheckIds {
             var o = AikenValidatorGenerator.generate(ir, b, false);
             var traced = AikenValidatorGenerator.generate(ir, b, true);
             var byTrace = new LinkedHashMap<String, Map<String, String>>();
+            // Every identifier a trace name stands for (a JuLC local may cover several checks): the mutation test pairs
+            // each traced conjunct with its identifier by position, and checks the pairing against this.
+            var allByTrace = new LinkedHashMap<String, Map<String, Set<String>>>();
             ValidatorGenerator.recorded(ir).forEach((arm, checks) -> {
                 var m = new LinkedHashMap<String, String>();
-                for (var ch : checks) if (ch.trace() != null) m.put(ch.trace(), ch.id());
+                var all = new LinkedHashMap<String, Set<String>>();
+                for (var ch : checks) {
+                    if (ch.trace() == null) continue;
+                    m.put(ch.trace(), ch.id());
+                    all.computeIfAbsent(ch.trace(), t -> new java.util.LinkedHashSet<>()).add(ch.id());
+                }
                 byTrace.put(arm, m);
+                allByTrace.put(arm, all);
             });
-            out.put(name, new Generated(o.name(), o.source(), o.emitted(), traced.source(), byTrace));
+            out.put(name, new Generated(o.name(), o.source(), o.emitted(), traced.source(), byTrace, allByTrace));
         });
         return out;
     }
