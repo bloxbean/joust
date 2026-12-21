@@ -1,6 +1,6 @@
 # ADR-0026: An optional Aiken on-chain backend for `.jsc` contracts
 
-**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r28, see the revision history).
+**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r29, see the revision history).
 **Date:** 2026-12-20
 **Requested by:** the maintainer (2026-12-20): "an adapter for Aiken, so instead of the JuLC validator, the Aiken
 validator will be generated", as an **optional** adapter, for `.jsc` contracts (option (b) of the discussion: `.jsc`
@@ -472,6 +472,10 @@ apart, the check stayed and the cost was measured.
 
 Provisional entries are outside the sentences "pinned by raw-data probes" and "pinned by a test that asserts the
 direction" until the M3 review confirms them (r5).
+*(r29)* The M3 review has confirmed all seven entries marked **(M3, provisional)**, none withdrawn (Fable's final pass on
+#244 at a8df6202). The mark is kept below for history and now reads as confirmed. One class-4 sub-position, the script
+info's index (Publishing/Proposing field 0) when it is not an Int, still needs a test pin (#263). Only the handlers
+Aiken builds decode that index; the fallback branches do not read it, so they accept where JuLC accepts.
 
 **Equal on any data: how the Aiken validator reads.** I2 forbids the Aiken validator to accept what JuLC refuses, on
 any data, not only on contexts the ledger produces. The reviews found that the Aiken stdlib's reading habits break
@@ -501,7 +505,9 @@ after the match:
   (`insertCoin` beyond 2^127) fails at the same point with the same trace.
 - **Certificates (M3, provisional)** are read through JOUST's own `joust/ledger.TxCert`, with `Option<Lovelace>` deposit and refund,
   never through the stdlib's `Certificate` (F31). The vendored stdlib v3.0.0 has no other `Never`
-  field; the other governance types are to be checked against the ledger by the M3 review.
+  field. *(r29)* The other governance types were checked against the ledger by the M3 review: every ledger-shaped
+  value decodes (all 11 `TxCert` constructors, all 7 governance actions including a committee update's quorum, and the
+  `Voter`, `Vote` and `GovernanceActionId` forms), with negative controls.
 
 **Params and read states are checked at entry.** A transition checks every read state, and every params field the
 method reads, once at entry with the memo decoders; the body then reads and copies the **original** data, as JuLC
@@ -918,3 +924,6 @@ original, check by check, in the PR that ports it.
 - **r28** (2026-12-22; from #262): M4's exit lists the final refusals with their numbers: `java:` imports, `expMod`,
   the measured size and shape limits of the pinned compiler, and the `org`/mark-prefix name; every other build JuLC
   accepts builds on Aiken (the name-collision, same-simple-name and init-only cases are built, not refused).
+- **r29** (2026-12-22; Fable's final pass on #244): the seven M3 provisional D12 entries are confirmed, none
+  withdrawn; the governance-type check is recorded; the unpinned class-4 index sub-position is noted (#263), along with
+  the fallback branches that do not decode it.
