@@ -9,6 +9,7 @@ import org.julclang.state.dsl.v2.JavaLibraries;
 import org.julclang.state.dsl.v2.JscModules;
 import org.julclang.state.dsl.v2.JscV2;
 import org.julclang.state.processor.AikenContracts;
+import org.julclang.state.processor.ContractKey;
 import org.julclang.state.processor.JoustGenerators;
 
 import javax.lang.model.element.TypeElement;
@@ -207,6 +208,19 @@ public final class AikenToolchain {
     }
 
     /**
+     * Phase one for the npm build (ADR-0026 D11 r24, through {@link AikenEngine}): the committed ABI manifests are checked
+     * by the npm build itself, before anything is written ({@code joust build}'s abiGate, the same gate as for its JuLC
+     * builds, which {@code --accept-abi} answers), so none is given here and {@code .abi.json} entries are refused.
+     */
+    static Built buildForNpm(Map<String, String> files, Map<String, String> options, Map<String, String> javaLibrarySources,
+                             Map<String, String> packages) {
+        if (files.keySet().stream().anyMatch(n -> n.endsWith(".abi.json"))) {
+            throw new IllegalArgumentException("the npm build checks its ABI manifests itself (abiGate): give none to phase one");
+        }
+        return build(files, options, javaLibrarySources, packages, false);
+    }
+
+    /**
      * Phase one without the committed-ABI check, for generated programs that have no committed manifest (the five-way
      * fuzzer's {@code JscGen} programs): generation only, never a build to deploy. {@code .abi.json} entries are refused.
      */
@@ -236,7 +250,7 @@ public final class AikenToolchain {
         // (its pending entry removed): every runtime refuses it until attachScripts writes the final one.
         var contracts = new ArrayList<Toolchain.Contract>();
         for (Toolchain.Contract c : r.contracts()) {
-            String fq = c.packageName().isEmpty() ? c.name() : c.packageName() + "." + c.name();
+            String fq = ContractKey.of(c.packageName(), c.name());
             if (!aiken.prepared.containsKey(fq)) {
                 contracts.add(c);
                 continue;
@@ -386,6 +400,25 @@ public final class AikenToolchain {
         }
     }
 
+    /**
+     * The caller's step between the phases when the caller ran the pinned compiler itself (ADR-0026 D11 r24: the npm build,
+     * through {@link AikenEngine}): {@code built}'s compilation from what the caller reports ({@link AikenContracts#compiled},
+     * the checks the JVM's {@link #compile} runs, on the files the caller read back), bound to this very {@code built}.
+     * Package-private: the only caller is {@link AikenEngine}, which keeps each {@link Built} behind a single-use handle.
+     * Throws {@link AikenException} (JSC1403, JSC1404).
+     */
+    static Compiled compiled(Built built, AikenContracts.CompilerRun run) {
+        if (!built.ok() || built.project == null || built.pending().isEmpty()) {
+            throw new IllegalArgumentException("phase one did not build an Aiken project: " + built.result().diagnostics());
+        }
+        return new Compiled(built, AikenContracts.compiled(built.project, built.traceLevel(), run));
+    }
+
+    /** Phase one's result refused with {@code e} (its code), nothing attached: for a caller's compile that failed. */
+    static Attached refused(Built built, AikenException e) {
+        return refused(built, e.getMessage(), e.code());
+    }
+
     /** A new, empty directory, owner-only where the file system has POSIX permissions: under {@code parent}, or the system's. */
     private static Path staging(Path parent) {
         try {
@@ -418,7 +451,7 @@ public final class AikenToolchain {
      * nothing is attached.
      */
     public static Attached attachScripts(Built built, Compiled compiled) {
-        return attachScripts(built, compiled, fqcn -> null);
+        return attachScripts(built, compiled, (fqcn, stage) -> null);
     }
 
     /**
@@ -426,6 +459,25 @@ public final class AikenToolchain {
      * refusal to raise once its script is attached (in place of the final description), or null.
      */
     static Attached attachScripts(Built built, Compiled compiled, Function<String, AikenException> fault) {
+        return attachScripts(built, compiled, (fqcn, stage) -> stage.equals("description") ? fault.apply(fqcn) : null);
+    }
+
+    /** What each stage of one contract's attachment does, as a failure names it. */
+    private static final Map<String, String> STAGES = Map.of("attach", "attach the script of", "pin", "pin the script of",
+            "description", "describe", "manifest", "write the transition manifest of");
+
+    /** Throws what {@code fault} gives for {@code fqcn} at {@code stage} (tests only), if anything. */
+    private static void fault(BiFunction<String, String, RuntimeException> fault, String fqcn, String stage) {
+        RuntimeException e = fault.apply(fqcn, stage);
+        if (e != null) throw e;
+    }
+
+    /**
+     * {@link #attachScripts(Built, Compiled)}, with {@code fault} (tests only: issue #250 V402) giving, per contract and stage
+     * ({@code attach}, {@code pin}, {@code description}, {@code manifest}), an exception to raise at the start of that
+     * stage, or null.
+     */
+    static Attached attachScripts(Built built, Compiled compiled, BiFunction<String, String, RuntimeException> fault) {
         Toolchain.Result r = built.result();
         if (!r.ok() || built.pending().isEmpty()) return new Attached(r);
         String mismatch = null;
@@ -450,44 +502,48 @@ public final class AikenToolchain {
         var resources = new TreeMap<String, String>();
         var sources = new TreeMap<String, String>();
         for (Toolchain.Contract c : r.contracts()) {
-            Pending p = byFqcn.get(c.packageName().isEmpty() ? c.name() : c.packageName() + "." + c.name());
+            Pending p = byFqcn.get(ContractKey.of(c.packageName(), c.name()));
             if (p == null) {
                 contracts.add(c);
                 continue;
             }
+            // Issue #250 V402: any failure of this contract's attachment (AikenContracts.attach, ScriptHandOff.of inside it, the
+            // pin, the final description, the manifest writer) is a JSC1404 diagnostic, never an exception out of phase two,
+            // as the processor's AikenBackend reports it; and with any error nothing is handed off (below).
+            String stage = "attach";
             AikenContracts.Attached a;
+            String pinPath, pinSource, description, manifest;
             try {
+                fault(fault, p.fqcn(), stage);
                 a = AikenContracts.attach(p.prepared(), compiled.compilation);
+                stage = "pin";
+                fault(fault, p.fqcn(), stage);
+                pinPath = a.pinClass().replace('.', '/') + ".java";
+                pinSource = a.pinSource();
+                // The description names the script's hash (#230 final pass D38), as the processor writes it: the same shared step.
+                stage = "description";
+                fault(fault, p.fqcn(), stage);
+                description = AikenContracts.description(p.prepared(), a);
+                stage = "manifest";
+                fault(fault, p.fqcn(), stage);
+                manifest = p.manifest().apply(a.handOff().cborHex(), description);
             } catch (AikenException e) {
                 diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, e.getMessage(), p.jscFile(), 1, 1, "aiken", e.code()));
                 contracts.add(c);
                 continue;
-            }
-            try {
-                sources.put(a.pinClass().replace('.', '/') + ".java", a.pinSource());
-            } catch (IllegalStateException e) {
-                diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, e.getMessage(), p.jscFile(), 1, 1, "aiken", AikenException.BUILD));
-                contracts.add(c);
-                continue;
-            }
-            // The description names the script's hash (#230 final pass D38), as the processor writes it: the same shared step.
-            String description;
-            try {
-                AikenException injected = fault.apply(p.fqcn());
-                if (injected != null) throw injected;
-                description = AikenContracts.description(p.prepared(), a);
             } catch (RuntimeException e) {
-                diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, "JOUST could not describe " + c.name() + ": "
-                        + e.getMessage(), p.jscFile(), 1, 1, "aiken", AikenException.BUILD));
+                diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, "error[" + AikenException.BUILD + "]: JOUST could not "
+                        + STAGES.get(stage) + " " + c.name() + ": " + e, p.jscFile(), 1, 1, "aiken", AikenException.BUILD));
                 contracts.add(c);
                 continue;
             }
+            sources.put(pinPath, pinSource);
             resources.putAll(a.resources());
             String cborHex = a.handOff().cborHex();
             int size = a.handOff().sizeBytes();
             contracts.add(new Toolchain.Contract(c.name(), c.packageName(), c.validatorName(), c.validatorSource(), cborHex,
                     a.handOff().parameterized() ? "" : a.handOff().scriptHash(), size, description, c.transitionsSource(),
-                    c.transitions(), p.manifest().apply(cborHex, description)));
+                    c.transitions(), manifest));
             Toolchain.Diagnostic warning = sizeWarning(c.name(), size, p.jscFile());
             if (warning != null) diagnostics.add(warning);
         }
@@ -537,6 +593,8 @@ public final class AikenToolchain {
         final Map<String, JscV2.AikenLowered> lowered = new HashMap<>();
         final Map<String, String> files = new HashMap<>();
         final Map<String, AikenContracts.Prepared> prepared = new LinkedHashMap<>();
+        /** By contract fqcn: the SHA-256 its @OnchainBinding carries, recorded once the binding is verified against it. */
+        final Map<String, String> verifiedMarks = new HashMap<>();
         final Map<String, BiFunction<String, String, String>> manifests = new HashMap<>();
         final Map<String, String> validatorNames = new HashMap<>();
         final List<Toolchain.Diagnostic> diagnostics = new ArrayList<>();
@@ -586,6 +644,7 @@ public final class AikenToolchain {
                     return Optional.empty();
                 }
                 prepared.put(fqcn, p.get());
+                verifiedMarks.put(fqcn, verified.sha256());
                 return Optional.of(p.get().generated());
             } catch (AikenException e) {
                 diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, e.getMessage(), files.get(fqcn), 1, 1, "aiken", e.code()));
@@ -595,17 +654,45 @@ public final class AikenToolchain {
 
         @Override
         public boolean julcValidator(JoustGenerators.Generated g) {
-            return !prepared.containsKey(g.packageName() + "." + g.contractName());
+            return !prepared.containsKey(ContractKey.of(g.packageName(), g.contractName()));
         }
 
         @Override
         public void pending(JoustGenerators.Generated g, BiFunction<String, String, String> manifest) {
-            manifests.put(g.packageName() + "." + g.contractName(), manifest);
+            manifests.put(ContractKey.of(g.packageName(), g.contractName()), manifest);
         }
 
         @Override
         public boolean buildsMarked() {
             return true;   // its generate refuses a marked contract that is not verified (AikenContracts.verifyBinding)
+        }
+
+        /**
+         * #254 C140: JuLC admits no annotation of JOUST's but {@code @StateContract} (JULC0085), so a contract's transition
+         * programs, which JuLC compiles from its generated Java, would not compile with the mark on it. For that compile only,
+         * a contract whose binding this build verified (above) is given with its mark, exactly the line the lowering wrote
+         * ({@code JscV2.marked}) with the verified SHA-256, replaced by an empty line (line numbers kept). Anything else is
+         * left as it is, and a verified contract whose source does not hold that line exactly once is refused.
+         */
+        @Override
+        public boolean requiresPrograms() {
+            return true;   // #242 r8 C161: every contract of an Aiken build, Java ones included
+        }
+
+        @Override
+        public String transitionSource(String fqcn, String text) {
+            String sha = verifiedMarks.get(fqcn);
+            if (sha == null) return text;
+            // #242 r8 C162: one complete line: the annotation exactly once in the text, starting a line and ending it.
+            String mark = "@" + JscV2.ONCHAIN_BINDING + "(backend = \"aiken\", sha256 = \"" + sha + "\")";
+            int at = text.indexOf(mark);
+            int end = at + mark.length();
+            if (at < 0 || text.indexOf(mark, at + 1) >= 0 || (at > 0 && text.charAt(at - 1) != '\n')
+                    || end >= text.length() || text.charAt(end) != '\n') {
+                throw new IllegalStateException("the generated Java of " + fqcn + " does not carry its verified @OnchainBinding exactly once,"
+                        + " as a line of its own");
+            }
+            return text.substring(0, at) + text.substring(end);
         }
     }
 }

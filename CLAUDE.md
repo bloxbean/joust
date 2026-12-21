@@ -296,6 +296,37 @@ annotation catalogue is `docs/research/annotation-catalog.md`.
   `JoustAikenScriptTest`. `fixtures/aiken/m1.json` pins the hashes at `silent` and `compact`
   (`AikenHashFixtureTest`; `-Djoust.aiken.writeFixtures=true` rewrites both levels from one silent run). An action's harness Ctx balance is the funds (input minus min-ADA);
   a destroy's is the whole input.
+- ADR-0026 D11 (npm, M4a): `"onchain": "aiken"` in joust.config.json; `joust build` runs the Node-only image
+  `joust-toolchain-aiken` (`toolchainAikenWasm`, package `@julclang/joust-aiken`, which must match joust's version) and the real
+  binary at `@aiken-lang/aiken/node_modules/.bin_real/aiken` (never the launcher; else a binary on PATH) in one worker message:
+  phase one, compile (`js/joust/src/aiken.js`), `aikenAttach` (single-use handle; `ProjectChecks` on byte maps, shared with
+  the JVM). The base Web Image stays Aiken-free; `checkWasmUnreachable` covers both lists (`AikenCompiler` is type-only in
+  the Aiken image, through `AikenCompiler$TraceLevel`). The Aiken image needs reflection metadata for every record
+  `AikenValidatorGenerator.classify` walks. `joust playground` refuses aiken projects (Q5). `joust dev` and `vite build`
+  check each Aiken description against its script (`pairing.js`, #248). Contract keys: `ContractKey.of` (empty package).
+  Reference: `docs/reference/aiken-backend.md`. Tests: `AikenEngineTest`, `toolchainAikenWasmTest`, `js/joust/test/aiken*.test.js`.
+  The project's `aiken.toml` version is `0.0.0+<tree hash>` (`AikenProject.version`): the blueprint's `preamble.version`
+  binds it to its project (#254 C141, C161). Each Aiken build gets an engine host of its own, which leads a process group
+  that every compiler process inherits; `toolchain.js` kills the whole group when the build settles, on exit or a signal
+  (C154, C164), and runs builds sharing a project parent (keyed by `outputKey`) one at a time (pruning, C180, C186). There is no pty rerun (C155).
+  `checkOutputs` (`pairing.js`) checks the output snapshot:
+  - no two files under one portable name; readers use `outputName` (C172);
+  - flat artifacts including the regenerated clients, with no orphans;
+  - the manifest by the runtime's rules (`manifest.js` mirrors `ProgramManifest`; `manifest.test.js` compares the
+    engine's messages), required when there are programs (C174);
+  - the lock, complete (C175);
+  - the active deployment record: its network, digest and policy each checked (C144, C158–C160, C173).
+  Pages read outputs only from that snapshot. Vite resolves imports of `out/` to `\0joust:out/` modules, and
+  `fs.deny` covers `out/` (C156). A build shares one snapshot promise (C166). Under `joust dev` the registry
+  (`dev.js` `DEV_SNAPSHOTS`: `{ current, listeners }`) tells the plugin of each activation, which drops the modules and
+  reloads the page; every snapshot module (clients and JSON, made and stamped at load from one snapshot; a JSON output's id
+  ends in `.module.js` so Vite's JSON plugin skips it, C185) and the network module carry their generation (`virtual:joust/generation`; `network.json?generation=` answers 409 for another)
+  (C167, C177). Registry keys, `server.fs.deny` and the publicDir check: `snapshot.js` `outputKey` (real path of the
+  nearest existing ancestor, C179, C187). Vite on its
+  own checks the network's deployment and builds the network module from that snapshot (engine at `/@joust/engine/`)
+  (C171, C178).
+  `aikenAttach` takes JSON text (C162). Flat-name rule: `artifacts.js` `FLAT_NAME` (C163). Out of scope (trusted project
+  files): links into `out/`, asset URLs into it, hand-made `generated/` files, Windows Job Objects (the reference lists them).
 - **Never use `byte[].equals` or `==` in shared code.** On-chain it compares bytes; on the JVM it compares references.
   Use `ByteStringLib.equals`. The processor should lint for this.
 - Decode Plutus data CBOR with `org.julclang.state.runtime.PlutusBytes` (iterative, reads the original bytes, keeps

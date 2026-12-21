@@ -32,6 +32,47 @@ for (const entries of [pair, [...pair].reverse()]) {
   }
 }
 
+// ADR-0026 Q5, issue #250 V400: the engine builds validators with JuLC only. With joust.onchain=aiken it refuses with
+// JSC1401 and returns no contract; Java marked @OnchainBinding (lowered for the Aiken backend) is refused with JSC1405,
+// by default and under joust.onchain=julc, and is never compiled with JuLC.
+{
+  const counter = readFileSync(new URL('../../../../js/create-joust/template/contracts/app/Counter.java', import.meta.url), 'utf8');
+  const jsc = readFileSync(new URL('../../../../js/create-joust/variants/jsc/contracts/app/Counter.jsc', import.meta.url), 'utf8');
+  const refused = (label, r, code, fragment) => {
+    const d = r.diagnostics.find((x) => x.code === code && x.severity === 'error');
+    const scripts = (r.contracts ?? []).filter((c) => c.scriptCborHex);
+    if (r.ok || !d || (fragment && !d.message.includes(fragment)) || scripts.length) {
+      console.log(`FAIL ${label}: expected ${code}${fragment ? ` naming "${fragment}"` : ''} and no script: `
+        + JSON.stringify({ ok: r.ok, diagnostics: r.diagnostics, scripts: scripts.map((c) => c.name) }).slice(0, 1500));
+      failures++;
+    } else {
+      console.log(`refused ${label}: ${code}`);
+    }
+  };
+  for (const files of [{ 'app/Counter.java': counter }, { 'app/Counter.jsc': jsc }]) {
+    const r = engine.joust.build({ files, options: { 'joust.onchain': 'aiken' }, javaLibraries: {} });
+    refused(`joust.onchain=aiken (${Object.keys(files)[0]})`, r, 'JSC1401', 'never in a page or the Wasm engine');
+    if ((r.contracts ?? []).length) {
+      console.log(`FAIL joust.onchain=aiken returned contracts: ${r.contracts.map((c) => c.name)}`);
+      failures++;
+    }
+  }
+  refused('joust.onchain=other', engine.joust.build({ files: { 'app/Counter.java': counter }, options: { 'joust.onchain': 'plutarch' },
+    javaLibraries: {} }), 'JSC1401', 'the on-chain backend is julc or aiken');
+  const marked = counter.replace('@StateContract(', `@org.julclang.state.api.OnchainBinding(backend = "aiken", sha256 = "${'0'.repeat(64)}")\n@StateContract(`);
+  if (marked === counter) throw new Error('the template Counter.java has no @StateContract( to mark');
+  for (const options of [{}, { 'joust.onchain': 'julc' }]) {
+    refused(`@OnchainBinding Java, options ${JSON.stringify(options)}`,
+      engine.joust.build({ files: { 'app/Counter.java': marked }, options, javaLibraries: {} }), 'JSC1405', 'is annotated @OnchainBinding');
+  }
+  // The same Java unmarked builds (the baseline: the refusal is the mark's).
+  const plain = engine.joust.build({ files: { 'app/Counter.java': counter }, options: {}, javaLibraries: {} });
+  if (!plain.ok || !plain.contracts[0]?.scriptCborHex) {
+    console.log(`FAIL the unmarked template Counter.java: ${JSON.stringify(plain.diagnostics).slice(0, 800)}`);
+    failures++;
+  }
+}
+
 for (const m of modules) {
   const files = {};
   for (const dir of ['src/main/java', 'src/main/jsc']) {

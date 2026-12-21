@@ -159,6 +159,23 @@ public final class Toolchain {
         default boolean buildsMarked() {
             return false;
         }
+
+        /**
+         * The source of the project's library {@code fqcn} given to JuLC's transition-program compile, and to it only (#254
+         * C140): the Aiken backend gives a contract it verified without its {@code @OnchainBinding}, which JuLC does not
+         * admit. Throws when it cannot.
+         */
+        default String transitionSource(String fqcn, String text) {
+            return text;
+        }
+
+        /**
+         * Whether a transition program that does not compile fails the build (#254 C140, #242 r8 C161): under the Aiken
+         * backend, for every contract of the build (its runtime runs them, D2/D3); JuLC builds warn.
+         */
+        default boolean requiresPrograms() {
+            return false;
+        }
     }
 
     /**
@@ -277,11 +294,14 @@ public final class Toolchain {
                         Map<String, String> packages, java.util.function.Consumer<CompilerOptions> compilerOptionsChange) {
         String onchain = options.getOrDefault(ONCHAIN, "julc");
         if (!onchain.equals("julc")) {
-            // ADR-0026 D6, Q5: the Aiken backend's two phases run on the JVM only (AikenToolchain), never in the engine.
+            // ADR-0026 D6, D11, Q5: the Aiken backend's two phases run on the JVM (AikenToolchain) or in the Node-only Aiken
+            // engine with `joust build` (#254 V706), never in this engine or a page.
             return new Result(false, List.of(), List.of(new Diagnostic(Severity.ERROR, ONCHAIN + "=" + onchain + ": this build compiles"
                     + " validators with JuLC only; " + (onchain.equals("aiken") ? "the Aiken backend builds on the JVM, with the pinned"
-                    + " Aiken compiler (AikenToolchain.build, then AikenToolchain.attachScripts; ADR-0026 D6), and never in a page or"
-                    + " the Wasm engine (no Aiken compiler there, Q5)" : "the on-chain backend is julc or aiken"), null, -1, -1, "toolchain", "JSC1401")));
+                    + " Aiken compiler (AikenToolchain.build, then AikenToolchain.attachScripts; ADR-0026 D6), or with `joust build` in an"
+                    + " npm project whose joust.config.json says \"onchain\": \"aiken\" (the Node-only engine @julclang/joust-aiken and"
+                    + " the compiler, D11), and never in a page or the Wasm engine (no Aiken compiler there, Q5)"
+                    : "the on-chain backend is julc or aiken"), null, -1, -1, "toolchain", "JSC1401")));
         }
         return build(files, options, javaLibrarySources, packages, compilerOptionsChange, JULC);
     }
@@ -826,6 +846,25 @@ public final class Toolchain {
             if (l != null) libraryPool.put(l.fqcn(), l);
         }
         libraryPool.putAll(project);
+        // #254 C140: the transition programs' pool, with each project source as the backend gives it to that compile (the
+        // Aiken backend: a verified contract without its mark). The validators and plain validators keep libraryPool.
+        Map<String, LibrarySource> transitionPool = new LinkedHashMap<>(libraryPool);
+        // #242 r8 C160: the sources given to JuLC in another form; the manifests hash them as written.
+        Map<String, LibrarySource> asWritten = new LinkedHashMap<>();
+        for (var e : project.entrySet()) {
+            String text;
+            try {
+                text = onchain.transitionSource(e.getKey(), e.getValue().source());
+            } catch (RuntimeException ex) {
+                diagnostics.add(new Diagnostic(Severity.ERROR, "JOUST could not prepare the transition programs of " + e.getKey() + ": "
+                        + ex.getMessage(), e.getKey(), -1, "joust"));
+                return new Result(false, List.of(), diagnostics);
+            }
+            if (!text.equals(e.getValue().source())) {
+                transitionPool.put(e.getKey(), LibrarySourceResolver.librarySource(text));
+                asWritten.put(e.getKey(), e.getValue());
+            }
+        }
         var compilerOptions = OptimizationConfiguration.apply(new CompilerOptions().setTarget(CompilerTarget.PLUTUS_V3_PV11),
                 OptimizationLevel.DEFAULT_PROFILE_ID, null);
         compilerOptions.setJarLibrarySources(LibrarySourceResolver.jarSourceTexts(libraryPool, classpathLibraries));
@@ -843,7 +882,7 @@ public final class Toolchain {
             var substituted = new ArrayList<String>();
             if (g.transitions() != null) {
                 transitionsSource = g.transitions().source();
-                libs = discovery(LibrarySourceResolver.resolveLibrarySources(transitionsSource, libraryPool), substituted);
+                libs = discovery(LibrarySourceResolver.resolveLibrarySources(transitionsSource, transitionPool), substituted);
                 var offList = substituted.stream().filter(f -> !Manifests.SUBSTITUTABLE.contains(f)).toList();
                 if (!offList.isEmpty()) {
                     // ADR-0020 D8: only the allowlisted variants may replace a library in the programs.
@@ -852,25 +891,33 @@ public final class Toolchain {
                             + " may be substituted", g.contractName(), -1, "joust"));
                     continue;
                 }
+                // #254 C140, #242 r8 C161: under the Aiken backend a transition that does not compile is an error, for
+                // every contract of the build, hand-written Java included (the runtime runs the programs, D2/D3: an empty
+                // map would only fail later, at the first call); JuLC's builds keep their warning.
+                Severity missing = onchain.requiresPrograms() ? Severity.ERROR : Severity.WARNING;
                 for (String m : g.transitions().methods()) {
                     try {
                         var tr = compiler.compileMethod(transitionsSource, m, sources(libs));
                         if (tr.hasErrors()) {
-                            tr.diagnostics().forEach(d -> diagnostics.add(new Diagnostic(Severity.WARNING,
+                            tr.diagnostics().forEach(d -> diagnostics.add(new Diagnostic(missing,
                                     "transition " + m + " not compiled: " + d, g.contractName(), -1, "julc")));
                         } else {
                             transitions.put(m, JulcScriptAdapter.fromProgram(tr.program()).getCborHex());
                         }
                     } catch (RuntimeException e) {
-                        diagnostics.add(new Diagnostic(Severity.WARNING, "transition " + m + " not compiled: " + e.getMessage(),
+                        diagnostics.add(new Diagnostic(missing, "transition " + m + " not compiled: " + e.getMessage(),
                                 g.contractName(), -1, "julc"));
                     }
                 }
             }
+            // #242 r8 C160: the manifest names each library as written (a verified contract with its mark), never the form
+            // only JuLC's compile was given; a discovery variant stays as substituted.
+            List<LibrarySource> manifestLibs = libs.stream()
+                    .map(l -> substituted.contains(l.fqcn()) ? l : asWritten.getOrDefault(l.fqcn(), l)).toList();
             if (!julc) {
                 // ADR-0026 D6, phase one: everything but the script, which AikenToolchain.attachScripts attaches, writing the
                 // manifest over it then.
-                var programLibs = libs;
+                var programLibs = manifestLibs;
                 var programTransitions = Map.copyOf(transitions);
                 onchain.pending(g, (script, description) -> g.transitions() == null ? null : Manifests.write(g.packageName() + "."
                         + g.contractName(), script, description, programLibs, substituted, programTransitions, g.transitions().args(),
@@ -882,7 +929,7 @@ public final class Toolchain {
             var program = result.program();
             String scriptCborHex = JulcScriptAdapter.fromProgram(program).getCborHex();
             String manifest = g.transitions() == null ? null : Manifests.write(g.packageName() + "." + g.contractName(),
-                    scriptCborHex, g.descriptionJson(), libs, substituted, transitions, g.transitions().args(), compilerOptions);
+                    scriptCborHex, g.descriptionJson(), manifestLibs, substituted, transitions, g.transitions().args(), compilerOptions);
             contracts.add(new Contract(g.contractName(), g.packageName(), g.validatorName(), g.validatorSource(),
                     scriptCborHex, result.isParameterized() ? "" : JulcScriptAdapter.scriptHash(program),
                     result.scriptSizeBytes(), g.descriptionJson(), transitionsSource, transitions, manifest));

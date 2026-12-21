@@ -11,7 +11,7 @@ export const MAX_DEPTH = 1000;
 // character, or a lone quote (an unterminated string, refused at once: retrying the string alternative at every later
 // quote would be quadratic). No token array is kept.
 const TOKEN = /"(?:[^"\\]|\\.)*"\s*:?|[{}\[\]]|"/g;
-function scan(text) {
+export function scan(text) {
   const stack = [];
   TOKEN.lastIndex = 0;
   for (let m; (m = TOKEN.exec(text)) !== null; ) {
