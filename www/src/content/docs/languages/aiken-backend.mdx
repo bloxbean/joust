@@ -120,28 +120,19 @@ step by step, and lists every check made around the compiler.
 
 ## What it builds
 
-Today the backend builds single-instance `.jsc` contracts: state, `init`, actions, destroys and views; the
-`payable`, `open`, `only`, `after` and `before` modifiers; `require`; `pay`; the `Ctx` facts `caller`, `received`,
-`balance`, `validFrom` and `validTo`; the contract options `minAda`, `maxDatumBytes` and `maxValidityMs`; records,
-enums, options and lists; and, of the standard library, `std/bytes`, `std/math` (except `expMod`), `std/crypto`,
-`std/time` and `std/list`.
+The backend builds every `.jsc` feature, with two exceptions listed below:
 
-These are refused with `JSC1400` for now. The list gives the main items; the message is authoritative, and it names
-the milestone that adds each one.
+- single instances, params, invariants, events and the effects (`send`, `mint`, `burn`, `accept`, deposits);
+- inline `Map`s and `BigMap`s (a `BigMap` is checked against the shared map verifier, as under JuLC);
+- owned and keyed objects, batched actions, migrations, and the withdraw, certify, vote and propose handlers;
+- every modifier;
+- `.jsc` libraries and imported contracts. A library's code is written into each contract that imports it;
+- the whole standard library except `std/math`'s `expMod`.
 
-- the standard library's `std/bits`, `std/value`, `std/address` and `std/certs`, and every module not named above;
-- other transaction facts, and `funds.*`;
-- the contract option `stakeSelf`;
-- params (`Config`), invariants, events and `emit`;
-- `send`, `mint`, `burn`, `accept` and deposits;
-- inline `Map`s, `BigMap`s and ledger types;
-- owned and keyed objects;
-- the modifiers `quorum`, `authorized`, `receives`, `batched`, `admits`, `migrates` and `retire`;
-- `reads` and other contracts' types or instances, and `init migrate`;
-- withdraw, certify, vote and propose handlers;
-- importing a `.jsc` library or another contract.
+Every contract in examples/dsl builds with it except Guarded (a `java:` import) and StdMath (`expMod`). ADR-0026 §8
+lists the milestones that added each feature.
 
-Some things will not be supported:
+Two things are not supported:
 
 - **`java:` imports** (`JSC1402`). A Java body has no Aiken twin.
 - **`std/math`'s `expMod`.** Aiken v1.1.23 has no builtin for it. A loop would cost one step per exponent bit, so a

@@ -29,6 +29,21 @@ The build record is `META-INF/joust/onchain/<package>.<Contract>.json` (`BuildRe
  "supportLibrary": {"joustVersion": "…", "treeHash": "…"}, "traceLevel": "compact", "scriptHash": "…"}
 ```
 
+A contract that imports `.jsc` libraries (M4) also has `"libraries": {"<package>.<Library>": {"source": "fees.jsc",
+"sha256": "…"}}`, with the SHA-256 of each library file as written. Only those contracts have the entry.
+
+A library has no Aiken modules or binding of its own. Its records and enums go into each importer's `types.ak` under
+their own names, and its fns go into the importer's `transitions.ak`, marked with the library's file
+(`AikenEmitter`). The importer's binding names each library file with its SHA-256 (`"libraries"`). So editing a library
+changes the binding, the importer's `@OnchainBinding` mark, the manifest's hash of its Java, and its build record
+(`AikenToolchainPhasesTest`). A refusal inside a library is reported at the importer's import of that library, and names
+the library's own position.
+
+A `BigMap` (M4) is `joust/bigmap`'s `MerkleMap`, the datum's `root`, `reads` and `writes`. The reads and writes are
+kept as undecoded `List<Data>` and read lazily, as JuLC reads them. The validator reads the map verifier's claims from
+its Rewarding redeemer, by the verifier's hash (ADR-0026 D8). The wire check allows `Data` there and nowhere else
+(`AikenWireCheck.MERKLE_MAP`, `AikenWireCheckMerkleMapTest`).
+
 The npm build writes it as the contract's `built.onchain` entry in `contracts.json`, and as `contracts.<key>.onchain`
 in `joust.lock.json` (`build.js` `onchainRecord`). The npm build refuses a record whose `scriptHash` differs from the
 description's.
