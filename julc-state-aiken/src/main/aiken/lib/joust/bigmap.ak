@@ -437,7 +437,7 @@ test set_int_then_get_int_and_zero_removes() {
 }
 
 test set_int_refuses_a_negative_value() fail {
-  is_empty(set_int(empty(), k1, -1))
+  is_empty(set_int(empty(), k1, -1)) || True
 }
 
 /// 256^n, by recursion (a constant would be folded by the optimizer, which panics on an oversized byte string).
@@ -454,7 +454,7 @@ test set_int_stores_a_value_of_8192_bytes() {
 }
 
 test set_int_refuses_a_value_over_8192_bytes() fail {
-  is_empty(set_int(empty(), k1, pow256(8192)))
+  is_empty(set_int(empty(), k1, pow256(8192))) || True
 }
 
 test key_checked_writes_take_64_bytes() {
@@ -464,15 +464,15 @@ test key_checked_writes_take_64_bytes() {
 }
 
 test set_int_key_refuses_65_bytes() fail {
-  is_empty(set_int_key(empty(), builtin.replicate_byte(65, 7), 1))
+  is_empty(set_int_key(empty(), builtin.replicate_byte(65, 7), 1)) || True
 }
 
 test put_key_refuses_65_bytes() fail {
-  is_empty(put_key(empty(), builtin.replicate_byte(65, 7), #""))
+  is_empty(put_key(empty(), builtin.replicate_byte(65, 7), #"")) || True
 }
 
 test remove_key_refuses_65_bytes() fail {
-  is_empty(remove_key(empty(), builtin.replicate_byte(65, 7)))
+  is_empty(remove_key(empty(), builtin.replicate_byte(65, 7))) || True
 }
 
 test lookup_sees_the_latest_write_first() {
@@ -482,7 +482,28 @@ test lookup_sees_the_latest_write_first() {
 
 test lookup_falls_back_to_the_reads_then_fails_outside_them() fail {
   let m = MerkleMap { root: root1, reads: [entry(k1, True, #"05")], writes: [] }
-  get_int(m, k1, 0) == 5 && get_int(m, k2, 0) == 0
+  get_int(m, k1, 0) == 5 && get_int(m, k2, 0) == 0 || True
+}
+
+test entry_is_the_jvm_map_entrys_encoding() {
+  // F43 on ADR r26: the shape Aiken writes for an entry, pinned against raw data and its CBOR, never against `entry`
+  // itself: `Constr 0 [B key, Bool, B value]`, True as `Constr 1 []`, False as `Constr 0 []`. The CBOR is the JVM's
+  // encoding of `new MapEntry(key, present, value)` (julc-state-aiken's BigMapEntryEncodingTest reads these two hex
+  // strings from this test and compares them with it), so a swap of key and value, or another field order, fails here.
+  let key = #"6b6579"
+  let value = #"76616c7565"
+  and {
+    entry(key, True, value) == builtin.constr_data(
+      0,
+      [builtin.b_data(key), builtin.constr_data(1, []), builtin.b_data(value)],
+    ),
+    entry(key, False, #"") == builtin.constr_data(
+      0,
+      [builtin.b_data(key), builtin.constr_data(0, []), builtin.b_data(#"")],
+    ),
+    builtin.serialise_data(entry(key, True, value)) == #"d8799f436b6579d87a804576616c7565ff",
+    builtin.serialise_data(entry(key, False, #"")) == #"d8799f436b6579d8798040ff",
+  }
 }
 
 test lookup_does_not_decode_entries_after_the_match() {
@@ -521,7 +542,7 @@ test claims_reads_the_verifiers_redeemer() {
 
 test claims_fails_without_the_verifier() fail {
   let tx = transaction.placeholder
-  claims(tx, verifier) == builtin.i_data(0)
+  claims(tx, verifier) == builtin.i_data(0) || True
 }
 
 test claim_for_takes_the_first_match() {
@@ -544,11 +565,11 @@ test claim_for_does_not_decode_claims_after_the_match() {
 
 test claim_for_fails_without_a_match() fail {
   let other = claim(policy, owner(), 1, root1, [], [], #"")
-  claim_for(claims_of([other]), policy, owner(), 0) == other
+  claim_for(claims_of([other]), policy, owner(), 0) == other || True
 }
 
 test claim_for_fails_on_no_claims() fail {
-  claim_for(claims_of([]), policy, owner(), 0) == builtin.i_data(0)
+  claim_for(claims_of([]), policy, owner(), 0) == builtin.i_data(0) || True
 }
 
 test open_reverses_the_reads_and_checks_the_root() {
@@ -581,12 +602,12 @@ test open_keeps_a_malformed_entry_undecoded() {
 
 test open_fails_on_another_root() fail {
   let c = claim(policy, owner(), 0, root1, [], [], #"")
-  open(empty_root, c).root == root1
+  open(empty_root, c).root == root1 || True
 }
 
 test open_fails_on_a_read_proof_that_is_not_a_constructor() fail {
   let c = claim(policy, owner(), 0, root1, [builtin.i_data(5)], [], #"")
-  open(root1, c).root == root1
+  open(root1, c).root == root1 || True
 }
 
 test commit_returns_the_new_root_for_the_net_writes() {
@@ -606,24 +627,24 @@ test commit_with_no_writes_needs_no_claimed_writes() {
 
 test commit_fails_on_a_missing_write() fail {
   let m = set_int(MerkleMap { root: root1, reads: [], writes: [] }, k1, 1)
-  commit(root1, m, claim(policy, owner(), 0, root1, [], [], #"22")) == #"22"
+  commit(root1, m, claim(policy, owner(), 0, root1, [], [], #"22")) == #"22" || True
 }
 
 test commit_fails_on_an_extra_write() fail {
   let m = MerkleMap { root: root1, reads: [], writes: [] }
   let w = write_proof(entry(k1, False, #""), entry(k1, True, #"01"))
-  commit(root1, m, claim(policy, owner(), 0, root1, [], [w], #"22")) == #"22"
+  commit(root1, m, claim(policy, owner(), 0, root1, [], [w], #"22")) == #"22" || True
 }
 
 test commit_fails_on_another_value() fail {
   let m = set_int(MerkleMap { root: root1, reads: [], writes: [] }, k1, 1)
   let w = write_proof(entry(k1, False, #""), entry(k1, True, #"02"))
-  commit(root1, m, claim(policy, owner(), 0, root1, [], [w], #"22")) == #"22"
+  commit(root1, m, claim(policy, owner(), 0, root1, [], [w], #"22")) == #"22" || True
 }
 
 test commit_fails_on_another_old_root() fail {
   let m = MerkleMap { root: root1, reads: [], writes: [] }
-  commit(root1, m, claim(policy, owner(), 0, empty_root, [], [], #"22")) == #"22"
+  commit(root1, m, claim(policy, owner(), 0, empty_root, [], [], #"22")) == #"22" || True
 }
 
 test commit_fails_on_a_new_root_that_is_not_bytes() fail {
@@ -641,7 +662,7 @@ test commit_fails_on_a_new_root_that_is_not_bytes() fail {
       builtin.i_data(0),
     ],
   )
-  commit(root1, m, c) == #""
+  commit(root1, m, c) == #"" || True
 }
 
 test stored_is_the_root_only() {
