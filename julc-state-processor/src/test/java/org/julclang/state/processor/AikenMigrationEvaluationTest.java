@@ -157,32 +157,33 @@ class AikenMigrationEvaluationTest {
                 settle(stakedAt(DRIFTER, PRIOR_ID, PlutusData.constr(1, b(ADMIN), b(SETTLER), i(3)), IN), -1,
                         stakedAt(SETTLER, SETTLED_ID, PlutusData.constr(0, b(ADMIN), i(3)), IN))), "drifter");
         assertEquals(st.get(0), st.get(1));
-        // #244 r7: the rest of each contract's points (the create, the burn, the plain spends, the purposes, the settlement).
-        // #244 r7, F33 masks of the plain arms: Heir's create invariant (open makes bonus 0) and close's allocated (close pays
-        // the balance, which ctxOk pins); Drifter's and Settler's withdraw sent (collect sends nothing).
-        AikenMutants.assertMaskBroken(heir, "Heir", true, java.util.Set.of("mint:CreateInstance: ok__8"), "lib/t/aiken/heir/transitions.ak",
-                AikenMutants.inFn("open", "bonus: 0 }", "bonus: -1 }"), List.of(new AikenMutants.Vector(heirParams(2),
-                        createAt(HEIR, ctx(ADMIN, 0, 0), 1, at(HEIR, NEW_ID, heirState(ADMIN, 0, -1), heirMinAda), true))), "elder");
-        AikenMutants.assertMaskBroken(heir, "Heir", true, java.util.Set.of("spend:Close: ok__3"), "lib/t/aiken/heir/transitions.ak",
-                AikenMutants.inFn("close", "lovelace: ctx.balance }", "lovelace: ctx.balance - 1 }"), List.of(new AikenMutants.Vector(heirParams(2),
-                        heirClose(ctx(ADMIN, 0, IN), List.of(ADMIN, K1, K2), -1, IN - 1))), "elder");
-        AikenMutants.assertMaskBroken(drifter, "Drifter", true, java.util.Set.of("purpose:WITHDRAW: ok__5"), "lib/t/aiken/drifter/transitions.ak",
-                collectSends(), List.of(new AikenMutants.Vector(DRIFTER_PARAMS, withdrawalBy(DRIFTER, 74, 1, 1, true, outputVerifier(drifter, "drifter")))));
-        AikenMutants.assertMaskBroken(settler, "Settler", true, java.util.Set.of("purpose:WITHDRAW: ok__5"), "lib/t/aiken/settler/transitions.ak",
-                collectSends(), List.of(new AikenMutants.Vector(SETTLER_PARAMS, withdrawalBy(SETTLER, 74, 1, 1, true, outputVerifier(settler, "settler")))),
-                "drifter");
-        // Each settlement call passes the literal [] as payouts (assertSettlePaysNothing): settle's paid is True.
+        // #244 r7: the rest of each contract's points (the create, the burn, the plain spends, the purposes, the settlement),
+        // each mutant alone over every recorded vector. #244 r8 C101 (Pool's order): the F33-masked points are among them,
+        // listed as the expected survivors, and each mask is confirmed after: Heir's create invariant (open makes bonus 0)
+        // and close's allocated (close pays the balance, which ctxOk pins); Drifter's and Settler's withdraw sent (collect
+        // sends nothing). Each settlement call passes the literal [] as payouts (assertSettlePaysNothing): settle's paid is True.
         AikenMutants.assertSettlePaysNothing(drifter, "drifter");
         AikenMutants.assertSettlePaysNothing(settler, "settler");
         var failures = new ArrayList<String>();
         for (AikenMutants.Replay r : List.<AikenMutants.Replay>of(
                 () -> AikenMutants.assertNoSurvivor(elder, "Elder", true, AikenMutants.vectors(elderAiken), AikenMutants.rest("Elder"), java.util.Set.of()),
                 () -> AikenMutants.assertNoSurvivor(heir, "Heir", true, AikenMutants.vectors(heirAiken), AikenMutants.rest("Heir"),
-                        java.util.Set.of(), "elder"),
+                        java.util.Set.of("mint:CreateInstance: ok__8", "spend:Close: ok__3"), "elder"),
                 () -> AikenMutants.assertNoSurvivor(drifter, "Drifter", true, AikenMutants.vectors(drifterAiken), AikenMutants.rest("Drifter"),
-                        java.util.Set.of("settle: paid")),
+                        java.util.Set.of("purpose:WITHDRAW: ok__5", "settle: paid")),
                 () -> AikenMutants.assertNoSurvivor(settler, "Settler", true, AikenMutants.vectors(settlerAiken), AikenMutants.rest("Settler"),
-                        java.util.Set.of("settle: paid"), "drifter"))) {
+                        java.util.Set.of("purpose:WITHDRAW: ok__5", "settle: paid"), "drifter"),
+                () -> AikenMutants.assertMaskBroken(heir, "Heir", true, java.util.Set.of("mint:CreateInstance: ok__8"), "lib/t/aiken/heir/transitions.ak",
+                        AikenMutants.inFn("open", "bonus: 0 }", "bonus: -1 }"), List.of(new AikenMutants.Vector(heirParams(2),
+                                createAt(HEIR, ctx(ADMIN, 0, 0), 1, at(HEIR, NEW_ID, heirState(ADMIN, 0, -1), heirMinAda), true))), "elder"),
+                () -> AikenMutants.assertMaskBroken(heir, "Heir", true, java.util.Set.of("spend:Close: ok__3"), "lib/t/aiken/heir/transitions.ak",
+                        AikenMutants.inFn("close", "lovelace: ctx.balance }", "lovelace: ctx.balance - 1 }"), List.of(new AikenMutants.Vector(heirParams(2),
+                                heirClose(ctx(ADMIN, 0, IN), List.of(ADMIN, K1, K2), -1, IN - 1))), "elder"),
+                () -> AikenMutants.assertMaskBroken(drifter, "Drifter", true, java.util.Set.of("purpose:WITHDRAW: ok__5"), "lib/t/aiken/drifter/transitions.ak",
+                        collectSends(), List.of(new AikenMutants.Vector(DRIFTER_PARAMS, withdrawalBy(DRIFTER, 74, 1, 1, true, outputVerifier(drifter, "drifter"))))),
+                () -> AikenMutants.assertMaskBroken(settler, "Settler", true, java.util.Set.of("purpose:WITHDRAW: ok__5"), "lib/t/aiken/settler/transitions.ak",
+                        collectSends(), List.of(new AikenMutants.Vector(SETTLER_PARAMS, withdrawalBy(SETTLER, 74, 1, 1, true, outputVerifier(settler, "settler")))),
+                        "drifter"))) {
             try {
                 r.run();
             } catch (AssertionError e) {

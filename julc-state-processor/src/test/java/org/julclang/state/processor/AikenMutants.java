@@ -80,6 +80,14 @@ final class AikenMutants {
     private static final Map<String, TreeSet<String>> SCOPED = new java.util.HashMap<>();
 
     /**
+     * #244 r8 (C101's class): the vectors each point's own mutant ran on, by validator and point. A group or a mask
+     * confirmation takes points in scope without running each one alone over the recorded vectors, so it cannot see a
+     * broken verdict (the validator accepts, the dropped conjunct refuses) on another vector: the closing step requires
+     * every point's own mutant to have run on every vector recorded.
+     */
+    private static final Map<String, Map<String, java.util.Set<Vector>>> ALONE = new java.util.HashMap<>();
+
+    /**
      * #244 r7: the points of {@code contract}'s validator that no mutation assertion has taken in scope yet (a snapshot):
      * a fixture's last assertion over "the rest", so every point is in some scope (the closing step checks it).
      */
@@ -139,9 +147,36 @@ final class AikenMutants {
         void run() throws Exception;
     }
 
+    /**
+     * #244 r8 C102: set when the closing step begins (process-wide). From then on, a validator's first mutation run fails:
+     * a validator with no owner when closing begins is never closed, so its vectors would escape reconciliation. Replays of
+     * validators already owned still register.
+     */
+    private static boolean CLOSING;
+
+    /** The closing step begins (AikenMutationClosingTest): no validator takes its first mutation run after this. */
+    static void closingBegins() {
+        synchronized (VECTORS) {
+            CLOSING = true;
+        }
+    }
+
+    /** Test support: sets whether the closing step has begun; returns the previous state (the probe regressions restore it). */
+    static boolean closing(boolean begun) {
+        synchronized (VECTORS) {
+            boolean was = CLOSING;
+            CLOSING = begun;
+            return was;
+        }
+    }
+
     /** Notes that a mutation run of {@code validator} consumed {@code vectors}; {@code replay} re-runs it. */
     static void consumed(String validator, java.util.Collection<Vector> vectors, String run, Replay replay) {
         synchronized (VECTORS) {
+            if (CLOSING && !OWNERS.containsKey(validator)) {
+                throw new AssertionError(validator + ": its first mutation run (" + run + ") came after the closing step began "
+                        + "(AikenMutationClosingTest must run last, AikenClosingLast): its vectors would escape reconciliation (D10 rule 8)");
+            }
             CONSUMED.computeIfAbsent(validator, k -> new java.util.HashSet<>()).addAll(vectors);
             OWNERS.computeIfAbsent(validator, k -> new java.util.LinkedHashMap<>()).putIfAbsent(run, replay);
         }
@@ -215,12 +250,21 @@ final class AikenMutants {
             var unscoped = new TreeSet<>(POINTS.getOrDefault(validator, new TreeSet<>()));
             unscoped.removeAll(SCOPED.getOrDefault(validator, new TreeSet<>()));
             assertEquals(java.util.Set.of(), unscoped, validator + ": mutation points no assertion took in scope");
+            // #244 r8 (C101's class): and each point's own mutant ran on every vector recorded (broken verdicts included).
+            var all = VECTORS.getOrDefault(validator, new java.util.LinkedHashSet<>());
+            var alone = ALONE.getOrDefault(validator, Map.of());
+            var short1 = new TreeSet<String>();
+            for (String p : POINTS.getOrDefault(validator, new TreeSet<>())) {
+                if (!alone.getOrDefault(p, java.util.Set.of()).containsAll(all)) short1.add(p);
+            }
+            assertEquals(java.util.Set.of(), short1, validator + ": mutation points whose own mutant did not run on every recorded vector");
             CLOSED.add(validator);
             total = VECTORS.get(validator).size();
             assertTrue(CONSUMED.get(validator).containsAll(VECTORS.get(validator)), validator + ": a vector recorded and not consumed");
         }
         return validator + ": " + total + " vectors recorded, all consumed" + (late == 0 ? "" : " (" + late + " recorded after "
-                + names + ", replayed)") + "; " + POINTS.getOrDefault(validator, new TreeSet<>()).size() + " mutation points, all in scope";
+                + names + ", replayed)") + "; " + POINTS.getOrDefault(validator, new TreeSet<>()).size()
+                + " mutation points, all in scope, each run alone on every vector";
     }
 
     private static java.util.Set<Vector> missing(String validator) {
@@ -233,6 +277,13 @@ final class AikenMutants {
     static List<String> owned() {
         synchronized (VECTORS) {
             return new TreeSet<>(OWNERS.keySet()).stream().toList();
+        }
+    }
+
+    /** The mutation points of {@code validator} recorded by its mutation runs (sorted). */
+    static List<String> points(String validator) {
+        synchronized (VECTORS) {
+            return List.copyOf(POINTS.getOrDefault(validator, new TreeSet<>()));
         }
     }
 
@@ -253,6 +304,7 @@ final class AikenMutants {
             OWNERS.remove(validator);
             POINTS.remove(validator);
             SCOPED.remove(validator);
+            ALONE.remove(validator);
             REST.remove(validator);
             CLOSED.remove(validator);
         }
@@ -343,10 +395,14 @@ final class AikenMutants {
             Program p = build(copy);
             // #244 r7 (#245 C90's class): every vector runs on every mutant, and a kill is decided after all of them. A kill
             // is a vector the validator refuses and the mutant accepts. Dropping a conjunct (True in its place) can only
-            // accept more, so a vector the validator accepts and the mutant refuses is a broken run, which fails (D10),
-            // except for a kind guard, whose True routes a token of another kind into its clause (rule 1's kill).
+            // accept more, so a vector the validator accepts and the mutant refuses is a broken run, which fails (D10), for
+            // kind guards too (#244 r8 C100: each guards one body with an else False).
             boolean[] accepts = new boolean[vectors.size()];
             java.util.stream.IntStream.range(0, vectors.size()).parallel().forEach(k -> accepts[k] = eval(p, vectors.get(k)));
+            synchronized (VECTORS) {
+                ALONE.computeIfAbsent(validator, k -> new java.util.HashMap<>())
+                        .computeIfAbsent(base.points().get(i), k -> new java.util.HashSet<>()).addAll(vectors);
+            }
             if (!killed(base.points().get(i), verdicts, accepts, broken)) {
                 survivors.add(base.points().get(i));
                 System.out.println("D10 " + contract + " survivor " + base.points().get(i) + " = " + base.ids().get(i));
@@ -360,17 +416,17 @@ final class AikenMutants {
     /**
      * The kill decision of one mutant over every vector (#244 r7): killed when some vector is refused by the validator and
      * accepted by the mutant; a vector the validator accepts and the mutant refuses is a broken run (added to
-     * {@code broken}), except for a kind guard {@code point} ("kind:…"), whose True routes another kind into its clause.
+     * {@code broken}), for every point. #244 r8 C100: kind guards ("kind:…") have no exception. Each generated kind guard
+     * ({@code if <kind> { body } else { False }}, in a clause the redeemer's constructor already selected) protects one
+     * body with a refusing fallback: no guard dispatches between two clauses that could both accept, so its True only
+     * lets more tokens into the same body and can never refuse what the validator accepts.
      */
     static boolean killed(String point, List<Boolean> validator, boolean[] mutant, List<String> broken) {
         assertEquals(validator.size(), mutant.length, point + ": a verdict per vector");
-        boolean kind = point.startsWith("kind:"), killed = false;
+        boolean killed = false;
         for (int k = 0; k < mutant.length; k++) {
             if (!validator.get(k) && mutant[k]) killed = true;
-            else if (validator.get(k) && !mutant[k]) {
-                if (kind) killed = true;
-                else broken.add(point + " (vector #" + k + ": the validator accepts, the mutant refuses)");
-            }
+            else if (validator.get(k) && !mutant[k]) broken.add(point + " (vector #" + k + ": the validator accepts, the mutant refuses)");
         }
         return killed;
     }
@@ -394,7 +450,9 @@ final class AikenMutants {
             assertTrue(a < bl.length || a < ml.length, contract + ": the mutant of " + base.points().get(j) + " changes nothing");
             int e = 0;
             while (e < bl.length - a && e < ml.length - a && bl[bl.length - 1 - e].equals(ml[ml.length - 1 - e])) e++;
-            for (int x = a; x < bl.length - e; x++) hit[x] = true;
+            // #244 r8 V117: only the lines the mutant changes (a line diff of the region between the common prefix and
+            // suffix): a mutant changing two lines far apart marks those two, not the checks between them.
+            for (int x : changedLines(bl, ml, a, e)) hit[x] = true;
         }
         var unmutated = new ArrayList<String>();
         var andIndents = new java.util.ArrayDeque<Integer>();
@@ -416,6 +474,34 @@ final class AikenMutants {
         System.out.println("D10 inventory " + contract + (traces ? " (traced)" : "") + ": " + base.points().size() + " points, " + sites
                 + " check sites in the text, " + unmutated.size() + " without a mutant");
         assertEquals(List.of(), unmutated, contract + ": check sites with no mutation point");
+    }
+
+    /**
+     * The lines of {@code base} that {@code mutant} changes, within the region after their common prefix ({@code a} lines)
+     * and before their common suffix ({@code e} lines): the base lines outside a longest common subsequence of the region.
+     */
+    static List<Integer> changedLines(String[] base, String[] mutant, int a, int e) {
+        int n = base.length - e - a, m = mutant.length - e - a;
+        int[][] lcs = new int[n + 1][m + 1];
+        for (int i = n - 1; i >= 0; i--) {
+            for (int j = m - 1; j >= 0; j--) {
+                lcs[i][j] = base[a + i].equals(mutant[a + j]) ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+            }
+        }
+        var out = new ArrayList<Integer>();
+        int i = 0, j = 0;
+        while (i < n) {
+            if (j < m && base[a + i].equals(mutant[a + j]) && lcs[i][j] == lcs[i + 1][j + 1] + 1) {
+                i++;
+                j++;
+            } else if (j >= m || lcs[i + 1][j] >= lcs[i][j + 1]) {
+                out.add(a + i);
+                i++;
+            } else {
+                j++;
+            }
+        }
+        return out;
     }
 
     /**
