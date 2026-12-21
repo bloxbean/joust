@@ -26,6 +26,12 @@ import java.util.function.UnaryOperator;
  *   <li>The redeemers map: each key (a script purpose) with a field more, and with an unknown constructor.</li>
  *   <li>The certificates: each with a field more. The votes: each voter, and each of its action ids, with a field more.
  *   The proposal procedures: each with a field more.</li>
+ *   <li>#244 r14 (the families of rule 8 over M3, m3c's RawContexts.extra): in front of the real inputs, a copy of each
+ *   input's resolved output in a malformed shape (short of its reference script, at payment credential constructor 2,
+ *   with datum constructor 3) or the input itself with a field more: a copy of a holder is found by a state walk and one
+ *   of another's is passed over, so each input is copied; each input and reference input copied after it and before it
+ *   (another out-ref) at payment credential constructor 2 or with datum constructor 3; each output copied after it
+ *   likewise; the head output short of its reference script or with a field more.</li>
  * </ul>
  */
 public final class RawContextsExtra {
@@ -49,6 +55,7 @@ public final class RawContextsExtra {
             add(out, "inputs", "a first input whose resolved output is " + describe(J_TAG),
                     c -> list(c, 0, xs -> prepend(xs, new ConstrData(0, List.of(OTHER_REF, J_TAG)))));
         }
+        malformedCopies(out, info);
         // The outputs' head (C14).
         if (n > 2 && info.fields().get(2) instanceof ListData outs) {
             add(out, "outputs", "no outputs", c -> list(c, 2, xs -> new ArrayList<>()));
@@ -292,6 +299,90 @@ public final class RawContextsExtra {
             case MapData m -> new MapData(m.entries().stream().map(e -> new PlutusData.Pair(replace(e.key(), from, to), replace(e.value(), from, to))).toList());
             default -> d;
         };
+    }
+
+    /**
+     * #244 r14: the shapes of rule 8 over M3 (m3c's RawContexts.extra, Codex #245 r3 C104) the gate lacked. Each copy is
+     * built from this context's own entries, and the gate evaluates one edited context on both validators, so the copy
+     * names the script both read (m3c's fronts were the JuLC context's, prepended untranslated to the Aiken one: a copy
+     * at another script, which the Aiken walk rightly passed over; #244 r14).
+     */
+    private static void malformedCopies(List<RawContexts.Variant> out, ConstrData info) {
+        int n = info.fields().size();
+        // In front of the real inputs, a copy of each input's resolved output (which input comes first depends on the
+        // out-refs: a copy of a holder is found by a walk, a copy of a wallet's is passed over, and only that walk meets
+        // what follows the match).
+        if (n > 0 && info.fields().get(0) instanceof ListData ins) {
+            for (int i = 0; i < ins.items().size(); i++) {
+                if (!(ins.items().get(i) instanceof ConstrData in) || in.fields().size() != 2 || !(in.fields().get(1) instanceof ConstrData r)
+                        || r.fields().size() != 4) continue;
+                String of = i == 0 ? "" : " (inputs " + i + "'s)";
+                var fronts = new java.util.LinkedHashMap<String, PlutusData>();
+                fronts.put("a resolved output short of its reference script" + of,
+                        new ConstrData(0, List.of(OTHER_REF, new ConstrData(r.tag(), r.fields().subList(0, 3)))));
+                fronts.put("a resolved output with payment credential tag 2" + of, new ConstrData(0, List.of(OTHER_REF, credentialTag2(r))));
+                fronts.put("a resolved output with datum Constr 3 [32 bytes]" + of, new ConstrData(0, List.of(OTHER_REF, datumTag3(r))));
+                fronts.put("a field more (its resolved output kept)" + of, new ConstrData(0, List.of(OTHER_REF, r, J_INT)));
+                fronts.forEach((what, x) -> add(out, "inputs", "a first input with " + what, c -> list(c, 0, xs -> prepend(xs, x))));
+            }
+        }
+        for (int field : new int[]{0, 1}) {
+            if (n <= field || !(info.fields().get(field) instanceof ListData l)) continue;
+            String list = field == 0 ? "inputs" : "reference inputs";
+            for (int i = 0; i < l.items().size(); i++) {
+                if (!(l.items().get(i) instanceof ConstrData in) || in.fields().size() != 2 || !(in.fields().get(1) instanceof ConstrData o)
+                        || o.fields().size() != 4) continue;
+                int at = i;
+                PlutusData ref = new ConstrData(0, List.of(new BytesData(filled(32, 0xEE)), new IntData(BigInteger.valueOf(900 + at))));
+                PlutusData tag2 = new ConstrData(0, List.of(ref, credentialTag2(o)));
+                PlutusData datum3 = new ConstrData(0, List.of(ref, datumTag3(o)));
+                add(out, list, list + " " + at + " copied after it (another out-ref) with payment credential tag 2",
+                        c -> list(c, field, xs -> insert(xs, at + 1, tag2)));
+                add(out, list, list + " " + at + " copied after it (another out-ref) with datum Constr 3 [32 bytes]",
+                        c -> list(c, field, xs -> insert(xs, at + 1, datum3)));
+                add(out, list, list + " " + at + " copied before it (another out-ref) with payment credential tag 2",
+                        c -> list(c, field, xs -> insert(xs, at, tag2)));
+                add(out, list, list + " " + at + " copied before it (another out-ref) with datum Constr 3 [32 bytes]",
+                        c -> list(c, field, xs -> insert(xs, at, datum3)));
+            }
+        }
+        if (n > 2 && info.fields().get(2) instanceof ListData outs) {
+            for (int i = 0; i < outs.items().size(); i++) {
+                if (!(outs.items().get(i) instanceof ConstrData o) || o.fields().size() != 4) continue;
+                int at = i;
+                add(out, "outputs", "outputs " + at + " copied after it with payment credential tag 2",
+                        c -> list(c, 2, xs -> insert(xs, at + 1, credentialTag2(o))));
+                add(out, "outputs", "outputs " + at + " copied after it with datum Constr 3 [32 bytes]",
+                        c -> list(c, 2, xs -> insert(xs, at + 1, datumTag3(o))));
+            }
+            if (!outs.items().isEmpty() && outs.items().get(0) instanceof ConstrData h && h.fields().size() == 4) {
+                add(out, "outputs", "outputs 0 short of its reference script",
+                        c -> list(c, 2, xs -> set(xs, 0, new ConstrData(h.tag(), h.fields().subList(0, 3)))));
+                add(out, "outputs", "outputs 0 with a field more", c -> list(c, 2, xs -> set(xs, 0, extra(h))));
+            }
+        }
+    }
+
+    /** A TxOut whose address's payment credential is under constructor 2 (its hash kept). */
+    static PlutusData credentialTag2(ConstrData o) {
+        var address = (ConstrData) o.fields().get(0);
+        var credential = (ConstrData) address.fields().get(0);
+        return with(o, 0, with(address, 0, new ConstrData(2, credential.fields())));
+    }
+
+    /** A TxOut whose datum is {@code Constr 3 [32 bytes]}. */
+    static PlutusData datumTag3(ConstrData o) {
+        return with(o, 2, new ConstrData(3, List.of(new BytesData(new byte[32]))));
+    }
+
+    private static List<PlutusData> insert(List<PlutusData> xs, int at, PlutusData x) {
+        xs.add(at, x);
+        return xs;
+    }
+
+    private static List<PlutusData> set(List<PlutusData> xs, int at, PlutusData x) {
+        xs.set(at, x);
+        return xs;
     }
 
     // ------------------------------------------------------------------ data
