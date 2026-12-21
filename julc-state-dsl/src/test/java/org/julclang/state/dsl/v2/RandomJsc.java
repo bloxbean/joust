@@ -12,10 +12,17 @@ import java.util.Random;
  * {@code ??} defaults; loops over ranges and lists, with payouts; comparisons, arithmetic and constructors with two
  * failing operands. Every require has its own message, so a check that runs early, late or not at all shows as another
  * refusal message than the interpreter's.
+ * <p>
+ * ADR-0026 M2 ({@link #programM2}): the same, with an inline {@code Map<Bytes, Int>} (keys of every length, so the
+ * canonical order, shorter first, decides where {@code set} inserts; a key over 64 bytes refused) and a {@code Map}
+ * argument that is a checked input; {@code Value} arithmetic and std/value (a quantity out of range, a negative one under
+ * {@code covers}); a stored Value (its wire form); and the effects {@code emit}, {@code mint} and {@code send} beside
+ * {@code pay}, in arms and loops, so that an arm threads several kinds at once.
  */
 final class RandomJsc {
 
     private final Random r;
+    private final boolean m2;
     private final StringBuilder out = new StringBuilder();
     private int counter;
     private int message;
@@ -35,20 +42,29 @@ final class RandomJsc {
 
     private final List<Name> scope = new ArrayList<>();
 
-    private RandomJsc(Random r) {
+    private RandomJsc(Random r, boolean m2) {
         this.r = r;
+        this.m2 = m2;
     }
 
     /** The contract {@code G<index>} of package {@code t.gen}, from {@code seed}. */
     static String program(long seed, int index) {
-        return new RandomJsc(new Random(seed)).contract(index);
+        return new RandomJsc(new Random(seed), false).contract(index);
     }
 
-    private String contract(int index) {
-        out.append("""
-                jsc 1
-                package t.gen
+    /** An M2 contract {@code G<index>} of package {@code t.gen2}, from {@code seed}: maps, values and effects too. */
+    static String programM2(long seed, int index) {
+        return new RandomJsc(new Random(seed), true).contract(index);
+    }
 
+    /** The map and value consts in scope (M2), each read or not. */
+    private final List<Name> maps = new ArrayList<>(), values = new ArrayList<>();
+    /** Whether a view is being written (no funds there). */
+    private boolean inView;
+
+    private String contract(int index) {
+        out.append(m2 ? "jsc 1\npackage t.gen2\n\nimport { scale, withoutLovelace, isEmpty } from \"std/value\"\n" : "jsc 1\npackage t.gen\n\n");
+        out.append("""
                 import { take, length } from "std/bytes"
                 import { div } from "std/math"
 
@@ -66,8 +82,15 @@ final class RandomJsc {
 
                 """);
         out.append("contract G").append(index).append(" {\n");
-        out.append("  state { owner: Key, n: Int, flag: Bool }\n\n");
-        out.append("  init() {\n    return { owner: caller, n: 0, flag: false }\n  }\n");
+        if (m2) {
+            out.append("  state { owner: Key, n: Int, flag: Bool, tbl: Map<Bytes, Int>, stash: Value, pol: Hash }\n");
+            out.append("  event Ev { i: Int }\n\n");
+            // A Hash has no literal: the policy is the init's argument (checked: 28 bytes).
+            out.append("  init(pol: Hash) {\n    return { owner: caller, n: 0, flag: false, tbl: Map.empty(), stash: Value.none(), pol: pol }\n  }\n");
+        } else {
+            out.append("  state { owner: Key, n: Int, flag: Bool }\n\n");
+            out.append("  init() {\n    return { owner: caller, n: 0, flag: false }\n  }\n");
+        }
         int actions = 3 + r.nextInt(3);
         for (int k = 0; k < actions; k++) action(k);
         int views = 1 + r.nextInt(2);
@@ -78,6 +101,14 @@ final class RandomJsc {
 
     private void params() {
         scope.clear();
+        maps.clear();
+        values.clear();
+        if (m2) {
+            maps.add(new Name("tbl", false, true));
+            maps.add(new Name("t", false, true));
+            values.add(new Name("funds.received", false, true));
+            values.add(new Name("stash", false, true));
+        }
         scope.add(new Name("x", false, true));
         scope.add(new Name("y", false, true));
         scope.add(new Name("c", true, true));
@@ -87,18 +118,25 @@ final class RandomJsc {
 
     private void action(int k) {
         params();
-        out.append("\n  action a").append(k).append("(x: Int, y: Int, c: Bool) open {\n");
+        inView = false;
+        out.append("\n  action a").append(k).append("(x: Int, y: Int, c: Bool").append(m2 ? ", k: Bytes, t: Map<Bytes, Int>" : "")
+                .append(") open {\n");
         // Every parameter read once up front, so that no check of an unused one gets in the way.
         out.append("    require(x != 1000003 || y != 1000003 || c, \"").append(msg()).append("\")\n");
         int mark = scope.size();
         int stmts = 2 + r.nextInt(5);
         for (int i = 0; i < stmts; i++) stmt("    ", 2);
         String uses = uses(mark);
-        out.append("    return { ...state, n: ").append(intExpr(2)).append(uses).append(", flag: ").append(boolExpr(1)).append(" }\n  }\n");
+        out.append("    return { ...state, n: ").append(intExpr(2)).append(uses).append(", flag: ").append(boolExpr(1));
+        if (m2) out.append(", tbl: ").append(mapExpr(2)).append(", stash: ").append(valueExpr(2));
+        out.append(" }\n  }\n");
     }
 
     private void view(int k) {
         params();
+        inView = true;
+        if (m2) maps.removeIf(n -> n.name.equals("t"));
+        if (m2) values.removeIf(n -> n.name.equals("funds.received"));
         out.append("\n  view v").append(k).append("(x: Int, y: Int, c: Bool): Int = ").append("first(").append(intExpr(3))
                 .append(", x + y + (c ? 1 : 0))\n");
     }
@@ -135,6 +173,10 @@ final class RandomJsc {
     }
 
     private void stmt(String ind, int depth) {
+        if (m2 && r.nextInt(5) < 2) {
+            m2stmt(ind);
+            return;
+        }
         int k = r.nextInt(depth > 0 ? 9 : 4);
         switch (k) {
             case 0, 1 -> {
@@ -193,6 +235,110 @@ final class RandomJsc {
         }
     }
 
+    /** An M2 statement: a map or value const (read at once, so no check of it is left unread), an effect, or a check. */
+    private void m2stmt(String ind) {
+        switch (r.nextInt(7)) {
+            case 0 -> {
+                String name = fresh("tm");
+                out.append(ind).append("const ").append(name).append(": Map<Bytes, Int> = ").append(mapExpr(2)).append("\n");
+                out.append(ind).append("require(").append(name).append(".size >= 0, \"").append(msg()).append("\")\n");
+            }
+            case 1 -> {
+                String name = fresh("u");
+                out.append(ind).append("const ").append(name).append(" = ").append(valueExpr(2)).append("\n");
+                out.append(ind).append("require(").append(name).append(".lovelace != 7777777, \"").append(msg()).append("\")\n");
+            }
+            case 2 -> out.append(ind).append("emit(Ev { i: ").append(intExpr(2)).append(" })\n");
+            case 3 -> out.append(ind).append(r.nextBoolean() ? "mint(" : "burn(").append(bytesExpr()).append(", ").append(intExpr(1)).append(")\n");
+            case 4 -> out.append(ind).append("send(wallet(owner), ").append(r.nextBoolean() ? "Value.lovelace(" + intExpr(1) + ")" : valueExpr(2)).append(")\n");
+            default -> out.append(ind).append("require(").append(m2bool(2)).append(", \"").append(msg()).append("\")\n");
+        }
+    }
+
+    /** Map keys of every length (the canonical order puts a shorter key first), and now and then one over 64 bytes. */
+    private static final String[] KEYS = {"#", "#00", "#01", "#ff", "#0001", "#00ff", "#0100", "#ff00", "#000000", "#0102030405060708"};
+
+    private String bytesExpr() {
+        int k = r.nextInt(12);
+        if (k < 4 && !inView) return "k";
+        if (k == 11) return "#" + "ab".repeat(65);
+        return KEYS[r.nextInt(KEYS.length)];
+    }
+
+    private String mapExpr(int d) {
+        Name base = maps.get(r.nextInt(maps.size()));
+        String m = base.name;
+        int ops = d <= 0 ? 0 : r.nextInt(3);
+        for (int i = 0; i < ops; i++) {
+            m = r.nextInt(3) == 0 ? m + ".delete(" + bytesExpr() + ")" : m + ".set(" + bytesExpr() + ", " + intExpr(1) + ")";
+        }
+        return m;
+    }
+
+    /** A policy: the state's, or (outside views) the contract's own. */
+    private String policy() {
+        return inView || r.nextBoolean() ? "pol" : "funds.policy";
+    }
+
+    private String valueExpr(int d) {
+        if (d <= 0 || r.nextInt(10) < 3) {
+            return switch (r.nextInt(5)) {
+                case 0 -> "Value.none()";
+                case 1 -> "Value.lovelace(" + intAtom() + ")";
+                case 2 -> inView ? "Value.none()" : "funds.held";
+                default -> values.get(r.nextInt(values.size())).name;
+            };
+        }
+        int e = d - 1;
+        return switch (r.nextInt(7)) {
+            case 0 -> "(" + valueExpr(e) + " + " + valueExpr(e) + ")";
+            case 1 -> "(" + valueExpr(e) + " - " + valueExpr(e) + ")";
+            case 2 -> "scale(" + intAtom() + ", " + valueExpr(e) + ")";
+            case 3 -> "withoutLovelace(" + valueExpr(e) + ")";
+            case 4 -> "Value.asset(" + policy() + ", " + bytesExpr() + ", " + intExpr(e) + ")";
+            case 5 -> "Value.lovelace(" + intExpr(e) + ")";
+            default -> "(" + boolExpr(e) + " ? " + valueExpr(e) + " : " + valueExpr(e) + ")";
+        };
+    }
+
+    /** An Int from maps and values (M2). */
+    private String m2int(int d) {
+        int e = Math.max(0, d - 1);
+        return switch (r.nextInt(7)) {
+            case 0 -> "(" + mapExpr(e) + ".get(" + bytesExpr() + ") ?? " + intExpr(e) + ")";
+            case 1 -> mapExpr(e) + ".size";
+            case 2 -> {
+                String a = fresh("a"), kk = fresh("kk"), vv = fresh("vv");
+                yield mapExpr(e) + ".fold(" + intAtom() + ", (" + a + ", " + kk + ", " + vv + ") => " + a + " + " + vv + " / " + intAtom() + ")";
+            }
+            case 3 -> valueExpr(e) + ".lovelace";
+            case 4 -> valueExpr(e) + ".of(" + policy() + ", " + bytesExpr() + ")";
+            case 5 -> mapExpr(e) + ".values.sum()";
+            default -> mapExpr(e) + ".keys.length";
+        };
+    }
+
+    /** A Bool from maps and values (M2). */
+    private String m2bool(int d) {
+        int e = Math.max(0, d - 1);
+        return switch (r.nextInt(8)) {
+            case 0 -> mapExpr(e) + ".has(" + bytesExpr() + ")";
+            case 1 -> {
+                String kk = fresh("kk"), vv = fresh("vv");
+                yield mapExpr(e) + ".any((" + kk + ", " + vv + ") => " + vv + " > " + intAtom() + ")";
+            }
+            case 2 -> {
+                String kk = fresh("kk"), vv = fresh("vv");
+                yield mapExpr(e) + ".all((" + kk + ", " + vv + ") => " + vv + " / " + intAtom() + " >= 0)";
+            }
+            case 3 -> mapExpr(e) + ".isEmpty";
+            case 4 -> valueExpr(e) + ".covers(" + valueExpr(e) + ")";
+            case 5 -> "isEmpty(" + valueExpr(e) + ")";
+            case 6 -> "(" + valueExpr(e) + " == " + valueExpr(e) + ")";
+            default -> "(" + mapExpr(e) + " == " + mapExpr(e) + ")";
+        };
+    }
+
     /** A block's statements; its consts are read before it ends. */
     private void block(String ind, int depth) {
         int mark = scope.size();
@@ -221,6 +367,7 @@ final class RandomJsc {
     private String intExpr(int d) {
         if (d <= 0 || r.nextInt(10) < 2) return intAtom();
         int e = d - 1;
+        if (m2 && r.nextInt(6) == 0) return m2int(e);
         return switch (r.nextInt(19)) {
             case 0 -> "chkA(" + intExpr(e) + ")";
             case 1 -> "chkB(" + intExpr(e) + ")";
@@ -260,6 +407,7 @@ final class RandomJsc {
             };
         }
         int e = d - 1;
+        if (m2 && r.nextInt(5) == 0) return m2bool(e);
         return switch (r.nextInt(12)) {
             case 0 -> "(" + intExpr(e) + " < " + intExpr(e) + ")";
             case 1 -> "(" + intExpr(e) + " > " + intExpr(e) + ")";

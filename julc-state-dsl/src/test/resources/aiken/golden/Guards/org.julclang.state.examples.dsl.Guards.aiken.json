@@ -1,5 +1,5 @@
 {
-  "schema": "joust.aiken.binding/1",
+  "schema": "joust.aiken.binding/2",
   "contract": "org.julclang.state.examples.dsl.Guards",
   "source": "Guards.jsc",
   "module": "org/julclang/state/examples/dsl/guards",
@@ -11,19 +11,25 @@
     "Guards.State": "State",
     "byte[]": "ByteArray"
   },
+  "typeModules": {"Ctx": "joust/context"},
   "variants": [],
   "fields": {
     "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "n", "aiken": "n", "type": "Int"}]
   },
+  "params": null,
+  "events": null,
+  "results": {},
   "methods": [
     {"method": "init", "kind": "init", "function": "init",
-     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
      "hasCtx": true, "returns": {"kind": "state", "javaType": "Guards.State", "type": "State"}},
     {"method": "set", "kind": "action", "function": "set",
-     "params": [{"java": "s__", "javaType": "Guards.State", "aiken": "state", "type": "State"}, {"java": "d", "javaType": "BigInteger", "aiken": "d", "type": "Int"}],
+     "params": [{"java": "s__", "javaType": "Guards.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "d", "javaType": "BigInteger", "aiken": "d", "type": "Int", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Guards.State", "type": "State"}},
     {"method": "check", "kind": "action", "function": "check",
-     "params": [{"java": "s__", "javaType": "Guards.State", "aiken": "state", "type": "State"}, {"java": "d", "javaType": "BigInteger", "aiken": "d", "type": "Int"}],
+     "params": [{"java": "s__", "javaType": "Guards.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "d", "javaType": "BigInteger", "aiken": "d", "type": "Int", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Guards.State", "type": "State"}}
-  ]
+  ],
+  "invariants": [],
+  "foreign": []
 }

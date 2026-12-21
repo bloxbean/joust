@@ -45,11 +45,15 @@ annotation catalogue is `docs/research/annotation-catalog.md`.
   `.github/scripts/joust-cli-e2e.sh`. The npm side of the shared vocabulary is `js/joust/bin/joust.js` +
   `js/joust/src/project.js`.
 - `julc-state-verifier`: the generic MapVerifier (withdraw-zero) that checks every MerkleMap claim (ADR-0002 D9).
+- `julc-state-aiken`: ADR-0026's optional Aiken backend, build side: the Aiken support library (`lib/joust/*.ak`, twins of
+  the JuLC validator's checks), the vendored stdlib v3.0.0, `AikenCompiler`/`AikenBuild`/`BuildRecord`. The `.jsc`
+  lowering to Aiken is in julc-state-dsl (`AikenGate`, `AikenEmitter`), the validator and hand-off in the processor
+  (`AikenBackend`); `examples/dsl-aiken` checks parity with JuLC.
 - ADR-0021 (M5a): `JscLang` (julc-state-dsl) is the language core, served by the toolchain engine as `lang.analyze`
   (julc-wasm names operations `group.operation`); `js/joust/src/lsp` is the language server (`joust-lsp`, engines in
   workers, D2a); `js/vscode-joust` is the VS Code extension (the TextMate grammar lives there now). The server's stdout is
   the JSON-RPC channel: nothing else may print to it (engine workers' stdout is captured).
-- `examples/{counter,vault,escrow,crowdfund,token,bank,pool,dsl,rollup,dex,market,treasury,staking,oracle,upgrade,guild,fees,locker,registry,wallet,dapp}`: contracts + JVM/harness/devnet tests; `examples/devkit`:
+- `examples/{counter,vault,escrow,crowdfund,token,bank,pool,dsl,dsl-aiken,rollup,dex,market,treasury,staking,oracle,upgrade,guild,fees,locker,registry,wallet,dapp}`: contracts + JVM/harness/devnet tests; `examples/devkit`:
   DevKit helper. Options A (ADR-0001), B (ADR-0002, MerkleMap, token), C (ADR-0003, owned objects, bank) and D
   (ADR-0004, batched intents, pool) E (ADR-0005, superseded by ADR-0018's `.jsc`; dsl) and the F spike (ADR-0006, optimistic L2, rollup) run on Yaci DevKit.
 - Stacked PRs: #1 A, #2 JuLC ADR-071 adoption, #3 B, #4 C, #5 D, #6 E, #7 F (spike), #8 G (assets, ADR-0007), #9 H (fees, ADR-0008), #10 I (params/quorum/auth/invariants/events, ADR-0009), #11 J (purposes/staking, ADR-0010), #12 K (composition, ADR-0011), #13 L (owned objects v2, ADR-0012), #14 deposits (ADR-0011 D3), #15 ADR-0013 (design), #16 maps v2 (ADR-0014), #17 M phase 1 (wallets), #18 snapshot publishing, #20 M phases 2+3 (descriptions, JS client, service, dApp), #21 M phase 4 (plan, portable transitions, Wasm; experimental). JuLC changes: worktree `../julc-joust`, PR label
@@ -270,6 +274,28 @@ annotation catalogue is `docs/research/annotation-catalog.md`.
   reach the toolchain's pools, and the lock pins them. Offline tests: `@julclang/joust/test` (`js/joust/src/test/offline.js`;
   its phase-1 rules are listed at `memoryLedger`), phase 2 by the runtime engine's `joust.evaluate`/`joust.attacks`
   (`Offline.java`; only a script's refusal counts). Nested `node --test` runs need `NODE_TEST_CONTEXT` removed.
+- ADR-0026 (Aiken backend): `joust { onchain = 'aiken' }` (`-Pjoust.onchain`) builds `.jsc` validators with Aiken; Java
+  contracts keep JuLC; never a fallback (I7). Compiler pinned to **aiken v1.1.23** (`--version` must exit 0 and say
+  `aiken v1.1.23` or `+<commit>`; rc refused, JSC1401), found by `-Pjoust.aiken`, `JOUST_AIKEN`, `aiken` on PATH, aikup's
+  `~/.aiken/bin/aiken`; the binary is a compileJava input. This build's modules apply `gradle/joust-aiken.gradle` (no
+  compiler: the module is SKIPPED unless `-Pjoust.aiken.required=true`; CI's `aiken` job installs it by npm,
+  `.github/ci/install-aiken.sh`). The stdlib is vendored and tree-hash checked (JSC1403). Outputs:
+  `build/generated/aiken` is cleaned only through its `.joust-aiken-out` manifest (a malformed one, e.g. after an
+  emitter change, needs `rm -rf build/generated/aiken`); every build writes a fresh `build/aiken/project-<random>` (the
+  hand-off's source, read by tests), and compileJava empties `build/aiken` first without following links. Bindings
+  (`bindings/<pkg>.<C>.aiken.json`, schema `joust.aiken.binding/1`) tell the processor the Aiken names. Refused with
+  JSC1400: features of later milestones (the message names it), `std/math.expMod` (no builtin; a loop's cost is
+  unbounded), and Aiken's size limits (depth 128, 250 statements or 200 if/else-if branches per function, 12 levels of
+  parentheses); `java:` imports are JSC1402; `aiken build/check/export` failing or warning under `-D` is JSC1404; a
+  missing or stale binding, or `.jsc`-generated Java built for the other backend, is JSC1405. Aiken inlines a single-use `let` lazily: the emitter forces evaluation
+  order with `expect j__seq(...)`, and the validator arm must force `next`/payouts at JuLC's position, or traced
+  refusals name a different check (I8). Tests: julc-state-aiken (support library, `aiken check`), julc-state-dsl goldens
+  (`aiken/golden`), `examples/dsl-aiken` (`AikenLegs` evaluates every harness transaction on both validators, in
+  ledger order, with `ScriptContexts.retarget` at typed hash positions only; `AikenMutationTest`; the test-only
+  `src/probe` contract; DevKit), `:julc-state-toolchain:aikenLegTest`, the plugin's `AikenConsumerTest` and
+  `JoustAikenScriptTest`. `fixtures/aiken/m1.json` pins the hashes of the `default` and the `traced` build, both
+  compiled at `compact` (`AikenHashFixtureTest`; `-Djoust.aiken.writeFixtures=true` rewrites both from one run). An action's harness Ctx balance is the funds (input minus min-ADA);
+  a destroy's is the whole input.
 - **Never use `byte[].equals` or `==` in shared code.** On-chain it compares bytes; on the JVM it compares references.
   Use `ByteStringLib.equals`. The processor should lint for this.
 - Decode Plutus data CBOR with `org.julclang.state.runtime.PlutusBytes` (iterative, reads the original bytes, keeps

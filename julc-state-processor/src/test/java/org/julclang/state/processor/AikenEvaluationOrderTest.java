@@ -69,24 +69,102 @@ class AikenEvaluationOrderTest {
     static Program julc;
     static Program aiken;
     static AikenBackendEndToEndTest.Built built;
+    static Path julcOut;
 
     @BeforeAll
     static void build() throws Exception {
         built = AikenBackendEndToEndTest.build("feed", true);
         assertTrue(built.result().success(), built.result().errors().toString());
-        aiken = load(built.result().out());
+        aiken = loadAiken(built.result().out());
 
         String java = AikenTestSupport.marked(AikenTestSupport.resource("aiken/feed/Feed.java.txt"), null);
         var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Feed.java", java)), List.of("-Ajoust.traces=true"),
                 List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
         assertTrue(r.success(), r.errors().toString());
         julc = load(r.out());
+        julcOut = r.out();
     }
 
     static Program load(Path out) throws Exception {
+        return load(out, "t.aiken.FeedValidator");
+    }
+
+    /** JuLC's validator {@code validator} in {@code out}; its client's spec (when generated) is a JuLC one. */
+    static Program load(Path out, String validator) throws Exception {
         try (var loader = new URLClassLoader(new java.net.URL[]{out.toUri().toURL()}, AikenEvaluationOrderTest.class.getClassLoader())) {
-            var script = ValidatorScripts.load(loader.loadClass("t.aiken.FeedValidator"));
-            return UplcFlatDecoder.decodeProgram(unwrapCbor(HexFormat.of().parseHex(script.getCborHex())));
+            Class<?> cls = loader.loadClass(validator);
+            var spec = spec(loader, validator);
+            assertTrue(spec == null || !spec.isAiken(), validator + " is an Aiken build: load it with loadAiken");
+            // Unapplied: a parameterized validator's params are applied at evaluation (ValidatorTest.evaluate(p, params, ctx)).
+            String hex = ValidatorScripts.output(cls).cborHex();
+            return UplcFlatDecoder.decodeProgram(unwrapCbor(HexFormat.of().parseHex(hex)));
+        }
+    }
+
+    static Program loadAiken(Path out) throws Exception {
+        return loadAiken(out, "t.aiken.FeedValidator");
+    }
+
+    /**
+     * The Aiken build's validator {@code validator} in {@code out}, loaded as a client loads it (#230 r6, the pin at load):
+     * through its generated client's spec, which says {@code onchain = "aiken"}: the program is
+     * {@code StateContractHandle.unappliedScript(spec)}, and the spec goes through {@code scriptFor} too; both refuse the
+     * script unless {@code <Holder>Aiken.SCRIPT_HASH}, beside the holder, names its hash. A parameterized
+     * validator goes through scriptFor with a stand-in parameter (the pin is checked before applying); the program
+     * returned is the unapplied script, whose params are applied at evaluation. Only scriptFor's size bound (a reference
+     * script must fit 15,000 bytes) is not held against a traced build, whose pin unappliedScript has checked.
+     */
+    static Program loadAiken(Path out, String validator) throws Exception {
+        try (var loader = new URLClassLoader(new java.net.URL[]{out.toUri().toURL()}, AikenEvaluationOrderTest.class.getClassLoader())) {
+            Class<?> cls = loader.loadClass(validator);
+            var spec = spec(loader, validator);
+            assertTrue(spec != null, validator + ": no generated client");
+            assertTrue(spec.isAiken() && spec.scriptCborHex() == null && spec.validatorClass() == cls, validator + ": not an Aiken spec: " + spec);
+            var output = ValidatorScripts.output(cls);
+            // The checked unapplied script (#230 r7 D31: the one read scriptFor and the dev host share) is what is evaluated.
+            String hex = org.julclang.state.runtime.StateContractHandle.unappliedScript(spec).getCborHex();
+            assertEquals(output.cborHex(), hex, validator + ": unappliedScript served another script");
+            describedAsPinned(out, loader, cls, spec, hex);
+            try {
+                var script = org.julclang.state.runtime.StateContractHandle.scriptFor(spec,
+                        output.isParameterized() ? BigInteger.ZERO : null);
+                if (!output.isParameterized()) assertEquals(hex, script.getCborHex(), validator + ": scriptFor served another script");
+            } catch (org.julclang.state.runtime.JoustException e) {
+                if (!e.getMessage().contains("a reference script must fit")) throw e;   // pin already checked by unappliedScript
+            }
+            return UplcFlatDecoder.decodeProgram(unwrapCbor(HexFormat.of().parseHex(hex)));
+        }
+    }
+
+    /**
+     * The description the Aiken build wrote with the script (ADR-0026 r13 D6, M1 final pass): its
+     * {@code x-joust.onchain.scriptHash} is the pin's {@code SCRIPT_HASH} and the hash of the unapplied script
+     * {@code hex}, and the runtime's pairing check ({@code ScriptPairing}) accepts it with the client's spec.
+     */
+    static void describedAsPinned(Path out, ClassLoader loader, Class<?> holder, org.julclang.state.runtime.ContractSpec<?> spec,
+                                  String hex) throws Exception {
+        String fqcn = holder.getName().substring(0, holder.getName().length() - "Validator".length());
+        Path file = out.resolve("META-INF/joust/" + fqcn + ".json");
+        assertTrue(Files.exists(file), fqcn + ": no description");
+        var x = new com.fasterxml.jackson.databind.ObjectMapper().readTree(Files.readString(file)).path("x-joust");
+        var onchain = org.julclang.state.runtime.ScriptPairing.onchain(fqcn, x);
+        assertEquals("aiken", onchain.backend(), fqcn);
+        var f = Class.forName(holder.getName() + "Aiken", true, loader).getDeclaredField("SCRIPT_HASH");
+        f.setAccessible(true);
+        String pin = (String) f.get(null);
+        assertEquals(pin, onchain.scriptHash(), fqcn + ": the description's script hash is not the pin's");
+        String actual = HexFormat.of().formatHex(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder().cborHex(hex).build().getScriptHash());
+        assertEquals(actual, onchain.scriptHash(), fqcn + ": the description's script hash is not the script's");
+        org.julclang.state.runtime.ScriptPairing.check(fqcn, x, spec);
+    }
+
+    /** The spec of {@code validator}'s generated client (null: none generated). */
+    static org.julclang.state.runtime.ContractSpec<?> spec(ClassLoader loader, String validator) throws Exception {
+        String client = validator.substring(0, validator.length() - "Validator".length()) + "Client";
+        try {
+            return (org.julclang.state.runtime.ContractSpec<?>) Class.forName(client, true, loader).getField("SPEC").get(null);
+        } catch (ClassNotFoundException e) {
+            return null;
         }
     }
 
@@ -108,12 +186,45 @@ class AikenEvaluationOrderTest {
 
     /** Spends the Feed instance with {@code call} (a Calls constructor), signed by {@code signer}. */
     static PlutusData spend(PlutusData call, byte[] signer) {
+        return spend(call, signer, stateOut(state(BigInteger.TEN), LOVELACE));
+    }
+
+    static PlutusData spend(PlutusData call, byte[] signer, TxOut continuing) {
         PlutusData datum = state(BigInteger.TEN);
         return ScriptContextTestBuilder.spending(OWN, datum).redeemer(call)
                 .input(new TxInInfo(OWN, stateOut(datum, LOVELACE)))
-                .output(stateOut(datum, LOVELACE))
+                .output(continuing)
                 .signer(new PubKeyHash(signer))
                 .buildPlutusData();
+    }
+
+    /** The continuing output without a datum: the continues check fails (no inline datum) rather than answering False. */
+    static TxOut noDatum(PlutusData unused) {
+        return new TxOut(stateAddress(), Value.lovelace(BigInteger.valueOf(LOVELACE))
+                .merge(Value.singleton(new PolicyId(POLICY), new TokenName(ID), BigInteger.ONE)),
+                new OutputDatum.NoOutputDatum(), Optional.empty());
+    }
+
+    /** The create arm's min-ADA, from the generated validator. */
+    static long minAda() throws IOException {
+        var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(Files.readString(built.project().resolve("validators/feed.ak")));
+        assertTrue(m.find());
+        return Long.parseLong(m.group(1));
+    }
+
+    /** A create with a price of {@code price}: seeded and minted when {@code seeded}; {@code datum} on the state output. */
+    static PlutusData create(long price, boolean seeded, OutputDatum datum) throws IOException {
+        PlutusData seed = PlutusData.constr(0, PlutusData.bytes(SEED.txId().hash()), PlutusData.integer(SEED.index()));
+        Value token = Value.singleton(new PolicyId(POLICY), new TokenName(seededId()), BigInteger.ONE);
+        var b = ScriptContextTestBuilder.minting(new PolicyId(POLICY))
+                .redeemer(PlutusData.constr(0, seed, PlutusData.bytes(PUBLISHER), PlutusData.integer(price)))
+                .output(new TxOut(stateAddress(), Value.lovelace(BigInteger.valueOf(minAda())).merge(token), datum, Optional.empty()));
+        if (seeded) {
+            b.input(new TxInInfo(SEED, new TxOut(new Address(new Credential.PubKeyCredential(new PubKeyHash(PUBLISHER)), Optional.empty()),
+                    Value.lovelace(BigInteger.valueOf(10_000_000)), new OutputDatum.NoOutputDatum(), Optional.empty())));
+            b.mint(token);
+        }
+        return b.buildPlutusData();
     }
 
     /** Creates an instance with a price of 0, its seed not spent (seedSpent fails before the init's require). */
@@ -143,6 +254,46 @@ class AikenEvaluationOrderTest {
         assertFalse(a.isSuccess(), a.toString());
         assertTrue(j.traces().contains(trace), "JuLC traces " + j.traces());
         assertEquals(j.traces(), a.traces(), "the Aiken validator traces as the JuLC one does");
+    }
+
+    // ------------------------------------------------------------------ the load path (#230 r6, the pin)
+
+    /**
+     * Every Aiken validator of these tests is loaded as a client loads it (loadAiken): without the pin beside the holder,
+     * with another script beside it, or with a description naming another hash, it is refused; and the JuLC loader
+     * refuses an Aiken build.
+     */
+    @Test
+    void theAikenBuild_loadsOnlyThroughItsSpecAndPin() throws Exception {
+        Path out = built.result().out();
+        Path unpinned = AikenTestSupport.tempDir("joust-unpinned-");
+        AikenScriptPinTest.copyTree(out, unpinned);
+        Files.delete(unpinned.resolve("t/aiken/FeedValidatorAiken.class"));
+        var e = org.junit.jupiter.api.Assertions.assertThrows(org.julclang.state.runtime.JoustException.class, () -> loadAiken(unpinned));
+        assertTrue(e.getMessage().contains("no t.aiken.FeedValidatorAiken beside it"), e.getMessage());
+
+        Path swapped = AikenTestSupport.tempDir("joust-swapped-");
+        AikenScriptPinTest.copyTree(out, swapped);
+        String julcScript = Files.readString(julcOut.resolve("META-INF/plutus/FeedValidator.plutus.json"));
+        try (var s = Files.walk(swapped.resolve("META-INF/plutus"))) {
+            for (Path p : s.filter(p -> p.getFileName().toString().equals("FeedValidator.plutus.json")).toList()) Files.writeString(p, julcScript);
+        }
+        e = org.junit.jupiter.api.Assertions.assertThrows(org.julclang.state.runtime.JoustException.class, () -> loadAiken(swapped));
+        assertTrue(e.getMessage().contains("the script beside it has the hash"), e.getMessage());
+
+        // A description whose script hash is not the build's (M1 final pass: the description carries the pin's hash).
+        Path redescribed = AikenTestSupport.tempDir("joust-redescribed-");
+        AikenScriptPinTest.copyTree(out, redescribed);
+        Path desc = redescribed.resolve("META-INF/joust/t.aiken.Feed.json");
+        String text = Files.readString(desc);
+        var hm = java.util.regex.Pattern.compile("\"scriptHash\"\\s*:\\s*\"([0-9a-f]{56})\"").matcher(text);
+        assertTrue(hm.find(), text);
+        Files.writeString(desc, text.replace(hm.group(1), "0".repeat(56)));
+        var stale = org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> loadAiken(redescribed));
+        assertTrue(stale.getMessage().contains("the description's script hash is not the pin's"), stale.getMessage());
+
+        var wrong = org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> load(out));
+        assertTrue(wrong.getMessage().contains("is an Aiken build"), wrong.getMessage());
     }
 
     // ------------------------------------------------------------------ the cases
@@ -178,6 +329,36 @@ class AikenEvaluationOrderTest {
     }
 
     @Test
+    void post_aGoodPriceSignedByAStranger_withoutAContinuingDatum_failsAlikeOnBothBackends() {
+        // signed_publisher answers False, then continues fails (no inline datum): JuLC computes it before its conjunction.
+        PlutusData ctx = spend(PlutusData.constr(0, PlutusData.integer(5)), STRANGER, noDatum(null));
+        EvalResult j = eval(julc, ctx), a = eval(aiken, ctx);
+        assertFalse(j.isSuccess());
+        assertFalse(a.isSuccess());
+        assertFalse(j.traces().contains("Post: signed_publisher"), "JuLC traces " + j.traces());
+        assertEquals(j.traces(), a.traces());
+    }
+
+    @Test
+    void create_unseededWithoutADatum_failsAlikeOnBothBackends() throws IOException {
+        // seedSpent and mintOk answer False, then the datum check fails (no inline datum).
+        PlutusData ctx = create(5, false, new OutputDatum.NoOutputDatum());
+        EvalResult j = eval(julc, ctx), a = eval(aiken, ctx);
+        assertFalse(j.isSuccess());
+        assertFalse(a.isSuccess());
+        assertFalse(j.traces().contains("create: seedSpent"), "JuLC traces " + j.traces());
+        assertEquals(j.traces(), a.traces());
+    }
+
+    @Test
+    void create_seeded_isAcceptedByBoth() throws IOException {
+        PlutusData ctx = create(5, true, new OutputDatum.OutputDatumInline(state(BigInteger.valueOf(5))));
+        EvalResult j = eval(julc, ctx), a = eval(aiken, ctx);
+        assertTrue(j.isSuccess(), j.toString());
+        assertTrue(a.isSuccess(), a.toString());
+    }
+
+    @Test
     void post_signedByThePublisher_isAcceptedByBoth() {
         PlutusData datum = state(BigInteger.TEN), next = state(BigInteger.valueOf(5));
         PlutusData ctx = ScriptContextTestBuilder.spending(OWN, datum).redeemer(PlutusData.constr(0, PlutusData.integer(5)))
@@ -197,8 +378,8 @@ class AikenEvaluationOrderTest {
         copyTree(built.project(), copy);
         Path validator = copy.resolve("validators/feed.ak");
         String src = Files.readString(validator);
-        String mutant = Arrays.stream(src.split("\n", -1)).filter(l -> !l.strip().startsWith("expect j__seq("))
-                .collect(Collectors.joining("\n"));
+        String mutant = Arrays.stream(src.split("\n", -1)).filter(l -> !l.strip().startsWith("expect j__seq(")
+                        && !l.strip().startsWith("expect j__bool(")).collect(Collectors.joining("\n"));
         assertNotEquals(src, mutant);
         Files.writeString(validator, mutant);
         // Without -D: the helper is now unused (a warning).
@@ -214,6 +395,11 @@ class AikenEvaluationOrderTest {
         assertFalse(m.isSuccess(), m.toString());
         assertTrue(m.traces().contains("Post: signed_publisher"), "the mutant traces " + m.traces());
         assertNotEquals(eval(julc, ctx).traces(), m.traces());
+        // And a check that fails (no continuing datum) after one that answers False.
+        PlutusData noDatum = spend(PlutusData.constr(0, PlutusData.integer(5)), STRANGER, noDatum(null));
+        EvalResult md = eval(unforced, noDatum);
+        assertTrue(md.traces().contains("Post: signed_publisher"), "the mutant traces " + md.traces());
+        assertNotEquals(eval(julc, noDatum).traces(), md.traces());
     }
 
     @SuppressWarnings("unchecked")

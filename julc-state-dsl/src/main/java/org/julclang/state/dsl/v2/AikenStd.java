@@ -21,15 +21,34 @@ final class AikenStd {
     private AikenStd() {}
 
     /** Support-library and stdlib modules the emitted Aiken may import: the alias it calls them by, and the module path. */
-    static final Map<String, String> MODULES = Map.of(
-            "builtin", "aiken/builtin",
-            "list", "aiken/collection/list",
-            "jlist", "joust/list as jlist",
-            "payout", "joust/payout",
-            "bytes", "joust/bytes",
-            "math", "joust/math",
-            "crypto", "joust/crypto",
-            "time", "joust/time");
+    static final Map<String, String> MODULES = Map.ofEntries(
+            Map.entry("builtin", "aiken/builtin"),
+            Map.entry("list", "aiken/collection/list"),
+            Map.entry("jlist", "joust/list as jlist"),
+            Map.entry("payout", "joust/payout"),
+            Map.entry("bytes", "joust/bytes"),
+            Map.entry("math", "joust/math"),
+            Map.entry("crypto", "joust/crypto"),
+            Map.entry("time", "joust/time"),
+            // M2: values, effects, addresses, inline maps and bits (aliased: a .jsc local may be named value or map)
+            Map.entry("jvalue", "joust/value as jvalue"),
+            Map.entry("jfunds", "joust/funds as jfunds"),
+            Map.entry("jaddr", "joust/address as jaddr"),
+            Map.entry("jmap", "joust/map as jmap"),
+            Map.entry("jbits", "joust/bits as jbits"));
+
+    /** The support-library module of an alias ({@code jvalue}: {@code value}), for the alignment test. */
+    static String supportModule(String alias) {
+        return switch (alias) {
+            case "jlist" -> "list";
+            case "jvalue" -> "value";
+            case "jfunds" -> "funds";
+            case "jaddr" -> "address";
+            case "jmap" -> "map";
+            case "jbits" -> "bits";
+            default -> alias;
+        };
+    }
 
     /**
      * A twin: the call's alias-qualified function ({@code bytes.slice}); {@code ctx}: it takes the transaction facts
@@ -87,6 +106,25 @@ final class AikenStd {
         row("std/time", "windowStart", "time.window_start", true, false);
         row("std/time", "windowEnd", "time.window_end", true, false);
 
+        // ---- std/bits (BitsAdapter's domains for readBit, shift and rotate; the builtins for the rest)
+        row("std/bits", "andBytes", "jbits.and_bytes", false, false);
+        row("std/bits", "orBytes", "jbits.or_bytes", false, false);
+        row("std/bits", "xorBytes", "jbits.xor_bytes", false, false);
+        row("std/bits", "complement", "jbits.complement", false, false);
+        row("std/bits", "readBit", "jbits.read_bit", false, true);
+        row("std/bits", "shift", "jbits.shift", false, true);
+        row("std/bits", "rotate", "jbits.rotate", false, true);
+        row("std/bits", "countSetBits", "jbits.count_set_bits", false, false);
+        row("std/bits", "findFirstSetBit", "jbits.find_first_set_bit", false, false);
+        // ---- std/value (M2). JuLC's ValueAdapter decodes its arguments with unValueData for withoutLovelace and scale, so
+        //      both can fail (scale also on a product out of range); isEmpty reads the data (nullList) and cannot.
+        row("std/value", "isEmpty", "jvalue.is_empty", false, false);
+        row("std/value", "withoutLovelace", "jvalue.without_lovelace", false, true);
+        row("std/value", "scale", "jvalue.scale", false, true);
+        // ---- std/address (M2)
+        row("std/address", "paymentKey", "jaddr.payment_key", false, false);
+        row("std/address", "paymentScript", "jaddr.payment_script", false, false);
+
         // ---- the prelude
         PRELUDE.put("min", new Twin("math.min", false, false, List.of()));
         PRELUDE.put("max", new Twin("math.max", false, false, List.of()));
@@ -101,6 +139,49 @@ final class AikenStd {
         LISTS.put("take", new Twin("jlist.take", false, true, List.of("take: a negative count")));
         LISTS.put("drop", new Twin("jlist.drop", false, true, List.of("drop: a negative count")));
     }
+
+    /**
+     * The ledger operations ({@link Ir.LedgerOp}, M2): the support function, and whether it can fail. A Value operation
+     * that JuLC's ValueAdapter runs through unValueData (insertCoin, unionValue, …) fails where that builtin does: on a
+     * quantity out of range, a name over 32 bytes, a malformed value. Credentials and addresses cannot fail.
+     */
+    static final Map<String, Twin> LEDGER = new LinkedHashMap<>();
+
+    static {
+        ledger("none", "jvalue.none", false);
+        ledger("lovelace", "jvalue.lovelace", true);
+        ledger("asset", "jvalue.asset", true);
+        ledger("add", "jvalue.add", true);
+        ledger("sub", "jvalue.subtract", true);
+        ledger("lovelaceOf", "jvalue.lovelace_of", true);
+        ledger("of", "jvalue.quantity", true);
+        ledger("covers", "jvalue.covers", true);
+        ledger("keyCred", "jaddr.key_cred", false);
+        ledger("scriptCred", "jaddr.script_cred", false);
+        ledger("wallet", "jaddr.wallet", false);
+        ledger("walletStaked", "jaddr.wallet_staked", false);
+        ledger("script", "jaddr.script", false);
+        ledger("scriptStaked", "jaddr.script_staked", false);
+        ledger("payment", "jaddr.payment", false);
+    }
+
+    private static void ledger(String op, String function, boolean mayFail) {
+        LEDGER.put(op, new Twin(function, false, mayFail, List.of()));
+    }
+
+    /**
+     * The support functions the effects, wire conversions, checked inputs and inline maps call (M2), besides the rows'
+     * and the ledger operations': listed for the alignment with the support library.
+     */
+    static final List<String> M2_FUNCTIONS = List.of("jvalue.from_wire", "jvalue.to_wire", "jvalue.from_data", "jvalue.data",
+            "jvalue.same", "jvalue.sendable", "jvalue.acceptable", "jvalue.acceptable_asset", "jvalue.mintable", "jvalue.mint_add",
+            "jvalue.depositable", "jfunds.add_send", "jfunds.add_deposit", "jfunds.no_datum", "jfunds.inline", "jaddr.not_own_script",
+            "jaddr.credential_ok", "jaddr.address_ok", "jaddr.credential_from_data", "jaddr.address_from_data", "jaddr.same_credential",
+            "jaddr.same_address", "jaddr.credential_cases", "jmap.get", "jmap.has",
+            "jmap.delete", "jmap.set", "jmap.size", "jmap.is_empty", "jmap.keys", "jmap.values", "jmap.keys_ok", "jmap.keys_ok_data", "jmap.before");
+
+    /** The message of {@code Map.set} on a key over 64 bytes (JavaEmitter's mapSet; the support library's {@code jmap.set}). */
+    static final String MAP_SET = "Map.set: a key has at most 64 bytes";
 
     /** The integer operators' twins: truncating division and remainder (D6; the support library's, over the builtins). */
     static final String QUOTIENT = "math.quot", REMAINDER = "math.rem";
@@ -126,6 +207,9 @@ final class AikenStd {
         var out = new java.util.ArrayList<Twin>(ROWS.values());
         out.addAll(PRELUDE.values());
         out.addAll(LISTS.values());
+        out.addAll(LEDGER.values());
+        // M2: Map.set's key limit is traced by the support function (the Java lowering's mapSet require).
+        out.add(new Twin("jmap.set", false, true, List.of(MAP_SET)));
         return out;
     }
 
@@ -135,6 +219,8 @@ final class AikenStd {
         for (Twin t : ROWS.values()) out.add(t.function());
         for (Twin t : PRELUDE.values()) out.add(t.function());
         for (Twin t : LISTS.values()) out.add(t.function());
+        for (Twin t : LEDGER.values()) out.add(t.function());
+        out.addAll(M2_FUNCTIONS);
         out.add("payout.add");
         out.addAll(List.of(QUOTIENT, REMAINDER, BYTES_LESS, BYTES_LESS_EQ));
         for (String k : List.of("any", "all", "fold", "filter", "map")) out.add("jlist.range_" + k);

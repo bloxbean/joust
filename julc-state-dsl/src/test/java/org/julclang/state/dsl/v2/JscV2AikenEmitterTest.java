@@ -30,8 +30,30 @@ class JscV2AikenEmitterTest {
      */
     static final List<String> M1 = List.of("Counter2", "Pledges", "Vectors", "Vault", "Escrow", "Oracle", "Guards", "Branches");
 
+    /**
+     * The M2 contracts (ADR-0026 §8): Shop is not one, it imports a {@code .jsc} library (moved to M4 with that feature,
+     * JscV2AikenGateTest).
+     */
+    static final List<String> M2 = List.of("Crowdfund", "StdBytes", "Coins", "Wards", "Dex", "Pot", "Council", "Ratio", "Stash",
+            "StashReader", "Tips", "Tipper", "Stall", "Kiosk");
+
+    /**
+     * Examples ADR-0026 §8 lists under M3 whose every feature is M2's, so the gate (feature-based) builds them now: Inbox
+     * (a memo of every shape a decoder decides) and Treasury (quorum, authorized, events, an invariant). TwinReader stays
+     * M3: the contract it imports (Twin, owned objects) is refused, so it is too (#236 r1).
+     */
+    static final List<String> M2_EARLY = List.of("Inbox", "Treasury");
+
     static List<String> m1() {
         return M1;
+    }
+
+    /** Every contract the backend builds so far: M1's and M2's. */
+    static List<String> built() {
+        var out = new java.util.ArrayList<>(M1);
+        out.addAll(M2);
+        out.addAll(M2_EARLY);
+        return out;
     }
 
     static String source(String name) throws Exception {
@@ -43,13 +65,20 @@ class JscV2AikenEmitterTest {
         return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
     }
 
+    /** The example {@code name}, lowered for Aiken as the build lowers it (its contract imports resolved in the examples). */
     static JscV2.AikenLowered aiken(String name) throws Exception {
-        return JscV2.lowerAiken(source(name), name + ".jsc");
+        String id = Examples.DIR + name + ".jsc";
+        return JscV2.lowerAiken(source(name), name + ".jsc", id, Examples.modules(), JavaLibraries.NONE);
+    }
+
+    /** The JuLC lowering of the example {@code name}, as the build lowers it. */
+    static JscV2.Lowered julc(String name) throws Exception {
+        return JscV2.lower(source(name), name + ".jsc", Examples.DIR + name + ".jsc", Examples.modules());
     }
 
     @ParameterizedTest
-    @MethodSource("m1")
-    void theM1ContractsMatchTheirGoldenModules(String name) throws Exception {
+    @MethodSource("built")
+    void theContractsMatchTheirGoldenModules(String name) throws Exception {
         var a = aiken(name);
         var files = Map.of("types.ak", a.typesAk(), "transitions.ak", a.transitionsAk(), a.contract() + ".aiken.json", a.bindingJson());
         Path dir = GOLDEN.resolve(name);
@@ -66,10 +95,10 @@ class JscV2AikenEmitterTest {
     }
 
     @ParameterizedTest
-    @MethodSource("m1")
+    @MethodSource("built")
     void theJavaIsTheJulcLoweringPlusTheAnnotation(String name) throws Exception {
         var a = aiken(name);
-        var julc = JscV2.lower(source(name), name + ".jsc");
+        var julc = julc(name);
         // ADR-0026 D3a (r9): two lines differ from the JuLC lowering: the annotation on the class (fully qualified, no import:
         // #230 r5 D19), and the Javadoc's line for readers. The digest is the checked-in golden binding's SHA-256, computed
         // here with the JDK's MessageDigest, never through the production helper (#230 r5 D20).
@@ -90,14 +119,21 @@ class JscV2AikenEmitterTest {
 
     /** I8: the Aiken code traces exactly the messages the Java lowering's script can (requires, keys, adapters' domains). */
     @ParameterizedTest
-    @MethodSource("m1")
+    @MethodSource("built")
     void theMessageKeysAreTheJavaLoweringsKeys(String name) throws Exception {
         var a = aiken(name);
         var java = a.lowered().messages().stream().map(JscV2.Site::message).collect(Collectors.toCollection(TreeSet::new));
-        assertEquals(java, new TreeSet<>(a.messages()), name);
+        // Review r3 on #236: beyond the Java lowering's keys, only the entry decode's (#params: of a method that reads the
+        // params, #read: of a read state): a malformed deployment input's trace class, an I8 exception for those inputs.
+        var extra = new TreeSet<>(a.messages());
+        extra.removeAll(java);
+        assertTrue(new TreeSet<>(a.messages()).containsAll(java), name + ": " + java + " vs " + a.messages());
+        assertTrue(extra.stream().allMatch(k -> k.startsWith("#params:") || k.startsWith("#read:")), name + ": " + extra);
         // And every one of them is in the Aiken source, as a literal or in a support function the source calls.
         for (String m : a.messages()) {
-            boolean literal = a.transitionsAk().contains("fail @" + AikenEmitter.str(m));
+            // A require's literal, or (M2) a checked input's key handed to its decoder (#memo:).
+            boolean literal = a.transitionsAk().contains("fail @" + AikenEmitter.str(m)) || a.transitionsAk().contains("(funds.deposits, @" + AikenEmitter.str(m) + ")")
+                    || a.transitionsAk().contains(", @" + AikenEmitter.str(m) + ")");   // an entry decode's key
             boolean adapter = AikenStd.twins().stream().anyMatch(t -> t.messages().contains(m)
                     && a.transitionsAk().contains(t.function() + "("));
             assertTrue(literal || adapter, name + ": " + m);
@@ -134,8 +170,8 @@ class JscV2AikenEmitterTest {
         var shareOf = methods.stream().filter(m -> m.get("method").equals("shareOf")).findFirst().orElseThrow();
         assertEquals("share_of", shareOf.get("function"));
         assertEquals("view", shareOf.get("kind"));
-        assertEquals(List.of(Map.of("java", "s__", "javaType", "Pledges.State", "aiken", "state", "type", "State"),
-                Map.of("java", "who", "javaType", "byte[]", "aiken", "who", "type", "ByteArray")), shareOf.get("params"));
+        assertEquals(List.of(Map.of("java", "s__", "javaType", "Pledges.State", "aiken", "state", "type", "State", "role", "state"),
+                Map.of("java", "who", "javaType", "byte[]", "aiken", "who", "type", "ByteArray", "role", "arg")), shareOf.get("params"));
         assertEquals(Map.of("kind", "value", "javaType", "BigInteger", "type", "Int"), shareOf.get("returns"));
         var distribute = methods.stream().filter(m -> m.get("method").equals("distribute")).findFirst().orElseThrow();
         assertEquals(Boolean.TRUE, distribute.get("hasCtx"));
@@ -148,6 +184,55 @@ class JscV2AikenEmitterTest {
                     .collect(Collectors.joining(", ")) + ") -> " + ((Map<?, ?>) m.get("returns")).get("type") + " {";
             assertTrue(a.transitionsAk().contains(sig), sig);
         }
+    }
+
+    @Test
+    void theM2BindingNamesRolesRecordsParamsAndForeignTypes() throws Exception {
+        // Binding /2 (ADR-0026 M2): each parameter's role, a record result's components, the params, the imported
+        // contracts' types and the library types' modules; Council's events and invariants.
+        @SuppressWarnings("unchecked")
+        var b = (Map<String, Object>) AbiCheck.Json.parseStrict(aiken("Tipper").bindingJson());
+        @SuppressWarnings("unchecked")
+        var methods = (List<Map<String, Object>>) b.get("methods");
+        var tip = methods.stream().filter(m -> m.get("method").equals("tip")).findFirst().orElseThrow();
+        @SuppressWarnings("unchecked")
+        var params = (List<Map<String, Object>>) tip.get("params");
+        assertEquals(List.of("state", "params", "reads", "arg", "arg", "arg", "ctx", "funds"), params.stream().map(x -> x.get("role")).toList());
+        assertEquals(Map.of("java", "jar", "javaType", "Tips.State", "aiken", "jar", "type", "Tips_State", "role", "reads", "reads", "jar",
+                "contract", "Tips"), params.get(2));
+        assertEquals(Map.of("kind", "record", "record", "Received", "javaType", "Tipper.Received", "type", "Received"), tip.get("returns"));
+        assertEquals(Map.of("Received", List.of(Map.of("name", "state", "type", "State"), Map.of("name", "accepted", "type", "Value"),
+                Map.of("name", "deposits", "type", "List<Deposit>")), "Outcome", List.of(Map.of("name", "state", "type", "State"),
+                Map.of("name", "sends", "type", "List<Send>"))), b.get("results"));
+        assertEquals(Map.of("java", "Tipper.Config", "type", "Config"), b.get("params"));
+        assertEquals(List.of(Map.of("contract", "Tips", "fqcn", "org.julclang.state.examples.dsl.Tips", "state", "Tips_State")), b.get("foreign"));
+        @SuppressWarnings("unchecked")
+        var types = (Map<String, Object>) b.get("types");
+        assertEquals("Tips_State", types.get("Tips.State"));
+        assertEquals("Pairs<ByteArray, Int>", types.get("JulcMap<byte[], BigInteger>"));
+        assertEquals("Option<Tips_Last>", types.get("Optional<Tips.Last>"));
+        @SuppressWarnings("unchecked")
+        var modules = (Map<String, Object>) b.get("typeModules");
+        assertEquals("joust/value", modules.get("Value"));
+        assertEquals("joust/funds", modules.get("Deposit"));
+        assertEquals("joust/funds", modules.get("ForeignInstance"));
+        @SuppressWarnings("unchecked")
+        var fields = (Map<String, Object>) b.get("fields");
+        assertTrue(fields.containsKey("Config") && fields.containsKey("Tips_State") && fields.containsKey("Received"), fields.keySet().toString());
+
+        @SuppressWarnings("unchecked")
+        var c = (Map<String, Object>) AbiCheck.Json.parseStrict(aiken("Council").bindingJson());
+        assertEquals(Map.of("java", "Council.Event", "type", "Event"), c.get("events"));
+        @SuppressWarnings("unchecked")
+        var invariants = (List<Map<String, Object>>) c.get("invariants");
+        assertEquals(List.of("withinCap", "someone"), invariants.stream().map(x -> x.get("name")).toList());
+        assertEquals("invariant__within_cap", invariants.get(0).get("function"));
+        assertEquals(2, ((List<?>) invariants.get(0).get("params")).size(), "withinCap reads the params");
+        assertEquals(1, ((List<?>) invariants.get(1).get("params")).size());
+        @SuppressWarnings("unchecked")
+        var ctypes = (Map<String, Object>) c.get("types");
+        assertEquals("List<Event>", ctypes.get("JulcList<Council.Event>"));
+        assertTrue(aiken("Council").transitionsAk().contains("pub fn invariant__within_cap(state: State, params: Config) -> Bool {"));
     }
 
     @Test
@@ -336,14 +421,123 @@ class JscV2AikenEmitterTest {
     }
 
     @Test
+    void aMatchBindingAValue_isComputedWhereItIsWritten_notInsideContainsPredicate() {
+        // Review r10 on #238 (Codex C30): the pattern's from_wire can fail, so the whole match is bound and forced at its
+        // expression position, before list.any, which would never run its predicate on an empty list. JuLC evaluates
+        // contains's argument (with the bound field's ValueAdapter.fromWire) before the call.
+        var a = JscV2.lowerAiken(JscV2AikenRawDataTest.MATCHBOX, "MatchBox.jsc");
+        String ak = a.transitionsAk();
+        var bind = java.util.regex.Pattern.compile("let (j__v\\d+) = when state\\.t is \\{").matcher(ak);
+        assertTrue(bind.find(), "the match is bound by a let\n" + ak);
+        String v = bind.group(1);
+        int forced = ak.indexOf("expect j__seq(" + v + ")", bind.end());
+        int any = ak.indexOf("list.any(", bind.end());
+        assertTrue(forced > 0 && any > forced, "forced before list.any\n" + ak);
+        assertTrue(ak.substring(any, ak.indexOf('\n', any + 1) < 0 ? ak.length() : ak.length()).contains(v), "list.any compares the bound match\n" + ak);
+        assertFalse(ak.substring(any).contains("from_wire(j__wire"), "no pattern conversion left inside the predicate\n" + ak);
+    }
+
+    /**
+     * Review r10 on #238 (C30), over every generated transition module: a pattern's conversion ({@code let v =
+     * jvalue.from_wire(j__wireN)}) sits in a match that is computed where it is written. Walking out from each conversion,
+     * every enclosing {@code when} up to the nearest fn or lambda starts its line or is bound there ({@code let x = when},
+     * {@code expect when}); a {@code when} in the middle of a line (an argument, a predicate's comparison) is the shape
+     * C30 found. Returns the offending conversions; {@code counted[0]} gets the number checked.
+     */
+    static List<String> unforcedPatternConversions(String ak, int[] counted) {
+        String[] lines = ak.split("\n", -1);
+        var out = new java.util.ArrayList<String>();
+        var conversion = java.util.regex.Pattern.compile("^\\s*let \\S+ = jvalue\\.from_wire\\(j__wire\\d+\\)$");
+        var placed = java.util.regex.Pattern.compile("^(when |expect when |let [^=]+ = when |.* -> when ).*");
+        for (int i = 0; i < lines.length; i++) {
+            if (!conversion.matcher(lines[i]).matches()) continue;
+            counted[0]++;
+            int indent = indent(lines[i]);
+            for (int j = i - 1; j >= 0 && indent > 0; j--) {
+                if (lines[j].isBlank() || indent(lines[j]) >= indent) continue;
+                indent = indent(lines[j]);
+                String o = lines[j].strip();
+                if (o.contains("when ") && !placed.matcher(o).matches()) {
+                    out.add("line " + (i + 1) + " in a match placed mid-line at line " + (j + 1) + ": " + o);
+                    break;
+                }
+                if (o.contains("fn(") || o.startsWith("pub fn ") || o.startsWith("fn ")) break;
+            }
+        }
+        return out;
+    }
+
+    private static int indent(String line) {
+        int n = 0;
+        while (n < line.length() && line.charAt(n) == ' ') n++;
+        return n;
+    }
+
+    @Test
+    void everyPatternConversion_isInAMatchComputedWhereItIsWritten() throws Exception {
+        // The check finds C30's shape (the r10 emission of MatchBox, as Codex quoted it).
+        String r10 = """
+                pub fn pick(state: State) -> State {
+                  let j__v3 = list.any(state.xs, fn(j__x2) { eq__ticket(j__x2, when state.t is {
+                    Pack { v: j__wire1 } -> {
+                      let v = jvalue.from_wire(j__wire1)
+                      expect j__seq(v)
+                      Pack { v: jvalue.to_wire(v) }
+                    }
+                    Blank -> Blank
+                  }) })
+                  expect j__seq(j__v3)
+                  state
+                }
+                """;
+        assertEquals(1, unforcedPatternConversions(r10, new int[1]).size());
+        // Every example the backend builds, MatchBox, and the random M2 programs.
+        var modules = new java.util.LinkedHashMap<String, String>();
+        for (String name : built()) modules.put(name, aiken(name).transitionsAk());
+        modules.put("MatchBox", JscV2.lowerAiken(JscV2AikenRawDataTest.MATCHBOX, "MatchBox.jsc").transitionsAk());
+        long seed = 20261220L + 2000;
+        for (int i = 0; i < 60; i++) modules.put("H" + i, JscV2.lowerAiken(RandomJsc.programM2(seed + i, i), "H" + i + ".jsc").transitionsAk());
+        int[] counted = new int[1];
+        var problems = new java.util.ArrayList<String>();
+        modules.forEach((n, ak) -> unforcedPatternConversions(ak, counted).forEach(x -> problems.add(n + ": " + x)));
+        assertEquals(List.of(), problems);
+        assertTrue(counted[0] >= 1, "MatchBox's conversion was checked");
+    }
+
+    @Test
     void theSupportLibraryHasEveryFunctionTheEmitterCalls() {
         // Without the compiler too: every support function AikenStd names is a pub fn of the shipped library (ADR-0026 D4).
         var lib = AikenResources.supportLibrary();
         for (String f : AikenStd.supportFunctions()) {
             String module = f.substring(0, f.indexOf('.')), fn = f.substring(f.indexOf('.') + 1);
-            String file = "lib/joust/" + (module.equals("jlist") ? "list" : module) + ".ak";
+            String file = "lib/joust/" + AikenStd.supportModule(module) + ".ak";
             assertNotNull(lib.get(file), file);
             assertTrue(new String(lib.get(file), StandardCharsets.UTF_8).contains("pub fn " + fn + "("), f + " in " + file);
+        }
+    }
+
+    /**
+     * #230 r5 D19 (C35): the mark is written fully qualified with no import, so a contract may be named OnchainBinding: its
+     * Aiken lowering's Java compiles (javac alone here; the processor's Aiken build of it is julc-state-processor's
+     * OnchainBindingTest).
+     */
+    @Test
+    void aContractNamedOnchainBinding_compiles() throws Exception {
+        String jsc = source("Counter2").replace("Counter2", "OnchainBinding");
+        var a = JscV2.lowerAiken(jsc, "OnchainBinding.jsc");
+        String java = a.lowered().java();
+        assertTrue(java.contains("public class OnchainBinding") && java.contains("\n@org.julclang.state.api.OnchainBinding(backend = \"aiken\""), java);
+        assertFalse(java.contains("import org.julclang.state.api.OnchainBinding"), java);
+        Path dir = Files.createTempDirectory("jsc-onchainbinding-");
+        Path src = dir.resolve(a.lowered().javaPath());
+        Files.createDirectories(src.getParent());
+        Files.writeString(src, java);
+        var diags = new javax.tools.DiagnosticCollector<javax.tools.JavaFileObject>();
+        var javac = javax.tools.ToolProvider.getSystemJavaCompiler();
+        try (var fm = javac.getStandardFileManager(diags, null, null)) {
+            boolean ok = javac.getTask(null, fm, diags, List.of("-proc:none", "-d", dir.resolve("classes").toString(),
+                    "-classpath", System.getProperty("java.class.path")), null, fm.getJavaFileObjects(src)).call();
+            assertTrue(ok, diags.getDiagnostics().toString());
         }
     }
 

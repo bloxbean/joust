@@ -1,0 +1,80 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "t.aiken.Board",
+  "source": "Board.jsc",
+  "module": "t/aiken/board",
+  "modules": {"types": "t/aiken/board/types", "transitions": "t/aiken/board/transitions"},
+  "files": {"types.ak": "@TYPES@", "transitions.ak": "@TRANSITIONS@"},
+  "types": {
+    "BigInteger": "Int",
+    "Board.State": "State",
+    "Board.Config": "Config",
+    "Board.Event": "Event",
+    "Board.Outcome": "Outcome",
+    "Board.Settled": "Settled",
+    "Credential": "Credential",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "JulcList<Board.Event>": "List<Event>",
+    "JulcList<byte[]>": "List<ByteArray>",
+    "byte[]": "ByteArray"
+  },
+  "variants": [
+    {"java": "Board.Spent", "type": "Event", "constructor": "Spent", "tag": 0},
+    {"java": "Board.Stamped", "type": "Event", "constructor": "Stamped", "tag": 1}
+  ],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "keeper", "aiken": "keeper", "type": "Credential"},
+              {"name": "members", "aiken": "members", "type": "List<ByteArray>"}, {"name": "need", "aiken": "need", "type": "Int"},
+              {"name": "spent", "aiken": "spent", "type": "Int"}],
+    "Config": [{"name": "board", "aiken": "board", "type": "List<ByteArray>"}, {"name": "boardQuorum", "aiken": "board_quorum", "type": "Int"},
+               {"name": "auditor", "aiken": "auditor", "type": "Credential"}, {"name": "cap", "aiken": "cap", "type": "Int"}],
+    "Spent": [{"name": "to", "aiken": "to", "type": "ByteArray"}, {"name": "amount", "aiken": "amount", "type": "Int"}],
+    "Stamped": [{"name": "at", "aiken": "at", "type": "Int"}]
+  },
+  "typeModules": {"Credential": "cardano/address", "Ctx": "joust/context", "Payout": "joust/payout"},
+  "params": {"java": "Board.Config", "type": "Config"},
+  "events": {"java": "Board.Event", "type": "Event"},
+  "results": {
+    "Outcome": [{"name": "state", "type": "State"}, {"name": "payouts", "type": "List<Payout>"}, {"name": "events", "type": "List<Event>"}],
+    "Settled": [{"name": "payouts", "type": "List<Payout>"}, {"name": "events", "type": "List<Event>"}]
+  },
+  "invariants": [
+    {"name": "withinCap", "function": "invariant__within_cap", "params": [
+      {"java": "s__", "javaType": "Board.State", "aiken": "state", "type": "State", "role": "state"},
+      {"java": "params__", "javaType": "Board.Config", "aiken": "params", "type": "Config", "role": "params"}]},
+    {"name": "someone", "function": "invariant__someone", "params": [
+      {"java": "s__", "javaType": "Board.State", "aiken": "state", "type": "State", "role": "state"}]}
+  ],
+  "foreign": [],
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "Board.Config", "aiken": "_params", "type": "Config", "role": "params"},
+                {"java": "members", "javaType": "JulcList<byte[]>", "aiken": "members", "type": "List<ByteArray>", "role": "arg"},
+                {"java": "need", "javaType": "BigInteger", "aiken": "need", "type": "Int", "role": "arg"},
+                {"java": "keeper", "javaType": "Credential", "aiken": "keeper", "type": "Credential", "role": "arg"},
+                {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Board.State", "type": "State"}},
+    {"method": "spend", "kind": "action", "function": "spend",
+     "params": [{"java": "s__", "javaType": "Board.State", "aiken": "state", "type": "State", "role": "state"},
+                {"java": "to", "javaType": "byte[]", "aiken": "to", "type": "ByteArray", "role": "arg"},
+                {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "record", "javaType": "Board.Outcome", "type": "Outcome", "record": "Outcome"}},
+    {"method": "setMembers", "kind": "action", "function": "set_members",
+     "params": [{"java": "s__", "javaType": "Board.State", "aiken": "state", "type": "State", "role": "state"},
+                {"java": "newMembers", "javaType": "JulcList<byte[]>", "aiken": "new_members", "type": "List<ByteArray>", "role": "arg"},
+                {"java": "newNeed", "javaType": "BigInteger", "aiken": "new_need", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Board.State", "type": "State"}},
+    {"method": "stamp", "kind": "action", "function": "stamp",
+     "params": [{"java": "s__", "javaType": "Board.State", "aiken": "state", "type": "State", "role": "state"},
+                {"java": "at", "javaType": "BigInteger", "aiken": "at", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "record", "javaType": "Board.Outcome", "type": "Outcome", "record": "Outcome"}},
+    {"method": "audit", "kind": "action", "function": "audit",
+     "params": [{"java": "s__", "javaType": "Board.State", "aiken": "state", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Board.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Board.State", "aiken": "state", "type": "State", "role": "state"},
+                {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "record", "javaType": "Board.Settled", "type": "Settled", "record": "Settled"}}
+  ]
+}

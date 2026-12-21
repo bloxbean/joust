@@ -258,6 +258,7 @@ public final class JscV2 {
     public static AikenLowered lowerAiken(String source, String fileName, String id, JscModules modules, JavaLibraries javaLibraries) {
         Ir.Program p = check(source, fileName, id, modules, javaLibraries, null);
         AikenGate.check(p, source);
+        AikenGate.imports(source, id, modules, javaLibraries);
         AikenGate.markable(p, source);
         AikenEmitter.Emitted e = AikenEmitter.emit(p);
         String binding = AikenBinding.json(p, e);

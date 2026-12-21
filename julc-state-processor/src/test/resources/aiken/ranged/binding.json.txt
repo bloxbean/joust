@@ -1,5 +1,5 @@
 {
-  "schema": "joust.aiken.binding/1",
+  "schema": "joust.aiken.binding/2",
   "contract": "t.aiken.Ranged",
   "source": "Ranged.jsc",
   "module": "t/aiken/ranged",
@@ -22,15 +22,21 @@
     "First": [],
     "Second": []
   },
+  "typeModules": {},
+  "params": null,
+  "events": null,
+  "results": {},
+  "invariants": [],
+  "foreign": [],
   "methods": [
     {"method": "init", "kind": "init", "function": "init",
-     "params": [{"java": "owner", "javaType": "byte[]", "aiken": "owner", "type": "ByteArray"}],
+     "params": [{"java": "owner", "javaType": "byte[]", "aiken": "owner", "type": "ByteArray", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Ranged.State", "type": "State"}},
     {"method": "set", "kind": "action", "function": "set",
-     "params": [{"java": "s__", "javaType": "Ranged.State", "aiken": "state", "type": "State"}, {"java": "b", "javaType": "Ranged.Bounds", "aiken": "b", "type": "Bounds"}],
+     "params": [{"java": "s__", "javaType": "Ranged.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "b", "javaType": "Ranged.Bounds", "aiken": "b", "type": "Bounds", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Ranged.State", "type": "State"}},
     {"method": "choose", "kind": "action", "function": "choose",
-     "params": [{"java": "s__", "javaType": "Ranged.State", "aiken": "state", "type": "State"}, {"java": "p", "javaType": "Ranged.Pick", "aiken": "p", "type": "Pick"}],
+     "params": [{"java": "s__", "javaType": "Ranged.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "p", "javaType": "Ranged.Pick", "aiken": "p", "type": "Pick", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Ranged.State", "type": "State"}}
   ]
 }

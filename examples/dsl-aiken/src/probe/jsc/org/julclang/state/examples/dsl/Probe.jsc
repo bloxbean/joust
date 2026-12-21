@@ -1,0 +1,75 @@
+jsc 1
+package org.julclang.state.examples.dsl
+
+// ADR-0026 D10 (#234 review D1, D2): a test-only contract of examples:dsl-aiken, never deployed. Each call decides one
+// check of the generated validator or the support library that no M1 example decides alone; ProbeAikenTest builds the
+// transactions, and both validators (this module's Aiken one, and the JuLC one of the probe source set) evaluate them.
+contract Probe(maxDatumBytes = 128) {
+  state { owner: Key, n: Int, seen: Int, blob: Bytes, deadline: Int }
+
+  init(deadline: Int) {
+    return { owner: caller, n: 0, seen: 0, blob: utf8(""), deadline }
+  }
+
+  // Not payable, and reads only the caller: a call with lovelace received is refused by the validator alone.
+  action bump() {
+    require(caller == owner, "only the owner bumps")
+    return { ...state, n: n + 1 }
+  }
+
+  // Payable, and never reads what it received: a negative amount is refused by the validator alone.
+  action give() payable {
+    require(caller == owner, "only the owner gives")
+    return { ...state, n: n + 1 }
+  }
+
+  // Stores the balance the call was given: a balance other than the instance's is refused by the validator alone.
+  action note() {
+    require(caller == owner, "only the owner notes")
+    return { ...state, seen: balance }
+  }
+
+  // Stores any bytes: a state over maxDatumBytes is refused by the validator alone.
+  action store(b: Bytes) {
+    return { ...state, blob: b }
+  }
+
+  // Pays any positive amount: what would leave the instance under its deposit is refused by the validator alone.
+  action take(amount: Int) only owner {
+    pay(owner, amount)
+    return state
+  }
+
+  // Before the deadline only (the before modifier: the validator's ends-at-or-before check).
+  action late() before deadline {
+    return { ...state, n: n + 1 }
+  }
+
+  // After the deadline only (the after modifier: the validator's starts-at-or-after check, at its bound).
+  action early() after deadline {
+    return { ...state, n: n + 1 }
+  }
+
+  // The time predicates in a require (std time's after and before), at their bounds.
+  action opens(t: Int) {
+    require(after(t), "not open yet")
+    return { ...state, n: n + 1 }
+  }
+
+  action closes(t: Int) {
+    require(before(t), "closed")
+    return { ...state, n: n + 1 }
+  }
+
+  // asHash on a redeemer value, unmasked (ADR-0026 D10 rule 4, r6): a value of another length is refused by asHash alone.
+  action hash(b: Bytes) {
+    return { ...state, blob: asHash(b) }
+  }
+
+  // Two payouts to the same key: the outputs must pay their sum. With gap > 0 the payouts leave that much of the
+  // balance unallocated: every such call is refused (the destroy arm's allocated check).
+  destroy split(part: Int, gap: Int) only owner {
+    pay(owner, part)
+    pay(owner, balance - part - gap)
+  }
+}

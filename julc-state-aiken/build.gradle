@@ -1,3 +1,4 @@
+apply from: rootProject.file('gradle/joust-aiken-required.gradle')   // ext.joustAikenRequired (#234 review C22)
 description = 'JOUST Aiken backend: the Aiken support library, the vendored Aiken stdlib, and the pinned compiler runner, ' +
         'project assembly, blueprint reader and script hand-off (ADR-0026 D4-D6)'
 
@@ -7,6 +8,9 @@ dependencies {
     // The JVM adapters the support library twins (BytesAdapter, MathAdapter, CryptoAdapter), JuLC's VM for the exported
     // probes, the runtime's script reader (ValidatorOutput) and CCL's script hash for the hand-off.
     testImplementation project(':julc-state-testkit')
+    // JOUST's on-chain API sources, as JuLC library sources: AddressParityTest compiles AddressAdapter's functions with
+    // JuLC and runs them on raw data beside joust/address's (as julc-state-toolchain's AddressAdapterFuzzTest does).
+    testRuntimeOnly project(path: ':julc-state-api', configuration: 'onchainSources')
 }
 
 // The resources the jar ships (ADR-0026 D4, D5), each tree with an index.txt so that they can be extracted from a jar
@@ -83,9 +87,8 @@ sourceSets.main.resources.srcDir(files(aikenResources).builtBy(bundleAikenResour
 // The compiler: -Pjoust.aiken=<path>, else JOUST_AIKEN, else aiken on PATH; only when none of these is set, aikup's
 // ~/.aiken/bin/aiken (tests only).
 tasks.named('test', Test) {
-    def required = providers.gradleProperty('joust.aiken.required')
-            .orElse(providers.systemProperty('joust.aiken.required')).orElse('false')
-    systemProperty 'joust.aiken.required', required.get()
+    def required = joustAikenRequired   // gradle/joust-aiken-required.gradle (#234 review C22)
+    systemProperty 'joust.aiken.required', required.toString()
     def aiken = providers.gradleProperty('joust.aiken')
     if (aiken.isPresent()) systemProperty 'joust.aiken', aiken.get()
     // The support library's sources, so that the tests can hash and check them where they are edited.

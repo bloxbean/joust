@@ -1,10 +1,10 @@
 {
-  "schema": "joust.aiken.binding/1",
+  "schema": "joust.aiken.binding/2",
   "contract": "org.julclang.state.examples.dsl.Pledges",
   "source": "Pledges.jsc",
   "module": "org/julclang/state/examples/dsl/pledges",
   "modules": {"types": "org/julclang/state/examples/dsl/pledges/types", "transitions": "org/julclang/state/examples/dsl/pledges/transitions"},
-  "files": {"types.ak": "6502cbe7778a385cd0ad5f684ee33746ceb2657461522cc9b80171eed35a5654", "transitions.ak": "2d431a1dafbb3c924b6e462da2601bb2e003a95c8bbc7032c97ab1a2487aa661"},
+  "files": {"types.ak": "6502cbe7778a385cd0ad5f684ee33746ceb2657461522cc9b80171eed35a5654", "transitions.ak": "cee7f7244ca2050823bbdc67cdd3876bbe48f81e166a2b4f8f930e93e7c644a6"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",
@@ -16,35 +16,41 @@
     "boolean": "Bool",
     "byte[]": "ByteArray"
   },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
   "variants": [],
   "fields": {
     "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "goal", "aiken": "goal", "type": "Int"}, {"name": "deadline", "aiken": "deadline", "type": "Int"}, {"name": "raised", "aiken": "raised", "type": "Int"}, {"name": "shares", "aiken": "shares", "type": "List<Share>"}, {"name": "tag", "aiken": "tag", "type": "ByteArray"}, {"name": "lastBacker", "aiken": "last_backer", "type": "Option<ByteArray>"}],
     "Share": [{"name": "to", "aiken": "to", "type": "ByteArray"}, {"name": "bps", "aiken": "bps", "type": "Int"}]
   },
+  "params": null,
+  "events": null,
+  "results": {},
   "methods": [
     {"method": "init", "kind": "init", "function": "init",
-     "params": [{"java": "goal", "javaType": "BigInteger", "aiken": "goal", "type": "Int"}, {"java": "deadline", "javaType": "BigInteger", "aiken": "deadline", "type": "Int"}, {"java": "shares", "javaType": "JulcList<Pledges.Share>", "aiken": "shares", "type": "List<Share>"}, {"java": "label", "javaType": "byte[]", "aiken": "label", "type": "ByteArray"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "params": [{"java": "goal", "javaType": "BigInteger", "aiken": "goal", "type": "Int", "role": "arg"}, {"java": "deadline", "javaType": "BigInteger", "aiken": "deadline", "type": "Int", "role": "arg"}, {"java": "shares", "javaType": "JulcList<Pledges.Share>", "aiken": "shares", "type": "List<Share>", "role": "arg"}, {"java": "label", "javaType": "byte[]", "aiken": "label", "type": "ByteArray", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
      "hasCtx": true, "returns": {"kind": "state", "javaType": "Pledges.State", "type": "State"}},
     {"method": "pledge", "kind": "action", "function": "pledge",
-     "params": [{"java": "s__", "javaType": "Pledges.State", "aiken": "state", "type": "State"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "params": [{"java": "s__", "javaType": "Pledges.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
      "hasCtx": true, "returns": {"kind": "state", "javaType": "Pledges.State", "type": "State"}},
     {"method": "shareOf", "kind": "view", "function": "share_of",
-     "params": [{"java": "s__", "javaType": "Pledges.State", "aiken": "state", "type": "State"}, {"java": "who", "javaType": "byte[]", "aiken": "who", "type": "ByteArray"}],
+     "params": [{"java": "s__", "javaType": "Pledges.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "who", "javaType": "byte[]", "aiken": "who", "type": "ByteArray", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "value", "javaType": "BigInteger", "type": "Int"}},
     {"method": "isShareholder", "kind": "view", "function": "is_shareholder",
-     "params": [{"java": "s__", "javaType": "Pledges.State", "aiken": "state", "type": "State"}, {"java": "who", "javaType": "byte[]", "aiken": "who", "type": "ByteArray"}],
+     "params": [{"java": "s__", "javaType": "Pledges.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "who", "javaType": "byte[]", "aiken": "who", "type": "ByteArray", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "value", "javaType": "boolean", "type": "Bool"}},
     {"method": "digitsRaised", "kind": "view", "function": "digits_raised",
-     "params": [{"java": "s__", "javaType": "Pledges.State", "aiken": "state", "type": "State"}],
+     "params": [{"java": "s__", "javaType": "Pledges.State", "aiken": "state", "type": "State", "role": "state"}],
      "hasCtx": false, "returns": {"kind": "value", "javaType": "BigInteger", "type": "Int"}},
     {"method": "reassign", "kind": "action", "function": "reassign",
-     "params": [{"java": "s__", "javaType": "Pledges.State", "aiken": "state", "type": "State"}, {"java": "from", "javaType": "Pledges.Share", "aiken": "from", "type": "Share"}, {"java": "to", "javaType": "byte[]", "aiken": "to", "type": "ByteArray"}],
+     "params": [{"java": "s__", "javaType": "Pledges.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "from", "javaType": "Pledges.Share", "aiken": "from", "type": "Share", "role": "arg"}, {"java": "to", "javaType": "byte[]", "aiken": "to", "type": "ByteArray", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Pledges.State", "type": "State"}},
     {"method": "setBacker", "kind": "action", "function": "set_backer",
-     "params": [{"java": "s__", "javaType": "Pledges.State", "aiken": "state", "type": "State"}, {"java": "who", "javaType": "Optional<byte[]>", "aiken": "who", "type": "Option<ByteArray>"}],
+     "params": [{"java": "s__", "javaType": "Pledges.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "who", "javaType": "Optional<byte[]>", "aiken": "who", "type": "Option<ByteArray>", "role": "arg"}],
      "hasCtx": false, "returns": {"kind": "state", "javaType": "Pledges.State", "type": "State"}},
     {"method": "distribute", "kind": "destroy", "function": "distribute",
-     "params": [{"java": "s__", "javaType": "Pledges.State", "aiken": "state", "type": "State"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx"}],
+     "params": [{"java": "s__", "javaType": "Pledges.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
      "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
-  ]
+  ],
+  "invariants": [],
+  "foreign": []
 }

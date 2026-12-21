@@ -1,0 +1,88 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.core.types.JulcList;
+import org.julclang.ledger.Credential;
+import org.julclang.state.api.Action;
+import org.julclang.state.api.AuthorizedBy;
+import org.julclang.state.api.Ctx;
+import org.julclang.state.api.Destroy;
+import org.julclang.state.api.Init;
+import org.julclang.state.api.Invariant;
+import org.julclang.state.api.Params;
+import org.julclang.state.api.Payout;
+import org.julclang.state.api.Payouts;
+import org.julclang.state.api.Quorum;
+import org.julclang.state.api.Require;
+import org.julclang.state.api.SignedBy;
+import org.julclang.state.api.StateContract;
+
+/**
+ * Test fixture (ADR-0026 M2, the plain path of ADR-0009): Council's shape. Params with a quorum and a credential, a
+ * quorum kept in the state, @AuthorizedBy of a state and of a params credential, events, two invariants (one reading
+ * the params), and a destroy settling payouts with events.
+ */
+@StateContract(maxDatumBytes = 512)
+public class Board {
+    public record State(byte[] owner, Credential keeper, JulcList<byte[]> members, BigInteger need, BigInteger spent) {}
+
+    @Params
+    public record Config(JulcList<byte[]> board, BigInteger boardQuorum, Credential auditor, BigInteger cap) {}
+
+    public sealed interface Event permits Spent, Stamped {}
+    public record Spent(byte[] to, BigInteger amount) implements Event {}
+    public record Stamped(BigInteger at) implements Event {}
+
+    public record Outcome(State state, JulcList<Payout> payouts, JulcList<Event> events) {}
+    public record Settled(JulcList<Payout> payouts, JulcList<Event> events) {}
+
+    @Init
+    public static State init(Config params__, JulcList<byte[]> members, BigInteger need, Credential keeper, Ctx ctx) {
+        return new State(ctx.caller(), keeper, members, need, BigInteger.ZERO);
+    }
+
+    @Action
+    @Quorum(keys = "params.board", threshold = "params.boardQuorum")
+    public static Outcome spend(State s__, byte[] to, BigInteger amount) {
+        Require.that(amount.compareTo(BigInteger.ZERO) > 0, "amount must be positive");
+        JulcList<Event> none = JulcList.empty();
+        return new Outcome(new State(s__.owner(), s__.keeper(), s__.members(), s__.need(), s__.spent().add(amount)),
+                Payouts.add(Payouts.none(), to, amount), none.prepend(new Spent(to, amount)));
+    }
+
+    @Action
+    @Quorum(keys = "members", threshold = "need")
+    public static State setMembers(State s__, JulcList<byte[]> newMembers, BigInteger newNeed) {
+        return new State(s__.owner(), s__.keeper(), newMembers, newNeed, s__.spent());
+    }
+
+    @Action
+    @AuthorizedBy("keeper")
+    public static Outcome stamp(State s__, BigInteger at) {
+        JulcList<Event> none = JulcList.empty();
+        return new Outcome(s__, Payouts.none(), none.prepend(new Stamped(at)));
+    }
+
+    @Action
+    @AuthorizedBy("params.auditor")
+    public static State audit(State s__) {
+        return new State(s__.owner(), s__.keeper(), s__.members(), s__.need(), BigInteger.ZERO);
+    }
+
+    @Destroy
+    @SignedBy("owner")
+    public static Settled close(State s__, Ctx ctx) {
+        JulcList<Event> none = JulcList.empty();
+        return new Settled(Payouts.add(Payouts.none(), s__.owner(), ctx.balance()), none);
+    }
+
+    @Invariant
+    public static boolean withinCap(State s__, Config params__) {
+        return s__.spent().compareTo(params__.cap()) <= 0;
+    }
+
+    @Invariant
+    public static boolean someone(State s__) {
+        return s__.members().size() > 0;
+    }
+}

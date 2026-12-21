@@ -1375,7 +1375,7 @@ public final class ValidatorGenerator {
             String v = "quorumShape_" + (i++);
             w.line("boolean " + v + " = quorumWellFormed(" + subject + "." + t.quorumKeys() + "(), " + subject + "."
                     + t.quorumThreshold() + "());");
-            rec("quorumShape:" + t.quorumKeys(), v);
+            rec("quorumShape:" + pair, v);   // keys and threshold (review C1 on #238): two thresholds over one key list are two checks
             checks.add(v);
         }
     }
@@ -1394,7 +1394,7 @@ public final class ValidatorGenerator {
             String[] kt = pair.split(",");
             String v = "paramsQuorum_" + (i++);
             w.line("boolean " + v + " = quorumWellFormed(" + field(kt[0]) + ", " + field(kt[1]) + ");");
-            rec("paramsQuorum:" + kt[0], v);
+            rec("paramsQuorum:" + pair, v);
             checks.add(v);
         }
     }
@@ -1496,11 +1496,13 @@ public final class ValidatorGenerator {
             // What the caller offers, as a canonical value: the redeemer's encoding (cardano-client-lib's canonical CBOR) may
             // order a policy's token names otherwise than the ledger (implementation review r1, C1).
             w.line("Value offeredIn = ValueAdapter.fromWire((Value) (Object) " + redeemerVar + ".assetsIn());");
+            rec("funds:offered", null);
         }
         String offered = takesAssets(t) ? "offeredIn" : "noAssets()";
         if (t.receives()) {
             w.line("// The deposits claimed on this call's continuing output, in registry order (ADR-0011 D3).");
             w.line("JulcList<DepositClaim> depositsIn = depositsInto(tx, policy, id);");
+            rec("funds:depositsIn", null);
         } else {
             w.line("JulcList<DepositClaim> depositsIn = JulcList.empty();");
         }
@@ -1515,6 +1517,7 @@ public final class ValidatorGenerator {
         if (t.resultAccepted()) {
             w.line("JulcValue acceptedV = methodValue(result.accepted(), policy, 1L);");
             w.line("boolean acceptedOk = Builtins.equalsData(Builtins.valueData(acceptedV), " + offeredData(t, redeemerVar) + ");");
+            rec("accepted", "acceptedOk");
             checks.add("acceptedOk");
         } else {
             w.line("JulcValue acceptedV = noValue();");
@@ -1536,18 +1539,25 @@ public final class ValidatorGenerator {
         declareParams();
         w.line("byte[] id = ValuesLib.uniqueTokenName(cr.seed());");
         w.line("boolean seedSpent = seedConsumed(tx.inputs(), cr.seed());");
+        rec("seedSpent", "seedSpent");
         w.line("boolean mintOk = mintsExactlyOne(tx.mint(), policy, id);");
+        rec("mintsExactlyOne", "mintOk");
         w.line("TxOut out = uniqueOutputWith(tx.outputs(), policy, id);");
+        rec("uniqueOutput", null);
         w.line("boolean shapeOk = isStateAddress(out.address(), policy) && out.referenceScript().isEmpty();");
+        rec("stateAddress", "shapeOk");
+        rec("noRefScript", "shapeOk");
         var checks = new ArrayList<String>(List.of("seedSpent", "mintOk", "shapeOk"));
         notPreviousSeed("cr", checks);
         if (init.hasCtx()) {
             w.line("boolean ctxOk = ctxValid(tx, cr.ctx(), BigInteger.ZERO, " + init.payable() + ");");
+            rec(ctxValidId("BigInteger.ZERO", init.payable()), "ctxOk");
             checks.add("ctxOk");
         }
         fundsLocal(init, "cr", "id", "noAssets()");
         String call = X + "." + init.method() + "(" + args("cr", init) + ")";
         String made;
+        rec("run:" + init.method(), null);
         if (init.returnsRecord()) {
             w.line(init.resultType() + " result = " + call + ";");
             made = "result.state()";
@@ -1559,20 +1569,25 @@ public final class ValidatorGenerator {
             w.line("MapClaims mc = claims(tx);");
             w.line(S + " initial = " + rebuild("made", (i, a) -> "stored(MapWitnesses.commit(Mpf.emptyRoot(), " + a
                     + ", MapWitnesses.claimFor(mc, policy, cr.seed(), " + (-1 - i) + "L)))") + ";");
+            rec("mapsCommitted", null);
         } else {
             w.line(S + " initial = " + made + ";");
         }
         acceptedLocal(init, "cr", checks);
         w.line("boolean datumOk = Builtins.equalsData(OutputLib.getInlineDatum(out), (PlutusData) (Object) initial)");
         w.line("        && datumFits((PlutusData) (Object) initial);");
+        rec("datum", "datumOk");
+        rec("datumFits", "datumOk");
         outputChecks(null, "initial", checks);
         paramsQuorumChecks(checks);
         w.line("JulcValue expected = Builtins.insertCoin(policy, id, BigInteger.ONE,");
         w.line("        Builtins.unionValue(lovelaceValue(MIN_ADA.add(" + received("cr", init) + ")), acceptedV));");
         w.line("boolean valueOk = Builtins.equalsData(Builtins.valueData(expected), (PlutusData) (Object) out.value());");
+        rec("valueExact:" + operand("MIN_ADA.add(" + received("cr", init) + ")") + (init.resultAccepted() ? "+accepted" : ""), "valueOk");
         checks.add("datumOk");
         checks.add("valueOk");
         w.line("return " + conj(checks, "create") + ";");
+        endArm();
         w.close("}").blank();
     }
 
@@ -1687,32 +1702,39 @@ public final class ValidatorGenerator {
         arm("spend:" + t.variant());
         rec("assets", null);
         declareParams(t);
+        for (var rd : t.reads()) rec("reads:" + rd.name(), null);
         for (String f : t.signedBy()) {
             w.line("boolean signed_" + f + " = ContextsLib.signedBy(tx, current." + f + "());");
+            rec("signed:" + f, "signed_" + f);
             checks.add("signed_" + f);
         }
         for (String f : t.validAfter()) {
             w.line("boolean after_" + f + " = startsAtOrAfter(tx.validRange(), current." + f + "());");
+            rec("after:" + f, "after_" + f);
             checks.add("after_" + f);
         }
         for (String f : t.validBefore()) {
             w.line("boolean before_" + f + " = endsAtOrBefore(tx.validRange(), current." + f + "());");
+            rec("before:" + f, "before_" + f);
             checks.add("before_" + f);
         }
         if (t.hasCtx()) {
             String balance = t.destroys() ? "inLovelace" : "inLovelace.subtract(MIN_ADA)";
             w.line("boolean ctxOk = ctxValid(tx, r.ctx(), " + balance + ", " + t.payable() + ");");
+            rec(ctxValidId(balance, t.payable()), "ctxOk");
             checks.add("ctxOk");
         }
         authChecks(t, checks);
         if (t.shared()) {
             w.line(c.stateType() + " shared = sharedState(tx, policy, held.instance());");
+            rec("sharedState", null);
         }
         moveChecks(t, checks);
         String stateArg = "current";
         if (opensMaps(t)) {
             w.line("MapClaims mc = claims(tx);");
             w.line(S + " opened = " + mapFn("openAll", t) + "(current, mc, policy, own.outRef());");
+            rec("mapsOpened", null);
             stateArg = "opened";
         }
         w.line("JulcValue inValue = Builtins.unValueData((PlutusData) (Object) ownOutValue(own));");
@@ -1728,6 +1750,8 @@ public final class ValidatorGenerator {
         String sends = "JulcList.empty()";
         String mint = "noAssets()";
         String accepted = "noAssets()";
+        rec("run:" + t.method(), null);
+        if (opensMaps(t)) rec("mapsCommitted", null);
         switch (t.returns()) {
             case STATE -> {
                 w.line(S + " next = " + committed(t, call) + ";");
@@ -1743,10 +1767,14 @@ public final class ValidatorGenerator {
                     migrationAllocated(t);
                     w.line("boolean burned = ValuesLib.assetOf(tx.mint(), policy, id).compareTo(BigInteger.valueOf(-1)) == 0;");
                     w.line("boolean paid = payoutsPaid(tx.outputs(), own, payouts);");
+                    rec("migrated", "allocated");
+                    rec("burned", "burned");
+                    rec("paid", "paid");
                     checks.add("allocated");
                     checks.add("burned");
                     checks.add("paid");
                     w.line("return " + conj(checks, t.variant()) + ";");
+                    endArm();
                     w.close("}").blank();
                     return;
                 }
@@ -1794,8 +1822,19 @@ public final class ValidatorGenerator {
             settleArgs.add("depositsIn");
             settleArgs.add(String.valueOf(t.receives()));
         }
-        checks.add("settle(" + String.join(", ", settleArgs) + ")");
+        String settle = "settle(" + String.join(", ", settleArgs) + ")";
+        // The settlement's parts, each an identifier of its own (ADR-0026 M2): the kind of ending and what it adds, then
+        // which of the method's effects it settles.
+        rec("settle:" + (t.destroys() ? "destroy" : "continue") + ":" + (t.hasCtx() ? "received" : "0"), settle);
+        rec("payouts:" + (t.returns() == TransitionIR.Returns.PAYOUTS || t.resultPayouts() ? "result" : "none"), settle);
+        if (c.hasSends()) rec("sends:" + (t.resultSends() ? "result" : "none"), settle);
+        if (c.hasMints()) rec("mint:" + (t.resultMint() ? "result" : "none"), settle);
+        if (anyAccepts()) rec("accepted:" + (t.resultAccepted() ? "result" : "none"), settle);
+        if (c.hasDeposits()) rec("deposits:" + (t.resultDeposits() ? "result" : "none"), settle);
+        if (c.hasReceives()) rec("receives:" + (t.receives() ? "in" : "refuse"), settle);
+        checks.add(settle);
         w.line("return " + conj(checks, t.variant()) + ";");
+        endArm();
         w.close("}").blank();
     }
 

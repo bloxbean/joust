@@ -12,22 +12,22 @@ import org.junit.jupiter.api.Test;
 import java.nio.file.Files;
 import java.util.List;
 
-import static org.julclang.state.processor.AikenLedgerValueParityTest.I7;
-import static org.julclang.state.processor.AikenLedgerValueParityTest.OTHER;
-import static org.julclang.state.processor.AikenLedgerValueParityTest.SIGNATORIES;
-import static org.julclang.state.processor.AikenLedgerValueParityTest.b;
-import static org.julclang.state.processor.AikenLedgerValueParityTest.close;
-import static org.julclang.state.processor.AikenLedgerValueParityTest.constr;
-import static org.julclang.state.processor.AikenLedgerValueParityTest.create;
-import static org.julclang.state.processor.AikenLedgerValueParityTest.post;
-import static org.julclang.state.processor.AikenLedgerValueParityTest.txInfo;
-import static org.julclang.state.processor.AikenLedgerValueParityTest.with;
-import static org.julclang.state.processor.AikenLedgerValueParityTest.withContextField;
-import static org.julclang.state.processor.AikenLedgerValueParityTest.withDatumArgument;
-import static org.julclang.state.processor.AikenLedgerValueParityTest.withList;
-import static org.julclang.state.processor.AikenLedgerValueParityTest.withOutputAddress;
-import static org.julclang.state.processor.AikenLedgerValueParityTest.withOutputRefScript;
-import static org.julclang.state.processor.AikenLedgerValueParityTest.withTxInfo;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.I7;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.OTHER;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.SIGNATORIES;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.b;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.close;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.constr;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.create;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.post;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.txInfo;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.with;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.withContextField;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.withDatumArgument;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.withList;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.withOutputAddress;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.withOutputRefScript;
+import static org.julclang.state.processor.AikenLedgerValueParityM1Test.withTxInfo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -55,7 +55,7 @@ class AikenBuildModesParityTest {
         traced = new Mode("traced", AikenEvaluationOrderTest.julc, AikenEvaluationOrderTest.aiken);
         built = AikenBackendEndToEndTest.build("feed", false);
         assertTrue(built.result().success(), built.result().errors().toString());
-        Program aiken = AikenEvaluationOrderTest.load(built.result().out());
+        Program aiken = AikenEvaluationOrderTest.loadAiken(built.result().out());
         String java = AikenTestSupport.marked(AikenTestSupport.resource("aiken/feed/Feed.java.txt"), null);
         var r = AikenTestSupport.compile(List.of(AikenTestSupport.source("t/aiken/Feed.java", java)), List.of(),
                 List.of(new JoustProcessor(), new JulcAnnotationProcessor()));
@@ -170,6 +170,49 @@ class AikenBuildModesParityTest {
             if (m == traced) assertTrue(traces(posInf).stream().anyMatch(t -> t.endsWith("ctxOk")), traces(posInf).toString());
             same(m, withRange(base, range(bound(PlutusData.constr(1, PlutusData.integer(t0), I7), true), upper)), true);
             same(m, withRange(base, range(bound(PlutusData.constr(1), true), upper)), false);  // Finite without its time
+        }
+    }
+
+    // ------------------------------------------------------------------ D12: an ill-typed own state, crossed with a refusal
+
+    /** A Post of {@code newPrice} signed by {@code signer}, the spent state's price {@code B ""} (the publisher intact). */
+    static PlutusData postOnABytesPrice(long newPrice, byte[] signer) {
+        PlutusData datum = PlutusData.constr(0, PlutusData.bytes(AikenEvaluationOrderTest.PUBLISHER), PlutusData.bytes(new byte[0]));
+        return org.julclang.testkit.ScriptContextTestBuilder.spending(AikenEvaluationOrderTest.OWN, datum)
+                .redeemer(PlutusData.constr(0, PlutusData.integer(newPrice)))
+                .input(new org.julclang.ledger.TxInInfo(AikenEvaluationOrderTest.OWN, AikenEvaluationOrderTest.stateOut(datum, AikenEvaluationOrderTest.LOVELACE)))
+                .output(AikenEvaluationOrderTest.stateOut(AikenEvaluationOrderTest.state(java.math.BigInteger.valueOf(Math.max(newPrice, 1))),
+                        AikenEvaluationOrderTest.LOVELACE))
+                .signer(new org.julclang.ledger.PubKeyHash(signer))
+                .buildPlutusData();
+    }
+
+    @Test
+    void anIllTypedOwnState_crossedWithARefusal_isRefusedByBoth_tracedOnlyByJulc() {
+        // #230 review round 5 (Codex D12), an I8 exception in ADR-0026 r7: the Aiken validator decodes the whole own state
+        // before the transition (D12 class 2), and JuLC reaches the transition's refusal without reading the bad field.
+        // Both refuse; JuLC traces the refusal, the Aiken validator fails at the decode, untraced. Pinned so that a change
+        // on either side shows.
+        for (Mode m : modes()) {
+            EvalResult j = ValidatorTest.evaluate(m.julc(), postOnABytesPrice(0, AikenEvaluationOrderTest.PUBLISHER));
+            EvalResult a = ValidatorTest.evaluate(m.aiken(), postOnABytesPrice(0, AikenEvaluationOrderTest.PUBLISHER));
+            assertFalse(j.isSuccess(), m.name() + ", JuLC: " + j);
+            assertFalse(a.isSuccess(), m.name() + ", Aiken: " + a);
+            assertEquals(List.of("price must be positive"), traces(j), m.name());
+            assertEquals(List.of(), traces(a), m.name());
+        }
+        // A missing signer (a good new price): JuLC names the check when traced; the Aiken validator fails at the decode.
+        EvalResult j = ValidatorTest.evaluate(traced.julc(), postOnABytesPrice(5, AikenEvaluationOrderTest.STRANGER));
+        EvalResult a = ValidatorTest.evaluate(traced.aiken(), postOnABytesPrice(5, AikenEvaluationOrderTest.STRANGER));
+        assertFalse(j.isSuccess(), "JuLC: " + j);
+        assertFalse(a.isSuccess(), "Aiken: " + a);
+        assertEquals(List.of("Post: signed_publisher"), traces(j));
+        assertEquals(List.of(), traces(a));
+        // The same state well typed: both refuse a price of 0 with the same key (the exception is the decode's alone).
+        for (Mode m : modes()) {
+            assertEquals(List.of("price must be positive"),
+                    traces(same(m, AikenEvaluationOrderTest.spend(PlutusData.constr(0, PlutusData.integer(0)), AikenEvaluationOrderTest.PUBLISHER), false)),
+                    m.name());
         }
     }
 

@@ -25,12 +25,14 @@ import java.util.Set;
  *   <li>the kind decided by the description (review C17): a named type through the mapping below, else the built-ins
  *       {@code Bool} and {@code Option} by their exact shape (never by constructor titles alone), lists, maps, integers,
  *       bytes and {@code Data}, with the blueprint's node of the same kind;</li>
- *   <li>for a contract record: the Aiken type the binding maps its Java type to, at the blueprint key of that type in the
+ *   <li>for a contract record: the Aiken type the dsl derives from its Java name (its own name; the state's is
+ *       {@code State}; review N1 on #238 r3), which the binding must map it to, at the blueprint key of that type in the
  *       contract's types module; a complete {@code fields} entry; the same arity; and at every position the Java component
  *       (the description's field title), the binding's Aiken field and the blueprint's field title in agreement, the
  *       binding's declared field type equal to the blueprint's, and the two field schemas checked in turn;</li>
  *   <li>for a contract enum: for every variant, Java's permits order (the description's index) = the binding's tag = the
- *       blueprint's constructor index, with the binding's constructor name there, no tag missing, duplicated or out of
+ *       blueprint's constructor index, with the constructor name derived from Java's variant there (the binding's must be
+ *       the same), no tag missing, duplicated or out of
  *       range, and each variant's fields checked as a record's;</li>
  *   <li>for the validator's own types ({@code Lifecycle}, {@code Calls}) and the library types ({@code Ctx},
  *       {@code TxOutRef}, {@code Payout}): their fixed Java-to-Aiken names, field by field.</li>
@@ -59,8 +61,20 @@ public final class AikenWireCheck {
     private static final Set<String> SUM = Set.of("anyOf", "title", "description");
     private static final Set<String> CONSTRUCTOR = Set.of("dataType", "index", "fields", "title", "description");
 
-    /** A library type: its blueprint key, constructor names, and fields (Java, Aiken). */
-    private record Library(String key, String java, String aiken, List<OwnedField> fields) {}
+    /**
+     * A library type: its blueprint keys and constructors (Java, Aiken names; fields, Java and Aiken, in order). A type
+     * has more than one key where the stdlib aliases it: a ledger Credential is {@code cardano/address/Credential}, or
+     * {@code cardano/address/PaymentCredential} as an address's payment part (the same constructors).
+     */
+    private record Library(Set<String> keys, List<OwnedCtor> ctors) {
+        Library(String key, List<OwnedCtor> ctors) {
+            this(Set.of(key), ctors);
+        }
+
+        Library(String key, String java, String aiken, List<OwnedField> fields) {
+            this(Set.of(key), List.of(new OwnedCtor(java, aiken, fields)));
+        }
+    }
 
     private static final Map<String, Library> LIBRARY = Map.of(
             "org.julclang.state.api.Ctx", new Library("joust/context/Ctx", "Ctx", "Ctx", List.of(
@@ -70,7 +84,21 @@ public final class AikenWireCheck {
             "org.julclang.ledger.TxOutRef", new Library("cardano/transaction/OutputReference", "TxOutRef", "OutputReference", List.of(
                     new OwnedField("txId", "transaction_id", null), new OwnedField("index", "output_index", "Int"))),
             "org.julclang.state.api.Payout", new Library("joust/payout/Payout", "Payout", "Payout", List.of(
-                    new OwnedField("to", "to", "ByteArray"), new OwnedField("lovelace", "lovelace", "Int"))));
+                    new OwnedField("to", "to", "ByteArray"), new OwnedField("lovelace", "lovelace", "Int"))),
+            // ADR-0011 D2: an instance of another JOUST contract (@Reads), joust/funds in the support library.
+            "org.julclang.state.api.ForeignInstance", new Library("joust/funds/ForeignInstance", "ForeignInstance", "ForeignInstance",
+                    List.of(new OwnedField("policy", "policy", "ByteArray"), new OwnedField("instance", "instance", "ByteArray"))),
+            // A ledger credential (@AuthorizedBy, params): the stdlib's, whose constructors' fields are positional (untitled).
+            "org.julclang.ledger.Credential", new Library(Set.of("cardano/address/Credential", "cardano/address/PaymentCredential"), List.of(
+                    new OwnedCtor("PubKeyCredential", "VerificationKey", List.of(new OwnedField("hash", "", null))),
+                    new OwnedCtor("ScriptCredential", "Script", List.of(new OwnedField("hash", "", null))))),
+            // A ledger address (ADR-0026 M2: params, state, arguments): the stdlib's Address, its stake part an Option.
+            "org.julclang.ledger.Address", new Library("cardano/address/Address", "Address", "Address", List.of(
+                    new OwnedField("credential", "payment_credential", null), new OwnedField("stakingCredential", "stake_credential", null))),
+            "org.julclang.ledger.StakingCredential", new Library("cardano/address/StakeCredential", List.of(
+                    new OwnedCtor("StakingHash", "Inline", List.of(new OwnedField("credential", "", null))),
+                    new OwnedCtor("StakingPtr", "Pointer", List.of(new OwnedField("slot", "slot_number", "Int"),
+                            new OwnedField("txIndex", "transaction_index", "Int"), new OwnedField("certIndex", "certificate_index", "Int"))))));
 
     private final AikenBindingReader.Binding binding;
     private final String validatorModule;
@@ -79,6 +107,8 @@ public final class AikenWireCheck {
     private final String javaPackage;
     private final Map<String, List<OwnedCtor>> owned = new LinkedHashMap<>();
     private final Map<Object, Map<Object, Set<String>>> visited = new IdentityHashMap<>();
+    /** The description key of the state record (the spend datum's), whose Aiken type is State whatever its Java name. */
+    private String stateJavaKey;
 
     private AikenWireCheck(AikenBindingReader.Binding binding, String validatorModule, Map<String, Object> descDefs,
                            Map<String, Object> bpDefs) {
@@ -107,12 +137,16 @@ public final class AikenWireCheck {
         for (Object o : (List<Object>) desc.get("validators")) {
             var v = (Map<String, Object>) o;
             String title = (String) v.get("title");
-            descHandlers.put(title.substring(title.lastIndexOf('.') + 1), v);
+            // One entry per handler (review C8 on #238): a later duplicate must never replace the one checked.
+            if (descHandlers.put(title.substring(title.lastIndexOf('.') + 1), v) != null) throw mismatch(title, "is twice in the description");
         }
         var bpHandlers = new LinkedHashMap<String, Map<String, Object>>();
         for (Blueprint.Handler h : blueprint.handlers()) {
-            if (h.title().startsWith(validator + ".")) bpHandlers.put(h.title().substring(validator.length() + 1), h.entry());
+            if (h.title().startsWith(validator + ".") && bpHandlers.put(h.title().substring(validator.length() + 1), h.entry()) != null) {
+                throw mismatch(h.title(), "is twice in the Aiken blueprint");
+            }
         }
+        if (descHandlers.get("spend") != null) w.stateJavaKey = refKey(node("state", schema(descHandlers.get("spend"), "datum"), "description"));
         for (String handler : List.of("mint", "spend")) {
             var d = descHandlers.get(handler);
             var a = bpHandlers.get(handler);
@@ -120,8 +154,32 @@ public final class AikenWireCheck {
                 throw mismatch(handler, "is " + (d == null ? "not in the description" : "not in the Aiken blueprint"));
             }
             w.walk(handler + " redeemer", schema(d, "redeemer"), schema(a, "redeemer"));
+            w.params(handler, desc, a);
             if (handler.equals("spend")) w.walk("state", schema(d, "datum"), w.unwrapOption(schema(d, "datum"), schema(a, "datum")));
         }
+    }
+
+    /**
+     * The validator parameter (ADR-0009 D1, deploy-time params): with {@code @Params}, each handler of the blueprint has
+     * exactly one parameter, whose schema is the description's {@code x-joust.params}; without, none.
+     */
+    @SuppressWarnings("unchecked")
+    private void params(String handler, Map<String, Object> desc, Map<String, Object> bpHandler) {
+        Object ps = bpHandler.get("parameters");
+        List<Object> list = ps == null ? List.of() : ps instanceof List<?> l ? (List<Object>) l : null;
+        if (list == null) throw mismatch(handler + " parameters", "is not a list in the Aiken blueprint");
+        Object xj = desc.get("x-joust");
+        Object want = xj instanceof Map<?, ?> m ? m.get("params") : null;
+        if (binding.params() == null) {
+            if (want != null) throw mismatch(handler + " parameters", "are in the description but the binding has no params");
+            if (!list.isEmpty()) throw mismatch(handler + " parameters", "are " + list.size() + " in the Aiken blueprint, where the contract has none");
+            return;
+        }
+        if (want == null) throw mismatch(handler + " parameters", "are not in the description, but the binding has params");
+        if (list.size() != 1 || !(list.get(0) instanceof Map<?, ?> p0) || !p0.containsKey("schema")) {
+            throw mismatch(handler + " parameters", "are not exactly one parameter with a schema in the Aiken blueprint");
+        }
+        walk(handler + " params", want, ((Map<String, Object>) p0).get("schema"));
     }
 
     // ------------------------------------------------------------------ the walk
@@ -199,9 +257,16 @@ public final class AikenWireCheck {
         // The library types.
         Library lib = LIBRARY.get(dKey);
         if (lib != null) {
-            requireKey(path, aKey, lib.key());
-            if (dc.size() != 1) throw mismatch(path, "is the library type " + lib.java() + " with " + dc.size() + " constructors");
-            record(path, dc.get(0), ac.get(0), lib.java(), lib.aiken(), lib.fields());
+            if (!lib.keys().contains(aKey)) {
+                throw mismatch(path, "is the Aiken type " + aKey + " where " + String.join(" or ", new java.util.TreeSet<>(lib.keys())) + " was expected");
+            }
+            if (dc.size() != lib.ctors().size()) {
+                throw mismatch(path, "is the library type " + lib.ctors().get(0).java() + " with " + dc.size() + " constructors");
+            }
+            for (int i = 0; i < dc.size(); i++) {
+                var lc = lib.ctors().get(i);
+                record(path, dc.get(i), ac.get(i), lc.java(), lc.aiken(), lc.fields());
+            }
             return;
         }
         // The contract's records and enums.
@@ -209,8 +274,13 @@ public final class AikenWireCheck {
             throw mismatch(path, "has the type " + dKey + ", which is neither the contract's, the validator's nor a library type");
         }
         String java = dKey.substring(javaPackage.length());
-        String aikenType = binding.aikenType(java);
-        if (aikenType == null) throw binding(path, "maps no Aiken type to " + java);
+        // The Aiken names are derived from the Java names by the dsl's rules (review N1 on #238 r3: the contract's types and
+        // variants keep their names), never taken from the binding's aliases; the binding must say the same.
+        if (java.indexOf('.') != java.lastIndexOf('.')) throw mismatch(path, "has the type " + dKey + ", nested below the contract's types");
+        String aikenType = dKey.equals(stateJavaKey) ? "State" : AikenBindingReader.ownTypeName(simpleName(java));
+        String mapped = binding.aikenType(java);
+        if (mapped == null) throw binding(path, "maps no Aiken type to " + java);
+        if (!mapped.equals(aikenType)) throw mismatch(path, "maps " + java + " to " + mapped + ", but the dsl names it " + aikenType);
         requireKey(path, aKey, binding.typesModule() + "/" + aikenType);
         var variants = new ArrayList<AikenBindingReader.Variant>();
         for (var v : binding.variants()) if (v.type().equals(aikenType)) variants.add(v);
@@ -235,7 +305,12 @@ public final class AikenWireCheck {
             if (!v.java().equals(javaVariant)) {
                 throw binding(path, "gives the tag " + i + " to " + v.java() + ", but Java's variant " + i + " of " + java + " is " + javaVariant);
             }
-            record(path, dc.get(i), ac.get(i), dc.get(i).title(), v.constructor(), recordFields(path, v.constructor()));
+            String ctor = AikenBindingReader.ownTypeName(dc.get(i).title());
+            if (!v.constructor().equals(ctor)) {
+                throw mismatch(path, "gives Java's variant " + i + " of " + java + " (" + javaVariant + ") the constructor " + v.constructor()
+                        + ", but the dsl names it " + ctor);
+            }
+            record(path, dc.get(i), ac.get(i), dc.get(i).title(), ctor, recordFields(path, ctor));
         }
     }
 
@@ -343,14 +418,15 @@ public final class AikenWireCheck {
         return m;
     }
 
-    /** The blueprint key of the state's Aiken type, from the description's datum (a contract type) and the binding. */
+    /** The blueprint key of the state's Aiken type, {@code State} (the description's datum is a contract type the binding maps to it). */
     private String stateKey(Object descDatum) {
         String dKey = refKey(node("state", descDatum, "description"));
         if (dKey == null || !dKey.startsWith(javaPackage)) throw mismatch("state", "is not a contract type in the description");
         String java = dKey.substring(javaPackage.length());
         String aikenType = binding.aikenType(java);
         if (aikenType == null) throw binding("state", "maps no Aiken type to " + java);
-        return binding.typesModule() + "/" + aikenType;
+        if (!aikenType.equals("State")) throw mismatch("state", "maps " + java + " to " + aikenType + ", not State");
+        return binding.typesModule() + "/State";
     }
 
     private static Map<String, Object> resolve(String path, Map<String, Object> s, Map<String, Object> defs, String side) {

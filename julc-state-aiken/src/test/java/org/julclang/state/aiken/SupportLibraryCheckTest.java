@@ -55,13 +55,14 @@ class SupportLibraryCheckTest {
         assertThat(((BigInteger) summary.get("failed")).intValue()).isZero();
         assertThat(((BigInteger) summary.get("total")).intValue()).isGreaterThanOrEqualTo(85);
         var modules = ((List<Object>) report.get("modules")).stream().map(m -> ((Map<String, Object>) m).get("name")).toList();
-        assertThat(modules).contains("joust/bytes", "joust/context", "joust/crypto", "joust/debug", "joust/instance", "joust/list",
-                "joust/math", "joust/payout", "joust/time");
+        assertThat(modules).contains("joust/auth", "joust/bytes", "joust/context", "joust/crypto", "joust/debug", "joust/instance", "joust/list",
+                "joust/math", "joust/payout", "joust/reads", "joust/time");
     }
 
     /**
      * r2 C18: Aiken's {@code test … fail} also passes when the body returns False, so a refusal test could pass for the
-     * wrong reason. Every {@code fail} test of the support library is written {@code (…) || True}: its body is True
+     * wrong reason. Every {@code fail} test of the support library is written {@code (…) || True}, or ends in the
+     * expression {@code True} alone after its {@code expect}s (m2d's seq boundary tests): either way its body is True
      * unless evaluation fails, so only a real failure passes it.
      */
     @Test
@@ -71,7 +72,9 @@ class SupportLibraryCheckTest {
         for (var e : AikenResources.supportLibrary().entrySet()) {
             var m = failTest.matcher(new String(e.getValue(), java.nio.charset.StandardCharsets.UTF_8));
             while (m.find()) {
-                assertThat(m.group(2).strip()).as(e.getKey() + ": " + m.group(1)).endsWith("|| True");
+                String body = m.group(2).strip();
+                assertThat(body.endsWith("|| True") || body.matches("(?s).*\\n\\s*True")).as(e.getKey() + ": " + m.group(1) + "\n" + body)
+                        .isTrue();
                 n++;
             }
         }

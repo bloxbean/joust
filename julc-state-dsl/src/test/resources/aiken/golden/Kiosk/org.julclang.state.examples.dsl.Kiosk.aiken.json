@@ -1,0 +1,43 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.Kiosk",
+  "source": "Kiosk.jsc",
+  "module": "org/julclang/state/examples/dsl/kiosk",
+  "modules": {"types": "org/julclang/state/examples/dsl/kiosk/types", "transitions": "org/julclang/state/examples/dsl/kiosk/transitions"},
+  "files": {"types.ak": "21cfd3c5ae97a1f5127595d16e8d11e222ca7639d99570d00f1d24983f6e8fbe", "transitions.ak": "1f07760b1cfc9ffe58f3525432d292c2e4b874b2ee65d318db357eb9e813a3fc"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "ForeignInstance": "ForeignInstance",
+    "JulcList<Payout>": "List<Payout>",
+    "Kiosk.Config": "Config",
+    "Kiosk.State": "State",
+    "Oracle.State": "Oracle_State",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "ForeignInstance": "joust/funds", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "sold", "aiken": "sold", "type": "Int"}],
+    "Config": [{"name": "oracle", "aiken": "oracle", "type": "ForeignInstance"}, {"name": "maxAgeMs", "aiken": "max_age_ms", "type": "Int"}],
+    "Oracle_State": [{"name": "publisher", "aiken": "publisher", "type": "ByteArray"}, {"name": "price", "aiken": "price", "type": "Int"}, {"name": "updatedAt", "aiken": "updated_at", "type": "Int"}]
+  },
+  "params": {"java": "Kiosk.Config", "type": "Config"},
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "Kiosk.Config", "aiken": "_params", "type": "Config", "role": "params"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Kiosk.State", "type": "State"}},
+    {"method": "buy", "kind": "action", "function": "buy",
+     "params": [{"java": "s__", "javaType": "Kiosk.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "params__", "javaType": "Kiosk.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "price", "javaType": "Oracle.State", "aiken": "price", "type": "Oracle_State", "role": "reads", "reads": "oracle", "contract": "Oracle"}, {"java": "qty", "javaType": "BigInteger", "aiken": "qty", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Kiosk.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Kiosk.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [],
+  "foreign": [
+    {"contract": "Oracle", "fqcn": "org.julclang.state.examples.dsl.Oracle", "state": "Oracle_State"}
+  ]
+}
