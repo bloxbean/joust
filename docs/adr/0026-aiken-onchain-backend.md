@@ -1,6 +1,6 @@
 # ADR-0026: An optional Aiken on-chain backend for `.jsc` contracts
 
-**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r27, see the revision history).
+**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r28, see the revision history).
 **Date:** 2026-12-20
 **Requested by:** the maintainer (2026-12-20): "an adapter for Aiken, so instead of the JuLC validator, the Aiken
 validator will be generated", as an **optional** adapter, for `.jsc` contracts (option (b) of the discussion: `.jsc`
@@ -759,6 +759,18 @@ feature that forces it named in the PR, and every `examples/dsl` contract is ass
   playground's refusal (Q5). *Contracts:* every remaining `examples/dsl` contract. *Exit, in addition:* refusals only
   for JSC1402 (Guarded, which imports a `java:` library), for `expMod` (StdMath; refused for its budget, D4)
   and for a measured size limit, each listed with its numbers;
+  *(r28: the final list, from #262)* a contract with a `java:` import (JSC1402: Guarded); `std/math.expMod`
+  (StdMath: Aiken v1.1.23 has no ExpModInteger builtin and a square-and-multiply loop exhausts the budget on
+  StdMath's own call); the measured limits of the pinned compiler, each a JSC1400 naming the limit and the count:
+  the transaction size limit (no examples/dsl contract is over it) and four shape limits, JOUST's bounds set well
+  below what Aiken v1.1.23 measured (nesting 128, grouping parentheses 12, statements per function 250, `if`
+  branches per function 200; the examples' peaks are 11, 4, 34 and 12, below half of each, pinned by a test); and
+  a contract named `org` or whose qualified name prefixes `org.julclang.state.api.OnchainBinding` (the mark is
+  written fully qualified with no import, D3a, so that every other name stays legal). Every other build JuLC
+  accepts builds on Aiken: library names are fqcn-derived (D12), a declared type that collides with a generated
+  name is renamed `X__` (titles only; I1 compares them through the same rule), validator modules sit under their
+  package path, and a contract with an init and views but no action gets a spend handler that fails before reading
+  anything, as JuLC's dispatch does;
   an npm project created with `--onchain aiken` builds, tests offline and runs on DevKit.
 
 ## 9. Verification
@@ -903,3 +915,6 @@ original, check by check, in the PR that ports it.
   (transitive, dependency first), where a refusal is placed, the fqcn-derived names (no Aiken-only clash refusal), and
   the contiguous, hash-headed blocks; cross-references from I1, D10's wire check, rule 9 and the build record; the
   status line.
+- **r28** (2026-12-22; from #262): M4's exit lists the final refusals with their numbers: `java:` imports, `expMod`,
+  the measured size and shape limits of the pinned compiler, and the `org`/mark-prefix name; every other build JuLC
+  accepts builds on Aiken (the name-collision, same-simple-name and init-only cases are built, not refused).
