@@ -92,6 +92,97 @@ class FiveWayRegressionTest {
         fail("no saved plan with the Aiken leg and two observed contexts");
     }
 
+    /** A throwable whose description fails: getMessage (and so toString) throws (#234 r15 C196). */
+    static final class Undescribable extends AssertionError {
+        @Override
+        public String getMessage() {
+            throw new IllegalStateException("toString fails");
+        }
+
+        @Override
+        public String toString() {
+            return getMessage();
+        }
+    }
+
+    /** A VirtualMachineError whose description fails too. */
+    static final class UndescribableVm extends InternalError {
+        @Override
+        public String getMessage() {
+            throw new IllegalStateException("toString fails");
+        }
+    }
+
+    /**
+     * #234 r15 C196-C198 (on M2), through a saved plan in a mutation run (the mutant: the unmutated scripts): an observation
+     * that fails inside the observer's processing (the second observed context's edit throws a throwable whose
+     * description fails) never completes, so the run is not evidence (never a kill), its failure recorded as the constant
+     * description and never escaping into the plan; a VirtualMachineError is rethrown, the original. A run is evidence
+     * only complete and without a failed test.
+     */
+    @org.junit.jupiter.api.Test
+    void aMutationRunsObservationThatFails_isNeverEvidence_evenUndescribable() throws Exception {
+        var errors = new java.util.ArrayList<String>();
+        var fatal = new UndescribableVm();
+        assertSame(fatal, assertThrows(UndescribableVm.class, () -> AikenLeg.failed(errors, fatal, () -> "the boundary")));
+        assertEquals(List.of(AikenLeg.UNDESCRIBED), errors, "recorded before the original is rethrown");
+        var raw = new AikenLeg.Mutant(java.util.Map.of());
+        raw.rawPending().add(() -> { throw new Undescribable(); });
+        raw.runRaw();
+        assertFalse(raw.complete(), "rule 8's deferred edits: the failed set never completed");
+        var clean = new AikenLeg.Mutant(java.util.Map.of());
+        assertTrue(AikenLegMutants.evidence(clean, List.of()));
+        assertFalse(AikenLegMutants.evidence(clean, List.of("a test failed after its own verdict difference with a StackOverflowError")));
+        for (Path path : plans().toList()) {
+            var p = PlanCodec.read(Files.readString(path));
+            String program;
+            try {
+                program = GeneratedContracts.built(p).aikenProgram();
+            } catch (GeneratedContracts.OverScriptLimit | GeneratedContracts.BuildFailure e) {
+                continue;
+            }
+            if (program == null) continue;
+            boolean ran = true;
+            // The VirtualMachineError here is describable (the plan's own reporting renders what escapes it); an
+            // undescribable one is checked at the boundary itself below.
+            for (Throwable injected : List.<Throwable>of(new Undescribable(), new InternalError("injected"))) {
+                var mutant = new AikenLeg.Mutant(java.util.Map.of());
+                var seen = new java.util.concurrent.atomic.AtomicInteger();
+                AikenLeg.TAMPER.set(ctx -> {
+                    if (seen.incrementAndGet() != 2) return ctx;
+                    if (injected instanceof Error e) throw e;
+                    throw (RuntimeException) injected;
+                });
+                AikenLeg.MUTANT.set(mutant);
+                Throwable escaped = null;
+                try {
+                    FiveWayFuzzTest.run(p, new org.julclang.state.testkit.Untranslated());
+                } catch (Throwable t) {
+                    escaped = t;
+                } finally {
+                    AikenLeg.TAMPER.remove();
+                    AikenLeg.MUTANT.remove();
+                }
+                if (seen.get() < 2) {   // a plan of one observation: try the next
+                    ran = false;
+                    break;
+                }
+                boolean same = false;
+                for (Throwable t = escaped; t != null && !same; t = t.getCause()) same = t == injected;
+                if (injected instanceof VirtualMachineError) assertTrue(same, path + ": the original VirtualMachineError, rethrown");
+                else assertFalse(same, path + ": the observer's failure escaped into the plan");
+                assertEquals(1, mutant.observerErrors().size(), path.toString());
+                if (injected instanceof Undescribable) assertEquals(List.of(AikenLeg.UNDESCRIBED), mutant.observerErrors(), path.toString());
+                assertEquals(mutant.started().get() - 1, mutant.completed().get(), path + ": the failed observation never completed");
+                assertTrue(mutant.uncompared());
+                assertFalse(AikenLegMutants.evidence(mutant, List.of()), "never evidence, never a kill");
+            }
+            if (ran) return;
+        }
+        org.junit.jupiter.api.Assumptions.assumeTrue(AikenTestCompiler.REQUIRED, "no Aiken compiler: no saved plan has the leg");
+        fail("no saved plan with the Aiken leg and two observed contexts");
+    }
+
     @ParameterizedTest
     @MethodSource("plans")
     void savedCasesAgreeOnAllFiveLegs(Path plan) throws Exception {

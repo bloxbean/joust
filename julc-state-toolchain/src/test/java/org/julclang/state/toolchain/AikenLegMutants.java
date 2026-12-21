@@ -113,6 +113,9 @@ public final class AikenLegMutants {
             baseline.untranslated().all().forEach(x -> broken.add("an unmutated context the retargeting refuses: " + x));
             baseline.translationErrors().forEach(x -> broken.add("an unmutated translation failed: " + x));
             baseline.observerErrors().forEach(x -> broken.add("the observer failed in an unmutated run: " + x));
+            if (!baseline.complete()) {
+                broken.add((baseline.started().get() - baseline.completed().get()) + " observations of the unmutated run did not complete");
+            }
             lines.add(JSON.writeValueAsString(b));
 
             ExecutorService pool = Executors.newFixedThreadPool(threads);   // 1: the four-way classes share their legs (not thread-safe)
@@ -156,10 +159,12 @@ public final class AikenLegMutants {
             if (!decided) mutant.runRaw();   // rule 8's edits as vectors (ADR-0026 D10, r6)
             int[] evaluated = mutant.evaluated().get(c);
             boolean verdict = mutant.mismatches().stream().anyMatch(x -> x.startsWith(c + " "));
-            // #234 r12 C192 (carried to M2): a run with a context the retargeting refused or a failed translation is never a
-            // kill, and none of its confirmations or same-key vectors counts as evidence.
-            boolean untranslated = mutant.uncompared();
-            if (!untranslated) {
+            // #234 r12 C192, r15 C198 (carried to M2): the run is evidence only if every observation it started completed,
+            // no context was refused by the retargeting, no translation or observer failure was recorded, and no selected
+            // test failed. Decided once, here, before anything is exported: no verdict or trace kill is read from a run that
+            // is not evidence, and none of its confirmations or same-key vectors counts.
+            boolean evidence = evidence(mutant, failures);
+            if (evidence) {
                 mutant.confirmed().forEach(confirmed::putIfAbsent);
                 sameKeys.addAll(mutant.sameKeys());
             }
@@ -175,7 +180,11 @@ public final class AikenLegMutants {
             for (var x : mutant.untranslated().all()) broken.add(m.get("id").asText() + " on " + c + ": a context the retargeting refuses: " + x);
             mutant.translationErrors().forEach(x -> broken.add(m.get("id").asText() + " on " + c + ": a translation failed: " + x));
             mutant.observerErrors().forEach(x -> broken.add(m.get("id").asText() + " on " + c + ": the observer failed: " + x));
-            if (untranslated) continue;
+            if (!mutant.complete()) {
+                broken.add(m.get("id").asText() + " on " + c + ": " + (mutant.started().get() - mutant.completed().get()) + " of "
+                        + mutant.started().get() + " observations did not complete");
+            }
+            if (!evidence) continue;
             if (verdict) {
                 by = c;
                 break;
@@ -199,6 +208,24 @@ public final class AikenLegMutants {
         var b = r.putArray("broken");
         broken.forEach(b::add);
         return JSON.writeValueAsString(r);
+    }
+
+    /**
+     * Whether a mutant's run on one contract is evidence (#234 r15 C198): every observation completed, nothing refused by the
+     * retargeting, no translation or observer failure, and no selected test failed (one failing after its own verdict
+     * difference is no failure).
+     */
+    static boolean evidence(AikenLeg.Mutant mutant, List<String> failures) {
+        return !mutant.uncompared() && failures.isEmpty();
+    }
+
+    /** A throwable's description, best-effort: never its toString; a constant when describing it fails (#234 r15 C196). */
+    static String describe(Throwable e) {
+        try {
+            return e.getClass().getName() + ": " + e.getMessage();
+        } catch (Throwable f) {
+            return AikenLeg.UNDESCRIBED;
+        }
     }
 
     /**
@@ -234,11 +261,14 @@ public final class AikenLegMutants {
             @Override
             public void executionFinished(TestIdentifier t, TestExecutionResult result) {
                 if (result.getStatus() == TestExecutionResult.Status.ABORTED) {
-                    notPassed.add(t.getDisplayName() + ": aborted (" + result.getThrowable().map(Object::toString).orElse("") + ")");
+                    notPassed.add(t.getDisplayName() + ": aborted (" + result.getThrowable().map(AikenLegMutants::describe).orElse("") + ")");
                 }
-                // A failure is the run's unless this test recorded a verdict difference of its own before it (#245 C90).
-                if (result.getStatus() == TestExecutionResult.Status.FAILED && !(t.isTest() && mutant.mismatches().size() > before)) {
-                    notPassed.add(t.getDisplayName() + ": " + result.getThrowable().map(Object::toString).orElse("failed"));
+                // A failure is the run's unless this test recorded a verdict difference of its own before it (#245 C90); a
+                // VirtualMachineError (a stack overflow, out of memory) never is explained by one: the run did not complete
+                // (#234 r14, r15). Described best-effort (never the throwable's toString).
+                boolean vm = result.getThrowable().filter(x -> x instanceof VirtualMachineError).isPresent();
+                if (result.getStatus() == TestExecutionResult.Status.FAILED && (vm || !(t.isTest() && mutant.mismatches().size() > before))) {
+                    notPassed.add(t.getDisplayName() + ": " + result.getThrowable().map(AikenLegMutants::describe).orElse("failed"));
                 }
                 if (!t.isTest()) return;
                 finished.add(t.getUniqueId());

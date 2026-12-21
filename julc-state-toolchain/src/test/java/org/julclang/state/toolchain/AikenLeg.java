@@ -130,7 +130,8 @@ final class AikenLeg {
     record Mutant(Map<String, String> scripts, List<String> mismatches, Map<String, int[]> evaluated, Map<String, Script> built,
                   java.util.function.Predicate<String> skip, List<String> traces, Set<String> rawDone, Map<String, String> allBut,
                   Map<String, String> confirmed, Set<String> sameKeys, List<Runnable> rawPending,
-                  org.julclang.state.testkit.Untranslated untranslated, List<String> translationErrors, List<String> observerErrors) {
+                  org.julclang.state.testkit.Untranslated untranslated, List<String> translationErrors, List<String> observerErrors,
+                  java.util.concurrent.atomic.AtomicLong started, java.util.concurrent.atomic.AtomicLong completed) {
         Mutant(Map<String, String> scripts) {
             this(scripts, null);
         }
@@ -151,7 +152,17 @@ final class AikenLeg {
                     java.util.Collections.synchronizedList(new ArrayList<>()), ConcurrentHashMap.newKeySet(), allBut, new ConcurrentHashMap<>(),
                     ConcurrentHashMap.newKeySet(), java.util.Collections.synchronizedList(new ArrayList<>()),
                     new org.julclang.state.testkit.Untranslated(), java.util.Collections.synchronizedList(new ArrayList<>()),
-                    java.util.Collections.synchronizedList(new ArrayList<>()));
+                    java.util.Collections.synchronizedList(new ArrayList<>()), new java.util.concurrent.atomic.AtomicLong(),
+                    new java.util.concurrent.atomic.AtomicLong());
+        }
+
+        /**
+         * Whether every observation this run started (each evaluation the observer processed for it, each of rule 8's
+         * deferred edit sets) completed (#234 r15 C196-C198, on M2): counted completed by its very last statement, so one
+         * that failed, however, leaves started above completed, which breaks the run whatever is or is not recorded.
+         */
+        boolean complete() {
+            return started.get() == completed.get();
         }
 
         /**
@@ -160,7 +171,7 @@ final class AikenLeg {
          * confirmations or same-key vectors counts as evidence.
          */
         boolean uncompared() {
-            return untranslated.size() > 0 || !translationErrors.isEmpty() || !observerErrors.isEmpty();
+            return !complete() || untranslated.size() > 0 || !translationErrors.isEmpty() || !observerErrors.isEmpty();
         }
 
         /**
@@ -175,14 +186,40 @@ final class AikenLeg {
                 rawPending.clear();
             }
             for (Runnable r : pending) {
+                started.incrementAndGet();
                 try {
                     r.run();
+                    completed.incrementAndGet();   // the very last statement: the edits were all processed
                 } catch (Throwable e) {
-                    observerErrors.add("rule 8's edits: " + e);   // #234 r13 C194, r14: the run is broken, never a kill
-                    if (e instanceof VirtualMachineError vm && !(e instanceof StackOverflowError)) throw vm;
+                    failed(observerErrors, e, () -> "rule 8's edits");   // #234 r13 C194, r14, r15: broken, never a kill
                 }
             }
         }
+    }
+
+    /** The description of an observer failure that could not be described (its rendering failed too). */
+    static final String UNDESCRIBED = "an observer failure that could not be described";
+
+    /**
+     * Records a failed observation's description in {@code errors}, best-effort (#234 r15 C196, on M2): the run is already
+     * broken (its observation never completed). Neither the throwable's toString nor anything else is rendered unguarded:
+     * any failure while describing or recording leaves {@link #UNDESCRIBED}. A VirtualMachineError other than a stack
+     * overflow is then rethrown, the original one.
+     */
+    static void failed(List<String> errors, Throwable e, java.util.function.Supplier<String> where) {
+        Throwable fatal = e instanceof VirtualMachineError && !(e instanceof StackOverflowError) ? e : null;
+        String x = UNDESCRIBED;
+        try {
+            x = where.get() + ": " + e.getClass().getName() + ": " + e.getMessage();
+        } catch (Throwable f) {
+            if (fatal == null && f instanceof VirtualMachineError && !(f instanceof StackOverflowError)) fatal = f;
+        }
+        try {
+            errors.add(x);
+        } catch (Throwable f) {
+            if (fatal == null && f instanceof VirtualMachineError && !(f instanceof StackOverflowError)) fatal = f;
+        }
+        if (fatal instanceof VirtualMachineError vm) throw vm;
     }
 
     /** Whether every quantity of every input's and output's value in {@code context} is non-negative (as the ledger requires). */
@@ -310,6 +347,17 @@ final class AikenLeg {
     /** A raw edit's full identity: the arm, the edit (index and name) and the whole JuLC context it edits (D43: no hash). */
     record RawKey(String arm, int index, String edit, PlutusData context) {}
 
+    /**
+     * #234 r15 C199 (on M2): the deepest context the raw cache keys by its whole value (the key's hashing and equality walk
+     * it recursively); a deeper one is evaluated in every run, never cached ({@link #rawKey} gives null). A cached key is
+     * the whole context compared exactly, so distinct transactions never share a result.
+     */
+    static final int RAW_KEY_DEPTH = 1_000;
+
+    static RawKey rawKey(String arm, int index, String edit, PlutusData context) {
+        return ScriptContexts.depth(context, RAW_KEY_DEPTH) > RAW_KEY_DEPTH ? null : new RawKey(arm, index, edit, context);
+    }
+
     private static final Map<RawKey, RawBase> RAW_BASELINE = new ConcurrentHashMap<>();
     private static final Set<RawKey> RAW_RECHECKED = ConcurrentHashMap.newKeySet();
 
@@ -318,6 +366,7 @@ final class AikenLeg {
      * evaluated again from cold; a difference fails the run (a warm cache must give what a cold one gives).
      */
     static RawBase rawBase(RawKey key, java.util.function.Supplier<EvalResult> j, java.util.function.Supplier<EvalResult> a, boolean recheck) {
+        if (key == null) return RawBase.of(j.get(), a.get());   // a context too deep to key (C199): evaluated, never cached
         boolean[] fresh = {false};
         RawBase base = RAW_BASELINE.computeIfAbsent(key, k -> {
             fresh[0] = true;
@@ -404,7 +453,7 @@ final class AikenLeg {
             } catch (RuntimeException e) {
                 throw new IllegalStateException(arm + ": raw edit " + v.list() + " / " + v.name() + " failed", e);
             }
-            RawKey bk = new RawKey(arm, i, v.list() + ": " + v.name(), julcContext);
+            RawKey bk = rawKey(arm, i, v.list() + ": " + v.name(), julcContext);
             if (mutant != null) {
                 RawContexts.Variant vv = v;
                 PlutusData jcc = jc;
@@ -597,12 +646,21 @@ final class AikenLeg {
         }
         if (program == null && f.rawParams == null) SIZES.computeIfAbsent(contract, k -> new long[]{deployed(f.spec.scriptCborHex(), params, f.spec), deployed(built)});
         f.harness.observer((key, observed, result) -> {
-            var tamper = TAMPER.get();   // #242 r10 C167: a regression's edit of the observed context; none otherwise
-            PlutusData context = tamper == null ? observed : tamper.apply(observed);
+            // #234 r15 C196-C198 (on M2): fail-closed by construction. In a mutation run the observation counts as started
+            // first and as completed by the very last statement of its processing: any throwable leaves it uncompleted, which
+            // breaks the run whatever is or is not recorded. The unmutated run's verdict difference is thrown outside the
+            // processing boundary (C197).
+            Mutant observing = MUTANT.get();
+            if (observing != null) observing.started().incrementAndGet();
+            String difference = null;
             try {
+              observe:
+              {
+                var tamper = TAMPER.get();   // #242 r10 C167: a regression's edit of the observed context (or failure); none otherwise
+                PlutusData context = tamper == null ? observed : tamper.apply(observed);
                 Set<String> attached = ATTACHED.get();
                 if (attached != null) attached.add(contract);
-                Mutant mutant = MUTANT.get();
+                Mutant mutant = observing;
                 Script aiken = mutant == null || !mutant.scripts().containsKey(contract) ? built
                         // Keyed by the params too (the unmutated build's hash): a test makes instances under other params.
                         : mutant.built().computeIfAbsent(contract + "@" + java.util.HexFormat.of().formatHex(built.policy()),
@@ -639,7 +697,7 @@ final class AikenLeg {
                         var capture = CAPTURE.get();   // #242 r10 C167: a five-way plan's own record, gated before it ends
                         (capture != null ? capture : LEG_UNTRANSLATED).add(skip);
                     }
-                    return;
+                    break observe;
                 }
                 EvalResult j = as == null ? result : ValidatorTest.evaluate(f.harness.program(), julcContext);
                 if (as != null && OWN_AS_JULC.get() != null && key.startsWith("SPEND")) OWN_AS_JULC.get().add(j.isSuccess());
@@ -675,7 +733,7 @@ final class AikenLeg {
                         var spec = f.spec;
                         if (mutant.rawDone().add(arm)) mutant.rawPending().add(() -> raw(contract, arm, aiken, built, jp, julcContext, julcPolicy, mutant, spec, params));
                     }
-                    return;
+                    break observe;
                 }
                 String call = CALL.get();
                 // Rule 8's bases and the budget inputs are contexts the ledger could hold: never one whose inputs or outputs carry
@@ -731,19 +789,22 @@ final class AikenLeg {
                 }
                 if (problem != null) {
                     MISMATCHES.add(problem);
-                    throw new AssertionError("ADR-0026 verdict equality (four-way Aiken leg): " + problem);
+                    difference = problem;
+                    break observe;
                 }
                 if (illTyped && as == null && j.isSuccess()) illTyped(f, contract + " " + key, julcContext, f.harness.program(), aiken, julcPolicy, cborHex);
+              }
+                if (observing != null) observing.completed().incrementAndGet();   // the very last statement: all processing succeeded
             } catch (Throwable e) {
-                // #234 r13 C194, r14 (on M2): any failure while the observer processes a mutant's evaluation, an Error included
-                // (a StackOverflowError, an AssertionError), is recorded in the mutant's own record (the run is broken, never a
-                // kill: AikenLegMutants), never left to the test; a VirtualMachineError other than a stack overflow is rethrown
-                // once recorded. An unmutated run fails its test with it.
-                Mutant m = MUTANT.get();
-                if (m == null) throw e;
-                m.observerErrors().add(contract + " " + key + " in " + testName() + ": " + e);
-                if (e instanceof VirtualMachineError vm && !(e instanceof StackOverflowError)) throw vm;
+                // #234 r13 C194, r14, r15 (on M2): any throwable while the observer processes a mutant's evaluation, an Error
+                // included, leaves the observation uncompleted (the run is broken, never a kill: AikenLegMutants), its
+                // description recorded best-effort, never left to the test; a VirtualMachineError other than a stack overflow
+                // is rethrown, the original. An unmutated run fails its test with it.
+                if (observing == null) throw e;
+                failed(observing.observerErrors(), e, () -> contract + " " + key + " in " + testName());
+                return;
             }
+            if (difference != null) throw new AssertionError("ADR-0026 verdict equality (four-way Aiken leg): " + difference);
         });
     }
 
