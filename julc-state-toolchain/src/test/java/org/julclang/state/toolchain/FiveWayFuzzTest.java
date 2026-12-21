@@ -132,6 +132,25 @@ class FiveWayFuzzTest {
 
     /** Builds {@code plan}'s program both ways and runs its calls on the five legs; any disagreement throws. */
     static void run(JscGen.Plan plan) throws Exception {
+        run(plan, AikenLeg.LEG_UNTRANSLATED);
+    }
+
+    /**
+     * {@link #run(JscGen.Plan)}; the plan's own untranslated contexts are gated before it ends (#242 r10 C167: a saved case
+     * replayed alone too, with no {@code @AfterAll} report) and then added to {@code record} (the aggregate report's).
+     */
+    static void run(JscGen.Plan plan, org.julclang.state.testkit.Untranslated record) throws Exception {
+        var skips = new org.julclang.state.testkit.Untranslated();
+        AikenLeg.CAPTURE.set(skips);
+        try {
+            runPlan(plan, skips);
+        } finally {
+            AikenLeg.CAPTURE.remove();
+            skips.all().forEach(record::add);
+        }
+    }
+
+    private static void runPlan(JscGen.Plan plan, org.julclang.state.testkit.Untranslated skips) throws Exception {
         GeneratedContracts.Built built;
         try {
             built = GeneratedContracts.built(plan);
@@ -225,6 +244,10 @@ class FiveWayFuzzTest {
                     chained = null;
                 }
             }
+            // #242 r10 C167: a context of this plan the retargeting refused fails the plan (none is expected), whatever the
+            // remaining comparisons: an incomplete differential is never a pass.
+            assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(skips.all(), AikenLeg.EXPECTED_UNTRANSLATED),
+                    "contexts of this plan the five-way Aiken leg could not compare (the retargeting refuses them)");
             int js = JsLeg.check(f);
             TALLY.count("legs: JavaScript interpreter", js);
             if (aikenProgram != null) {

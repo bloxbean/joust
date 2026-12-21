@@ -54,6 +54,13 @@ final class AikenLeg {
      * against {@link #EXPECTED_UNTRANSLATED} (C180).
      */
     static final org.julclang.state.testkit.Untranslated LEG_UNTRANSLATED = new org.julclang.state.testkit.Untranslated();
+    /**
+     * #242 r10 C167: where this thread's skips go instead of {@link #LEG_UNTRANSLATED} (a five-way plan's run, which gates
+     * its own skips before it ends, so a saved case replayed alone is gated too).
+     */
+    static final ThreadLocal<org.julclang.state.testkit.Untranslated> CAPTURE = new ThreadLocal<>();
+    /** A regression's edit of the observed contexts (FiveWayRegressionTest makes one malformed); none otherwise. */
+    static final ThreadLocal<java.util.function.UnaryOperator<PlutusData>> TAMPER = new ThreadLocal<>();
     /** The untranslated contexts expected ({@link org.julclang.state.testkit.Untranslated.Skip#stable}): none at M1. */
     static final List<String> EXPECTED_UNTRANSLATED = List.of();
     /** The leg's evaluations, numbered (the run identity of a skipped context). */
@@ -244,12 +251,14 @@ final class AikenLeg {
         if (Arrays.equals(julcPolicy, aiken.policy())) {
             throw new IllegalStateException(f.name + ": the Aiken and the JuLC script have the same hash: the leg is not the Aiken build");
         }
-        f.harness.observer((key, context, result) -> {
+        f.harness.observer((key, observed, result) -> {
             // The same transaction for both scripts (#234 review C4, C5): only the typed script-hash positions retargeted
             // ({@link ScriptContexts}), never a redeemer or a datum. #234 r12 C187: the context is retargeted as it was
             // observed, never repaired: the harness orders an ordinary transaction's values where it builds it
             // (StateHarness.built); a context a test supplies as data stays as it is, validated whole by retarget, and is
             // evaluated as given by both validators (counted out of ledger order in the tally) when retarget keeps it.
+            var tamper = TAMPER.get();
+            PlutusData context = tamper == null ? observed : tamper.apply(observed);
             long run = RUN.incrementAndGet();
             PlutusData julcContext = context, aikenContext;
             boolean ordered;
@@ -265,7 +274,8 @@ final class AikenLeg {
                 } catch (RuntimeException e) {
                     call = key + " (no arm: " + e.getMessage() + ")";
                 }
-                LEG_UNTRANSLATED.add(new org.julclang.state.testkit.Untranslated.Skip(contract, testName(), call, run,
+                var capture = CAPTURE.get();
+                (capture != null ? capture : LEG_UNTRANSLATED).add(new org.julclang.state.testkit.Untranslated.Skip(contract, testName(), call, run,
                         String.valueOf(untranslatable.getMessage())));
                 return;
             }
