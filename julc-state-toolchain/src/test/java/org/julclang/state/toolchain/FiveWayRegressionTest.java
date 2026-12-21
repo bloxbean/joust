@@ -187,6 +187,9 @@ class FiveWayRegressionTest {
         assertTrue(AikenLegMutants.evidence(clean, List.of()));
         assertFalse(AikenLegMutants.evidence(clean, List.of("a test failed after its own verdict difference with a StackOverflowError")));
         for (Path path : plans().toList()) {
+            // An over-limit fixture has no leg, and building it here would count it in the tally that
+            // savedCasesAgreeOnAllFiveLegs reads for that plan (GeneratedContracts counts an over-limit program once).
+            if (path.getFileName().toString().startsWith("over-script-limit")) continue;
             var p = PlanCodec.read(Files.readString(path));
             String program;
             try {
