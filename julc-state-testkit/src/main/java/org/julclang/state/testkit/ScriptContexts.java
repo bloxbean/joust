@@ -23,7 +23,10 @@ import java.util.List;
  *       already has {@code to} beside {@code from} (a value, the mint, the withdrawals, the redeemers: the ledger would
  *       hold one entry), and {@code from} in a certificate, a vote or a proposal, in their purposes or in the script
  *       info. Certifying, voting and proposing purposes are not retargeted yet: M1's contracts have none (ADR-0026 M3
- *       brings them).</li>
+ *       brings them). As #253 settled for M3c (V601, V602): a credential position is decided by position, not by
+ *       constructor (a key credential holding {@code from} becomes {@code to} too); a value out of ledger order (policies
+ *       or names not strictly ascending) is not re-sorted: one naming {@code from} as a policy is refused, and one that
+ *       does not is kept as it is.</li>
  *   <li>{@link #ledgerOrdered}: every value in ledger order, policies ascending (lovelace's empty policy first) and each
  *       policy's token names ascending, as the ledger holds a value.</li>
  * </ul>
@@ -91,10 +94,14 @@ public final class ScriptContexts {
         return s.tag() == 0 ? new ConstrData(0, List.of(credential(s.fields().get(0), from, to))) : s;   // StakingHash; a pointer has no hash
     }
 
-    /** A credential: a script credential (tag 1) holding {@code from} becomes {@code to}. */
+    /**
+     * A credential holding {@code from} becomes one holding {@code to}, under the same constructor (#253 V601: decided by
+     * position: a key credential, 0, holding the script's hash is a vector's "own hash under the wrong constructor", and
+     * stays that for the other script).
+     */
     private static PlutusData credential(PlutusData d, byte[] from, byte[] to) {
         ConstrData c = (ConstrData) d;
-        return c.tag() == 1 ? new ConstrData(1, List.of(hash(c.fields().get(0), from, to))) : c;
+        return c.tag() == 0 || c.tag() == 1 ? new ConstrData(c.tag(), List.of(hash(c.fields().get(0), from, to))) : c;
     }
 
     /** A script purpose (the redeemer map's keys): minting (0) a policy, rewarding (2) a credential. */
@@ -135,9 +142,22 @@ public final class ScriptContexts {
         };
     }
 
-    /** A value with policy {@code from} renamed {@code to} and then in ledger order. */
+    /**
+     * A value with policy {@code from} renamed {@code to} and then in ledger order. #253 V602: a value out of ledger order is
+     * never re-sorted (that would repair a malformation for one script only): naming {@code from} as a policy, it is refused
+     * (its order depends on the hash's bytes); else it stays as it is.
+     */
     private static PlutusData value(PlutusData d, byte[] from, byte[] to) {
         MapData m = (MapData) d;
+        if (!inLedgerOrder(m)) {
+            for (Pair p : m.entries()) {
+                if (p.key() instanceof BytesData b && Arrays.equals(b.value(), from)) {
+                    throw new IllegalArgumentException("not retargeted: a value out of ledger order naming the script as a policy (whether"
+                            + " it is in order depends on the hash's bytes; #253 V602)");
+                }
+            }
+            return m;
+        }
         collision(m, from, to, "a value");
         var entries = new ArrayList<Pair>();
         for (Pair p : m.entries()) entries.add(new Pair(hash(p.key(), from, to), p.value()));
@@ -160,6 +180,23 @@ public final class ScriptContexts {
         var f = new ArrayList<>(out.fields());
         f.set(1, orderedValue(f.get(1)));
         return new ConstrData(0, f);
+    }
+
+    /** Whether {@code m} is a value in ledger order: byte-string policies and names, each strictly ascending. */
+    public static boolean inLedgerOrder(MapData m) {
+        PlutusData prev = null;
+        for (Pair p : m.entries()) {
+            if (!(p.key() instanceof BytesData) || !(p.value() instanceof MapData tokens)) return false;
+            if (prev != null && compare(prev, p.key()) >= 0) return false;
+            prev = p.key();
+            PlutusData prevName = null;
+            for (Pair t : tokens.entries()) {
+                if (!(t.key() instanceof BytesData)) return false;
+                if (prevName != null && compare(prevName, t.key()) >= 0) return false;
+                prevName = t.key();
+            }
+        }
+        return true;
     }
 
     /** A value's policies ascending, and each policy's token names ascending (unsigned byte order, shorter first). */

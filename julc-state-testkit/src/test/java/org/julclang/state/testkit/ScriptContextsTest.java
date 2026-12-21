@@ -133,6 +133,55 @@ class ScriptContextsTest {
         assertEquals(datums, info.fields().get(10));
     }
 
+    /**
+     * #253 V602: a value out of ledger order is never re-sorted. Naming the script as a policy, it is refused: whether it is
+     * in order depends on the hash's bytes, so no context of the other script has the same malformation. Not naming it, it
+     * is carried as it is.
+     */
+    @Test
+    void retarget_aValueOutOfLedgerOrder_isNotRepaired() {
+        PlutusData lovelace = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[0]), PlutusData.integer(2_000_000))));
+        PlutusData one = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(1))));
+        byte[] high = StateHarness.fill(28, 0xFF);
+        // The lovelace entry's key raised above every policy (0xFF..., before A's 0xD0...): out of order, naming A.
+        PlutusData outOfOrder = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(high), lovelace), new PlutusData.Pair(PlutusData.bytes(A), one)));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withOutputValue(outOfOrder), A, B));
+        // Not naming A: carried exactly, not sorted.
+        PlutusData other = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(high), one), new PlutusData.Pair(PlutusData.bytes(OTHER), one)));
+        var moved = (PlutusData.ConstrData) ((PlutusData.ConstrData) ScriptContexts.retarget(withOutputValue(other), A, B)).fields().get(0);
+        var out = (PlutusData.ConstrData) ((PlutusData.ListData) moved.fields().get(2)).items().get(0);
+        assertEquals(other, out.fields().get(1));
+        // In ledger order, naming A: renamed and re-sorted (B's place may differ from A's).
+        PlutusData ordered = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(A), one), new PlutusData.Pair(PlutusData.bytes(high), one)));
+        assertEquals(0, count(ScriptContexts.retarget(withOutputValue(ordered), A, B), A));
+    }
+
+    /** A minting context for A with one output whose value is {@code value}. */
+    static PlutusData withOutputValue(PlutusData value) {
+        PlutusData output = PlutusData.constr(0, PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(OTHER)), PlutusData.constr(1)),
+                value, PlutusData.constr(0), PlutusData.constr(1));
+        return withInfoField(2, new PlutusData.ListData(List.of(output)));
+    }
+
+    /**
+     * #234 r10 (#253's retarget rules, V601): a key credential holding the script's bytes is renamed by position, under the
+     * same constructor (an output's payment credential, a withdrawal's credential).
+     */
+    @Test
+    void retarget_keyCredentialsByPosition() {
+        PlutusData keyOut = PlutusData.constr(0, PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(A)), PlutusData.constr(1)),
+                new PlutusData.MapData(List.of()), PlutusData.constr(0), PlutusData.constr(1));
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) ScriptContexts.retarget(
+                withInfoField(2, new PlutusData.ListData(List.of(keyOut))), A, B)).fields().get(0);
+        var out = (PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(2)).items().get(0);
+        assertEquals(PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(B)), PlutusData.constr(1)), out.fields().get(0),
+                "the key credential holds B under the same constructor");
+        PlutusData keyWithdrawal = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(0, PlutusData.bytes(A)), PlutusData.integer(0))));
+        var w = (PlutusData.ConstrData) ((PlutusData.ConstrData) ScriptContexts.retarget(withInfoField(6, keyWithdrawal), A, B)).fields().get(0);
+        assertEquals(0, count(w.fields().get(6), A));
+        assertEquals(1, count(w.fields().get(6), B));
+    }
+
     /** #234 review C24: retargeting to the same hash is the identity (no collision with itself). */
     @Test
     void retarget_toItself_isTheIdentity() {
