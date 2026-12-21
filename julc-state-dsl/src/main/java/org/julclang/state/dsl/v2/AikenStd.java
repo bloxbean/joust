@@ -43,7 +43,9 @@ final class AikenStd {
             Map.entry("j__ledger", "joust/ledger as j__ledger"),
             Map.entry("governance", "cardano/governance"),
             Map.entry("pairs", "aiken/collection/pairs"),
-            Map.entry("j__rat", "aiken/math/rational as j__rat"));
+            Map.entry("j__rat", "aiken/math/rational as j__rat"),
+            // M4: BigMap state (julc-state-api's MerkleMaps), aliased like the M3 modules (no .jsc name starts with j__).
+            Map.entry("j__bigmap", "joust/bigmap as j__bigmap"));
 
     /** The support-library module of an alias ({@code jvalue}: {@code value}), for the alignment test. */
     static String supportModule(String alias) {
@@ -55,6 +57,7 @@ final class AikenStd {
             case "jmap" -> "map";
             case "jbits" -> "bits";
             case "j__certs" -> "certs";
+            case "j__bigmap" -> "bigmap";
             default -> alias;
         };
     }
@@ -193,6 +196,18 @@ final class AikenStd {
             "jaddr.same_address", "jaddr.credential_cases", "jmap.get", "jmap.has",
             "jmap.delete", "jmap.set", "jmap.size", "jmap.is_empty", "jmap.keys", "jmap.values", "jmap.keys_ok", "jmap.keys_ok_data", "jmap.before");
 
+    /**
+     * M4: the BigMap operations the transitions call (JavaEmitter.bigOp's MerkleMaps calls and helpers), listed for the
+     * alignment with the support library.
+     */
+    static final List<String> M4_FUNCTIONS = List.of("j__bigmap.empty", "j__bigmap.is_empty", "j__bigmap.contains", "j__bigmap.get_int",
+            "j__bigmap.get_option", "j__bigmap.get_option_int", "j__bigmap.put", "j__bigmap.put_key", "j__bigmap.set_int",
+            "j__bigmap.set_int_key", "j__bigmap.remove", "j__bigmap.remove_key");
+
+    /** M4: the BigMap writes' messages (MerkleMaps.setInt's Require; JavaEmitter.bigOp's bigSet__*, bigDelete__ helpers). */
+    static final String BIG_SET_NEGATIVE = "BigMap.set: a value cannot be negative", BIG_SET_KEY = "BigMap.set: a key has at most 64 bytes",
+            BIG_DELETE_KEY = "BigMap.delete: a key has at most 64 bytes";
+
     /** The message of {@code Map.set} on a key over 64 bytes (JavaEmitter's mapSet; the support library's {@code jmap.set}). */
     static final String MAP_SET = "Map.set: a key has at most 64 bytes";
 
@@ -223,6 +238,11 @@ final class AikenStd {
         out.addAll(LEDGER.values());
         // M2: Map.set's key limit is traced by the support function (the Java lowering's mapSet require).
         out.add(new Twin("jmap.set", false, true, List.of(MAP_SET)));
+        // M4: the BigMap writes' messages, traced by the support functions (the Java lowering's requires).
+        out.add(new Twin("j__bigmap.set_int", false, true, List.of(BIG_SET_NEGATIVE)));
+        out.add(new Twin("j__bigmap.set_int_key", false, true, List.of(BIG_SET_KEY, BIG_SET_NEGATIVE)));
+        out.add(new Twin("j__bigmap.put_key", false, true, List.of(BIG_SET_KEY)));
+        out.add(new Twin("j__bigmap.remove_key", false, true, List.of(BIG_DELETE_KEY)));
         return out;
     }
 
@@ -234,6 +254,7 @@ final class AikenStd {
         for (Twin t : LISTS.values()) out.add(t.function());
         for (Twin t : LEDGER.values()) out.add(t.function());
         out.addAll(M2_FUNCTIONS);
+        out.addAll(M4_FUNCTIONS);
         out.add("payout.add");
         out.addAll(List.of(QUOTIENT, REMAINDER, BYTES_LESS, BYTES_LESS_EQ));
         for (String k : List.of("any", "all", "fold", "filter", "map")) out.add("jlist.range_" + k);

@@ -350,6 +350,17 @@ class JscV2AikenCompileTest {
         return out;
     }
 
+    /**
+     * M4's library example: Shop, whose fees.jsc the examples' modules resolve (its fns are emitted into Shop's transitions).
+     * The BigMap examples are compared on the validators instead (the four-way tests' Aiken leg and native pass,
+     * aikenLegM4Test): a transition takes a map as the validator gives it, opened by the claim it proves.
+     */
+    static Map<String, String> m4Sources() throws Exception {
+        var out = new LinkedHashMap<String, String>();
+        out.put("Shop.jsc", JscV2AikenEmitterTest.source("Shop"));
+        return out;
+    }
+
     /** The source of every contract the differential test runs: the M1 examples and the coverage contracts. */
     static Map<String, String> sources() throws Exception {
         var out = new LinkedHashMap<String, String>();
@@ -409,6 +420,19 @@ class JscV2AikenCompileTest {
         report.print("M3 examples");
         report.assertAgreement();
         assertTrue(report.refused > 50 && report.calls - report.refused > 300, report.toString());
+    }
+
+    /**
+     * ADR-0026 I8 over M4's library example: Shop's transitions, the library's records and enums in their arguments and
+     * the library's fns (requires, values, payouts, self-recursion) in their bodies: the same refusal message, or the same
+     * value.
+     */
+    @Test
+    void theM4LibraryExampleAgreesWithTheInterpreter(@TempDir Path dir) throws Exception {
+        var report = differential(keep(dir, "m4examples"), m4Sources(), CASES);
+        report.print("M4 library example");
+        report.assertAgreement();
+        assertTrue(report.refused > 5 && report.calls - report.refused > 30, report.toString());
     }
 
     /**

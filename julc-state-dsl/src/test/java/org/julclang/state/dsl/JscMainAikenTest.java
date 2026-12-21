@@ -84,15 +84,34 @@ class JscMainAikenTest {
 
     @Test
     void aRefusedFileWritesNothing(@TempDir Path dir) throws Exception {
-        // M3 ports batched actions (Jar): a BigMap (Token) is M4's.
-        Path src = copy(Files.createDirectory(dir.resolve("src")), "Counter2", "Token");
+        // M4 ports BigMaps and libraries: expMod (StdMath) stays refused whatever the milestone (D12).
+        Path src = copy(Files.createDirectory(dir.resolve("src")), "Counter2", "StdMath");
         Path out = dir.resolve("java"), aiken = dir.resolve("aiken");
         var r = run(src.toString(), out.toString(), "--onchain", "aiken", "--aiken-out", aiken.toString());
         assertEquals("1", r[0]);
-        assertTrue(r[1].contains("Token.jsc:7:1: error[JSC1400]: a BigMap (BigMap<Key, Int>) is not supported by the Aiken backend yet (ADR-0026 M4)"), r[1]);
-        assertFalse(Files.exists(out.resolve("org/julclang/state/examples/dsl/Token.java")), "no Java for a refused contract");
-        assertFalse(Files.exists(aiken.resolve("bindings/org.julclang.state.examples.dsl.Token.aiken.json")));
+        assertTrue(r[1].contains("StdMath.jsc:25:27: error[JSC1400]: expMod is not supported by the Aiken backend"), r[1]);
+        assertFalse(Files.exists(out.resolve("org/julclang/state/examples/dsl/StdMath.java")), "no Java for a refused contract");
+        assertFalse(Files.exists(aiken.resolve("bindings/org.julclang.state.examples.dsl.StdMath.aiken.json")));
         assertTrue(Files.exists(aiken.resolve("bindings/org.julclang.state.examples.dsl.Counter2.aiken.json")));
+    }
+
+    /**
+     * ADR-0026 M4: a .jsc library is lowered to its Java class only; its records, enums and fns are emitted into each
+     * importer's own modules, so the Aiken output has Shop's files and binding and nothing of fees.jsc's own.
+     */
+    @Test
+    void aLibraryWritesNoAikenFilesOfItsOwn(@TempDir Path dir) throws Exception {
+        Path src = copy(Files.createDirectory(dir.resolve("src")), "Shop");
+        Files.copy(EXAMPLES.resolve("fees.jsc"), src.resolve("fees.jsc"));
+        Path out = dir.resolve("java"), aiken = dir.resolve("aiken");
+        var r = run(src.toString(), out.toString(), "--onchain", "aiken", "--aiken-out", aiken.toString());
+        assertEquals("0", r[0], r[1]);
+        assertTrue(Files.exists(out.resolve("org/julclang/state/examples/dsl/Fees.java")), "the library's Java class");
+        assertTrue(Files.exists(aiken.resolve("bindings/org.julclang.state.examples.dsl.Shop.aiken.json")));
+        assertTrue(Files.exists(aiken.resolve("lib/org/julclang/state/examples/dsl/shop/types.ak")));
+        assertFalse(Files.exists(aiken.resolve("lib/org/julclang/state/examples/dsl/fees")));
+        assertFalse(Files.exists(aiken.resolve("bindings/org.julclang.state.examples.dsl.Fees.aiken.json")));
+        assertTrue(Files.readString(aiken.resolve("lib/org/julclang/state/examples/dsl/shop/types.ak")).contains("pub type Line {"));
     }
 
     @Test

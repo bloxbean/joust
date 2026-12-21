@@ -20,8 +20,8 @@ import java.util.Set;
 final class AikenGate {
     private AikenGate() {}
 
-    /** The milestones ported so far (ADR-0026 §8): what this gate accepts is M1's, M2's and M3's. */
-    static final int M1 = 1, M2 = 2, M3 = 3;
+    /** The milestones ported so far (ADR-0026 §8): what this gate accepts is M1's to M4's (M4: BigMap, libraries). */
+    static final int M1 = 1, M2 = 2, M3 = 3, M4 = 4;
 
     /**
      * The modifiers M1 to M3 port (the validator checks them: ADR-0026 D3a): M2 adds quorum and authorized (all of it in
@@ -77,7 +77,8 @@ final class AikenGate {
      * of its sources, so the imported one could never build beside it. Imports of imports are checked the same way.
      */
     static void imports(String source, String id, JscModules modules, JavaLibraries javaLibraries) {
-        for (Syntax.Import im : Parser.parse(source, (Spans) null).imports()) {
+        // The imports alone (M4: a full parse needs the imported types, a library's variant patterns among them).
+        for (Syntax.Import im : Parser.imports(source)) {
             if (!im.contract()) continue;
             JscModules.Source src = modules.resolve(id, im.from());
             if (src == null) continue;   // the checker refused it already
@@ -105,6 +106,8 @@ final class AikenGate {
      */
     static final Set<String> MAP_OPS = Set.of("get", "has", "delete", "set", "size", "isEmpty", "keys", "values");
     static final Set<String> MAP_HOFS = Set.of("any", "all");
+    /** M4: a BigMap's operations (JavaEmitter.bigOp's): reads, writes, and isEmpty in a destroy. */
+    static final Set<String> BIG_OPS = Set.of("at", "has", "get", "set", "delete", "isEmpty");
     /** M3: a LedgerMap's operations (read only): {@code aiken/collection/pairs} and the list walks, in the ledger's order. */
     static final Set<String> LEDGER_MAP_OPS = Set.of("get", "has", "size", "isEmpty", "keys", "values");
     static final Set<String> FUNDS = Set.of("policy", "self", "received", "held", "deposits");
@@ -234,25 +237,6 @@ final class AikenGate {
             return importAt(i -> !i.contract() && i.from().equals("java:" + fqcn));
         }
 
-        /**
-         * The refusal of a build with {@code .jsc} libraries (#229 D55, D60), at the main source's first library import and
-         * naming the library it brings. The program lists its libraries dependency-first, so its first can be one the main
-         * source never names (Shop imports fees, which imports basis): the refusal is placed at the import that brings it in,
-         * never at 1:1. Without the source's imports (not given), the first library, at 1:1.
-         */
-        JscException libraryRefusal() {
-            for (Syntax.Import i : imports) {
-                if (i.pos() == null || i.from() == null || i.contract() || !Checker.isModuleSpec(i.from())) continue;
-                String spec = i.from();
-                String named = spec.substring(spec.lastIndexOf('/') + 1);
-                for (Ir.Library l : p.libraries()) {
-                    if (spec.equals(l.fileName()) || spec.endsWith("/" + l.fileName())) named = l.fileName();
-                }
-                return refuse(i.pos(), "importing a .jsc library (" + named + ")", 4);
-            }
-            return refuse(new Pos(1, 1), "importing a .jsc library (" + p.libraries().get(0).fileName() + ")", 4);
-        }
-
         /** The contract import that brings {@code contract}. */
         Pos contractImportAt(String contract) {
             return importAt(i -> i.contract() && i.names().contains(contract));
@@ -260,17 +244,17 @@ final class AikenGate {
 
         void program() {
             Pos top = p.state() != null ? p.state().pos() : new Pos(1, 1);
-            if (p.library()) throw refuse(new Pos(1, 1), "a .jsc library (library files as Aiken modules)", 4);
+            // M4: a .jsc library file is checked as its own program (its types and fns, below); its Aiken code is written into
+            // each contract that imports it (JscV2.lowerAiken), never on its own.
             // java: first, with the site of a call when there is one (JSC1402 is the more precise refusal).
             if (!p.javaLibraries().isEmpty()) {
                 Pos site = firstJavaCall();
                 throw javaImport(site != null ? site : javaImportAt(p.javaLibraries().get(0).fqcn()), "the java: import of " + p.javaLibraries().get(0).fqcn());
             }
-            if (!p.libraries().isEmpty()) throw libraryRefusal();
-            // M2c: an imported contract's types are written into this contract's types.ak; a BigMap among them is M4's.
-            for (Ir.Foreign f : AikenEmitter.foreign(p)) {
-                if (f.bigMaps()) throw refuse(contractImportAt(f.name()), "importing a contract with a BigMap (import contract { " + f.name() + " })", 4);
-            }
+            // M4: the .jsc libraries a contract imports (transitively), each gated as the contract's own types and fns are: their
+            // types are written into its types module and their fns into its transitions module (AikenEmitter).
+            // M2c: an imported contract's types are written into this contract's types.ak (M4: a BigMap among them is a
+            // MerkleMap, the support library's type; the imported contract's own build is gated through imports()).
             for (Ir.ContractOption o : p.options()) {
                 if (OPTIONS.contains(o.name())) continue;
                 throw refuse(top, "the contract option " + o.name(), 4);
@@ -289,11 +273,33 @@ final class AikenGate {
             }
             for (Ir.Invariant inv : p.invariants()) block(inv.body());
             for (Ir.Method m : p.methods()) method(m);
-            for (Ir.Fn f : p.fns()) {
-                for (Ir.Local l : f.params()) type(l.type, l.pos);
-                type(f.ret(), f.pos());
-                block(f.body());
+            for (Ir.Fn f : p.fns()) fn(f);
+            for (Ir.Library l : p.libraries()) {
+                try {
+                    for (Ir.RecordType r : l.records().values()) record(r);
+                    for (Ir.EnumType e : l.enums().values()) for (Ir.RecordType v : e.variants().values()) record(v);
+                    for (Ir.Fn f : l.fns()) fn(f);
+                } catch (JscException e) {
+                    // A refusal inside a library is placed at the main source's import that brings it (#229 D55, D60: the
+                    // program lists its libraries dependency-first, so the first can be one the source never names), with
+                    // the library's own file, line and column.
+                    if (!e.code.startsWith("JSC14")) throw e;
+                    throw new JscException(libraryImportAt().line(), libraryImportAt().col(), e.code, "the imported library " + l.fileName()
+                            + " cannot be built by the Aiken backend (" + l.fileName() + ":" + e.line + ":" + e.col + ": " + e.getMessage()
+                            + "), so neither can a contract that imports it");
+                }
             }
+        }
+
+        /** The main source's first import of a {@code .jsc} library (1:1 without the source's imports). */
+        Pos libraryImportAt() {
+            return importAt(i -> !i.contract() && Checker.isModuleSpec(i.from()));
+        }
+
+        private void fn(Ir.Fn f) {
+            for (Ir.Local l : f.params()) type(l.type, l.pos);
+            type(f.ret(), f.pos());
+            block(f.body());
         }
 
         /**
@@ -549,8 +555,14 @@ final class AikenGate {
                     expr(m.init());
                     block(m.body());
                 }
-                case Ir.BigEmpty m -> fail(refuse(m.pos(), "a BigMap", 4));
-                case Ir.BigOp m -> fail(refuse(m.pos(), "a BigMap", 4));
+                // M4: BigMap state (the support library's joust/bigmap; the claims are the validator's, by the map
+                // verifier's hash, ADR-0026 D8).
+                case Ir.BigEmpty m -> { }
+                case Ir.BigOp m -> {
+                    if (!BIG_OPS.contains(m.op())) fail(refuse(m.pos(), "the BigMap operation " + m.op(), 4));
+                    expr(m.map());
+                    exprs(m.args());
+                }
                 case Ir.FundsRef f -> {
                     if (!FUNDS.contains(f.field())) fail(refuse(f.pos(), "funds." + f.field(), 4));
                 }
@@ -606,7 +618,12 @@ final class AikenGate {
                 case Ty.DepositT d -> {
                     if (d.memo() != null) type(d.memo(), pos);
                 }
-                case Ty.BigMapT m -> fail(refuse(pos, "a BigMap (" + Ty.show(t) + ")", 4));
+                case Ty.BigMapT m -> {
+                    // M4: keys are byte strings (Bytes, Key, Hash) and values Int or Bytes (the checker's D7 rule).
+                    if (!Ty.isBytes(m.key()) || !(m.val().equals(Ty.INT) || m.val().equals(Ty.BYTES))) {
+                        fail(refuse(pos, "a BigMap (" + Ty.show(t) + ")", 4));
+                    }
+                }
                 case Ty.Gov g -> {
                     // An allow-list (review C7 on #243): the ledger types the emitter has a declaration for (AikenGov's
                     // table). The checker never binds a PlutusData field (JSC1320), and no other name reaches here today.

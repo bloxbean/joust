@@ -81,11 +81,21 @@ final class AikenNames {
         this.p = p;
         for (Ir.Method m : p.methods()) function(m.name(), m.pos());
         for (Ir.Fn f : p.fns()) function(f.name(), f.pos());
+        // M4: a .jsc library's fns and types are written into the contract's modules (AikenEmitter), under their own names
+        // (unique in a build, as the checker resolves them).
+        for (Ir.Library l : p.libraries()) for (Ir.Fn f : l.fns()) function(f.name(), f.pos());
         if (p.state() != null) type(p.state().name(), p.state().pos());
         for (Ir.RecordType r : p.records().values()) type(r.name(), r.pos());
         for (Ir.EnumType e : p.enums().values()) {
             type(e.name(), e.pos());
             for (Ir.RecordType v : e.variants().values()) type(v.name(), v.pos() != null ? v.pos() : e.pos());
+        }
+        for (Ir.Library l : p.libraries()) {
+            for (Ir.RecordType r : l.records().values()) type(r.name(), r.pos());
+            for (Ir.EnumType e : l.enums().values()) {
+                type(e.name(), e.pos());
+                for (Ir.RecordType v : e.variants().values()) type(v.name(), v.pos() != null ? v.pos() : e.pos());
+            }
         }
         modulePath(p.pkg(), p.name());
     }

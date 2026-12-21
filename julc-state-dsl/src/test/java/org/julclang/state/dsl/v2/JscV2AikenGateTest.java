@@ -5,6 +5,7 @@ import org.julclang.state.dsl.v2.Syntax.Pos;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -28,67 +29,100 @@ class JscV2AikenGateTest {
     }
 
     /**
-     * The examples outside M1 to M3, each refused at the first feature the gate meets (file:line:col, the feature, the
-     * milestone). Shop is M2's in ADR-0026 §8 but imports a {@code .jsc} library: it moves to M4 with that feature. M3
-     * ports owned objects, migration, the purposes, batched actions and keyed objects: its examples are built (the
-     * emitter test's M3 list), TwinReader too (Twin's owned objects are ported).
+     * ADR-0026 M4: the examples M4 ports (BigMap state, the .jsc library Shop imports) lower for the Aiken backend; fees.jsc,
+     * a library, lowers to no Aiken files of its own (its records, enums and fns are emitted into each importer's modules).
      */
     @ParameterizedTest
-    @CsvSource(delimiter = '|', value = {
-            // M3 ports Armory's owned type: its BigMap is M4's.
-            "Armory.jsc     | 11:9  | a BigMap (BigMap<Bytes, Int>)                | M4",
-            "Bounds.jsc     | 9:1   | a BigMap (BigMap<Bytes, Int>)                | M4",
-            "fees.jsc       | 1:1   | a .jsc library                               | M4",
-            "Shop.jsc       | 4:1   | importing a .jsc library (fees.jsc)          | M4",
-            "Token.jsc      | 7:1   | a BigMap (BigMap<Key, Int>)                  | M4",
-    })
-    void featuresOutsideM3AreRefusedAtTheirSite(String file, String at, String feature, String milestone) {
-        var e = refusal(file);
-        assertEquals("JSC1400", e.code, e.format(file));
-        String f = e.format(file);
-        assertTrue(f.startsWith(file + ":" + at + ": error[JSC1400]: " + feature), f);
-        assertTrue(f.contains("is not supported by the Aiken backend yet (ADR-0026 " + milestone + "); build with onchain = julc"), f);
+    @ValueSource(strings = {"Armory.jsc", "Bounds.jsc", "Token.jsc", "Points.jsc", "Ledger.jsc", "Shelf.jsc", "Locker.jsc", "Safes.jsc",
+            "MapInbox.jsc", "MapVotes.jsc", "Shop.jsc"})
+    void theM4ExamplesLower(String file) {
+        String id = Examples.DIR + file;
+        var a = JscV2.lowerAiken(Examples.files().get(id), file, id, Examples.modules(), JavaLibraries.NONE);
+        assertFalse(a.library(), file);
+        assertNotNull(a.bindingJson(), file);
+    }
+
+    @Test
+    void aLibraryLowersToNoAikenFilesOfItsOwn() {
+        String id = Examples.DIR + "fees.jsc";
+        var a = JscV2.lowerAiken(Examples.files().get(id), "fees.jsc", id, Examples.modules(), JavaLibraries.NONE);
+        assertTrue(a.library());
+        assertNull(a.bindingJson());
     }
 
     /**
-     * #229 final pass D55: a refusal is placed at the import that brings what it names. With a supported std/ import first,
-     * Shop's import of fees.jsc is still the one reported (line 5), never the std/ import before it.
+     * ADR-0026 M4: Shop's binding names fees.jsc with the SHA-256 of the file as written, so an edit of the library changes
+     * the binding, and with it the contract's mark; its records and enums are bound under their own names (Fees.Line).
      */
     @Test
-    void anUnsupportedImportIsPlacedAtItsOwnImport_notAnEarlierStdImport() {
+    void anImportersBinding_namesItsLibraryFile_andChangesWithIt() throws Exception {
         String id = Examples.DIR + "Shop.jsc";
-        String text = Examples.files().get(id);
-        String marker = "import { Line, Tier,";
-        assertTrue(text.indexOf(marker) > 0 && text.split("\n", -1)[3].startsWith(marker), text);
-        String mixed = text.replace(marker, "import { sign } from \"std/math\"\n" + marker);
-        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(mixed, "Shop.jsc", id, Examples.modules(), JavaLibraries.NONE));
-        assertTrue(e.format("Shop.jsc").startsWith("Shop.jsc:5:1: error[JSC1400]: importing a .jsc library (fees.jsc)"), e.format("Shop.jsc"));
+        String fees = Examples.files().get(Examples.DIR + "fees.jsc");
+        var a = JscV2.lowerAiken(Examples.files().get(id), "Shop.jsc", id, Examples.modules(), JavaLibraries.NONE);
+        String sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(fees.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertTrue(a.bindingJson().contains("{\"fqcn\": \"org.julclang.state.examples.dsl.Fees\", \"source\": \"fees.jsc\", \"sha256\": \""
+                + sha + "\"}"), a.bindingJson());
+        assertTrue(a.bindingJson().contains("\"Fees.Line\": \"Line\""), a.bindingJson());
+        var files = new java.util.LinkedHashMap<>(Examples.files());
+        files.put(Examples.DIR + "fees.jsc", fees + "\n// an edit\n");
+        var edited = JscV2.lowerAiken(Examples.files().get(id), "Shop.jsc", id, org.julclang.state.dsl.v2.JscModules.of(files), JavaLibraries.NONE);
+        assertNotEquals(a.bindingJson(), edited.bindingJson());
+        assertEquals(a.typesAk(), edited.typesAk(), "a comment changes no code");
     }
 
-    /**
-     * #229 D60: the program lists its libraries dependency-first, so with Shop importing fees and fees importing basis its
-     * first library is basis, which Shop never names. The refusal stays at the import that brings it in (5:1, fees.jsc,
-     * after a std/ import), never at 1:1.
-     */
-    @Test
-    void aTransitiveLibraryIsRefusedAtTheMainSourcesImport() {
-        String id = Examples.DIR + "Shop.jsc";
-        String marker = "import { Line, Tier,";
-        String mixed = Examples.files().get(id).replace(marker, "import { sign } from \"std/math\"\n" + marker);
+    /** A library with code the backend refuses: fees.jsc's fee through expMod, from {@code basis} when given. */
+    private static java.util.Map<String, String> feesWithExpMod(boolean viaBasis) {
         var files = new java.util.LinkedHashMap<>(Examples.files());
         String fees = files.get(Examples.DIR + "fees.jsc");
         String feeFn = "fn fee(amount: Int, bps: Int): Int = amount * bps / 10_000";
         assertTrue(fees.contains(feeFn) && fees.contains("import { slice } from \"std/bytes\"\n"), fees);
-        files.put(Examples.DIR + "fees.jsc", fees.replace("import { slice } from \"std/bytes\"\n",
-                "import { slice } from \"std/bytes\"\nimport { half } from \"./basis.jsc\"\n").replace(feeFn,
-                "fn fee(amount: Int, bps: Int): Int = half(amount * bps * 2) / 10_000"));
-        files.put(Examples.DIR + "basis.jsc", "jsc 1\nlibrary org.julclang.state.examples.dsl\n\nfn half(n: Int): Int = n / 2\n");
-        var modules = org.julclang.state.dsl.v2.JscModules.of(files);
-        // The JuLC lowering takes the arrangement (fees really imports basis), and lists basis first.
+        if (viaBasis) {
+            files.put(Examples.DIR + "fees.jsc", fees.replace("import { slice } from \"std/bytes\"\n",
+                    "import { slice } from \"std/bytes\"\nimport { half } from \"./basis.jsc\"\n").replace(feeFn,
+                    "fn fee(amount: Int, bps: Int): Int = half(amount * bps * 2) / 10_000"));
+            files.put(Examples.DIR + "basis.jsc", "jsc 1\nlibrary org.julclang.state.examples.dsl\n\nimport { expMod } from \"std/math\"\n\n"
+                    + "fn half(n: Int): Int = expMod(n, 1, 1_000_000_007) / 2\n");
+        } else {
+            files.put(Examples.DIR + "fees.jsc", fees.replace("import { slice } from \"std/bytes\"\n",
+                    "import { slice } from \"std/bytes\"\nimport { expMod } from \"std/math\"\n").replace(feeFn,
+                    "fn fee(amount: Int, bps: Int): Int = expMod(amount * bps, 1, 1_000_000_007) / 10_000"));
+        }
+        return files;
+    }
+
+    /**
+     * #229 final pass D55, ADR-0026 M4: a refusal inside a library is placed at the import that brings it in, naming the
+     * library's own position. With a supported std/ import first, Shop's import of fees.jsc is the one reported (line 5).
+     */
+    @Test
+    void aRefusalInALibrary_isPlacedAtItsImport_notAnEarlierStdImport() {
+        String id = Examples.DIR + "Shop.jsc";
+        String marker = "import { Line, Tier,";
+        String mixed = Examples.files().get(id).replace(marker, "import { sign } from \"std/math\"\n" + marker);
+        var modules = org.julclang.state.dsl.v2.JscModules.of(feesWithExpMod(false));
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(mixed, "Shop.jsc", id, modules, JavaLibraries.NONE));
+        String f = e.format("Shop.jsc");
+        assertTrue(f.startsWith("Shop.jsc:5:1: error[JSC1400]: the imported library fees.jsc cannot be built by the Aiken backend (fees.jsc:"), f);
+        assertTrue(f.contains("expMod is not supported by the Aiken backend") && f.contains("so neither can a contract that imports it"), f);
+    }
+
+    /**
+     * #229 D60: the program lists its libraries dependency-first, so with Shop importing fees and fees importing basis its
+     * first library is basis, which Shop never names. A refusal in basis stays at the import that brings it in (5:1,
+     * fees.jsc, after a std/ import), never at 1:1, and names basis.
+     */
+    @Test
+    void aTransitiveLibrarysRefusal_isPlacedAtTheMainSourcesImport() {
+        String id = Examples.DIR + "Shop.jsc";
+        String marker = "import { Line, Tier,";
+        String mixed = Examples.files().get(id).replace(marker, "import { sign } from \"std/math\"\n" + marker);
+        var modules = org.julclang.state.dsl.v2.JscModules.of(feesWithExpMod(true));
         var program = Checker.check(mixed, "Shop.jsc", id, modules);
         assertEquals(List.of("basis.jsc", "fees.jsc"), program.libraries().stream().map(Ir.Library::fileName).toList());
         var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(mixed, "Shop.jsc", id, modules, JavaLibraries.NONE));
-        assertTrue(e.format("Shop.jsc").startsWith("Shop.jsc:5:1: error[JSC1400]: importing a .jsc library (fees.jsc)"), e.format("Shop.jsc"));
+        assertTrue(e.format("Shop.jsc").startsWith("Shop.jsc:5:1: error[JSC1400]: the imported library basis.jsc cannot be built by the Aiken"
+                + " backend (basis.jsc:6:"), e.format("Shop.jsc"));
     }
 
     @Test

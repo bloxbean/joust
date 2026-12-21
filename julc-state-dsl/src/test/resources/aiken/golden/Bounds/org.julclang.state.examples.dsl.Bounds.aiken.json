@@ -1,0 +1,36 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.Bounds",
+  "source": "Bounds.jsc",
+  "module": "org/julclang/state/examples/dsl/bounds",
+  "modules": {"types": "org/julclang/state/examples/dsl/bounds/types", "transitions": "org/julclang/state/examples/dsl/bounds/transitions"},
+  "files": {"types.ak": "606a08fb7afbb29707d29e3cd9694f38f7de74659010b1b51f0c747fb1ddc2a5", "transitions.ak": "791b30a813148d4f79e4d62019d5e3037b64d953998f9cc20e754e7edbb496d5"},
+  "types": {
+    "BigInteger": "Int",
+    "Bounds.State": "State",
+    "Ctx": "Ctx",
+    "MerkleMap": "MerkleMap",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "MerkleMap": "joust/bigmap"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "m", "aiken": "m", "type": "MerkleMap"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Bounds.State", "type": "State"}},
+    {"method": "write", "kind": "action", "function": "write",
+     "params": [{"java": "s__", "javaType": "Bounds.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "e", "javaType": "BigInteger", "aiken": "e", "type": "Int", "role": "arg"}, {"java": "d", "javaType": "BigInteger", "aiken": "d", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Bounds.State", "type": "State"}},
+    {"method": "discarded", "kind": "action", "function": "discarded",
+     "params": [{"java": "s__", "javaType": "Bounds.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "e", "javaType": "BigInteger", "aiken": "e", "type": "Int", "role": "arg"}, {"java": "d", "javaType": "BigInteger", "aiken": "d", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Bounds.State", "type": "State"}}
+  ],
+  "invariants": [],
+  "foreign": []
+}

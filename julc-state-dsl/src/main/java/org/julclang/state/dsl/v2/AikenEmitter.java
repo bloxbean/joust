@@ -110,7 +110,8 @@ final class AikenEmitter {
 
     private final Ir.Program p;
     private final AikenNames names;
-    private final String file;
+    /** The .jsc file the code being emitted comes from (its marks): the contract's, or a library's (M4). */
+    private String file;
     private final Map<String, String> redeemers;
     /** How often each local is read (identity), as written in the emitted Aiken. */
     private final IdentityHashMap<Ir.Local, Integer> uses = new IdentityHashMap<>();
@@ -157,6 +158,17 @@ final class AikenEmitter {
             int from = body.length();
             fn(f, body);
             bounded(body.substring(from), f.pos());
+        }
+        // M4: the fns of the .jsc libraries the contract imports (dependency-first), each marked with its library's file. The
+        // libraries' Java (their @OnchainLibrary classes) is what the transition programs run; this is its Aiken twin.
+        for (Ir.Library l : p.libraries()) {
+            file = l.fileName();
+            for (Ir.Fn f : l.fns()) {
+                int from = body.length();
+                fn(f, body);
+                bounded(body.substring(from), f.pos());
+            }
+            file = p.fileName();
         }
         // The force helper, when a force is left ({@link Seq#tail} removes some): an unused private fn is a warning.
         if (body.indexOf("expect j__seq(") >= 0 || helpers.values().stream().anyMatch(h -> h.contains("expect j__seq(")))
@@ -309,6 +321,20 @@ final class AikenEmitter {
         }
         // M2b: the params (Config), as the Java lowering's @Params record.
         if (p.params() != null) out.append("/// ").append(mark(p.params().pos())).append(" The params (ADR-0009 D1).\n").append(record(Ir.PARAMS, p.params()));
+        // M4: each imported .jsc library's records and enums (dependency-first), under their own names, with the encodings of
+        // their Java types (the library's @OnchainLibrary class), marked with the library's file.
+        for (Ir.Library l : p.libraries()) {
+            file = l.fileName();
+            for (Ir.RecordType r : l.records().values()) {
+                out.append("/// ").append(mark(r.pos())).append(" (the .jsc library ").append(l.fileName()).append(")\n").append(record(r.name(), r));
+            }
+            for (Ir.EnumType e : l.enums().values()) {
+                out.append("/// ").append(mark(e.pos())).append(" (the .jsc library ").append(l.fileName())
+                        .append(") Constructors in declaration order (their tags).\n");
+                out.append(sum(e.name(), e));
+            }
+            file = p.fileName();
+        }
         // M2c: each imported contract's state and declared types, under C_T, with their own encodings: a read state is the
         // other contract's datum, whichever backend built it.
         for (Ir.Foreign f : AikenEmitter.foreign(p)) {
@@ -383,7 +409,9 @@ final class AikenEmitter {
     static final Map<String, String> LIB_TYPES = Map.ofEntries(Map.entry("Value", "joust/value"), Map.entry("Address", "cardano/address"),
             Map.entry("Credential", "cardano/address"), Map.entry("Funds", "joust/funds"), Map.entry("Send", "joust/funds"),
             Map.entry("Deposit", "joust/funds"), Map.entry("DepositClaim", "joust/funds"), Map.entry("ForeignInstance", "joust/funds"),
-            Map.entry("Ctx", "joust/context"), Map.entry("Payout", "joust/payout"));
+            Map.entry("Ctx", "joust/context"), Map.entry("Payout", "joust/payout"),
+            // M4: a BigMap is julc-state-api's MerkleMap (the support library's joust/bigmap).
+            Map.entry("MerkleMap", "joust/bigmap"));
 
     /**
      * The result records the contract's methods return (M2; Effects.record): {@code Outcome}, {@code Received},
@@ -480,7 +508,8 @@ final class AikenEmitter {
             case Ty.Ledger l -> l.name();
             case Ty.Instance i -> "ForeignInstance";
             case Ty.DepositT d -> d.memo() == null ? "DepositClaim" : "Deposit_" + Ty.mangle(d.memo());
-            case Ty.BigMapT m -> throw new IllegalStateException("not ported: " + Ty.show(t));
+            // M4: a BigMap is a MerkleMap (its root in the datum; ADR-0002, the support library's joust/bigmap).
+            case Ty.BigMapT m -> "MerkleMap";
             // M3: the stdlib's governance and certificate types; a LedgerMap is the ledger's association list.
             case Ty.Gov g -> qualified && !g.equals(Gov.DATA) ? AikenGov.alias(g.name()) + "." + AikenGov.name(g.name()) : AikenGov.name(g.name());
             case Ty.LedgerMapT m -> "Pairs<" + type(m.key(), qualified) + ", " + type(m.val(), qualified) + ">";
@@ -498,6 +527,7 @@ final class AikenEmitter {
             case Ty.DepositT d -> {
                 if (d.memo() == null) into.computeIfAbsent("joust/funds", k -> new TreeSet<>()).add("DepositClaim");
             }
+            case Ty.BigMapT m -> into.computeIfAbsent("joust/bigmap", k -> new TreeSet<>()).add("MerkleMap");
             default -> { }
         }
         return type(t);
@@ -612,6 +642,7 @@ final class AikenEmitter {
         }
         for (Ir.Invariant inv : p.invariants()) new Counter().block(inv.body());
         for (Ir.Fn f : p.fns()) new Counter().block(f.body());
+        for (Ir.Library l : p.libraries()) for (Ir.Fn f : l.fns()) new Counter().block(f.body());
     }
 
     private final class Counter {
@@ -733,8 +764,8 @@ final class AikenEmitter {
                 case Ir.LedgerOp x -> children(e).forEach(this::expr);
                 case Ir.DepositField x -> children(e).forEach(this::expr);
                 case Ir.CallJava c -> throw new IllegalStateException("not ported");
-                case Ir.BigEmpty m -> throw new IllegalStateException("not ported");
-                case Ir.BigOp m -> throw new IllegalStateException("not ported");
+                case Ir.BigEmpty x -> { }
+                case Ir.BigOp x -> children(e).forEach(this::expr);
             }
         }
     }
@@ -793,8 +824,13 @@ final class AikenEmitter {
             case Ir.MapHof m -> throw new IllegalStateException("a block node");
             case Ir.MapFold m -> throw new IllegalStateException("a block node");
             case Ir.CallJava c -> throw new IllegalStateException("not ported");
-            case Ir.BigEmpty m -> throw new IllegalStateException("not ported");
-            case Ir.BigOp m -> throw new IllegalStateException("not ported");
+            case Ir.BigEmpty m -> List.of();
+            case Ir.BigOp m -> {
+                var out = new ArrayList<Ir.Expr>();
+                out.add(m.map());
+                out.addAll(m.args());
+                yield out;
+            }
         };
     }
 
@@ -855,8 +891,10 @@ final class AikenEmitter {
             case Ir.ParamsRef r -> r.type().equals(Ty.VALUE);
             case Ir.DepositField d -> anyFails(children(e));
             case Ir.CallJava c -> throw new IllegalStateException("not ported");
-            case Ir.BigEmpty m -> throw new IllegalStateException("not ported");
-            case Ir.BigOp m -> throw new IllegalStateException("not ported");
+            // M4: a read fails on a key outside the proven read set (MerkleMaps.missing); a write checks its key's length
+            // (unless a Key or Hash) and an Int value's sign and size; isEmpty reads the root and the writes only.
+            case Ir.BigEmpty m -> false;
+            case Ir.BigOp m -> bigFails(m) || anyFails(children(e));
         };
     }
 
@@ -2020,8 +2058,8 @@ final class AikenEmitter {
             case Ir.ParamsRef x -> false;
             case Ir.DepositField x -> false;
             case Ir.CallJava c -> throw new IllegalStateException("not ported");
-            case Ir.BigEmpty m -> throw new IllegalStateException("not ported");
-            case Ir.BigOp m -> throw new IllegalStateException("not ported");
+            case Ir.BigEmpty m -> false;
+            case Ir.BigOp m -> false;
         };
     }
 
@@ -2316,9 +2354,58 @@ final class AikenEmitter {
                 yield strict(s, value, mayFail(f.body()), want);
             }
             case Ir.CallJava c -> throw new IllegalStateException("not ported");
-            case Ir.BigEmpty m -> throw new IllegalStateException("not ported");
-            case Ir.BigOp m -> throw new IllegalStateException("not ported");
+            case Ir.BigEmpty m -> q("j__bigmap.empty") + "()";
+            case Ir.BigOp o -> bigOp(o, s, want);
         };
+    }
+
+    /** A Key or Hash key: 28 bytes (ADR-0018 D5, checked where it enters), so its length is never checked (JavaEmitter.sized). */
+    private static boolean sized(Ty key) {
+        return key.equals(Ty.KEY) || key.equals(Ty.HASH);
+    }
+
+    /** Whether a BigMap operation itself can fail (its operands aside): JavaEmitter.bigOp's lowering, call for call. */
+    private static boolean bigFails(Ir.BigOp o) {
+        Ty.BigMapT bt = (Ty.BigMapT) o.map().type();
+        return switch (o.op()) {
+            case "at", "has", "get" -> true;
+            case "isEmpty" -> false;
+            case "set" -> bt.val().equals(Ty.INT) || !sized(bt.key());
+            case "delete" -> !sized(bt.key());
+            default -> throw new IllegalStateException("BigMap ." + o.op());
+        };
+    }
+
+    /**
+     * M4: a BigMap operation, as JavaEmitter.bigOp lowers it (ADR-0018 D7): {@code m[k]} is {@code getInt(m, k, 0)};
+     * {@code get} an Option ({@code bigGet__Int}/{@code bigGet__Bytes}); {@code set} on Int values {@code setInt} (0
+     * removes, a negative value refused), on Bytes {@code put}; {@code delete} {@code remove}; a key that is not a Key or
+     * Hash checked first to be at most 64 bytes, with the Java helpers' messages ({@code bigSet__*}, {@code bigDelete__}).
+     * Each the support library's {@code joust/bigmap} twin; a call that can fail is forced where it is written.
+     */
+    private String bigOp(Ir.BigOp o, Seq s, String want) {
+        Ty.BigMapT bt = (Ty.BigMapT) o.map().type();
+        boolean ints = bt.val().equals(Ty.INT), sized = sized(bt.key());
+        String m = ex(o.map(), s);
+        var a = args(o.args(), s);
+        String call = switch (o.op()) {
+            case "at" -> q("j__bigmap.get_int") + "(" + m + ", " + a.get(0) + ", 0)";
+            case "has" -> q("j__bigmap.contains") + "(" + m + ", " + a.get(0) + ")";
+            case "isEmpty" -> q("j__bigmap.is_empty") + "(" + m + ")";
+            case "get" -> q(ints ? "j__bigmap.get_option_int" : "j__bigmap.get_option") + "(" + m + ", " + a.get(0) + ")";
+            case "delete" -> {
+                if (!sized) messages.add(AikenStd.BIG_DELETE_KEY);
+                yield q(sized ? "j__bigmap.remove" : "j__bigmap.remove_key") + "(" + m + ", " + a.get(0) + ")";
+            }
+            case "set" -> {
+                if (ints) messages.add(AikenStd.BIG_SET_NEGATIVE);
+                if (!sized) messages.add(AikenStd.BIG_SET_KEY);
+                String f = ints ? (sized ? "j__bigmap.set_int" : "j__bigmap.set_int_key") : (sized ? "j__bigmap.put" : "j__bigmap.put_key");
+                yield q(f) + "(" + m + ", " + a.get(0) + ", " + a.get(1) + ")";
+            }
+            default -> throw new IllegalStateException("BigMap ." + o.op());
+        };
+        return strict(s, call, bigFails(o), want);
     }
 
     /**

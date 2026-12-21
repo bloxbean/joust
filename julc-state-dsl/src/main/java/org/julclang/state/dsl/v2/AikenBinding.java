@@ -111,8 +111,29 @@ final class AikenBinding {
         };
     }
 
+    /** The program whose binding is being written: {@link #javaType} names a .jsc library's types by its class (M4). */
+    private static final ThreadLocal<Ir.Program> PROGRAM = new ThreadLocal<>();
+
     /** The binding of {@code p} (emitted as {@code e}). */
     static String json(Ir.Program p, AikenEmitter.Emitted e) {
+        Ir.Program before = PROGRAM.get();
+        PROGRAM.set(p);
+        try {
+            return write(p, e);
+        } finally {
+            if (before == null) PROGRAM.remove();
+            else PROGRAM.set(before);
+        }
+    }
+
+    /** The class that declares the type or variant {@code name} of the program: a .jsc library's (Fees), else the contract. */
+    private static String owner(String contract, String name) {
+        Ir.Program p = PROGRAM.get();
+        Ir.Library l = p == null ? null : p.libraryOf(name);
+        return l == null ? contract : l.simpleName();
+    }
+
+    private static String write(Ir.Program p, AikenEmitter.Emitted e) {
         String c = p.name();
         boolean v3 = m3(p);
         var types = new TreeMap<String, String>();
@@ -122,6 +143,11 @@ final class AikenBinding {
         for (Ir.RecordType r : p.records().values()) shapes.put(r.name(), r);
         for (Ir.EnumType en : p.enums().values()) for (Ir.RecordType v : en.variants().values()) shapes.put(v.name(), v);
         if (p.params() != null) shapes.put(Ir.PARAMS, p.params());
+        // M4: the .jsc libraries' records and variants, declared in the contract's types module under their own names.
+        for (Ir.Library l : p.libraries()) {
+            for (Ir.RecordType r : l.records().values()) shapes.put(r.name(), r);
+            for (Ir.EnumType en : l.enums().values()) for (Ir.RecordType v : en.variants().values()) shapes.put(v.name(), v);
+        }
         for (Ir.Foreign f : AikenEmitter.foreign(p)) {
             shapes.put(AikenNames.typeName(f.state().name()), f.state());
             for (Ir.RecordType r : f.records().values()) shapes.put(AikenNames.typeName(r.name()), r);
@@ -136,6 +162,10 @@ final class AikenBinding {
             for (Ir.EnumType en : f.enums().values()) types.put(javaType(c, new Ty.EnumT(en.name()), false), AikenNames.typeName(en.name()));
         }
         for (Ir.EnumType en : p.enums().values()) types.put(javaType(c, new Ty.EnumT(en.name()), false), en.name());
+        for (Ir.Library l : p.libraries()) {
+            for (Ir.RecordType r : l.records().values()) types.put(javaType(c, new Ty.Rec(r.name()), false), r.name());
+            for (Ir.EnumType en : l.enums().values()) types.put(javaType(c, new Ty.EnumT(en.name()), false), en.name());
+        }
         shapes.values().forEach(r -> r.fields().values().forEach(t -> addType(types, c, t)));
         var out = new StringBuilder("{\n");
         field(out, "schema", v3 ? SCHEMA3 : SCHEMA, true);
@@ -245,6 +275,15 @@ final class AikenBinding {
                         + ", \"tag\": " + (tag++) + "}");
             }
         }
+        for (Ir.Library l : p.libraries()) {
+            for (Ir.EnumType en : l.enums().values()) {
+                int tag = 0;
+                for (Ir.RecordType v : en.variants().values()) {
+                    vs.add("    {\"java\": " + q(l.simpleName() + "." + v.name()) + ", \"type\": " + q(en.name()) + ", \"constructor\": "
+                            + q(v.name()) + ", \"tag\": " + (tag++) + "}");
+                }
+            }
+        }
         for (Ir.Foreign f : AikenEmitter.foreign(p)) {
             for (Ir.EnumType en : f.enums().values()) {
                 int tag = 0;
@@ -279,6 +318,19 @@ final class AikenBinding {
         out.append("  \"results\": {").append(results.isEmpty() ? "" : "\n" + String.join(",\n", results) + "\n  ").append("},\n");
         out.append("  \"methods\": [\n").append(String.join(",\n", methods)).append("\n  ],\n");
         out.append("  \"invariants\": [").append(invariants.isEmpty() ? "" : "\n" + String.join(",\n", invariants) + "\n  ").append("],\n");
+        // M4: the .jsc libraries (dependency-first), each with the SHA-256 of its file as written: an edit of a library changes
+        // the binding, so the contract's mark (and the manifest naming its Java as written) and its build record. Only with
+        // libraries: the bindings of contracts without one are unchanged.
+        if (!p.libraries().isEmpty()) {
+            var libs = new ArrayList<String>();
+            for (Ir.Library l : p.libraries()) {
+                if (l.sourceSha256() == null || !l.sourceSha256().matches("[0-9a-f]{64}")) {
+                    throw new IllegalStateException("the .jsc library " + l.fileName() + " has no SHA-256 of its source");
+                }
+                libs.add("    {\"fqcn\": " + q(l.qualified()) + ", \"source\": " + q(l.fileName()) + ", \"sha256\": " + q(l.sourceSha256()) + "}");
+            }
+            out.append("  \"libraries\": [\n").append(String.join(",\n", libs)).append("\n  ],\n");
+        }
         var foreign = new ArrayList<String>();
         for (Ir.Foreign f : AikenEmitter.foreign(p)) {
             foreign.add("    {\"contract\": " + q(f.name()) + ", \"fqcn\": " + q(f.pkg() + "." + f.name()) + ", \"state\": "
@@ -432,8 +484,9 @@ final class AikenBinding {
             case Ty.ListT l -> "JulcList<" + javaType(contract, l.elem(), true) + ">";
             case Ty.OptT o -> "Optional<" + javaType(contract, o.elem(), true) + ">";
             // An imported contract's type is nested in its own class (Tips.State).
-            case Ty.Rec r -> Ty.foreign(r.name()) ? r.name() : contract + "." + r.name();
-            case Ty.EnumT e -> Ty.foreign(e.name()) ? e.name() : contract + "." + e.name();
+            // M4: a .jsc library's type is nested in its @OnchainLibrary class (Fees.Line).
+            case Ty.Rec r -> Ty.foreign(r.name()) ? r.name() : owner(contract, r.name()) + "." + r.name();
+            case Ty.EnumT e -> Ty.foreign(e.name()) ? e.name() : owner(contract, e.name()) + "." + e.name();
             case Ty.MapT m -> "JulcMap<byte[], " + javaType(contract, m.val(), true) + ">";
             case Ty.Ledger l -> l.name();
             case Ty.Instance i -> "ForeignInstance";
@@ -441,6 +494,8 @@ final class AikenBinding {
             // M3: JuLC's ledger types by simple name (org.julclang.ledger), a LedgerMap as JuLC's JulcMap.
             case Ty.Gov g -> g.equals(Gov.DATA) ? "PlutusData" : g.name();
             case Ty.LedgerMapT m -> "JulcMap<" + javaType(contract, m.key(), true) + ", " + javaType(contract, m.val(), true) + ">";
+            // M4: a BigMap is julc-state-api's MerkleMap whatever its key and value types (JavaEmitter's lowering).
+            case Ty.BigMapT m -> "MerkleMap";
             default -> throw new IllegalStateException("not ported: " + Ty.show(t));
         };
     }

@@ -1,0 +1,60 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.Shop",
+  "source": "Shop.jsc",
+  "module": "org/julclang/state/examples/dsl/shop",
+  "modules": {"types": "org/julclang/state/examples/dsl/shop/types", "transitions": "org/julclang/state/examples/dsl/shop/transitions"},
+  "files": {"types.ak": "b54d14390b6f592ad823cf7c101b60d2a33c75911f8c825a0bb3cd0d0e69d7d0", "transitions.ak": "55aebeefb61885436f723d78db3ba5853fcfc4af54748250156e78f6f49502b1"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "Fees.Line": "Line",
+    "Fees.Tier": "Tier",
+    "JulcList<Fees.Line>": "List<Line>",
+    "JulcList<Payout>": "List<Payout>",
+    "Shop.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
+  "variants": [
+    {"java": "Fees.Basic", "type": "Tier", "constructor": "Basic", "tag": 0},
+    {"java": "Fees.Gold", "type": "Tier", "constructor": "Gold", "tag": 1}
+  ],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "price", "aiken": "price", "type": "Int"}, {"name": "lines", "aiken": "lines", "type": "List<Line>"}, {"name": "tier", "aiken": "tier", "type": "Tier"}, {"name": "sold", "aiken": "sold", "type": "Int"}, {"name": "label", "aiken": "label", "type": "ByteArray"}],
+    "Line": [{"name": "to", "aiken": "to", "type": "ByteArray"}, {"name": "bps", "aiken": "bps", "type": "Int"}],
+    "Basic": [],
+    "Gold": [{"name": "since", "aiken": "since", "type": "Int"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "price", "javaType": "BigInteger", "aiken": "price", "type": "Int", "role": "arg"}, {"java": "lines", "javaType": "JulcList<Fees.Line>", "aiken": "lines", "type": "List<Line>", "role": "arg"}, {"java": "label", "javaType": "byte[]", "aiken": "label", "type": "ByteArray", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Shop.State", "type": "State"}},
+    {"method": "setTier", "kind": "action", "function": "set_tier",
+     "params": [{"java": "s__", "javaType": "Shop.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "next", "javaType": "Fees.Tier", "aiken": "next", "type": "Tier", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Shop.State", "type": "State"}},
+    {"method": "buy", "kind": "action", "function": "buy",
+     "params": [{"java": "s__", "javaType": "Shop.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Shop.State", "type": "State"}},
+    {"method": "addLine", "kind": "action", "function": "add_line",
+     "params": [{"java": "s__", "javaType": "Shop.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "line", "javaType": "Fees.Line", "aiken": "line", "type": "Line", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Shop.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Shop.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
+    {"method": "feeOn", "kind": "view", "function": "fee_on",
+     "params": [{"java": "s__", "javaType": "Shop.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "price2", "javaType": "BigInteger", "aiken": "price2", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "value", "javaType": "BigInteger", "type": "Int"}},
+    {"method": "soldDigits", "kind": "view", "function": "sold_digits",
+     "params": [{"java": "s__", "javaType": "Shop.State", "aiken": "state", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "value", "javaType": "BigInteger", "type": "Int"}}
+  ],
+  "invariants": [],
+  "libraries": [
+    {"fqcn": "org.julclang.state.examples.dsl.Fees", "source": "fees.jsc", "sha256": "b343066278df19eb54d67ccbebc93dd245f0a4c6f5d998d389cae37aeac2c007"}
+  ],
+  "foreign": []
+}

@@ -228,6 +228,14 @@ public final class JscV2 {
      */
     public record AikenLowered(Lowered lowered, String contract, String modulePath, String typesAk, String transitionsAk,
                                String bindingJson, String bindingSha256, Set<String> messages) {
+        /**
+         * A {@code .jsc} library (M4): its Java lowering only (the {@code @OnchainLibrary} class the transition programs run).
+         * Its Aiken code is written into each contract that imports it, so it has no module, binding or messages of its own.
+         */
+        public boolean library() {
+            return modulePath == null;
+        }
+
         /** {@code lib/<module>/types.ak}, relative to the Aiken output directory. */
         public String typesPath() {
             return "lib/" + modulePath + "/types.ak";
@@ -259,6 +267,9 @@ public final class JscV2 {
         Ir.Program p = check(source, fileName, id, modules, javaLibraries, null);
         AikenGate.check(p, source);
         AikenGate.imports(source, id, modules, javaLibraries);
+        String qualified = p.pkg() == null || p.pkg().isEmpty() ? p.name() : p.pkg() + "." + p.name();
+        // M4: a library passes the gate as its own program; its Aiken code goes into each importing contract's modules.
+        if (p.library()) return new AikenLowered(lowered(p, source, fileName, null), qualified, null, null, null, null, null, Set.of());
         AikenGate.markable(p, source);
         AikenEmitter.Emitted e = AikenEmitter.emit(p);
         String binding = AikenBinding.json(p, e);
