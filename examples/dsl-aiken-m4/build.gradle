@@ -1,0 +1,129 @@
+description = 'JOUST example: the M4 .jsc contracts of examples/dsl built with the Aiken on-chain backend (ADR-0026 M4, D10)'
+
+// ADR-0026 M4b: examples/dsl's remaining contracts (ADR-0026 §8 M4: BigMap state, through the map verifier by hash, and
+// .jsc libraries as Aiken modules) built with --onchain aiken through the Gradle processor path, as examples:dsl-aiken-m3
+// builds M3's. A module of its own for the same reason (M3c): its contracts stay out of examples:dsl-aiken's M1/M2
+// harness until the M2+ harness (#245) joins them. The .jsc files are examples/dsl's own, synced from it (never copied
+// into this module); this module is never on a class path with examples/dsl (the same simple names, the same script
+// resources).
+//
+// Its products:
+//   - the Aiken scripts the toolchain's aikenLegM4Test reads by path (AikenLegM4FourWayTest: the four-way tests of these
+//     contracts with the Aiken leg on), and the Gradle-path artefacts AikenToolchainM4ParityTest compares with the
+//     toolchain's;
+//   - the DevKit runs per M4 feature family (AikenDevnetM4Test, @Tag("devnet")), on the Aiken scripts (test), and the same
+//     test class on examples/dsl's JuLC scripts (julcTwinTest).
+//
+// Not here (ADR-0026 §8 M4's exit, each refused with its numbers in the M4b PR): Guarded (a java: library, JSC1402) and
+// StdMath (std/math expMod, D4). Without the pinned compiler every task here is disabled with a notice; under
+// -Pjoust.aiken.required=true the build fails instead (gradle/joust-aiken.gradle).
+
+// The M4 contracts, by .jsc file in examples/dsl; Oracle (M1) is synced too, as MapInbox imports it (D9: the gates apply
+// through imports, so it is built with Aiken as well); fees.jsc is the .jsc library Shop imports.
+def m4 = ['Points', 'Token', 'Ledger', 'Shelf', 'Bounds', 'Locker', 'Safes', 'Armory', 'MapInbox', 'MapVotes', 'Shop']
+def imported = ['Oracle']
+def libraries = ['fees']
+ext.aikenContracts = m4
+
+configurations {
+    jsc
+}
+
+dependencies {
+    jsc project(':julc-state-dsl')
+
+    implementation project(':julc-state-runtime')
+    implementation project(':examples:devkit')
+
+    annotationProcessor project(':julc-state-processor')
+    annotationProcessor libs.julc.annotation.processor
+    annotationProcessor project(path: ':julc-state-api', configuration: 'onchainSources')
+
+    testImplementation project(':julc-state-testkit')
+}
+
+def dsl = project(':examples:dsl')
+def dslJsc = dsl.file('src/main/jsc')
+def pkg = 'org/julclang/state/examples/dsl'
+
+def jscSrc = layout.buildDirectory.dir('jsc/src')
+def syncJsc = tasks.register('syncJsc', Sync) {
+    description = 'Syncs the ADR-0026 M4 .jsc contracts (and their ABI manifests, Oracle, which MapInbox imports, and the libraries) from examples/dsl'
+    from(dslJsc) {
+        (m4 + imported).each { c -> include "${pkg}/${c}.jsc", "${pkg}/${c}.abi.json" }
+        libraries.each { l -> include "${pkg}/${l}.jsc" }
+    }
+    into jscSrc
+    doLast {
+        (m4 + imported).each { c ->
+            if (!new File(destinationDir, "${pkg}/${c}.jsc").isFile()) {
+                throw new GradleException("examples/dsl-aiken-m4: examples/dsl has no ${pkg}/${c}.jsc (the M4 list in examples/dsl-aiken-m4/build.gradle)")
+            }
+        }
+    }
+}
+
+def jscOut = layout.buildDirectory.dir('generated/sources/jsc/java/main')
+def generateJsc = tasks.register('generateJsc', JavaExec) {
+    description = 'Lowers the synced .jsc contracts to Java, and to Aiken (--onchain aiken)'
+    classpath = configurations.jsc
+    mainClass = 'org.julclang.state.dsl.JscMain'
+    dependsOn syncJsc
+    inputs.dir(jscSrc)
+    outputs.dir(jscOut)
+    args jscSrc.get().asFile.path, jscOut.get().asFile.path
+}
+sourceSets.main.java.srcDir(files(jscOut).builtBy(generateJsc))
+tasks.named('processResources') { from(files(jscOut).builtBy(generateJsc)) { include '**/*.jscmap.json' } }
+// examples/dsl's processor option: the vote and propose handlers have no CIP-57 vocabulary in JuLC's blueprint (ADR-0010).
+tasks.named('compileJava', JavaCompile) { options.compilerArgs += ['-Ajulc.blueprint=false'] }
+
+// The ABI manifests are examples/dsl's, checked against this build's descriptions (I6: the off-chain ABI is the same).
+def checkJscAbi = tasks.register('checkJscAbi', JavaExec) {
+    description = 'Checks the synced ABI manifests against the processor\'s descriptions'
+    classpath = configurations.jsc
+    mainClass = 'org.julclang.state.dsl.JscMain'
+    dependsOn 'compileJava'
+    def described = layout.buildDirectory.dir('classes/java/main/META-INF/joust')
+    inputs.dir(jscSrc)
+    inputs.dir(described)
+    args '--check-abi', jscSrc.get().asFile.path, described.get().asFile.path
+}
+tasks.named('check') { dependsOn checkJscAbi }
+
+apply from: rootProject.file('gradle/joust-aiken.gradle')
+
+def dslBuild = dsl.layout.buildDirectory
+def julcClasses = dslBuild.dir('classes/java/main')
+def julcResources = dslBuild.dir('resources/main')
+
+// Both test tasks: the JuLC build's classes (by path: the Aiken run compares policy ids with them) and which build runs.
+tasks.withType(Test).configureEach { t ->
+    t.dependsOn ':examples:dsl:classes'
+    t.inputs.files(julcClasses).withPropertyName('julcClasses').withPathSensitivity(PathSensitivity.RELATIVE)
+    t.systemProperty 'joust.julc.classes', julcClasses.get().asFile.absolutePath
+    t.systemProperty 'joust.aiken.classes', layout.buildDirectory.dir('classes/java/main').get().asFile.absolutePath
+    t.systemProperty 'joust.aiken.contracts', m4.join(',')
+    t.testLogging { showStandardStreams = true }
+    // #253 C127: CI's DevKit job (-PdevnetOnly) requires DevKit: an unreachable one fails the run instead of skipping it.
+    t.systemProperty 'joust.devnet.required', (rootProject.hasProperty('devnetOnly') || rootProject.hasProperty('joust.devnet.required')).toString()
+}
+tasks.named('test', Test) {
+    systemProperty 'joust.m4.backend', 'aiken'
+}
+
+// The JuLC twin: the same test classes on examples/dsl's JuLC build of the same .jsc files, in place of this module's
+// Aiken build (the generated clients are the same Java, I6). It runs the DevKit calls on the scripts examples/dsl's own
+// tests use, so a failing call there is the test's, not the Aiken script's.
+def julcTwinTest = tasks.register('julcTwinTest', Test) {
+    description = 'Runs this module\'s tests on examples/dsl\'s JuLC scripts (the JuLC twin of the Aiken run)'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    def own = sourceSets.main.output
+    classpath = sourceSets.test.output + files(julcClasses, julcResources) + (sourceSets.test.runtimeClasspath - own - sourceSets.test.output)
+    dependsOn 'testClasses'
+    systemProperty 'joust.m4.backend', 'julc'
+}
+// CI's DevKit shard runs `:examples:dsl-aiken-m4:test` (the shard list names test tasks only): the twin follows it.
+tasks.named('test') { finalizedBy julcTwinTest }
+tasks.named('check') { dependsOn julcTwinTest }
