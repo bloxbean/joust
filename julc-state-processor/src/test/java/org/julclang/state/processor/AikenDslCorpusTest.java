@@ -729,6 +729,12 @@ class AikenDslCorpusTest {
                         + "    as opt -> {\n" + ind + "      expect Some(_) = opt\n", ind + "    }\n" + ind + "  None -> fail\n" + ind + "}\n"});
                 wrap.put("C39b if-is, record pattern", new String[]{"expect Some(x) = datum\n" + ind + "let box: Data = Wrap { inner: x }\n" + ind
                         + "if box is Wrap { inner: current }: Wrap {\n", ind + "} else {\n" + ind + "  fail\n" + ind + "}\n"});
+                // Codex C47 (#238 final pass): a record pattern with an alias, the branch's brace after its annotation.
+                wrap.put("C47 if-is, aliased record pattern", new String[]{"expect Some(x) = datum\n" + ind + "let box: Data = Wrap { inner: x }\n"
+                        + ind + "if box is Wrap { inner: current } as wrapped: Wrap {\n" + ind + "  expect wrapped.inner == current\n",
+                        ind + "} else {\n" + ind + "  fail\n" + ind + "}\n"});
+                wrap.put("if-is, aliased record pattern, no annotation", new String[]{"if box is Wrap { inner: current } as wrapped {\n",
+                        ind + "} else {\n" + ind + "  fail\n" + ind + "}\n"});
                 wrap.put("if-is, record pattern, no annotation", new String[]{"if box is Wrap { inner: current } {\n",
                         ind + "} else {\n" + ind + "  fail\n" + ind + "}\n"});
                 wrap.put("if-is, record pun", new String[]{"if box is Wrap { current }: Wrap {\n", ind + "} else {\n" + ind + "  fail\n" + ind + "}\n"});
@@ -741,7 +747,7 @@ class AikenDslCorpusTest {
                     org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> statesAreBoundTypedFirst(w, binding, mutated),
                             w + ": " + e.getKey());
                 }
-                assertEquals(39, line.size() + wrap.size());
+                assertEquals(41, line.size() + wrap.size());
             }
         }
     }
@@ -765,6 +771,11 @@ class AikenDslCorpusTest {
         assertEquals(ifs.indexOf("Wrap {\n"), AikenPatternReader.ifPatternEnd(ifs, ifs.indexOf(" is ") + 3) - "Wrap ".length());
         String bare = "if box is Wrap { inner: current } {\n  1\n} else { 2 }";
         assertEquals(bare.indexOf("} {") + 2, AikenPatternReader.ifPatternEnd(bare, bare.indexOf(" is ") + 3));
+        String aliased = "if box is Wrap { inner: current } as wrapped: Wrap {\n  1\n} else { 2 }";
+        assertEquals(aliased.indexOf("Wrap {\n"), AikenPatternReader.ifPatternEnd(aliased, aliased.indexOf(" is ") + 3) - "Wrap ".length());
+        String aliasedBare = "if box is Wrap { inner: current } as wrapped {\n  1\n} else { 2 }";
+        assertEquals(aliasedBare.indexOf("wrapped {") + "wrapped ".length(), AikenPatternReader.ifPatternEnd(aliasedBare, aliasedBare.indexOf(" is ") + 3));
+        assertEquals(List.of("current", "wrapped"), AikenPatternReader.binders("Wrap { inner: current } as wrapped: Wrap"));
         String unit = "if box is Empty {\n  1\n} else { 2 }";
         assertEquals(unit.indexOf('{'), AikenPatternReader.ifPatternEnd(unit, unit.indexOf(" is ") + 3));
         assertEquals(List.of("Some(current)\n    as opt ", "None "),

@@ -215,10 +215,23 @@ final class AikenGate {
             return importAt(i -> !i.contract() && i.from().equals("java:" + fqcn));
         }
 
-        /** The {@code .jsc} library import of the file {@code fileName}: never a {@code std/} or {@code java:} import. */
-        Pos libraryImportAt(String fileName) {
-            return importAt(i -> !i.contract() && Checker.isModuleSpec(i.from())
-                    && (i.from().equals(fileName) || i.from().endsWith("/" + fileName)));
+        /**
+         * The refusal of a build with {@code .jsc} libraries (#229 D55, D60), at the main source's first library import and
+         * naming the library it brings. The program lists its libraries dependency-first, so its first can be one the main
+         * source never names (Shop imports fees, which imports basis): the refusal is placed at the import that brings it in,
+         * never at 1:1. Without the source's imports (not given), the first library, at 1:1.
+         */
+        JscException libraryRefusal() {
+            for (Syntax.Import i : imports) {
+                if (i.pos() == null || i.from() == null || i.contract() || !Checker.isModuleSpec(i.from())) continue;
+                String spec = i.from();
+                String named = spec.substring(spec.lastIndexOf('/') + 1);
+                for (Ir.Library l : p.libraries()) {
+                    if (spec.equals(l.fileName()) || spec.endsWith("/" + l.fileName())) named = l.fileName();
+                }
+                return refuse(i.pos(), "importing a .jsc library (" + named + ")", 4);
+            }
+            return refuse(new Pos(1, 1), "importing a .jsc library (" + p.libraries().get(0).fileName() + ")", 4);
         }
 
         /** The contract import that brings {@code contract}. */
@@ -234,7 +247,7 @@ final class AikenGate {
                 Pos site = firstJavaCall();
                 throw javaImport(site != null ? site : javaImportAt(p.javaLibraries().get(0).fqcn()), "the java: import of " + p.javaLibraries().get(0).fqcn());
             }
-            if (!p.libraries().isEmpty()) throw refuse(libraryImportAt(p.libraries().get(0).fileName()), "importing a .jsc library (" + p.libraries().get(0).fileName() + ")", 4);
+            if (!p.libraries().isEmpty()) throw libraryRefusal();
             // M2c: an imported contract's types are written into this contract's types.ak; a BigMap among them is M4's.
             for (Ir.Foreign f : p.contracts().values()) {
                 if (f.bigMaps()) throw refuse(contractImportAt(f.name()), "importing a contract with a BigMap (import contract { " + f.name() + " })", 4);
