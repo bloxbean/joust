@@ -152,6 +152,27 @@ public final class AikenLegs {
     static final Map<String, int[]> RAW_TALLY = new ConcurrentHashMap<>();
     static final List<String> RAW_PROBLEMS = java.util.Collections.synchronizedList(new ArrayList<>());
     static final List<String> RAW_REFUSE_MORE = java.util.Collections.synchronizedList(new ArrayList<>());
+    /** Raw edits both validators refuse naming the same check (or both untraced), and those whose difference D12 lists. */
+    static final java.util.concurrent.atomic.AtomicInteger RAW_SAME_REFUSAL = new java.util.concurrent.atomic.AtomicInteger();
+    static final List<String> RAW_I8_EXCEPTIONS = java.util.Collections.synchronizedList(new ArrayList<>());
+
+    /** The check a refusal's traces name (its last trace's class), or null for an untraced refusal. */
+    static String refusalKey(List<String> traces) {
+        return traces == null || traces.isEmpty() ? null : traceClass(traces.get(traces.size() - 1));
+    }
+
+    /**
+     * ADR-0026 D12's I8 exceptions a raw edit can reach (#245 C86), or null: the crossed cases of classes 1 and 2, an edit
+     * of the own state's or a read state's datum (a D12 refuse-more position) on a transaction JuLC refuses later, where
+     * the Aiken validator's entry check or typed decode refuses first (untraced, or with its {@code #params:} or
+     * {@code #read:} trace).
+     */
+    static String i8Exception(RawContexts.Variant v, PlutusData context, String aikenKey) {
+        String c = refuseMoreClass(v, context);
+        if (c == null) return null;
+        if (aikenKey != null && !aikenKey.startsWith("#params:") && !aikenKey.startsWith("#read:")) return null;
+        return "a crossed case of " + c;
+    }
     /** Rule 8's coverage per arm and arm kind, against the contracts' arm inventory (#234 final pass D44). */
     static final RawCoverage RAW_COVERAGE = new RawCoverage();
 
@@ -203,6 +224,23 @@ public final class AikenLegs {
     static String arm(String contract, String key, PlutusData context) {
         PlutusData r = ((PlutusData.ConstrData) context).fields().get(1);
         return contract + " " + key.replaceAll(" .*", "") + " " + (r instanceof PlutusData.ConstrData c ? "#" + c.tag() : "?");
+    }
+
+    /** Whether every quantity of every input's and output's value in {@code context} is non-negative (as the ledger requires). */
+    static boolean ledgerQuantities(PlutusData context) {
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
+        var outs = new java.util.ArrayList<PlutusData>();
+        for (PlutusData in : ((PlutusData.ListData) info.fields().get(0)).items()) outs.add(((PlutusData.ConstrData) in).fields().get(1));
+        outs.addAll(((PlutusData.ListData) info.fields().get(2)).items());
+        for (PlutusData o : outs) {
+            var value = (PlutusData.MapData) ((PlutusData.ConstrData) o).fields().get(1);
+            for (var policy : value.entries()) {
+                for (var q : ((PlutusData.MapData) policy.value()).entries()) {
+                    if (((PlutusData.IntData) q.value()).value().signum() < 0) return false;
+                }
+            }
+        }
+        return true;
     }
 
     /** D12's refuse-more classes an edit can reach: the own state's or a read state's datum decoded at entry. */
@@ -275,6 +313,18 @@ public final class AikenLegs {
                 String c = refuseMoreClass(v, julcContext);
                 if (c == null) RAW_PROBLEMS.add(vector + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + b.aikenTraces() + ")");
                 else RAW_REFUSE_MORE.add(vector + " (" + c + ")");
+            } else if (!b.aiken()) {
+                // I8 on ill-typed data (#245 C86): where both refuse, the refusals name the same check (in both builds: the
+                // keys are kept, D7), or the difference is one D12 lists.
+                String ak = refusalKey(b.aikenTraces()), jk = refusalKey(b.julcTraces());
+                if (java.util.Objects.equals(ak, jk)) {
+                    RAW_SAME_REFUSAL.incrementAndGet();
+                } else {
+                    String x = i8Exception(v, julcContext, ak);
+                    if (x == null) RAW_PROBLEMS.add(vector + ": both refuse, naming different checks (I8): Aiken " + b.aikenTraces() + ", JuLC "
+                            + b.julcTraces());
+                    else RAW_I8_EXCEPTIONS.add(vector + " (" + x + "; Aiken " + ak + ", JuLC " + jk + ")");
+                }
             }
         }
     }
@@ -319,8 +369,17 @@ public final class AikenLegs {
             // and for the JuLC leg only the typed script-hash positions retargeted (never a redeemer or a datum).
             PlutusData aikenContext = ScriptContexts.ledgerOrdered(context);
             boolean ordered = aikenContext.equals(context);
+            PlutusData julcContext;
+            try {
+                julcContext = ScriptContexts.retarget(aikenContext, aikenPolicy, julc.policy());
+            } catch (IllegalArgumentException untranslatable) {
+                // #234 r10 (#253 C132, V602): a context retarget refuses (the script's hash at a position it does not rename, a
+                // malformed position, a value out of ledger order naming it) is not guessed: skipped, never counted, and listed.
+                UNTRANSLATED.add(contract + " " + key + ": " + untranslatable.getMessage());
+                return;
+            }
             EvalResult a = ordered ? result : ValidatorTest.evaluate(aiken.program(), aikenContext);
-            EvalResult j = ValidatorTest.evaluate(julc.program(), ScriptContexts.retarget(aikenContext, aikenPolicy, julc.policy()));
+            EvalResult j = ValidatorTest.evaluate(julc.program(), julcContext);
             if (!ordered) REORDERED.incrementAndGet();
             String expected = EXPECTED.get();
             Run run = new Run(contract, key, call(spec.validatorClass(), key, context), a.isSuccess(), j.isSuccess(), lastTrace(a), lastTrace(j),
@@ -328,8 +387,9 @@ public final class AikenLegs {
                     aikenContext, testSource(), SEQ.incrementAndGet());
             if (sink == null) RUNS.add(run);
             else sink.runs().add(run);
-            PlutusData julcContext = ScriptContexts.retarget(aikenContext, aikenPolicy, julc.policy());
-            if (RAW && j.isSuccess() && (sink == null ? a.isSuccess() : mutant.contract().equals(contract))) {
+            // Rule 8's base is an arm's first accepted context the ledger could hold: never one whose inputs or outputs carry a
+            // negative quantity (#234 V208: a harness-only vector's burn, accepted by the policy while its spend is refused).
+            if (RAW && j.isSuccess() && (sink == null ? a.isSuccess() : mutant.contract().equals(contract)) && ledgerQuantities(julcContext)) {
                 String arm = arm(contract, key, julcContext);
                 if (sink == null ? RAW_DONE.add(arm) : sink.rawDone().add(arm)) {
                     Runnable r = () -> raw(contract, arm, run.call(), julc, julcContext, aiken.program(), aikenPolicy, aikenContext, spec, params, sink, mutant);
@@ -409,6 +469,8 @@ public final class AikenLegs {
     static final boolean TRACES = Boolean.getBoolean("joust.aiken.traces");
     /** Transactions a test built out of ledger order, evaluated again in ledger order. */
     static final java.util.concurrent.atomic.AtomicInteger REORDERED = new java.util.concurrent.atomic.AtomicInteger();
+    /** The contexts {@link ScriptContexts#retarget} refuses to translate (#234 r10): skipped, never counted, and listed. */
+    static final java.util.Set<String> UNTRANSLATED = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Contexts a test built out of ledger order whose as-built Aiken verdict differs from the ordered one (C11). */
     public static final List<String> ORDER_MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
     /** The verdict mismatches only (no trace differences): what kills a mutant (#234 review C6). */

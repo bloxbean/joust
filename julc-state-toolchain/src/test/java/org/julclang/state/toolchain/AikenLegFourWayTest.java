@@ -94,6 +94,10 @@ class AikenLegFourWayTest {
         AikenLeg.tally().forEach((c, t) -> System.out.println("[aiken leg]   " + c + ": " + t[0] + " contexts, each on both validators ("
                 + t[1] + " accepted, " + t[2] + " refused; " + t[3] + " built out of ledger order, evaluated ordered), mismatches "
                 + AikenLeg.MISMATCHES.stream().filter(m -> m.startsWith(c + " ")).count()));
+        // #234 r10: the contexts the retargeting refuses, skipped and listed (never counted as equal).
+        int untranslated = AikenLeg.LEG_UNTRANSLATED.values().stream().mapToInt(List::size).sum();
+        System.out.println("[aiken leg] untranslated: " + untranslated + " contexts skipped (retarget refuses them)");
+        AikenLeg.LEG_UNTRANSLATED.forEach((c, l) -> l.forEach(x -> System.out.println("[aiken leg]   untranslated " + c + " " + x)));
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
         assertEquals(List.of(), failures, "four-way tests with the Aiken leg on");
         assertTrue(s.getTestsSucceededCount() > 0, "no four-way test ran");

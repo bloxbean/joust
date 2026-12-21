@@ -34,7 +34,13 @@ final class Scenarios {
             "Branches", List.of(Map.entry("M1VectorsAikenTest", "branches_"), Map.entry("M1RefusalsAikenTest", "branches_")),
             "Probe", List.of(Map.entry("ProbeAikenTest", "")));
 
-    record Result(long tests, List<String> failures) {}
+    /**
+     * A run's tests and failures. {@code failures}: the tests that failed with no verdict difference recorded while they ran
+     * (or any failure, when no count of differences is given), containers that failed, and every aborted, skipped or
+     * unfinished test: a broken run (#245 C90). {@code explained}: the tests that failed after a verdict difference of their
+     * own (a mutant's acceptance failing the scenario's assertion: the kill itself).
+     */
+    record Result(long tests, List<String> failures, List<String> explained) {}
 
     /** The scenario methods of {@code contracts}: each class's test methods with its prefix, in a stable order. */
     static List<Method> methods(Collection<String> contracts) {
@@ -67,11 +73,20 @@ final class Scenarios {
 
     /** Runs the scenarios of {@code contracts}; {@code quiet} drops their standard output. */
     static Result run(Collection<String> contracts, boolean quiet) {
-        return runMethods(methods(contracts), quiet);
+        return runMethods(methods(contracts), quiet, null);
+    }
+
+    /** {@link #run}, with {@code verdicts} counting the verdict differences recorded so far (a mutation run's sink). */
+    static Result run(Collection<String> contracts, boolean quiet, java.util.function.IntSupplier verdicts) {
+        return runMethods(methods(contracts), quiet, verdicts);
+    }
+
+    static Result runMethods(List<Method> methods, boolean quiet) {
+        return runMethods(methods, quiet, null);
     }
 
     /** Runs {@code methods} through the launcher; {@code quiet} drops their standard output. */
-    static Result runMethods(List<Method> methods, boolean quiet) {
+    static Result runMethods(List<Method> methods, boolean quiet, java.util.function.IntSupplier verdicts) {
         var selectors = new ArrayList<org.junit.platform.engine.DiscoverySelector>();
         for (Method m : methods) selectors.add(DiscoverySelectors.selectMethod(m.getDeclaringClass(), m));
         if (selectors.isEmpty()) throw new IllegalStateException("no scenario methods");
@@ -80,16 +95,39 @@ final class Scenarios {
         LauncherDiscoveryRequest request = LauncherDiscoveryRequestBuilder.request().selectors(selectors)
                 .configurationParameter("junit.jupiter.execution.timeout.mode", "disabled").build();
         var summary = new SummaryGeneratingListener();
+        var failures = new ArrayList<String>();
+        var explained = new ArrayList<String>();
+        // #245 C90: each failure attributed to its own test: explained only when that test recorded a verdict difference.
+        var listener = new org.junit.platform.launcher.TestExecutionListener() {
+            int before;
+
+            @Override
+            public void executionStarted(org.junit.platform.launcher.TestIdentifier t) {
+                if (t.isTest() && verdicts != null) before = verdicts.getAsInt();
+            }
+
+            @Override
+            public void executionFinished(org.junit.platform.launcher.TestIdentifier t, org.junit.platform.engine.TestExecutionResult r) {
+                if (r.getStatus() != org.junit.platform.engine.TestExecutionResult.Status.FAILED) return;
+                String what = t.getDisplayName() + ": " + r.getThrowable().map(Object::toString).orElse("");
+                if (t.isTest() && verdicts != null && verdicts.getAsInt() > before) explained.add(what);
+                else failures.add(what);
+            }
+        };
         PrintStream out = System.out;
         if (quiet) System.setOut(new PrintStream(OutputStream.nullOutputStream()));
         try {
-            LauncherFactory.create().execute(request, summary);
+            LauncherFactory.create().execute(request, summary, listener);
         } finally {
             if (quiet) System.setOut(out);
         }
         var s = summary.getSummary();
-        var failures = new ArrayList<String>();
-        for (var f : s.getFailures()) failures.add(f.getTestIdentifier().getDisplayName() + ": " + f.getException());
-        return new Result(s.getTestsFoundCount(), failures);
+        // #245 C90: an aborted or skipped test, or one that never finished, is a failure of the run too (D10: a broken run).
+        if (s.getTestsAbortedCount() > 0) failures.add(s.getTestsAbortedCount() + " test(s) aborted");
+        if (s.getTestsSkippedCount() > 0) failures.add(s.getTestsSkippedCount() + " test(s) skipped");
+        long unfinished = s.getTestsFoundCount() - s.getTestsSucceededCount() - s.getTestsFailedCount() - s.getTestsAbortedCount()
+                - s.getTestsSkippedCount();
+        if (unfinished > 0) failures.add(unfinished + " test(s) found but never finished");
+        return new Result(s.getTestsFoundCount(), failures, explained);
     }
 }

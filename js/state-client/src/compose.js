@@ -13,6 +13,7 @@ import {
 import { parseTx, txHash as hashOf } from './ledger.js';
 import { KEYED_KINDS } from './keyed.js';
 import { outputRegistry, claimedSends } from './claims.js';
+import { deploymentProblems } from './onchain.js';
 
 /**
  * @param o.steps  [{ description, deployment, call: { kind, meta, args, pay, instance, object } }] in composition order
@@ -25,6 +26,11 @@ export async function verifyComposed(o) {
   const problems = [];
   const report = { calls: [], outputs: [] };
   const isWallet = (addr) => wallet.addresses.includes(addr) || isWalletEnterprise(addr, wallet);
+
+  // ADR-0026 D6 (#230 D58): every step's description and deployment are one build, before anything else is read.
+  const pairing = (steps ?? []).flatMap((s, i) => deploymentProblems(s.description, s.deployment)
+    .map((m) => `step ${i + 1} (${s.call?.meta?.name ?? s.call?.kind ?? 'call'}): ${m}`));
+  if (pairing.length) return { problems: pairing, report };
 
   let tx;
   try {

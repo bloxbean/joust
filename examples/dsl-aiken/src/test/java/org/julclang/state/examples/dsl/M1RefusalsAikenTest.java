@@ -446,4 +446,131 @@ class M1RefusalsAikenTest {
         t.outputs.set(t.stateOutput, branches.stateOut(next, live.lovelace().add(n(1_000_000))));
         branches.assertRejected(t, "a negative payout");
     }
+
+    // ------------------------------------------------------------------ each #pay instance with the check that masks it
+    //
+    // #234 final pass V208 (ADR-0026 r14): #pay is a DEAD kind, payout.paid's positive-amount check masking every
+    // instance, and each instance is still a confirmed member of a group killed by a verdict. One vector per group, each in
+    // a method of its own (a group mutant killed by an earlier vector of a method ends that method), named after the
+    // contract's scenario methods (each arm's first accepted context, rule 8's base and the budget input, stays theirs:
+    // a refused destroy's burn can be accepted by the policy). A destroy that pays
+    // the balance is refused with it negative: the state input holds negative lovelace, a context the ledger refuses and
+    // the harness allows; a build without #pay and payout.paid's check pays -B, which the outputs cover. A payout of a
+    // literal amount or one a require guards also needs the transition rewritten or the require gone (the group's third
+    // member): the continuing output then keeps what the payout owes.
+
+    /** A live instance holding -5 ADA in all (the deposit included). */
+    static <S> StateHarness.Live<S> negative(StateHarness<S> h, S state) {
+        return h.live(state, n(-(h.minAda() + 5_000_000)));
+    }
+
+    @Test
+    void counter2_payPair_close_aNegativeBalance_isRefused() {
+        var s = new Counter2.State(n(4), OWNER);
+        var live = negative(counter, s);
+        Ctx cl = counter.ctx(OWNER, BigInteger.ZERO, live.lovelace());
+        counter.assertRejected(counter.destroy(live, new Counter2Validator.Close(cl), new Counter2Validator.BurnInstance(), JulcList.empty(), OWNER, cl),
+                "close with a negative balance");
+    }
+
+    @Test
+    void vault_payPair_close_aNegativeBalance_isRefused() {
+        var s = new Vault.State(OWNER, UNLOCKED, BigInteger.ZERO);
+        var live = negative(vault, s);
+        Ctx cl = vault.ctx(OWNER, BigInteger.ZERO, live.lovelace());
+        vault.assertRejected(vault.destroy(live, new VaultValidator.Close(cl), new VaultValidator.BurnInstance(), JulcList.empty(), OWNER, cl),
+                "close with a negative balance");
+    }
+
+    @Test
+    void vault_payPair_withdraw_aNegativeAmount_isRefused() {
+        // Without #pay, payout.paid's check and the positive-amount require: withdraw(-5) pays -5, the output keeps 5 more.
+        var s = new Vault.State(OWNER, UNLOCKED, ADA.multiply(BigInteger.TEN));
+        var live = vault.live(s, s.total());
+        Ctx w = vault.ctx(OWNER, BigInteger.ZERO, s.total());
+        var next = new Vault.State(OWNER, UNLOCKED, s.total().add(n(5)));
+        TxModel t = vault.act(live, new VaultValidator.Withdraw(n(-5), w), next, JulcList.empty(), OWNER, w);
+        t.outputs.set(t.stateOutput, vault.stateOut(next, live.lovelace().add(n(5))));
+        vault.assertRejected(t, "withdraw(-5)");
+    }
+
+    @Test
+    void escrow_payPair_release_aNegativeBalance_isRefused() {
+        var s = new Escrow.State(BEN, CAT, ANN, n(25_000_000), T0.add(n(3_600_000)));
+        var live = negative(escrow, s);
+        Ctx rel = escrow.ctx(BEN, BigInteger.ZERO, live.lovelace());
+        escrow.assertRejected(escrow.destroy(live, new EscrowValidator.Release(rel), new EscrowValidator.BurnInstance(), JulcList.empty(), BEN, rel),
+                "release with a negative balance");
+    }
+
+    @Test
+    void escrow_payPair_refund_aNegativeBalance_isRefused() {
+        var s = new Escrow.State(BEN, CAT, ANN, n(25_000_000), T0.add(n(3_600_000)));
+        var live = negative(escrow, s);
+        Ctx ref = escrow.ctx(CAT, BigInteger.ZERO, live.lovelace());
+        escrow.assertRejected(escrow.destroy(live, new EscrowValidator.Refund(ref), new EscrowValidator.BurnInstance(), JulcList.empty(), CAT, ref),
+                "refund with a negative balance");
+    }
+
+    @Test
+    void oracle_payPair_close_aNegativeBalance_isRefused() {
+        var s = new Oracle.State(OWNER, n(3_000_000), T0.subtract(n(600_000)));
+        var live = negative(oracle, s);
+        Ctx cl = oracle.ctx(OWNER, BigInteger.ZERO, live.lovelace());
+        oracle.assertRejected(oracle.destroy(live, new OracleValidator.Close(cl), new OracleValidator.BurnInstance(), JulcList.empty(), OWNER, cl),
+                "close with a negative balance");
+    }
+
+    @Test
+    void pledges_payPair_distributeUnderTheGoal_aNegativeBalance_isRefused() {
+        // raised 0 (under the goal, no deadline wait): distribute pays the owner the whole balance (#pay:spend3.3).
+        var s = pledges(T0.add(n(3_600_000)), BigInteger.ZERO, shares(6_000, 4_000));
+        var live = negative(pl, s);
+        Ctx dc = pl.ctx(OWNER, BigInteger.ZERO, live.lovelace());
+        pl.assertRejected(pl.destroy(live, new PledgesValidator.Distribute(dc), new PledgesValidator.BurnInstance(), JulcList.empty(), OWNER, dc),
+                "distribute with a negative balance");
+    }
+
+    @Test
+    void vectors_payPair_close_aNegativeBalance_isRefused() {
+        var s = new Vectors.State(OWNER, new byte[0], n(0), n(0), n(0), n(0), JulcList.empty(), Optional.empty());
+        var live = negative(vectors, s);
+        Ctx cl = vectors.ctx(ANN, BigInteger.ZERO, live.lovelace());
+        vectors.assertRejected(vectors.destroy(live, new VectorsValidator.Close(cl), new VectorsValidator.BurnInstance(), JulcList.empty(), ANN, cl),
+                "close with a negative balance");
+    }
+
+    /** settle(ANN, x), the next state n + 1, paying {@code payouts}, its continuing output holding {@code delta} more than live. */
+    void branchesSettle(long x, JulcList<Payout> payouts, long delta, String what) {
+        var s = new Branches.State(OWNER, n(0));
+        var live = branches.live(s, n(20_000_000));
+        var next = new Branches.State(OWNER, n(1));
+        TxModel t = branches.act(live, new BranchesValidator.Settle(ANN, n(x)), next, payouts, OWNER, null);
+        t.outputs.set(t.stateOutput, branches.stateOut(next, live.lovelace().add(n(delta))));
+        branches.assertRejected(t, what);
+    }
+
+    @Test
+    void branches_payPair_settle0_aPayoutTheTransitionMakesNegative_isRefused() {
+        // pay(to, 1_000_000) rewritten to -1 ADA: nothing paid, the continuing output keeps 1 ADA more.
+        branchesSettle(0, JulcList.empty(), 1_000_000, "settle(ANN, 0) unpaid, 1 ADA kept");
+    }
+
+    @Test
+    void branches_payPair_settle1_aPayoutTheTransitionMakesNegative_isRefused() {
+        // pay(to, 2_000_000) rewritten to -2 ADA, the owner's 1 ADA paid: the continuing output keeps 1 ADA more.
+        branchesSettle(1, JulcList.of(new Payout(OWNER, ADA)), 1_000_000, "settle(ANN, 1) with ANN's payout unpaid, 1 ADA kept");
+    }
+
+    @Test
+    void branches_payPair_settle1_theOwnersPayoutMadeNegative_isRefused() {
+        // pay(owner, 1_000_000) rewritten to -1 ADA, ANN's 2 ADA paid: the continuing output keeps 1 ADA less.
+        branchesSettle(1, JulcList.of(new Payout(ANN, ADA.multiply(BigInteger.TWO))), -1_000_000, "settle(ANN, 1) with the owner's payout unpaid");
+    }
+
+    @Test
+    void branches_payPair_settleElse_aPayoutTheTransitionMakesNegative_isRefused() {
+        // pay(owner, 3_000_000) rewritten to -3 ADA: nothing paid, the continuing output keeps 3 ADA more.
+        branchesSettle(10, JulcList.empty(), 3_000_000, "settle(ANN, 10) unpaid, 3 ADA kept");
+    }
 }

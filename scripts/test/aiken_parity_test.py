@@ -182,13 +182,29 @@ class LegTest(unittest.TestCase):
         f'[aiken leg]   {c}: 50 contexts, each on both validators (20 accepted, 30 refused; 0 built out of ledger order, evaluated'
         f' ordered), mismatches 0\n' for c in sorted(check.LEG_CONTRACTS)) + raw('leg')
 
-    def leg(self, out=OUT, **kw):
+    def leg(self, out=OUT, spread=True, spread_kw=None, pairing=True, pairing_kw=None, **kw):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'julc-state-toolchain/build/test-results/aikenLegTest'
             d.mkdir(parents=True)
             if out is not None:
                 suite(d, 'state.toolchain.AikenLegFourWayTest', out=out, **kw)
+            if spread:
+                suite(d, 'state.toolchain.AikenSpreadOrderTest', out='', **(spread_kw or {}))
+            if pairing:
+                suite(d, 'state.toolchain.AikenLegPairingTest', out='', tests=3, **(pairing_kw or {}))
             return check.check_leg(root)[0]
+
+    def test_theSpreadPin_mustRunInTheLegTask_withNoSkipOrFailure(self):
+        # #234 D61: AikenSpreadOrderTest runs with the pinned compiler required, every test passing.
+        self.assertTrue(any('AikenSpreadOrderTest' in p for p in self.leg(spread=False)))
+        self.assertTrue(any('AikenSpreadOrderTest' in p for p in self.leg(spread_kw={'skipped': 1})))
+        self.assertTrue(any('AikenSpreadOrderTest' in p for p in self.leg(spread_kw={'failures': 1})))
+
+    def test_theLegsPairing_mustRunInTheLegTask_withNoSkipOrFailure(self):
+        # #234 V212: AikenLegPairingTest (D65) is required too; a skip of its built-files case fails the gate.
+        self.assertTrue(any('AikenLegPairingTest' in p for p in self.leg(pairing=False)))
+        self.assertTrue(any('AikenLegPairingTest' in p for p in self.leg(pairing_kw={'skipped': 1})))
+        self.assertTrue(any('AikenLegPairingTest' in p for p in self.leg(pairing_kw={'failures': 1})))
 
     def test_aRun_passes(self):
         self.assertEqual([], self.leg())

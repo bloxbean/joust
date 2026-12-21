@@ -183,6 +183,26 @@ class ProbeAikenTest {
     }
 
     /**
+     * split(-1, 0) (#234 final pass V208): the part comes from the redeemer, unguarded, so only #pay:spend10.1 and
+     * payout.paid's positive-amount check refuse it; the two payouts to the owner sum to the balance, paid in one output.
+     * In a method of its own (a group mutant killed by an earlier vector of a method ends that method).
+     */
+    @Test
+    void split_aNegativePart_isRefusedByThePayPair() {
+        Ctx d = destroyCtx();
+        h.assertRejected(h.destroy(live, new ProbeValidator.Split(BigInteger.ONE.negate(), BigInteger.ZERO, d), new ProbeValidator.BurnInstance(),
+                Payouts.of(OWNER, live.lovelace()), OWNER, d), "split(-1, 0)");
+    }
+
+    /** split(balance + 1, 0) (V208): the second payout, balance - part, is -1; only #pay:spend10.2 and paid's check refuse it. */
+    @Test
+    void split_aPartOverTheBalance_isRefusedByThePayPair() {
+        Ctx d = destroyCtx();
+        h.assertRejected(h.destroy(live, new ProbeValidator.Split(live.lovelace().add(BigInteger.ONE), BigInteger.ZERO, d),
+                new ProbeValidator.BurnInstance(), Payouts.of(OWNER, live.lovelace()), OWNER, d), "split(balance + 1, 0)");
+    }
+
+    /**
      * ADR-0026 D10 rule 4 (r6): payout.paid's {@code bytearray.length(p.to) == 28} decides alone. A state whose owner is a
      * 29-byte key (no ledger signatory has 29 bytes, but the datum decoder reads any byte string as a Key, as JuLC's does),
      * and take(ADA) paid in full to a key credential of those 29 bytes: every other check passes (the signatory is the

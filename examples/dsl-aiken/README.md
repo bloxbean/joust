@@ -83,50 +83,24 @@ tests in a DevKit shard.
 - **Four-way leg (`aikenLegTest`): 967 contexts, 0 mismatches.** Branches 48, Counter2 22, Escrow 264, Oracle 75,
   Pledges 86, Vault 180, Vectors 292; 25 four-way tests (JscV2FourWayTest 7, JscV2M1cFourWayTest 6,
   JscV2M2cFourWayTest 9, JscV2M1eR2BuildTest 3), none aborted or skipped.
-- **Mutants: 315 (172 validator checks, 91 support-library checks, 52 transition requires).** 256 were killed and 59
-  survived, all justified as equivalent in `AikenMutationTest.EQUIVALENT`. No run broke, none failed to compile. 17
-  adapter checks sit in functions no M1 contract calls (`bytes.take`, `drop`, `as_hash`, the comparisons, `crypto`,
-  `list.nth`, `drop`, the ranges, `math.div`, `mod`) and are listed, not run. The equivalent ones:
-  - The generated `#pay` requires (19 mutants). `payout.paid` refuses every payout that is not positive.
-  - Destroy arms of the M1 contracts, `allocated:in+received` (7 mutants). Each of them pays exactly `ctx.balance`, and
-    `context.verify` binds the balance to the input's lovelace and `received` to 0 on a destroy. The check is killed on
-    `Probe.split`, which can leave funds unallocated.
-  - `mint:CreateInstance datumFits` for the four inits without arguments (4 mutants). Their initial datum is under 50
-    bytes. The inits with unbounded arguments (and `Probe.init`) are killed, and so is `datum_fits` at its exact limit
-    (`Probe.store`: a 128-byte state accepted, 129 refused).
-  - `payout.paid`'s `p.lovelace > 0` and `bytearray.length(p.to) == 28` (2 mutants). The transitions never return a
-    payout that is not positive (`pay` skips 0, `#pay` refuses a negative amount). A key is checked to be 28 bytes
-    where it enters (`Key` in the redeemer and the datum), and no output on a ledger pays a key hash of another length.
-  - `instance.mints_exactly_one` for any quantity (1 mutant): the arm's `unique_output_with` and `exact_value` put
-    exactly 1 of the fresh id (blake2b of the spent seed) in one output, and the ledger's balance allows no other mint.
-  - Four weakening rewrites of ledger invariants: `instance.id_of` with `quantity >= 1`, `instance.only_burns` with
-    `q < 0`, `instance.unique_output_with` with `[output, ..]` and `instance.is_instance_token` with a length of 30 or
-    more. They would differ only on a transaction the ledger does not admit: a second instance token, a mint the policy
-    did not approve, or an instance name that is not 32 bytes (the policy mints no other).
-  - Six refusal guards that only a constructor no ledger builds reaches (6 mutants): those of
-    `instance.credential_is` (two: the guard and its condition), `credential_hash_of` and `credential_tag` for a
-    credential other than key or script, and `payout.datum_tagged`'s for a datum other than none, hash or inline and
-    for a datum hash that is not bytes. JuLC's switch fails on each, and both validators are compared on those
-    hand-built contexts in `AikenLedgerValueParityTest` (#230: before and after the paying output, on the own input,
-    11 credential and 8 stake shapes on the state address). `tagged_with`'s inline arm is killed on a ledger-legal
-    transaction, the payee's change without a datum beside its payout, and each conjunct of `is_state_address` on a
-    carrier at a key address with the policy's bytes or at another script's (`ProbeAikenTest`).
-  - The credential helpers no M1 validator calls (4 mutants): `is_key_credential`, `is_script_credential`,
-    `is_script_address` and `has_no_stake_credential`, shared with M2 and M3. M1 reads credentials through
-    `credential_is` and `credential_hash`, and a stake credential through `is_none_data`.
-  - `instance.datum_option_ok` taking None as Some (1 mutant). On a ledger the spend datum argument is Some(the inline
-    datum) for every UTxO holding a thread token, and a UTxO without one is refused by `id_of` anyway. The argument's
-    shapes (Codex's seven rows, Some of data that is not a state) are compared on hand-built contexts in
-    `AikenLedgerValueParityTest` and `AikenRedeemerBoundaryTest` (#230).
-  - The bound-type dispatch (7 mutants): `is_finite(c)` in each of the four bound predicates, and `is_finite`'s own
-    test and guards. Taking an unbounded bound as Finite fails reading a time that is not there where JuLC answers False
-    (a refusal either way: an unbounded validity bound never passes), and answering an unknown constructor False where
-    JuLC's switch fails differs only on a bound no ledger writes. Compared on hand-built contexts in
-    `AikenBuildModesParityTest` (#230 review round 4, D10).
+- **Mutants (traced run, #234 final pass): 317 (173 validator checks, 92 support-library checks, 52 transition
+  requires) and 21 group mutants (D10).** 298 were killed: 274 by a verdict, 20 by a trace class alone (I8) and 4 by a
+  support-library unit test alone (F21's boundary). Every group mutant was killed by a verdict, and each member was
+  confirmed by an all-but build that refuses the group's vector (rule 3). No run broke, none failed to compile. The 19
+  survivors are justified in `D10Lists.java`, which is the authoritative list:
+  - The generated `#pay` requires (5 survivors of 19 mutants). Each of the 19 is masked by `payout.paid`'s
+    positive-amount check, and each is a confirmed member of its own group with that check (ADR-0026 r14: a kind's
+    exemption relieves no instance). The vectors pay a negative amount: a destroy whose state input holds -5 ADA (a
+    context only the harness builds), `Vault.withdraw(-5)` (with its positive-amount require in the group),
+    `Branches.settle`'s literal payouts made negative by a transition rewrite, and `Probe.split` with a negative part
+    or a part over the balance (the redeemer's part is unguarded, so `#pay` and `payout.paid` alone mask it).
+  - Destroy arms, `allocated:in+received` (7 mutants). Each pays exactly `ctx.balance`, and `context.verify` binds the
+    balance to the input's lovelace and `received` to 0 on a destroy. The check is killed on `Probe.split`.
+  - `mint:CreateInstance datumFits` for the four inits without arguments (4 mutants): their initial datum is under 50
+    bytes. The inits with unbounded arguments are killed, and so is `datum_fits` at its exact limit.
   - `context.forced` (1 mutant): forcing the two bound reads before the `and` matters only when a read fails, on a
-    bound no ledger writes (`AikenBuildModesParityTest`).
-  - `bytes.byte_at`'s three guards (3 mutants). `builtin.index_bytearray` refuses the same indices; the guards only name
-    the refusal, which the traced runs compare.
+    bound no ledger writes.
+  - `instance.is_script_credential` and `instance.is_script_address` (2 mutants): no M1 validator calls them.
 - **DevKit.** Counter2 (deploy, two increments, reset, close) and Oracle (deploy, post, close) ran through
   `AikenDevnetTest`. Vault and Escrow ran through their examples' own DevKit flows. The node evaluated the Aiken scripts.
 
