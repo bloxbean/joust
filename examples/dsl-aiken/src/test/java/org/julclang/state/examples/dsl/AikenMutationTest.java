@@ -729,6 +729,11 @@ class AikenMutationTest {
         // Support-library checks, inside each check function (#234 review D1, C7).
         var transitions = new LinkedHashMap<String, String>();
         for (String c : contracts) transitions.put(c, read(PROJECT.resolve(transitionsFile(c))));
+        // #244 r12 C173: what each contract reaches, across modules and import aliases (AikenReach; it refuses what it
+        // cannot resolve).
+        var project = AikenReach.of(PROJECT);
+        var reached = new LinkedHashMap<String, java.util.Set<String>>();
+        for (String c : contracts) reached.put(c, project.from(List.of(validators.get(c), transitions.get(c))));
         for (String module : SUPPORT_MODULES) {
             String file = "lib/joust/" + module + ".ak";
             String text = read(PROJECT.resolve(file));
@@ -739,11 +744,9 @@ class AikenMutationTest {
             if (!ADAPTERS.contains(module)) assertFalse(users.isEmpty(), module + " is used by no contract");
             for (var sm : supportMutants(module, text)) {
                 if (ADAPTERS.contains(module)) {
-                    // An adapter's check is tried on the contracts calling its function; one no contract calls is unreached.
-                    // A contract calls the function when it names it or a function of the module that reaches it (keys_from
-                    // reaches before): tried on every contract that can reach it.
-                    var reaching = reaching(text, sm.fn());
-                    var callers = users.stream().filter(c -> reaching.stream().anyMatch(fn -> names(validators.get(c), transitions.get(c), module, fn))).toList();
+                    // An adapter's check is tried on the contracts reaching its function (through any module, keys_from
+                    // reaches before); one no contract reaches is unreached.
+                    var callers = contracts.stream().filter(c -> reached.get(c).contains("joust/" + module + "." + sm.fn())).toList();
                     if (callers.isEmpty()) {
                         UNREACHED.add(sm.id());
                         continue;
@@ -752,10 +755,10 @@ class AikenMutationTest {
                     continue;
                 }
                 if (M3_ONLY.containsKey(sm.id())) {
-                    // A pinned M3-only mutant: recorded whether an M1 contract reaches its function (it is still run).
+                    // A pinned M3-only mutant: recorded whether an M1 contract reaches its function, through any module or
+                    // alias (#244 r12 C173: objects.arrives_here reaches instance.is_state_address_of); it is still run.
                     M3_ONLY_SEEN.add(sm.id());
-                    var reaching = reaching(text, sm.fn());
-                    if (users.stream().anyMatch(c -> reaching.stream().anyMatch(fn -> names(validators.get(c), transitions.get(c), module, fn)))) {
+                    if (contracts.stream().anyMatch(c -> reached.get(c).contains("joust/" + module + "." + sm.fn()))) {
                         M3_ONLY_REACHED.add(sm.id());
                     }
                 }
@@ -822,7 +825,12 @@ class AikenMutationTest {
 
     /** A survivor that is a pinned M3-only mutant no M1 contract reaches. */
     static boolean pinnedM3Only(String id) {
-        return M3_ONLY.containsKey(id) && M3_ONLY_SEEN.contains(id) && !M3_ONLY_REACHED.contains(id);
+        return pinnedM3Only(id, M3_ONLY.keySet(), M3_ONLY_SEEN, M3_ONLY_REACHED);
+    }
+
+    /** A survivor exempt as pinned: pinned, generated and reached by no M1 contract (AikenReachTest's regression). */
+    static boolean pinnedM3Only(String id, java.util.Set<String> pinned, java.util.Set<String> seen, java.util.Set<String> reached) {
+        return pinned.contains(id) && seen.contains(id) && !reached.contains(id);
     }
 
     /** Adapter mutants in functions no M1 contract calls (listed, not run). */
@@ -836,41 +844,6 @@ class AikenMutationTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-    }
-
-    /** The functions of a module's text that reach {@code fn} (itself included), through calls inside the module. */
-    static java.util.Set<String> reaching(String text, String fn) {
-        var bodies = new LinkedHashMap<String, String>();
-        Matcher d = Pattern.compile("(?m)^(?:pub )?fn (\\w+)\\(").matcher(text);
-        var starts = new ArrayList<int[]>();
-        var names = new ArrayList<String>();
-        while (d.find()) {
-            starts.add(new int[]{d.start()});
-            names.add(d.group(1));
-        }
-        for (int i = 0; i < names.size(); i++) {
-            int end = i + 1 < names.size() ? starts.get(i + 1)[0] : text.length();
-            String body = text.substring(starts.get(i)[0], end);
-            int t = body.indexOf("\ntest ");
-            // Comments left out: the next function's doc comment falls in this one's text.
-            String code = java.util.Arrays.stream((t < 0 ? body : body.substring(0, t)).split("\n", -1))
-                    .filter(l -> !l.strip().startsWith("//")).collect(java.util.stream.Collectors.joining("\n"));
-            bodies.put(names.get(i), code);
-        }
-        var out = new java.util.LinkedHashSet<String>(List.of(fn));
-        boolean grew = true;
-        while (grew) {
-            grew = false;
-            for (var e : bodies.entrySet()) {
-                if (out.contains(e.getKey())) continue;
-                String body = e.getValue().substring(e.getValue().indexOf('(') + 1);
-                if (out.stream().anyMatch(f -> Pattern.compile("(?<![\\w.])" + Pattern.quote(f) + "\\(").matcher(body).find())) {
-                    out.add(e.getKey());
-                    grew = true;
-                }
-            }
-        }
-        return out;
     }
 
     static boolean names(String validator, String transitions, String module, String fn) {

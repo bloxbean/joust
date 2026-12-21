@@ -21,6 +21,8 @@ dependencies {
     testRuntimeOnly libs.julc.vm.java
     testRuntimeOnly libs.bouncycastle.bcprov
     testRuntimeOnly project(path: ':julc-state-api', configuration: 'onchainSources')   // JuLC sees the api's sources
+    // #244 r12 C171: TestInventory discovers this module's tests through the launcher's discovery API (CI's inventory).
+    testImplementation rootProject.libs.junit.platform.launcher
 }
 
 tasks.withType(Test).configureEach {
@@ -78,4 +80,20 @@ if (processorShard.isPresent()) {
             }
         }
     }
+}
+
+// #244 r12 C171: the module's test inventory from JUnit's own discovery, unfiltered (TestInventory): CI's
+// check-processor-aiken.py requires one testcase per discovered test, and fails on a dynamic, parameterized or nested
+// test. The package inventoryfixtures holds TestInventoryTest's fixtures: neither the test task nor the inventory has it.
+def testInventoryFile = layout.buildDirectory.file('test-inventory/inventory.json')
+tasks.register('testInventory', JavaExec) {
+    description = "Writes this module's JUnit test inventory (CI's aiken-processor check)"
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'org.julclang.state.processor.TestInventory'
+    jvmArgs '--add-modules', 'jdk.compiler'
+    args 'org.julclang.state.processor', 'org.julclang.state.processor.inventoryfixtures', testInventoryFile.get().asFile.absolutePath
+    outputs.file(testInventoryFile)
+}
+tasks.named('test', Test) {
+    exclude 'org/julclang/state/processor/inventoryfixtures/**'
 }

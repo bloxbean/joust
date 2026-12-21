@@ -1,0 +1,125 @@
+package org.julclang.state.examples.dsl;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * #244 r12 C173: the pin guard's reachability (AikenReach) follows calls across support modules and import aliases, and a
+ * pinned survivor an M1 contract reaches only indirectly is not exempt. No Aiken needed: synthetic modules.
+ */
+class AikenReachTest {
+
+    static final String PIN = "instance.is_state_address_of: if staked { ... }";
+
+    static final String INSTANCE = """
+            use aiken/collection/list
+            use cardano/address.{Address}
+
+            /// Whether the address is the state address; staked state addresses for stakeSelf contracts.
+            pub fn is_state_address_of(address: Address, policy: ByteArray, staked: Bool) -> Bool {
+              if staked { is_staked(address, policy) } else { is_plain(address, policy) }
+            }
+
+            fn is_staked(address, policy) { True }
+
+            fn is_plain(address, policy) { True }
+
+            pub fn ledger_quantity(v, p, t) -> Int { 1 }
+
+            pub fn unrelated() { True }
+            """;
+
+    // objects.arrives_here -> holds_one -> instance.is_state_address_of (objects.ak:153-212), here through an alias, and
+    // holds_one passed as a value (no call parentheses).
+    static final String OBJECTS = """
+            use aiken/collection/list
+            use joust/instance as inst
+
+            pub fn arrives_here(outputs, policy, token) -> Bool {
+              list.any(outputs, holds_one)
+            }
+
+            fn holds_one(i, policy, token) -> Bool {
+              inst.ledger_quantity(i.output.value, policy, token) == 1 && inst.is_state_address_of(
+                i.output.address,
+                policy,
+                False,
+              )
+            }
+            """;
+
+    static final String INDIRECT_VALIDATOR = """
+            use joust/objects.{arrives_here}
+
+            validator indirect {
+              spend(datum, redeemer, own, self) {
+                arrives_here(self.outputs, own, #"00")
+              }
+            }
+            """;
+
+    static final String DIRECT_VALIDATOR = """
+            use joust/instance
+
+            validator direct {
+              spend(datum, redeemer, own, self) {
+                instance.unrelated()
+              }
+            }
+            """;
+
+    static AikenReach project() {
+        return AikenReach.of(Map.of("joust/instance", INSTANCE, "joust/objects", OBJECTS));
+    }
+
+    @Test
+    void anIndirectCaller_throughAnotherModuleAndAnAlias_reachesThePinnedFunction() {
+        var reach = project();
+        assertTrue(reach.reaches(List.of(INDIRECT_VALIDATOR), "joust/instance", "is_state_address_of"));
+        // Within instance too: the dispatch reaches both branches.
+        assertTrue(reach.reaches(List.of(INDIRECT_VALIDATOR), "joust/instance", "is_staked"));
+        // A literal-name reader (the r11 guard) found no "instance.is_state_address_of(" in this validator.
+        assertFalse(INDIRECT_VALIDATOR.contains("instance.is_state_address_of("));
+    }
+
+    @Test
+    void aValidatorNamingOnlyAnotherFunction_doesNotReachIt() {
+        var reach = project();
+        assertFalse(reach.reaches(List.of(DIRECT_VALIDATOR), "joust/instance", "is_state_address_of"));
+        assertTrue(reach.reaches(List.of(DIRECT_VALIDATOR), "joust/instance", "unrelated"));
+    }
+
+    @Test
+    void aSurvivingPinnedMutant_reachedOnlyIndirectly_isNotExempt() {
+        var reach = project();
+        var reached = new java.util.TreeSet<String>();
+        if (reach.reaches(List.of(INDIRECT_VALIDATOR), "joust/instance", "is_state_address_of")) reached.add(PIN);
+        // The survivor is pinned and generated, but an M1 contract reaches its function: it is unexplained (fails).
+        assertFalse(AikenMutationTest.pinnedM3Only(PIN, Set.of(PIN), Set.of(PIN), reached));
+        // With only the direct validator (no M1 contract reaching it) the pin holds.
+        var none = new java.util.TreeSet<String>();
+        if (reach.reaches(List.of(DIRECT_VALIDATOR), "joust/instance", "is_state_address_of")) none.add(PIN);
+        assertTrue(AikenMutationTest.pinnedM3Only(PIN, Set.of(PIN), Set.of(PIN), none));
+    }
+
+    @Test
+    void whatCannotBeResolved_isRefused() {
+        // An import of a project path with no module: reachability not established.
+        var e = assertThrows(IllegalStateException.class, () -> AikenReach.of(Map.of("joust/objects", OBJECTS)));
+        assertTrue(e.getMessage().contains("imports joust/instance"), e.getMessage());
+        // A qualified lower-case name the module does not define.
+        String odd = "use joust/instance\n\nvalidator v {\n  spend(d, r, o, s) {\n    instance.no_such(s)\n  }\n}\n";
+        e = assertThrows(IllegalStateException.class, () -> project().from(List.of(odd)));
+        assertTrue(e.getMessage().contains("instance.no_such"), e.getMessage());
+        // A function the project does not have.
+        assertThrows(IllegalStateException.class, () -> project().reaches(List.of(DIRECT_VALIDATOR), "joust/instance", "gone"));
+    }
+}
