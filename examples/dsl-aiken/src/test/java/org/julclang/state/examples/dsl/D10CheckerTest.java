@@ -1,0 +1,124 @@
+package org.julclang.state.examples.dsl;
+
+import org.junit.jupiter.api.Test;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * The D10 checker on synthetic runs (#234 final pass D42): rule 3 requires each trace- or boundary-only mutant of a kind
+ * to be confirmed one by one; one confirmed group member does not stand for the others. Only rule 4's pair (a check and
+ * a transition mutant breaking its contract-code mask) counts as its kind's kill. D53: rule 3 covers every mutant of such a
+ * kind, the surviving (listed-equivalent) ones included.
+ */
+class D10CheckerTest {
+
+    static final String A = "Alpha require \"#pay:spend0.1\"";
+    static final String B = "Beta require \"#pay:spend1.1\"";
+    static final String LIB = "payout.paid: p.lovelace > 0";
+    static final String REWRITE = "rewrite:lib/org/example/beta/transitions.ak|  let amount = x|  let amount = 0 - x";
+
+    static List<String> run(List<D10.Group> groups, Map<String, Boolean> verdicts, Map<String, Set<String>> confirmed) {
+        var all = List.of(A, B, LIB);
+        return D10.problems(List.of(), List.of(), groups, all, Set.of(), Set.of(A, B), Set.of(LIB), verdicts, confirmed, Map.of(), false,
+                Path.of("."), new ArrayList<>());
+    }
+
+    @Test
+    void twoTraceKilledMutants_oneConfirmedMember_isARule3Problem() {
+        var g = new D10.Group("pay-Alpha", "M1", "Alpha", List.of(A, LIB), "the pay pair on Alpha");
+        var problems = run(List.of(g), Map.of("pay-Alpha", true), Map.of("pay-Alpha", Set.of(A, LIB)));
+        assertTrue(problems.stream().anyMatch(p -> p.startsWith("rule 3: the kind #pay ") && p.contains(B) && !p.contains(A)),
+                "Beta's trace-only #pay mutant is not confirmed: " + problems);
+    }
+
+    @Test
+    void everyTraceKilledMutantConfirmed_isNoProblem() {
+        var ga = new D10.Group("pay-Alpha", "M1", "Alpha", List.of(A, LIB), "the pay pair on Alpha");
+        var gb = new D10.Group("pay-Beta", "M1", "Beta", List.of(B, LIB), "the pay pair on Beta");
+        var problems = run(List.of(ga, gb), Map.of("pay-Alpha", true, "pay-Beta", true),
+                Map.of("pay-Alpha", Set.of(A, LIB), "pay-Beta", Set.of(B, LIB)));
+        assertEquals(List.of(), problems);
+    }
+
+    @Test
+    void anUnconfirmedMemberOfAKilledGroup_confirmsNothing() {
+        var g = new D10.Group("pay-Alpha", "M1", "Alpha", List.of(A, LIB), "the pay pair on Alpha");
+        var problems = run(List.of(g), Map.of("pay-Alpha", true), Map.of("pay-Alpha", Set.of(LIB)));
+        assertTrue(problems.stream().anyMatch(p -> p.startsWith("rule 3: the kind #pay ") && p.contains(A) && p.contains(B)), problems.toString());
+        assertTrue(problems.stream().anyMatch(p -> p.startsWith("rule 3: group pay-Alpha")), problems.toString());
+    }
+
+    @Test
+    void rule4Pair_isTheKindsKill() {
+        // Beta's check with the transition mutant that breaks its mask: refused with the check, accepted without it.
+        var pair = new D10.Group("mask-Beta", "M1", "Beta", List.of(B, REWRITE), "rule 4's pair on Beta");
+        var lib = new D10.Group("lib-Beta", "M1", "Beta", List.of(LIB, B), "the library check confirmed on Beta");
+        assertTrue(D10.transitionPair(pair));
+        assertFalse(D10.transitionPair(lib));
+        var problems = run(List.of(pair, lib), Map.of("mask-Beta", true, "lib-Beta", true),
+                Map.of("mask-Beta", Set.of(B, REWRITE), "lib-Beta", Set.of(LIB, B)));
+        assertEquals(List.of(), problems, "the pair kills #pay; Alpha's instance needs no confirmation of its own");
+    }
+
+    @Test
+    void aPairWithAnUnconfirmedHalf_killsNothing() {
+        var pair = new D10.Group("mask-Beta", "M1", "Beta", List.of(B, REWRITE), "rule 4's pair on Beta");
+        var problems = run(List.of(pair), Map.of("mask-Beta", true), Map.of("mask-Beta", Set.of(B)));
+        assertTrue(problems.stream().anyMatch(p -> p.startsWith("rule 3: the kind #pay ")), problems.toString());
+    }
+
+    @Test
+    void aRewriteOfALibraryModule_isNotATransitionMutant() {
+        assertFalse(D10.transitionMutant("rewrite:lib/joust/payout.ak|a|b"));
+        assertTrue(D10.transitionMutant(REWRITE));
+    }
+
+    static final String C = "Gamma require \"#pay:spend2.1\"";
+
+    /** A run with Gamma's #pay mutant surviving, listed as an equivalent citing Alpha's group. */
+    static List<String> runWithSurvivor(List<D10.Exemption> exempt, List<D10.Group> groups, Map<String, Boolean> verdicts,
+                                        Map<String, Set<String>> confirmed) {
+        var all = List.of(A, B, C, LIB);
+        var eq = List.of(new D10.Equivalent(C, "M1", "Gamma's arithmetic masks a negative payout", List.of("group:pay-Alpha")));
+        return D10.problems(eq, exempt, groups, all, Set.of(), Set.of(A, B), Set.of(LIB), verdicts, confirmed, Map.of(), false,
+                Path.of("."), new ArrayList<>());
+    }
+
+    static final List<D10.Group> PAIRS = List.of(new D10.Group("pay-Alpha", "M1", "Alpha", List.of(A, LIB), "the pay pair on Alpha"),
+            new D10.Group("pay-Beta", "M1", "Beta", List.of(B, LIB), "the pay pair on Beta"));
+    static final Map<String, Boolean> KILLED = Map.of("pay-Alpha", true, "pay-Beta", true);
+    static final Map<String, Set<String>> CONFIRMED = Map.of("pay-Alpha", Set.of(A, LIB), "pay-Beta", Set.of(B, LIB));
+
+    @Test
+    void aSurvivingEquivalentOfAWeaklyKilledKind_mustBeConfirmedToo() {
+        // D53: both trace kills are confirmed, but Gamma's surviving instance is in no group: the kind is not killed.
+        var problems = runWithSurvivor(List.of(), PAIRS, KILLED, CONFIRMED);
+        assertTrue(problems.stream().anyMatch(p -> p.startsWith("rule 3: the kind #pay ") && p.contains(C) && !p.contains(A) && !p.contains(B)),
+                "Gamma's surviving #pay mutant is not confirmed: " + problems);
+    }
+
+    @Test
+    void aSurvivingEquivalentConfirmedInItsOwnGroup_isNoProblem() {
+        var groups = new ArrayList<>(PAIRS);
+        groups.add(new D10.Group("pay-Gamma", "M1", "Gamma", List.of(C, LIB), "the pay pair on Gamma"));
+        var problems = runWithSurvivor(List.of(), groups, Map.of("pay-Alpha", true, "pay-Beta", true, "pay-Gamma", true),
+                Map.of("pay-Alpha", Set.of(A, LIB), "pay-Beta", Set.of(B, LIB), "pay-Gamma", Set.of(C, LIB)));
+        assertTrue(problems.stream().noneMatch(p -> p.startsWith("rule 3:")), problems.toString());
+    }
+
+    @Test
+    void aDeadKind_needsEveryGroupOfItsChecksConfirmed() {
+        // A kind masked by a support-library check on every contract by construction (rule 4's DEAD): its groups confirmed.
+        var dead = List.of(new D10.Exemption("#pay", "M1", D10.Exempt.DEAD, "masked by payout.paid on every contract", "ak:none#none"));
+        var ok = runWithSurvivor(dead, PAIRS, KILLED, CONFIRMED);
+        assertTrue(ok.stream().noneMatch(p -> p.startsWith("rule 3:") || p.startsWith("DEAD") || p.startsWith("F21: the kind")), ok.toString());
+        var half = runWithSurvivor(dead, PAIRS, KILLED, Map.of("pay-Alpha", Set.of(A, LIB), "pay-Beta", Set.of(B)));
+        assertTrue(half.stream().anyMatch(p -> p.startsWith("DEAD #pay: its group pay-Beta")), half.toString());
+    }
+}

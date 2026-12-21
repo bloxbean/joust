@@ -177,7 +177,7 @@ public final class StateHarness<S> {
         var b = ScriptContextTestBuilder.rewarding(ownCredential()).redeemer(rd);
         b.withdrawal(ownCredential(), amount);
         b.redeemerEntry(new org.julclang.ledger.ScriptPurpose.Rewarding(ownCredential()), rd);
-        results.put("WITHDRAW", ValidatorTest.evaluate(program, fill(b, tx).buildPlutusData()));
+        results.put("WITHDRAW", run("WITHDRAW", fill(b, tx).buildPlutusData()));
         if (tx.outputClaims != null || tx.depositClaims != null) {
             var v = ScriptContextTestBuilder.rewarding(outputVerifierCredential()).redeemer(outputClaimsData(tx));
             v.withdrawal(ownCredential(), amount);
@@ -200,7 +200,7 @@ public final class StateHarness<S> {
     /** Evaluates the contract's script on a script context given as data (ADR-0018 M3c: a context no ledger type can build). */
     public Verdict evaluateContext(String label, PlutusData ctx) {
         var results = new LinkedHashMap<String, EvalResult>();
-        results.put(label, ValidatorTest.evaluate(program, ctx));
+        results.put(label, run(label, ctx));
         return new Verdict(results);
     }
 
@@ -235,14 +235,14 @@ public final class StateHarness<S> {
         var newInfo = new PlutusData.ConstrData(info.tag(), fields);
         var newCtx = new PlutusData.ConstrData(sc.tag(), List.of(newInfo, sc.fields().get(1), sc.fields().get(2)));
         var results = new LinkedHashMap<String, EvalResult>();
-        results.put("VOTE", ValidatorTest.evaluate(program, newCtx));
+        results.put("VOTE", run("VOTE", newCtx));
         return new Verdict(results);
     }
 
     public Verdict evaluatePropose(TxModel tx, org.julclang.ledger.ProposalProcedure procedure) {
         var b = ScriptContextTestBuilder.proposing(BigInteger.ZERO, procedure).redeemer(PlutusData.integer(0));
         var results = new LinkedHashMap<String, EvalResult>();
-        results.put("PROPOSE", ValidatorTest.evaluate(program, fill(b, tx).buildPlutusData()));
+        results.put("PROPOSE", run("PROPOSE", fill(b, tx).buildPlutusData()));
         return new Verdict(results);
     }
 
@@ -331,6 +331,7 @@ public final class StateHarness<S> {
         for (Payout p : payouts) owed.merge(HexFormat.of().formatHex(p.to()), p.lovelace(), BigInteger::add);
         PlutusData tag = data(live.ref());
         for (var e : owed.entrySet()) {
+            if (unpaidNegativePayouts && e.getValue().signum() < 0) continue;   // opt-in only: see unpaidNegativePayouts(boolean)
             tx.outputs.add(new TxOut(pkhAddress(HexFormat.of().parseHex(e.getKey())), Value.lovelace(e.getValue()),
                     new OutputDatum.OutputDatumInline(tag), Optional.empty()));
             tx.payoutOutputs.add(tx.outputs.size() - 1);
@@ -413,6 +414,21 @@ public final class StateHarness<S> {
         return this;
     }
 
+    private boolean unpaidNegativePayouts = false;
+
+    /**
+     * Off by default, and nothing but a mutation or parity test should turn it on (ADR-0026 D10 rule 3: the pay pair). On, a
+     * payout list that nets a negative amount to an address gets no output for that address: a would-be transaction of a
+     * mutant whose {@code #pay} checks are gone then stays one the ledger accepts, so the validators decide it
+     * ({@code payout.paid} refuses a non-positive payout) instead of the ledger rule on negative quantities. Off (the
+     * default), every owed address gets its output, a negative one included, and {@link #evaluate} refuses that transaction
+     * as the ledger does ({@link #ledgerProblem}).
+     */
+    public StateHarness<S> unpaidNegativePayouts(boolean on) {
+        this.unpaidNegativePayouts = on;
+        return this;
+    }
+
     private TransitionCoverage coverage;
 
     /** Record subsequent evaluations against this validator's declared transitions. */
@@ -420,6 +436,31 @@ public final class StateHarness<S> {
         recorder.checkValidator(spec.validatorClass());
         coverage = recorder;
         return this;
+    }
+
+    /**
+     * Observes every evaluation of this harness's own validator (each spend of one of its inputs, its mint, and the purposes): the
+     * script context it ran on and the result. ADR-0026 D10 uses it to evaluate a second build of the same contract (the
+     * other on-chain backend) on exactly the transactions a test evaluates, and to require equal verdicts.
+     */
+    @FunctionalInterface
+    public interface EvaluationObserver {
+        /** {@code key}: {@code "SPEND <index>@<txid>"}, {@code "MINT"} or the purpose, as in {@link Verdict#results()}. */
+        void observe(String key, PlutusData scriptContext, EvalResult result);
+    }
+
+    private EvaluationObserver observer;
+
+    /** Calls {@code o} after each evaluation of this harness's validator (null: none). */
+    public StateHarness<S> observer(EvaluationObserver o) {
+        observer = o;
+        return this;
+    }
+
+    private EvalResult run(String key, PlutusData scriptContext) {
+        EvalResult r = ValidatorTest.evaluate(program, scriptContext);
+        if (observer != null) observer.observe(key, scriptContext, r);
+        return r;
     }
 
     public Verdict evaluate(TxModel tx) {
@@ -441,12 +482,11 @@ public final class StateHarness<S> {
             }
             PlutusData datum = in.resolved().datum() instanceof OutputDatum.OutputDatumInline d ? d.datum() : null;
             var b = ScriptContextTestBuilder.spending(e.getKey(), datum).redeemer(e.getValue());
-            results.put(Verdict.spendKey(e.getKey()),
-                    ValidatorTest.evaluate(program, fill(b, tx).buildPlutusData()));
+            results.put(Verdict.spendKey(e.getKey()), run(Verdict.spendKey(e.getKey()), fill(b, tx).buildPlutusData()));
         }
         if (tx.mintRedeemer != null) {
             var b = ScriptContextTestBuilder.minting(new PolicyId(policy)).redeemer(tx.mintRedeemer);
-            results.put("MINT", ValidatorTest.evaluate(program, fill(b, tx).buildPlutusData()));
+            results.put("MINT", run("MINT", fill(b, tx).buildPlutusData()));
         }
         if (tx.mapClaims != null) {
             var b = ScriptContextTestBuilder.rewarding(verifierCredential()).redeemer(claimsData(tx));
@@ -652,6 +692,7 @@ public final class StateHarness<S> {
         for (Payout p : payouts) owed.merge(HexFormat.of().formatHex(p.to()), p.lovelace(), BigInteger::add);
         PlutusData tag = data(ref);
         for (var e : owed.entrySet()) {
+            if (unpaidNegativePayouts && e.getValue().signum() < 0) continue;   // opt-in only: see unpaidNegativePayouts(boolean)
             tx.outputs.add(new TxOut(pkhAddress(HexFormat.of().parseHex(e.getKey())), Value.lovelace(e.getValue()),
                     new OutputDatum.OutputDatumInline(tag), Optional.empty()));
             tx.payoutOutputs.add(tx.outputs.size() - 1);

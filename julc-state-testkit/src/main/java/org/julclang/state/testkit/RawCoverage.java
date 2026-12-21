@@ -1,0 +1,127 @@
+package org.julclang.state.testkit;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+
+/**
+ * ADR-0026 D10 rule 8's coverage gate (#234 final pass D44): the arms a contract has, read from its description
+ * ({@code META-INF/joust/<package>.<Contract>.json}) and not from what a run evaluated, and the raw edits each arm and each
+ * arm kind received. Every expected arm must have edits, no edited arm may be unknown to the inventory, and every list
+ * rule 8 names must have edits under every arm kind the inventory holds.
+ *
+ * <p>An arm is {@code <purpose> #<redeemer constructor index>}: {@code MINT #i} for the lifecycle redeemer (CreateInstance
+ * for each creation; BurnInstance when the contract has a destroy; ByAction when an action mints), {@code SPEND #i} for
+ * each action and destroy.
+ */
+public final class RawCoverage {
+
+    /** The lists and maps rule 8 must cover (ADR-0026 D10 rule 8, r6). */
+    public static final List<String> REQUIRED = List.of("inputs", "reference inputs", "outputs", "signatories", "mint", "withdrawals",
+            "certificates", "redeemers", "votes", "proposal procedures", "datums");
+
+    private final Map<String, Set<String>> expected = new TreeMap<>();   // contract -> arms
+    private final Map<String, int[]> arms = new ConcurrentHashMap<>();    // "<contract> <arm>" -> edits
+    private final Map<String, int[]> kinds = new ConcurrentHashMap<>();   // "<kind>\t<list>" -> edits
+
+    /** Registers {@code contract}'s arms from its description (independently of any evaluation). */
+    public synchronized void inventory(String contract, String descriptionJson) {
+        expected.put(contract, expectedArms(descriptionJson));
+    }
+
+    /** The arms of a contract's description: {@code MINT #i} and {@code SPEND #i}. */
+    public static Set<String> expectedArms(String descriptionJson) {
+        JsonNode d;
+        try {
+            d = new ObjectMapper().readTree(descriptionJson);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        JsonNode x = d.get("x-joust");
+        var out = new TreeSet<String>();
+        boolean destroys = false, mints = false;
+        for (JsonNode c : x.get("creations")) out.add(arm(c.get("redeemer")));
+        for (JsonNode a : x.get("actions")) {
+            out.add(arm(a.get("redeemer")));
+            destroys |= "destroy".equals(a.get("kind").asText());
+            JsonNode r = a.get("returns");
+            mints |= r != null && r.path("mint").asBoolean(false);
+        }
+        // The lifecycle constructors other than the creations, at the index the description gives them.
+        String validator = x.get("validator").asText();
+        if (x.hasNonNull("package") && !validator.contains(".")) validator = x.get("package").asText() + "." + validator;
+        JsonNode life = d.get("definitions").get(validator + ".Lifecycle");
+        if (life == null) throw new IllegalArgumentException("no Lifecycle definition for " + validator);
+        for (JsonNode k : life.get("anyOf")) {
+            String t = k.get("title").asText();
+            if (t.equals("BurnInstance") && destroys || t.equals("ByAction") && mints) out.add("MINT #" + k.get("index").asInt());
+        }
+        return out;
+    }
+
+    private static String arm(JsonNode redeemer) {
+        return redeemer.get("purpose").asText().toUpperCase(java.util.Locale.ROOT) + " #" + redeemer.get("index").asInt();
+    }
+
+    /** One edit of {@code arm} ({@code "<contract> <PURPOSE> #<i>"}) on {@code list}. */
+    public void edit(String arm, String list) {
+        arms.computeIfAbsent(arm, k -> new int[1]);
+        int[] a = arms.get(arm), k = kinds.computeIfAbsent(arm.split(" ")[1] + "\t" + list, x -> new int[1]);
+        synchronized (a) {
+            a[0]++;
+        }
+        synchronized (k) {
+            k[0]++;
+        }
+    }
+
+    public synchronized int expectedArms() {
+        return expected.values().stream().mapToInt(Set::size).sum();
+    }
+
+    public synchronized int contracts() {
+        return expected.size();
+    }
+
+    /** The gate's problems: an expected arm without edits, an edited arm the inventory lacks, a list without edits per kind. */
+    public synchronized List<String> problems() {
+        var problems = new ArrayList<String>();
+        if (expected.isEmpty()) problems.add("rule 8: no contract in the arm inventory");
+        var known = new TreeSet<String>();
+        expected.forEach((c, as) -> as.forEach(a -> known.add(c + " " + a)));
+        for (String a : known) if (!arms.containsKey(a)) problems.add("rule 8: no edited context for the arm " + a);
+        for (String a : new TreeSet<>(arms.keySet())) if (!known.contains(a)) problems.add("rule 8: an edited arm not in the inventory: " + a);
+        var armKinds = new TreeSet<String>();
+        known.forEach(a -> armKinds.add(a.split(" ")[1]));
+        for (String k : armKinds) {
+            for (String l : REQUIRED) {
+                int[] n = kinds.get(k + "\t" + l);
+                if (n == null || n[0] == 0) problems.add("rule 8: no edited context for " + l + " under arm kind " + k);
+            }
+        }
+        return problems;
+    }
+
+    /** The report lines ({@code prefix}, e.g. {@code [aiken parity]}): the coverage line, then edits per arm kind and list. */
+    public synchronized void report(String prefix, Consumer<String> out) {
+        var known = new TreeSet<String>();
+        expected.forEach((c, as) -> as.forEach(a -> known.add(c + " " + a)));
+        long covered = known.stream().filter(arms::containsKey).count();
+        out.accept(prefix + " raw coverage: " + known.size() + " expected arms of " + expected.size() + " contracts (from their descriptions), "
+                + covered + " covered, " + (known.size() - covered) + " missing");
+        new TreeMap<>(kinds).forEach((k, n) -> {
+            String[] kl = k.split("\t");
+            out.accept(prefix + "   raw arm kind " + kl[0] + " list " + kl[1] + ": " + n[0] + " edits");
+        });
+    }
+}

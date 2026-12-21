@@ -126,6 +126,7 @@ class AikenEvaluationOrderTest {
             // The checked unapplied script (#230 r7 D31: the one read scriptFor and the dev host share) is what is evaluated.
             String hex = org.julclang.state.runtime.StateContractHandle.unappliedScript(spec).getCborHex();
             assertEquals(output.cborHex(), hex, validator + ": unappliedScript served another script");
+            describedAsPinned(out, loader, cls, spec, hex);
             try {
                 var script = org.julclang.state.runtime.StateContractHandle.scriptFor(spec,
                         output.isParameterized() ? BigInteger.ZERO : null);
@@ -138,6 +139,28 @@ class AikenEvaluationOrderTest {
             AikenMutants.named(p, validator);      // review r5 C48: every build of a validator shares its vectors
             return p;
         }
+    }
+
+    /**
+     * The description the Aiken build wrote with the script (ADR-0026 r13 D6, M1 final pass): its
+     * {@code x-joust.onchain.scriptHash} is the pin's {@code SCRIPT_HASH} and the hash of the unapplied script
+     * {@code hex}, and the runtime's pairing check ({@code ScriptPairing}) accepts it with the client's spec.
+     */
+    static void describedAsPinned(Path out, ClassLoader loader, Class<?> holder, org.julclang.state.runtime.ContractSpec<?> spec,
+                                  String hex) throws Exception {
+        String fqcn = holder.getName().substring(0, holder.getName().length() - "Validator".length());
+        Path file = out.resolve("META-INF/joust/" + fqcn + ".json");
+        assertTrue(Files.exists(file), fqcn + ": no description");
+        var x = new com.fasterxml.jackson.databind.ObjectMapper().readTree(Files.readString(file)).path("x-joust");
+        var onchain = org.julclang.state.runtime.ScriptPairing.onchain(fqcn, x);
+        assertEquals("aiken", onchain.backend(), fqcn);
+        var f = Class.forName(holder.getName() + "Aiken", true, loader).getDeclaredField("SCRIPT_HASH");
+        f.setAccessible(true);
+        String pin = (String) f.get(null);
+        assertEquals(pin, onchain.scriptHash(), fqcn + ": the description's script hash is not the pin's");
+        String actual = HexFormat.of().formatHex(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder().cborHex(hex).build().getScriptHash());
+        assertEquals(actual, onchain.scriptHash(), fqcn + ": the description's script hash is not the script's");
+        org.julclang.state.runtime.ScriptPairing.check(fqcn, x, spec);
     }
 
     /** The spec of {@code validator}'s generated client (null: none generated). */
@@ -242,7 +265,8 @@ class AikenEvaluationOrderTest {
 
     /**
      * Every Aiken validator of these tests is loaded as a client loads it (loadAiken): without the pin beside the holder,
-     * or with another script beside it, it is refused; and the JuLC loader refuses an Aiken build.
+     * with another script beside it, or with a description naming another hash, it is refused; and the JuLC loader
+     * refuses an Aiken build.
      */
     @Test
     void theAikenBuild_loadsOnlyThroughItsSpecAndPin() throws Exception {
@@ -261,6 +285,17 @@ class AikenEvaluationOrderTest {
         }
         e = org.junit.jupiter.api.Assertions.assertThrows(org.julclang.state.runtime.JoustException.class, () -> loadAiken(swapped));
         assertTrue(e.getMessage().contains("the script beside it has the hash"), e.getMessage());
+
+        // A description whose script hash is not the build's (M1 final pass: the description carries the pin's hash).
+        Path redescribed = AikenTestSupport.tempDir("joust-redescribed-");
+        AikenScriptPinTest.copyTree(out, redescribed);
+        Path desc = redescribed.resolve("META-INF/joust/t.aiken.Feed.json");
+        String text = Files.readString(desc);
+        var hm = java.util.regex.Pattern.compile("\"scriptHash\"\\s*:\\s*\"([0-9a-f]{56})\"").matcher(text);
+        assertTrue(hm.find(), text);
+        Files.writeString(desc, text.replace(hm.group(1), "0".repeat(56)));
+        var stale = org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> loadAiken(redescribed));
+        assertTrue(stale.getMessage().contains("the description's script hash is not the pin's"), stale.getMessage());
 
         var wrong = org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> load(out));
         assertTrue(wrong.getMessage().contains("is an Aiken build"), wrong.getMessage());

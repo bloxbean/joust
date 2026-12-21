@@ -87,8 +87,8 @@ public final class OnchainBindings {
     }
 
     /**
-     * The mark {@code type} carries: its own annotations named {@code OnchainBinding}, and those inside a genuine repeatable
-     * container among them (julc-state-api's annotation is neither inherited nor repeatable; another one may be).
+     * The mark {@code type} carries: its own annotations that are marks ({@link #named}), and those inside a genuine
+     * repeatable container among them (julc-state-api's annotation is neither inherited nor repeatable; another one may be).
      */
     public static Mark read(TypeElement type) {
         var marks = new ArrayList<AnnotationMirror>();
@@ -151,9 +151,16 @@ public final class OnchainBindings {
         return false;
     }
 
+    /**
+     * Whether {@code m} counts as a mark (#230 D52): julc-state-api's annotation, matched by its qualified name; and, to
+     * stay conservative, an annotation simple-named {@code OnchainBinding} whose type does not resolve (javac refuses the
+     * build anyway). A resolved annotation of another type is not JOUST's, wherever it is, so a build without the Aiken
+     * backend sees no new diagnostic for it, a contract's included.
+     */
     private static boolean named(AnnotationMirror m) {
-        Element e = m.getAnnotationType().asElement();
-        return e.getSimpleName().contentEquals("OnchainBinding") || qualifiedName(m).equals(ANNOTATION);
+        if (qualifiedName(m).equals(ANNOTATION)) return true;
+        return m.getAnnotationType().getKind() == TypeKind.ERROR
+                && m.getAnnotationType().asElement().getSimpleName().contentEquals("OnchainBinding");
     }
 
     private static String qualifiedName(AnnotationMirror m) {
