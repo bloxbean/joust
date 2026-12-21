@@ -132,5 +132,8 @@ test('#254 C147: a build that expires while the compiler runs stops the compiler
     for (let i = 0; i < 50 && alive(); i++) await new Promise((r) => setTimeout(r, 100));
     const left = alive();
     if (left) process.kill(pid, 'SIGKILL');
+    // The expired build's project stays behind, read-only (the next successful build prunes it): prune it for cleanup.
+    const { pruneProjects } = await import('../src/aiken.js');
+    pruneProjects(join(dir, '.joust', 'aiken'), null);
     assert.equal(left, false, `the compiler ${pid} was stopped with the build`);
   });
