@@ -128,6 +128,8 @@ class JscV2M3cFourWayTest {
         // The instance: at the base address staked to its own script (I36); deposits; a close by the council's quorum.
         assertTrue(f.interp.stakeSelf() && f.harness.stateAddress().stakingCredential().isPresent());
         ok(f.check("init", null, List.of(), at(A, ada(50).longValue(), 0), A));
+        // #253 V609: the creation's mutants and attack suite (the stakeSelf address attacks: the pinned M3-only mutants).
+        f.mutants("init", null, List.of(), at(A, ada(50).longValue(), 0), A);
         Rec s = rec("State", ada(50));
         ok(f.check("deposit", s, List.of(), at(B, ada(10).longValue(), ada(50).longValue()), B));
         assertEquals("refused", f.check("deposit", s, List.of(), at(B, 0, ada(50).longValue()), B));
@@ -557,6 +559,7 @@ class JscV2M3cFourWayTest {
         byte[] p2 = v2.harness.policy();
         Bytes none = Bytes.of(new byte[0]);
         ok(v1.check("init", null, List.of(), at(ADMIN, ada(10).longValue(), 0), ADMIN));
+        v1.mutants("init", null, List.of(), at(ADMIN, ada(10).longValue(), 0), ADMIN);   // #253 V609: the stakeSelf creation's attack suite
         Rec fresh = rec("State", Bytes.of(ADMIN), none, n(0));
         ok(v1.check("setSuccessor", fresh, List.of(Bytes.of(p2)), null, ADMIN));
         v1.mutants("setSuccessor", fresh, List.of(Bytes.of(p2)), null, ADMIN);

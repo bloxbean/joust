@@ -245,6 +245,15 @@ final class FourWay {
      * other run, {@code StateHarness.of} applies it as before (bounded).
      */
     static StateHarness<?> harnessFor(String name, org.julclang.state.runtime.ContractSpec<?> spec, Object javaParams) {
+        StateHarness<?> h = harnessOf(name, spec, javaParams);
+        // #253 C130: the run's script of an M3 contract, named as soon as it exists (a context may name it before its leg
+        // attaches: a migration's successor), so the records' vector ids mask it.
+        String m3 = AikenLeg.onM3() ? AikenLeg.m3Name(spec) : null;
+        if (m3 != null) AikenLeg.SCRIPT_NAMES.put(java.util.HexFormat.of().formatHex(h.policy()), m3);
+        return h;
+    }
+
+    private static StateHarness<?> harnessOf(String name, org.julclang.state.runtime.ContractSpec<?> spec, Object javaParams) {
         // #253 V601: in the native pass, an M3 contract's harness is its Aiken build's (no renaming anywhere).
         if (AikenLeg.NATIVE && AikenLeg.onM3() && AikenLeg.m3Name(spec) != null) return AikenLeg.nativeHarness(AikenLeg.m3Name(spec), spec, javaParams);
         if (!(AikenLeg.M3_TRACES && AikenLeg.onM3())) return javaParams == null ? StateHarness.of(spec) : StateHarness.of(spec, javaParams);

@@ -311,6 +311,7 @@ class JscV2M3MatrixTest {
         assertTrue(f.interp.stakeSelf() && f.harness.stateAddress().stakingCredential().isPresent());
         Rec s = rec("State", Bytes.of(A), n(0), n(0));
         ok(f.check("init", null, List.of(), at(A, 0, 0), A));
+        f.mutants("init", null, List.of(), at(A, 0, 0), A);   // #253 V609: the stakeSelf creation's attack suite
         Tx two = deposits(f, at(B, 0, 0), deposit(2_000_000, Bytes.of(B)), deposit(1_000_000, Bytes.of(C)));
         ok(f.check("credit", s, List.of(), two, B));
         assertEquals("refused", f.check("credit", s, List.of(), deposits(f, at(B, 0, 0)), B));
@@ -438,6 +439,7 @@ class JscV2M3MatrixTest {
         assertTrue(f.interp.stakeSelf() && f.harness.stateAddress().stakingCredential().isPresent());
         Rec s = rec("State", Bytes.of(A), n(0));
         ok(f.check("init", null, List.of(), at(A, 0, 0), A));
+        f.mutants("init", null, List.of(), at(A, 0, 0), A);   // #253 V609: the stakeSelf creation's attack suite
         ok(f.check("tick", s, List.of(), at(B, 0, 0), B));
         f.mutants("tick", s, List.of(), at(B, 0, 0), B);
         var p = new PurposeLegs(f);

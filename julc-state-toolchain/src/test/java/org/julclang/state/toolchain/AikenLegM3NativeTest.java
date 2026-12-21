@@ -104,45 +104,10 @@ class AikenLegM3NativeTest {
         // Per contract: evaluations, Aiken accepted, Aiken refused, refusals with equal whole trace lists, D12 refuse-more,
         // I8 exceptions, malformed-value evaluations.
         var tally = new TreeMap<String, int[]>();
-        var mismatches = new ArrayList<String>();
         var tests = new TreeSet<String>();
         tests.addAll(julc.keySet());
         tests.addAll(aiken.keySet());
-        for (String test : tests) {
-            var js = julc.getOrDefault(test, List.of());
-            var as = aiken.getOrDefault(test, List.of());
-            if (js.size() != as.size()) {
-                mismatches.add(test + ": the JuLC run made " + js.size() + " evaluations, the native run " + as.size());
-                continue;
-            }
-            for (int i = 0; i < js.size(); i++) {
-                var j = js.get(i);
-                var a = as.get(i);
-                String where = test + " #" + i + " " + a.get("contract") + " " + a.get("key");
-                if (!j.get("contract").equals(a.get("contract")) || !j.get("key").equals(a.get("key"))) {
-                    mismatches.add(where + ": not the same evaluation (JuLC run: " + j.get("contract") + " " + j.get("key") + ")");
-                    continue;
-                }
-                int[] t = tally.computeIfAbsent((String) a.get("contract"), k -> new int[7]);
-                t[0]++;
-                if (((String) a.get("key")).contains(" / value: ")) t[6]++;
-                boolean ja = (Boolean) j.get("accepted"), aa = (Boolean) a.get("accepted");
-                var jt = (List<String>) j.get("traces");
-                var at = (List<String>) a.get("traces");
-                t[aa ? 1 : 2]++;
-                if (aa && !ja) {
-                    mismatches.add(where + ": the Aiken build ACCEPTS what the JuLC build refuses (JuLC traces " + jt + ")");
-                } else if (!aa && ja) {
-                    if (a.get("refuseMore") != null && a.get("refuseMore").equals(j.get("refuseMore"))) t[4]++;
-                    else mismatches.add(where + ": the Aiken build refuses what the JuLC build accepts (Aiken traces " + at + ")");
-                } else if (!aa) {
-                    if (at.equals(jt)) t[3]++;
-                    else if (at.isEmpty() && a.get("untraced") != null && a.get("untraced").equals(j.get("untraced"))) t[5]++;
-                    else mismatches.add(where + ": both refuse, with different trace lists (Aiken " + at + ", JuLC " + jt + ")");
-                }
-            }
-        }
-
+        var mismatches = pair(julc, aiken, tally);
         System.out.println("[aiken native m3] build: " + (traces ? "traced (-Pjoust.traces)" : "default") + "; " + s.getTestsSucceededCount()
                 + " tests passed on the Aiken builds, " + s.getTestsFailedCount() + " failed, " + s.getTestsAbortedCount() + " aborted, "
                 + s.getTestsSkippedCount() + " skipped; " + tests.size() + " tests' evaluations paired with the JuLC run");
@@ -185,8 +150,81 @@ class AikenLegM3NativeTest {
         var kills = AikenLeg.pinnedMutantKills();
         kills.forEach((id, k) -> System.out.println("[aiken native m3] pinned M3-only mutant " + id + ": "
                 + (k.isEmpty() ? "SURVIVED" : "killed on " + k.size() + " evaluations (" + k.stream().filter(x -> x.contains("by a verdict")).count()
-                + " by a verdict), e.g. " + k.get(0))));
+                + " by a verdict) of " + new TreeSet<>(k.stream().map(x -> x.substring(0, x.indexOf(' '))).toList()) + ", e.g. " + k.get(0))));
         assertEquals(AikenLeg.PINNED_M3_MUTANTS.keySet(), kills.keySet());
         kills.forEach((id, k) -> assertFalse(k.isEmpty(), "the pinned M3-only mutant survives the stakeSelf contracts' native contexts: " + id));
+        // #253 V609: each killed by more than one evaluation (the stakeSelf creations' attack suites, on several contracts).
+        kills.forEach((id, k) -> assertTrue(k.size() > 1, "the pinned M3-only mutant is killed by one evaluation only: " + id + " " + k));
+    }
+
+    /**
+     * Pairs the two runs' records (by test; within a test by index) and returns every disagreement, tallying per contract
+     * into {@code tally} (evaluations, Aiken accepted, Aiken refused, refusals with equal whole trace lists, D12
+     * refuse-more, I8 exceptions, malformed-value evaluations). #253 C130: each side's indices in a test must be unique and
+     * contiguous from 0, and each pair must be the same vector (contract, key: the purpose and any edit, and
+     * {@link AikenLeg#vectorId}), so a record dropped, duplicated or moved is a disagreement even when the outcomes match.
+     */
+    @SuppressWarnings("unchecked")
+    static List<String> pair(Map<String, List<Map<String, Object>>> julc, Map<String, List<Map<String, Object>>> aiken, Map<String, int[]> tally) {
+        var mismatches = new ArrayList<String>();
+        var tests = new TreeSet<String>();
+        tests.addAll(julc.keySet());
+        tests.addAll(aiken.keySet());
+        for (String test : tests) {
+            var js = indexed(test, "JuLC", julc.getOrDefault(test, List.of()), mismatches);
+            var as = indexed(test, "native", aiken.getOrDefault(test, List.of()), mismatches);
+            if (js == null || as == null) continue;
+            if (js.size() != as.size()) {
+                mismatches.add(test + ": the JuLC run made " + js.size() + " evaluations, the native run " + as.size());
+                continue;
+            }
+            for (int i = 0; i < js.size(); i++) {
+                var j = js.get(i);
+                var a = as.get(i);
+                String where = test + " #" + i + " " + a.get("contract") + " " + a.get("key");
+                if (!Objects.equals(j.get("contract"), a.get("contract")) || !Objects.equals(j.get("key"), a.get("key"))
+                        || j.get("vector") == null || !Objects.equals(j.get("vector"), a.get("vector"))) {
+                    mismatches.add(where + " [" + a.get("vector") + "]: not the same evaluation (JuLC run: " + j.get("contract") + " " + j.get("key")
+                            + " [" + j.get("vector") + "])");
+                    continue;
+                }
+                int[] t = tally.computeIfAbsent((String) a.get("contract"), k -> new int[7]);
+                t[0]++;
+                if (((String) a.get("key")).contains(" / value: ")) t[6]++;
+                boolean ja = (Boolean) j.get("accepted"), aa = (Boolean) a.get("accepted");
+                var jt = (List<String>) j.get("traces");
+                var at = (List<String>) a.get("traces");
+                t[aa ? 1 : 2]++;
+                if (aa && !ja) {
+                    mismatches.add(where + ": the Aiken build ACCEPTS what the JuLC build refuses (JuLC traces " + jt + ")");
+                } else if (!aa && ja) {
+                    if (a.get("refuseMore") != null && a.get("refuseMore").equals(j.get("refuseMore"))) t[4]++;
+                    else mismatches.add(where + ": the Aiken build refuses what the JuLC build accepts (Aiken traces " + at + ")");
+                } else if (!aa) {
+                    if (at.equals(jt)) t[3]++;
+                    else if (at.isEmpty() && a.get("untraced") != null && a.get("untraced").equals(j.get("untraced"))
+                            && jt.equals(j.get("untracedJulc")) && jt.equals(a.get("untracedJulc"))) t[5]++;   // #253 C131: pinned rows
+                    else mismatches.add(where + ": both refuse, with different trace lists (Aiken " + at + ", JuLC " + jt + ")");
+                }
+            }
+        }
+        return mismatches;
+    }
+
+    /** {@code records} ordered by index, or null (with a mismatch) when the indices are not exactly 0..n-1, each once. */
+    private static List<Map<String, Object>> indexed(String test, String side, List<Map<String, Object>> records, List<String> mismatches) {
+        var byIndex = new TreeMap<Integer, Map<String, Object>>();
+        for (var r : records) {
+            int i = ((Number) r.get("index")).intValue();
+            if (byIndex.put(i, r) != null) {
+                mismatches.add(test + ": the " + side + " run recorded index " + i + " twice");
+                return null;
+            }
+        }
+        if (!byIndex.isEmpty() && (byIndex.firstKey() != 0 || byIndex.lastKey() != byIndex.size() - 1)) {
+            mismatches.add(test + ": the " + side + " run's indices are not contiguous from 0 (" + byIndex.keySet() + ")");
+            return null;
+        }
+        return new ArrayList<>(byIndex.values());
     }
 }

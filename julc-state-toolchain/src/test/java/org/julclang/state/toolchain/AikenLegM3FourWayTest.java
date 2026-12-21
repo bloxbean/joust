@@ -113,8 +113,24 @@ class AikenLegM3FourWayTest {
                     + AikenLeg.UNTRACED.stream().filter(m -> m.startsWith(c + " ")).count() + "), mismatches "
                     + AikenLeg.MISMATCHES.stream().filter(m -> m.startsWith(c + " ")).count());
         });
-        AikenLeg.LEG_UNTRANSLATED.forEach((c, l) -> System.out.println("[aiken leg m3]   " + c + ": " + l.size()
-                + " contexts the leg cannot translate (compared by the native pass only), e.g. " + l.get(0)));
+        // #253 C136: every context the leg skipped, each with its test, position, purpose and reason.
+        AikenLeg.LEG_UNTRANSLATED.forEach((c, l) -> {
+            System.out.println("[aiken leg m3]   " + c + ": " + l.size() + " contexts the leg cannot translate (compared by the native pass only):");
+            synchronized (l) {
+                l.forEach(x -> System.out.println("[aiken leg m3]     UNTRANSLATED " + c + " " + x));
+            }
+        });
+        // #253 C180: the skipped contexts are exactly the pinned ones (a lost comparison fails even with coverage left).
+        assertEquals(List.of(), AikenLeg.untranslatedProblems(AikenLeg.LEG_UNTRANSLATED, AikenLeg.EXPECTED_UNTRANSLATED),
+                "the contexts the M3 leg skipped, against the pinned list");
+        // #253 C133: the governors the leg renames approvals for are the contracts' declared ones.
+        assertEquals(Set.of(0), AikenLeg.authorizations("Steward").paramsFields(), "Steward: authorized params.gov");
+        assertEquals(List.of(), AikenLeg.authorizations("Steward").datumFields());
+        assertFalse(AikenLeg.authorizations("Keys").datumFields().isEmpty(), "Keys: an owned Seat's authorized guard");
+        assertTrue(AikenLeg.authorizations("Keys").datumFields().stream().allMatch(f -> f.field() == 3), "Keys: the Seat's guard, field 3");
+        for (String c : AikenLeg.M3) {
+            if (!Set.of("Steward", "Keys").contains(c)) assertEquals(AikenLeg.Authorizations.NONE, AikenLeg.authorizations(c), c + " declares no authorization");
+        }
         failures.forEach(f -> System.out.println("[aiken leg m3]   FAILED " + (f.length() > 1500 ? f.substring(0, 1500) + "..." : f)));
         AikenLeg.MISMATCHES.forEach(m -> System.out.println("[aiken leg m3]   MISMATCH " + m));
         AikenLeg.REFUSE_MORE.forEach(m -> System.out.println("[aiken leg m3]   REFUSE-MORE (D12, stated by the test) " + m));

@@ -23,6 +23,10 @@ class AikenLegForOtherTest {
     static final byte[] A = StateHarness.fill(28, 0xA0), B = StateHarness.fill(28, 0xB0);
     static final byte[] GOV = StateHarness.fill(28, 0x60), NOT_GOV = StateHarness.fill(28, 0x61), WRONG = StateHarness.fill(28, 0x0B);
     static final PlutusData PARAMS = PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(GOV)), PlutusData.integer(7));
+    /** #253 C133: the contract reads its governor at the params' field 0 ({@code authorized params.gov}). */
+    static final AikenLeg.Authorizations AUTH = new AikenLeg.Authorizations(java.util.Set.of(0), List.of());
+    /** An owned object's {@code authorized guard}: field 1 of a datum {@code Constr 0 [instance, guard]}. */
+    static final AikenLeg.Authorizations GUARD = new AikenLeg.Authorizations(java.util.Set.of(), List.of(new AikenLeg.DatumField(0, 2, -1, 1)));
 
     static PlutusData scriptCred(byte[] h) {
         return PlutusData.constr(1, PlutusData.bytes(h));
@@ -83,7 +87,7 @@ class AikenLegForOtherTest {
     void aWrongPolicyApproval_keepsExactlyOneWrongComponent_onBothBackends() {
         PlutusData julc = context(A, PlutusData.integer(0), List.of(new PlutusData.Pair(rewarding(GOV),
                 approvals(approval(0, WRONG, target(A), 1002)))));
-        PlutusData aiken = AikenLeg.forOther(julc, A, B, PARAMS);
+        PlutusData aiken = AikenLeg.forOther(julc, A, B, PARAMS, AUTH);
         PlutusData j = firstApproval(redeemerOf(julc, GOV)), a = firstApproval(redeemerOf(aiken, GOV));
         assertEquals(1, wrong(j, A, target(A)), "JuLC's context: only the policy is wrong");
         assertEquals(1, wrong(a, B, target(B)), "Aiken's context: only the policy is wrong");
@@ -91,7 +95,7 @@ class AikenLegForOtherTest {
         // The honest approval: both renamed; another purpose's target (not the script's) and another policy stay.
         PlutusData honest = context(A, PlutusData.integer(0), List.of(new PlutusData.Pair(rewarding(GOV),
                 approvals(approval(0, A, target(A), 1002), approval(0, A, target(NOT_GOV), 1002)))));
-        var items = ((PlutusData.ListData) ((PlutusData.ConstrData) redeemerOf(AikenLeg.forOther(honest, A, B, PARAMS), GOV)).fields().get(0)).items();
+        var items = ((PlutusData.ListData) ((PlutusData.ConstrData) redeemerOf(AikenLeg.forOther(honest, A, B, PARAMS, AUTH), GOV)).fields().get(0)).items();
         assertEquals(approval(0, B, target(B), 1002), items.get(0));
         assertEquals(approval(0, B, target(NOT_GOV), 1002), items.get(1));
     }
@@ -102,7 +106,7 @@ class AikenLegForOtherTest {
         PlutusData julc = context(A, PlutusData.integer(0), List.of(new PlutusData.Pair(rewarding(GOV),
                 new PlutusData.ConstrData(3, List.of(new PlutusData.ListData(List.of(approval(5, A, target(A), 1002, PlutusData.integer(9)))),
                         PlutusData.bytes(A))))));
-        PlutusData moved = redeemerOf(AikenLeg.forOther(julc, A, B, PARAMS), GOV);
+        PlutusData moved = redeemerOf(AikenLeg.forOther(julc, A, B, PARAMS, AUTH), GOV);
         assertEquals(new PlutusData.ConstrData(3, List.of(new PlutusData.ListData(List.of(approval(5, B, target(B), 1002, PlutusData.integer(9)))),
                 PlutusData.bytes(A))), moved, "policy and target renamed; the constructor, the action, the extra fields kept");
     }
@@ -112,10 +116,54 @@ class AikenLegForOtherTest {
     void approvalsShapedRedeemers_ofNoGovernor_stay() {
         PlutusData lookalike = approvals(approval(0, A, target(A), 1002));
         PlutusData julc = context(A, lookalike, List.of(new PlutusData.Pair(rewarding(NOT_GOV), lookalike)));
-        PlutusData aiken = AikenLeg.forOther(julc, A, B, PARAMS);
+        PlutusData aiken = AikenLeg.forOther(julc, A, B, PARAMS, AUTH);
         assertEquals(lookalike, redeemerOf(aiken, NOT_GOV), "a script not in the params or a datum is no governor");
         assertEquals(lookalike, ((PlutusData.ConstrData) aiken).fields().get(1), "the own redeemer is no governor's");
         assertEquals(lookalike, redeemerOf(aiken, B), "the own redeemer in the map, under the renamed purpose");
+        // #253 C133: a script credential of NOT_GOV in an unrelated datum (a reference input's, an input's at another
+        // address, an input's at the own address of another shape) is no governor; only a declared position is.
+        PlutusData opaque = PlutusData.constr(0, PlutusData.bytes(new byte[29]), scriptCred(NOT_GOV));
+        PlutusData opaqueOtherShape = PlutusData.constr(0, scriptCred(NOT_GOV), PlutusData.integer(1), PlutusData.integer(2));
+        PlutusData unrelated = withInputs(julc, List.of(stateInput(A, opaqueOtherShape), stateInput(WRONG, opaque)), List.of(stateInput(A, opaque)));
+        for (var auth : List.of(AUTH, GUARD)) {
+            assertEquals(lookalike, redeemerOf(AikenLeg.forOther(unrelated, A, B, PARAMS, auth), NOT_GOV),
+                    "an unrelated datum's script credential is no governor (" + auth + ")");
+        }
+        assertEquals(approvals(approval(0, B, target(B), 1002)), redeemerOf(AikenLeg.forOther(
+                withInputs(julc, List.of(stateInput(A, opaque)), List.of()), A, B, PARAMS, GUARD), NOT_GOV),
+                "the same datum spent at the own address, as the declared owned object's guard, is the governor");
+    }
+
+    /**
+     * #253 C133: the declarations resolve to positions: {@code params.gov} to the params' field, an owned type's bare field
+     * to that field in every validator datum carrying the type (here Keys' keyed Seat, at field 3 of Keyed_Seat).
+     */
+    @Test
+    void authorizations_resolveFromTheDescriptionsDeclarations() throws Exception {
+        String pkg = "org.julclang.state.examples.dsl.";
+        String json = """
+            {"x-joust": {"params": {"$ref": "#/definitions/P.Config"}, "state": {"$ref": "#/definitions/P.State"},
+              "purposes": [{"policies": {"authorizedBy": ["params.gov"]}}],
+              "actions": [{"owned": "P.Seat", "policies": {"authorizedBy": ["guard"]}}, {"policies": {"authorizedBy": []}}]},
+             "definitions": {
+              "P.Config": {"anyOf": [{"index": 0, "fields": [{"title": "pool"}, {"title": "gov"}]}]},
+              "P.State": {"anyOf": [{"index": 0, "fields": [{"title": "n"}]}]},
+              "P.Seat": {"anyOf": [{"index": 0, "fields": [{"title": "holder"}, {"title": "code"}, {"title": "note"}, {"title": "guard"}]}]},
+              "P.Keyed_Seat": {"anyOf": [{"index": 2, "fields": [{"title": "instance"}, {"title": "next"}, {"title": "linkedAt"},
+                {"title": "value", "$ref": "#/definitions/P.Seat"}]}]}}}
+            """;
+        var auth = AikenLeg.authorizations(new com.fasterxml.jackson.databind.ObjectMapper().readTree(json), pkg + "P");
+        assertEquals(java.util.Set.of(1), auth.paramsFields());
+        assertEquals(List.of(new AikenLeg.DatumField(2, 4, 3, 3)), auth.datumFields());
+    }
+
+    /** {@code context} with {@code inputs} and {@code refs} as its inputs and reference inputs. */
+    static PlutusData withInputs(PlutusData context, List<PlutusData> inputs, List<PlutusData> refs) {
+        var sc = (PlutusData.ConstrData) context;
+        var f = new ArrayList<>(((PlutusData.ConstrData) sc.fields().get(0)).fields());
+        f.set(0, new PlutusData.ListData(inputs));
+        f.set(1, new PlutusData.ListData(refs));
+        return PlutusData.constr(0, new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2));
     }
 
     /** C124: only the OutputVerifier's claims' {@code by} is renamed: a memo, another field or another script's data stays. */
@@ -130,7 +178,7 @@ class AikenLegForOtherTest {
         PlutusData memo = PlutusData.constr(0, ref);
         PlutusData julc = context(A, memo, List.of(new PlutusData.Pair(rewarding(AikenLeg.OUTPUT_VERIFIER), claims),
                 new PlutusData.Pair(rewarding(NOT_GOV), memo)));
-        PlutusData aiken = AikenLeg.forOther(julc, A, B, PARAMS);
+        PlutusData aiken = AikenLeg.forOther(julc, A, B, PARAMS, AUTH);
         PlutusData to = AikenLeg.rewardRef(B);
         assertEquals(PlutusData.constr(0,
                 new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.integer(1), to))),
@@ -154,9 +202,11 @@ class AikenLegForOtherTest {
                 PlutusData.constr(2, PlutusData.constr(0, PlutusData.bytes(new byte[29]), scriptCred(NOT_GOV))), PlutusData.constr(1));
         f.set(0, new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(new byte[32]), PlutusData.integer(0)), txOut))));
         PlutusData withDatum = PlutusData.constr(0, new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2));
-        assertEquals(approvals(approval(0, B, target(B), 1)), redeemerOf(AikenLeg.forOther(withDatum, A, B, null), NOT_GOV));
-        assertEquals(approvals(approval(0, A, target(A), 1)), redeemerOf(AikenLeg.forOther(julc, A, B, null), NOT_GOV),
+        assertEquals(approvals(approval(0, B, target(B), 1)), redeemerOf(AikenLeg.forOther(withDatum, A, B, null, GUARD), NOT_GOV));
+        assertEquals(approvals(approval(0, A, target(A), 1)), redeemerOf(AikenLeg.forOther(julc, A, B, null, GUARD), NOT_GOV),
                 "without the datum (and no params) it is no governor");
+        assertEquals(approvals(approval(0, A, target(A), 1)), redeemerOf(AikenLeg.forOther(withDatum, A, B, null, AikenLeg.Authorizations.NONE), NOT_GOV),
+                "#253 C133: a contract that declares no datum authorization reads no governor from the datum");
     }
 
     static PlutusData stateInput(byte[] script, PlutusData state) {

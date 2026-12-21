@@ -182,7 +182,11 @@ def aikenLegM3Common = { Test t ->
     t.systemProperty 'joust.aiken.leg.records', aikenLegM3Records.get().asFile.absolutePath
     // The kept Aiken project of examples:dsl-aiken-m3's build (the pinned M3-only mutants are built into a copy of it).
     t.systemProperty 'joust.aiken.m3work', project(':examples:dsl-aiken-m3').layout.buildDirectory.dir('aiken').get().asFile.absolutePath
+    // #253 V608: the pinned M3-only mutants' one list (examples:dsl-aiken's AikenMutationTest reads it too).
+    t.systemProperty 'joust.aiken.m3pins', project(':examples:dsl-aiken').file('src/test/resources/pinned-m3-only-mutants.tsv').absolutePath
+    t.inputs.file(project(':examples:dsl-aiken').file('src/test/resources/pinned-m3-only-mutants.tsv')).withPropertyName('m3pins')
     if (project.hasProperty('joust.aiken.leg.dump')) t.systemProperty 'joust.aiken.leg.dump', project.property('joust.aiken.leg.dump').toString()
+    if (project.hasProperty('joust.aiken.leg.vectorDump')) t.systemProperty 'joust.aiken.leg.vectorDump', project.property('joust.aiken.leg.vectorDump').toString()
     t.inputs.dir(aikenM3Classes).withPropertyName('aikenM3Classes').withPathSensitivity(PathSensitivity.RELATIVE)
     fourWayInputs(t)
     t.dependsOn ':examples:dsl-aiken-m3:classes'

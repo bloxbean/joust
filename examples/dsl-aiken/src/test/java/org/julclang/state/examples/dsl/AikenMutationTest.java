@@ -253,6 +253,10 @@ class AikenMutationTest {
 
         // Each mutant is built (one compiler process per temporary project) and then run (its scenarios, on the thread that
         // built it: AikenLegs.MUTANT is per thread), PARALLEL at a time; the results are read in the mutants' order.
+        // #253 C135: the unmutated scripts, against which a pinned M3-only mutant's build is compared (a mutant that changes
+        // an M1 contract's compiled script is reached by it, whatever the call graph says).
+        Map<String, String> baselineScripts = M3_ONLY_SEEN.isEmpty() ? Map.of()
+                : build(cc, new Mutant(Kind.SUPPORT, "baseline", "lib/joust/instance.ak", null, List.copyOf(contracts), null, Map.of()));
         var pool = Executors.newFixedThreadPool(PARALLEL);
         var results = new ArrayList<Future<Object[]>>();   // {by (or null), broken notes, order notes}, or a build failure
         PrintStream out = System.out;
@@ -270,6 +274,11 @@ class AikenMutationTest {
                         }
                     } catch (Exception e) {   // did not compile: a stillborn mutant, never run
                         return new Object[]{STILLBORN, String.valueOf(e.getMessage()).lines().findFirst().orElse("")};
+                    }
+                    if (M3_ONLY.containsKey(m.id())) {
+                        var changed = new ArrayList<String>();
+                        for (var e : scripts.entrySet()) if (!e.getValue().equals(baselineScripts.get(e.getKey()))) changed.add(e.getKey());
+                        if (!changed.isEmpty()) M3_ONLY_REACHED.merge(m.id(), "changes the compiled script of " + changed, (x, y) -> x + "; " + y);
                     }
                     var broken = new ArrayList<String>();
                     var notes = new ArrayList<String>();
@@ -354,12 +363,16 @@ class AikenMutationTest {
                             + " by " + failed : o);
                 }
             }
+            // #253 C137: survivors are equivalent (D10's list, with its explanation), deferred (a pinned M3-only mutant no M1
+            // contract reaches, killed by aikenLegM3NativeTest), or unexplained (a failure).
+            var equivalentSurvivors = survivors.stream().filter(s -> equivalent(s) != null).toList();
+            var deferred = survivors.stream().filter(s -> equivalent(s) == null && pinnedM3Only(s)).toList();
             var unexplained = survivors.stream().filter(s -> equivalent(s) == null && !pinnedM3Only(s)).toList();
             M3_ONLY.forEach((id, why) -> System.out.println("[aiken mutants] pinned M3-only mutant (" + why + "): " + id + ": "
-                    + (!M3_ONLY_SEEN.contains(id) ? "NOT GENERATED" : M3_ONLY_REACHED.contains(id) ? "REACHED BY M1" : "unreached by M1")
-                    + ", " + (survivors.contains(id) ? "survived" : "killed")));
+                    + (!M3_ONLY_SEEN.contains(id) ? "NOT GENERATED" : M3_ONLY_REACHED.containsKey(id) ? "REACHED BY M1 (" + M3_ONLY_REACHED.get(id) + ")"
+                    : "unreached by M1 (no call from any module, no M1 script changed)") + ", " + (survivors.contains(id) ? "survived" : "killed")));
             assertEquals(M3_ONLY.keySet(), M3_ONLY_SEEN, "the pinned M3-only mutants are generated (stale pin otherwise)");
-            assertEquals(List.of(), M3_ONLY_REACHED.stream().filter(survivors::contains).toList(),
+            assertEquals(List.of(), M3_ONLY_REACHED.keySet().stream().filter(survivors::contains).toList(),
                     "pinned M3-only mutants that an M1 contract reaches and that still survive");
             System.out.println("[aiken mutants] D10: " + verdictKilled.size() + " killed by a verdict, " + traceKilled.size()
                     + " by a trace class alone (I8), " + boundaryKilled.size() + " by a support-library unit test alone (F21 boundary); "
@@ -374,8 +387,8 @@ class AikenMutationTest {
             d10report.forEach(x -> System.out.println("[aiken mutants]   kind " + x));
             d10.forEach(x -> System.out.println("[aiken mutants]   D10 PROBLEM: " + x));
             System.out.println("[aiken mutants] " + (mutants.size() - groupVerdicts.size()) + " mutants, " + killed + " killed, " + survivors.size() + " survived ("
-                    + (survivors.size() - unexplained.size()) + " equivalent), " + stillborn.size() + " did not compile, " + broken.size()
-                    + " broken runs");
+                    + equivalentSurvivors.size() + " equivalent, " + deferred.size() + " deferred to aikenLegM3NativeTest as pinned M3-only, "
+                    + unexplained.size() + " unexplained), " + stillborn.size() + " did not compile, " + broken.size() + " broken runs");
             System.out.println("[aiken mutants] " + ORDER_NOTED.size() + " killed mutants also met out-of-order contexts that they evaluate"
                     + " otherwise as built (the mutant's own difference, on contexts no ledger admits; the kill is on the ordered context)");
             ORDER_NOTED.forEach(n -> System.out.println("[aiken mutants]   order: " + n));
@@ -384,7 +397,8 @@ class AikenMutationTest {
             survivors.forEach(s -> {
                 String why = equivalent(s);
                 System.out.println("[aiken mutants]   SURVIVED: " + s + (texts.get(s) == null ? "" : " [" + texts.get(s) + "]")
-                        + (why != null ? " (equivalent: " + why + ")" : ""));
+                        + (why != null ? " (equivalent: " + why + ")" : pinnedM3Only(s) ? " (deferred: pinned M3-only, " + M3_ONLY.get(s) + ")"
+                        : " (UNEXPLAINED)"));
             });
             stillborn.forEach(s -> System.out.println("[aiken mutants]   did not compile: " + s));
             broken.forEach(s -> System.out.println("[aiken mutants]   BROKEN RUN: " + s));
@@ -455,6 +469,50 @@ class AikenMutationTest {
      * #234 review D1, C7: the support-library mutants are the checks inside the functions (Fable's single-conjunct list,
      * among them), and the time predicates are among them.
      */
+    /**
+     * #253 C135: a pinned mutant's function is reached through calls in other support modules too: effects.ak's caller of
+     * {@code instance.is_state_address_of} reaches it, and so does a function calling that caller (unqualified, in its own
+     * module); a function of the same name in another module, or a call to a similarly named function, does not.
+     */
+    @Test
+    void reachingAcross_followsCallsThroughOtherModules() {
+        var modules = new TreeMap<String, String>();
+        modules.put("instance", """
+                pub fn is_state_address_of(address, policy, staked) {
+                  if staked { is_staked_state_address(address, policy) } else { is_state_address(address, policy) }
+                }
+
+                pub fn is_staked_state_address(address, policy) {
+                  True
+                }
+
+                pub fn is_state_address(address, policy) {
+                  True
+                }
+                """);
+        modules.put("effects", """
+                fn find_by(inputs, by, policy, staked) {
+                  if !found && instance.is_state_address_of(i.output.address, policy, staked) { True } else { False }
+                }
+
+                pub fn sends_ok(inputs, by, policy) {
+                  find_by(inputs, by, policy, False)
+                }
+
+                pub fn unrelated(x) {
+                  instance.is_state_address_of_none(x) && is_state_address_of(x)
+                }
+                """);
+        var reached = reachingAcross(modules, "instance", "is_staked_state_address");
+        assertEquals(java.util.Set.of("instance.is_staked_state_address", "instance.is_state_address_of", "effects.find_by", "effects.sends_ok"),
+                reached, "the indirect callers, across modules");
+        String validator = "validator v { spend(d, r, o, tx) { effects.sends_ok(tx.inputs, by, policy) } }";
+        assertTrue(reached.stream().anyMatch(q -> validator.contains(q + "(")), "a validator calling effects.sends_ok reaches the mutant");
+        assertFalse(reached.contains("effects.unrelated"), "a similarly named call, or an unqualified call to another module's function");
+        // The old, same-module reachability misses the indirect caller: the reason for C135.
+        assertFalse(reaching(modules.get("instance"), "is_staked_state_address").contains("sends_ok"));
+    }
+
     @Test
     void supportMutants_areTheChecksInsideTheFunctions() {
         var ids = new java.util.TreeSet<String>();
@@ -729,6 +787,7 @@ class AikenMutationTest {
         // Support-library checks, inside each check function (#234 review D1, C7).
         var transitions = new LinkedHashMap<String, String>();
         for (String c : contracts) transitions.put(c, read(PROJECT.resolve(transitionsFile(c))));
+        var libModules = libModules(PROJECT);
         for (String module : SUPPORT_MODULES) {
             String file = "lib/joust/" + module + ".ak";
             String text = read(PROJECT.resolve(file));
@@ -752,12 +811,16 @@ class AikenMutationTest {
                     continue;
                 }
                 if (M3_ONLY.containsKey(sm.id())) {
-                    // A pinned M3-only mutant: recorded whether an M1 contract reaches its function (it is still run).
+                    // A pinned M3-only mutant: recorded whether an M1 contract reaches its function (it is still run). #253
+                    // C135: through calls in any support module (effects.ak's is_state_address_of call, say), by every
+                    // contract; and, after the build, whether the mutant changes an M1 contract's compiled script at all.
                     M3_ONLY_SEEN.add(sm.id());
-                    var reaching = reaching(text, sm.fn());
-                    if (users.stream().anyMatch(c -> reaching.stream().anyMatch(fn -> names(validators.get(c), transitions.get(c), module, fn)))) {
-                        M3_ONLY_REACHED.add(sm.id());
-                    }
+                    var reaching = reachingAcross(libModules, module, sm.fn());
+                    var reachedBy = contracts.stream().filter(c -> reaching.stream().anyMatch(q -> validators.get(c).contains(q + "(")
+                            || transitions.get(c).contains(q + "("))).toList();
+                    if (!reachedBy.isEmpty()) M3_ONLY_REACHED.put(sm.id(), "called by " + reachedBy);
+                    out.add(new Mutant(Kind.SUPPORT, sm.id(), file, sm.source(), List.copyOf(contracts), null));
+                    continue;
                 }
                 // A contract naming the function is tried first.
                 var order = new ArrayList<>(users);
@@ -797,29 +860,87 @@ class AikenMutationTest {
     static final List<String> ORDER_NOTED = new ArrayList<>();
 
     /**
-     * #253: support mutants in functions only M3 stakeSelf contracts reach (ADR-0010 I36), pinned by exact id. A survivor here
-     * is not a failure while no M1 contract reaches its function; any other survivor still fails, and so does one of these
-     * once an M1 contract reaches it. Each is killed on the stakeSelf contracts' native contexts by julc-state-toolchain's
-     * aikenLegM3NativeTest (AikenLeg.PINNED_M3_MUTANTS, the same ids). The pin goes when the M3 mutation runs land (#245).
+     * #253: support mutants in functions only M3 contracts reach (three only stakeSelf ones, ADR-0010 I36; the fourth, M3
+     * contracts staked or not), pinned by exact id with a reason (V608: the shared list). A survivor here is not a failure
+     * while no M1 contract reaches its function (C135: by a call through any support module, or by a changed compiled script);
+     * any other survivor still fails, and so does one of these once an M1 contract reaches it. Each is killed on the M3
+     * native contexts by julc-state-toolchain's aikenLegM3NativeTest (AikenLeg.PINNED_M3_MUTANTS, checked against the same
+     * list). The pin goes when the M3 mutation runs land (#245).
      */
     static final Map<String, String> M3_ONLY = pinned();
 
+    /**
+     * #253 V608: the pinned M3-only mutants' one list ({@code examples/dsl-aiken/src/test/resources/pinned-m3-only-mutants.tsv}:
+     * id, tab, reason), which julc-state-toolchain's AikenLeg reads too.
+     */
     private static Map<String, String> pinned() {
-        var m = new LinkedHashMap<String, String>();
-        String why = "reached only by M3 stakeSelf contracts";
-        m.put("instance.is_staked_state_address: ledger.credential_is_script(credential)", why);
-        m.put("instance.is_staked_state_address: ledger.credential_hash(credential) == policy", why);
-        m.put("instance.is_staked_state_address: stake == self_stake", why);
-        m.put("instance.is_state_address_of: if staked { is_staked_state_address(address, policy) } else { is_state_address(address, policy) }", why);
-        return java.util.Collections.unmodifiableMap(m);
+        return readPins(ROOT.resolve("examples/dsl-aiken/src/test/resources/pinned-m3-only-mutants.tsv"));
+    }
+
+    static Map<String, String> readPins(Path file) {
+        try {
+            var m = new LinkedHashMap<String, String>();
+            for (String line : Files.readAllLines(file)) {
+                if (line.isBlank() || line.startsWith("#")) continue;
+                String[] f = line.split("\t", -1);
+                if (f.length != 2 || m.put(f[0], f[1]) != null) throw new IllegalStateException(file + ": not <id><TAB><reason> once: " + line);
+            }
+            return java.util.Collections.unmodifiableMap(m);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     static final java.util.Set<String> M3_ONLY_SEEN = new java.util.TreeSet<>();
-    static final java.util.Set<String> M3_ONLY_REACHED = new java.util.TreeSet<>();
+    /** The pinned mutants an M1 contract reaches: by a call (any module), or by a changed compiled script (#253 C135). */
+    static final Map<String, String> M3_ONLY_REACHED = new java.util.concurrent.ConcurrentSkipListMap<>();
 
     /** A survivor that is a pinned M3-only mutant no M1 contract reaches. */
     static boolean pinnedM3Only(String id) {
-        return M3_ONLY.containsKey(id) && M3_ONLY_SEEN.contains(id) && !M3_ONLY_REACHED.contains(id);
+        return M3_ONLY.containsKey(id) && M3_ONLY_SEEN.contains(id) && !M3_ONLY_REACHED.containsKey(id);
+    }
+
+    /** The support modules' texts ({@code lib/joust/<module>.ak}), by module name. */
+    static Map<String, String> libModules(Path project) {
+        try (Stream<Path> s = Files.list(project.resolve("lib/joust"))) {
+            var out = new TreeMap<String, String>();
+            for (Path f : s.filter(x -> x.toString().endsWith(".ak")).toList()) out.put(f.getFileName().toString().replace(".ak", ""), read(f));
+            return out;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * #253 C135: the functions ({@code module.fn}) of any support module that reach {@code module.fn} (itself included),
+     * through calls inside a module (unqualified) and across modules ({@code other.fn(}, as the support modules call each
+     * other: effects.ak's {@code instance.is_state_address_of(...)}).
+     */
+    static java.util.Set<String> reachingAcross(Map<String, String> modules, String module, String fn) {
+        var bodies = new LinkedHashMap<String, Map<String, String>>();
+        modules.forEach((m, text) -> bodies.put(m, functionBodies(text)));
+        var out = new java.util.LinkedHashSet<String>(List.of(module + "." + fn));
+        boolean grew = true;
+        while (grew) {
+            grew = false;
+            for (var mod : bodies.entrySet()) {
+                for (var e : mod.getValue().entrySet()) {
+                    String q = mod.getKey() + "." + e.getKey();
+                    if (out.contains(q)) continue;
+                    String body = e.getValue().substring(e.getValue().indexOf('(') + 1);
+                    boolean calls = out.stream().anyMatch(f -> {
+                        String m = f.substring(0, f.indexOf('.')), name = f.substring(f.indexOf('.') + 1);
+                        return Pattern.compile("(?<![\\w.])" + Pattern.quote(f) + "\\(").matcher(body).find()
+                                || m.equals(mod.getKey()) && Pattern.compile("(?<![\\w.])" + Pattern.quote(name) + "\\(").matcher(body).find();
+                    });
+                    if (calls) {
+                        out.add(q);
+                        grew = true;
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     /** Adapter mutants in functions no M1 contract calls (listed, not run). */
@@ -837,6 +958,25 @@ class AikenMutationTest {
 
     /** The functions of a module's text that reach {@code fn} (itself included), through calls inside the module. */
     static java.util.Set<String> reaching(String text, String fn) {
+        var bodies = functionBodies(text);
+        var out = new java.util.LinkedHashSet<String>(List.of(fn));
+        boolean grew = true;
+        while (grew) {
+            grew = false;
+            for (var e : bodies.entrySet()) {
+                if (out.contains(e.getKey())) continue;
+                String body = e.getValue().substring(e.getValue().indexOf('(') + 1);
+                if (out.stream().anyMatch(f -> Pattern.compile("(?<![\\w.])" + Pattern.quote(f) + "\\(").matcher(body).find())) {
+                    out.add(e.getKey());
+                    grew = true;
+                }
+            }
+        }
+        return out;
+    }
+
+    /** A module's functions' code by name (tests and comments left out). */
+    static Map<String, String> functionBodies(String text) {
         var bodies = new LinkedHashMap<String, String>();
         Matcher d = Pattern.compile("(?m)^(?:pub )?fn (\\w+)\\(").matcher(text);
         var starts = new ArrayList<int[]>();
@@ -854,20 +994,7 @@ class AikenMutationTest {
                     .filter(l -> !l.strip().startsWith("//")).collect(java.util.stream.Collectors.joining("\n"));
             bodies.put(names.get(i), code);
         }
-        var out = new java.util.LinkedHashSet<String>(List.of(fn));
-        boolean grew = true;
-        while (grew) {
-            grew = false;
-            for (var e : bodies.entrySet()) {
-                if (out.contains(e.getKey())) continue;
-                String body = e.getValue().substring(e.getValue().indexOf('(') + 1);
-                if (out.stream().anyMatch(f -> Pattern.compile("(?<![\\w.])" + Pattern.quote(f) + "\\(").matcher(body).find())) {
-                    out.add(e.getKey());
-                    grew = true;
-                }
-            }
-        }
-        return out;
+        return bodies;
     }
 
     static boolean names(String validator, String transitions, String module, String fn) {

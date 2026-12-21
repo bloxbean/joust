@@ -310,10 +310,40 @@ class JscV2M3cAttackTest {
         more.add(PlutusData.integer(0));
         bad.put("a field more", new PlutusData.ConstrData(0, more));
         bad.put("constructor 1", new PlutusData.ConstrData(1, fs));
-        // ADR-0026 D12's I8 exception (crossed cases of class 2, a migrate's prior state): JuLC refuses with an adopt key in
-        // the traced build, Aiken's typed decode first, untraced (M3c leg).
-        for (var e : bad.entrySet()) refused(AikenLeg.untracedRefusal("D12 I8 crossed class 2: a migrate's prior state (TallyV1, " + e.getKey() + ")",
-                () -> h2.evaluate(tallyAdoption(h1, h2, old, e.getValue()))), "TallyV2 adopts an old state with " + e.getKey());
+        // ADR-0026 D12's I8 exception (crossed cases of class 2, a migrate's prior state), #253 C131: pinned by build and
+        // vector with JuLC's exact trace list (as AikenEmittedMigrateTest's crossed rows): in the traced build JuLC refuses
+        // these five with an adopt key, Aiken's typed decode first, untraced. Every other row, in either build, refuses with
+        // equal trace lists on both (the leg and the native pass fail otherwise), e.g. the 29-byte admin's ["#old:mint2.1"].
+        var crossedRows = Map.of(
+                "traced|the note an Option of tag 2", List.of("adopt: datumOk"),
+                "traced|live a Bool of tag 2", List.of("adopt: datumOk"),
+                "traced|a field short", List.of("adopt: shapeOk"),
+                "traced|a field more", List.of("adopt: shapeOk"),
+                "traced|constructor 1", List.of("adopt: shapeOk"));
+        var sameOnBoth = Map.of(
+                "the tags out of canonical order", List.of("#old:mint2.1"), "a tag twice", List.of("#old:mint2.1"),
+                "a tag key of 65 bytes", List.of("#old:mint2.1"), "a voter of 27 bytes", List.of("#old:mint2.1"),
+                "an admin of 29 bytes", List.of("#old:mint2.1"));
+        String build = AikenLeg.M3_TRACES ? "traced" : "default";
+        var crossedSeen = new java.util.TreeSet<String>();
+        for (var e : bad.entrySet()) {
+            String what = "TallyV2 adopts an old state with " + e.getKey();
+            var julcKey = crossedRows.get(build + "|" + e.getKey());
+            StateHarness.Verdict v = julcKey == null ? h2.evaluate(tallyAdoption(h1, h2, old, e.getValue()))
+                    : AikenLeg.untracedRefusal("D12 I8 crossed class 2: a migrate's prior state (TallyV1, " + e.getKey() + ")", julcKey,
+                            () -> h2.evaluate(tallyAdoption(h1, h2, old, e.getValue())));
+            refused(v, what);
+            if (!AikenLeg.onM3()) continue;
+            List<String> traces = AikenLeg.traces(v.results().get("MINT"));
+            if (julcKey != null) {
+                // The verdict is the JuLC build's in the leg's run and the Aiken build's in the native pass.
+                assertEquals(AikenLeg.NATIVE ? List.of() : julcKey, traces, "the pinned crossed row (" + build + "): " + what);
+                crossedSeen.add(build + "|" + e.getKey());
+            } else if (sameOnBoth.containsKey(e.getKey())) {
+                assertEquals(sameOnBoth.get(e.getKey()), traces, "the same trace list on both (" + build + "): " + what);
+            }
+        }
+        if (AikenLeg.onM3() && AikenLeg.M3_TRACES) assertEquals(new java.util.TreeSet<>(crossedRows.keySet()), crossedSeen, "every pinned crossed row met");
         // Stated (review F3, semantics §4): the sum types' other malformations are taken as the previous version wrote them,
         // as a read state's are. The previous version is a .jsc contract (init migrate imports one), whose validator checks
         // every output datum against its typed state, so an instance holding its token never has one of these. The outcomes,
@@ -512,5 +542,49 @@ class JscV2M3cAttackTest {
             else accepted(v, "CounterV1 migrating into CounterV2");
         }
         System.out.println("[M3c attacks] A43: a migration into the old version's own policy refused (the honest one accepted)");
+    }
+
+    /**
+     * #253 C134: A43's own-successor context, translated for another script: the successor pin is renamed in the spent
+     * input's datum and in the spending script info's copy of it alike (matched by the input reference); a script info
+     * whose datum is not the spent input's and names the script at the pin is refused, never half-translated.
+     */
+    @Test
+    void theA43Context_renamesThePinInTheInputAndTheScriptInfoAlike() {
+        var h1 = StateHarness.of(CounterV1Client.SPEC);   // JuLC's build, observed directly (not the leg)
+        var contexts = new ArrayList<PlutusData>();
+        h1.observer((key, context, result) -> { if (key.startsWith("SPEND")) contexts.add(context); });
+        byte[] p = h1.policy(), other = StateHarness.fill(28, 0x5C);
+        var s = new CounterV1.State(ADMIN, p, BigInteger.valueOf(41));
+        var live = h1.live(s, ADA.multiply(BigInteger.TEN));
+        Ctx c = h1.ctx(ADMIN, BigInteger.ZERO, live.lovelace());
+        JulcList<Payout> none = JulcList.empty();
+        var tx = h1.destroy(live, new CounterV1Validator.Upgrade(c), new CounterV1Validator.BurnInstance(), none, ADMIN, c);
+        tx.outputs.add(new TxOut(h1.stateAddress(), Value.lovelace(live.lovelace()).merge(token(p, successorId(), 1)),
+                new OutputDatum.OutputDatumInline(StateHarness.data(new CounterV1.State(ADMIN, new byte[0], BigInteger.valueOf(41)))), Optional.empty()));
+        tx.mint = tx.mint.merge(token(p, successorId(), 1));
+        refused(h1.evaluate(tx), "CounterV1 migrating into its own policy");
+        assertEquals(1, contexts.size());
+        PlutusData julc = org.julclang.state.testkit.ScriptContexts.ledgerOrdered(contexts.get(0));
+        Map<String, Integer> pins = Map.of(HexFormat.of().formatHex(p), 1);   // CounterV1's state: admin, successor, n
+        var julcInfo = (PlutusData.ConstrData) ((PlutusData.ConstrData) julc).fields().get(0);
+        var moved = (PlutusData.ConstrData) org.julclang.state.testkit.ScriptContexts.retarget(julc, p, other);
+        var fs = new ArrayList<>(((PlutusData.ConstrData) moved.fields().get(0)).fields());
+        AikenLeg.successorPins(julcInfo.fields(), fs, p, other, pins);
+        PlutusData info = AikenLeg.spendingDatumPins(julcInfo.fields().get(0), fs.get(0), moved.fields().get(2), p, pins);
+        PlutusData spentDatum = null;
+        var ref = ((PlutusData.ConstrData) info).fields().get(0);
+        for (PlutusData in : ((PlutusData.ListData) fs.get(0)).items()) {
+            var i = (PlutusData.ConstrData) in;
+            if (i.fields().get(0).equals(ref)) spentDatum = ((PlutusData.ConstrData) ((PlutusData.ConstrData) i.fields().get(1)).fields().get(2)).fields().get(0);
+        }
+        PlutusData renamed = StateHarness.data(new CounterV1.State(ADMIN, other, BigInteger.valueOf(41)));
+        assertEquals(renamed, spentDatum, "the spent input's datum names the other script as its successor");
+        assertEquals(new PlutusData.ConstrData(1, List.of(ref, PlutusData.constr(0, renamed))), info, "the script info's copy too");
+        // A script info whose datum is not the spent input's, naming the script at the pin: refused.
+        PlutusData forged = new PlutusData.ConstrData(1, List.of(ref, PlutusData.constr(0,
+                StateHarness.data(new CounterV1.State(ADMIN, p, BigInteger.valueOf(42))))));
+        assertThrows(IllegalArgumentException.class, () -> AikenLeg.spendingDatumPins(julcInfo.fields().get(0), fs.get(0), forged, p, pins));
+        System.out.println("[M3c attacks] C134: A43's pin renamed in the spent input and the script info alike; a forged copy refused");
     }
 }
