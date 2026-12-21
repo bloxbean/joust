@@ -1,0 +1,880 @@
+package org.julclang.state.examples.dsl;
+
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * ADR-0026 D10 rule 9 (r6, the static reader allow-list). Every call of a stdlib module that can read transaction data
+ * ({@code aiken/collection/list}, {@code pairs}, {@code dict}, and the {@code cardano/*} modules), and every comparison
+ * with {@code []}, in the support library ({@code lib/joust/*.ak}, tests left out) and in the generated modules
+ * (validators and transitions) of the kept project, must be on {@link #ALLOW}, each entry with its reason. An entry for
+ * a known early-exit or ordered reader ({@code list.any/all/find/has/count/at/is_empty}, {@code pairs.get_first/has_key},
+ * {@code transaction.find_input}, {@code assets.tokens/quantity_of/lovelace_of/policies}, {@code dict.*}) and for a
+ * comparison with {@code []} must cite the JuLC line that reads the same way ({@code <File>.java:<line>}), or say that
+ * what it reads is not transaction data. An entry that matches nothing fails (stale).
+ *
+ * <p>Keys: {@code <file>|<function>|<module.call>} for the support library ({@code <file>} relative to the project);
+ * {@code validators|*|<call>} and {@code transitions|*|<call>} for the generated modules (any contract, any function).
+ * A comparison is {@code <file>|<function>|[]:<the compared expression>}.
+ */
+class AikenReaderAllowListTest {
+
+    static final Pattern EARLY = Pattern.compile("aiken/collection/list\\.(any|all|find|has|count|at|is_empty)|aiken/collection/pairs\\.(get_first|has_key)"
+            + "|cardano/transaction\\.find_input|cardano/assets\\.(tokens|quantity_of|lovelace_of|policies)|aiken/collection/dict\\..*|\\[\\]:.*");
+    static final Pattern CITATION = Pattern.compile("\\w+\\.java:\\d+|not transaction data");
+
+    static final String VG = "ValidatorGenerator.java:";
+    static final String JE = "JavaEmitter.java:";
+    static final String JSC = "not transaction data: a transition reads its state, arguments, params and Ctx (the .jsc semantics' values), never"
+            + " the transaction; ";
+
+    static final String FIXTURE = "not transaction data: a private test fixture, called only by its module's tests: ";
+
+    static final Map<String, String> ALLOW = new LinkedHashMap<>();
+
+    static void allow(String key, String why) {
+        assertNull(ALLOW.put(key, why), "twice: " + key);
+    }
+
+    static {
+        // context.ak
+        allow("lib/joust/context.ak|signed_by|aiken/collection/list.foldl", "ContextsLib.java:109 (julc-stdlib) signedBy reads every signatory; a fold");
+        // instance.ak
+        allow("lib/joust/instance.ak|only_burns|aiken/collection/list.foldl", VG + "2395 onlyBurns reads every token of the policy");
+        allow("lib/joust/instance.ak|only_burns|[]:tokens != [] && all_burn", VG + "2395 a decoded token list tested for emptiness and folded"
+                + " (all_burn) by the same code: its decode cannot be dropped (D12)");
+        allow("lib/joust/instance.ak|seed_consumed|aiken/collection/list.foldl", VG + "2368 seedConsumed reads every input");
+        allow("lib/joust/instance.ak|unique_output_with|aiken/collection/list.filter", VG + "2437 uniqueOutputWith reads every output's value");
+        // The scanner resolves `address.x` to the module alias `address` (cardano/address) and fails closed: here the
+        // parameter `address` shadows it, and the reference is a field of the Address argument, not a module function.
+        allow("lib/joust/instance.ak|is_script_address|cardano/address.payment_credential", "not transaction data: a field of the Address"
+                + " argument (the parameter `address` shadows the module alias; cardano/address has no such function)");
+        allow("lib/joust/instance.ak|has_no_stake_credential|cardano/address.stake_credential", "not transaction data: a field of the Address"
+                + " argument (the parameter `address` shadows the module alias; cardano/address has no such function)");
+        // payout.ak
+        allow("lib/joust/payout.ak|paid|aiken/collection/list.foldl", VG + "2555 payoutsTagged reads every payout and every output");
+        allow("lib/joust/payout.ak|total|aiken/collection/list.foldl", "not transaction data: the transition's payouts");
+        // Private test fixtures (#234 final pass D54: the scan reads every declaration but the tests): not pub, defined
+        // among the module's tests, called only by them; each builds a transaction or a value and reads none.
+        allow("lib/joust/context.ak|signed|cardano/transaction.placeholder", FIXTURE + "a Transaction for the signature and interval tests");
+        allow("lib/joust/instance.ak|holding|cardano/assets.from_lovelace", FIXTURE + "the state output's value for the lifecycle tests");
+        allow("lib/joust/instance.ak|holding|cardano/assets.add", FIXTURE + "the state output's value for the lifecycle tests");
+        allow("lib/joust/instance.ak|spending|cardano/transaction.placeholder", FIXTURE + "a Transaction spending the state for the lifecycle tests");
+        allow("lib/joust/payout.ak|paying|cardano/assets.from_lovelace", FIXTURE + "a payout output for the paid tests");
+        // generated validators
+        allow("validators|*|aiken/collection/list.foldl", VG + "493 ContextsLib.findOwnInput (julc-stdlib ContextsLib.java:145): every input read, the last match kept, as the fold");
+        // generated transitions (.jsc bodies)
+        allow("transitions|*|aiken/collection/list.all", JSC + JE + "1817 all is `body && rec`, which stops at the first false, as list.all");
+        allow("transitions|*|aiken/collection/list.find", JSC + JE + "1818 find returns at the first match, as list.find");
+        allow("transitions|*|aiken/collection/list.has", JSC + JE + "2172 has stops at the first equal element");
+        allow("transitions|*|aiken/collection/list.foldl", JSC + "a fold over a .jsc list reads every element on both");
+        allow("transitions|*|aiken/collection/list.reverse", JSC + "a list built by a .jsc loop, reversed");
+        allow("transitions|*|aiken/collection/list.map", JSC + "a .jsc map reads every element on both");
+    }
+
+    @Test
+    void everyTransactionReader_isOnTheAllowList_withItsCitation() throws IOException {
+        Path project = AikenLegs.keptProject();
+        var found = new TreeMap<String, TreeSet<String>>();   // key -> where
+        var problems = new java.util.ArrayList<String>();
+        try (Stream<Path> s = Files.walk(project)) {
+            for (Path p : s.filter(x -> x.toString().endsWith(".ak") && !project.relativize(x).startsWith("build")).sorted().toList()) {
+                String rel = project.relativize(p).toString().replace('\\', '/');
+                String file = rel.startsWith("validators/") ? "validators" : rel.startsWith("lib/joust/") ? rel : "transitions";
+                scan(file, rel, Files.readString(p), found, problems);
+            }
+        }
+        found.forEach((k, where) -> {
+            String why = ALLOW.get(k);
+            if (why == null) problems.add("not on the allow-list: " + k + " (" + where + ")");
+        });
+        ALLOW.forEach((k, why) -> {
+            if (!found.containsKey(k)) problems.add("stale allow-list entry: " + k);
+            String call = k.substring(k.lastIndexOf('|') + 1);
+            if (EARLY.matcher(call).matches() && !CITATION.matcher(why).find()) {
+                problems.add("an early-exit or ordered reader without a JuLC citation: " + k);
+            }
+        });
+        System.out.println("[aiken parity] rule 9: " + found.size() + " reader sites, " + ALLOW.size() + " allow-list entries, " + problems.size()
+                + " problems");
+        problems.forEach(x -> System.out.println("[aiken parity]   RULE 9: " + x));
+        assertEquals(List.of(), problems, "ADR-0026 D10 rule 9 (static reader allow-list)");
+    }
+
+    /** A token of an Aiken source: an identifier, a number, a string, or an operator or punctuation. */
+    record Tok(String text, int line, char kind) {   // kind: 'i' identifier, 'n' number, 's' string, 'p' punctuation
+        boolean is(String t) {
+            return kind != 's' && text.equals(t);
+        }
+    }
+
+    static final Pattern ITEM_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+    static final Pattern MODULE_PART = Pattern.compile("[a-z][a-z0-9_]*");
+    static final List<String> OPS = List.of("==", "!=", "|>", "->", "..", "<=", ">=", "&&", "||", "<-");
+
+    /**
+     * Aiken source as tokens (#234 final pass D54): line comments dropped, strings ({@code "…"}, {@code @"…"},
+     * {@code #"…"}) kept whole, whitespace of any kind between tokens. An unterminated string is a problem.
+     */
+    static List<Tok> tokens(String rel, String text, List<String> problems) {
+        var out = new java.util.ArrayList<Tok>();
+        int line = 1, i = 0, n = text.length();
+        while (i < n) {
+            char c = text.charAt(i);
+            if (c == '\n') { line++; i++; continue; }
+            if (Character.isWhitespace(c)) { i++; continue; }
+            if (c == '/' && i + 1 < n && text.charAt(i + 1) == '/') {
+                while (i < n && text.charAt(i) != '\n') i++;
+                continue;
+            }
+            if (c == '"' || (c == '@' || c == '#') && i + 1 < n && text.charAt(i + 1) == '"') {
+                int s = i, l = line;
+                i += c == '"' ? 1 : 2;
+                while (i < n && text.charAt(i) != '"') {
+                    if (text.charAt(i) == '\\') i++;
+                    else if (text.charAt(i) == '\n') line++;
+                    i++;
+                }
+                if (i >= n) {
+                    problems.add("rule 9: an unterminated string the scanner does not read: " + rel + ":" + l);
+                    return out;
+                }
+                i++;
+                out.add(new Tok(text.substring(s, i), l, 's'));
+                continue;
+            }
+            if (Character.isLetter(c) || c == '_') {
+                int s = i;
+                while (i < n && (Character.isLetterOrDigit(text.charAt(i)) || text.charAt(i) == '_')) i++;
+                out.add(new Tok(text.substring(s, i), line, 'i'));
+                continue;
+            }
+            if (Character.isDigit(c)) {
+                int s = i;
+                while (i < n && (Character.isLetterOrDigit(text.charAt(i)) || text.charAt(i) == '_')) i++;
+                out.add(new Tok(text.substring(s, i), line, 'n'));
+                continue;
+            }
+            String two = i + 1 < n ? text.substring(i, i + 2) : "";
+            if (OPS.contains(two)) {
+                out.add(new Tok(two, line, 'p'));
+                i += 2;
+                continue;
+            }
+            out.add(new Tok(String.valueOf(c), line, 'p'));
+            i++;
+        }
+        return out;
+    }
+
+    /**
+     * The reader sites of one Aiken file (#234 final pass D45, D54). The file is read as tokens; its top-level
+     * declarations are scanned wherever they stand (a {@code test} or {@code bench} declaration is skipped as a whole,
+     * structurally; a comment marks nothing). Imports are resolved to canonical {@code module.function} identities (a
+     * module alias, an unqualified import and its {@code as} alias, an import over several lines, any whitespace), and
+     * every reference to a reading function counts, called or not (a function passed as a value is read through it as
+     * well), as does every comparison with {@code []} in either operand order. A form the scanner does not understand (an
+     * import it cannot parse, a {@code use} inside a declaration, unbalanced brackets, an unterminated string) is a
+     * problem: the scan fails closed.
+     */
+    static void scan(String file, String rel, String text, Map<String, TreeSet<String>> found, List<String> problems) {
+        List<Tok> t = tokens(rel, text, problems);
+        String[] lines = text.split("\n", -1);
+        var modules = new LinkedHashMap<String, String>();   // module alias -> module
+        var values = new LinkedHashMap<String, String>();    // unqualified local name -> module.function
+        var skip = new java.util.BitSet(t.size());           // imports and test declarations
+        // Pass 1: the top-level structure (bracket depth), imports and test declarations.
+        int depth = 0;
+        for (int i = 0; i < t.size(); i++) {
+            Tok k = t.get(i);
+            if (k.kind() == 'p' && "{([".contains(k.text())) depth++;
+            else if (k.kind() == 'p' && "})]".contains(k.text())) {
+                if (--depth < 0) {
+                    problems.add("rule 9: an unbalanced " + k.text() + " the scanner does not read: " + rel + ":" + k.line());
+                    return;
+                }
+            } else if (k.is("use") && k.kind() == 'i') {
+                if (depth != 0) {
+                    problems.add("rule 9: a use inside a declaration the scanner does not read: " + rel + ":" + k.line());
+                    continue;
+                }
+                int j = use(rel, t, i, modules, values, problems);
+                if (j < 0) return;
+                skip.set(i, j);
+                i = j - 1;
+            } else if (depth == 0 && k.kind() == 'i' && (k.is("test") || k.is("bench")) && (i == 0 || !t.get(i - 1).is("."))) {
+                // The declaration's body: the first { outside its parentheses, to its matching }.
+                int j = i + 1, paren = 0;
+                while (j < t.size() && !(paren == 0 && t.get(j).is("{"))) {
+                    if (t.get(j).is("(") || t.get(j).is("[")) paren++;
+                    if (t.get(j).is(")") || t.get(j).is("]")) paren--;
+                    j++;
+                }
+                int d = 0;
+                for (; j < t.size(); j++) {
+                    if (t.get(j).is("{")) d++;
+                    if (t.get(j).is("}") && --d == 0) break;
+                }
+                if (j >= t.size()) {
+                    problems.add("rule 9: a test declaration without its body's closing brace: " + rel + ":" + k.line());
+                    return;
+                }
+                skip.set(i, j + 1);
+                i = j;
+            }
+        }
+        if (depth != 0) {
+            problems.add("rule 9: unbalanced brackets the scanner does not read: " + rel);
+            return;
+        }
+        // #234 D62: the names bound to the empty list (let/const name [: type] = [], or = another such name, to a fixed
+        // point), so that a comparison with one is an empty-list test too. File-wide, whatever the scope: more sites, never fewer.
+        // #234 D66, V211: a binding's right side is its whole expression (rhsEnd: across lines, through brackets, if/else and
+        // operators). A plain name whose right side holds [] or such a name anywhere else (an if value, a call) may be the
+        // empty list, so it is one too (more sites). A flat tuple of names binds element by element when its right side is a
+        // tuple literal, and binds every name otherwise (a tuple from a call or a name, as a fold's accumulator: more sites).
+        // Any other binding (a constructor, record or list pattern, a nested tuple, an expect) whose right side holds an empty
+        // list is a problem, and so is a when whose subject holds one: the scanner fails closed.
+        // Out of its reach, by construction: a when's patterns and a function's arguments (an empty list passed in).
+        var empties = new java.util.HashSet<String>();
+        var unread = new java.util.TreeSet<Integer>();
+        var unreadWhen = new java.util.TreeSet<Integer>();
+        for (boolean grew = true; grew; ) {
+            grew = false;
+            for (int i = 0; i + 1 < t.size(); i++) {
+                if (skip.get(i)) continue;
+                if (t.get(i).is("when") && t.get(i).kind() == 'i') {
+                    int d = 0, k = i + 1;
+                    for (; k < t.size() && !(d == 0 && t.get(k).is("is")); k++) {
+                        if (t.get(k).kind() == 'p' && "([{".contains(t.get(k).text())) d++;
+                        if (t.get(k).kind() == 'p' && ")]}".contains(t.get(k).text())) d--;
+                        if (d < 0) break;
+                    }
+                    if (holdsEmpty(t, i + 1, k - 1, empties)) unreadWhen.add(t.get(i).line());
+                    continue;
+                }
+                if (!(t.get(i).is("let") || t.get(i).is("const") || t.get(i).is("expect"))) continue;
+                boolean plain = !t.get(i).is("expect") && t.get(i + 1).kind() == 'i'
+                        && !(i + 2 < t.size() && (t.get(i + 2).is("(") || t.get(i + 2).is("{") || t.get(i + 2).is(".")));
+                if (!plain) {
+                    if (pattern(t, i + 1, empties, unread)) grew = true;
+                    continue;
+                }
+                int j = i + 2;
+                if (j < t.size() && t.get(j).is(":")) {
+                    int d = 0;
+                    for (j++; j < t.size() && !(d == 0 && t.get(j).is("=")); j++) {
+                        if ("([{".contains(t.get(j).text()) && t.get(j).kind() == 'p') d++;
+                        if (")]}".contains(t.get(j).text()) && t.get(j).kind() == 'p') d--;
+                    }
+                }
+                if (j + 1 >= t.size() || !t.get(j).is("=")) continue;
+                if (holdsEmpty(t, j + 1, rhsEnd(t, j + 1), empties) && empties.add(t.get(i + 1).text())) grew = true;
+            }
+        }
+        for (int line : unread) problems.add("rule 9: a binding pattern the scanner does not read, with an empty list on its right: " + rel + ":" + line);
+        for (int line : unreadWhen) problems.add("rule 9: a when the scanner does not read, with an empty list in its subject: " + rel + ":" + line);
+        // Pass 2: the references in every declaration kept.
+        String fn = "?";
+        depth = 0;
+        for (int i = 0; i < t.size(); i++) {
+            if (skip.get(i)) continue;
+            Tok k = t.get(i);
+            if (k.kind() == 'p' && "{([".contains(k.text())) depth++;
+            if (k.kind() == 'p' && "})]".contains(k.text())) depth--;
+            if (depth == 0 && k.is("fn") && i + 1 < t.size() && t.get(i + 1).kind() == 'i') fn = t.get(i + 1).text();
+            String where = rel + ":" + k.line();
+            String owner = file.startsWith("lib/joust/") ? fn : "*";
+            boolean afterDot = i > 0 && t.get(i - 1).is(".");
+            if (k.kind() == 'i' && !afterDot && i + 2 < t.size() && t.get(i + 1).is(".") && t.get(i + 2).kind() == 'i') {
+                String mod = modules.get(k.text());
+                String member = t.get(i + 2).text();
+                if (mod != null && reads(mod) && Character.isLowerCase(member.charAt(0)) || mod != null && reads(mod) && member.charAt(0) == '_') {
+                    found.computeIfAbsent(file + "|" + owner + "|" + mod + "." + member, x -> new TreeSet<>()).add(where);
+                }
+            }
+            if (k.kind() == 'i' && !afterDot && values.containsKey(k.text()) && !(i + 1 < t.size() && t.get(i + 1).is(":"))) {
+                String canonical = values.get(k.text());
+                if (reads(canonical.substring(0, canonical.lastIndexOf('.')))) {
+                    found.computeIfAbsent(file + "|" + owner + "|" + canonical, x -> new TreeSet<>()).add(where);
+                }
+            }
+            boolean cmp = k.is("==") || k.is("!=");
+            boolean emptyAfter = cmp && i + 2 < t.size() && t.get(i + 1).is("[") && t.get(i + 2).is("]")
+                    || cmp && i + 1 < t.size() && t.get(i + 1).kind() == 'i' && empties.contains(t.get(i + 1).text())
+                    && !(i + 2 < t.size() && (t.get(i + 2).is(".") || t.get(i + 2).is("(")));
+            boolean emptyBefore = cmp && i >= 2 && t.get(i - 2).is("[") && t.get(i - 1).is("]")
+                    || cmp && i >= 1 && t.get(i - 1).kind() == 'i' && empties.contains(t.get(i - 1).text()) && !(i >= 2 && t.get(i - 2).is("."));
+            // #245 C89: a tuple's element read by projection (t.1st, x.2nd) may be an empty list whatever the scanner bound:
+            // a comparison with one is a site (more sites, never fewer).
+            boolean projection = cmp && (i + 3 < t.size() && t.get(i + 1).kind() == 'i' && t.get(i + 2).is(".") && ordinal(t.get(i + 3))
+                    || i >= 2 && ordinal(t.get(i - 1)) && t.get(i - 2).is("."));
+            if (emptyAfter || emptyBefore || projection) {
+                String code = k.line() - 1 < lines.length ? lines[k.line() - 1] : "";
+                int comment = commentStart(code);
+                found.computeIfAbsent(file + "|" + owner + "|[]:" + (comment < 0 ? code : code.substring(0, comment)).strip(),
+                        x -> new TreeSet<>()).add(where);
+            }
+        }
+    }
+
+    /**
+     * #234 D66, V211: the binding pattern starting at {@code p} (after let, const or expect), up to its {@code =} at depth 0.
+     * A flat tuple of names bound to a tuple of as many expressions adds each name whose expression holds {@code []} or an
+     * empty name to {@code empties}; bound to anything else that holds one (a call, a name), it adds every name (true when
+     * one was new). Any other pattern whose right side (its whole expression) holds one records its line in {@code unread}.
+     */
+    static boolean pattern(List<Tok> t, int p, java.util.Set<String> empties, java.util.Set<Integer> unread) {
+        int eq = p, d = 0;
+        for (; eq < t.size() && !(d == 0 && t.get(eq).is("=")); eq++) {
+            if (t.get(eq).kind() == 'p' && "([{".contains(t.get(eq).text())) d++;
+            if (t.get(eq).kind() == 'p' && ")]}".contains(t.get(eq).text())) d--;
+            if (d < 0 || t.get(eq).is("let") || t.get(eq).is("const") || t.get(eq).is("expect")) return false;
+        }
+        if (eq + 1 >= t.size()) return false;
+        // The right side: its whole expression (V211: across lines).
+        int r = eq + 1, end = rhsEnd(t, r);
+        // A flat tuple of names (or _) on both sides, as many elements each.
+        var names = elements(t, p, eq - 1);
+        if (names != null && names.stream().allMatch(x -> x.size() == 1 && t.get(x.get(0)).kind() == 'i')) {
+            var values = elements(t, r, end);
+            boolean grew = false;
+            for (int k = 0; k < names.size(); k++) {
+                String name = t.get(names.get(k).get(0)).text();
+                // #245 C89: a tuple from anything but a literal (a call, a name, a fold) may hold an empty list in any
+                // element, whether or not its expression shows one: every name it binds is taken as empty (more sites).
+                boolean empty = values != null && values.size() == names.size()
+                        ? holdsEmpty(t, values.get(k).get(0), values.get(k).get(values.get(k).size() - 1), empties)
+                        : true;
+                if (empty && !name.equals("_") && empties.add(name)) grew = true;
+            }
+            return grew;
+        }
+        if (holdsEmpty(t, r, end, empties)) unread.add(t.get(r).line());
+        return false;
+    }
+
+    /** Tokens that, ending a line, continue the expression on the next one; or, starting a line, continue the one before. */
+    static final java.util.Set<String> ENDS_OPEN = java.util.Set.of("=", ",", "->", "|>", "&&", "||", "==", "!=", "<", ">", "<=", ">=",
+            "+", "-", "*", "/", "%", ".", "..", "is", "if", "else", "when", "fn", "and", "or", "expect", "trace", "!", ":");
+    static final java.util.Set<String> STARTS_ON = java.util.Set.of("|>", "&&", "||", "==", "!=", "<", ">", "<=", ">=", "+", "-", "*",
+            "/", "%", ".", "..", "else", "is", "->");
+
+    /**
+     * #234 V211: the last token of the expression starting at {@code r} (a binding's right side): through balanced brackets,
+     * and onto the next line while a line ends open (an operator, a comma, if, else, ...) or the next starts with an operator
+     * or else; it ends before a closing bracket of an enclosing expression. Reading too far only adds empties or problems.
+     */
+    static int rhsEnd(List<Tok> t, int r) {
+        int d = 0;
+        for (int k = r; k < t.size(); k++) {
+            Tok x = t.get(k);
+            if (k > r && d == 0 && x.line() != t.get(k - 1).line()) {
+                Tok prev = t.get(k - 1);
+                if (!(prev.kind() != 's' && ENDS_OPEN.contains(prev.text())) && !(x.kind() != 's' && STARTS_ON.contains(x.text()))) return k - 1;
+            }
+            if (x.kind() == 'p' && "([{".contains(x.text())) d++;
+            if (x.kind() == 'p' && ")]}".contains(x.text()) && --d < 0) return k - 1;
+        }
+        return t.size() - 1;
+    }
+
+    /** The elements of a parenthesised tuple t[from..to] (token indices per element), or null if it is not one. */
+    static List<List<Integer>> elements(List<Tok> t, int from, int to) {
+        if (to <= from || !t.get(from).is("(") || !t.get(to).is(")")) return null;
+        var out = new java.util.ArrayList<List<Integer>>();
+        var cur = new java.util.ArrayList<Integer>();
+        int d = 0;
+        for (int k = from + 1; k < to; k++) {
+            Tok x = t.get(k);
+            if (x.kind() == 'p' && "([{".contains(x.text())) d++;
+            if (x.kind() == 'p' && ")]}".contains(x.text())) d--;
+            if (d < 0) return null;
+            if (d == 0 && x.is(",")) {
+                if (cur.isEmpty()) return null;
+                out.add(cur);
+                cur = new java.util.ArrayList<>();
+            } else cur.add(k);
+        }
+        if (d != 0) return null;
+        if (!cur.isEmpty()) out.add(cur);
+        return out.size() >= 2 ? out : null;
+    }
+
+    /** A tuple projection's ordinal ({@code 1st}, {@code 2nd}, {@code 3rd}, {@code 4th}, ...). */
+    static boolean ordinal(Tok x) {
+        return x.kind() == 'n' && x.text().matches("\\d+(st|nd|rd|th)");
+    }
+
+    /** Whether t[from..to] holds {@code []} or a name bound to the empty list. */
+    static boolean holdsEmpty(List<Tok> t, int from, int to, java.util.Set<String> empties) {
+        for (int k = from; k <= to && k < t.size(); k++) {
+            if (t.get(k).is("[") && k + 1 < t.size() && t.get(k + 1).is("]")) return true;
+            if (t.get(k).kind() == 'i' && empties.contains(t.get(k).text()) && !(k > 0 && t.get(k - 1).is("."))) return true;
+        }
+        return false;
+    }
+
+    /** The column a line comment starts at in {@code line}, outside strings, or -1. */
+    static int commentStart(String line) {
+        boolean str = false;
+        for (int i = 0; i + 1 < line.length(); i++) {
+            char c = line.charAt(i);
+            if (str && c == '\\') i++;
+            else if (c == '"') str = !str;
+            else if (!str && c == '/' && line.charAt(i + 1) == '/') return i;
+        }
+        return -1;
+    }
+
+    /**
+     * One {@code use} at token {@code i}: {@code use a/b/c}, then {@code .{items}} and {@code as alias}, each optional;
+     * an item is {@code name} or {@code name as alias}, a trailing comma allowed. Returns the index after the statement,
+     * or -1 (a problem recorded) when the form is not one of these.
+     */
+    static int use(String rel, List<Tok> t, int i, Map<String, String> modules, Map<String, String> values, List<String> problems) {
+        int line = t.get(i).line(), j = i + 1;
+        var mod = new StringBuilder();
+        while (true) {
+            if (j >= t.size() || !MODULE_PART.matcher(t.get(j).text()).matches() || t.get(j).kind() != 'i') return fail(rel, line, "a module path", problems);
+            mod.append(t.get(j++).text());
+            if (j < t.size() && t.get(j).is("/")) {
+                mod.append('/');
+                j++;
+            } else break;
+        }
+        String module = mod.toString();
+        var items = new java.util.ArrayList<String[]>();
+        if (j < t.size() && t.get(j).is(".")) {
+            if (j + 1 >= t.size() || !t.get(j + 1).is("{")) return fail(rel, line, "an import list", problems);
+            j += 2;
+            while (true) {
+                if (j >= t.size()) return fail(rel, line, "an import list without its closing brace", problems);
+                if (t.get(j).is("}")) { j++; break; }
+                Tok name = t.get(j);
+                if (name.kind() != 'i' || !ITEM_NAME.matcher(name.text()).matches()) return fail(rel, line, "an imported name", problems);
+                String alias = null;
+                j++;
+                if (j < t.size() && t.get(j).is("as")) {
+                    if (j + 1 >= t.size() || t.get(j + 1).kind() != 'i') return fail(rel, line, "an imported name's alias", problems);
+                    alias = t.get(j + 1).text();
+                    j += 2;
+                }
+                items.add(new String[]{name.text(), alias});
+                if (j < t.size() && t.get(j).is(",")) j++;
+                else if (!(j < t.size() && t.get(j).is("}"))) return fail(rel, line, "a separator in an import list", problems);
+            }
+        }
+        String alias = module.substring(module.lastIndexOf('/') + 1);
+        if (j < t.size() && t.get(j).is("as")) {
+            if (j + 1 >= t.size() || t.get(j + 1).kind() != 'i' || !MODULE_PART.matcher(t.get(j + 1).text()).matches()) {
+                return fail(rel, line, "a module alias", problems);
+            }
+            alias = t.get(j + 1).text();
+            j += 2;
+        }
+        // The statement ends here: the next token starts another declaration, on a later line.
+        if (j < t.size() && t.get(j).line() == t.get(j - 1).line()) return fail(rel, line, "the end of the import", problems);
+        modules.put(alias, module);
+        for (String[] it : items) {
+            if (Character.isLowerCase(it[0].charAt(0)) || it[0].charAt(0) == '_') values.put(it[1] != null ? it[1] : it[0], module + "." + it[0]);
+        }
+        return j;
+    }
+
+    static int fail(String rel, int line, String what, List<String> problems) {
+        problems.add("rule 9: an import form the scanner does not read (" + what + "): " + rel + ":" + line);
+        return -1;
+    }
+
+    // ---- the scanner's own cases (#234 final pass D45): aliases, multiline imports, indirect references, fail closed
+
+    static Map<String, TreeSet<String>> scanned(String text, List<String> problems) {
+        var found = new TreeMap<String, TreeSet<String>>();
+        scan("lib/joust/instance.ak", "lib/joust/instance.ak", text, found, problems);
+        return found;
+    }
+
+    @Test
+    void anAliasedUnqualifiedImport_isResolvedToItsFunction() {
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                use aiken/collection/list.{any as some}
+
+                pub fn check(xs: List<Int>) -> Bool {
+                  some(xs, fn(x) { x > 0 })
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|check|aiken/collection/list.any"), found.keySet());
+    }
+
+    @Test
+    void aMultilineImport_isRead() {
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                use aiken/collection/list.{
+                  any,
+                  foldl,
+                }
+
+                pub fn check(xs: List<Int>) -> Bool {
+                  any(xs, fn(x) { x > 0 })
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|check|aiken/collection/list.any"), found.keySet());
+    }
+
+    @Test
+    void indirectReferences_andAModuleAlias_areReaderSites() {
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                use aiken/collection/list as l
+                use aiken/collection/pairs.{get_first as first}
+
+                pub fn check(xs: List<Int>, ps: Pairs<Int, Int>) -> Bool {
+                  let f = l.any
+                  apply(first, ps) && f(xs, fn(x) { x > 0 })
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|check|aiken/collection/list.any",
+                "lib/joust/instance.ak|check|aiken/collection/pairs.get_first"), found.keySet());
+    }
+
+    @Test
+    void importFormsTheScannerDoesNotRead_failClosed() {
+        for (String text : List.of("use aiken/collection/list.{any as}\n", "use aiken/collection/list.{any all}\n",
+                "use aiken/collection/list.{\n  any,\n", "use aiken/collection/list.{any}.{all}\n", "use Aiken/List\n")) {
+            var problems = new java.util.ArrayList<String>();
+            scanned(text, problems);
+            assertFalse(problems.isEmpty(), "not refused: " + text);
+        }
+    }
+
+    @Test
+    void aFunctionAfterTheTests_isScanned_andEachTestIsSkippedWhole() {
+        // #234 final pass D54: no comment ends the scan; test declarations are skipped structurally, wherever they stand.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                use aiken/collection/list
+
+                // ---- tests
+
+                test reads_in_a_test() {
+                  list.any([1], fn(x) { x > 0 })
+                }
+
+                test fails_with_braces() fail {
+                  let f = fn(x) { list.all(x, fn(y) { y > 0 }) }
+                  f([])
+                }
+
+                pub fn good(xs: List<Int>) -> Bool {
+                  list.any(xs, fn(x) { x > 0 })
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|good|aiken/collection/list.any"), found.keySet());
+    }
+
+    @Test
+    void anEmptyListComparison_isASite_inEitherOperandOrder() {
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                pub fn left(xs: List<Int>) -> Bool {
+                  [] == xs
+                }
+
+                pub fn right(xs: List<Int>) -> Bool {
+                  xs != [] // a comment
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|left|[]:[] == xs", "lib/joust/instance.ak|right|[]:xs != []"), found.keySet());
+    }
+
+    @Test
+    void anEmptyListComparison_throughALocalBinding_isASite_inEitherOperandOrder() {
+        // #234 D62 (Codex): Aiken's formatter keeps these; each tests a list for emptiness as `xs == []` does.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                pub fn left(xs: List<Int>) -> Bool {
+                  let empty: List<Int> = []
+                  xs == empty
+                }
+
+                pub fn right(xs: List<Int>) -> Bool {
+                  let none = []
+                  none != xs
+                }
+
+                pub fn twice(xs: List<Int>) -> Bool {
+                  let e = []
+                  let f = e
+                  xs == f
+                }
+
+                pub fn other(xs: List<Int>, ys: List<Int>) -> Bool {
+                  let zs = [1]
+                  xs == ys && xs != zs
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|left|[]:xs == empty", "lib/joust/instance.ak|right|[]:none != xs",
+                "lib/joust/instance.ak|twice|[]:xs == f"), found.keySet());
+    }
+
+    @Test
+    void anEmptyListComparison_throughATupleBinding_isASite_inEitherOperandOrder() {
+        // #234 D66 (Codex): a tuple pattern binds element by element; Aiken's formatter keeps these.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                pub fn good(xs: List<Int>) -> Bool {
+                  let (empty, other) = ([], [1])
+                  xs == empty || other == [2]
+                }
+
+                pub fn swapped(xs: List<Int>) -> Bool {
+                  let (other, none) = ([1], [])
+                  none != xs && other != xs
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|good|[]:xs == empty || other == [2]", "lib/joust/instance.ak|swapped|[]:none != xs && other != xs"),
+                found.keySet());
+    }
+
+    @Test
+    void aBindingPatternTheScannerDoesNotRead_withAnEmptyList_isAProblem() {
+        // #234 D66: fail closed on any other pattern whose right side holds an empty list (a list pattern, a nested tuple, an
+        // expect), whatever the comparison's operand order; a pattern without one is no problem.
+        var problems = new java.util.ArrayList<String>();
+        scanned("""
+                pub fn listed(xs: List<Int>) -> Bool {
+                  let [empty, ..] = [[], [1]]
+                  xs == empty
+                }
+
+                pub fn nested(xs: List<Int>) -> Bool {
+                  let ((none, _), _) = (([], 1), 2)
+                  none != xs
+                }
+
+                pub fn expected(xs: List<Int>) -> Bool {
+                  expect [a, b] = [xs, []]
+                  a == b
+                }
+
+                pub fn fine(xs: List<Int>) -> Bool {
+                  let (a, b) = (xs, [1])
+                  a == b
+                }
+                """, problems);
+        assertEquals(3, problems.size(), problems.toString());
+        assertTrue(problems.stream().allMatch(p -> p.startsWith("rule 9: a binding pattern the scanner does not read")), problems.toString());
+        assertTrue(problems.get(0).endsWith(":2") && problems.get(1).endsWith(":7") && problems.get(2).endsWith(":12"), problems.toString());
+    }
+
+    @Test
+    void aConstructorPattern_withAnEmptyListOnItsRight_isAProblem() {
+        // #234 V211 (Fable): a pattern that starts with a name (a constructor) is a pattern, never a plain binding.
+        var problems = new java.util.ArrayList<String>();
+        scanned("""
+                pub fn f(xs: List<Int>) -> Bool {
+                  let Pair(empty, _) = Pair([], 1)
+                  xs == empty
+                }
+                """, problems);
+        assertEquals(List.of("rule 9: a binding pattern the scanner does not read, with an empty list on its right: lib/joust/instance.ak:2"),
+                problems);
+    }
+
+    @Test
+    void aMultilineRightSide_isReadWhole() {
+        // #234 V211: the right side runs past its first line (an open call), so its empty list is seen: each name of a tuple
+        // bound to a call, and a plain name bound across lines, is an empty name.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                pub fn f(xs: List<Int>) -> Bool {
+                  let (empty, _) =
+                    pair(
+                      [],
+                      1,
+                    )
+                  xs == empty
+                }
+
+                pub fn g(xs: List<Int>) -> Bool {
+                  let none =
+                    []
+                  xs == none
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:xs == none"), found.keySet());
+    }
+
+    @Test
+    void aTupleReboundFromAName_holdingAnEmptyList_bindsEveryName() {
+        // #234 V211: let t = ([], 1) makes t a name that may hold the empty list; destructuring t binds each of its names as
+        // one (the emitted transitions destructure a fold's accumulator so: let (payouts, events) = fx), so the comparison
+        // is a site, in either operand order.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                pub fn f(xs: List<Int>) -> Bool {
+                  let t = ([], 1)
+                  let (empty, _) = t
+                  xs == empty
+                }
+
+                pub fn g(xs: List<Int>) -> Bool {
+                  let fx = list.foldl(xs, ([], []), fn(x, acc) { acc })
+                  let (a, b) = fx
+                  a != xs && b == [1]
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:a != xs && b == [1]"), found.keySet());
+    }
+
+    @Test
+    void aTupleFromACall_andAProjection_areSites() {
+        // #245 C89 (Codex): a tuple from a call whose body is elsewhere binds every name as possibly empty, and a projection
+        // compared with anything is a site, whatever the tuple was bound to.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                fn defaults() -> (List<Int>, Int) {
+                  ([], 1)
+                }
+
+                pub fn f(xs: List<Int>) -> Bool {
+                  let (empty, _) = defaults()
+                  xs == empty
+                }
+
+                pub fn g(xs: List<Int>) -> Bool {
+                  let t = (xs, 1)
+                  xs == t.1st
+                }
+
+                pub fn h(xs: List<Int>, t: (List<Int>, Int)) -> Bool {
+                  t.1st != xs
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:xs == t.1st",
+                "lib/joust/instance.ak|h|[]:t.1st != xs"), found.keySet());
+    }
+
+    @Test
+    void aNameBoundToAnIfValue_holdingAnEmptyList_isAnEmptyName() {
+        // #234 V211: a plain name whose value holds [] anywhere (an if, across lines too) may be the empty list: its
+        // comparisons are sites, in either operand order.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                pub fn f(xs: List<Int>, c: Bool) -> Bool {
+                  let empty = if c { [] } else { [] }
+                  xs == empty
+                }
+
+                pub fn g(xs: List<Int>, c: Bool) -> Bool {
+                  let maybe =
+                    if c {
+                      xs
+                    } else {
+                      []
+                    }
+                  maybe != xs
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:maybe != xs"), found.keySet());
+    }
+
+    @Test
+    void aWhenWhoseSubjectHoldsAnEmptyList_isAProblem() {
+        // #234 V211: a when's patterns are out of the scanner's reach, so a subject holding an empty list (or an empty name)
+        // fails closed; a when over other values is read as before.
+        var problems = new java.util.ArrayList<String>();
+        scanned("""
+                pub fn f(xs: List<Int>) -> Bool {
+                  when ([], 1) is {
+                    (empty, _) -> xs == empty
+                  }
+                }
+
+                pub fn g(xs: List<Int>) -> Bool {
+                  let none = []
+                  when none is {
+                    _ -> True
+                  }
+                }
+
+                pub fn h(xs: List<Int>) -> Bool {
+                  when xs is {
+                    [] -> True
+                    _ -> False
+                  }
+                }
+                """, problems);
+        assertEquals(List.of("rule 9: a when the scanner does not read, with an empty list in its subject: lib/joust/instance.ak:2",
+                "rule 9: a when the scanner does not read, with an empty list in its subject: lib/joust/instance.ak:9"), problems);
+    }
+
+    @Test
+    void importsAndReferences_areReadWhateverTheirWhitespace() {
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("use\taiken/collection/list\nuse aiken/collection/pairs . { get_first }\n\n"
+                + "pub fn check(xs: List<Int>, ps: Pairs<Int, Int>) -> Bool {\n  list .any(xs, fn(x) { x > 0 }) && list.\n    all(xs, fn(x) { x > 0 })"
+                + " && get_first(ps, 1) == Some(1)\n}\n", problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|check|aiken/collection/list.any", "lib/joust/instance.ak|check|aiken/collection/list.all",
+                "lib/joust/instance.ak|check|aiken/collection/pairs.get_first"), found.keySet());
+    }
+
+    @Test
+    void aStringOrACommentHoldsNoSite() {
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                use aiken/collection/list
+
+                pub fn check() -> ByteArray {
+                  // list.any(xs, f)
+                  @"list.any [] == x // not code"
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of(), found.keySet());
+    }
+
+    @Test
+    void unbalancedSourceAndAnUnterminatedString_failClosed() {
+        for (String text : List.of("pub fn f() {\n  [1, 2\n}\n", "pub fn f() {\n  @\"open\n}\n", "pub fn f() {\n  use aiken/collection/list\n}\n",
+                "test t() {\n  True\n")) {
+            var problems = new java.util.ArrayList<String>();
+            scanned(text, problems);
+            assertFalse(problems.isEmpty(), "not refused: " + text);
+        }
+    }
+
+    /** A stdlib module whose functions can read transaction data. */
+    static boolean reads(String module) {
+        return module.equals("aiken/collection/list") || module.equals("aiken/collection/pairs") || module.equals("aiken/collection/dict")
+                || module.startsWith("cardano/");
+    }
+}

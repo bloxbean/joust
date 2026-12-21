@@ -271,6 +271,12 @@ sourceSets.test.java.srcDir(files(portTestsOut).builtBy(copyPortTests))
 // the runtime and the tests read, is unchanged.
 tasks.named('compileJava') { options.compilerArgs += ['-Ajulc.blueprint=false'] }
 
+// -Pjoust.traces: each failing validator check traces its name (debugging only; larger scripts). examples:dsl-aiken
+// compares these traces with its Aiken validators' (ADR-0026 I8) when both are built with it.
+if (project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false') {
+    tasks.named('compileJava') { options.compilerArgs += ['-Ajoust.traces=true'] }
+}
+
 // ADR-0018 D12: javac's diagnostics on the generated Java, reported again at their .jsc positions (as the plugin does).
 def javacLog = layout.buildDirectory.file('jsc/javac.log').get().asFile
 def remapJsc = tasks.register('remapJscDiagnostics', JavaExec) {

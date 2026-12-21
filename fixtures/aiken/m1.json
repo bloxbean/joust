@@ -1,0 +1,15 @@
+{
+  "compiler" : "v1.1.23",
+  "stdlib" : "v3.0.0",
+  "traceLevel" : "compact",
+  "scriptHashes" : {
+    "Branches" : "1578d8195ba541d4bebceb0976f8c77887494c2e8753e550d280ed11",
+    "Counter2" : "fb3124339c235652044290b2d8a7903e6dc63ed66cf40a5ba6f7c80f",
+    "Escrow" : "a0f86a8e8aa215e1577f8b42476c8fb179eed65d63b2493a35945faa",
+    "Guards" : "3321c310f8b84989adb7d0d175af12210306a35c90856340adcfafcc",
+    "Oracle" : "fc272e86fa1ae9843b1b06a5dc01f525eb6231df5c6a6fd5cb7e9a66",
+    "Pledges" : "313f9fe66bead3b8609382c72deadd13e3316306b09051f11128eb71",
+    "Vault" : "8192e8521e46e2354557787951c7126c9477ee191c6885e843751f09",
+    "Vectors" : "d12d4a0b18382b572194a83d5c951ad4b28dffbc4d6fd4d49adb97c1"
+  }
+}

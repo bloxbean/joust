@@ -1,4 +1,5 @@
 description = 'JOUST annotation processor: @StateContract -> <Name>Validator (JuLC) + <Name>Client'
+apply from: rootProject.file('gradle/joust-aiken-required.gradle')   // ext.joustAikenRequired (#234 review C22)
 
 dependencies {
     implementation project(':julc-state-api')
@@ -26,10 +27,8 @@ tasks.withType(Test).configureEach {
     jvmArgs '--add-modules', 'jdk.compiler'
     // ADR-0026 D10: the Aiken end-to-end tests skip without the pinned compiler, and fail instead under
     // -Pjoust.aiken.required=true; -Pjoust.aiken=<path> names the binary (else JOUST_AIKEN, PATH, ~/.aiken/bin/aiken).
-    def required = providers.gradleProperty('joust.aiken.required')
-            .orElse(providers.systemProperty('joust.aiken.required')).orElse('false')
-    systemProperty 'joust.aiken.required', required.get()
-    inputs.property('joust.aiken.required', required)
+    systemProperty 'joust.aiken.required', joustAikenRequired.toString()   // gradle/joust-aiken-required.gradle (#234 review C22)
+    inputs.property('joust.aiken.required', joustAikenRequired)
     def aiken = providers.gradleProperty('joust.aiken')
     if (aiken.isPresent()) systemProperty 'joust.aiken', aiken.get()
 }
