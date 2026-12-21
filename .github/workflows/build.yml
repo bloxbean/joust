@@ -104,7 +104,9 @@ jobs:
   aiken:
     if: ${{ !inputs.fuzz_minutes }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    # #245 r2: the traced M1+M2 mutation run (1,241 mutants, the M2 ones on the toolchain's four-way tests) takes about
+    # 13 minutes on 16 local cores and ran past 100 minutes on the 4-core runner at f92481ed; the job keeps headroom.
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -200,7 +202,7 @@ jobs:
 
       # I8 (#234 review D7): both modules traced, so that every refusal is compared by its check or require key.
       - name: Test the M1 and M2 contracts traced, with their mutants (refusals compared by trace class)
-        timeout-minutes: 100
+        timeout-minutes: 240
         run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -Pjoust.traces -Pjoust.aiken.mutantsM2 -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
       - name: Check that the traced parity tests ran, and D10
