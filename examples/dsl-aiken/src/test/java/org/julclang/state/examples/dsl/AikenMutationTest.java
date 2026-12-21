@@ -1706,7 +1706,8 @@ class AikenMutationTest {
         var out = new ArrayList<SupportMutant>();
         var seen = new java.util.HashMap<String, Integer>();
         var sources = new java.util.HashMap<String, String>();
-        boolean[] written = {false};   // a REWRITES entry: written for its line by hand, so made even on an unbalanced line
+        boolean[] written = {false};
+        int[] aliased = {0};   // #245 r3: identical rewrites recorded as aliases (made, though run once)   // a REWRITES entry: written for its line by hand, so made even on an unbalanced line
         java.util.function.BiConsumer<String[], String> add = (copy, label) -> {
             // A line-wise rewrite of a line that is part of a construct over several lines (an unbalanced line) is not a
             // check switched off but a syntax error: listed, not made (ADR-0026 M2's support modules have such lines).
@@ -1730,6 +1731,7 @@ class AikenMutationTest {
             String id = label + (n > 1 ? " #" + n : "");
             String earlier = sources.get(source);
             if (earlier != null) {
+                aliased[0]++;
                 String prior = SAME_SOURCE.putIfAbsent(id, earlier);   // the same on every enumeration of the module
                 if (prior != null && !prior.equals(earlier)) throw new IllegalStateException("an alias id of two rewrites: " + id);
                 return;
@@ -1974,7 +1976,8 @@ class AikenMutationTest {
                 i = close;
                 continue;
             }
-            int mutantsBefore = out.size();
+            int mutantsBefore = out.size(), aliasedBefore = aliased[0];
+            int branchMade = 0;   // #245 r3 C103: branch-result mutants of this function (they replace none of the others)
             var body = new ArrayList<Integer>();
             for (int k = open + 1; k < close; k++) if (!lines[k].isBlank() && !lines[k].strip().startsWith("//")) body.add(k);
             int andDepth = -1, d = 0;
@@ -2095,11 +2098,13 @@ class AikenMutationTest {
                         && !boolResult(text, st)) {
                     BRANCH_NOT_MADE.add(label + st);
                 } else if (!M1_MODULES.contains(module) && before > 0 && k != body.get(body.size() - 1) && branchResult(lines, k, close)) {
+                    // In addition to the line's other mutants (each && operand, below), never instead of them.
                     String[] copy = lines.clone();
                     copy[k] = indent + "True";
+                    int had = out.size();
                     add.accept(copy, label + st);
+                    branchMade += out.size() - had;
                     BRANCH_RESULTS.add(label + st);
-                    continue;
                 }
                 Matcher m = arm.matcher(l);
                 if (!m.matches()) continue;
@@ -2140,7 +2145,8 @@ class AikenMutationTest {
                     add.accept(copy, label + st);
                 }
             }
-            if (out.size() == mutantsBefore && !tupleFn) {
+            // The whole body only when no line of it was made (an alias was made: it is run as its first).
+            if (out.size() - branchMade == mutantsBefore && aliased[0] == aliasedBefore && !tupleFn) {
                 // A one-expression body over several lines (is_state_address): the whole body.
                 String[] copy = lines.clone();
                 String all = String.join(" ", body.stream().map(x -> lines[x].strip()).toList());
