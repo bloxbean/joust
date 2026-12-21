@@ -327,6 +327,11 @@ class AikenParityTest {
 
     // ------------------------------------------------------------------ I4
 
+    // #245 (CI, job 156529086412): over the suite's 10-minute default on the CI runner when it ran `aiken build` once per
+    // contract. Each build now runs the compiler once (`aiken build` compiles every validator of the project; each hash is
+    // read from that one checked blueprint), and the bound is explicit: 20 minutes, which fits the runner (the aiken job
+    // allows 150). A build that does not finish in it still fails the test, as any other failure does.
+    @org.junit.jupiter.api.Timeout(value = 20, unit = java.util.concurrent.TimeUnit.MINUTES)
     @Test
     @Order(6)
     void i4_twoFreshOfflineBuildsGiveTheRecordedHashes() throws Exception {
@@ -337,10 +342,10 @@ class AikenParityTest {
             Path dir = Files.createTempDirectory("joust-aiken-i4-").resolve("project");
             copyProject(AikenLegs.keptProject(), dir);
             var built = new TreeMap<String, String>();
-            for (String c : CONTRACTS) {
-                var r = AikenBuild.compile(cc, dir, module(c) + "." + module(c), PKG + "." + c + "Validator", level);
-                built.put(c, r.validator().hash());
-            }
+            // One compiler run per fresh build (it compiles every validator, with the pins and the support library checked),
+            // each contract's hash read from that blueprint.
+            var r = AikenBuild.compile(cc, dir, module(CONTRACTS.get(0)) + "." + module(CONTRACTS.get(0)), PKG + "." + CONTRACTS.get(0) + "Validator", level);
+            for (String c : CONTRACTS) built.put(c, r.blueprint().validator(module(c) + "." + module(c)).hash());
             hashes.add(built);
         }
         assertEquals(hashes.get(0), hashes.get(1), "two builds of the same project");

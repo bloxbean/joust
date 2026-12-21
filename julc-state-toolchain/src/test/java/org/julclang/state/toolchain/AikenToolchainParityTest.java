@@ -180,7 +180,12 @@ class AikenToolchainParityTest {
     static List<String> manifestProblems(Toolchain.Contract c) {
         String fq = c.packageName() + "." + c.name();
         var problems = new ArrayList<String>();
-        if (c.transitions() == null || c.transitions().isEmpty()) return problems;   // no transition programs, no manifest
+        // #254 C140 (#245): every contract has transition programs (an init at least); an empty map is the failure that
+        // hid C140 (phase two published none), never a reason to skip the manifest.
+        if (c.transitions() == null || c.transitions().isEmpty()) {
+            problems.add(fq + ": no transition programs");
+            return problems;
+        }
         String m = c.manifestJson();
         if (m == null || m.isBlank()) {
             problems.add(fq + ": no program manifest");
