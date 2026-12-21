@@ -389,7 +389,7 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
      or boundary kills; such a kind satisfies rule 1 only when all of them are confirmed this way.
   4. **Exemptions**, each named and each with a boundary vector the checker verifies exists: **LEDGER** (a ledger rule
      makes the condition false on every contract; killed with a context the ledger would refuse where the harness
-     allows it; r6: never for a check D12 requires on any data, which rule 8 must kill), **BUILTIN** (a builtin fails on exactly the same inputs), **DEAD** (r5: dead **on every contract by
+     allows it; r6: never for a check D12 requires on any data, which rule 8 must kill), **BUILTIN** (a builtin fails on exactly the same inputs), *(r21, #245 C84)* a LEDGER or BUILTIN exemption relieves rule 3 only where the masking failure is the ledger's or a builtin's; where a generated or library check masks the condition, the checks form a group under rule 3, confirmed member by member, **DEAD** (r5: dead **on every contract by
      construction of the generator or the support library**, for example masked by another generated check or
      statement, or a tautology such as `paid([])` where the payouts are the literal `[]`). A DEAD entry also needs rule 3's
      per-member confirmation; the only exception is a check with no group at all (nothing masks it, as in a
@@ -831,3 +831,5 @@ original, check by check, in the PR that ports it.
   check such as `<Action>: ctxOk` as well as transition keys.
 - **r20** (2026-12-21; from #244 Fable r5, V114): the crossed prior-state case names whichever key JuLC raises
   (`#old:`, any adopt check, a `require` message), not two named keys.
+- **r21** (2026-12-21; from #245 Codex r1, C84): a LEDGER or BUILTIN exemption relieves rule 3 only where the
+  masking failure is the ledger's or a builtin's; a generated or library check that masks the condition makes a group.
