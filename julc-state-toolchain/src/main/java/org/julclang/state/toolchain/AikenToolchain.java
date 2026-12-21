@@ -603,6 +603,8 @@ public final class AikenToolchain {
         public JscMain.Lowered lower(String text, String base, String id, JscModules modules, JavaLibraries javaLibraries) {
             // The gate first (JSC1400, JSC1402): a refused file produces nothing, as generateJsc under aiken.
             JscV2.AikenLowered a = JscV2.lowerAiken(text, base, id, modules, javaLibraries);
+            // M4: a .jsc library is Java only here (its @OnchainLibrary class); its Aiken code is in its importers' modules.
+            if (a.library()) return JscMain.lowered(a.lowered(), base);
             lowered.put(a.contract(), a);
             files.put(a.contract(), id);
             return JscMain.lowered(a.lowered(), base);

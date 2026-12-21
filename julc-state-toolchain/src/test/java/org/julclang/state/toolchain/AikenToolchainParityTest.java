@@ -76,7 +76,8 @@ class AikenToolchainParityTest {
                 files.put(PKG + p.getFileName(), Files.readString(p));
             }
         }
-        long jsc = files.keySet().stream().filter(f -> f.endsWith(".jsc")).count();
+        // M4: a .jsc library (its header "library <package>") is no contract: no script waits for it.
+        long jsc = files.entrySet().stream().filter(e -> e.getKey().endsWith(".jsc") && !e.getValue().matches("(?s)jsc 1\\s+library\\s.*")).count();
         assertTrue(jsc >= least, files.keySet().toString());
 
         // The producer's build (review C6 on #242; #230 round 4, D7): every build record of examples:dsl-aiken names compact,

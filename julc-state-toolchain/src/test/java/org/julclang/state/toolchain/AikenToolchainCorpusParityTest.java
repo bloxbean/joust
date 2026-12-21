@@ -55,18 +55,28 @@ class AikenToolchainCorpusParityTest {
     static final List<String> M3 = List.of("Bank", "Market", "Twin", "Jar", "Pool", "Registry", "Ferry", "Vouch", "Keys", "Members",
             "CounterV1", "Guardrail", "OwnedIntents", "TallyV1", "TallyV2", "CounterV2", "Mix", "Mixed", "RelayV1", "RelayV2", "TwinReader",
             "Desk", "StakedCounterV1", "StakedCounterV2", "StakedDesk", "StakedQueue", "StakedVault", "Steward", "Guild", "Studio");
+    /** ADR-0026 §8's M4 list (BigMap state, the .jsc library Shop imports), every one in examples/dsl. */
+    static final List<String> M4 = List.of("Points", "Token", "Ledger", "Shelf", "Bounds", "Locker", "Safes", "Armory", "MapInbox",
+            "MapVotes", "Shop");
+    /** M4: the .jsc libraries the corpus imports (no contract of their own: their code is in their importers' modules). */
+    static final List<String> LIBRARIES = List.of("fees");
 
     @ParameterizedTest(name = "traces={0}")
     @ValueSource(booleans = {false, true})
-    void theTwoPhasesYieldTheProcessorsArtefacts_forM1M2AndM3(boolean traces, @TempDir Path work) throws Exception {
+    void theTwoPhasesYieldTheProcessorsArtefacts_forM1M2M3AndM4(boolean traces, @TempDir Path work) throws Exception {
         AikenCompiler compiler = AikenTestCompiler.find();
         assumeTrue(compiler != null, "Aiken " + AikenPins.COMPILER_VERSION + " is not available: " + AikenTestCompiler.missing());
         var corpus = new ArrayList<>(M1);
         corpus.addAll(M2);
         corpus.addAll(M3);
+        corpus.addAll(M4);
         var files = new LinkedHashMap<String, String>();
         Path src = work.resolve("src/" + PKG);
         Files.createDirectories(src);
+        for (String l : LIBRARIES) {
+            files.put(PKG + l + ".jsc", Files.readString(EXAMPLES.resolve(l + ".jsc")));
+            Files.copy(EXAMPLES.resolve(l + ".jsc"), src.resolve(l + ".jsc"));
+        }
         for (String c : corpus) {
             files.put(PKG + c + ".jsc", Files.readString(EXAMPLES.resolve(c + ".jsc")));
             Files.copy(EXAMPLES.resolve(c + ".jsc"), src.resolve(c + ".jsc"));
@@ -175,6 +185,11 @@ class AikenToolchainCorpusParityTest {
         assertEquals(List.of(), problems);
         assertTrue(sizes.keySet().containsAll(M2), sizes.keySet().toString());
         assertTrue(sizes.keySet().containsAll(M3), sizes.keySet().toString());
+        assertTrue(sizes.keySet().containsAll(M4), sizes.keySet().toString());
+        // M4 (the coordinator's C160 rule for libraries): Shop's build record names fees.jsc with the SHA-256 of the file.
+        BuildRecord shop = BuildRecord.parse(Files.readString(classes.resolve("META-INF/joust/onchain/org.julclang.state.examples.dsl.Shop.json")));
+        assertEquals(new TreeSet<>(List.of("org.julclang.state.examples.dsl.Fees")), shop.libraries().keySet(), "Shop's .jsc libraries");
+        assertEquals(sha256(files.get(PKG + "fees.jsc")), shop.libraries().get("org.julclang.state.examples.dsl.Fees").sha256());
         System.out.println("[M2c toolchain corpus traces=" + traces + "] " + programs + " transition programs, the JuLC build's");
         System.out.println("[M2c toolchain corpus traces=" + traces + "] " + sizes.size() + " contracts, hand-off files, build records and"
                 + " descriptions byte-identical to the processor path's: " + sizes);
@@ -219,5 +234,11 @@ class AikenToolchainCorpusParityTest {
     static String field(String json, String key) {
         var m = Pattern.compile("\"" + Pattern.quote(key) + "\"\\s*:\\s*\"([^\"]*)\"").matcher(json);
         return m.find() ? m.group(1) : null;
+    }
+
+    /** The lower-case hex SHA-256 of {@code text}'s UTF-8 bytes. */
+    static String sha256(String text) throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 }

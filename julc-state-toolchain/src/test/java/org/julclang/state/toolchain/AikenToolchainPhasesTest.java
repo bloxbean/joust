@@ -5,6 +5,7 @@ import org.julclang.state.aiken.AikenCompiler;
 import org.julclang.state.aiken.AikenException;
 import org.julclang.state.aiken.AikenPins;
 import org.julclang.state.aiken.Blueprint;
+import org.julclang.state.aiken.BuildRecord;
 import org.julclang.state.dsl.JscMain;
 import org.julclang.state.processor.AikenContracts;
 import org.julclang.state.processor.ContractKey;
@@ -208,6 +209,44 @@ class AikenToolchainPhasesTest {
         com.fasterxml.jackson.databind.JsonNode m = new com.fasterxml.jackson.databind.ObjectMapper().readTree(c.manifestJson());
         assertEquals(Manifests.hash(g.java()), m.path("libraries").path(fqcn).asText(), "the marked Java's hash");
         assertFalse(m.path("substituted").toString().contains(fqcn));
+    }
+
+    /**
+     * ADR-0026 M4 (the coordinator's rule, as #242 r8 C160 for sources): a .jsc library's file is part of the recorded
+     * identity of every contract that imports it. Editing fees.jsc (a comment only, so the code is the same) changes Shop's
+     * binding (it names the file's SHA-256), so its @OnchainBinding mark, the program manifest's hash of its Java as
+     * written, and its build record's library entry; the hashes recorded are those of the files as written.
+     */
+    @Test
+    void aLibraryFilesEdit_changesTheRecordedIdentityOfItsImporter(@TempDir Path work) throws Exception {
+        String fees = Files.readString(EXAMPLES.resolve("fees.jsc"));
+        String edited = fees + "\n// an edit that changes no code\n";
+        record Run(String mark, String javaHash, BuildRecord record) {}
+        var runs = new java.util.ArrayList<Run>();
+        for (String text : List.of(fees, edited)) {
+            Map<String, String> files = Map.of(PKG + "fees.jsc", text, PKG + "Shop.jsc", Files.readString(EXAMPLES.resolve("Shop.jsc")),
+                    PKG + "Shop.abi.json", Files.readString(EXAMPLES.resolve("Shop.abi.json")));
+            AikenToolchain.Built built = AikenToolchain.build(files, Map.of());
+            assertTrue(built.ok(), built.result().diagnostics().toString());
+            AikenToolchain.Attached a = AikenToolchain.compileAndAttach(built, compiler(), work.resolve("p" + runs.size()));
+            assertTrue(a.result().ok(), a.result().diagnostics().toString());
+            Toolchain.Generated g = built.result().generated().stream().filter(x -> x.javaFile().endsWith("Shop.java")).findFirst().orElseThrow();
+            var m = java.util.regex.Pattern.compile("sha256 = \"([0-9a-f]{64})\"").matcher(g.java());
+            assertTrue(m.find(), g.java());
+            Toolchain.Contract c = a.result().contracts().stream().filter(x -> x.name().equals("Shop")).findFirst().orElseThrow();
+            String fqcn = c.packageName() + "." + c.name();
+            com.fasterxml.jackson.databind.JsonNode manifest = new com.fasterxml.jackson.databind.ObjectMapper().readTree(c.manifestJson());
+            assertEquals(Manifests.hash(g.java()), manifest.path("libraries").path(fqcn).asText(), "the marked Java's hash");
+            BuildRecord r = BuildRecord.parse(a.resources().get("META-INF/joust/onchain/" + fqcn + ".json"));
+            assertEquals(AikenToolchainCorpusParityTest.sha256(text), r.libraries().get(c.packageName() + ".Fees").sha256(), "fees.jsc as written");
+            assertEquals("fees.jsc", r.libraries().get(c.packageName() + ".Fees").source());
+            runs.add(new Run(m.group(1), Manifests.hash(g.java()), r));
+        }
+        assertNotEquals(runs.get(0).mark(), runs.get(1).mark(), "the binding's SHA-256 in Shop's mark");
+        assertNotEquals(runs.get(0).javaHash(), runs.get(1).javaHash(), "the manifest's hash of Shop's Java as written");
+        assertNotEquals(runs.get(0).record().libraries(), runs.get(1).record().libraries(), "the build record's library entry");
+        // The code is the same: so is the script.
+        assertEquals(runs.get(0).record().scriptHash(), runs.get(1).record().scriptHash(), "a comment changes no script");
     }
 
     /**
