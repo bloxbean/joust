@@ -244,9 +244,10 @@ class AikenReaderAllowListTest {
         // point), so that a comparison with one is an empty-list test too. File-wide, whatever the scope: more sites, never fewer.
         // #234 D66, V211: a binding's right side is its whole expression (rhsEnd: across lines, through brackets, if/else and
         // operators). A plain name whose right side holds [] or such a name anywhere else (an if value, a call) may be the
-        // empty list, so it is one too (more sites). A flat tuple of names bound to a tuple literal binds element by element.
-        // Any other binding (a constructor, record or list pattern, a nested tuple, a tuple bound to a name, an expect) whose
-        // right side holds an empty list is a problem, and so is a when whose subject holds one: the scanner fails closed.
+        // empty list, so it is one too (more sites). A flat tuple of names binds element by element when its right side is a
+        // tuple literal, and binds every name otherwise (a tuple from a call or a name, as a fold's accumulator: more sites).
+        // Any other binding (a constructor, record or list pattern, a nested tuple, an expect) whose right side holds an empty
+        // list is a problem, and so is a when whose subject holds one: the scanner fails closed.
         // Out of its reach, by construction: a when's patterns and a function's arguments (an empty list passed in).
         var empties = new java.util.HashSet<String>();
         var unread = new java.util.TreeSet<Integer>();
@@ -327,10 +328,10 @@ class AikenReaderAllowListTest {
     }
 
     /**
-     * #234 D66: the binding pattern starting at {@code p} (after let, const or expect), up to its {@code =} at depth 0. A flat
-     * tuple of names bound to a tuple of as many expressions adds each name whose expression is {@code []} or an empty name
-     * to {@code empties} (true when one was new). Any other pattern whose right side (its first balanced expression, or the
-     * rest of the line) holds {@code []} or an empty name records its line in {@code unread}.
+     * #234 D66, V211: the binding pattern starting at {@code p} (after let, const or expect), up to its {@code =} at depth 0.
+     * A flat tuple of names bound to a tuple of as many expressions adds each name whose expression holds {@code []} or an
+     * empty name to {@code empties}; bound to anything else that holds one (a call, a name), it adds every name (true when
+     * one was new). Any other pattern whose right side (its whole expression) holds one records its line in {@code unread}.
      */
     static boolean pattern(List<Tok> t, int p, java.util.Set<String> empties, java.util.Set<Integer> unread) {
         int eq = p, d = 0;
@@ -344,15 +345,15 @@ class AikenReaderAllowListTest {
         int r = eq + 1, end = rhsEnd(t, r);
         // A flat tuple of names (or _) on both sides, as many elements each.
         var names = elements(t, p, eq - 1);
-        var values = elements(t, r, end);
-        if (names != null && values != null && names.size() == values.size() && names.stream().allMatch(x -> x.size() == 1 && t.get(x.get(0)).kind() == 'i')) {
+        if (names != null && names.stream().allMatch(x -> x.size() == 1 && t.get(x.get(0)).kind() == 'i')) {
+            var values = elements(t, r, end);
             boolean grew = false;
             for (int k = 0; k < names.size(); k++) {
-                var v = values.get(k);
-                boolean empty = v.size() == 2 && t.get(v.get(0)).is("[") && t.get(v.get(1)).is("]")
-                        || v.size() == 1 && t.get(v.get(0)).kind() == 'i' && empties.contains(t.get(v.get(0)).text());
-                if (empty && empties.add(t.get(names.get(k).get(0)).text())) grew = true;
-                if (!empty && holdsEmpty(t, v.get(0), v.get(v.size() - 1), empties)) unread.add(t.get(v.get(0)).line());
+                String name = t.get(names.get(k).get(0)).text();
+                boolean empty = values != null && values.size() == names.size()
+                        ? holdsEmpty(t, values.get(k).get(0), values.get(k).get(values.get(k).size() - 1), empties)
+                        : holdsEmpty(t, r, end, empties);
+                if (empty && !name.equals("_") && empties.add(name)) grew = true;
             }
             return grew;
         }
@@ -694,8 +695,8 @@ class AikenReaderAllowListTest {
 
     @Test
     void aMultilineRightSide_isReadWhole() {
-        // #234 V211: the right side runs past its first line (an open call), so its empty list is seen: a tuple pattern over a
-        // call is a problem, and a plain name bound across lines is an empty name.
+        // #234 V211: the right side runs past its first line (an open call), so its empty list is seen: each name of a tuple
+        // bound to a call, and a plain name bound across lines, is an empty name.
         var problems = new java.util.ArrayList<String>();
         var found = scanned("""
                 pub fn f(xs: List<Int>) -> Bool {
@@ -713,25 +714,31 @@ class AikenReaderAllowListTest {
                   xs == none
                 }
                 """, problems);
-        assertEquals(List.of("rule 9: a binding pattern the scanner does not read, with an empty list on its right: lib/joust/instance.ak:3"),
-                problems);
-        assertTrue(found.containsKey("lib/joust/instance.ak|g|[]:xs == none"), found.toString());
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:xs == none"), found.keySet());
     }
 
     @Test
-    void aTupleReboundFromAName_holdingAnEmptyList_isAProblem() {
-        // #234 V211: let t = ([], 1) makes t a name that may hold the empty list; destructuring t is a pattern the scanner
-        // does not read.
+    void aTupleReboundFromAName_holdingAnEmptyList_bindsEveryName() {
+        // #234 V211: let t = ([], 1) makes t a name that may hold the empty list; destructuring t binds each of its names as
+        // one (the emitted transitions destructure a fold's accumulator so: let (payouts, events) = fx), so the comparison
+        // is a site, in either operand order.
         var problems = new java.util.ArrayList<String>();
-        scanned("""
+        var found = scanned("""
                 pub fn f(xs: List<Int>) -> Bool {
                   let t = ([], 1)
                   let (empty, _) = t
                   xs == empty
                 }
+
+                pub fn g(xs: List<Int>) -> Bool {
+                  let fx = list.foldl(xs, ([], []), fn(x, acc) { acc })
+                  let (a, b) = fx
+                  a != xs && b == [1]
+                }
                 """, problems);
-        assertEquals(List.of("rule 9: a binding pattern the scanner does not read, with an empty list on its right: lib/joust/instance.ak:3"),
-                problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:a != xs && b == [1]"), found.keySet());
     }
 
     @Test
