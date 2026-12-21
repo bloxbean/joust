@@ -214,14 +214,24 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
   // Issue #248: the build's top-level outputs (the contract bundle, descriptions, scripts, clients, the lock and this
   // network's deployments) come only from the activated, checked snapshot; a file changed or left in the output
   // directory since is never served. Other networks' deployment records and generated/ are read from the directory.
+  // #254 C145: nothing else reaches the directory, and only by its canonical spelling (no empty, '.' or '..' segment, no
+  // escape or backslash), so no alias (`/joust//Counter.plutus`) reads a top-level file the snapshot does not hold.
   function outputFile(res, rel) {
     const served = live?.files?.get(rel);
     if (served) {
       res.writeHead(200, { 'content-type': TYPES[extname(rel)] ?? 'application/octet-stream' });
       return res.end(served);
     }
-    if (!rel.includes('/') && !/^deployments\.[^/]+\.json$/.test(rel)) return notFound(res);
-    return file(res, out, rel);
+    return fromDirectory(rel) ? file(res, out, rel) : notFound(res);
+  }
+
+  /** What the output directory serves outside the snapshot: other networks' deployment records and generated/ files. */
+  function fromDirectory(rel) {
+    const segment = /^[A-Za-z0-9_$@+-][A-Za-z0-9._$@+-]*$/;
+    const deployment = /^deployments\.([A-Za-z0-9_-]+)\.json$/.exec(rel);
+    if (deployment) return deployment[1] !== name;   // this network's comes from the snapshot only
+    const parts = rel.split('/');
+    return parts.length > 1 && parts[0] === 'generated' && parts.slice(1).every((p) => segment.test(p) && p !== '.' && p !== '..');
   }
 
   const server = createServer(async (req, res) => {

@@ -32,6 +32,7 @@ let aikenDir;
  * refused (one engine per worker).
  */
 export function loadAikenToolchain({ dir }) {
+  // buildInWorker replaces a worker bound to another engine directory (#254 C148), so this is only a guard.
   if (loadingAiken && aikenDir !== dir) throw new Error(`the Aiken engine was loaded from ${aikenDir}, not ${dir}: one engine per worker`);
   if (!loadingAiken) {
     aikenDir = dir;
@@ -230,6 +231,7 @@ function spawn(limits) {
     ready.reject(e);
     for (const p of pending.values()) {
       clearTimeout(p.timer);
+      killCompilers(p);
       p.reject(e);
     }
     pending.clear();
@@ -270,6 +272,12 @@ function spawn(limits) {
     }
     const p = pending.get(m.id);
     if (!p) return;
+    if (m.compiler !== undefined) {
+      // #254 C147: a compiler process of this build (its own process group), which this supervisor stops if the build expires.
+      if (m.alive) p.compilers.add(m.compiler);
+      else p.compilers.delete(m.compiler);
+      return;
+    }
     if (m.started) {
       // The time limit counts this build's run, from when the worker takes it, not its wait behind another (F3).
       p.timer = setTimeout(() => failAll(new Error(`the toolchain engine did not finish within ${p.timeoutS} s`
@@ -285,6 +293,23 @@ function spawn(limits) {
   child.on('exit', (code, signal) => failAll(workerError
     ?? new Error(`the toolchain engine's host exited (${signal ?? `code ${code}`}) before it answered`)));
   return w;
+}
+
+/**
+ * #254 C147: kills the compiler processes a build reported and has not seen end (each the leader of its own process group
+ * on POSIX: the group goes, with anything the compiler started). The engine host's own timers die with the host, so the
+ * supervisor, not the host, owns them.
+ */
+function killCompilers(p) {
+  for (const pid of p.compilers ?? []) {
+    try {
+      if (process.platform === 'win32') process.kill(pid, 'SIGKILL');
+      else process.kill(-pid, 'SIGKILL');
+    } catch {
+      // Already gone.
+    }
+  }
+  p.compilers?.clear();
 }
 
 /** A build of `w` is over: forget it; an idle worker no longer holds the process, and a replaced one is stopped. */
@@ -312,7 +337,10 @@ function settle(w, id) {
 export function buildInWorker({ files, options = {}, dir, limits, javaLibraries = {}, packages = {}, aiken } = {}) {
   const l = engineLimits(process.env, limits);
   const key = `${l.stackMb}/${l.memoryMb}`;
-  if (!current || current.dead || current.key !== key) {
+  // #254 C148: a worker loads one Aiken engine; a build with another engine directory gets a new worker, and the old one
+  // is retired as for other limits.
+  const otherEngine = aiken && current?.aikenDir !== undefined && current.aikenDir !== aiken.engineDir;
+  if (!current || current.dead || current.key !== key || otherEngine) {
     if (current && !current.dead) {
       // Replaced while it may still run a build (#80 review S4): stopped once that build settles, never left behind.
       current.retiring = true;
@@ -324,9 +352,10 @@ export function buildInWorker({ files, options = {}, dir, limits, javaLibraries 
     current = spawn(l);
   }
   const w = current;
+  if (aiken) w.aikenDir = aiken.engineDir;
   const id = ++seq;
   return new Promise((resolve, reject) => {
-    w.pending.set(id, { resolve, reject, timer: null, timeoutS: l.timeoutS });
+    w.pending.set(id, { resolve, reject, timer: null, timeoutS: l.timeoutS, compilers: new Set() });
     w.worker.ref();
     w.ready.then(() => {
       if (!w.pending.has(id)) return;

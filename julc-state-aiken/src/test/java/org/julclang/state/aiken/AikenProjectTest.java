@@ -29,6 +29,21 @@ class AikenProjectTest {
         assertThat(new String(files.get("aiken.lock"), StandardCharsets.UTF_8)).contains("[[packages]]", "v3.0.0");
     }
 
+    /** #254 C141: the version names every other file of the project, so a blueprint (preamble.version) names its project. */
+    @Test
+    void theVersionIsTheTreeHashOfTheRestOfTheProject() {
+        var project = AikenProject.builder("joust/counter2").files(TestAiken.counter2()).build();
+        var rest = project.files();
+        String toml = new String(rest.remove("aiken.toml"), StandardCharsets.UTF_8);
+        assertThat(project.version()).isEqualTo("0.0.0+" + AikenResources.treeHash(rest));
+        assertThat(toml).contains("version = \"" + project.version() + "\"\n");
+        var other = new TreeMap<>(TestAiken.counter2());
+        String v = other.keySet().stream().filter(p -> p.startsWith("validators/")).findFirst().orElseThrow();
+        other.put(v, (new String(other.get(v), StandardCharsets.UTF_8) + "\n// another body\n").getBytes(StandardCharsets.UTF_8));
+        assertThat(AikenProject.builder("joust/counter2").files(other).build().version()).isNotEqualTo(project.version());
+        assertThatThrownBy(() -> AikenProject.aikenToml("joust/x", "1.0.0")).isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test
     void aCompilerFieldOtherThanThePinIsRefused() {
         String toml = AikenProject.aikenToml("joust/x");

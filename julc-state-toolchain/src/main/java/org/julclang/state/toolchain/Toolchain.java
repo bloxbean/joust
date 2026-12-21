@@ -294,11 +294,14 @@ public final class Toolchain {
                         Map<String, String> packages, java.util.function.Consumer<CompilerOptions> compilerOptionsChange) {
         String onchain = options.getOrDefault(ONCHAIN, "julc");
         if (!onchain.equals("julc")) {
-            // ADR-0026 D6, Q5: the Aiken backend's two phases run on the JVM only (AikenToolchain), never in the engine.
+            // ADR-0026 D6, D11, Q5: the Aiken backend's two phases run on the JVM (AikenToolchain) or in the Node-only Aiken
+            // engine with `joust build` (#254 V706), never in this engine or a page.
             return new Result(false, List.of(), List.of(new Diagnostic(Severity.ERROR, ONCHAIN + "=" + onchain + ": this build compiles"
                     + " validators with JuLC only; " + (onchain.equals("aiken") ? "the Aiken backend builds on the JVM, with the pinned"
-                    + " Aiken compiler (AikenToolchain.build, then AikenToolchain.attachScripts; ADR-0026 D6), and never in a page or"
-                    + " the Wasm engine (no Aiken compiler there, Q5)" : "the on-chain backend is julc or aiken"), null, -1, -1, "toolchain", "JSC1401")));
+                    + " Aiken compiler (AikenToolchain.build, then AikenToolchain.attachScripts; ADR-0026 D6), or with `joust build` in an"
+                    + " npm project whose joust.config.json says \"onchain\": \"aiken\" (the Node-only engine @julclang/joust-aiken and"
+                    + " the compiler, D11), and never in a page or the Wasm engine (no Aiken compiler there, Q5)"
+                    : "the on-chain backend is julc or aiken"), null, -1, -1, "toolchain", "JSC1401")));
         }
         return build(files, options, javaLibrarySources, packages, compilerOptionsChange, JULC);
     }

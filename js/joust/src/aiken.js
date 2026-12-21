@@ -11,7 +11,7 @@
 // downloads the binary on first use; else `aiken` on PATH, when it is a binary (aikup's), not a launcher script. Missing:
 // JSC1401 with the install hint.
 
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   accessSync, chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync,
@@ -108,7 +108,9 @@ export function locateAiken(root, { env = process.env, platform = process.platfo
   }
   for (const d of String(env.PATH ?? '').split(delimiter)) {
     if (!d) continue;
-    const candidate = join(d, exe);
+    // #254 C143: absolute (a relative PATH entry against this process's directory), so the file inspected, hashed and run
+    // is one file, whatever directory a subprocess starts in.
+    const candidate = resolve(d, exe);
     if (!executable(candidate)) continue;
     if (isScript(candidate)) {
       throw new AikenError(`${candidate} is a script (an npm launcher such as ${AIKEN_NPM}'s, which downloads the compiler on first`
@@ -216,8 +218,9 @@ function setReadOnly(dir, readOnly) {
 }
 
 /** Drops what a pseudo-terminal adds: carriage returns, control characters and colour escapes (AikenCompiler.clean). */
-function clean(s) {
-  const noAnsi = s.replace(/\u001B\[[0-9;?]*[A-Za-z]/g, '');
+export function clean(s) {
+  // Colour escapes, and OSC sequences such as OSC 8 hyperlinks (ESC ] … BEL or ESC \\), keeping a link's text (#254 V707).
+  const noAnsi = s.replace(/\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)/g, '').replace(/\u001B\[[0-9;?]*[A-Za-z]/g, '');
   let out = '';
   for (const c of noAnsi) {
     if (c === '\b') {
@@ -229,16 +232,76 @@ function clean(s) {
   return out;
 }
 
+/**
+ * Runs {@code binary args} in {@code cwd} with {@code env}, its output collected (at most 64 MiB): { status, signal, stdout,
+ * stderr, error }. #254 C147: the process is the build supervisor's to stop. On POSIX it leads a process group of its own
+ * (detached), so the whole group can be killed; {@code onProcess(pid, true)} reports it when it starts and
+ * {@code onProcess(pid, false)} when it is gone, so the supervisor (toolchain.js) kills it, with anything it started,
+ * when the build expires. It is also killed after {@code timeoutMs}.
+ */
+function runProcess(binary, args, { cwd, env, timeoutMs, onProcess = () => {} }) {
+  return new Promise((resolvePromise) => {
+    const posix = process.platform !== 'win32';
+    let child;
+    try {
+      child = spawn(binary, args, { cwd, env, detached: posix, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      resolvePromise({ status: null, signal: null, stdout: '', stderr: '', error: e });
+      return;
+    }
+    const out = [];
+    const err = [];
+    let size = 0;
+    let error = null;
+    const kill = () => {
+      try {
+        if (posix && child.pid) process.kill(-child.pid, 'SIGKILL');
+        else child.kill('SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    };
+    const take = (into) => (chunk) => {
+      size += chunk.length;
+      if (size > 64 * 1024 * 1024) {
+        error ??= new Error('more than 64 MiB of output');
+        kill();
+      } else into.push(chunk);
+    };
+    child.stdout.on('data', take(out));
+    child.stderr.on('data', take(err));
+    if (child.pid) onProcess(child.pid, true);
+    const timer = setTimeout(() => {
+      error ??= new Error(`timed out after ${timeoutMs / 1000} s`);
+      kill();
+    }, timeoutMs);
+    child.once('error', (e) => { error ??= e; });
+    child.once('close', (status, signal) => {
+      clearTimeout(timer);
+      // The group's other processes (a launcher's children) go with it.
+      if (posix && child.pid) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // None left.
+        }
+      }
+      if (child.pid) onProcess(child.pid, false);
+      resolvePromise({ status, signal, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), error });
+    });
+  });
+}
+
 /** The compiler's diagnostics: it prints them only to a terminal, so the failed command again under `script`, where there is one. */
-function underTerminal(dir, command, env) {
+async function underTerminal(dir, command, env, onProcess) {
   const script = '/usr/bin/script';
   if (!existsSync(script)) return null;
   let r;
   if (process.platform === 'darwin') {
-    r = spawnSync(script, ['-q', '/dev/null', ...command], { cwd: dir, env, timeout: BUILD_TIMEOUT_MS, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    r = await runProcess(script, ['-q', '/dev/null', ...command], { cwd: dir, env, timeoutMs: BUILD_TIMEOUT_MS, onProcess });
   } else if (process.platform === 'linux') {
     const quoted = command.map((c) => `'${c.replace(/'/g, "'\\''")}'`).join(' ');
-    r = spawnSync(script, ['-qec', quoted, '/dev/null'], { cwd: dir, env, timeout: BUILD_TIMEOUT_MS, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    r = await runProcess(script, ['-qec', quoted, '/dev/null'], { cwd: dir, env, timeoutMs: BUILD_TIMEOUT_MS, onProcess });
   } else {
     return null;
   }
@@ -246,23 +309,45 @@ function underTerminal(dir, command, env) {
 }
 
 /** {@code binary --version}: { exit, output }; a failure to run is exit -1 with the reason as output. */
-export function compilerVersion(binary, env = process.env) {
-  const r = spawnSync(binary, ['--version'], { cwd: dirname(binary), env: offlineEnv(env), timeout: VERSION_TIMEOUT_MS,
-    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+export async function compilerVersion(binary, env = process.env, onProcess) {
+  const r = await runProcess(binary, ['--version'], { cwd: dirname(binary), env: offlineEnv(env), timeoutMs: VERSION_TIMEOUT_MS, onProcess });
   if (r.error) return { exit: -1, output: `cannot run ${binary}: ${r.error.message}` };
   return { exit: r.status ?? -1, output: (r.stdout ?? '') + (r.stderr ?? '') };
 }
 
 /**
- * Runs the pinned compiler on the Aiken project {@code projectFiles} ({ path: Buffer }, from phase one) in a fresh,
- * owner-only directory under {@code parent} (kept, for inspection): writes the files, reads them back, makes lib/ and
- * validators/ read-only, runs `aiken build -D -t <traceLevel>` offline, and reads the blueprint once and the files again.
- * Returns what the engine's attach checks: { dir, before, after, blueprint, versionExit, versionOutput, binary,
- * compilerSha256 }. A failed build throws AikenError (JSC1404) naming the kept directory and the compiler's diagnostics.
+ * #254 C142: the pin, checked before the compiler is given the project (AikenVersion.check's rule: exit 0 and the whole
+ * output `aiken v1.1.23` with at most a +commit tag). The engine checks the same report again at attach. Throws
+ * AikenError (JSC1401).
  */
-export function compileProject({ projectFiles, binary, traceLevel, parent, env = process.env }) {
+export function checkVersion(binary, { exit, output }) {
+  const out = String(output ?? '').trim();
+  if (exit !== 0) throw new AikenError(`${binary} --version exited with ${exit} ("${out}"). ${installHint()}`);
+  const m = /^aiken (v\d+\.\d+\.\d+)(\+[0-9A-Za-z]+)?$/.exec(out);
+  if (!m || m[1] !== `v${AIKEN_VERSION}`) {
+    throw new AikenError(`${binary} reports "${out}", but JOUST runs only Aiken v${AIKEN_VERSION} (ADR-0026 D5: every version`
+      + ` gives other script hashes). ${installHint()}`);
+  }
+}
+
+/**
+ * Runs the pinned compiler on the Aiken project {@code projectFiles} ({ path: Buffer }, from phase one) in a fresh,
+ * owner-only directory under {@code parent} (kept, for inspection): checks the compiler's version (JSC1401), writes the
+ * files, reads them back, makes lib/ and validators/ read-only, runs `aiken build -D -t <traceLevel>` offline, and reads
+ * the blueprint once and the files again. Returns what the engine's attach checks: { dir, before, after, blueprint,
+ * versionExit, versionOutput, binary, compilerSha256 }. A failed build throws AikenError (JSC1404) naming the kept
+ * directory and the compiler's diagnostics. {@code onProcess} (runProcess) hears of every subprocess it starts.
+ */
+export async function compileProject({ projectFiles, binary, traceLevel, parent, env = process.env, onProcess }) {
   if (!['silent', 'compact', 'verbose'].includes(traceLevel)) throw new AikenError(`no trace level ${traceLevel}`, 'JSC1404');
-  const version = compilerVersion(binary, env);
+  // #254 C143: one file, named absolutely, is inspected, hashed and run.
+  if (typeof binary !== 'string' || !isAbsolute(binary)) throw new AikenError(`the compiler is not an absolute path: ${binary}`);
+  // #254 C151: the blueprint is only ever the one this run's compiler writes.
+  for (const rel of Object.keys(projectFiles)) {
+    if (normalize(rel) === 'plutus.json') throw new AikenError('the Aiken engine gave a project with a plutus.json: only the compiler writes one', 'JSC1404');
+  }
+  const version = await compilerVersion(binary, env, onProcess);
+  checkVersion(binary, version);
   const compilerSha256 = createHash('sha256').update(readFileSync(binary)).digest('hex');
   mkdirSync(parent, { recursive: true, mode: 0o700 });
   const dir = mkdtempSync(join(parent, 'project-'));
@@ -275,15 +360,16 @@ export function compileProject({ projectFiles, binary, traceLevel, parent, env =
   const before = readProject(dir);
   const offline = offlineEnv(env);
   const args = ['build', '-D', '-t', traceLevel];
+  const blueprintPath = join(dir, 'plutus.json');
+  rmSync(blueprintPath, { force: true });
   setReadOnly(dir, true);
   try {
-    const r = spawnSync(binary, args, { cwd: dir, env: offline, timeout: BUILD_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'],
-      maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' });
+    const r = await runProcess(binary, args, { cwd: dir, env: offline, timeoutMs: BUILD_TIMEOUT_MS, onProcess });
     if (r.error || r.status !== 0) {
       const shown = `aiken ${args.join(' ')}`;
-      let msg = `\`${shown}\` failed (${r.error ? r.error.message : `exit ${r.status}`}) in ${dir}. A compile error or warning in`
-        + ' generated Aiken is a JOUST bug: please report it with the project directory, which is kept.';
-      const diagnostics = r.error ? null : underTerminal(dir, [binary, ...args], offline);
+      let msg = `\`${shown}\` failed (${r.error ? r.error.message : r.signal ? `signal ${r.signal}` : `exit ${r.status}`}) in ${dir}. A compile`
+        + ' error or warning in generated Aiken is a JOUST bug: please report it with the project directory, which is kept.';
+      const diagnostics = r.error ? null : await underTerminal(dir, [binary, ...args], offline, onProcess);
       if (diagnostics?.trim()) msg += '\n' + diagnostics.trim();
       else {
         if (r.stderr?.trim()) msg += '\n' + r.stderr.trim();
@@ -291,7 +377,6 @@ export function compileProject({ projectFiles, binary, traceLevel, parent, env =
       }
       throw new AikenError(msg, 'JSC1404');
     }
-    const blueprintPath = join(dir, 'plutus.json');
     const st = lstatSync(blueprintPath, { throwIfNoEntry: false });
     if (!st?.isFile()) throw new AikenError(`aiken build succeeded in ${dir} but wrote no plutus.json`, 'JSC1404');
     const blueprint = readFileSync(blueprintPath);

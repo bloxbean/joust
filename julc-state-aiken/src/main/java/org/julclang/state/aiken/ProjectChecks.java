@@ -51,11 +51,25 @@ public final class ProjectChecks {
     public static Checked after(String where, Map<String, byte[]> tree, String supportBefore, BlueprintSnapshot snapshot,
                                 String compilerVersion, String compilerSha256, String validator, String validatorClass,
                                 AikenCompiler.TraceLevel level) {
+        return after(where, tree, supportBefore, snapshot, compilerVersion, compilerSha256, validator, validatorClass, level, null);
+    }
+
+    /**
+     * {@link #after} naming the compiler's binary ({@code binary}, null: none) in the refusal of a blueprint another
+     * version wrote, as the JVM build has always named it.
+     */
+    public static Checked after(String where, Map<String, byte[]> tree, String supportBefore, BlueprintSnapshot snapshot,
+                                String compilerVersion, String compilerSha256, String validator, String validatorClass,
+                                AikenCompiler.TraceLevel level, String binary) {
         Blueprint blueprint = snapshot.blueprint();
         String wrote = blueprint.compilerVersion();
         if (wrote == null || !wrote.equals(compilerVersion)) {
             throw new AikenException(AikenException.COMPILER, "the blueprint in " + where + " was written by Aiken " + wrote + ", not by "
-                    + compilerVersion);
+                    + compilerVersion + (binary == null ? "" : " (" + binary + ")"));
+        }
+        // #254 V705: the binary's digest goes into the build record as given: it is one.
+        if (compilerSha256 == null || !compilerSha256.matches("[0-9a-f]{64}")) {
+            throw new AikenException(AikenException.BUILD, "the compiler's SHA-256 is not 64 lower-case hex digits: " + compilerSha256);
         }
         if (!AikenPins.PLUTUS.equals(plutusVersion(blueprint))) {
             throw new AikenException(AikenException.BUILD, "the blueprint in " + where + " is for Plutus " + plutusVersion(blueprint)

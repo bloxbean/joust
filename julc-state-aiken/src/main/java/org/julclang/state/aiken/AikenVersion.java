@@ -53,6 +53,7 @@ public final class AikenVersion {
     /** How to install the pinned compiler. */
     public static String installHint() {
         return "Install Aiken " + AikenPins.COMPILER_VERSION + " with aikup (`aikup install " + AikenPins.COMPILER_VERSION
-                + "`) or npm (`npm i -D " + AikenPins.COMPILER_NPM + "`, then node_modules/.bin/aiken).";
+                + "`) or npm (`npm i -D " + AikenPins.COMPILER_NPM + "`: JOUST runs the binary its install script puts at"
+                + " node_modules/@aiken-lang/aiken/node_modules/.bin_real/aiken, never node_modules/.bin/aiken, the launcher).";
     }
 }

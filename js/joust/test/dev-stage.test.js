@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { request as httpRequest } from 'node:http';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -115,6 +116,9 @@ test('dev serves the same scripts, deployment and clock to Vite and prepare acro
       const description = JSON.stringify({ preamble: { title: 'app.Counter' }, 'x-joust': {} });
       const files = artifactWriter(dir, assert.fail);
       files.write('Counter.plutus', script);
+      // Every flat artifact the bundle and the validator list name (#254 C144: the snapshot requires them).
+      files.write('Counter.json', description);
+      files.write('Guardian.plutus', script);
       writeFileSync(join(dir, 'contracts.json'), JSON.stringify([{ description, script }]));
       writeFileSync(join(dir, 'validators.json'), JSON.stringify([{ name: 'Guardian', script }]));
       writeFileSync(join(dir, 'joust.lock.json'), JSON.stringify({ outputs: files.finish() }));
@@ -217,6 +221,8 @@ test('dev serves only a build whose Aiken descriptions pair with their scripts, 
   const hashOf = (script) => plutusScriptHash(script.slice(2), 3);
   const describe = (hash) => JSON.stringify({ preamble: { title: 'app.Counter' }, 'x-joust': { onchain: { backend: 'aiken', scriptHash: hash } } });
   let build = { description: describe(hashOf(good)), script: good, flat: null };
+  // The entry's build record (#254 C146): the backend and hash its description names.
+  const built = (b) => ({ onchain: JSON.parse(b.description)['x-joust'].onchain });
   const logs = [];
   const server = await dev({ root, config, log: line => logs.push(line), port: 0 }, {
     getEngineFiles: () => ({ script: {}, wasm: {} }),
@@ -226,7 +232,7 @@ test('dev serves only a build whose Aiken descriptions pair with their scripts, 
       const files = artifactWriter(dir, assert.fail);
       files.write('Counter.plutus', build.flat?.script ?? build.script);
       files.write('Counter.json', build.flat?.description ?? build.description);
-      writeFileSync(join(dir, 'contracts.json'), JSON.stringify([{ description: build.description, script: build.script }]));
+      writeFileSync(join(dir, 'contracts.json'), JSON.stringify([{ description: build.description, script: build.script, built: built(build) }]));
       writeFileSync(join(dir, 'validators.json'), '[]');
       writeFileSync(join(dir, 'joust.lock.json'), JSON.stringify({ outputs: files.finish() }));
       return { ok: true };
@@ -277,11 +283,35 @@ test('dev serves only a build whose Aiken descriptions pair with their scripts, 
   s = await served();
   assert.equal(s.plutus, other, logs.join('\n'));
   writeFileSync(join(root, config.out, 'Counter.plutus'), good);
-  writeFileSync(join(root, config.out, 'contracts.json'), JSON.stringify([{ description: describe(hashOf(good)), script: good }]));
+  writeFileSync(join(root, config.out, 'contracts.json'), JSON.stringify([{ description: describe(hashOf(good)), script: good,
+    built: { onchain: { backend: 'aiken', scriptHash: hashOf(good) } } }]));
   writeFileSync(join(root, config.out, 'Stale.plutus'), good);
   s = await served();
   assert.equal(s.plutus, other, 'served from the checked snapshot, not the directory');
   assert.equal(s.bundle[0].script, other);
   assert.equal((await get('Stale.plutus')).status, 404, 'a file the snapshot does not hold');
   assert.equal((await get('deployments.devkit.json')).status, 200);
+  // #254 C145: no other spelling of a top-level file reaches the directory; generated/ files and other networks'
+  // deployment records do, by their canonical paths only.
+  mkdirSync(join(root, config.out, 'generated', 'app'), { recursive: true });
+  writeFileSync(join(root, config.out, 'generated', 'app', 'Counter.java'), 'class Counter {}');
+  writeFileSync(join(root, config.out, 'deployments.preview.json'), '{}');
+  const raw = (path) => new Promise((resolve, reject) => {
+    // fetch normalises some paths itself: send the request line as written.
+    const u = new URL(server.url);
+    const req = httpRequest({ host: u.hostname, port: u.port, path, method: 'GET' }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  for (const alias of ['/joust//Counter.plutus', '/joust//Stale.plutus', '/joust/.//Stale.plutus', '/joust/%2e/Stale.plutus',
+    '/joust/generated//app/Counter.java', '/joust/generated/%2e%2e/Stale.plutus',
+    '/joust/generated/', '/joust/x/../Stale.plutus', '/joust/generated/app/..%2fStale.plutus', '/joust/deployments.devkit/x.json']) {
+    assert.equal(await raw(alias), 404, alias);
+  }
+  assert.equal(await raw('/joust/generated/app/Counter.java'), 200);
+  // (The URL parser itself resolves '.' and '..' segments: /joust/generated/./app/Counter.java is the canonical path.)
+  assert.equal(await raw('/joust/deployments.preview.json'), 200);
 });

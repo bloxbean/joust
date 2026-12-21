@@ -52,7 +52,7 @@ public final class AikenBuild {
         String support = ProjectChecks.before(where, checkedTree(dir));
         BlueprintSnapshot snapshot = compiler.buildSnapshot(dir, level);
         ProjectChecks.Checked c = ProjectChecks.after(where, checkedTree(dir), support, snapshot, compiler.version(), compiler.sha256(),
-                validator, validatorClass, level);
+                validator, validatorClass, level, compiler.binary().toString());
         return new Result(dir, c.blueprint(), c.validator(), c.handOff(), c.record(), c.snapshot());
     }
 
@@ -71,6 +71,8 @@ public final class AikenBuild {
         } catch (IllegalArgumentException e) {
             throw new AikenException(AikenException.STDLIB, "the stdlib in " + std + ": " + e.getMessage());
         }
+        // The stdlib first (JSC1403), as before the shared checks: a wrong stdlib is named even when lib/joust is unreadable.
+        ProjectChecks.checkStdlib(dir.toString(), ProjectChecks.stdlib(tree));
         try {
             AikenResources.readDir(dir.resolve("lib/joust")).forEach((p, b) -> tree.put("lib/joust/" + p, b));
         } catch (IllegalArgumentException | java.io.UncheckedIOException e) {

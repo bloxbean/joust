@@ -195,6 +195,58 @@ test('a host that does not start, or exits before it reports, rejects its builds
   }
 });
 
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('#254 C147: a build that expires in its compiler stops the compiler too, not only the engine host',
+  { skip: process.platform === 'win32' ? 'POSIX process groups' : false, timeout: 60_000 }, async () => {
+    let pid;
+    try {
+      // The host writes to the inherited stdout: run the build in a child process and read its lines.
+      const { execFileSync } = await import('node:child_process');
+      const script = `
+        import { buildInWorker, setEngineHostForTests } from ${JSON.stringify(new URL('../src/toolchain.js', import.meta.url).href)};
+        setEngineHostForTests(new URL(${JSON.stringify(new URL('./hosts/slow-compiler.mjs', import.meta.url).href)}));
+        try {
+          await buildInWorker({ files: {}, limits: { timeoutS: 2 }, aiken: { engineDir: '/e/slow', binary: '/bin/false', parent: '/tmp' } });
+          console.log('resolved');
+        } catch (e) {
+          console.log('rejected ' + e.message);
+        }`;
+      const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 50_000 });
+      assert.match(out, /rejected the toolchain engine did not finish within 2 s/, out);
+      pid = Number(out.match(/compiler (\d+)/)[1]);
+      for (let i = 0; i < 50 && alive(pid); i++) await new Promise((r) => setTimeout(r, 100));
+      assert.equal(alive(pid), false, `the compiler ${pid} was stopped`);
+    } finally {
+      if (pid && alive(pid)) process.kill(pid, 'SIGKILL');
+    }
+  });
+
+test('#254 C148: a build with another Aiken engine directory gets a new worker; the same directory reuses it', { timeout: 60_000 }, async () => {
+  const { execFileSync } = await import('node:child_process');
+  const script = `
+    import { buildInWorker, setEngineHostForTests } from ${JSON.stringify(new URL('../src/toolchain.js', import.meta.url).href)};
+    setEngineHostForTests(new URL(${JSON.stringify(new URL('./hosts/slow-compiler.mjs', import.meta.url).href)}));
+    const aiken = (engineDir) => ({ engineDir, binary: '/bin/false', parent: '/tmp' });
+    for (const d of ['/a/fast', '/a/fast', '/b/fast']) await buildInWorker({ files: {}, limits: { timeoutS: 20 }, aiken: aiken(d) });
+    await buildInWorker({ files: {}, limits: { timeoutS: 20 } });
+    console.log('done');
+    process.exit(0);`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 50_000 });
+  const hosts = [...out.matchAll(/host (\d+) engine (\S+)/g)].map((m) => [m[1], m[2]]);
+  assert.equal(hosts.length, 4, out);
+  assert.equal(hosts[0][0], hosts[1][0], 'the same engine directory: the same worker');
+  assert.notEqual(hosts[1][0], hosts[2][0], 'another engine directory: a new worker');
+  assert.equal(hosts[2][0], hosts[3][0], 'a plain build keeps the current worker');
+});
+
 test('joust build refuses an invalid limit before it runs anything', async () => {
   const root = mkdtempSync(join(tmpdir(), 'joust-limits-'));
   mkdirSync(join(root, 'contracts', 'app'), { recursive: true });

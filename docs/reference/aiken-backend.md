@@ -12,7 +12,7 @@ Only `.jsc` contracts use this backend. Hand-written Java `@StateContract`s keep
 
 | Step | Output | Where |
 |---|---|---|
-| Lowering (`JscV2.lowerAiken`) | Each contract's Java (the same as under JuLC, plus the mark below), its Aiken modules `types.ak` and `transitions.ak`, and a binding file `bindings/<package>.<Contract>.aiken.json` (schema `joust.aiken.binding/1`) that maps each `.jsc` name to Aiken and holds each module's SHA-256 | Gradle writes them under `build/generated/aiken/` (`generateJsc --onchain aiken --aiken-out`). The toolchain and npm keep them in memory |
+| Lowering (`JscV2.lowerAiken`) | Each contract's Java (the same as under JuLC, plus the mark below), its Aiken modules `types.ak` and `transitions.ak`, and a binding file `bindings/<package>.<Contract>.aiken.json` (schema `joust.aiken.binding/2`, or `/3` for a contract that uses an M3 feature: owned or keyed types, a purpose handler, a migration, a batched action, stakeSelf) that maps each `.jsc` name to Aiken and holds each module's SHA-256 | Gradle writes them under `build/generated/aiken/` (`generateJsc --onchain aiken --aiken-out`). The toolchain and npm keep them in memory |
 | The mark | `@org.julclang.state.api.OnchainBinding(backend = "aiken", sha256 = "<SHA-256 of the binding file>")` on the generated contract class. It is the only thing that selects the backend (`OnchainBindings`, `AikenContracts.verifyBinding`) | the generated Java (npm: `build/joust/generated/`) |
 | Generation (`AikenContracts.generate`) | The holder, client and description, as under JuLC. The Aiken validator is generated from the State IR (`AikenValidatorGenerator`), and the modules are checked against the binding (`AikenContracts.checkModule`) | in memory |
 | The project (`AikenProject`) | `aiken.toml`, `aiken.lock`, the vendored stdlib (aiken-lang/stdlib v3.0.0) under `build/packages/aiken-lang-stdlib/`, the support library `lib/joust/`, the contracts' modules under `lib/<package path>/<contract>/`, and `validators/<contract>.ak` | a fresh `project-<random>` directory, kept (see below) |
@@ -67,17 +67,22 @@ The JVM build (`AikenBuild.compile`) and the npm build (`AikenEngine.attach`) ru
 
 | Check | Refusal |
 |---|---|
-| The compiler reports `aiken v1.1.23` or `aiken v1.1.23+<commit>`, from `--version` exiting 0 (`AikenVersion.check`) | JSC1401 |
-| The tree that was compiled is the project assembled: every source, nothing added (`treeHashOf`) | JSC1404 "is not the one assembled" |
+| The compiler reports `aiken v1.1.23` or `aiken v1.1.23+<commit>`, from `--version` exiting 0 (`AikenVersion.check`; npm: also before the build, `aiken.js` `checkVersion`) | JSC1401 |
+| The tree the compiler was given, and the tree after the compile, are the project assembled: every source, nothing added (`treeHashOf`) | JSC1404 "is not the one assembled" |
 | The vendored stdlib is present and matches its pinned tree hash, before and after the compile (`ProjectChecks.before`/`after`) | JSC1403 |
 | The support library `lib/joust/` did not change during the compile | JSC1404 |
 | The blueprint parses (`BlueprintSnapshot.of`) and was written by the pinned compiler | JSC1404 "is malformed", JSC1401 "was written by Aiken …" |
-| The blueprint's trace level is the one asked for | JSC1404 |
+| The blueprint is for Plutus v3 (`preamble.plutusVersion`) | JSC1404 "is for Plutus …" |
+| The blueprint was compiled from this project: its `preamble.version` is the project's version, `0.0.0+<tree hash of the project's other files>`, which JOUST writes into `aiken.toml` (`AikenProject.version`) | JSC1404 "it is another project's" |
+| The build record's trace level is the one phase one asked for (`finish`, `attachScripts`). This is all that is checked: neither the blueprint nor any other compiler output records the level a project was compiled at, so a caller that compiles at another level than it reports cannot be caught. The build commands the level (`aiken build -D -t <level>`) and records it; an audit that recompiles the kept project at the recorded level and gets other script hashes shows the difference | JSC1404 |
+| The compiler's SHA-256, which goes into the build record, is 64 lower-case hex digits | JSC1404 |
 
 On npm the compiler runs in Node (`aiken.js` `compileProject`), and the engine never runs a process. The run is
 offline: every proxy variable points at a closed port, and `NO_COLOR` is set. It runs in an owner-only directory
 whose sources (`lib/`, `validators/`) are read-only during the compile. The engine checks what the run reports, and each phase-one handle
-is used once (`AikenEngine`). `AikenEngineTest` and `aiken-in-node.mjs` (`toolchainAikenWasmTest`) show that each
+is used once (`AikenEngine`; handles are random, and a report that cannot be decoded spends its handle). `joust build`
+owns the compiler's processes: each runs in a process group of its own, and the build's time limit
+(`JOUST_ENGINE_TIMEOUT_S`) kills them along with the engine's worker. `AikenEngineTest` and `aiken-in-node.mjs` (`toolchainAikenWasmTest`) show that each
 tampered report is refused with these codes.
 
 ## Refusals
@@ -99,8 +104,10 @@ Pages, page workers and `joust playground` never build with Aiken (Q5):
 
 - the runtime engine has no Aiken code;
 - the base toolchain engine refuses `joust.onchain=aiken` with JSC1401;
-- `joust playground` refuses an `"onchain": "aiken"` project before anything runs (`config.js`
-  `playgroundRefusal`), and `joust dev` mounts no playground for one.
+- `joust playground` refuses an npm project with `"onchain": "aiken"` before anything runs (`config.js`
+  `playgroundRefusal`), and `joust dev` mounts no playground for one. In a Gradle project, `joust playground` still runs
+  the Gradle-built snapshot, Aiken contracts included: it builds nothing, and checks each Aiken description against its
+  script (`playground/gradle.js`).
 
 ## Size bounds
 

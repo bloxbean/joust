@@ -35,7 +35,8 @@ public final class AikenEngine {
                       String versionOutput, String binary, String compilerSha256) {}
 
     private final Map<String, AikenToolchain.Built> handles = new HashMap<>();
-    private long next;
+    /** #254 C149: handles are opaque (128 random bits), so one cannot be guessed or carried from another engine. */
+    private final java.security.SecureRandom random = new java.security.SecureRandom();
 
     /**
      * Phase one over {@code files} ({@link AikenToolchain#buildForNpm}: the npm build checks the committed ABI manifests
@@ -47,7 +48,12 @@ public final class AikenEngine {
         if (!built.ok() || built.pending().isEmpty() || built.project() == null) {
             return new PhaseOne(built.result(), null, built.traceLevel().flag(), new java.util.TreeMap<>());
         }
-        String handle = "aiken-" + (++next);
+        String handle;
+        do {
+            byte[] id = new byte[16];
+            random.nextBytes(id);
+            handle = "aiken-" + java.util.HexFormat.of().formatHex(id);
+        } while (handles.containsKey(handle));
         handles.put(handle, built);
         return new PhaseOne(built.result(), handle, built.traceLevel().flag(), built.project().files());
     }
@@ -58,6 +64,14 @@ public final class AikenEngine {
      * build with nothing attached.
      */
     public synchronized AikenToolchain.Attached attach(String handle, Run run) {
+        return attach(handle, () -> run);
+    }
+
+    /**
+     * {@link #attach(String, Run)} with the report decoded only after the handle is consumed (#254 C149): a report that
+     * cannot be decoded ({@code report} throws) refuses the build (JSC1404), and the handle is spent like any other.
+     */
+    public synchronized AikenToolchain.Attached attach(String handle, java.util.function.Supplier<Run> report) {
         AikenToolchain.Built built = handle == null ? null : handles.remove(handle);
         if (built == null) {
             return new AikenToolchain.Attached(new Toolchain.Result(false, java.util.List.of(), java.util.List.of(),
@@ -66,6 +80,12 @@ public final class AikenEngine {
                     java.util.List.of(), java.util.List.of()));
         }
         AikenToolchain.Compiled compiled;
+        Run run;
+        try {
+            run = report.get();
+        } catch (RuntimeException e) {
+            return AikenToolchain.refused(built, new AikenException(AikenException.BUILD, "the Aiken build's report cannot be read: " + e, e));
+        }
         try {
             String version = AikenVersion.check(run.binary(), run.versionExit(), run.versionOutput() == null ? "" : run.versionOutput());
             compiled = AikenToolchain.compiled(built, new AikenContracts.CompilerRun(run.where(), run.before(), run.after(),

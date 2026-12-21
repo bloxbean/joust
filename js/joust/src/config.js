@@ -54,7 +54,8 @@ export async function network(config, name = config.network) {
  * anything else is refused, never read as the default.
  */
 export function onchainOf(config) {
-  const o = config?.onchain ?? 'julc';
+  // #254 V707: absent is the default; null, like any other value, is refused.
+  const o = config && Object.prototype.hasOwnProperty.call(config, 'onchain') ? config.onchain : 'julc';
   if (o !== 'julc' && o !== 'aiken') {
     throw new Error(`joust.config.json: "onchain" is ${JSON.stringify(o)}; the on-chain backends are "julc" (the default) and "aiken"`);
   }

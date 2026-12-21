@@ -443,14 +443,16 @@ def injectedExec = objects.newInstance(InjectedExecOps)
 tasks.register('toolchainAikenWasmTest', Exec) {
     group = 'verification'
     description = 'Builds examples/dsl-aiken with the Node-only Aiken engine in Node and compares with Gradle (ADR-0026 D11)'
-    dependsOn 'toolchainAikenWasm', ':examples:dsl-aiken:classes'
+    // #254 C140: the runtime engine initialises a contract from what phase two attached.
+    dependsOn 'toolchainAikenWasm', ':examples:dsl-aiken:classes', ':julc-state-runtime-wasm:runtimeWasm'
     def explicit = providers.gradleProperty('joust.aiken').orElse(providers.environmentVariable('JOUST_AIKEN')).orNull
     def onPath = providers.environmentVariable('PATH').orElse('').get().split(File.pathSeparator).findAll { !it.isEmpty() }
             .collect { new File(it, 'aiken') }.find { it.isFile() && it.canExecute() }
     def aikup = new File(System.getProperty('user.home'), '.aiken/bin/aiken')
     def aiken = explicit != null && !explicit.isBlank() ? explicit.strip() : (onPath ?: aikup).absolutePath
     workingDir rootDir
-    commandLine 'node', 'julc-state-toolchain/src/test/js/aiken-in-node.mjs', 'julc-state-toolchain/build/wasm-aiken', aiken,
+    commandLine 'node', 'julc-state-toolchain/src/test/js/aiken-in-node.mjs', 'julc-state-toolchain/build/wasm-aiken',
+            'julc-state-runtime-wasm/build/wasm', aiken,
             'examples/dsl/src/main/jsc', 'examples/dsl-aiken/src/probe/jsc', 'examples/dsl-aiken/build/classes/java/main',
             'Counter2', 'Pledges', 'Vectors', 'Vault', 'Escrow', 'Oracle', 'Guards', 'Branches', 'Probe'
 }

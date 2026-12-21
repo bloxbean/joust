@@ -123,7 +123,8 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
       throw new Error(`joust.onchain=${options['joust.onchain']} is given, but the project builds with ${onchain}`);
     }
   } catch (e) {
-    const error = { severity: 'error', message: e instanceof AikenError ? `error[${e.code}]: ${e.message}` : e.message,
+    // diagnosticLine prints the code (error[JSC1401]: ...): the message does not repeat it (#254 V707).
+    const error = { severity: 'error', message: e.message,
       ...(e instanceof AikenError ? { code: e.code, source: 'aiken' } : {}) };
     console.error(diagnosticLine(error));
     return { ok: false, contracts: [], diagnostics: [error] };

@@ -24,7 +24,7 @@ async function run({ id, files, options, dir, javaLibraries, packages, aiken }) 
   parentPort.postMessage({ id, started: true });
   try {
     if (aiken) {
-      parentPort.postMessage({ id, result: plain(await aikenBuild({ files, options, javaLibraries, packages, aiken })) });
+      parentPort.postMessage({ id, result: plain(await aikenBuild({ id, files, options, javaLibraries, packages, aiken })) });
       return;
     }
     const engine = await loadToolchain({ dir });
@@ -41,23 +41,41 @@ async function run({ id, files, options, dir, javaLibraries, packages, aiken }) 
  * the compiler run reports and attaches the scripts. {@code aiken}: { engineDir, binary, parent } (from the build). A
  * compile that fails is a diagnostic with its code (JSC1401, JSC1404) and nothing attached.
  */
-async function aikenBuild({ files, options, javaLibraries, packages, aiken }) {
+/**
+ * A diagnostic without the code its message repeats (#254 V707): the engine's refusals read "JSC1404: …" (AikenException),
+ * sometimes nested ("JSC1404: error[JSC1404]: …"), and the build prints the code itself (error[JSC1404]: …).
+ */
+function bare(d) {
+  if (!d?.code || typeof d.message !== 'string') return d;
+  let m = d.message;
+  for (let before = null; before !== m;) {
+    before = m;
+    for (const p of [`${d.code}: `, `error[${d.code}]: `]) if (m.startsWith(p)) m = m.slice(p.length);
+  }
+  return { ...d, message: m };
+}
+
+async function aikenBuild({ id, files, options, javaLibraries, packages, aiken }) {
   const engine = await loadAikenToolchain({ dir: aiken.engineDir });
   const one = engine.joust.aikenPhaseOne({ files, options, javaLibraries: javaLibraries ?? {}, packages: packages ?? {} });
-  if (!one.handle) return { ...one.result, aiken: null };
+  if (!one.handle) return { ...one.result, diagnostics: one.result.diagnostics.map(bare), aiken: null };
   let run;
   try {
-    run = compileProject({ projectFiles: fromBase64(one.projectFiles), binary: aiken.binary, traceLevel: one.traceLevel, parent: aiken.parent });
+    // #254 C147: each compiler process (the version, the build, the diagnostic rerun) is reported to the build supervisor
+    // (toolchain.js), which kills it when the build expires.
+    run = await compileProject({ projectFiles: fromBase64(one.projectFiles), binary: aiken.binary, traceLevel: one.traceLevel,
+      parent: aiken.parent, onProcess: (pid, alive) => parentPort.postMessage({ id, compiler: pid, alive }) });
   } catch (e) {
     engine.joust.aikenDiscard({ handle: one.handle });
     const code = e instanceof AikenError ? e.code : 'JSC1404';
     return { ...one.result, ok: false, contracts: [], aiken: null,
-      diagnostics: [...one.result.diagnostics, { severity: 'error', message: `error[${code}]: ${e?.message ?? e}`, file: null, line: -1,
+      diagnostics: [...one.result.diagnostics.map(bare), { severity: 'error', message: String(e?.message ?? e), file: null, line: -1,
         col: -1, source: 'aiken', code }] };
   }
   const two = engine.joust.aikenAttach({ handle: one.handle, where: run.dir, before: toBase64(run.before), after: toBase64(run.after),
     blueprint: Buffer.from(run.blueprint).toString('base64'), versionExit: run.versionExit, versionOutput: run.versionOutput,
     binary: run.binary, compilerSha256: run.compilerSha256 });
   if (two.result.ok) pruneProjects(aiken.parent, run.dir);
+  two.result.diagnostics = two.result.diagnostics.map(bare);
   return { ...two.result, aiken: two.result.ok ? { project: run.dir, resources: two.resources } : { project: run.dir } };
 }

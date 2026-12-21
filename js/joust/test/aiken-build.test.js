@@ -63,6 +63,14 @@ test('joust build with "onchain": "aiken": the Aiken engine and the pinned compi
     assert.equal(entry.built.onchain.scriptHash, hash);
     assert.match(entry.built.onchain.compiler.version, /^v1\.1\.23/);
     assert.equal(entry.built.onchain.traceLevel, 'compact');
+    // #254 C140: the transition programs are built (the runtime runs them), the JuLC build's of the same contract.
+    assert.ok(Object.keys(entry.transitions).includes('init'), JSON.stringify(Object.keys(entry.transitions)));
+    const { buildInWorker } = await import('../src/toolchain.js');
+    const jsc = readdirSync(join(dir, 'contracts'), { recursive: true }).filter((f) => f.endsWith('.jsc'));
+    const julc = await buildInWorker({ files: Object.fromEntries(jsc.map((f) => [f, readFileSync(join(dir, 'contracts', f), 'utf8')])) });
+    assert.ok(julc.ok, JSON.stringify(julc.diagnostics));
+    assert.deepEqual(entry.transitions, julc.contracts.find((c) => c.name === 'Counter').transitions);
+    assert.ok(!logs.some((l) => /not compiled/.test(l)), logs.join('\n'));
     const lock = JSON.parse(out('joust.lock.json'));
     assert.equal(lock.contracts['app.Counter'].onchain.scriptHash, hash);
     assert.equal(lock.contracts['app.Counter'].scriptHash, hash);
@@ -93,6 +101,36 @@ test('joust build with "onchain": "aiken": the Aiken engine and the pinned compi
     const refused = await build({ root: dir, log: () => {} });
     assert.equal(refused.ok, false);
     assert.equal(refused.diagnostics[0].code, 'JSC1401');
+    assert.doesNotMatch(refused.diagnostics[0].message, /^(error\[|JSC14)/, '#254 V707: the code is printed once, by the build');
     assert.match(errors.join('\n'), /has no compiler binary/);
     assert.equal(out('Counter.plutus').trim(), script, 'the last build stays');
+  });
+
+test('#254 C147: a build that expires while the compiler runs stops the compiler', { skip: missing ?? (process.platform === 'win32'), timeout: 600_000 },
+  async (t) => {
+    const { buildInWorker } = await import('../src/toolchain.js');
+    const dir = await project(t);
+    const pidFile = join(dir, 'compiler.pid');
+    const slow = join(dir, 'slow-aiken');
+    writeFileSync(slow, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "aiken v1.1.23"; exit 0; fi\necho $$ > '${pidFile}'\nexec sleep 600\n`);
+    chmodSync(slow, 0o755);
+    const jsc = readdirSync(join(dir, 'contracts'), { recursive: true }).filter((f) => f.endsWith('.jsc'));
+    const files = Object.fromEntries(jsc.map((f) => [f, readFileSync(join(dir, 'contracts', f), 'utf8')]));
+    // Phase one finishes well within the limit; the compiler never does.
+    await assert.rejects(buildInWorker({ files, options: { 'joust.onchain': 'aiken' }, limits: { timeoutS: 240 },
+      aiken: { engineDir: join(AIKEN_PKG, 'engine'), binary: slow, parent: join(dir, '.joust', 'aiken') } }), /did not finish within 240 s/);
+    assert.ok(existsSync(pidFile), 'the compiler had started');
+    const pid = Number(readFileSync(pidFile, 'utf8').trim());
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    for (let i = 0; i < 50 && alive(); i++) await new Promise((r) => setTimeout(r, 100));
+    const left = alive();
+    if (left) process.kill(pid, 'SIGKILL');
+    assert.equal(left, false, `the compiler ${pid} was stopped with the build`);
   });

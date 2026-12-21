@@ -77,7 +77,8 @@ public final class JoustToolchainAikenWasm {
     }
 
     static ServiceResult<AttachResult> attach(AttachRequest request) {
-        AikenToolchain.Attached a = ENGINE.attach(request.handle(), new AikenEngine.Run(request.where(), decode(request.before()),
+        // #254 C149: the handle is consumed before the report is decoded; a report that does not decode is JSC1404.
+        AikenToolchain.Attached a = ENGINE.attach(request.handle(), () -> new AikenEngine.Run(request.where(), decode(request.before()),
                 decode(request.after()), request.blueprint() == null ? new byte[0] : Base64.getDecoder().decode(request.blueprint()),
                 request.versionExit(), request.versionOutput(), request.binary() == null ? "aiken" : request.binary(), request.compilerSha256()));
         return ServiceResult.ok(new AttachResult(JoustToolchainWasm.result(a.result()), a.resources(), a.sources()));

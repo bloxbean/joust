@@ -122,6 +122,14 @@ class AikenEngineTest {
         // The handle is spent: attaching again is refused, with nothing attached.
         assertRefused(engine.attach(one.handle(), run(r, compiler)), AikenException.BUILD, "no phase one is waiting");
         assertRefused(engine.attach("aiken-999", run(r, compiler)), AikenException.BUILD, "no phase one is waiting");
+        // #254 C149: handles are opaque, and a report that cannot be decoded spends the handle (JSC1404), never leaves it reusable.
+        AikenEngine.PhaseOne two = engine.phaseOne(sources(), Map.of(), Map.of(), Map.of());
+        assertTrue(two.handle().matches("aiken-[0-9a-f]{32}"), two.handle());
+        assertNotEquals(two.handle(), new AikenEngine().phaseOne(sources(), Map.of(), Map.of(), Map.of()).handle());
+        assertRefused(engine.attach(two.handle(), () -> {
+            throw new IllegalArgumentException("Illegal base64 character 21");
+        }), AikenException.BUILD, "cannot be read");
+        assertRefused(engine.attach(two.handle(), run(r, compiler)), AikenException.BUILD, "no phase one is waiting");
         assertRefused(engine.attach(null, run(r, compiler)), AikenException.BUILD, "no phase one is waiting");
     }
 
@@ -156,6 +164,12 @@ class AikenEngineTest {
         cases.add(new Object[]{"--version failed", AikenException.COMPILER, "--version exited with 1",
                 (UnaryOperator<AikenEngine.Run>) x -> new AikenEngine.Run(x.where(), x.before(), x.after(), x.blueprint(), 1, x.versionOutput(),
                         x.binary(), x.compilerSha256())});
+        // #254 V705: the compiler's digest goes into the build record: it must be one.
+        for (String sha : new String[]{null, "zz", "A".repeat(64), "0".repeat(63)}) {
+            cases.add(new Object[]{"the compiler's SHA-256 " + sha, AikenException.BUILD, "is not 64 lower-case hex digits",
+                    (UnaryOperator<AikenEngine.Run>) x -> new AikenEngine.Run(x.where(), x.before(), x.after(), x.blueprint(), x.versionExit(),
+                            x.versionOutput(), x.binary(), sha)});
+        }
         cases.add(new Object[]{"a malformed blueprint", AikenException.BUILD, "is malformed",
                 (UnaryOperator<AikenEngine.Run>) x -> new AikenEngine.Run(x.where(), x.before(), x.after(), "{".getBytes(StandardCharsets.UTF_8),
                         x.versionExit(), x.versionOutput(), x.binary(), x.compilerSha256())});
@@ -185,19 +199,21 @@ class AikenEngineTest {
                 otherRun.blueprint(), 0, r.versionOutput(), compiler.binary().toString(), compiler.sha256()));
         assertRefused(crossed, AikenException.BUILD, "is not the one assembled");
         one = engine.phaseOne(sources(), Map.of(), Map.of(), Map.of());
-        // Another build's blueprint beside this build's own files: nothing in a blueprint names the sources it came from, so
-        // this is the case the trusted build rules out (ADR-0026 §2: the npm build reads the blueprint from the directory it
-        // just compiled, as the JVM build does). Whatever the engine attaches, each description names the hash of the
-        // script attached with it: it never pairs a description with another script.
+        // #254 C141: another build's blueprint beside this build's own files (identical validator names and wire types, another
+        // transition body): the blueprint names the project it was compiled from (preamble.version, aiken.toml's version,
+        // the tree hash of the assembled project), so it is refused, nothing attached.
         AikenToolchain.Attached swapped = engine.attach(one.handle(), new AikenEngine.Run(r.dir().toString(), r.before(), r.after(),
                 otherRun.blueprint(), 0, r.versionOutput(), compiler.binary().toString(), compiler.sha256()));
-        if (swapped.result().ok()) {
-            for (Toolchain.Contract c : swapped.result().contracts()) {
-                String unapplied = com.bloxbean.cardano.client.util.HexUtil.encodeHexString(
-                        com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder().cborHex(c.scriptCborHex()).build().getScriptHash());
-                assertTrue(c.descriptionJson().contains("\"scriptHash\": \"" + unapplied + "\""), c.name());
-            }
-        }
+        assertRefused(swapped, AikenException.BUILD, "it is another project's");
+        assertEquals(0, engine.waiting());
+        // #254 C150: the sources before the build are the project assembled too (a caller that compiled other sources and
+        // restored them after its build).
+        one = engine.phaseOne(sources(), Map.of(), Map.of(), Map.of());
+        var before = new java.util.TreeMap<>(r.before());
+        before.put(module, "// compiled instead\n".getBytes(StandardCharsets.UTF_8));
+        AikenToolchain.Attached beforeChanged = engine.attach(one.handle(), new AikenEngine.Run(r.dir().toString(), before, r.after(),
+                r.blueprint(), 0, r.versionOutput(), compiler.binary().toString(), compiler.sha256()));
+        assertRefused(beforeChanged, AikenException.BUILD, "is not the one assembled before its build");
     }
 
     @Test

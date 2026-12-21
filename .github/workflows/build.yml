@@ -624,9 +624,11 @@ jobs:
           bash scripts/setup-js.sh
           ./gradlew :julc-state-host:nodeHostConformance
           # #130 r1 (design D3): migrate was removed with .jsc v1 (#111); M5d's fmt and write-regular run here.
-          (cd js/joust && ../../scripts/node-test.sh joust --test-concurrency=1 test/abi.test.js test/cold-engine.test.js test/coverage-cli.test.js test/explore.test.js test/scenario-cli.test.js \
+          # #254 C153: the npm build's Aiken step (aiken, pairing) and its end-to-end build (aiken-build: the Aiken engine
+          # packed above and the compiler installed above, required: a missing one fails, never skips).
+          (cd js/joust && JOUST_AIKEN_REQUIRED=true ../../scripts/node-test.sh joust --test-concurrency=1 test/abi.test.js test/cold-engine.test.js test/coverage-cli.test.js test/explore.test.js test/scenario-cli.test.js \
             test/fmt.test.js test/libraries.test.js test/offline-ledger.test.js test/record-transitions.test.js test/sources.test.js test/visualize.test.js test/worker-limits.test.js \
-            test/write-regular.test.js)
+            test/write-regular.test.js test/aiken.test.js test/aiken-build.test.js test/pairing.test.js)
           (cd js/joust-runtime && ../../scripts/node-test.sh joust-runtime --test-concurrency=1 test/compat.test.js \
             test/exnref.test.js test/keyed-window.test.js test/manifest.test.js test/messages.test.js \
             test/mirror.test.js test/mpf.test.js test/reference-scripts.test.js)

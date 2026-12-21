@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AIKEN_NPM, AIKEN_VERSION, AikenError, ENGINE_PACKAGE, compileProject, locateAiken, locateEngine, readProject } from '../src/aiken.js';
+import { AIKEN_NPM, AIKEN_VERSION, AikenError, ENGINE_PACKAGE, clean, compileProject, locateAiken, locateEngine, readProject } from '../src/aiken.js';
 import { onchainOf, playgroundRefusal } from '../src/config.js';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -144,17 +144,19 @@ test('readProject reads what the engine checks and refuses a symbolic link', asy
   refused(() => readProject(dir), /a symbolic link in the Aiken project/, 'JSC1404');
 });
 
-test('compileProject refuses a path outside the project, and a failed compile keeps the project and says so', (t) => {
+const rejected = (p, re, code = 'JSC1401') => assert.rejects(p, (e) => e instanceof AikenError && e.code === code && re.test(e.message));
+
+test('compileProject refuses a path outside the project, and a failed compile keeps the project and says so', async (t) => {
   const parent = tmp(t);
   const fake = binary(join(tmp(t), 'aiken'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "aiken v1.1.23"; exit 0; fi\n'
     + 'echo "$HTTPS_PROXY $NO_COLOR" >&2; exit 3\n');
-  refused(() => compileProject({ projectFiles: { '../escape.ak': Buffer.from('x') }, binary: fake, traceLevel: 'compact', parent }),
+  await rejected(compileProject({ projectFiles: { '../escape.ak': Buffer.from('x') }, binary: fake, traceLevel: 'compact', parent }),
     /outside the project/, 'JSC1404');
-  refused(() => compileProject({ projectFiles: { 'aiken.toml': Buffer.from('x') }, binary: fake, traceLevel: 'loud', parent }),
+  await rejected(compileProject({ projectFiles: { 'aiken.toml': Buffer.from('x') }, binary: fake, traceLevel: 'loud', parent }),
     /no trace level loud/, 'JSC1404');
   let error;
   try {
-    compileProject({ projectFiles: { 'aiken.toml': Buffer.from('x'), 'lib/a/b.ak': Buffer.from('y') }, binary: fake, traceLevel: 'compact', parent });
+    await compileProject({ projectFiles: { 'aiken.toml': Buffer.from('x'), 'lib/a/b.ak': Buffer.from('y') }, binary: fake, traceLevel: 'compact', parent });
   } catch (e) {
     error = e;
   }
@@ -165,4 +167,78 @@ test('compileProject refuses a path outside the project, and a failed compile ke
   const kept = error.message.match(/in (\S+project-\S+)\./)[1];
   assert.equal(readFileSync(join(kept, 'lib/a/b.ak'), 'utf8'), 'y', 'the project is kept, writable again');
   writeFileSync(join(kept, 'lib/a/b.ak'), 'z');
+});
+
+test('#254 C142: a compiler that is not the pin is refused (JSC1401) before it is given the project', async (t) => {
+  const parent = join(tmp(t), 'projects');
+  const files = { 'aiken.toml': Buffer.from('x'), 'lib/a/b.ak': Buffer.from('y') };
+  // Its build would fail (JSC1404): the version decides first.
+  const other = binary(join(tmp(t), 'aiken'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "aiken v1.1.24"; exit 0; fi\nexit 3\n');
+  await rejected(compileProject({ projectFiles: files, binary: other, traceLevel: 'compact', parent }), /reports "aiken v1\.1\.24", but JOUST runs only Aiken v1\.1\.23/);
+  const failing = binary(join(tmp(t), 'aiken'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "broken"; exit 2; fi\nexit 3\n');
+  await rejected(compileProject({ projectFiles: files, binary: failing, traceLevel: 'compact', parent }), /--version exited with 2/);
+  const pre = binary(join(tmp(t), 'aiken'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "aiken v1.1.23-alpha"; exit 0; fi\nexit 3\n');
+  await rejected(compileProject({ projectFiles: files, binary: pre, traceLevel: 'compact', parent }), /but JOUST runs only Aiken/);
+  assert.equal(existsSync(parent), false, 'no project was written');
+});
+
+test('#254 C143: the compiler on a relative PATH entry is named absolutely, and compileProject runs only an absolute path', async (t) => {
+  const root = project(t);
+  const cwd = process.cwd();
+  const base = tmp(t);
+  const real = binary(join(base, 'tools', 'aiken'));
+  process.chdir(base);
+  try {
+    assert.deepEqual(locateAiken(root, { env: { PATH: './tools' } }), { binary: real, from: 'PATH' });
+    assert.deepEqual(locateAiken(root, { env: { PATH: 'tools' } }), { binary: real, from: 'PATH' });
+  } finally {
+    process.chdir(cwd);
+  }
+  await rejected(compileProject({ projectFiles: {}, binary: 'tools/aiken', traceLevel: 'compact', parent: tmp(t) }), /not an absolute path/);
+});
+
+test('#254 C151: the blueprint is the one this run writes: none in the input, and a run that writes none is refused', async (t) => {
+  const parent = tmp(t);
+  const quiet = binary(join(tmp(t), 'aiken'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "aiken v1.1.23"; fi\nexit 0\n');
+  await rejected(compileProject({ projectFiles: { 'aiken.toml': Buffer.from('x'), 'plutus.json': Buffer.from('{}') }, binary: quiet,
+    traceLevel: 'compact', parent }), /a plutus\.json: only the compiler writes one/, 'JSC1404');
+  await rejected(compileProject({ projectFiles: { 'aiken.toml': Buffer.from('x'), './plutus.json': Buffer.from('{}') }, binary: quiet,
+    traceLevel: 'compact', parent }), /only the compiler writes one/, 'JSC1404');
+  await rejected(compileProject({ projectFiles: { 'aiken.toml': Buffer.from('x') }, binary: quiet, traceLevel: 'compact', parent }),
+    /succeeded in .* but wrote no plutus\.json/, 'JSC1404');
+});
+
+test('#254 C147: every compiler process is reported (the version, the build, the diagnostic rerun), each leading its own group',
+  { skip: process.platform === 'win32' ? 'POSIX process groups' : false }, async (t) => {
+    const parent = tmp(t);
+    const fake = binary(join(tmp(t), 'aiken'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "aiken v1.1.23"; exit 0; fi\nexit 3\n');
+    const seen = [];
+    const groups = [];
+    await rejected(compileProject({ projectFiles: { 'aiken.toml': Buffer.from('x') }, binary: fake, traceLevel: 'compact', parent,
+      onProcess: (pid, alive) => {
+        seen.push([pid, alive]);
+        if (alive) {
+          // A group leader: its process group id is its pid (signal 0 to the group checks it exists).
+          try {
+            process.kill(-pid, 0);
+            groups.push(pid);
+          } catch {
+            // Already gone (a fast process): the start and end are still reported.
+          }
+        }
+      } }), /failed \(exit 3\)/, 'JSC1404');
+    const started = seen.filter(([, a]) => a).map(([p]) => p);
+    const ended = seen.filter(([, a]) => !a).map(([p]) => p);
+    const rerun = existsSync('/usr/bin/script') && ['darwin', 'linux'].includes(process.platform);
+    assert.equal(started.length, rerun ? 3 : 2, JSON.stringify(seen));
+    assert.deepEqual([...ended].sort(), [...started].sort(), 'each reported gone');
+    assert.ok(groups.length >= 1, 'a process group of its own');
+  });
+
+test('#254 V707: "onchain": null is refused, not read as julc; OSC 8 links are stripped from the compiler\'s diagnostics', () => {
+  assert.equal(onchainOf({}), 'julc');
+  assert.equal(onchainOf(undefined), 'julc');
+  assert.throws(() => onchainOf({ onchain: null }), /"onchain" is null/);
+  const link = '\u001B]8;;https://aiken-lang.org/language-tour\u001B\\docs\u001B]8;;\u001B\\ and \u001B]8;;https://x\u0007x\u001B]8;;\u0007';
+  assert.equal(clean(`help: see ${link}\u001B[31m!\u001B[0m`), 'help: see docs and x!');
 });

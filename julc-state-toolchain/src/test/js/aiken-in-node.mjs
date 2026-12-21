@@ -3,7 +3,10 @@
 // code), then phase two in the engine. The scripts, descriptions and resources must be Gradle's (examples/dsl-aiken, built
 // with the same compiler), and every check of the JVM build must refuse a tampered report here too. The base engine's
 // refusal of joust.onchain=aiken is build-in-node.mjs (issue #250 V400).
-// Usage: node aiken-in-node.mjs <aiken engine dir> <aiken binary> <dsl .jsc dir> <probe .jsc dir> <dsl-aiken classes dir> <contract>...
+// #254 C140: the transition programs are the JuLC build's (the image's own joust.build on the same files), and the runtime
+// engine initialises a contract from what phase two attached.
+// Usage: node aiken-in-node.mjs <aiken engine dir> <runtime engine dir> <aiken binary> <dsl .jsc dir> <probe .jsc dir>
+//   <dsl-aiken classes dir> <contract>...
 
 import { mkdtempSync, readFileSync, readdirSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +14,7 @@ import { join, resolve } from 'node:path';
 import { loadImage } from '../../../../js/joust-runtime/src/load.js';
 import { compileProject, fromBase64, toBase64 } from '../../../../js/joust/src/aiken.js';
 
-const [engineDir, binary, dslJsc, probeJsc, classes, ...contracts] = process.argv.slice(2);
+const [engineDir, runtimeDir, binary, dslJsc, probeJsc, classes, ...contracts] = process.argv.slice(2);
 const PKG = 'org/julclang/state/examples/dsl';
 const started = Date.now();
 const engine = await loadImage(resolve(engineDir, 'joust-toolchain-aiken.js'));
@@ -44,7 +47,7 @@ if (!one.result.ok || !one.handle) {
 }
 console.log(`phase one: ${Object.keys(one.projectFiles).length} project files, trace level ${one.traceLevel}, ${Date.now() - t} ms`);
 t = Date.now();
-const run = compileProject({ projectFiles: fromBase64(one.projectFiles), binary, traceLevel: one.traceLevel, parent });
+const run = await compileProject({ projectFiles: fromBase64(one.projectFiles), binary, traceLevel: one.traceLevel, parent });
 console.log(`aiken build: ${Date.now() - t} ms in ${run.dir}`);
 t = Date.now();
 const two = attach(one, run);
@@ -78,6 +81,77 @@ for (const p of resources) {
   else if (readFileSync(f, 'utf8') !== two.resources[p]) fail(`${p}: differs from Gradle's`);
 }
 if (!Object.keys(two.sources).every((p) => p.endsWith('Aiken.java'))) fail(`the pins: ${Object.keys(two.sources)}`);
+
+// #254 C140: the transition programs (D2, D3: the runtime runs them) are the JuLC build's of the same files, and phase one
+// warned about none.
+const julc = engine.joust.build({ files, options: {}, javaLibraries: {}, packages: {} });
+if (!julc.ok) fail(`the JuLC build: ${JSON.stringify(julc.diagnostics).slice(0, 1200)}`);
+const notCompiled = [...one.result.diagnostics, ...two.result.diagnostics].filter((d) => d.message.includes('not compiled'));
+if (notCompiled.length) fail(`transition programs not compiled: ${JSON.stringify(notCompiled).slice(0, 1200)}`);
+for (const c of two.result.contracts) {
+  const j = julc.contracts?.find((x) => x.name === c.name);
+  const mine = c.transitions ?? {};
+  if (!Object.keys(mine).length) fail(`${c.name}: no transition programs`);
+  if (!j) fail(`${c.name}: not in the JuLC build`);
+  else if (JSON.stringify(Object.entries(mine).sort()) !== JSON.stringify(Object.entries(j.transitions ?? {}).sort())) {
+    fail(`${c.name}: the transition programs differ from the JuLC build's (${Object.keys(mine)} vs ${Object.keys(j.transitions ?? {})})`);
+  } else {
+    console.log(`${c.name}: ${Object.keys(mine).length} transition programs, the JuLC build's`);
+  }
+}
+
+// #254 C140: the runtime engine prepares Counter2's init from the attached contract (its description, Aiken script,
+// transition programs and manifest), over an in-memory chain (offline.js's snapshot shape).
+{
+  const runtime = await loadImage(resolve(runtimeDir, 'joust-runtime.js'));
+  const counter = two.result.contracts.find((c) => c.name === 'Counter2');
+  const params = JSON.parse(readFileSync(new URL('../../../../js/joust/src/test/protocol-params.json', import.meta.url), 'utf8'));
+  const address = 'addr_test1qqgdzxp950m234e9m73ev5ydaq0s6y3rrxg8xudf466022vumuphxlrupnjqt0jpl34pyvrpr2sxrmcq4mm2xstrmx8snvqcx6';
+  const zeroTimeMs = 1_700_000_000_000;
+  const slot = Math.floor((Date.now() - zeroTimeMs) / 1000);
+  const call = { contract: fqcn('Counter2'), kind: 'init', method: 'init', instance: null, object: null, args: {},
+    pay: { lovelace: '0', assets: [] }, address,
+    walletUtxos: [{ txHash: '11'.repeat(32), index: 0, address, value: [{ unit: 'lovelace', quantity: '300000000' }], datumHash: null,
+      inlineDatum: null, referenceScriptHash: null }] };
+  const snapshot = { tip: { slot, hash: '22'.repeat(32), height: slot, number: slot, epoch: 0, time: Math.floor((zeroTimeMs + slot * 1000) / 1000) },
+    protocolParams: params, utxos: {}, assetUtxos: {}, outputs: [], absent: [], scripts: {} };
+  const contractsIn = two.result.contracts.map((c) => ({ description: c.descriptionJson, script: c.scriptCborHex, transitions: c.transitions,
+    manifest: c.manifestJson }));
+  const prepare = () => runtime.joust.prepare({ call: JSON.stringify(call), snapshot: JSON.stringify(snapshot), contracts: contractsIn,
+    zeroSlot: 0n, zeroTimeMs: BigInt(zeroTimeMs), slotLengthMs: 1000n, ttlMs: 20000n, networkId: 0, mapNodes: {} });
+  // A chain where the contract's reference script is published at its own address (as joust deploys it), and nothing
+  // else: each read the engine needs is answered from that (the snapshot's shape is a recorded prepare's).
+  const refUtxo = { tx_hash: '33'.repeat(32), output_index: 0, amount: [{ unit: 'lovelace', quantity: '30000000' }], data_hash: null,
+    inline_datum: null, reference_script_hash: counter?.scriptHash ?? null };
+  let r = prepare();
+  const asked = [];
+  for (let i = 0; i < 12 && !r.ok && r.needKind; i++) {
+    asked.push(`${r.needKind} ${r.needKey}`);
+    if (r.needKind === 'utxos' || r.needKind === 'assetUtxos') {
+      const holds = r.needKind === 'utxos' && r.needKey.startsWith('addr_test1w') && !snapshot.outputs.length;
+      const wallet = r.needKind === 'utxos' && r.needKey === address ? [{ tx_hash: '11'.repeat(32), output_index: 0, address,
+        amount: [{ unit: 'lovelace', quantity: '300000000' }], data_hash: null, inline_datum: null, reference_script_hash: null }] : [];
+      snapshot[r.needKind][r.needKey] = holds ? [{ ...refUtxo, address: r.needKey }] : wallet;
+      if (holds) {
+        snapshot.outputs.push({ ...refUtxo, address: r.needKey });
+        snapshot.scripts[counter.scriptHash] = { type: 'null', cborHex: counter.scriptCborHex };
+      }
+    } else {
+      break;
+    }
+    r = prepare();
+  }
+  if (!r.ok) console.log(`  the runtime engine asked for: ${asked.join(', ')}`);
+  if (!counter) fail('Counter2: not attached');
+  else if (!r.ok || !r.cbor) fail(`Counter2.init in the runtime engine: ${JSON.stringify(r, (k, v) => (typeof v === "bigint" ? String(v) : v)).slice(0, 1200)}`);
+  else console.log(`Counter2.init prepared by the runtime engine from the attached contract (${r.cbor.length / 2} bytes)`);
+  // The check bites: the same contract without its programs (what phase two attached before C140) is refused.
+  const bare = contractsIn.map((c) => (c.description === counter?.descriptionJson ? { ...c, transitions: {} } : c));
+  const without = runtime.joust.prepare({ call: JSON.stringify(call), snapshot: JSON.stringify(snapshot), contracts: bare, zeroSlot: 0n,
+    zeroTimeMs: BigInt(zeroTimeMs), slotLengthMs: 1000n, ttlMs: 20000n, networkId: 0, mapNodes: {} });
+  if (without.ok) fail('Counter2.init was prepared without its transition programs');
+  else console.log(`  without its programs: refused (${String(without.error).slice(0, 120)})`);
+}
 
 // The handle is spent.
 const refused = (label, r, code, fragment) => {
@@ -119,6 +193,31 @@ for (const [label, over, code, fragment] of cases) {
   const o = phaseOne();
   const other = Buffer.from(Buffer.from(run.blueprint).toString('utf8').replaceAll('v1.1.23', 'v1.1.22'));
   refused('a blueprint of another compiler', attach(o, run, { blueprint: other.toString('base64') }), 'JSC1401', 'was written by Aiken');
+}
+// #254 C149: a report that does not decode spends the handle (JSC1404); a valid report on it afterwards is refused.
+{
+  const o = phaseOne();
+  if (!/^aiken-[0-9a-f]{32}$/.test(o.handle)) fail(`the handle is not opaque: ${o.handle}`);
+  refused('an undecodable blueprint', attach(o, run, { blueprint: '!' }), 'JSC1404', 'cannot be read');
+  refused('the handle after an undecodable report', attach(o, run), 'JSC1404', 'no phase one is waiting');
+}
+// #254 C141: another project's blueprint (the same validators and wire types, another transition body) beside this
+// build's own files is refused: the blueprint names its project (preamble.version).
+{
+  const changed = { ...files };
+  const key = `${PKG}/Counter2.jsc`;
+  changed[key] = changed[key].replace('require(by > 0,', 'require(by > 10,');
+  if (changed[key] === files[key]) fail('Counter2.jsc has no require(by > 0,');
+  const oOther = phaseOne(changed);
+  const otherRun = await compileProject({ projectFiles: fromBase64(oOther.projectFiles), binary, traceLevel: oOther.traceLevel, parent });
+  engine.joust.aikenDiscard({ handle: oOther.handle });
+  refused('another project\'s blueprint', attach(phaseOne(), run, { blueprint: Buffer.from(otherRun.blueprint).toString('base64') }), 'JSC1404',
+    'another project');
+}
+// #254 C150: the sources before the build are the project assembled too.
+{
+  const before = edit(run.before, (p) => p.startsWith('lib/') && !p.startsWith('lib/joust/'), appended);
+  refused('other sources before the build', attach(phaseOne(), run, { before: toBase64(before) }), 'JSC1404', 'before its build');
 }
 // A discarded handle is spent too.
 {

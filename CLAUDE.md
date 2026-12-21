@@ -305,6 +305,9 @@ annotation catalogue is `docs/research/annotation-catalog.md`.
   `AikenValidatorGenerator.classify` walks. `joust playground` refuses aiken projects (Q5). `joust dev` and `vite build`
   check each Aiken description against its script (`pairing.js`, #248). Contract keys: `ContractKey.of` (empty package).
   Reference: `docs/reference/aiken-backend.md`. Tests: `AikenEngineTest`, `toolchainAikenWasmTest`, `js/joust/test/aiken*.test.js`.
+  The project's `aiken.toml` version is `0.0.0+<tree hash>` (`AikenProject.version`): the blueprint's `preamble.version`
+  binds it to its project (#254 C141). The compiler runs async in its own process group; `toolchain.js` kills it on expiry
+  (C147). The dev snapshot needs both flat artifacts of every contract and validator, and no orphans (`checkOutputs`, C144).
 - **Never use `byte[].equals` or `==` in shared code.** On-chain it compares bytes; on the JVM it compares references.
   Use `ByteStringLib.equals`. The processor should lint for this.
 - Decode Plutus data CBOR with `org.julclang.state.runtime.PlutusBytes` (iterative, reads the original bytes, keeps

@@ -706,7 +706,8 @@ public final class AikenContracts {
     /**
      * One compilation of a {@link Project} (reviews C20, C25, C31 on #242): the project, the tree hash of the sources the
      * compiler read (the project's), the trace level, the blueprint as read once ({@link BlueprintSnapshot}: bytes, their
-     * SHA-256, parsed from those bytes) and the build record. Made only by {@link #compile}; immutable, and nothing in it
+     * SHA-256, parsed from those bytes) and the build record. Made only by {@link #compile} (the JVM's run) and
+     * {@link #compiled} (a caller's checked report, the npm build); immutable, and nothing in it
      * is read from a directory later. {@link #attach} takes a contract and the compilation that built it, nothing else.
      */
     public static final class Compilation {
@@ -821,6 +822,12 @@ public final class AikenContracts {
             throw new IllegalStateException("JOUST internal error (ADR-0026 D6): the Aiken project changed after it was hashed");
         }
         Prepared first = project.contracts().get(0);
+        // #254 C150: the sources the caller compiled are the project assembled, before the build as after it (finish).
+        String before = treeHashOf(project, run.before());
+        if (!before.equals(project.treeHash())) {
+            throw new AikenException(AikenException.BUILD, "the Aiken project in " + run.where() + " is not the one assembled before its build"
+                    + " (tree hash " + before + ", assembled " + project.treeHash() + ")");
+        }
         String support = org.julclang.state.aiken.ProjectChecks.before(run.where(), run.before());
         org.julclang.state.aiken.BlueprintSnapshot snapshot;
         try {
@@ -846,6 +853,13 @@ public final class AikenContracts {
         if (!level.flag().equals(record.traceLevel())) {
             throw new AikenException(AikenException.BUILD, "the Aiken project was built at the trace level " + record.traceLevel()
                     + ", not " + level.flag());
+        }
+        // #254 C141: the blueprint names the project it was compiled from (aiken.toml's version, AikenProject.version):
+        // one of another project, even with the same validators and wire types, is never attached.
+        String version = snapshot.blueprint().projectVersion();
+        if (!project.aikenProject().version().equals(version)) {
+            throw new AikenException(AikenException.BUILD, "the blueprint in " + where + " was compiled from the project version " + version
+                    + ", not this build's " + project.aikenProject().version() + ": it is another project's");
         }
         return new Compilation(project, tree, level, snapshot, record);
     }
