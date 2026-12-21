@@ -175,4 +175,66 @@ class AikenObserverOrderTest {
             AikenLegs.OBSERVER_ERRORS.removeIf(x -> x.contains("injected, unmutated"));
         }
     }
+
+    /**
+     * #234 r14 (Codex r13's probe): after an earlier disagreement in the same run, an Error thrown while the observer
+     * processes an evaluation (a StackOverflowError, an AssertionError) is recorded in the run's sink and never escapes into
+     * the scenario: the run is uncompared (broken, never a kill). In an unmutated run it fails the test.
+     */
+    @Test
+    void anErrorInTheObserver_afterADisagreement_breaksTheRun_neverEscapes() {
+        for (Error injected : List.of(new StackOverflowError("injected"), new AssertionError("injected"))) {
+            var sink = new AikenLegs.Sink();
+            AikenLegs.MUTANT.set(new AikenLegs.Mutant("(no mutant: the observer regression)", null, sink));
+            try {
+                StateHarness<Counter2.State> h = AikenLegs.of(Counter2Client.SPEC);
+                var s = new Counter2.State(BigInteger.valueOf(4), OWNER);
+                var live = h.live(s, BigInteger.valueOf(3_000_000));
+                h.evaluate(h.act(live, new Counter2Validator.Increment(BigInteger.valueOf(5)), Counter2.increment(s, BigInteger.valueOf(5)), null, null));
+                AikenLegs.Run base = sink.runs().get(0);
+                // An earlier disagreement of this run (the Aiken leg accepting what JuLC refuses).
+                sink.runs().add(new AikenLegs.Run(base.contract(), base.key(), base.call(), true, false, null, null, 0, 0, 0, 0,
+                        base.context(), base.source(), base.seq() + 1));
+                AikenLegs.FAULT.set(() -> { throw injected; });
+                try {
+                    assertDoesNotThrow(() -> h.evaluateContext(base.key(), base.context()), injected + " escaped the observer");
+                } finally {
+                    AikenLegs.FAULT.remove();
+                }
+                assertEquals(1, sink.observerErrors().size(), injected.toString());
+                assertTrue(sink.observerErrors().get(0).contains(injected.getClass().getSimpleName()), sink.observerErrors().get(0));
+                assertTrue(sink.uncompared(), "a run with an observer failure is never compared, whatever its verdicts");
+            } finally {
+                AikenLegs.MUTANT.remove();
+            }
+        }
+    }
+
+    /** Armed only by the regression below (unarmed, as Gradle runs it, it passes): a scenario that overflows its stack. */
+    static class OverflowingScenario {
+        static volatile boolean armed;
+        static final java.util.concurrent.atomic.AtomicInteger DIFFERENCES = new java.util.concurrent.atomic.AtomicInteger();
+
+        @Test
+        void overflows() {
+            if (!armed) return;
+            DIFFERENCES.incrementAndGet();   // a verdict difference of its own, then the overflow
+            throw new StackOverflowError("injected");
+        }
+    }
+
+    /** #234 r14: a scenario failing with a VirtualMachineError after its own verdict difference is a failure, never explained. */
+    @Test
+    void aStackOverflowAfterAVerdictDifference_isNeverExplained() throws Exception {
+        OverflowingScenario.armed = true;
+        try {
+            var r = Scenarios.runMethods(List.of(OverflowingScenario.class.getDeclaredMethod("overflows")), true,
+                    OverflowingScenario.DIFFERENCES::get);
+            assertEquals(List.of(), r.explained());
+            assertEquals(1, r.failures().size(), r.failures().toString());
+            assertTrue(r.failures().get(0).contains("StackOverflowError"), r.failures().get(0));
+        } finally {
+            OverflowingScenario.armed = false;
+        }
+    }
 }
