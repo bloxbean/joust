@@ -679,7 +679,7 @@ Each milestone is one or more stacked PRs. **Common exit gates** (every mileston
 the contract builds under `aiken`; verdict equality and equal attack and vector counts on both scripts (D10); no
 unexplained surviving mutant and no pending list (D10, r4); the raw-context differential and the static
 allow-list (D10 rules 8, 9; r5); check-list set equality (I3); the static wire check (I1); no skipped Aiken leg under
-`-Pjoust.aiken.required=true`; a DevKit run per feature family ported; the size and budget table on both backends;
+`-Pjoust.aiken.required=true`; a DevKit run per feature family ported (*r25*: except M3's VOTE and PROPOSE handlers, which the runtime cannot submit on either backend, #255; until then the four-way leg and the raw-context fuzz cover them); the size and budget table on both backends;
 I4–I9 for the contracts listed; the reviews the project requires.
 
 The contract lists below are this ADR's; a milestone's first PR may move a contract to another milestone, earlier or later (r4), only with the
@@ -848,3 +848,4 @@ original, check by check, in the PR that ports it.
   individually named equivalent with a proof and an untraced both-refuse vector, in place of a citation.
 - **r24** (2026-12-21; M4a design): D11's npm path runs a Node-only Aiken toolchain image in an optional package; the
   browser image stays Aiken-free; the compiler runs in the CLI between the phases; the playground refuses `aiken`.
+- **r25** (2026-12-21; from #253 Fable r1, V603): the DevKit gate's exception for M3's VOTE and PROPOSE handlers (#255).
