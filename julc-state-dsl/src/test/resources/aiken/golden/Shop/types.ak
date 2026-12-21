@@ -13,6 +13,8 @@ pub type State {
   label: ByteArray,
 }
 
+// ---- begin .jsc library org.julclang.state.examples.dsl.Fees (fees.jsc, sha256 b343066278df19eb54d67ccbebc93dd245f0a4c6f5d998d389cae37aeac2c007): its records and enums ----
+
 /// fees.jsc:11:1 (the .jsc library fees.jsc)
 pub type Line {
   to: ByteArray,
@@ -24,3 +26,5 @@ pub type Tier {
   Basic
   Gold { since: Int }
 }
+
+// ---- end .jsc library org.julclang.state.examples.dsl.Fees ----

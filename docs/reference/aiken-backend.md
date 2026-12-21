@@ -30,11 +30,18 @@ The build record is `META-INF/joust/onchain/<package>.<Contract>.json` (`BuildRe
 ```
 
 A contract that imports `.jsc` libraries (M4) also has `"libraries": {"<package>.<Library>": {"source": "fees.jsc",
-"sha256": "…"}}`, with the SHA-256 of each library file as written. Only those contracts have the entry.
+"sha256": "…"}}`, with the SHA-256 of each library file as written. Only those contracts have the entry. It lists every
+library the contract imports, directly or through other libraries, dependency-first: every library whose code or types
+are written into its modules. A library that an imported contract (`import contract`) uses is not listed. The importer's
+modules hold none of that library's text, only the imported contract's types. Those types cannot use a library's type:
+the checker refuses that on both backends (JSC0746).
 
 A library has no Aiken modules or binding of its own. Its records and enums go into each importer's `types.ak` under
-their own names, and its fns go into the importer's `transitions.ak`, marked with the library's file
-(`AikenEmitter`). The importer's binding names each library file with its SHA-256 (`"libraries"`). So editing a library
+their own names. A build's types share one namespace, so they never meet the importer's types. Its fns go into the
+importer's `transitions.ak`, marked with the library's file (`AikenEmitter`), under a name derived from the library's
+fqcn: `lib__`, the fqcn with each dot written `_` and each capital `_` plus its lower case, `__`, and the fn's name
+(`lib__org_julclang_state_examples_dsl__fees__fee`, `AikenNames.libraryFn`). No name of the importer has that form. So a
+library fn named like one of the importer's methods builds, as it does on JuLC (`AikenLibraryNameClashFourWayTest`). The importer's binding names each library file with its SHA-256 (`"libraries"`). So editing a library
 changes the binding, the importer's `@OnchainBinding` mark, the manifest's hash of its Java, and its build record
 (`AikenToolchainPhasesTest`). A refusal inside a library is reported at the importer's import of that library, and names
 the library's own position.
@@ -61,9 +68,18 @@ description's.
    not the one the binding hashes (JSC1405, `AikenContracts.verifyBinding`, `checkVerified`, `checkModules`).
 3. **The pin, `<Contract>ValidatorAiken.SCRIPT_HASH`.** The runtime loads an Aiken contract's script only when the pin
    comes from the validator class's own location and names the hash of the script it read (`StateContractHandle`).
-4. **The description's `x-joust.onchain.scriptHash`.** It is the hash of the **unapplied** script, so for a
+4. **A `.jsc` library's code (M4).** A library has no module of its own: each importer's `types.ak` and `transitions.ak`
+   hold it as one block, from `// ---- begin .jsc library <package>.<Library> (<file>, sha256 <hex>): its …` to
+   `// ---- end .jsc library <package>.<Library> ----` (`AikenEmitter.libraryHeader`). The SHA-256 is the library file's,
+   as the importer's binding and build record list it. To check that two contracts carry the same library code, cut the
+   two blocks out of each importer's modules and compare them: the block's text does not depend on the importer (its
+   temporaries are numbered from the block's start, its fns' names come from the library's fqcn, and its locals keep
+   their names whatever the importer declares, since a library's body calls no function of the importer). Each declaration in the block is marked with
+   the library's file and line (`/// fees.jsc:16:1`). A refusal in a library is reported at the importer's import of
+   that library, or of the library that brings it in, with the library's own file and position.
+5. **The description's `x-joust.onchain.scriptHash`.** It is the hash of the **unapplied** script, so for a
    parameterized contract it is neither the policy id nor an address.
-5. **The pairing check.** Every consumer that pairs a description with a script it read separately refuses a missing or
+6. **The pairing check.** Every consumer that pairs a description with a script it read separately refuses a missing or
    malformed hash, another build's hash, and a backend that differs from the client's:
    - on the JVM, `ScriptPairing` (julc-state-runtime): `DescribedContract`, the prepare service's `ServedContract`, the
      dev host's `Contracts`, and the Wasm engine's `EngineSession`;

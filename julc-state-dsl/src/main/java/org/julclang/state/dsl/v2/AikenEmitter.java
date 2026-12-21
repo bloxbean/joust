@@ -161,13 +161,25 @@ final class AikenEmitter {
         }
         // M4: the fns of the .jsc libraries the contract imports (dependency-first), each marked with its library's file. The
         // libraries' Java (their @OnchainLibrary classes) is what the transition programs run; this is its Aiken twin.
+        // F47 on ADR r26: each library is one block, between a header naming its class, file and SHA-256 and an end line,
+        // so an auditor can cut it out and compare it across importers; its temporaries are numbered from the block's start,
+        // so the block does not depend on the importer's code before it.
         for (Ir.Library l : p.libraries()) {
             file = l.fileName();
+            int saved = counter;
+            counter = 0;
+            body.append(libraryHeader(l, "fns"));
             for (Ir.Fn f : l.fns()) {
                 int from = body.length();
-                fn(f, body);
-                bounded(body.substring(from), f.pos());
+                try {
+                    names.inLibraryFn(() -> fn(f, body));
+                    bounded(body.substring(from), f.pos());
+                } catch (org.julclang.state.dsl.JscException e) {
+                    throw new AikenGate.InLibrary(l, e);
+                }
             }
+            body.append(libraryEnd(l));
+            counter = Math.max(saved, counter);
             file = p.fileName();
         }
         // The force helper, when a force is left ({@link Seq#tail} removes some): an unused private fn is a warning.
@@ -298,6 +310,20 @@ final class AikenEmitter {
                 "Aiken v1.1.23 overflows its stack on long runs of statements");
     }
 
+    /**
+     * The first line of a library's block (F47 on ADR r26): its class, its file and the SHA-256 of the file as written (the
+     * binding's {@code libraries} entry), and what the block holds. A plain comment, which Aiken attaches to nothing.
+     */
+    static String libraryHeader(Ir.Library l, String what) {
+        return "// ---- begin .jsc library " + l.qualified() + " (" + l.fileName() + ", sha256 " + l.sourceSha256() + "): its " + what
+                + " ----\n\n";
+    }
+
+    /** The last line of a library's block. */
+    static String libraryEnd(Ir.Library l) {
+        return "// ---- end .jsc library " + l.qualified() + " ----\n\n";
+    }
+
     private static Syntax.Pos where(Syntax.Pos at) {
         return at != null ? at : new Syntax.Pos(1, 1);
     }
@@ -325,6 +351,7 @@ final class AikenEmitter {
         // their Java types (the library's @OnchainLibrary class), marked with the library's file.
         for (Ir.Library l : p.libraries()) {
             file = l.fileName();
+            out.append(libraryHeader(l, "records and enums"));
             for (Ir.RecordType r : l.records().values()) {
                 out.append("/// ").append(mark(r.pos())).append(" (the .jsc library ").append(l.fileName()).append(")\n").append(record(r.name(), r));
             }
@@ -333,6 +360,7 @@ final class AikenEmitter {
                         .append(") Constructors in declaration order (their tags).\n");
                 out.append(sum(e.name(), e));
             }
+            out.append(libraryEnd(l));
             file = p.fileName();
         }
         // M2c: each imported contract's state and declared types, under C_T, with their own encodings: a read state is the
@@ -849,7 +877,7 @@ final class AikenEmitter {
             case Ir.NoneLit n -> false;
             case Ir.CallFn c -> true;
             case Ir.ListArg l -> AikenStd.LISTS.get(l.op()).mayFail() || anyFails(children(e));
-            case Ir.CallStd c -> AikenStd.row(c.binding()).mayFail() || anyFails(c.args());
+            case Ir.CallStd c -> AikenStd.row(c.binding()).mayFail() || (byEquality(c) && eqFails(listElem(c))) || anyFails(c.args());
             case Ir.Prelude c -> AikenStd.PRELUDE.get(c.op()).mayFail() || anyFails(c.args());
             case Ir.TimePred t -> AikenStd.PRELUDE.get(t.after() ? "after" : "before").mayFail() || mayFail(t.threshold());
             // A division fails on a zero divisor only: a non-zero literal one cannot.
@@ -1468,7 +1496,7 @@ final class AikenEmitter {
             params.add(new Param("funds", null, f, "funds", null));
             sig.add(f + ": " + lib("joust/funds", "Funds"));
         }
-        String fname = names.fn(m.name());
+        String fname = names.method(m.name());
         out.append("/// ").append(mark(m.pos())).append(" ").append(describe(m)).append("\n");
         out.append("pub fn ").append(fname).append("(").append(String.join(", ", sig)).append(") -> ").append(ret).append(" {\n")
                 .append(s.out).append("}\n\n");
@@ -2147,6 +2175,11 @@ final class AikenEmitter {
             case Ir.New n -> construct(AikenNames.typeName(n.record()), p.record(n.record()), n.values(), s);
             case Ir.Variant v -> construct(AikenNames.typeName(v.variant()), p.record(v.variant()), v.values(), s);
             case Ir.CallFn c -> force(s, names.fn(c.fn()) + "(" + String.join(", ", args(c.args(), s)) + ")", want);
+            // std/list's indexOf over a type compared by a helper: the Java lowering's indexOf__ helper (byEquality).
+            case Ir.CallStd c when byEquality(c) -> {
+                String l = ex(c.args().get(0), s), v = ex(c.args().get(1), s);
+                yield strict(s, indexOf(listElem(c)) + "(" + l + ", " + v + ", 0)", eqFails(listElem(c)), want);
+            }
             case Ir.CallStd c -> twin(AikenStd.row(c.binding()), c.args(), s, want);
             case Ir.Prelude c -> twin(AikenStd.PRELUDE.get(c.op()), c.args(), s, want);
             case Ir.TimePred t -> twin(AikenStd.PRELUDE.get(t.after() ? "after" : "before"), List.of(t.threshold()), s, want);
@@ -2787,6 +2820,40 @@ final class AikenEmitter {
                 : "an option read by its index, as JuLC reads it (review C9 on #243)";
         helpers.put(h, "/// (generated) Equality of " + Ty.show(t) + " values (ADR-0018 D6): " + how + ".\nfn "
                 + h + "(a: " + ty(t) + ", b: " + ty(t) + ") -> Bool {\n  " + body + "\n}\n\n");
+        return h;
+    }
+
+    /**
+     * Whether {@code c} is std/list's indexOf over elements whose equality is not {@code ==} on the data: a Value, or a type
+     * {@link #helperEq} compares (one holding a Value, a credential or an address; an option in a program with ledger
+     * reads). The support library's {@code index_of} compares by {@code ==}; JuLC's indexOf__ compares by the Java
+     * lowering's elemEq, so these get {@link #indexOf}, which compares as JuLC does.
+     */
+    private boolean byEquality(Ir.CallStd c) {
+        if (!c.binding().module().equals("std/list") || !c.binding().name().equals("indexOf")) return false;
+        Ty e = listElem(c);
+        return e.equals(Ty.VALUE) || helperEq(e);
+    }
+
+    private static Ty listElem(Ir.CallStd c) {
+        return ((Ty.ListT) c.args().get(0).type()).elem();
+    }
+
+    /**
+     * The indexOf helper of {@code t} (M4): the Java lowering's {@code indexOf__<t>} (JavaEmitter), element by element from
+     * index 0, each compared with the value by {@link #elemEq} ({@code eq__<t>(x, v)}: a Value field made canonical, as
+     * JuLC's {@code ValueAdapter.same(fromWire(..), fromWire(..))}), the first equal one's index, else None. The same order
+     * and laziness: no element after the first equal one is compared, so a malformed one there fails neither.
+     */
+    private String indexOf(Ty t) {
+        String h = "j__index_of__" + checkMangle(t);
+        if (helpers.containsKey(h)) return h;
+        helpers.put(h, "");
+        String eq = elemEq(t, "x", "v");
+        helpers.put(h, "/// (generated) std/list's indexOf over " + Ty.show(t) + " (ADR-0018 D6): the Java lowering's indexOf__ helper,\n/// each"
+                + " element compared with the value as its == compares them (eq__); the first index, or None.\nfn " + h + "(xs: " + ty(new Ty.ListT(t))
+                + ", v: " + ty(t) + ", i: Int) -> Option<Int> {\n  when xs is {\n    [] -> None\n    [x, ..rest] ->\n      if " + eq
+                + " {\n        Some(i)\n      } else {\n        " + h + "(rest, v, i + 1)\n      }\n  }\n}\n\n");
         return h;
     }
 

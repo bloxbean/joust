@@ -265,13 +265,19 @@ public final class JscV2 {
     /** As above, for the module {@code id} of a build (its imports resolved in {@code modules}). */
     public static AikenLowered lowerAiken(String source, String fileName, String id, JscModules modules, JavaLibraries javaLibraries) {
         Ir.Program p = check(source, fileName, id, modules, javaLibraries, null);
-        AikenGate.check(p, source);
+        AikenGate.check(p, source, id, modules);
         AikenGate.imports(source, id, modules, javaLibraries);
         String qualified = p.pkg() == null || p.pkg().isEmpty() ? p.name() : p.pkg() + "." + p.name();
         // M4: a library passes the gate as its own program; its Aiken code goes into each importing contract's modules.
         if (p.library()) return new AikenLowered(lowered(p, source, fileName, null), qualified, null, null, null, null, null, Set.of());
         AikenGate.markable(p, source);
-        AikenEmitter.Emitted e = AikenEmitter.emit(p);
+        AikenEmitter.Emitted e;
+        try {
+            e = AikenEmitter.emit(p);
+        } catch (AikenGate.InLibrary x) {
+            // A size limit past in a library's fn (F45): the library's refusal, at the import that brings it.
+            throw AikenGate.inLibrary(p, source, id, modules, x.library, x.refusal);
+        }
         String binding = AikenBinding.json(p, e);
         String sha = AikenBinding.sha256(binding);
         Lowered l = lowered(p, source, fileName, sha);

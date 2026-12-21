@@ -20,15 +20,15 @@ pub fn init(price: Int, lines: List<Line>, label: ByteArray, ctx: Ctx) -> State 
       fail @"#input:mint0.2",
     }
   // Shop.jsc:12:5
-  let j__v1 = total(lines)
+  let j__v1 = lib__org_julclang_state_examples_dsl__fees__total(lines)
   expect j__seq(j__v1)
   expect or {
       j__v1 <= 10000,
       fail @"the lines exceed 100%",
     }
-  let j__v2 = non_negative(price)
+  let j__v2 = lib__org_julclang_state_examples_dsl__fees__non_negative(price)
   expect j__seq(j__v2)
-  let j__v3 = tag(label)
+  let j__v3 = lib__org_julclang_state_examples_dsl__fees__tag(label)
   expect j__seq(j__v3)
   State { owner: ctx.caller, price: j__v2, lines: lines, tier: Basic, sold: 0, label: j__v3 }
 }
@@ -41,9 +41,9 @@ pub fn set_tier(state: State, next: Tier) -> State {
 /// Shop.jsc:22:3 `action buy() payable`
 pub fn buy(state: State, ctx: Ctx) -> State {
   // Shop.jsc:23:5
-  let j__v4 = rate(state.tier)
+  let j__v4 = lib__org_julclang_state_examples_dsl__fees__rate(state.tier)
   expect j__seq(j__v4)
-  let j__v5 = fee(state.price, j__v4)
+  let j__v5 = lib__org_julclang_state_examples_dsl__fees__fee(state.price, j__v4)
   expect j__seq(j__v5)
   expect or {
       ctx.received >= (state.price + j__v5),
@@ -62,7 +62,7 @@ pub fn add_line(state: State, line: Line) -> State {
       fail @"#input:spend2.0",
     }
   // Shop.jsc:29:5
-  let j__v6 = total(state.lines)
+  let j__v6 = lib__org_julclang_state_examples_dsl__fees__total(state.lines)
   expect j__seq(j__v6)
   expect or {
       (j__v6 + line.bps) <= 10000,
@@ -76,7 +76,7 @@ pub fn close(state: State, ctx: Ctx) -> List<Payout> {
   // Shop.jsc:35:5
   let j__payouts10 = list.foldl(state.lines, [], fn(l, j__payouts7) {
     // Shop.jsc:36:7
-    let j__v8 = fee(ctx.balance, l.bps)
+    let j__v8 = lib__org_julclang_state_examples_dsl__fees__fee(ctx.balance, l.bps)
     expect j__seq(j__v8)
     expect or {
         j__v8 >= 0,
@@ -91,7 +91,7 @@ pub fn close(state: State, ctx: Ctx) -> List<Payout> {
   })
   expect j__seq(j__payouts10)
   // Shop.jsc:38:5
-  let j__v11 = cuts(ctx.balance, state.lines)
+  let j__v11 = lib__org_julclang_state_examples_dsl__fees__cuts(ctx.balance, state.lines)
   expect j__seq(j__v11)
   let j__amount12 = ctx.balance - list.foldl(j__v11, 0, fn(c, acc) { acc + c })
   expect or {
@@ -108,28 +108,30 @@ pub fn close(state: State, ctx: Ctx) -> List<Payout> {
 
 /// Shop.jsc:41:3 `view feeOn(price2: Int): Int`
 pub fn fee_on(state: State, price2: Int) -> Int {
-  let j__v14 = rate(state.tier)
+  let j__v14 = lib__org_julclang_state_examples_dsl__fees__rate(state.tier)
   expect j__seq(j__v14)
-  fee(price2, j__v14)
+  lib__org_julclang_state_examples_dsl__fees__fee(price2, j__v14)
 }
 
 /// Shop.jsc:43:3 `view soldDigits(): Int`
 pub fn sold_digits(state: State) -> Int {
-  digits(state.sold)
+  lib__org_julclang_state_examples_dsl__fees__digits(state.sold)
 }
 
+// ---- begin .jsc library org.julclang.state.examples.dsl.Fees (fees.jsc, sha256 b343066278df19eb54d67ccbebc93dd245f0a4c6f5d998d389cae37aeac2c007): its fns ----
+
 /// fees.jsc:16:1 `fn fee`
-pub fn fee(amount: Int, bps: Int) -> Int {
+pub fn lib__org_julclang_state_examples_dsl__fees__fee(amount: Int, bps: Int) -> Int {
   math.quot(amount * bps, 10000)
 }
 
 /// fees.jsc:19:1 `fn total`
-pub fn total(lines: List<Line>) -> Int {
+pub fn lib__org_julclang_state_examples_dsl__fees__total(lines: List<Line>) -> Int {
   list.foldl(lines, 0, fn(l, acc) { acc + l.bps })
 }
 
 /// fees.jsc:22:1 `fn rate`
-pub fn rate(t: Tier) -> Int {
+pub fn lib__org_julclang_state_examples_dsl__fees__rate(t: Tier) -> Int {
   when t is {
     Basic -> 100
     Gold { since } -> if since >= 10 {
@@ -141,12 +143,12 @@ pub fn rate(t: Tier) -> Int {
 }
 
 /// fees.jsc:28:1 `fn cuts`
-pub fn cuts(amount: Int, lines: List<Line>) -> List<Int> {
-  list.map(lines, fn(l) { fee(amount, l.bps) })
+pub fn lib__org_julclang_state_examples_dsl__fees__cuts(amount: Int, lines: List<Line>) -> List<Int> {
+  list.map(lines, fn(l) { lib__org_julclang_state_examples_dsl__fees__fee(amount, l.bps) })
 }
 
 /// fees.jsc:31:1 `fn nonNegative`
-pub fn non_negative(n: Int) -> Int {
+pub fn lib__org_julclang_state_examples_dsl__fees__non_negative(n: Int) -> Int {
   // fees.jsc:32:3
   expect or {
       n >= 0,
@@ -156,20 +158,22 @@ pub fn non_negative(n: Int) -> Int {
 }
 
 /// fees.jsc:37:1 `fn tag`
-pub fn tag(label: ByteArray) -> ByteArray {
+pub fn lib__org_julclang_state_examples_dsl__fees__tag(label: ByteArray) -> ByteArray {
   bytes.slice(crypto.blake2b_224(label), 0, 8)
 }
 
 /// fees.jsc:40:1 `fn digits`
-pub fn digits(n: Int) -> Int {
+pub fn lib__org_julclang_state_examples_dsl__fees__digits(n: Int) -> Int {
   if n < 10 {
     1
   } else {
-    let j__v20 = digits(math.quot(n, 10))
-    expect j__seq(j__v20)
-    1 + j__v20
+    let j__v4 = lib__org_julclang_state_examples_dsl__fees__digits(math.quot(n, 10))
+    expect j__seq(j__v4)
+    1 + j__v4
   }
 }
+
+// ---- end .jsc library org.julclang.state.examples.dsl.Fees ----
 
 /// (generated) True, after `x` is evaluated: binding a value and expecting this keeps it computed where it is
 /// written, at a constant cost (the value is wrapped as Data, not walked), whatever reads it later.

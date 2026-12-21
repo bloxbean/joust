@@ -1055,6 +1055,14 @@ class JscV2AikenCompileTest {
             }
             for (AikenEmitter.ResultRecord rr : emitted.records()) names.add(rr.name());
             if (p.params() != null) names.add(Ir.PARAMS);
+            // M4: a .jsc library's records and enums, written into the contract's types module under their own names.
+            for (Ir.Library l : p.libraries()) {
+                names.addAll(l.records().keySet());
+                for (Ir.EnumType e : l.enums().values()) {
+                    names.add(e.name());
+                    names.addAll(e.variants().keySet());
+                }
+            }
             for (Ir.Foreign f : p.contracts().values()) {
                 names.add(AikenNames.typeName(f.state().name()));
                 f.records().keySet().forEach(n -> names.add(AikenNames.typeName(n)));

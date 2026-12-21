@@ -4,7 +4,7 @@
   "source": "Shop.jsc",
   "module": "org/julclang/state/examples/dsl/shop",
   "modules": {"types": "org/julclang/state/examples/dsl/shop/types", "transitions": "org/julclang/state/examples/dsl/shop/transitions"},
-  "files": {"types.ak": "b54d14390b6f592ad823cf7c101b60d2a33c75911f8c825a0bb3cd0d0e69d7d0", "transitions.ak": "55aebeefb61885436f723d78db3ba5853fcfc4af54748250156e78f6f49502b1"},
+  "files": {"types.ak": "485da4edc82c8168f05f3a697b181652cab93d979b89ba90d72652d0c16c4660", "transitions.ak": "7c43e7756414098c31b3407a8f3fb02fb400cfd51811ce78cbd07279b511c07c"},
   "types": {
     "BigInteger": "Int",
     "Ctx": "Ctx",

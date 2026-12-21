@@ -72,18 +72,26 @@ final class AikenNames {
     private static final Pattern PASCAL = Pattern.compile("[A-Z][a-z0-9]*([A-Z][a-z0-9]*)*");
 
     private final Ir.Program p;
-    /** Top-level function names of the transitions module ({@code .jsc} name -> Aiken name). */
-    private final Map<String, String> functions = new LinkedHashMap<>();
+    /** The methods' and the fns' names in the transitions module ({@code .jsc} name -> Aiken name): two namespaces. */
+    private final Map<String, String> methods = new LinkedHashMap<>(), functions = new LinkedHashMap<>();
+    /** Every top-level function name of the transitions module, as Aiken writes it. */
     private final Set<String> functionNames = new HashSet<>();
+    /** Whether a library's fn is being written: its locals then need not avoid the importer's names (see {@link #local}). */
+    private boolean inLibraryFn;
 
     /** Names {@code p}'s methods and fns, and checks its type names and module path (JSC1400 on a reserved one). */
     AikenNames(Ir.Program p) {
         this.p = p;
-        for (Ir.Method m : p.methods()) function(m.name(), m.pos());
-        for (Ir.Fn f : p.fns()) function(f.name(), f.pos());
-        // M4: a .jsc library's fns and types are written into the contract's modules (AikenEmitter), under their own names
-        // (unique in a build, as the checker resolves them).
-        for (Ir.Library l : p.libraries()) for (Ir.Fn f : l.fns()) function(f.name(), f.pos());
+        for (Ir.Method m : p.methods()) function(methods, m.name(), value(m.name()), m.pos());
+        for (Ir.Fn f : p.fns()) function(functions, f.name(), value(f.name()), f.pos());
+        // M4 (r27, F44): a .jsc library's fns are written into the contract's transitions module under a name derived from
+        // the library's fqcn ({@link #libraryFn}), which no name of the importer can take: a library fn named like one of
+        // the importer's methods (which JuLC builds: the two are members of two classes) is no clash. A build's fns share
+        // one namespace (the checker's JSC0709), so the .jsc name still finds the fn. A refusal of one of a library's names
+        // is the library's, placed by the gate at the importer's import of that library (F45 on ADR r26).
+        for (Ir.Library l : p.libraries()) {
+            inLibrary(l, () -> { for (Ir.Fn f : l.fns()) function(functions, f.name(), libraryFn(l.qualified(), f.name()), f.pos()); });
+        }
         if (p.state() != null) type(p.state().name(), p.state().pos());
         for (Ir.RecordType r : p.records().values()) type(r.name(), r.pos());
         for (Ir.EnumType e : p.enums().values()) {
@@ -91,21 +99,64 @@ final class AikenNames {
             for (Ir.RecordType v : e.variants().values()) type(v.name(), v.pos() != null ? v.pos() : e.pos());
         }
         for (Ir.Library l : p.libraries()) {
-            for (Ir.RecordType r : l.records().values()) type(r.name(), r.pos());
-            for (Ir.EnumType e : l.enums().values()) {
-                type(e.name(), e.pos());
-                for (Ir.RecordType v : e.variants().values()) type(v.name(), v.pos() != null ? v.pos() : e.pos());
-            }
+            inLibrary(l, () -> {
+                for (Ir.RecordType r : l.records().values()) type(r.name(), r.pos());
+                for (Ir.EnumType e : l.enums().values()) {
+                    type(e.name(), e.pos());
+                    for (Ir.RecordType v : e.variants().values()) type(v.name(), v.pos() != null ? v.pos() : e.pos());
+                }
+            });
         }
         modulePath(p.pkg(), p.name());
     }
 
-    private void function(String name, Pos pos) {
-        String a = value(name);
-        if (functions.containsKey(name) || !functionNames.add(a)) {
+    /** Runs {@code names}, {@code l}'s: a refusal there is the library's ({@link AikenGate.InLibrary}). */
+    private static void inLibrary(Ir.Library l, Runnable names) {
+        try {
+            names.run();
+        } catch (org.julclang.state.dsl.JscException e) {
+            throw new AikenGate.InLibrary(l, e);
+        }
+    }
+
+    private void function(Map<String, String> into, String name, String a, Pos pos) {
+        // The checker keeps a contract's method and fn names apart (JSC0202) and a build's fns unique (JSC0709), and a
+        // library fn's name is namespaced, so this is a defence only.
+        if (into.containsKey(name) || !functionNames.add(a)) {
             throw AikenGate.name(pos, "a method and a fn both named '" + name + "' are", "Aiken has one namespace for both; rename one");
         }
-        functions.put(name, a);
+        into.put(name, a);
+    }
+
+    /**
+     * A library fn's Aiken name: {@code lib__}, the library's fqcn ({@code org.julclang.state.examples.dsl.Fees}) with
+     * each dot as {@code _} and each capital as {@code _} and its lower case, {@code __}, and the fn's value name
+     * ({@code lib__org_julclang_state_examples_dsl__fees__fee}). Deterministic and independent of the importer, so a
+     * library's block is the same text in every importer (F47). No other name of the transitions module has the form:
+     * a method's, a contract fn's or a local's ({@link #value}) has no {@code __}, and the emitter's own names start
+     * {@code j__}, or end in a {@code __} suffix of their own ({@code check__}, {@code dec__}, …), never {@code lib__}.
+     */
+    static String libraryFn(String fqcn, String fnName) {
+        var out = new StringBuilder("lib__");
+        for (int i = 0; i < fqcn.length(); i++) {
+            char c = fqcn.charAt(i);
+            if (c == '.') out.append('_');
+            else if (c >= 'A' && c <= 'Z') out.append('_').append(Character.toLowerCase(c));
+            else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') out.append(c);
+            else out.append(String.format(java.util.Locale.ROOT, "x%04x", (int) c));
+        }
+        return out.append("__").append(value(fnName)).toString();
+    }
+
+    /** While {@code body} writes a library's fn ({@link #local}'s rule for its locals). */
+    void inLibraryFn(Runnable body) {
+        boolean was = inLibraryFn;
+        inLibraryFn = true;
+        try {
+            body.run();
+        } finally {
+            inLibraryFn = was;
+        }
     }
 
     /** A type, enum or variant name, as Aiken writes it: the same, unless reserved (JSC1400). */
@@ -130,10 +181,17 @@ final class AikenNames {
         return name.replace('.', '_');
     }
 
-    /** A method's or fn's name in the transitions module. */
+    /** A fn's name in the transitions module (the contract's, or a library's: {@link #libraryFn}). */
     String fn(String jscName) {
         String a = functions.get(jscName);
         if (a == null) throw new IllegalStateException("no function " + jscName);
+        return a;
+    }
+
+    /** A method's name in the transitions module. */
+    String method(String jscName) {
+        String a = methods.get(jscName);
+        if (a == null) throw new IllegalStateException("no method " + jscName);
         return a;
     }
 
@@ -148,7 +206,10 @@ final class AikenNames {
      */
     String local(String jscName, boolean used) {
         String v = value(jscName);
-        if (functionNames.contains(v)) v = hex(jscName);
+        // A local never shadows a function the code around it may call. A library fn's body calls only library fns (each
+        // a lib__ name, which no local takes) and the emitter's helpers, never the importer's methods or fns: there a local
+        // keeps its value name whatever the importer declares, so the block does not depend on the importer (F47).
+        if (!inLibraryFn && functionNames.contains(v)) v = hex(jscName);
         return used ? v : "_" + v;
     }
 
