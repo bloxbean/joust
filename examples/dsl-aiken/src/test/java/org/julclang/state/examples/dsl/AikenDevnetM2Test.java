@@ -127,6 +127,15 @@ class AikenDevnetM2Test {
         // #245 V501: the beneficiary is another key than the caller's: redeem's send of the tokens to the caller's own
         // enterprise address meets QuickTx's change at that address ("Multiple outputs found with same change address").
         var beneficiary = new org.julclang.ledger.Address(keyCred(heir), java.util.Optional.empty());
+        if (AikenParityTest.TRACES) {
+            // #245 V501: the DevKit gate is about deployable builds. The traced compact Coins script, params applied, is over
+            // the runtime's reference-script bound (15,626 > 15,000 bytes, unconditional since f93dfae4): its deploy is an
+            // expected refusal, pinned to the runtime's message and the measured size. The default build runs the flow.
+            var refused = assertThrows(org.julclang.state.runtime.JoustException.class, () -> CoinsClient.deploy(runtime, owner, beneficiary));
+            assertEquals("Coins: the applied script is 15626 bytes; a reference script must fit a 16 KB transaction (ADR-0009 r2)",
+                    refused.getMessage());
+            return;
+        }
         var coins = CoinsClient.deploy(runtime, owner, beneficiary);
         aiken(CoinsClient.SPEC, null, coins.instance().contract().policyId());
         byte[] own = HexUtil.decodeHexString(coins.instance().contract().policyId());

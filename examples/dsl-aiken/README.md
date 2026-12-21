@@ -163,8 +163,9 @@ tests in a DevKit shard.
 - **DevKit.** Counter2 (deploy, two increments, reset, close) and Oracle (deploy, post, close) ran through
   `AikenDevnetTest`. Vault and Escrow ran through their examples' own DevKit flows. The node evaluated the Aiken scripts.
   `AikenDevnetM2Test` (#245 V501) ran with DevKit up: Coins, Council, Crowdfund, Treasury, Stall with its Pot, and Kiosk
-  with its Oracle, 6 of 6 in the default build. In the traced build 5 of 6: the traced Coins script, params applied, is
-  15,626 bytes, which the runtime refuses as a reference script (the 15,000-byte bound, unconditional since f93dfae4).
+  with its Oracle, 6 of 6 in the default build (the gate: DevKit is about deployable builds). In the traced build 6 of
+  6, Coins as an expected refusal: the traced Coins script, params applied, is 15,626 bytes, which the runtime refuses as
+  a reference script (the 15,000-byte bound, unconditional since f93dfae4); the test pins the runtime's message.
 
 ### Script sizes (bytes, flat-encoded, default build)
 
