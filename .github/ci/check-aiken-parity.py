@@ -267,7 +267,9 @@ FIVE_WAY_NEED = {'FiveWayFuzzTest', 'AikenToolchainCorpusParityTest', 'AikenTool
 # maintenance step, on only with JOUST_WRITE_CONTROL_PLAN) may skip, and the C167 regression must have run.
 FIVE_WAY_REGRESSION = 'FiveWayRegressionTest'
 FIVE_WAY_REGRESSION_MAY_SKIP = {'writeAControlPlan()'}
-FIVE_WAY_REGRESSION_MUST_RUN = 'aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()'
+# The C167 regression, and (#242 r12 C171) the check that saved replays never count as generated-seed coverage.
+FIVE_WAY_REGRESSION_MUST_RUN = ('aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()',
+                                'savedReplays_neverCountAsGeneratedSeedCoverage()')
 CORPUS_ROW = re.compile(r'\[M2c toolchain corpus traces=(true|false)\] (\d+) contracts')
 
 
@@ -299,8 +301,10 @@ def check_five_way_regressions(directory, s):
     extra = sorted(set(skipped) - FIVE_WAY_REGRESSION_MAY_SKIP)
     if extra:
         problems.append(f"{c}: skipped {extra} (only {sorted(FIVE_WAY_REGRESSION_MAY_SKIP)} may skip)")
-    if testcases(directory, fq).get(FIVE_WAY_REGRESSION_MUST_RUN) != 'ran':
-        problems.append(f"{c}: {FIVE_WAY_REGRESSION_MUST_RUN} did not run")
+    cases = testcases(directory, fq)
+    for must in FIVE_WAY_REGRESSION_MUST_RUN:
+        if cases.get(must) != 'ran':
+            problems.append(f"{c}: {must} did not run")
     return problems
 
 

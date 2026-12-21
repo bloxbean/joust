@@ -289,6 +289,7 @@ class FiveWayTest(unittest.TestCase):
     UNTR = '[five-way aiken] untranslated: 0 contexts skipped (retarget refuses them)\n'
 
     REGRESSION = {'aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()': 'ran', 'writeAControlPlan()': 'skipped',
+                  'savedReplays_neverCountAsGeneratedSeedCoverage()': 'ran',
                   '[1] plan=control-seed-11.plan': 'ran'}
 
     def five(self, line=LINE, corpus=CORPUS, drop=(), untr=UNTR, regression=REGRESSION, **kw):
@@ -367,6 +368,8 @@ class FiveWayTest(unittest.TestCase):
         self.assertTrue(any('did not run' in p for p in self.five(regression=skipped)))
         missing = {k: v for k, v in self.REGRESSION.items() if not k.startswith('aSaved')}
         self.assertTrue(any('did not run' in p for p in self.five(regression=missing)))
+        c171 = dict(self.REGRESSION, **{'savedReplays_neverCountAsGeneratedSeedCoverage()': 'skipped'})
+        self.assertTrue(any('savedReplays_neverCountAsGeneratedSeedCoverage() did not run' in p for p in self.five(regression=c171)))
         failed = dict(self.REGRESSION, **{'[1] plan=control-seed-11.plan': 'failed'})
         self.assertTrue(any('1 failed' in p for p in self.five(regression=failed)))
         replay_skipped = dict(self.REGRESSION, **{'[1] plan=control-seed-11.plan': 'skipped'})

@@ -45,6 +45,35 @@ class FiveWayFuzzTest {
      */
     static final java.util.Map<String, int[]> AIKEN_RUNS = new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * #242 r12 C171: the same for every other plan run in this JVM (a saved case's replay, FiveWayRegressionTest): kept apart,
+     * so saved cases never count as the generated seeds' coverage ({@link AikenLeg#SEEDED}).
+     */
+    static final java.util.Map<String, int[]> SAVED_RUNS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * #242 r12 C171: what the five-way report requires of the generated seeds' Aiken coverage under
+     * {@code joust.aiken.required}: programs and contexts on both validators, some accepted, ill-typed vectors, and every
+     * spent-datum field varied. Only seed counters are passed; empty when it holds.
+     */
+    static List<String> seedCoverageProblems(java.util.Map<String, int[]> seedRuns, java.util.Map<String, Integer> illTyped,
+                                             java.util.Map<Integer, java.util.Set<Integer>> fieldsVaried,
+                                             java.util.Map<Integer, java.util.Set<Integer>> fieldsNotVaried) {
+        int contexts = 0, accepted = 0;
+        for (int[] r : seedRuns.values()) {
+            contexts += r[0];
+            accepted += r[1];
+        }
+        var out = new java.util.ArrayList<String>();
+        if (seedRuns.isEmpty() || contexts == 0) out.add("-Pjoust.aiken.required: the five-way Aiken leg ran on no generated seed's program");
+        if (accepted == 0) out.add("-Pjoust.aiken.required: the Aiken validator accepted no generated seed's context (the leg compared refusals only)");
+        if (illTyped.values().stream().mapToInt(Integer::intValue).sum() == 0) out.add("-Pjoust.aiken.required: no ill-typed vector ran on a generated seed");
+        // Review C16: every field of the spent state, the later ones too, was varied, at every arity seen.
+        if (fieldsVaried.isEmpty()) out.add("-Pjoust.aiken.required: no generated seed's spent datum was varied");
+        if (!fieldsNotVaried.isEmpty()) out.add("spent-datum fields no ill-typed vector varied, by arity: " + fieldsNotVaried);
+        return out;
+    }
+
     @BeforeAll
     static void crypto() {
         org.julclang.stdlib.Builtins.setCryptoProvider(new org.julclang.state.runtime.CclCryptoProvider());
@@ -82,6 +111,9 @@ class FiveWayFuzzTest {
                 + "; mismatches " + AikenLeg.MISMATCHES.size());
         System.out.println("[five-way aiken] ill-typed vectors " + new java.util.TreeMap<>(AikenLeg.ILL_TYPED));
         new java.util.TreeMap<>(AikenLeg.ILL_TYPED_BY_PLACE).forEach((k, n) -> System.out.println("[five-way aiken]   " + k + ": " + n));
+        int savedContexts = SAVED_RUNS.values().stream().mapToInt(r -> r[0]).sum();
+        System.out.println("[five-way aiken] saved cases (not seed coverage): " + SAVED_RUNS.size() + " programs, " + savedContexts
+                + " contexts; other ill-typed vectors " + AikenLeg.ILL_TYPED_OTHER.values().stream().mapToInt(Integer::intValue).sum());
         System.out.println("[five-way aiken] spent-datum fields varied by arity " + new java.util.TreeMap<>(AikenLeg.FIELDS_VARIED));
         // #234 r11 C180, C185 (carried to M2c): a generated program's context the retargeting refuses is skipped by the leg,
         // each occurrence listed, and gated: none is expected.
@@ -93,14 +125,10 @@ class FiveWayFuzzTest {
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
         // Under required, the leg must have run here (no silent skip): some program the gate admits, its contexts on both
         // validators, some of them accepted (review R8), and its ill-typed vectors.
+        // #242 r12 C171: from the generated seeds' counters only (a saved case's replay counts apart, in SAVED_RUNS and
+        // AikenLeg.ILL_TYPED_OTHER), whatever else ran in this JVM.
         if (AikenTestCompiler.REQUIRED && GeneratedContracts.POPULATION.total() > 0) {
-            assertTrue(programs > 0 && contexts > 0, "-Pjoust.aiken.required: the five-way Aiken leg ran on no program");
-            assertTrue(accepted > 0, "-Pjoust.aiken.required: the Aiken validator accepted no context (the leg compared refusals only)");
-            assertTrue(AikenLeg.ILL_TYPED.values().stream().mapToInt(Integer::intValue).sum() > 0,
-                    "-Pjoust.aiken.required: no ill-typed vector ran");
-            // Review C16: every field of the spent state, the later ones too, was varied, at every arity seen.
-            assertFalse(AikenLeg.FIELDS_VARIED.isEmpty(), "-Pjoust.aiken.required: no spent datum was varied");
-            assertEquals(java.util.Map.of(), AikenLeg.fieldsNotVaried(), "spent-datum fields no ill-typed vector varied, by arity");
+            assertEquals(List.of(), seedCoverageProblems(AIKEN_RUNS, AikenLeg.ILL_TYPED, AikenLeg.FIELDS_VARIED, AikenLeg.fieldsNotVaried()));
         }
         assertNull(verdict, verdict);
     }
@@ -115,6 +143,7 @@ class FiveWayFuzzTest {
     void generatedContractsAgree(FuzzedDataProvider data) throws Exception {
         TALLY.input();
         JscGen.Plan plan = JscGen.generate(JscGen.of(data));
+        AikenLeg.SEEDED.set(true);   // #242 r12 C171: this run's Aiken coverage is the generated seeds'
         try {
             run(plan);
         } catch (Throwable e) {
@@ -127,6 +156,8 @@ class FiveWayFuzzTest {
             var p = dir.resolve("FiveWayFuzzTest.failure-" + Integer.toHexString(planText.hashCode()) + ".plan");
             java.nio.file.Files.writeString(p, planText);
             throw new AssertionError(e.getMessage() + " (source-level case: " + p + ")", e);
+        } finally {
+            AikenLeg.SEEDED.remove();
         }
     }
 
@@ -255,7 +286,7 @@ class FiveWayFuzzTest {
                 int[] run = {after[0] - pairedBefore[0], after[1] - pairedBefore[1], after[2] - pairedBefore[2]};
                 assertTrue(f.validatorRuns == validatorRunsAtStart || run[0] > 0, "the Aiken leg of " + aikenProgram
                         + " evaluated none of the " + (f.validatorRuns - validatorRunsAtStart) + " validator runs of its calls");
-                AIKEN_RUNS.merge(aikenProgram, run, (x, y) -> new int[]{x[0] + y[0], x[1] + y[1], x[2] + y[2]});
+                (AikenLeg.SEEDED.get() ? AIKEN_RUNS : SAVED_RUNS).merge(aikenProgram, run, (x, y) -> new int[]{x[0] + y[0], x[1] + y[1], x[2] + y[2]});
             }
         } catch (Throwable e) {
             var path = reproducer(plan.describe() + "\nafter " + calls + " calls:\n" + e);

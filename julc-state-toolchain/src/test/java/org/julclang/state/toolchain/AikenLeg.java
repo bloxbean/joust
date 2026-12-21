@@ -241,6 +241,17 @@ final class AikenLeg {
      */
     static final Map<String, Integer> ILL_TYPED = new ConcurrentHashMap<>();
 
+    /**
+     * #242 r12 C171: set only while {@link FiveWayFuzzTest}'s target runs a generated seed's program. {@link #ILL_TYPED},
+     * {@link #ILL_TYPED_BY_PLACE} and {@link #FIELDS_VARIED} count only those vectors (the five-way report's generated-seed
+     * coverage); every other vector (a saved case's replay, any other test of the JVM) counts in {@link #ILL_TYPED_OTHER},
+     * so it can never stand in for that coverage. An I2 violation is a mismatch wherever it happens.
+     */
+    static final ThreadLocal<Boolean> SEEDED = ThreadLocal.withInitial(() -> false);
+
+    /** The ill-typed vectors outside a generated seed's run ({@link #SEEDED}), by outcome. */
+    static final Map<String, Integer> ILL_TYPED_OTHER = new ConcurrentHashMap<>();
+
     /** The same vectors by place (redeemer, spent datum, output datum, params), nesting depth and outcome. */
     static final Map<String, Integer> ILL_TYPED_BY_PLACE = new ConcurrentHashMap<>();
 
@@ -369,8 +380,12 @@ final class AikenLeg {
         EvalResult j = julc.get();
         String outcome = a.isSuccess() ? (j.isSuccess() ? "both accept" : "Aiken accepts, JuLC refuses (I2 violated)")
                 : (j.isSuccess() ? "JuLC accepts, Aiken refuses" : "both refuse");
-        ILL_TYPED.merge(outcome, 1, Integer::sum);
-        ILL_TYPED_BY_PLACE.merge(place(label) + ": " + outcome, 1, Integer::sum);
+        if (SEEDED.get()) {
+            ILL_TYPED.merge(outcome, 1, Integer::sum);
+            ILL_TYPED_BY_PLACE.merge(place(label) + ": " + outcome, 1, Integer::sum);
+        } else {
+            ILL_TYPED_OTHER.merge(outcome, 1, Integer::sum);
+        }
         if (a.isSuccess() && !j.isSuccess()) {
             String problem = key + ": the " + label + " vector: the Aiken validator ACCEPTS what the JuLC validator refuses (I2; JuLC traces "
                     + j.traces() + ")";
@@ -478,12 +493,12 @@ final class AikenLeg {
 
     /**
      * Per datum arity (the spent state's number of fields), the top-level fields the ill-typed vectors varied (review C16
-     * on #242): {@link FiveWayFuzzTest} requires every field of every arity seen to be varied.
+     * on #242): {@link FiveWayFuzzTest} requires every field of every arity seen to be varied. Generated seeds only (C171).
      */
     static final Map<Integer, java.util.Set<Integer>> FIELDS_VARIED = new ConcurrentHashMap<>();
 
     private static void fieldCoverage(PlutusData datum, java.util.Set<String> labels) {
-        if (!(datum instanceof PlutusData.ConstrData c)) return;
+        if (!(datum instanceof PlutusData.ConstrData c) || !SEEDED.get()) return;   // C171: a generated seed's only
         var varied = FIELDS_VARIED.computeIfAbsent(c.fields().size(), k -> ConcurrentHashMap.newKeySet());
         var m = java.util.regex.Pattern.compile("^:\\.(\\d+)[ .\\[{]");
         for (String l : labels) {

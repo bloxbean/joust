@@ -103,6 +103,48 @@ class FiveWayRegressionTest {
         }
     }
 
+    /**
+     * #242 r12 C171: a saved case's replay never counts as the generated seeds' coverage. Replaying the saved plans (the
+     * over-limit fixtures excepted) leaves every seed counter as it was and fills the saved-case ones (contexts and vectors); and the report's seed gate, given
+     * no seed coverage, fails however much the saved cases covered.
+     */
+    @org.junit.jupiter.api.Test
+    void savedReplays_neverCountAsGeneratedSeedCoverage() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(GeneratedContracts.AIKEN_OFF, "the five-way Aiken leg is off (joust.aiken.fiveway=false)");
+        org.junit.jupiter.api.Assumptions.assumeTrue(AikenTestCompiler.find() != null, "no pinned Aiken compiler (under required, find() fails)");
+        var seedRuns = deepCopy(FiveWayFuzzTest.AIKEN_RUNS);
+        var seedIllTyped = new java.util.HashMap<>(AikenLeg.ILL_TYPED);
+        var seedFields = new java.util.HashMap<Integer, java.util.Set<Integer>>();
+        AikenLeg.FIELDS_VARIED.forEach((k, v) -> seedFields.put(k, new java.util.TreeSet<>(v)));
+        int savedBefore = FiveWayFuzzTest.SAVED_RUNS.values().stream().mapToInt(r -> r[0]).sum();
+        int otherBefore = AikenLeg.ILL_TYPED_OTHER.values().stream().mapToInt(Integer::intValue).sum();
+        // Every saved plan but the over-limit fixtures (never built here, C168), each with the Aiken leg where the gate admits it.
+        for (Path path : plans().filter(x -> !x.getFileName().toString().startsWith("over-script-limit")).toList()) {
+            FiveWayFuzzTest.run(PlanCodec.read(Files.readString(path)), new org.julclang.state.testkit.Untranslated());
+        }
+        assertEquals(seedRuns.keySet(), FiveWayFuzzTest.AIKEN_RUNS.keySet(), "a replay added no seed program");
+        FiveWayFuzzTest.AIKEN_RUNS.forEach((k, v) -> assertArrayEquals(seedRuns.get(k), v, k));
+        assertEquals(seedIllTyped, AikenLeg.ILL_TYPED, "a replay added no seed ill-typed vector");
+        var fieldsAfter = new java.util.HashMap<Integer, java.util.Set<Integer>>();
+        AikenLeg.FIELDS_VARIED.forEach((k, v) -> fieldsAfter.put(k, new java.util.TreeSet<>(v)));
+        assertEquals(seedFields, fieldsAfter, "a replay varied no seed field");
+        assertTrue(FiveWayFuzzTest.SAVED_RUNS.values().stream().mapToInt(r -> r[0]).sum() > savedBefore, "the replay's contexts counted as a saved case's");
+        assertTrue(AikenLeg.ILL_TYPED_OTHER.values().stream().mapToInt(Integer::intValue).sum() > otherBefore, "the replays' ill-typed vectors counted apart");
+        // The gate itself: saved cases with coverage, generated seeds with none.
+        var problems = FiveWayFuzzTest.seedCoverageProblems(java.util.Map.of(), java.util.Map.of(), java.util.Map.of(), java.util.Map.of());
+        assertFalse(problems.isEmpty(), "no seed coverage fails the gate whatever the saved cases covered");
+        assertTrue(problems.stream().anyMatch(x -> x.contains("no generated seed's program")), problems.toString());
+        // And seed coverage alone passes it.
+        assertEquals(List.of(), FiveWayFuzzTest.seedCoverageProblems(java.util.Map.of("x", new int[]{2, 1, 1}),
+                java.util.Map.of("both refuse", 1), java.util.Map.of(2, java.util.Set.of(0, 1)), java.util.Map.of()));
+    }
+
+    static java.util.Map<String, int[]> deepCopy(java.util.Map<String, int[]> m) {
+        var out = new java.util.HashMap<String, int[]>();
+        m.forEach((k, v) -> out.put(k, v.clone()));
+        return out;
+    }
+
     @ParameterizedTest
     @MethodSource("plans")
     void savedCasesAgreeOnAllFiveLegs(Path plan) throws Exception {
