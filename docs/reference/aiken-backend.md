@@ -85,7 +85,9 @@ description's.
      networks' deployment records;
    - its page route never serves the output directory;
    - the Vite plugin turns each import of an output into a module from the snapshot: a client (`.js`) or a JSON output;
-     importing any other output is refused. Under the dev server each activation is a new generation: the modules of
+     importing any other output is refused. A JSON output's module has a default export only, with no named exports
+     for its top-level keys (C188): write `import description from '…/Counter.json'; const { preamble } = description;`
+     where a page had `import { preamble } from '…/Counter.json'`. Under the dev server each activation is a new generation: the modules of
      the last one are dropped and the page reloads. Every module made from the snapshot (clients and JSON modules alike)
      and the network module carry their generation. Each module is made at load, from one snapshot: its content and
      its generation stamp come from that snapshot together, also when a request is still in flight across an

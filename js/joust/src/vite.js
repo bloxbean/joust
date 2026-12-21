@@ -13,7 +13,9 @@
 // - The packages use top-level await: es2022 for the dev server's dependency bundling and for builds.
 // - The runtime engine runs in a module worker (@julclang/joust-runtime/worker): workers are built as ES modules, with
 //   the same aliases and globals (a build bundles workers separately, with their own plugins).
-// - The page may import the build's clients (build/joust/*.js) from the project root, outside the page directory. #254
+// - The page may import the build's clients (build/joust/*.js) and JSON outputs from the project root, outside the page
+//   directory. A JSON output has a default export only (#254 C188: `import d from '…/Counter.json'; const { preamble } =
+//   d;`, never `import { preamble } from …`). #254
 //   C156, C158: such an import (any module in the output directory) is served from one checked snapshot of the output
 //   directory (pairing.js checkOutputs: clients regenerated from their descriptions and compared), the dev server's
 //   activated one under joust dev, never from the directory as it is now; and Vite serves no file of the output
