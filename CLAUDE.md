@@ -296,6 +296,15 @@ annotation catalogue is `docs/research/annotation-catalog.md`.
   `JoustAikenScriptTest`. `fixtures/aiken/m1.json` pins the hashes at `silent` and `compact`
   (`AikenHashFixtureTest`; `-Djoust.aiken.writeFixtures=true` rewrites both levels from one silent run). An action's harness Ctx balance is the funds (input minus min-ADA);
   a destroy's is the whole input.
+- ADR-0026 D11 (npm, M4a): `"onchain": "aiken"` in joust.config.json; `joust build` runs the Node-only image
+  `joust-toolchain-aiken` (`toolchainAikenWasm`, package `@julclang/joust-aiken`, which must match joust's version) and the real
+  binary at `@aiken-lang/aiken/node_modules/.bin_real/aiken` (never the launcher; else a binary on PATH) in one worker message:
+  phase one, compile (`js/joust/src/aiken.js`), `aikenAttach` (single-use handle; `ProjectChecks` on byte maps, shared with
+  the JVM). The base Web Image stays Aiken-free; `checkWasmUnreachable` covers both lists (`AikenCompiler` is type-only in
+  the Aiken image, through `AikenCompiler$TraceLevel`). The Aiken image needs reflection metadata for every record
+  `AikenValidatorGenerator.classify` walks. `joust playground` refuses aiken projects (Q5). `joust dev` and `vite build`
+  check each Aiken description against its script (`pairing.js`, #248). Contract keys: `ContractKey.of` (empty package).
+  Reference: `docs/reference/aiken-backend.md`. Tests: `AikenEngineTest`, `toolchainAikenWasmTest`, `js/joust/test/aiken*.test.js`.
 - **Never use `byte[].equals` or `==` in shared code.** On-chain it compares bytes; on the JVM it compares references.
   Use `ByteStringLib.equals`. The processor should lint for this.
 - Decode Plutus data CBOR with `org.julclang.state.runtime.PlutusBytes` (iterative, reads the original bytes, keeps
