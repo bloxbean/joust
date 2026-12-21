@@ -155,8 +155,13 @@ public final class AikenLegMutants {
             if (!decided) mutant.runRaw();   // rule 8's edits as vectors (ADR-0026 D10, r6)
             int[] evaluated = mutant.evaluated().get(c);
             boolean verdict = mutant.mismatches().stream().anyMatch(x -> x.startsWith(c + " "));
-            mutant.confirmed().forEach(confirmed::putIfAbsent);
-            sameKeys.addAll(mutant.sameKeys());
+            // #234 r12 C192 (carried to M2): a run with a context the retargeting refused or a failed translation is never a
+            // kill, and none of its confirmations or same-key vectors counts as evidence.
+            boolean untranslated = !mutant.untranslated().all().isEmpty() || !mutant.translationErrors().isEmpty();
+            if (!untranslated) {
+                mutant.confirmed().forEach(confirmed::putIfAbsent);
+                sameKeys.addAll(mutant.sameKeys());
+            }
             if (evaluated == null || evaluated[0] == 0) broken.add(m.get("id").asText() + " on " + c + ": no evaluation reached the leg");
             // #245 C90: a selected test that fails, aborts, is skipped or never finishes breaks the run, with or without a
             // verdict difference (a kill is never read from a run that did not complete).
@@ -168,7 +173,8 @@ public final class AikenLegMutants {
             // confirming a group member, breaks the run; neither is ever a kill.
             for (var x : mutant.untranslated().all()) broken.add(m.get("id").asText() + " on " + c + ": a context the retargeting refuses: " + x);
             mutant.translationErrors().forEach(x -> broken.add(m.get("id").asText() + " on " + c + ": a translation failed: " + x));
-            if (verdict && mutant.translationErrors().isEmpty()) {
+            if (untranslated) continue;
+            if (verdict) {
                 by = c;
                 break;
             }
