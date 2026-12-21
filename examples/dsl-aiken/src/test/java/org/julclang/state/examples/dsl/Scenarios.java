@@ -42,6 +42,9 @@ final class Scenarios {
      */
     record Result(long tests, List<String> failures, List<String> explained) {}
 
+    /** A scenario failure that could not be described (#234 r15 C196). */
+    static final String UNDESCRIBED = "a scenario failure that could not be described";
+
     /** The scenario methods of {@code contracts}: each class's test methods with its prefix, in a stable order. */
     static List<Method> methods(Collection<String> contracts) {
         var out = new ArrayList<Method>();
@@ -97,6 +100,8 @@ final class Scenarios {
         var summary = new SummaryGeneratingListener();
         var failures = new ArrayList<String>();
         var explained = new ArrayList<String>();
+        var failedCount = new java.util.concurrent.atomic.AtomicLong();
+        var explainedCount = new java.util.concurrent.atomic.AtomicLong();
         // #245 C90: each failure attributed to its own test: explained only when that test recorded a verdict difference.
         var listener = new org.junit.platform.launcher.TestExecutionListener() {
             int before;
@@ -109,11 +114,19 @@ final class Scenarios {
             @Override
             public void executionFinished(org.junit.platform.launcher.TestIdentifier t, org.junit.platform.engine.TestExecutionResult r) {
                 if (r.getStatus() != org.junit.platform.engine.TestExecutionResult.Status.FAILED) return;
-                String what = t.getDisplayName() + ": " + r.getThrowable().map(Object::toString).orElse("");
                 // #234 r14: a VirtualMachineError (a stack overflow, out of memory) is never explained by a verdict difference:
-                // the run did not complete.
+                // the run did not complete. r15 (C196): classified first, then described best-effort (never the throwable's
+                // toString, which may itself fail), and every failure is counted (fail-closed: see run's end).
                 boolean vm = r.getThrowable().filter(x -> x instanceof VirtualMachineError).isPresent();
-                if (t.isTest() && verdicts != null && verdicts.getAsInt() > before && !vm) explained.add(what);
+                boolean isExplained = t.isTest() && verdicts != null && verdicts.getAsInt() > before && !vm;
+                (isExplained ? explainedCount : failedCount).incrementAndGet();
+                String what = UNDESCRIBED;
+                try {
+                    what = t.getDisplayName() + ": " + r.getThrowable().map(x -> x.getClass().getName() + ": " + x.getMessage()).orElse("");
+                } catch (Throwable f) {
+                    // the constant
+                }
+                if (isExplained) explained.add(what);
                 else failures.add(what);
             }
         };
@@ -125,6 +138,14 @@ final class Scenarios {
             if (quiet) System.setOut(out);
         }
         var s = summary.getSummary();
+        // r15: a failure whose record did not complete (the listener itself failed while recording it) is a failure of the
+        // run, never lost: the summary's failed tests and containers against the failures counted and recorded.
+        long counted = failedCount.get() + explainedCount.get(), recorded = failures.size() + explained.size();
+        long reported = s.getTestsFailedCount() + s.getContainersFailedCount();
+        if (counted != recorded || reported != counted) {
+            failures.add((reported - Math.min(reported, recorded)) + " failure(s) not recorded (" + reported + " reported, " + counted + " counted, "
+                    + recorded + " recorded)");
+        }
         // #245 C90: an aborted or skipped test, or one that never finished, is a failure of the run too (D10: a broken run).
         if (s.getTestsAbortedCount() > 0) failures.add(s.getTestsAbortedCount() + " test(s) aborted");
         if (s.getTestsSkippedCount() > 0) failures.add(s.getTestsSkippedCount() + " test(s) skipped");
