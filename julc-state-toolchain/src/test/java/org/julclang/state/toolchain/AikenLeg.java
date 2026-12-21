@@ -359,10 +359,9 @@ final class AikenLeg {
                 var au = consumed(a);
                 M3_BUDGETS.merge(arm, new long[]{ju.cpuSteps(), au.cpuSteps(), ju.memoryUnits(), au.memoryUnits()}, AikenLeg::eachMax);
             }
-            if (problem != null) {
-                MISMATCHES.add(problem);
-                throw new AssertionError("ADR-0026 verdict and trace equality (four-way Aiken leg, M3): " + problem);
-            }
+            // A disagreement is recorded (the summary fails on it), never thrown into the test (#253 r3: an observer's
+            // throwable crosses no boundary).
+            if (problem != null) MISMATCHES.add(problem);
         }));
     }
 
@@ -1761,12 +1760,78 @@ final class AikenLeg {
      */
     static final List<String> BROKEN = java.util.Collections.synchronizedList(new ArrayList<>());
 
+    /**
+     * #253 (the coordinator's fail-closed note, #234 Codex r14): observations started, completed and failed, counted with
+     * plain increments before any formatting, so a failure that cannot even be recorded (a throwable whose toString()
+     * throws, a stack overflow while reporting) still leaves the run unsound. A run is evidence only when started ==
+     * completed and nothing failed, a snapshot taken once before any evidence (records, pairing, kills) is exported.
+     */
+    static final class Ledger {
+        final java.util.concurrent.atomic.AtomicLong started = new java.util.concurrent.atomic.AtomicLong();
+        final java.util.concurrent.atomic.AtomicLong completed = new java.util.concurrent.atomic.AtomicLong();
+        final java.util.concurrent.atomic.AtomicLong failed = new java.util.concurrent.atomic.AtomicLong();
+
+        Observations snapshot() {
+            long f = failed.get();
+            return new Observations(started.get(), completed.get(), f);
+        }
+    }
+
+    record Observations(long started, long completed, long failed) {
+        boolean sound() {
+            return started == completed && failed == 0;
+        }
+    }
+
+    /** This JVM's observer processing (the M3 leg's and the native pass's observers). */
+    static final Ledger OBSERVED = new Ledger();
+
     static void broken(String contract, String key, Runnable body) {
+        broken(OBSERVED, contract, key, body);
+    }
+
+    static void broken(Ledger ledger, String contract, String key, Runnable body) {
+        ledger.started.incrementAndGet();
         try {
             body.run();
-        } catch (RuntimeException | StackOverflowError e) {
-            BROKEN.add(currentTest + " " + contract + " " + key + ": " + e);
+            ledger.completed.incrementAndGet();
+        } catch (Throwable e) {
+            ledger.failed.incrementAndGet();
+            report(() -> currentTest + " " + contract + " " + key, e);
         }
+    }
+
+    /**
+     * Records {@code e} as a broken run without ever throwing (the ledger already counts it): a description that fails is
+     * replaced by the class name, a report that fails is dropped; a VM error other than a StackOverflowError is rethrown.
+     */
+    static void report(java.util.function.Supplier<String> where, Throwable e) {
+        try {
+            brokenRun(where.get(), e);
+        } catch (VirtualMachineError vm) {
+            if (!(vm instanceof StackOverflowError)) throw vm;
+        } catch (Throwable ignored) {
+            // counted by the ledger; the description is lost
+        }
+    }
+
+    /** {@code e}'s description, or its class name when its toString() throws. */
+    static String describe(Throwable e) {
+        try {
+            return String.valueOf(e);
+        } catch (Throwable t) {
+            return e.getClass().getName() + " (its toString() threw " + t.getClass().getName() + ")";
+        }
+    }
+
+    /**
+     * #253 (the coordinator's r3 note, #234's Codex): any Throwable from observer processing or from a replayed evaluation
+     * (an exception, an AssertionError, a StackOverflowError on deep data) is recorded as a broken run and never becomes a
+     * verdict, a trace or a kill; a VM error other than a StackOverflowError (out of memory) is rethrown after recording.
+     */
+    static void brokenRun(String where, Throwable e) {
+        BROKEN.add(where + ": " + describe(e));
+        if (e instanceof VirtualMachineError vm && !(vm instanceof StackOverflowError)) throw vm;
     }
 
     /** The native pass's evaluations of the stakeSelf contracts, for {@link #pinnedMutantKills}. */
@@ -1811,16 +1876,23 @@ final class AikenLeg {
      * evaluation the JuLC run's leg did not translate ({@code untranslated}, by {@link StakedEvaluation#at}) stays in the
      * native parity coverage but is never kill evidence.
      */
-    static List<String> killsOf(List<StakedEvaluation> evals, java.util.function.Function<StakedEvaluation, Outcome> mutant, Set<String> untranslated) {
+    static List<String> killsOf(List<StakedEvaluation> evals, java.util.function.Function<StakedEvaluation, Outcome> mutant, Set<String> untranslated,
+                                Ledger ledger) {
         var killing = new ArrayList<String>();
         for (var e : evals) {
             if (untranslated.contains(e.at())) continue;
-            Outcome o = mutant.apply(e);
-            if (o == null) continue;
-            if (o.accepted() != e.accepted()) {
-                killing.add(e.contract() + " " + e.key() + ": by a verdict (mutant " + (o.accepted() ? "accepts" : "refuses") + ")");
-            } else if (!o.traces().equals(e.traces())) {
-                killing.add(e.contract() + " " + e.key() + ": by a trace (mutant " + o.traces() + ", recorded " + e.traces() + ")");
+            ledger.started.incrementAndGet();
+            try {
+                Outcome o = mutant.apply(e);
+                if (o != null && o.accepted() != e.accepted()) {
+                    killing.add(e.contract() + " " + e.key() + ": by a verdict (mutant " + (o.accepted() ? "accepts" : "refuses") + ")");
+                } else if (o != null && !o.traces().equals(e.traces())) {
+                    killing.add(e.contract() + " " + e.key() + ": by a trace (mutant " + o.traces() + ", recorded " + e.traces() + ")");
+                }
+                ledger.completed.incrementAndGet();
+            } catch (Throwable t) {
+                ledger.failed.incrementAndGet();   // never a kill; the caller exports no kills from an unsound ledger
+                report(() -> "pinned mutant replay " + e.at() + " " + e.contract() + " " + e.key(), t);
             }
         }
         return killing;
@@ -1896,12 +1968,16 @@ final class AikenLeg {
             }
         }
         var kills = new java.util.LinkedHashMap<String, List<String>>();
+        var replayed = new Ledger();
         for (var m : PINNED_M3_MUTANTS.entrySet()) {
             Map<String, String> mutant = buildStaked(compiler, kept, contracts, m.getValue()[0], m.getValue()[1]);
             var programs = programs(mutant);
             kills.put(m.getKey(), killsOf(evals, e -> mutant.get(e.contract()).equals(baseline.get(e.contract())) ? null
-                    : Outcome.of(ValidatorTest.evaluate(programs.apply(e), e.context())), untranslated));
+                    : Outcome.of(ValidatorTest.evaluate(programs.apply(e), e.context())), untranslated, replayed));
         }
+        // Fail closed: the kills are evidence only when every replay completed (one snapshot, before any kill is returned).
+        var replay = replayed.snapshot();
+        if (!replay.sound()) throw new IllegalStateException("the pinned mutants' replay is not evidence: " + replay + "; " + BROKEN);
         int edits = (int) evals.stream().filter(e -> e.key().contains(" / ")).count();
         int excluded = (int) evals.stream().filter(e -> untranslated.contains(e.at())).count();
         return new PinnedKills(kills, evals.size(), edits, excluded);
@@ -1979,17 +2055,22 @@ final class AikenLeg {
     }
 
     /** Writes this run's records to {@code <RECORDS>/<file>} (one JSON object a line). */
-    static void writeRecords(String file) {
+    static Observations writeRecords(String file) {
         if (RECORDS == null) throw new IllegalStateException("joust.aiken.leg.records is not set");
         try {
             Path dir = Path.of(RECORDS);
             Files.createDirectories(dir);
+            // Fail closed: a run with an unfinished or failed observation exports no records (and leaves no stale ones).
+            Files.deleteIfExists(dir.resolve(file));
+            var observed = OBSERVED.snapshot();
+            if (!observed.sound()) return observed;
             var mapper = new ObjectMapper();
             var sb = new StringBuilder();
             synchronized (RECORDED) {
                 for (var m : RECORDED) sb.append(mapper.writeValueAsString(m)).append('\n');
             }
             Files.writeString(dir.resolve(file), sb.toString());
+            return observed;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

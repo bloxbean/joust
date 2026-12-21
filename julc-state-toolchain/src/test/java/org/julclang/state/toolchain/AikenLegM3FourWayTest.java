@@ -89,7 +89,8 @@ class AikenLegM3FourWayTest {
         };
         LauncherFactory.create().execute(request.build(), summary, counts);
         // #253 V601: the JuLC run's records, which aikenLegM3NativeTest compares with the Aiken build's native run.
-        if (AikenLeg.RECORDS != null) AikenLeg.writeRecords("julc.jsonl");
+        // Fail closed: the observations are counted once, here, before the records are exported (none when unsound).
+        var observed = AikenLeg.RECORDS != null ? AikenLeg.writeRecords("julc.jsonl") : AikenLeg.OBSERVED.snapshot();
         var s = summary.getSummary();
         var failures = new ArrayList<String>();
         boolean traces = Boolean.getBoolean("joust.aiken.leg.traces");
@@ -123,6 +124,7 @@ class AikenLegM3FourWayTest {
         failures.forEach(f -> System.out.println("[aiken leg m3]   FAILED " + (f.length() > 1500 ? f.substring(0, 1500) + "..." : f)));
         AikenLeg.MISMATCHES.forEach(m -> System.out.println("[aiken leg m3]   MISMATCH " + m));
         AikenLeg.BROKEN.forEach(b -> System.out.println("[aiken leg m3]   BROKEN " + b));
+        System.out.println("[aiken leg m3] observations: " + observed);
         // #253 C180: the skipped contexts are exactly the pinned ones (a lost comparison fails even with coverage left).
         assertEquals(List.of(), AikenLeg.untranslatedProblems(AikenLeg.LEG_UNTRANSLATED, AikenLeg.EXPECTED_UNTRANSLATED),
                 "the contexts the M3 leg skipped, against the pinned list");
@@ -135,6 +137,7 @@ class AikenLegM3FourWayTest {
                 "Keys: Seat.write's guard, field 3 of the Seat (constructor 0, 4 fields) in Keyed_Seat (constructor 2, 4 fields)");
         assertEquals(List.of(), AikenLeg.authorizations("Keys").params());
         // #253 (C143/C194): no observer failed while processing an evaluation.
+        assertTrue(observed.sound(), "the JuLC run's observations are not evidence (started, completed, failed): " + observed);
         assertEquals(List.of(), AikenLeg.BROKEN, "observer processing failures (broken runs)");
         for (String c : AikenLeg.M3) {
             if (!Set.of("Steward", "Keys").contains(c)) assertEquals(AikenLeg.Authorizations.NONE, AikenLeg.authorizations(c), c + " declares no authorization");

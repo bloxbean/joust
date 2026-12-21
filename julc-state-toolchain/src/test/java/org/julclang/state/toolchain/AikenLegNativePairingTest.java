@@ -172,14 +172,83 @@ class AikenLegNativePairingTest {
         assertEquals("purpose " + wide, AikenLeg.purposeName(wideInfo));
     }
 
-    /** #253 (C143/C194): an observer's processing failure is a broken run, recorded, never thrown into the test. */
+    /**
+     * #253 (C143/C194, and #234's Codex on Errors): any Throwable from an observer's processing (an exception, an
+     * AssertionError, a StackOverflowError on deep data) is a broken run, recorded and never thrown into the test, where it
+     * could pass for a refusal; a VM error other than a StackOverflowError is rethrown after it is recorded.
+     */
     @Test
-    void anObserverFailure_isABrokenRun() {
+    void anObserverFailure_isABrokenRun_errorsIncluded() {
         int before = AikenLeg.BROKEN.size();
-        AikenLeg.broken("C", "MINT", () -> { throw new ArithmeticException("BigInteger out of int range"); });
-        assertEquals(before + 1, AikenLeg.BROKEN.size());
-        assertTrue(AikenLeg.BROKEN.get(before).contains("ArithmeticException"));
-        AikenLeg.BROKEN.remove(before);
+        var ledger = new AikenLeg.Ledger();
+        AikenLeg.broken(ledger, "C", "MINT", () -> { throw new ArithmeticException("BigInteger out of int range"); });
+        AikenLeg.broken(ledger, "C", "MINT", () -> { throw new AssertionError("a disagreement"); });
+        AikenLeg.broken(ledger, "C", "MINT", () -> { throw new StackOverflowError(); });
+        var oom = new OutOfMemoryError("test");
+        assertSame(oom, assertThrows(OutOfMemoryError.class, () -> AikenLeg.broken(ledger, "C", "MINT", () -> { throw oom; })));
+        AikenLeg.broken(ledger, "C", "MINT", () -> { });
+        assertEquals(new AikenLeg.Observations(5, 1, 4), ledger.snapshot());
+        var added = new ArrayList<>(AikenLeg.BROKEN.subList(before, AikenLeg.BROKEN.size()));
+        assertEquals(4, added.size(), added.toString());
+        assertTrue(added.get(0).contains("ArithmeticException") && added.get(1).contains("AssertionError")
+                && added.get(2).contains("StackOverflowError") && added.get(3).contains("OutOfMemoryError"), added.toString());
+        AikenLeg.BROKEN.subList(before, AikenLeg.BROKEN.size()).clear();
+    }
+
+    /** A throwable whose toString() throws, as #234's Codex r14 built it. */
+    static final class Unprintable extends RuntimeException {
+        @Override
+        public String toString() {
+            throw new IllegalStateException("toString");
+        }
+
+        @Override
+        public String getMessage() {
+            throw new IllegalStateException("getMessage");
+        }
+    }
+
+    /**
+     * #253 (the coordinator's fail-closed note, #234 Codex r14): a failure that cannot be described still counts: the
+     * ledger is unsound, the report falls back to the class name, and nothing is thrown into the test; the same for a
+     * replay, which then yields no kill.
+     */
+    @Test
+    void aThrowableWhoseToStringThrows_leavesTheRunUnsound_neverAKill() {
+        int before = AikenLeg.BROKEN.size();
+        var ledger = new AikenLeg.Ledger();
+        assertDoesNotThrow(() -> AikenLeg.broken(ledger, "C", "MINT", () -> { throw new Unprintable(); }));
+        assertEquals(new AikenLeg.Observations(1, 0, 1), ledger.snapshot());
+        assertFalse(ledger.snapshot().sound());
+        assertTrue(AikenLeg.BROKEN.get(before).contains(Unprintable.class.getName() + " (its toString() threw"), AikenLeg.BROKEN.get(before));
+        var replay = new AikenLeg.Ledger();
+        var evals = List.of(staked(0, false, List.of("a")), staked(1, false, List.of("b")));
+        java.util.function.Function<AikenLeg.StakedEvaluation, AikenLeg.Outcome> unprintable = e -> {
+            if (e.index() == 0) throw new Unprintable();
+            return new AikenLeg.Outcome(true, List.of());   // a kill on #1 is found, but the ledger makes the replay unsound
+        };
+        assertEquals(1, AikenLeg.killsOf(evals, unprintable, java.util.Set.of(), replay).size());
+        assertEquals(new AikenLeg.Observations(2, 1, 1), replay.snapshot());
+        assertFalse(replay.snapshot().sound(), "pinnedMutantKills exports no kill from this replay");
+        AikenLeg.BROKEN.subList(before, AikenLeg.BROKEN.size()).clear();
+    }
+
+    /** #253 (#234's Codex on Errors): a replayed evaluation that throws, an Error included, is a broken run, never a kill. */
+    @Test
+    void aThrowingReplay_isABrokenRun_neverAKill() {
+        int before = AikenLeg.BROKEN.size();
+        var evals = List.of(staked(0, false, List.of("a")), staked(1, false, List.of("b")), staked(2, true, List.of()));
+        java.util.function.Function<AikenLeg.StakedEvaluation, AikenLeg.Outcome> throwing = e -> {
+            if (e.index() == 0) throw new StackOverflowError();
+            if (e.index() == 1) throw new AssertionError("in processing");
+            throw new IllegalStateException("decode");
+        };
+        var ledger = new AikenLeg.Ledger();
+        assertEquals(List.of(), AikenLeg.killsOf(evals, throwing, java.util.Set.of(), ledger));
+        assertEquals(new AikenLeg.Observations(3, 0, 3), ledger.snapshot());
+        assertFalse(ledger.snapshot().sound());
+        assertEquals(3, AikenLeg.BROKEN.size() - before, AikenLeg.BROKEN.toString());
+        AikenLeg.BROKEN.subList(before, AikenLeg.BROKEN.size()).clear();
     }
 
     static AikenLeg.StakedEvaluation staked(int index, boolean accepted, List<String> traces) {
@@ -196,12 +265,12 @@ class AikenLegNativePairingTest {
         var evals = List.of(staked(0, false, List.of("a")), staked(1, false, List.of("b")), staked(2, true, List.of()));
         java.util.function.Function<AikenLeg.StakedEvaluation, AikenLeg.Outcome> onlyOne = e -> e.index() == 1
                 ? new AikenLeg.Outcome(true, List.of()) : new AikenLeg.Outcome(e.accepted(), e.traces());
-        assertEquals(List.of(), AikenLeg.killsOf(evals, onlyOne, java.util.Set.of(TEST + " #1")), "the difference only on the pinned skip");
-        assertEquals(1, AikenLeg.killsOf(evals, onlyOne, java.util.Set.of()).size(), "the same difference, translated");
+        assertEquals(List.of(), AikenLeg.killsOf(evals, onlyOne, java.util.Set.of(TEST + " #1"), new AikenLeg.Ledger()), "the difference only on the pinned skip");
+        assertEquals(1, AikenLeg.killsOf(evals, onlyOne, java.util.Set.of(), new AikenLeg.Ledger()).size(), "the same difference, translated");
         java.util.function.Function<AikenLeg.StakedEvaluation, AikenLeg.Outcome> tracedSuccess = e -> e.index() == 2
                 ? new AikenLeg.Outcome(true, List.of("extra")) : new AikenLeg.Outcome(e.accepted(), e.traces());
-        assertEquals(1, AikenLeg.killsOf(evals, tracedSuccess, java.util.Set.of()).size(), "an accepted evaluation's extra trace");
-        assertEquals(List.of(), AikenLeg.killsOf(evals, e -> null, java.util.Set.of()), "the mutant leaves the script unchanged");
+        assertEquals(1, AikenLeg.killsOf(evals, tracedSuccess, java.util.Set.of(), new AikenLeg.Ledger()).size(), "an accepted evaluation's extra trace");
+        assertEquals(List.of(), AikenLeg.killsOf(evals, e -> null, java.util.Set.of(), new AikenLeg.Ledger()), "the mutant leaves the script unchanged");
     }
 
     /** #253 C142: the replay must cover every record of the stakeSelf contracts, each once, value edits included. */

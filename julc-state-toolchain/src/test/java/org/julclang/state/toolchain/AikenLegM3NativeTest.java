@@ -85,7 +85,11 @@ class AikenLegM3NativeTest {
             }
         };
         LauncherFactory.create().execute(request.build(), summary, listener);
-        AikenLeg.writeRecords("aiken.jsonl");
+        // Fail closed: counted once, before any evidence (records, pairing, kills); an unsound run exports and pairs nothing.
+        var observed = AikenLeg.writeRecords("aiken.jsonl");
+        System.out.println("[aiken native m3] observations: " + observed);
+        AikenLeg.BROKEN.forEach(b -> System.out.println("[aiken native m3]   BROKEN " + b));
+        assertTrue(observed.sound(), "the native run's observations are not evidence (started, completed, failed): " + observed);
         var s = summary.getSummary();
         boolean traces = AikenLeg.M3_TRACES;
         var failures = new ArrayList<String>();
