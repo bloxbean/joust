@@ -220,7 +220,7 @@ jobs:
       # (required=true reached the test JVM, programs and contexts on both validators, ill-typed vectors, no mismatch).
       - name: Five-way Aiken leg on generated programs, and the toolchain's M2 parity
         run: |
-          ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*FiveWayFuzzTest' --tests '*AikenToolchainCorpusParityTest' --tests '*AikenToolchainPhasesTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*FiveWayFuzzTest' --tests '*FiveWayRegressionTest' --tests '*AikenToolchainCorpusParityTest' --tests '*AikenToolchainPhasesTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
           python3 .github/ci/check-aiken-parity.py --five-way
 
       - name: Upload the test results
