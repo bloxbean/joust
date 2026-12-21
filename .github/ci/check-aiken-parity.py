@@ -124,6 +124,34 @@ def check_raw(out, who):
                       f" {refuse_more} refused by it alone in a refuse-more class")
 
 
+UNTRANSLATED = re.compile(r'\[aiken (parity|leg|mutants)\] untranslated: (\d+) contexts skipped')
+# #234 r11 C180: the contexts a leg may skip because the retargeting refuses them, by summary ({who}: stable identities, as
+# Untranslated.Skip.stable() prints them). None at M1: any skip fails the gate, whatever the remaining coverage.
+EXPECTED_UNTRANSLATED = {'parity': [], 'leg': [], 'mutants': []}
+
+
+def check_untranslated(out, who):
+    """C180: the summary's untranslated line is there, and its skips are exactly the expected list (none at M1)."""
+    found = [m for m in UNTRANSLATED.finditer(out) if m.group(1) == who]
+    if not found:
+        return [f"the untranslated line is missing ([aiken {who}] untranslated:)"]
+    problems = []
+    n = sum(int(m.group(2)) for m in found)
+    listed = re.findall(rf'\[aiken {who}\]   untranslated (.*?)(?: \| run \d+)?$', out, re.M)
+    left = list(EXPECTED_UNTRANSLATED[who])
+    for entry in listed:
+        if entry in left:
+            left.remove(entry)
+        else:
+            problems.append(f"{who}: a context the retargeting refuses, not on the expected list: {entry}")
+    if n != len(listed):
+        problems.append(f"{who}: {n} untranslated contexts counted, {len(listed)} listed")
+    if n and not listed:
+        problems.append(f"{who}: {n} untranslated contexts")
+    problems += [f"{who}: an expected untranslated context did not occur: {e}" for e in left]
+    return problems
+
+
 def check_parity(root, traced=False, mutants=True):
     """The problems of examples:dsl-aiken's run, and a one-line summary."""
     try:
@@ -167,6 +195,7 @@ def check_parity(root, traced=False, mutants=True):
     raw_problems, raw_summary = check_raw(out, 'parity')
     problems += raw_problems
     summary += "; " + raw_summary
+    problems += check_untranslated(out, 'parity')
     r9 = RULE9.search(out)
     if not r9:
         problems.append("rule 9: the reader allow-list's line is missing")
@@ -192,6 +221,7 @@ def check_parity(root, traced=False, mutants=True):
                 problems.append(f"mutants: {stillborn} did not compile")
             if broken:
                 problems.append(f"mutants: {broken} broken runs")
+            problems += check_untranslated(out, 'mutants')
         d10 = D10.search(out)
         if not d10:
             problems.append("the D10 line is missing (kills by verdict and by trace, group mutants)")
@@ -250,6 +280,7 @@ def check_leg(root):
             problems.append(f"{c}: {r[1]} accepted, {r[2]} refused, {r[3]} mismatches on the Aiken leg")
     raw_problems, raw_summary = check_raw(out, 'leg')
     problems += raw_problems
+    problems += check_untranslated(out, 'leg')
     return problems, (f"aikenLegTest: {tests} tests, {failed} failed, {len(skipped)} skipped; {contexts} contexts on the Aiken leg; "
                       + raw_summary)
 

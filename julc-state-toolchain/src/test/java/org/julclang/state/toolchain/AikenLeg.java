@@ -49,10 +49,28 @@ final class AikenLeg {
     /** Per contract: evaluations, Aiken accepted, Aiken refused. */
     static final Map<String, int[]> TALLY = new ConcurrentHashMap<>();
     /**
-     * Per contract, the contexts {@link ScriptContexts#retarget} refuses to translate (#234 r10, after #253 C132), with the
-     * reason: the leg skips them (never counted as equal) and the summary lists each.
+     * The contexts {@link ScriptContexts} refuses to translate (#234 r10, after #253 C132): the leg skips them (never counted
+     * as equal), records every occurrence with its test, call, run and reason (#234 r11 C185), and the summary gates them
+     * against {@link #EXPECTED_UNTRANSLATED} (C180).
      */
-    static final Map<String, List<String>> LEG_UNTRANSLATED = new ConcurrentHashMap<>();
+    static final org.julclang.state.testkit.Untranslated LEG_UNTRANSLATED = new org.julclang.state.testkit.Untranslated();
+    /** The untranslated contexts expected ({@link org.julclang.state.testkit.Untranslated.Skip#stable}): none at M1. */
+    static final List<String> EXPECTED_UNTRANSLATED = List.of();
+    /** The leg's evaluations, numbered (the run identity of a skipped context). */
+    static final java.util.concurrent.atomic.AtomicLong RUN = new java.util.concurrent.atomic.AtomicLong();
+
+    /** The test method evaluating now ({@code Class#method}), from the stack: the innermost frame of a @Test method. */
+    static String testName() {
+        return StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).walk(frames -> frames
+                .filter(fr -> {
+                    for (var m : fr.getDeclaringClass().getDeclaredMethods()) {
+                        if (m.getName().equals(fr.getMethodName()) && m.isAnnotationPresent(org.junit.jupiter.api.Test.class)) return true;
+                    }
+                    return false;
+                })
+                .map(fr -> fr.getDeclaringClass().getSimpleName() + "#" + fr.getMethodName())
+                .findFirst().orElse("?"));
+    }
     static final List<String> MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
 
     private record Script(Program program, byte[] policy) {}
@@ -176,18 +194,28 @@ final class AikenLeg {
         f.harness.observer((key, context, result) -> {
             // The same transaction for both scripts (#234 review C4, C5): values in ledger order, and only the typed
             // script-hash positions retargeted ({@link ScriptContexts}), never a redeemer or a datum.
-            PlutusData julcContext = ScriptContexts.ledgerOrdered(context);
-            boolean ordered = julcContext.equals(context);
-            PlutusData aikenContext;
+            // #234 r11 C184: the structural checks come first, inside the skip-and-report boundary: ledgerOrdered refuses a
+            // malformed value (never repairing it), and only a well-formed value merely out of order is put in ledger order
+            // (the ledger holds no other; such a vector is re-evaluated in order below and its difference reported).
+            long run = RUN.incrementAndGet();
+            PlutusData julcContext, aikenContext;
             try {
+                julcContext = ScriptContexts.ledgerOrdered(context);
                 aikenContext = ScriptContexts.retarget(julcContext, julcPolicy, aiken.policy());
-            } catch (IllegalArgumentException untranslatable) {
+            } catch (IllegalArgumentException | ClassCastException | IndexOutOfBoundsException untranslatable) {
                 // #234 r10 (#253 C132, V602): a context retarget refuses (the script's hash at a position it does not rename, a
                 // malformed position, a value out of ledger order naming it) is not guessed: skipped, never counted, and listed.
-                LEG_UNTRANSLATED.computeIfAbsent(contract, k -> java.util.Collections.synchronizedList(new ArrayList<>()))
-                        .add(key + ": " + untranslatable.getMessage());
+                String call;
+                try {
+                    call = arm(contract, key, context);
+                } catch (RuntimeException e) {
+                    call = key + " (no arm: " + e.getMessage() + ")";
+                }
+                LEG_UNTRANSLATED.add(new org.julclang.state.testkit.Untranslated.Skip(contract, testName(), call, run,
+                        String.valueOf(untranslatable.getMessage())));
                 return;
             }
+            boolean ordered = julcContext.equals(context);
             EvalResult j = ordered ? result : ValidatorTest.evaluate(f.harness.program(), julcContext);
             EvalResult a = ValidatorTest.evaluate(aiken.program(), aikenContext);
             int[] t = TALLY.computeIfAbsent(contract, k -> new int[4]);
