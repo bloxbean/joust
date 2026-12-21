@@ -90,13 +90,34 @@ class AikenReaderAllowListTest {
         Path project = AikenLegs.keptProject();
         var found = new TreeMap<String, TreeSet<String>>();   // key -> where
         var problems = new java.util.ArrayList<String>();
+        var sources = new TreeMap<String, String>();
         try (Stream<Path> s = Files.walk(project)) {
             for (Path p : s.filter(x -> x.toString().endsWith(".ak") && !project.relativize(x).startsWith("build")).sorted().toList()) {
-                String rel = project.relativize(p).toString().replace('\\', '/');
-                String file = rel.startsWith("validators/") ? "validators" : rel.startsWith("lib/joust/") ? rel : "transitions";
-                scan(file, rel, Files.readString(p), found, problems);
+                sources.put(project.relativize(p).toString().replace('\\', '/'), Files.readString(p));
             }
         }
+        // The support modules the M1 contracts reach: those their validators and transitions use, and what those use, in
+        // turn (as m2c 2296c019 scopes it). m2b's support library also ships the M2 modules (address, auth, effects, reads,
+        // value); a module an M1 contract reaches stays in scope here, with its entries and citations. The readers of
+        // modules no M1 contract reaches are audited in the M2 parity branch's rule-9 list (#245).
+        var reached = new TreeSet<String>();
+        var queue = new java.util.ArrayDeque<String>();
+        sources.forEach((rel, text) -> {
+            if (!rel.startsWith("lib/joust/")) queue.addAll(uses(text));
+        });
+        while (!queue.isEmpty()) {
+            String m = queue.poll();
+            String text = sources.get("lib/joust/" + m + ".ak");
+            assertNotNull(text, "a used support module that is not in the project: joust/" + m);
+            if (reached.add(m)) queue.addAll(uses(text));
+        }
+        assertTrue(reached.containsAll(List.of("context", "instance")), "the M1 contracts reach the core modules: " + reached);
+        System.out.println("[aiken parity] rule 9: support modules in scope " + reached);
+        sources.forEach((rel, text) -> {
+            if (rel.startsWith("lib/joust/") && !reached.contains(rel.substring("lib/joust/".length(), rel.length() - ".ak".length()))) return;
+            String file = rel.startsWith("validators/") ? "validators" : rel.startsWith("lib/joust/") ? rel : "transitions";
+            scan(file, rel, text, found, problems);
+        });
         found.forEach((k, where) -> {
             String why = ALLOW.get(k);
             if (why == null) problems.add("not on the allow-list: " + k + " (" + where + ")");
@@ -112,6 +133,14 @@ class AikenReaderAllowListTest {
                 + " problems");
         problems.forEach(x -> System.out.println("[aiken parity]   RULE 9: " + x));
         assertEquals(List.of(), problems, "ADR-0026 D10 rule 9 (static reader allow-list)");
+    }
+
+    /** The support modules {@code text} uses ({@code use joust/<module>}, aliased or with an import list). */
+    static List<String> uses(String text) {
+        var out = new java.util.ArrayList<String>();
+        Matcher m = Pattern.compile("(?m)^\\s*use\\s+joust/(\\w+)").matcher(text);
+        while (m.find()) out.add(m.group(1));
+        return out;
     }
 
     /** A token of an Aiken source: an identifier, a number, a string, or an operator or punctuation. */

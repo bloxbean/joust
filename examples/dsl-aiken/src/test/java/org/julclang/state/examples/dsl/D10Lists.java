@@ -13,18 +13,10 @@ final class D10Lists {
     private D10Lists() {}
 
     static final List<D10.Equivalent> EQUIVALENT = List.of(
-            new D10.Equivalent("Counter2 mint:CreateInstance datumFits", "M1",
-                    "the init takes no argument: its state is fixed but for the caller, a required signer (28 bytes on a ledger), so the initial datum is under 50 bytes, far under the limit; datumFits is killed where the size depends on the call (Pledges, Vault, Escrow, Oracle and Probe inits)",
-                    List.of("context.verify: signed", "Probe mint:CreateInstance datumFits")),
-            new D10.Equivalent("Vectors mint:CreateInstance datumFits", "M1",
-                    "the init takes no argument: its state is fixed but for the caller, a required signer (28 bytes on a ledger), so the initial datum is under 50 bytes, far under the limit; datumFits is killed where the size depends on the call (Pledges, Vault, Escrow, Oracle and Probe inits)",
-                    List.of("context.verify: signed", "Probe mint:CreateInstance datumFits")),
-            new D10.Equivalent("Guards mint:CreateInstance datumFits", "M1",
-                    "the init takes no argument: its state is fixed but for the caller, a required signer (28 bytes on a ledger), so the initial datum is under 50 bytes, far under the limit; datumFits is killed where the size depends on the call (Pledges, Vault, Escrow, Oracle and Probe inits)",
-                    List.of("context.verify: signed", "Probe mint:CreateInstance datumFits")),
-            new D10.Equivalent("Branches mint:CreateInstance datumFits", "M1",
-                    "the init takes no argument: its state is fixed but for the caller, a required signer (28 bytes on a ledger), so the initial datum is under 50 bytes, far under the limit; datumFits is killed where the size depends on the call (Pledges, Vault, Escrow, Oracle and Probe inits)",
-                    List.of("context.verify: signed", "Probe mint:CreateInstance datumFits")),
+            // m2b (5d81ce05, #238 review r8): create's datum and datumFits are JuLC's one local datumOk, so the Aiken build has
+            // one site for both (AikenMutationTest's datum&&datumFits), killed by the datum scenarios; the M1 equivalents for
+            // datumFits alone (Counter2, Vectors, Guards, Branches: a fixed-size initial datum) have no mutant here and are
+            // not listed (as on m2c, 2296c019).
             new D10.Equivalent("Counter2 spend:Close allocated:in+received", "M1",
                     "implied on this arm by its own context.verify (ctx.balance == the input's lovelace, and ctx.received == 0: a destroy is not payable), since the destroy pays exactly balance in total (one pay(_, balance); Pledges.distribute: the shares' parts and the remainder); the emitted check is killed on Probe spend:Split (1 lovelace unallocated), and each verify conjunct alone on Probe",
                     List.of("context.verify: ctx.balance == balance", "context.verify: ctx.received == 0", "Probe spend:Split allocated:in+received")),

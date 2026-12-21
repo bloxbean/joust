@@ -13,6 +13,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -106,12 +107,109 @@ class AikenMutationTest {
     /** Per arm (as {@link #armOf} names them), each forced check's binding name and its trace name in a traced source. */
     static Map<String, Map<String, String>> traceNames(String traced) {
         var out = new LinkedHashMap<String, Map<String, String>>();
-        Pattern name = Pattern.compile("debug\\.check\\((ok__\\d+), @\"([^\"]*)\"\\)");
+        // A forced check's name is keyed by its local (ok__N); a check in the conjunction as it is, by its expression (m2b's
+        // generator leaves a check that cannot fail in place, #230 V11).
+        Pattern name = Pattern.compile("debug\\.check\\((.+), @\"([^\"]*)\"\\),?$");
         String[] where = {"?", "?"};
         for (String l : traced.split("\n", -1)) {
             armOf(l, where);
             Matcher m = name.matcher(l);
             if (m.find()) out.computeIfAbsent(where[1], k -> new LinkedHashMap<>()).put(m.group(1), m.group(2));
+        }
+        return out;
+    }
+
+    /**
+     * A validator check: its line, its key in the traced names (the forced local, or the expression), the check's
+     * expression, and the line with the check switched off.
+     */
+    record Site(int line, String key, String expr, String off) {}
+
+
+    static final Pattern FORCED = Pattern.compile("ok__\\d+");
+    static final Pattern TRACED_CHECK = Pattern.compile("^(\\s*debug\\.check\\()(.+)(, @\"[^\"]*\"\\),?)$");
+
+    /**
+     * Each arm's checks, in the order of its result: a conjunction {@code and { ... }} or a single expression. A check
+     * that can fail is a forced local ({@code let ok__N = e}, named in the conjunction), switched off where it is
+     * computed; a check that cannot fail sits in the conjunction as it is (#230 V11), and is switched off there. Traced,
+     * each entry is wrapped as {@code debug.check(e, @"name")}.
+     */
+    static Map<String, List<Site>> sites(String[] lines, String contract) {
+        var out = new LinkedHashMap<String, List<Site>>();
+        String[] where = {"?", "?"};
+        var lets = new HashMap<String, Integer>();
+        int armIndent = -1;
+        // A contract with one call of no fields binds nothing: its arm is the spend dispatch's instance branch.
+        var calls = new ArrayList<String>();
+        for (int i = 0; i < lines.length; i++) {
+            if (!lines[i].equals("pub type Calls {")) continue;
+            for (int j = i + 1; j < lines.length && !lines[j].equals("}"); j++) calls.add(lines[j].strip().split("[ {]")[0]);
+        }
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            String before = where[1];
+            armOf(line, where);
+            int indent = line.length() - line.stripLeading().length();
+            if (KIND.matcher(line).matches() && calls.size() == 1 && where[0].equals("spend")) {
+                where[1] = "spend:" + calls.get(0).replaceFirst("^Call", "");
+                armIndent = indent;
+                lets.clear();
+                continue;
+            }
+            if (!where[1].equals(before) || (ARM.matcher(line).find() && line.strip().endsWith("-> {"))) {
+                // An arm `X { .. } -> {`; a single-call contract binds its one call (`let CallX { .. } = redeemer`) at the
+                // arm body's indentation.
+                armIndent = line.strip().endsWith("-> {") ? indent : line.strip().endsWith("= redeemer") ? indent - 2 : -1;
+                lets.clear();
+                continue;
+            }
+            if (armIndent < 0 || indent != armIndent + 2) continue;
+            String t = line.strip();
+            Matcher let = CHECK.matcher(line);
+            if (let.matches()) {
+                lets.put(let.group(2), i);
+                continue;
+            }
+            if (t.startsWith("let ") || t.startsWith("expect ") || t.equals("}")) continue;
+            var entries = new ArrayList<Integer>();
+            if (t.equals("and {")) {
+                int j = i + 1;
+                for (; j < lines.length && !lines[j].strip().equals("}"); j++) entries.add(j);
+                i = j;
+            } else if (i + 1 < lines.length && lines[i + 1].strip().startsWith("}")
+                    && lines[i + 1].length() - lines[i + 1].stripLeading().length() == armIndent) {
+                entries.add(i);
+            } else {
+                continue;
+            }
+            var arm = out.computeIfAbsent(where[1], k -> new ArrayList<>());
+            for (int j : entries) {
+                String entry = lines[j];
+                String lead = entry.substring(0, entry.length() - entry.stripLeading().length());
+                String body = entry.strip();
+                String tail = "";
+                Matcher tr = TRACED_CHECK.matcher(entry);
+                if (tr.matches()) {
+                    lead = tr.group(1);
+                    body = tr.group(2);
+                    tail = tr.group(3);
+                } else if (body.endsWith(",")) {
+                    body = body.substring(0, body.length() - 1);
+                    tail = ",";
+                }
+                if (body.equals("True")) continue;
+                if (FORCED.matcher(body).matches()) {
+                    Integer at = lets.get(body);
+                    assertNotNull(at, contract + " " + where[1] + ": " + body + " is not computed in the arm");
+                    Matcher m = CHECK.matcher(lines[at]);
+                    assertTrue(m.matches());
+                    arm.add(new Site(at, body, m.group(3), m.group(1) + "True"));
+                } else {
+                    arm.add(new Site(j, body, body, lead + "True" + tail));
+                }
+            }
+            armIndent = -1;
         }
         return out;
     }
@@ -566,7 +664,6 @@ class AikenMutationTest {
             var g = generated.get(c);
             assertNotNull(g, c + ": AikenCheckIds found no contract");
             assertEquals(e.getValue(), AikenLegs.TRACES ? g.traced() : g.source(), c + ": the regenerated validator is the kept one");
-            var checks = new LinkedHashMap<String, List<Integer>>();   // arm -> the lines of its forced checks, in order
             String[] lines = e.getValue().split("\n", -1);
             String[] where = {"?", "?"};
             int kindLine = -1;
@@ -575,10 +672,9 @@ class AikenMutationTest {
                 if (KIND.matcher(lines[i]).matches()) {
                     assertEquals(-1, kindLine, c + ": one kind test");
                     kindLine = i;
-                } else if (CHECK.matcher(lines[i]).matches()) {
-                    checks.computeIfAbsent(where[1], k -> new ArrayList<>()).add(i);
                 }
             }
+            var checks = sites(lines, c);   // arm -> its checks, in the result's order (forced locals and checks in place)
             assertEquals(g.emitted().keySet(), checks.keySet(), c + ": the arms");
             var traced = traceNames(g.traced());
             boolean spends = false;
@@ -594,18 +690,23 @@ class AikenMutationTest {
                     ids.set(address, "stateAddress&&noRefScript");
                     ids.remove(refScript);
                 }
-                assertEquals(ids.size(), armLines.getValue().size(), c + " " + arm + ": forced checks " + armLines.getValue()
-                        + " for the checks " + ids);
+                // #238 review r8 (m2b 5d81ce05): the output's datum and its size are JuLC's one local datumOk, one forced
+                // conjunct for both ids.
+                int datum = ids.indexOf("datum"), fits = ids.indexOf("datumFits");
+                if (datum >= 0 && fits == datum + 1) {
+                    ids.set(datum, "datum&&datumFits");
+                    ids.remove(fits);
+                }
+                assertEquals(ids.size(), armLines.getValue().size(), c + " " + arm + ": checks "
+                        + armLines.getValue().stream().map(Site::expr).toList() + " for the recorded checks " + ids);
                 for (int k = 0; k < ids.size(); k++) {
-                    int i = armLines.getValue().get(k);
-                    Matcher m = CHECK.matcher(lines[i]);
-                    assertTrue(m.matches());
+                    Site site = armLines.getValue().get(k);
                     String id = c + " " + arm + " " + ids.get(k);
                     // The traced build names the same check (traces are per JuLC local, which may cover several checks).
-                    String byName = traced.getOrDefault(arm, Map.of()).get(m.group(2));
+                    String byName = traced.getOrDefault(arm, Map.of()).get(site.key());
                     if (byName != null) assertNotNull(g.idByTrace().get(arm).get(byName),
                             id + ": the traced build's name " + byName + " is not recorded for the arm");
-                    out.add(new Mutant(Kind.CONJUNCT, id, file, replaceLine(lines, i, m.group(1) + "True"), List.of(c), m.group(3)));
+                    out.add(new Mutant(Kind.CONJUNCT, id, file, replaceLine(lines, site.line(), site.off()), List.of(c), site.expr()));
                 }
             }
             if (spends) {
