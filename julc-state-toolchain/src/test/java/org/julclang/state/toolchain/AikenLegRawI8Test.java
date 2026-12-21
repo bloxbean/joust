@@ -275,6 +275,53 @@ class AikenLegRawI8Test {
                 .allMatch(v -> AikenLeg.refuseMoreClass(v, ctx3, arm(false, false, false)) == null));
     }
 
+    /** An owned call's context: the object spent, the instance at a reference input, a destination instance and an intent spent too. */
+    static PlutusData objectCall(byte[] intoName) {
+        var objRef = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);
+        PlutusData state = PlutusData.constr(0, PlutusData.integer(7));
+        java.util.function.BiFunction<byte[], Integer, TxOut> at = (name, n) -> new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(OWN)),
+                Optional.empty()), Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(OWN), new TokenName(name), BigInteger.ONE)),
+                new OutputDatum.OutputDatumInline(state), Optional.empty());
+        byte[] object = new byte[29], intent = new byte[29];
+        object[0] = 0x4F;
+        intent[0] = 0x49;
+        return ScriptContextTestBuilder.spending(objRef, state).redeemer(PlutusData.constr(1, PlutusData.bytes(intoName)))
+                .input(new TxInInfo(objRef, at.apply(object, 0)))
+                .input(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x02)), BigInteger.ZERO), at.apply(DEST, 0)))
+                .input(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x03)), BigInteger.ZERO), at.apply(intent, 0)))
+                .referenceInput(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x04)), BigInteger.ZERO), at.apply(ID, 0)))
+                .output(at.apply(object, 0)).buildPlutusData();
+    }
+
+    static final byte[] DEST = StateHarness.fill(32, 0x22);
+
+    static RawArm m3(boolean shared, boolean into) {
+        return new RawArm("spend1", List.of(), List.of(), null, false, false, false, null, -1, shared, into);
+    }
+
+    static RawContexts.Variant edit(PlutusData ctx, String name) {
+        return RawContexts.variants(ctx).stream().filter(v -> v.name().equals(name)).findFirst().orElseThrow(() -> new AssertionError(name));
+    }
+
+    @Test
+    void m3Positions_theSharedStateAndAMovesDestination_onlyOnTheirArms() {
+        // #245 r4 (M3, D12 class 2): an owned call's shared state (the instance at the reference input, policies.shared), and
+        // a move's destination (the input holding the instance the redeemer's field 0 names, policies.into). Exactly those.
+        PlutusData ctx = objectCall(DEST);
+        String shared = "reference inputs 0: resolved datum field replaced by its fields under constructor 1";
+        String dest = "inputs 1: resolved datum field replaced by its fields under constructor 1";
+        String intent = "inputs 2: resolved datum field replaced by its fields under constructor 1";
+        assertEquals("2", AikenLeg.refuseMoreClass(edit(ctx, shared), ctx, m3(true, false)).klass());
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, shared), ctx, m3(false, true)), "no shared policy");
+        assertEquals("2", AikenLeg.refuseMoreClass(edit(ctx, dest), ctx, m3(false, true)).klass());
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, dest), ctx, m3(true, false)), "no move");
+        PlutusData other = objectCall(StateHarness.fill(32, 0x33));
+        assertNull(AikenLeg.refuseMoreClass(edit(other, dest), other, m3(false, true)), "an instance the move does not name");
+        // An intent's datum (a batch's input): no D12 class names it.
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, m3(true, true)));
+        assertNull(AikenLeg.i8Exception(edit(ctx, intent), ctx, m3(true, true), List.of(), List.of("Go: x")));
+    }
+
     @Test
     void anEditAtNoRefuseMorePosition_neverClassifies() {
         var v = variant("outputs", "datum tag 3");

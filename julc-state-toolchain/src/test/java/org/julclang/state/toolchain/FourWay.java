@@ -1229,6 +1229,8 @@ final class FourWay {
      * evaluation (or the call) ends.
      */
     final AikenLeg.OwnScope own = new AikenLeg.OwnScope();
+    /** #245 r4 C118: a generated program's Aiken description (its arms, for rule 8's classifier); null: read from the build. */
+    String aikenDescription;
     /** The position in the top-level value {@link #raw} is encoding, and the own-script references found in it so far. */
     private final java.util.ArrayDeque<Integer> rawAt = new java.util.ArrayDeque<>();
     private List<int[]> rawFound;
