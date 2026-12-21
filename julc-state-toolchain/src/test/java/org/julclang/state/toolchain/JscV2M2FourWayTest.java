@@ -171,7 +171,7 @@ class JscV2M2FourWayTest {
         assertEquals("refused", f.check("lodge", s0, List.of(Bytes.of(TOKEN_POLICY), TOKEN, n(4)), with(f, ANN, 0, 0, vv(TOKEN_POLICY, TOKEN, n(4), OTHER_POLICY, TOKEN, n(1)), none), ANN));
         assertEquals("refused", f.check("lodge", s0, List.of(Bytes.of(TOKEN_POLICY), TOKEN, n(0)), with(f, ANN, 0, 0, none, none), ANN));
         // A reserved token kind of the own policy cannot be accepted (ADR-0007 D2b), nor a name over 32 bytes built.
-        assertEquals("refused", f.check("lodge", s0, List.of(Bytes.of(own), Bytes.of(bytes(32, 3)), n(2)), with(f, ANN, 0, 0, vv(own, bytes(32, 3), n(2)), none), ANN));
+        assertEquals("refused", f.check("lodge", s0, List.of(f.ownPolicy(), Bytes.of(bytes(32, 3)), n(2)), with(f, ANN, 0, 0, vv(own, bytes(32, 3), n(2)), none), ANN));
         assertEquals("domain:accept", f.lastRefusal);
         assertEquals("refused", f.check("lodge", s0, List.of(Bytes.of(TOKEN_POLICY), Bytes.of(bytes(33, 3)), n(2)), with(f, ANN, 0, 0, none, none), ANN));
         assertEquals("domain:Value.asset", f.lastRefusal);
@@ -450,7 +450,7 @@ class JscV2M2FourWayTest {
         assertEquals("domain:send", f.lastRefusal);
         // spread of the instance's own token, a reserved name of the own policy (send-Wards-spread): the would-be transaction
         // sends the thread token away, refused by the send's sendable alone and by the settle alone.
-        assertEquals("refused", f.check("spread", s0, List.of(List.of(rec("Share", wallet(ANN), n(1))), Bytes.of(own), Bytes.of(f.harness.instanceId())),
+        assertEquals("refused", f.check("spread", s0, List.of(List.of(rec("Share", wallet(ANN), n(1))), f.ownPolicy(), Bytes.of(f.harness.instanceId())),
                 f.funds(at(OWNER, 0, 10_000_000), none, none), OWNER));
         assertEquals("domain:send", f.lastRefusal);
         report(f);
@@ -564,7 +564,7 @@ class JscV2M2FourWayTest {
         assertEquals("domain:send", f.lastRefusal);
         // swapAdaForToken's #send:spend2.1 is a listed equivalent (no group can exist, the D10 lists say why): a pool whose
         // token is the instance's own (reserved) name holds none of it in funds.held, so out is 0 and the slippage require refuses.
-        assertEquals("refused", f.check("swapAdaForToken", rec("State", b(OWNER), Bytes.of(own), Bytes.of(f.harness.instanceId()), lp, ada(100)), List.of(n(0)),
+        assertEquals("refused", f.check("swapAdaForToken", rec("State", b(OWNER), f.ownPolicy(), Bytes.of(f.harness.instanceId()), lp, ada(100)), List.of(n(0)),
                 f.funds(at(TRADER, 10_000_000, 100_000_000), none, tokens(1000)), TRADER));
         assertTrue(f.lastRefusal.endsWith(":slippage: output below minOut"), f.lastRefusal);
         // swapTokenForAda offered fewer tokens than it accepts (funds-Dex-swapToken).

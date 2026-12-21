@@ -74,22 +74,48 @@ public final class ScriptContexts {
      * wire value out of ledger order is never re-sorted: naming the script as a policy it is refused, else it stays), and a withdrawal redeemer
      * shaped as {@code Approvals} (each approval's policy). The script's own redeemer and the redeemer map are both
      * rewritten. A bytes argument or a datum that merely holds the same bytes is left alone (as in {@link #retarget}).
+     * #245 r4 C117: an Approvals is retargeted only in its authorisation role: the redeemer of a Rewarding purpose whose
+     * script credential this transaction withdraws from (as the script's own redeemer only when it evaluates that
+     * purpose); an Approvals-shaped redeemer of any other purpose (a Minting look-alike) is left as it is.
      */
     public static PlutusData retargetWithRuntime(PlutusData scriptContext, byte[] from, byte[] to) {
         ConstrData sc = constr(retarget(scriptContext, from, to), 0, 3, "ScriptContext");
         if (Arrays.equals(from, to)) return sc;
         ConstrData info = constr(sc.fields().get(0), 0, -1, "TxInfo");
         var f = new ArrayList<>(info.fields());
+        var withdrawn = new ArrayList<PlutusData>();
+        for (Pair w : ((MapData) f.get(6)).entries()) withdrawn.add(w.key());
         var entries = new ArrayList<Pair>();
-        for (Pair p : ((MapData) f.get(9)).entries()) entries.add(new Pair(p.key(), runtimeRedeemer(p.value(), from, to)));
+        for (Pair p : ((MapData) f.get(9)).entries()) entries.add(new Pair(p.key(), runtimeRedeemer(p.value(), from, to, approving(p.key(), withdrawn))));
         f.set(9, new MapData(entries));
-        return new ConstrData(0, List.of(new ConstrData(0, f), runtimeRedeemer(sc.fields().get(1), from, to), sc.fields().get(2)));
+        PlutusData si = sc.fields().get(2);
+        return new ConstrData(0, List.of(new ConstrData(0, f), runtimeRedeemer(sc.fields().get(1), from, to, approving(si, withdrawn)), si));
     }
 
-    /** A redeemer with its Approvals (the whole redeemer) or its top-level wire values retargeted. */
+    /** #245 r4 C117: whether {@code purpose} (or a script info) is a Rewarding of a script credential in {@code withdrawn}. */
+    static boolean approving(PlutusData purpose, List<PlutusData> withdrawn) {
+        return purpose instanceof ConstrData c && c.constructorTag().equals(java.math.BigInteger.TWO) && c.fields().size() == 1
+                && c.fields().get(0) instanceof ConstrData cred && cred.constructorTag().equals(java.math.BigInteger.ONE) && withdrawn.contains(cred);
+    }
+
+    /**
+     * #245 r4 C115/C117: a wire value (a map of policy to a map of name to quantity) with the policy {@code from} renamed
+     * {@code to} and then in ledger order, as {@link #retargetWithRuntime} renames one (one out of ledger order naming
+     * {@code from} is refused, never re-sorted).
+     */
+    public static PlutusData renamedWireValue(PlutusData value, byte[] from, byte[] to) {
+        return value(value, from, to);
+    }
+
+    /** {@link #runtimeRedeemer(PlutusData, byte[], byte[], boolean)} in an authorisation role (the testkit's vectors). */
     static PlutusData runtimeRedeemer(PlutusData r, byte[] from, byte[] to) {
+        return runtimeRedeemer(r, from, to, true);
+    }
+
+    /** A redeemer with its Approvals (the whole redeemer, in an authorisation role only) or its top-level wire values retargeted. */
+    static PlutusData runtimeRedeemer(PlutusData r, byte[] from, byte[] to, boolean approving) {
         if (!(r instanceof ConstrData c)) return r;
-        if (isApprovals(c)) {
+        if (approving && isApprovals(c)) {
             var approvals = new ArrayList<PlutusData>();
             for (PlutusData a : ((ListData) c.fields().get(0)).items()) {
                 ConstrData x = (ConstrData) a;

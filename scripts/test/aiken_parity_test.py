@@ -35,7 +35,7 @@ def raw(who):
 
 # #245 r2 C97: the leg's nested redeemer lists.
 NESTED = ('[aiken leg]   raw list redeemer values: 40 edits, 40 equal, 0 accepted by Aiken alone, 0 refused by Aiken alone\n'
-          '[aiken leg] raw nested: approvals 12 edits (3 malformed after the first), claims 20 edits (4 malformed after the first)\n')
+          '[aiken leg] raw nested: approvals 12 edits (3 malformed after the match), sends 20 (4), deposits out 6 (2), deposits in 9 (2)\n')
 
 
 RULE9 = '[aiken parity] rule 9: 49 reader sites, 49 allow-list entries, 0 problems\n'
@@ -299,14 +299,21 @@ class LegTest(unittest.TestCase):
     def test_theNestedRedeemerLists_areGatedOnTheLeg(self):
         # #245 r2 C97: redeemer values, approvals and registry claims, each with a malformed element after the first.
         values = '[aiken leg]   raw list redeemer values: 40 edits'
-        nested = '[aiken leg] raw nested: approvals 12 edits (3 malformed after the first), claims 20 edits (4 malformed after the first)'
+        nested = '[aiken leg] raw nested: approvals 12 edits (3 malformed after the match), sends 20 (4), deposits out 6 (2), deposits in 9 (2)'
         self.assertEqual([], self.leg())
         self.assertTrue(any('redeemer values' in p for p in self.leg(out=self.OUT.replace(values, values.replace('40 edits', '0 edits')))))
         self.assertTrue(any('nested-list line' in p for p in self.leg(out=self.OUT.replace(nested, ''))))
         self.assertTrue(any('approvals' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('approvals 12', 'approvals 0')))))
         self.assertTrue(any('approvals' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('(3 malformed', '(0 malformed')))))
-        self.assertTrue(any('claims' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('claims 20', 'claims 0')))))
-        self.assertTrue(any('claims' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('(4 malformed', '(0 malformed')))))
+        # #245 r4 C120: outgoing claims (sends and deposits made, together) and incoming deposits, each gated.
+        no_out = nested.replace('sends 20 (4)', 'sends 0 (0)').replace('deposits out 6 (2)', 'deposits out 0 (0)')
+        self.assertTrue(any('outgoing' in p for p in self.leg(out=self.OUT.replace(nested, no_out))))
+        none_after = nested.replace('sends 20 (4)', 'sends 20 (0)').replace('deposits out 6 (2)', 'deposits out 6 (0)')
+        self.assertTrue(any('outgoing' in p for p in self.leg(out=self.OUT.replace(nested, none_after))))
+        self.assertEqual([], self.leg(out=self.OUT.replace(nested, nested.replace('sends 20 (4)', 'sends 0 (0)'))), "deposits made alone")
+        self.assertTrue(any('incoming' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('deposits in 9 (2)', 'deposits in 0 (0)')))))
+        self.assertTrue(any('incoming' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('deposits in 9 (2)', 'deposits in 9 (0)')))))
+        self.assertTrue(any('nested-list line' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace(', deposits in 9 (2)', '')))))
 
     def test_theToolchainParity_isRequired(self):
         self.assertTrue(any('AikenToolchainParityTest did not run' in p for p in self.leg(parity=None)))

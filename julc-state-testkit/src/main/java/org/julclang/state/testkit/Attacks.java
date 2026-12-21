@@ -498,14 +498,38 @@ public final class Attacks {
         return new PlutusData.ConstrData(redeemer.tag(), rf);
     }
 
+    /**
+     * #245 r4 C116: what runs around each evaluation of {@link #assertAllRejected(StateHarness, TxModel, Around)}, given the
+     * transaction it evaluates (a second backend's leg binds that transaction's own-script references there).
+     */
+    public interface Around {
+        <T> T run(TxModel tx, java.util.function.Supplier<T> evaluation);
+
+        Around NONE = new Around() {
+            @Override
+            public <T> T run(TxModel tx, java.util.function.Supplier<T> evaluation) {
+                return evaluation.get();
+            }
+        };
+    }
+
     /** Evaluates every applicable attack; fails listing the ones that were accepted. */
     public static int assertAllRejected(StateHarness<?> h, TxModel accepted) {
-        h.assertAccepted(accepted);
+        return assertAllRejected(h, accepted, Around.NONE);
+    }
+
+    /** The same, each evaluation (the accepted transaction's, each attack's) run inside {@code around} with its transaction. */
+    public static int assertAllRejected(StateHarness<?> h, TxModel accepted, Around around) {
+        around.run(accepted, () -> {
+            h.assertAccepted(accepted);
+            return null;
+        });
         var attacks = applicable(h, accepted);
         var accepted2 = new ArrayList<String>();
         var ids = new ArrayList<Long>();
         for (Attack a : attacks) {
-            var j = h.judge(a.mutate().apply(accepted));
+            TxModel mutated = a.mutate().apply(accepted);
+            var j = around.run(mutated, () -> h.judge(mutated));
             if (j.verdict().accepted()) {
                 accepted2.add(a.name() + " (" + a.invariant() + ")");
                 for (long id : j.ids()) ids.add(id);

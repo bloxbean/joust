@@ -540,6 +540,8 @@ class AikenParityTest {
             coverage.forEach(x -> System.out.println("[aiken parity]   RAW COVERAGE: " + x));
             assertEquals(List.of(), coverage, "ADR-0026 D10 rule 8 (coverage per arm and arm kind)");
             assertEquals(AikenLegs.RAW_COVERAGE.expectedArms(), AikenLegs.RAW_DONE.size(), "rule 8: the edited arms are the inventory's");
+            AikenLegs.RAW_UNTRANSLATED.forEach(x -> System.out.println("[aiken parity]   RAW UNTRANSLATED: " + x));
+            assertEquals(List.of(), List.copyOf(AikenLegs.RAW_UNTRANSLATED), "#245 r4: a raw edit carried the other build's script hash (untranslated)");
             assertEquals(List.of(), AikenLegs.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential)");
         }
         assertEquals(List.of(), AikenLegs.MISMATCHES, "verdict mismatches between the Aiken and the JuLC validator");

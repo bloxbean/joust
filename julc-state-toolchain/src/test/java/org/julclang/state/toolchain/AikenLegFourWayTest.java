@@ -230,13 +230,23 @@ class AikenLegFourWayTest {
         }
         AikenLeg.RAW_COVERAGE.report("[aiken leg]", System.out::println);
         System.out.println(AikenLeg.RAW_COVERAGE.nestedReport("[aiken leg]"));
+        // #245 r4 C120 (Codex's Tips.credit case): the receiving call's incoming deposit list is attributed to it, by the
+        // continuing output's index, with malformed elements after its match.
+        new TreeMap<>(AikenLeg.RAW_NESTED_ARMS).forEach((k, n) -> System.out.println("[aiken leg]   raw nested " + k.replace('\t', ' ') + ": "
+                + n[0] + " edits (" + n[1] + " after the match)"));
+        int[] credit = AikenLeg.RAW_NESTED_ARMS.get("Tips SPEND #0\tdeposits in");
+        assertTrue(credit != null && credit[0] > 0 && credit[1] > 0, "Tips.credit's incoming deposits: " + java.util.Arrays.toString(credit));
         System.out.println("[aiken leg] own script (#245 r2 C101, V506): " + AikenLeg.OWN_RENAMED.get() + " translations renamed a typed"
                 + " own-script reference in a payload; an undeclared or map-key mention is refused (untranslated, gated)");
+        System.out.println("[aiken leg] a mint removed, its tokens supplied by another input (#245 r4 C114): " + new java.util.TreeSet<>(FourWay.MINT_SUPPLIED));
+        assertTrue(FourWay.MINT_SUPPLIED.contains("Coins"), "#245 r4 C114: Coins.forge's mint-removed attack was made");
         var coverage = new ArrayList<>(AikenLeg.RAW_COVERAGE.problems());
         coverage.addAll(AikenLeg.RAW_COVERAGE.nestedProblems());   // #245 r2 C97: the M2 arms take approvals and claims
         coverage.forEach(x -> System.out.println("[aiken leg]   RAW COVERAGE: " + x));
         assertEquals(List.of(), coverage, "ADR-0026 D10 rule 8 (coverage per arm and arm kind)");
         assertEquals(AikenLeg.RAW_COVERAGE.expectedArms(), (int) arms, "rule 8: the edited arms are the inventory's");
+        AikenLeg.RAW_UNTRANSLATED.forEach(x -> System.out.println("[aiken leg]   RAW UNTRANSLATED: " + x));
+        assertEquals(List.of(), List.copyOf(AikenLeg.RAW_UNTRANSLATED), "#245 r4: a raw edit carried the other build's script hash (untranslated)");
         assertEquals(List.of(), AikenLeg.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential)");
     }
 
