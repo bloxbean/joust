@@ -148,9 +148,9 @@ public final class Toolchain {
 
         /**
          * A contract whose script is attached later ({@code AikenToolchain.attachScripts}): its transition programs'
-         * manifest, written over the script once it is known.
+         * manifest, written over the script and the description with the script's hash (#230 D38) once they are known.
          */
-        void pending(JoustGenerators.Generated g, java.util.function.Function<String, String> manifest);
+        void pending(JoustGenerators.Generated g, java.util.function.BiFunction<String, String, String> manifest);
 
         /**
          * Whether this backend builds a contract marked {@code @OnchainBinding} (only the Aiken backend's); a JuLC build
@@ -229,7 +229,7 @@ public final class Toolchain {
         }
 
         @Override
-        public void pending(JoustGenerators.Generated g, java.util.function.Function<String, String> manifest) {
+        public void pending(JoustGenerators.Generated g, java.util.function.BiFunction<String, String, String> manifest) {
             throw new IllegalStateException("JuLC's backend attaches no script later");
         }
     };
@@ -872,8 +872,9 @@ public final class Toolchain {
                 // manifest over it then.
                 var programLibs = libs;
                 var programTransitions = Map.copyOf(transitions);
-                onchain.pending(g, script -> g.transitions() == null ? null : Manifests.write(g.packageName() + "." + g.contractName(),
-                        script, g.descriptionJson(), programLibs, substituted, programTransitions, g.transitions().args(), compilerOptions));
+                onchain.pending(g, (script, description) -> g.transitions() == null ? null : Manifests.write(g.packageName() + "."
+                        + g.contractName(), script, description, programLibs, substituted, programTransitions, g.transitions().args(),
+                        compilerOptions));
                 contracts.add(new Contract(g.contractName(), g.packageName(), g.validatorName(), g.validatorSource(), "", "", 0,
                         g.descriptionJson(), transitionsSource, transitions, null));
                 continue;

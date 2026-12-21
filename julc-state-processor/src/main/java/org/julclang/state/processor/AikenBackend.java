@@ -4,7 +4,6 @@ import org.julclang.state.aiken.AikenCompiler;
 import org.julclang.state.aiken.AikenException;
 import org.julclang.state.processor.gen.AikenBindingReader;
 import org.julclang.state.processor.gen.AikenValidatorGenerator;
-import org.julclang.state.processor.gen.DescriptionWriter;
 import org.julclang.state.processor.gen.ValidatorGenerator;
 import org.julclang.state.processor.ir.ContractIR;
 
@@ -312,7 +311,7 @@ final class AikenBackend {
                     continue;
                 }
                 attached.resources().forEach((p, text) -> resource(p, text, q.origin()));
-                if (pin(attached, q.origin())) describe(q, attached.handOff().scriptHash());
+                if (pin(attached, q.origin())) describe(q, attached);
             }
             ok = !failed;
         } catch (AikenException e) {
@@ -400,10 +399,10 @@ final class AikenBackend {
      * unapplied script's hash, which a runtime given the description and a script compares with that script's
      * ({@code DescribedContract}), so a description built by Aiken never runs with another backend's script.
      */
-    private void describe(Queued q, String hash) {
+    private void describe(Queued q, AikenContracts.Attached attached) {
         String json;
         try {
-            json = DescriptionWriter.withScriptHash(q.prepared().generated().descriptionJson(), hash);
+            json = AikenContracts.description(q.prepared(), attached);
         } catch (RuntimeException e) {
             failed = true;
             env.getMessager().printMessage(Diagnostic.Kind.ERROR, "JOUST could not describe " + q.prepared().name() + ": " + e.getMessage(),

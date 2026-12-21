@@ -21,7 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 
 /**
  * The toolchain's two phases under the Aiken backend (ADR-0026 D6), on the JVM only. {@link #build} is phase one: the
@@ -52,9 +52,9 @@ public final class AikenToolchain {
         private final String fqcn;
         private final String jscFile;
         private final AikenContracts.Prepared prepared;
-        private final Function<String, String> manifest;
+        private final BiFunction<String, String, String> manifest;
 
-        private Pending(String fqcn, String jscFile, AikenContracts.Prepared prepared, Function<String, String> manifest) {
+        private Pending(String fqcn, String jscFile, AikenContracts.Prepared prepared, BiFunction<String, String, String> manifest) {
             this.fqcn = fqcn;
             this.jscFile = jscFile;
             this.prepared = prepared;
@@ -73,7 +73,7 @@ public final class AikenToolchain {
             return prepared;
         }
 
-        Function<String, String> manifest() {
+        BiFunction<String, String, String> manifest() {
             return manifest;
         }
     }
@@ -238,7 +238,7 @@ public final class AikenToolchain {
             for (var e : aiken.prepared.entrySet()) {
                 // A contract prepared for Aiken always gets its manifest writer from the toolchain (Toolchain.Onchain.pending):
                 // a missing one is a bug, never a contract without a manifest (review R5 on #242).
-                Function<String, String> manifest = aiken.manifests.get(e.getKey());
+                BiFunction<String, String, String> manifest = aiken.manifests.get(e.getKey());
                 if (manifest == null) {
                     throw new IllegalStateException("JOUST internal error (ADR-0026 D6): the toolchain registered no manifest writer for "
                             + e.getKey() + ", prepared for the Aiken backend");
@@ -436,12 +436,22 @@ public final class AikenToolchain {
                 contracts.add(c);
                 continue;
             }
+            // The description names the script's hash (#230 final pass D38), as the processor writes it: the same shared step.
+            String description;
+            try {
+                description = AikenContracts.description(p.prepared(), a);
+            } catch (RuntimeException e) {
+                diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, "JOUST could not describe " + c.name() + ": "
+                        + e.getMessage(), p.jscFile(), 1, 1, "aiken", AikenException.BUILD));
+                contracts.add(c);
+                continue;
+            }
             resources.putAll(a.resources());
             String cborHex = a.handOff().cborHex();
             int size = a.handOff().sizeBytes();
             contracts.add(new Toolchain.Contract(c.name(), c.packageName(), c.validatorName(), c.validatorSource(), cborHex,
-                    a.handOff().parameterized() ? "" : a.handOff().scriptHash(), size, c.descriptionJson(), c.transitionsSource(),
-                    c.transitions(), p.manifest().apply(cborHex)));
+                    a.handOff().parameterized() ? "" : a.handOff().scriptHash(), size, description, c.transitionsSource(),
+                    c.transitions(), p.manifest().apply(cborHex, description)));
             Toolchain.Diagnostic warning = sizeWarning(c.name(), size, p.jscFile());
             if (warning != null) diagnostics.add(warning);
         }
@@ -490,7 +500,7 @@ public final class AikenToolchain {
         final Map<String, JscV2.AikenLowered> lowered = new HashMap<>();
         final Map<String, String> files = new HashMap<>();
         final Map<String, AikenContracts.Prepared> prepared = new LinkedHashMap<>();
-        final Map<String, Function<String, String>> manifests = new HashMap<>();
+        final Map<String, BiFunction<String, String, String>> manifests = new HashMap<>();
         final Map<String, String> validatorNames = new HashMap<>();
         final List<Toolchain.Diagnostic> diagnostics = new ArrayList<>();
 
@@ -552,7 +562,7 @@ public final class AikenToolchain {
         }
 
         @Override
-        public void pending(JoustGenerators.Generated g, Function<String, String> manifest) {
+        public void pending(JoustGenerators.Generated g, BiFunction<String, String, String> manifest) {
             manifests.put(g.packageName() + "." + g.contractName(), manifest);
         }
 

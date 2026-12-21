@@ -6,7 +6,7 @@
     "default" : {
       "Branches" : "3af8fcf5057338539b1fcd767493b3c876b7a184d12011a380d9708b",
       "Coins" : "44ded3498020bba4e73585be344bf476c6a1348ce755d0d68dd2fa6c",
-      "Council" : "c398d87ff160acc4acc9fa82d0200b10353d3601417173e84f1dbe00",
+      "Council" : "01c60de4c44bedf999781a21907829e9300aea843280ba6afb74cb9e",
       "Counter2" : "9b0a085695ea8c98cd6f2c986d856e0d6a424b8dbc9f3efa924973cc",
       "Crowdfund" : "df80cbd32c941487b8b14ffd044d133190205252097d275e62d69002",
       "Dex" : "b585065f4936d83ebbabc87ca8d6f863ec7243ea2918974f29cd4e9c",
@@ -24,7 +24,7 @@
       "StdBytes" : "bd1876695f8a8c1a713517df844cd9d28a75298a0ce9fea71f58e979",
       "Tipper" : "f7ea943b3d7a85e2ac8333791b802e26b793bcd1496eb06931ed1e1e",
       "Tips" : "2374bb3b639915caefaa9b39eeaf65aeb15665157aa480f40c38e79c",
-      "Treasury" : "b2f1079c46460b29f470fcaa2359c4bf6cdbc95c9c71385dbc8943b9",
+      "Treasury" : "e173355481bef36e9369f29d90efd767ad455fe70392937fe92e5438",
       "Vault" : "d20c4c6c31940088d47cb3cee3f270106386c9205ab2ef7db42d802b",
       "Vectors" : "0fb3349d5f8f8b58891a0a42bbd9aa96ce0d675591caa4b3f98f5143",
       "Wards" : "17ff37bc6368a8e2a5b26084c371c3a0759a1bac765528920ffa7da7"
@@ -32,7 +32,7 @@
     "traced" : {
       "Branches" : "a9d8fabe9cc26766463f262d53c9cef774d1afa715bc6abd61bbd457",
       "Coins" : "85e0d3fe32747410e771c2f1a95afaca8b8abdc7709a126aca1da74d",
-      "Council" : "83f78ba2cda6a32e1c08b70cc73ee7660d0e1c7f5c851621f0994490",
+      "Council" : "4c7d560851c0b3ac90399ec91040ec50831d82e4107448cde139228a",
       "Counter2" : "49ee5d35d927096253ecfdb88963ef5af0f0adf52d2e27908a95fffb",
       "Crowdfund" : "4a818e0acc14fe1f1498aec159e707005c7abafaeef7ac441c091266",
       "Dex" : "bb84b57386a3f1e45509bdab72e6b242bde48391dc4810d2611b343b",
@@ -50,7 +50,7 @@
       "StdBytes" : "fb9a41c1c240d1118c58303175561523d2ad5d311289fec5ec1cef8b",
       "Tipper" : "4d61e56ad1aea721e609e65d64482ea411884c51331e546ec5933d93",
       "Tips" : "7aef1f83a7c793e222e0088fcabcd2d51bc39b53b17d1ac29059b0eb",
-      "Treasury" : "ca607d4915584b96e4c1bc2eaffde99cae1c6a811236e753905aceb8",
+      "Treasury" : "9ece30fd55fa866df37fe93928cd1fca3fe8f959d0a13719b57e20aa",
       "Vault" : "d69bcff3e5f1926e4fd933a0e2e0982fc7d5dc32b0438e58e58541d2",
       "Vectors" : "aaa143ba4a3ab9dfbf370eee3b39e2e4bca8d714f275f32c947ae812",
       "Wards" : "d8e0932426a8c21f839f5a393992a4b64c70d9124346532f491a9ad6"

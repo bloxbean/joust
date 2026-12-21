@@ -172,6 +172,15 @@ public final class AikenContracts {
         }
     }
 
+    /**
+     * {@code p}'s description with the hash of the script {@code a} attached (#230 final pass D38): {@code
+     * x-joust.onchain.scriptHash}, which a runtime given the description and a script compares with that script's. Every
+     * host writes this one (the processor's Filer, the toolchain's result).
+     */
+    public static String description(Prepared p, Attached a) {
+        return org.julclang.state.processor.gen.DescriptionWriter.withScriptHash(p.generated().descriptionJson(), a.handOff().scriptHash());
+    }
+
     /** The suffix of the pin class written beside a holder ({@code <Holder>Aiken}); the runtime reads the same name. */
     public static final String PIN_SUFFIX = "Aiken";
 
