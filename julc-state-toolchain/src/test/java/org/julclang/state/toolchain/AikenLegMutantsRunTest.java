@@ -66,6 +66,59 @@ class AikenLegMutantsRunTest {
         }
     }
 
+    /** #245 r3 C112: a method named like the JavaScript tests, in a class that is not one of them: never excluded. */
+    static class NotJavaScript {
+        static volatile boolean armed;
+
+        @Test
+        void passes() {
+        }
+
+        @Test
+        void fiveWay_nonJS() {
+            if (armed) throw new IllegalStateException("a fiveWay_ method that needs no JavaScript leg");
+        }
+    }
+
+    /**
+     * #245 r3 C112 (Codex's fixture): the exclusion is by exact class and method, so a throwing fiveWay_ method of another
+     * class runs and fails the run; and the baseline is reconciled against the applicable method inventory.
+     */
+    @Test
+    void onlyTheNamedJavaScriptTestsAreExcluded_andTheInventoryIsReconciled() {
+        NotJavaScript.armed = true;
+        try {
+            var passed = new java.util.TreeSet<String>();
+            var failures = AikenLegMutants.runStructured(List.of(selectClass(NotJavaScript.class)), new AikenLeg.Mutant(Map.of()), null, passed);
+            assertEquals(1, failures.size(), failures.toString());
+            assertEquals(java.util.Set.of("NotJavaScript#passes"), passed);
+            assertEquals(List.of("an applicable test that did not pass: NotJavaScript#fiveWay_nonJS"),
+                    AikenLegMutants.inventoryProblems(List.of(NotJavaScript.class), passed));
+        } finally {
+            NotJavaScript.armed = false;
+        }
+        var passed = new java.util.TreeSet<String>();
+        assertEquals(List.of(), AikenLegMutants.runStructured(List.of(selectClass(NotJavaScript.class)), new AikenLeg.Mutant(Map.of()), null, passed));
+        assertEquals(List.of(), AikenLegMutants.inventoryProblems(List.of(NotJavaScript.class), passed));
+        assertEquals(List.of("a test outside the applicable inventory ran: Throws#fails"),
+                AikenLegMutants.inventoryProblems(List.of(NotJavaScript.class), new java.util.TreeSet<>(List.of("NotJavaScript#passes",
+                        "NotJavaScript#fiveWay_nonJS", "Throws#fails"))));
+        // Every exclusion names an existing test method of a class the leg's run selects.
+        assertEquals(List.of(), AikenLegMutants.inventoryProblems(AikenLegFourWayTest.CLASSES, allApplicable()).stream()
+                .filter(x -> x.startsWith("an exclusion")).toList());
+    }
+
+    static java.util.Set<String> allApplicable() {
+        var out = new java.util.TreeSet<String>();
+        for (Class<?> c : AikenLegFourWayTest.CLASSES) {
+            for (var m : c.getDeclaredMethods()) {
+                String k = c.getSimpleName() + "#" + m.getName();
+                if (m.isAnnotationPresent(Test.class) && !AikenLegMutants.INAPPLICABLE.contains(k)) out.add(k);
+            }
+        }
+        return out;
+    }
+
     /** {@code v}'s ids recorded as the mutant's disagreements, then {@code v}. */
     static StateHarness.VerdictAssertion recorded(AikenLeg.Mutant mutant, StateHarness.VerdictAssertion v) {
         for (long id : v.observations()) mutant.disagreements().add(id);

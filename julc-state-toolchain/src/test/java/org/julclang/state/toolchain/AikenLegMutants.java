@@ -96,8 +96,9 @@ public final class AikenLegMutants {
             // The baseline: each test's contracts, and no disagreement.
             var byContract = new TreeMap<String, Set<String>>();
             var baseline = new AikenLeg.Mutant(Map.of());
+            var passed = ConcurrentHashMap.<String>newKeySet();
             var failures = runStructured(AikenLegFourWayTest.CLASSES.stream().map(DiscoverySelectors::selectClass).map(s -> (DiscoverySelector) s).toList(),
-                    baseline, byContract);
+                    baseline, byContract, passed);
             ObjectNode b = JSON.createObjectNode().put("id", "#baseline");
             var tests = b.putObject("tests");
             byContract.forEach((c, ids) -> tests.put(c, ids.size()));
@@ -108,6 +109,13 @@ public final class AikenLegMutants {
             // skipped, unfinished) and every container problem breaks it, by its recorded status, never by its text. The
             // tests intentionally inapplicable here (the JavaScript leg's) are excluded before discovery (run's filter).
             baselineBroken(failures).forEach(broken::add);
+            // #245 r3 C112: reconciled against the applicable method inventory before any mutant runs.
+            inventoryProblems(AikenLegFourWayTest.CLASSES, passed).forEach(x -> broken.add("baseline inventory: " + x));
+            for (String x : INAPPLICABLE) {
+                if (AikenLegFourWayTest.CLASSES.stream().noneMatch(c -> c.getSimpleName().equals(x.substring(0, x.indexOf('#'))))) {
+                    broken.add("baseline inventory: an exclusion of a class the run does not select: " + x);
+                }
+            }
             baseline.mismatches().forEach(m -> broken.add("an unmutated disagreement: " + m));
             baseline.traces().forEach(m -> broken.add("an unmutated trace difference (I8): " + m));
             // #234 r11 C185, C186: a context the retargeting refused, or a translation that failed, breaks the run.
@@ -273,11 +281,63 @@ public final class AikenLegMutants {
 
     /** {@link #run}, each failure with its status. */
     static List<Failure> runStructured(List<DiscoverySelector> selectors, AikenLeg.Mutant mutant, Map<String, Set<String>> byContract) {
-        // The tests that need the JavaScript leg (skipped in a mutation run) are not the Aiken leg's scenarios here.
+        return runStructured(selectors, mutant, byContract, null);
+    }
+
+    /**
+     * #245 r3 C112: the tests intentionally inapplicable to a mutation run (they need the JavaScript leg), each by its exact
+     * class and method ({@code SimpleName#method}); nothing else is excluded.
+     */
+    static final Set<String> INAPPLICABLE = Set.of(
+            "JscV2FourWayTest#fiveWay_theJavaScriptInterpreterAgrees",
+            "JscV2M1aFourWayTest#fiveWay_theJavaScriptInterpreterAgrees",
+            "JscV2M1cFourWayTest#fiveWay_theJavaScriptInterpreterAgrees",
+            "JscV2M2FourWayTest#fiveWay_theJavaScriptInterpreterAgrees",
+            "JscV2M2bFourWayTest#fiveWay_theJavaScriptInterpreterAgrees",
+            "JscV2M1eR2BuildTest#elseIfChains_onAllFourLegs");
+
+    /** A method source as {@code SimpleName#method} (a nested class by its own simple name). */
+    static String methodKey(org.junit.platform.engine.support.descriptor.MethodSource ms) {
+        String c = ms.getClassName();
+        return c.substring(Math.max(c.lastIndexOf('.'), c.lastIndexOf('$')) + 1) + "#" + ms.getMethodName();
+    }
+
+    /**
+     * #245 r3 C112: the test methods of {@code classes} a run must pass: every {@code @Test} method declared by each class,
+     * but the {@link #INAPPLICABLE} ones; and every inapplicable entry of one of these classes must name a test method of it
+     * (a stale exclusion is a problem). Returns the problems of {@code passed} (the methods that finished successfully) against it.
+     */
+    static List<String> inventoryProblems(List<Class<?>> classes, Set<String> passed) {
+        var expected = new TreeSet<String>();
+        var all = new TreeSet<String>();
+        for (Class<?> c : classes) {
+            for (var m : c.getDeclaredMethods()) {
+                if (!m.isAnnotationPresent(org.junit.jupiter.api.Test.class)) continue;
+                String key = c.getSimpleName() + "#" + m.getName();
+                all.add(key);
+                if (!INAPPLICABLE.contains(key)) expected.add(key);
+            }
+        }
+        var problems = new ArrayList<String>();
+        var names = new TreeSet<String>();
+        for (Class<?> c : classes) names.add(c.getSimpleName());
+        for (String x : new TreeSet<>(INAPPLICABLE)) {
+            if (names.contains(x.substring(0, x.indexOf('#'))) && !all.contains(x)) problems.add("an exclusion naming no test method: " + x);
+        }
+        for (String x : expected) if (!passed.contains(x)) problems.add("an applicable test that did not pass: " + x);
+        for (String x : new TreeSet<>(passed)) if (!expected.contains(x)) problems.add("a test outside the applicable inventory ran: " + x);
+        return problems;
+    }
+
+    /** {@link #runStructured}, recording in {@code passed} (when given) each test method that finished successfully. */
+    static List<Failure> runStructured(List<DiscoverySelector> selectors, AikenLeg.Mutant mutant, Map<String, Set<String>> byContract,
+                                       Set<String> passed) {
+        // The tests that need the JavaScript leg (skipped in a mutation run) are not the Aiken leg's scenarios here: excluded
+        // by exact class and method (#245 r3 C112).
         LauncherDiscoveryRequest request = LauncherDiscoveryRequestBuilder.request().selectors(selectors)
                 .filters((org.junit.platform.launcher.PostDiscoveryFilter) d -> org.junit.platform.engine.FilterResult.includedIf(
                         !(d.getSource().orElse(null) instanceof org.junit.platform.engine.support.descriptor.MethodSource ms
-                                && (ms.getMethodName().startsWith("fiveWay_") || ms.getMethodName().equals("elseIfChains_onAllFourLegs")))))
+                                && INAPPLICABLE.contains(methodKey(ms)))))
                 .configurationParameter("junit.jupiter.execution.timeout.mode", "disabled").build();
         var summary = new SummaryGeneratingListener();
         Map<String, Set<String>> seen = new ConcurrentHashMap<>();
@@ -316,6 +376,10 @@ public final class AikenLegMutants {
                 }
                 if (!t.isTest()) return;
                 finished.add(t.getUniqueId());
+                if (passed != null && result.getStatus() == TestExecutionResult.Status.SUCCESSFUL
+                        && t.getSource().orElse(null) instanceof org.junit.platform.engine.support.descriptor.MethodSource ms) {
+                    passed.add(methodKey(ms));
+                }
                 Set<String> attached = AikenLeg.ATTACHED.get();
                 AikenLeg.ATTACHED.remove();
                 if (byContract != null && attached != null && result.getStatus() == TestExecutionResult.Status.SUCCESSFUL) {

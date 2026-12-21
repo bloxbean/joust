@@ -269,7 +269,7 @@ final class AikenLeg {
                 org.julclang.core.cbor.PlutusDataCborEncoder.encode(StateHarness.data(params))));
     }
 
-    private static void confirm(Mutant mutant, ContractSpec<?> spec, Object params, java.util.function.Function<byte[], PlutusData> context,
+    static void confirm(Mutant mutant, ContractSpec<?> spec, Object params, java.util.function.Function<byte[], PlutusData> context,
                                 String vector) {
         for (var e : mutant.allBut().entrySet()) {
             if (mutant.confirmed().containsKey(e.getKey())) continue;
@@ -325,6 +325,8 @@ final class AikenLeg {
     static final Set<String> RAW_DONE = ConcurrentHashMap.newKeySet();
     /** Per contract and list: edits, equal verdicts, Aiken alone accepts, Aiken alone refuses (a refuse-more class). */
     static final Map<String, int[]> RAW_TALLY = new ConcurrentHashMap<>();
+    /** #245 r3 C104: per contract and list, the malformed-copy-before edits: both refuse, both accept, verdicts differ. */
+    static final Map<String, int[]> RAW_BEFORE = new ConcurrentHashMap<>();
     /** Per arm kind (purpose): edits. */
     static final Map<String, int[]> RAW_ARMS = new ConcurrentHashMap<>();
     static final List<String> RAW_PROBLEMS = java.util.Collections.synchronizedList(new ArrayList<>());
@@ -363,20 +365,12 @@ final class AikenLeg {
     static final List<String> RAW_I8_EXCEPTIONS = java.util.Collections.synchronizedList(new ArrayList<>());
 
     /**
-     * ADR-0026 D12's I8 exceptions a raw edit can reach (#245 C86), or null: the crossed cases of classes 1 and 2, an edit
-     * of the own state's or a read state's datum on a transaction JuLC refuses later, where the Aiken validator's entry
-     * check or typed decode refuses first (untraced, or with its {@code #params:} or {@code #read:} trace).
+     * ADR-0026 D12's I8 exceptions a raw edit can reach (#245 C86), or null: the crossed cases, decided by the shared
+     * position-specific classifier ({@link org.julclang.state.testkit.RawI8#exception}, #245 r3 C108) from the edit's
+     * refuse-more position and both complete ordered trace lists (the Aiken validator's entry failure, JuLC's later refusal).
      */
-    static String i8Exception(RawContexts.Variant v, PlutusData context, List<String> aiken) {
-        String c = refuseMoreClass(v, context);
-        if (c == null) return null;
-        // #245 r2 C96: the exception's shape is the Aiken validator's whole trace list: untraced, or (classes 1 and 2) one
-        // single trace, its entry decode's #params: or #read: key; never such a key among others or after another trace.
-        // Class 3's crossed case (r17): the claim's typed decode refuses first, untraced.
-        if (c.startsWith("D12 class 3")) return aiken.isEmpty() ? "a crossed case of " + c : null;
-        if (aiken.size() > 1) return null;
-        if (aiken.size() == 1 && !aiken.get(0).startsWith("#params:") && !aiken.get(0).startsWith("#read:")) return null;
-        return "a crossed case of " + c;
+    static String i8Exception(RawContexts.Variant v, PlutusData context, List<String> aikenTraces, List<String> julcTraces) {
+        return org.julclang.state.testkit.RawI8.exception(refuseMoreClass(v, context), aikenTraces, julcTraces);
     }
 
     /** A trace list as the checks it names, in order: each trace's first line ({@link #traceClass}); null is empty. */
@@ -450,43 +444,79 @@ final class AikenLeg {
     }
 
     /**
-     * D12 class 3 (#245 C87's edits): a deposit claim's {@code by} (field 1) replaced inside the output registry, the
-     * Rewarding redeemer of a script whose value is {@code OutputClaims} ({@code Constr 0 [sends, deposits]}), its
-     * deposits (list 1) holding {@code DepositClaim}s ({@code Constr 0 [I output, by, value, memo]}). Or null.
+     * #245 r2 C97, r3 C109: the redeemer a "redeemer values" edit is in, for the nested-list gate: {@code approvals} (the
+     * Approvals redeemer of a governor this transaction withdraws from, its list naming this call: the evaluated spend's
+     * policy, target and action) or {@code claims} (the OutputClaims of an output registry withdrawn from, a list holding the
+     * claim by the own input), else null (a look-alike redeemer of another purpose, a list no element of which names the
+     * call).
      */
-    static String nestedCategory(RawContexts.Variant v, PlutusData context) {
+    static Nested nestedCategory(RawContexts.Variant v, PlutusData context) {
         if (!v.list().equals("redeemer values")) return null;
-        var m = java.util.regex.Pattern.compile("^redeemer (\\d+) list \\[(\\d*)[^\\]]*\\]: .*$").matcher(v.name());
-        if (!m.matches()) return null;
-        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
-        if (!(info.fields().get(9) instanceof PlutusData.MapData rs)) return null;
+        var m = java.util.regex.Pattern.compile("^redeemer (\\d+) list \\[(\\d*)\\]: (.*)$").matcher(v.name());
+        if (!m.matches() || m.group(2).isEmpty()) return null;   // a list at a value's top level only: [0] or [1]
+        int list = Integer.parseInt(m.group(2));
+        var sc = (PlutusData.ConstrData) context;
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        if (!(info.fields().get(9) instanceof PlutusData.MapData rs) || !(info.fields().get(6) instanceof PlutusData.MapData withdrawals)) return null;
         var entry = rs.entries().get(Integer.parseInt(m.group(1)));
+        // #245 r3 C109: the redeemer of a withdrawal this transaction makes (a Rewarding purpose of a script credential that
+        // is a key of the withdrawals): the governor approving a call, or the output registry.
+        if (!(entry.key() instanceof PlutusData.ConstrData purpose) || !is(purpose, 2) || purpose.fields().size() != 1
+                || !(purpose.fields().get(0) instanceof PlutusData.ConstrData cred) || !is(cred, 1)
+                || withdrawals.entries().stream().noneMatch(e -> e.key().equals(cred))) return null;
         if (!(entry.value() instanceof PlutusData.ConstrData c) || !is(c, 0)) return null;
-        // Approvals: Constr 0 [[Constr 0 [B policy, B target, I action], ...]] (ScriptContexts' runtime shape).
-        if (c.fields().size() == 1 && c.fields().get(0) instanceof PlutusData.ListData l && !l.items().isEmpty()
-                && l.items().stream().allMatch(a -> a instanceof PlutusData.ConstrData x && is(x, 0) && x.fields().size() == 3
-                && x.fields().get(0) instanceof PlutusData.BytesData && x.fields().get(1) instanceof PlutusData.BytesData
-                && x.fields().get(2) instanceof PlutusData.IntData)) {
-            return "approvals";
+        // The call this context evaluates: a spend of the own input (its out-ref, its script's hash, the instance or object
+        // token under that hash, the redeemer's constructor). Approvals and claims name a spend only.
+        if (!(sc.fields().get(2) instanceof PlutusData.ConstrData si) || !is(si, 1) || si.fields().isEmpty()) return null;
+        PlutusData ownRef = si.fields().get(0);
+        PlutusData ownIn = ((PlutusData.ListData) info.fields().get(0)).items().stream()
+                .filter(in -> ((PlutusData.ConstrData) in).fields().get(0).equals(ownRef)).findFirst().orElse(null);
+        if (ownIn == null) return null;
+        int matched = -1;
+        String category;
+        if (list == 0 && c.fields().size() == 1 && c.fields().get(0) instanceof PlutusData.ListData l) {
+            // Approvals: Constr 0 [[Constr 0 [B policy, B target, I action], ...]]; the element naming this call is the match.
+            category = "approvals";
+            var out = (PlutusData.ConstrData) ((PlutusData.ConstrData) ownIn).fields().get(1);
+            var pay = (PlutusData.ConstrData) ((PlutusData.ConstrData) out.fields().get(0)).fields().get(0);
+            if (!is(pay, 1)) return null;
+            PlutusData policy = pay.fields().get(0);
+            PlutusData target = null;
+            for (var p : ((PlutusData.MapData) out.fields().get(1)).entries()) {
+                if (p.key().equals(policy) && p.value() instanceof PlutusData.MapData ts && ts.entries().size() == 1) target = ts.entries().get(0).key();
+            }
+            if (target == null || !(sc.fields().get(1) instanceof PlutusData.ConstrData redeemer)) return null;
+            PlutusData action = PlutusData.integer(redeemer.constructorTag());
+            for (int k = 0; k < l.items().size() && matched < 0; k++) {
+                if (l.items().get(k) instanceof PlutusData.ConstrData a && is(a, 0) && a.fields().size() == 3 && a.fields().get(0).equals(policy)
+                        && a.fields().get(1).equals(target) && a.fields().get(2).equals(action)) matched = k;
+            }
+        } else if (c.fields().size() == 2 && c.fields().get(0) instanceof PlutusData.ListData
+                && c.fields().get(1) instanceof PlutusData.ListData && list <= 1) {
+            // The output registry's OutputClaims, Constr 0 [claims, deposits]: the claim (or deposit) by the own input matches.
+            category = "claims";
+            var l = (PlutusData.ListData) c.fields().get(list);
+            for (int k = 0; k < l.items().size() && matched < 0; k++) {
+                if (l.items().get(k) instanceof PlutusData.ConstrData e && is(e, 0) && e.fields().size() >= 2 && e.fields().get(1).equals(ownRef)) matched = k;
+            }
+        } else {
+            return null;
         }
-        // An output registry's claims: the Rewarding redeemer (a script's) OutputClaims, Constr 0 [sends, deposits].
-        if (entry.key() instanceof PlutusData.ConstrData purpose && is(purpose, 2) && purpose.fields().get(0) instanceof PlutusData.ConstrData cred
-                && is(cred, 1) && c.fields().size() == 2 && c.fields().get(0) instanceof PlutusData.ListData
-                && c.fields().get(1) instanceof PlutusData.ListData && !m.group(2).isEmpty()) {
-            return "claims";
-        }
-        return null;
-    }
-
-    /** A malformed element inserted after the list's first element (index 1 or later). */
-    static boolean malformedAfterFirst(RawContexts.Variant v) {
-        var m = java.util.regex.Pattern.compile("^.*: malformed element .* at (\\d+)$").matcher(v.name());
-        return m.matches() && Integer.parseInt(m.group(1)) >= 1;
+        if (matched < 0) return null;   // no element names this call: the list is not the one it reads
+        var ins = java.util.regex.Pattern.compile("^malformed element .* at (\\d+)$").matcher(m.group(3));
+        return new Nested(category, ins.matches() && Integer.parseInt(ins.group(1)) > matched);
     }
 
     /**
-     * #245 r2 C97: the redeemer a "redeemer values" edit is in, for the nested-list gate: {@code approvals} (an Approvals
-     * redeemer) or {@code claims} (an output registry's OutputClaims), else null.
+     * #245 r3 C109: a nested-list edit's coverage: its category, and whether it is a malformed element inserted after the
+     * element the evaluated call matches (strictly after it: an insertion at the match's index lands before it).
+     */
+    record Nested(String category, boolean afterMatch) {}
+
+    /**
+     * D12 class 3 (#245 C87's edits): a deposit claim's {@code by} (field 1) replaced inside the output registry, the
+     * Rewarding redeemer of a script whose value is {@code OutputClaims} ({@code Constr 0 [sends, deposits]}), its
+     * deposits (list 1) holding {@code DepositClaim}s ({@code Constr 0 [I output, by, value, memo]}). Or null.
      */
     static String depositClaimBy(RawContexts.Variant v, PlutusData context) {
         if (!v.list().equals("redeemer values")) return null;
@@ -505,10 +535,10 @@ final class AikenLeg {
     }
 
     private static void raw(String contract, String arm, Script aiken, Script built, Program julc, PlutusData julcContext,
-                            byte[] julcPolicy, Mutant mutant, ContractSpec<?> spec, Object params) {
-        PlutusData aikenContext = forBuild(julcContext, julcPolicy, aiken.policy());
+                            byte[] julcPolicy, Mutant mutant, ContractSpec<?> spec, Object params, OwnRefs refs) {
+        PlutusData aikenContext = forBuild(julcContext, julcPolicy, aiken.policy(), refs);
         PlutusData builtContext = aiken == built ? aikenContext
-                : forBuild(julcContext, julcPolicy, built.policy());
+                : forBuild(julcContext, julcPolicy, built.policy(), refs);
         var rename = RawContexts.renaming(julcPolicy, aiken.policy());
         var renameBuilt = RawContexts.renaming(julcPolicy, built.policy());
         var variants = RawContexts.variants(julcContext);
@@ -552,7 +582,7 @@ final class AikenLeg {
                     String vector = contract + " raw " + arm + " [" + v.list() + ": " + v.name() + "]";
                     mutant.mismatches().add(vector + ": Aiken " + (a ? "accepts" : "refuses") + ", JuLC " + (base.julc() ? "accepts" : "refuses"));
                     if (a && !mutant.allBut().isEmpty()) {
-                        confirm(mutant, spec, params, p -> vv.edit().apply(forBuild(julcContext, julcPolicy, p), RawContexts.renaming(julcPolicy, p)), vector);
+                        confirm(mutant, spec, params, p -> vv.edit().apply(forBuild(julcContext, julcPolicy, p, refs), RawContexts.renaming(julcPolicy, p)), vector);
                     }
                 }
                 continue;
@@ -571,8 +601,15 @@ final class AikenLeg {
                 ak[0]++;
             }
             RAW_COVERAGE.edit(arm, v.list());
-            String nested = nestedCategory(v, julcContext);   // #245 r2 C97
-            if (nested != null) RAW_COVERAGE.nested(nested, malformedAfterFirst(v));
+            if (v.name().contains(" copied before it (another out-ref) with payment credential tag 2")) {
+                // #245 r3 C104: a malformed copy ahead of the entry (a reference input's: reads.holds_instance meets it first).
+                int[] b = RAW_BEFORE.computeIfAbsent(contract + "\t" + v.list(), k -> new int[3]);
+                synchronized (b) {
+                    b[j.isSuccess() == a.isSuccess() ? (j.isSuccess() ? 1 : 0) : 2]++;
+                }
+            }
+            Nested nested = nestedCategory(v, julcContext);   // #245 r2 C97, r3 C109
+            if (nested != null) RAW_COVERAGE.nested(nested.category(), nested.afterMatch());
             String what = arm + " [" + v.list() + ": " + v.name() + "]";
             if (a.isSuccess() && !j.isSuccess()) {
                 RAW_PROBLEMS.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (JuLC traces " + j.traces() + ")");
@@ -586,10 +623,10 @@ final class AikenLeg {
                 // #245 r2 C96: the complete ordered trace lists; a D12 exception holds for the complete pair only.
                 String at = lastTrace(a), jt = lastTrace(j);
                 String aKey = at == null ? null : traceClass(at), jk = jt == null ? null : traceClass(jt);
-                if (classes(a.traces()).equals(classes(j.traces()))) {
+                if (org.julclang.state.testkit.RawI8.same(a.traces(), j.traces())) {
                     RAW_SAME_REFUSAL.incrementAndGet();
                 } else {
-                    String x = i8Exception(v, julcContext, classes(a.traces()));
+                    String x = i8Exception(v, julcContext, a.traces(), j.traces());
                     if (x == null) RAW_PROBLEMS.add(what + ": both refuse, naming different checks (I8): Aiken " + a.traces() + ", JuLC " + j.traces());
                     else RAW_I8_EXCEPTIONS.add(what + " (" + x + "; Aiken " + aKey + ", JuLC " + jk + ")");
                 }
@@ -598,108 +635,203 @@ final class AikenLeg {
     }
 
     /**
-     * #245 r2 C101: the typed own-script references of the current test. A four-way test names this contract's own script
-     * only by building a value from it: a script credential (an {@code Address}'s payment or stake credential, a
-     * {@code Credential} field or argument: FourWay's {@code raw} and {@code credential}) or a byte string equal to the
-     * harness's policy (a policy or hash argument or field: FourWay's {@code raw} and {@code java}). Each such encoding
-     * declares the hash here. Keyed by the test ({@link #testName}), so no other test's declarations apply.
+     * #245 r3 C106: one typed own-script reference as the typed encoder made it ({@link FourWay#raw}): {@code value}, the
+     * data of the top-level value it encoded (an argument, a state, a memo), and {@code paths}, the positions in it of the
+     * byte strings naming this contract's script (a script credential's hash, a byte string built from the harness's
+     * policy). Path steps: a constructor's field, a list's item, a map's entry i as 2i (its key) and 2i + 1 (its value).
      */
-    record OwnRefs(String test, Set<String> hashes) {}
-
-    private static final ThreadLocal<OwnRefs> OWN_REFS = new ThreadLocal<>();
-
-    private static OwnRefs ownRefs() {
-        String t = testName();
-        OwnRefs r = OWN_REFS.get();
-        if (r == null || !r.test().equals(t)) {
-            r = new OwnRefs(t, new java.util.HashSet<>());
-            OWN_REFS.set(r);
+    record OwnRef(PlutusData value, List<int[]> paths) {
+        OwnRef {
+            paths = paths.stream().map(int[]::clone).toList();
         }
-        return r;
     }
 
-    /** FourWay encoded {@code c}: a script credential's hash, declared (it names this script when it is the policy). */
-    static void typedCredential(org.julclang.state.dsl.v2.Interpreter.CredV c) {
-        if (c.script()) ownRefs().hashes().add(HexFormat.of().formatHex(c.hash().bytes()));
+    /**
+     * #245 r3 C106: the typed own-script references of one evaluation, captured when it is observed (and kept by every
+     * deferred raw edit and confirmation of it). {@link #NONE}: no reference.
+     */
+    record OwnRefs(List<OwnRef> refs) {
+        static final OwnRefs NONE = new OwnRefs(List.of());
+
+        OwnRefs {
+            refs = List.copyOf(refs);
+        }
     }
 
-    /** FourWay encoded a byte string equal to its harness's policy: a typed own-script reference. */
-    static void typedOwnBytes(byte[] policy) {
-        ownRefs().hashes().add(HexFormat.of().formatHex(policy));
+    /**
+     * #245 r3 C106: the references a {@link FourWay} encodes for the evaluation it is building. The encoder adds them; the
+     * observer captures them ({@link #captured}); the evaluation's end clears them ({@link #clear}), so the next call starts
+     * with none (a reference is never inherited by another call).
+     */
+    static final class OwnScope {
+        private final List<OwnRef> refs = new ArrayList<>();
+
+        synchronized void declare(PlutusData value, List<int[]> paths) {
+            if (!paths.isEmpty()) refs.add(new OwnRef(value, paths));
+        }
+
+        synchronized OwnRefs captured() {
+            return new OwnRefs(refs);
+        }
+
+        synchronized void clear() {
+            refs.clear();
+        }
     }
 
     /**
      * {@code context} (already retargeted, so {@code from} remains only in its opaque positions: {@link ScriptContexts#OPAQUE})
-     * with this test's typed own-script references renamed to {@code to}: inside the opaque payloads (the redeemers, the
-     * datum map's values, inline datums and the spending datum), each byte string equal to {@code from} when the running
-     * test encoded {@code from} as a credential or a policy value (Coins' beneficiary: "the beneficiary cannot be this
-     * contract's own script"; an argument naming the own policy), which a user of the other build would name by its hash.
-     * Nothing outside the payloads changes (a token name or a policy in a value is the retargeting's: renamed or refused).
-     * Refused (an untranslatable context, recorded in the skip record and never counted; #245 r2 C101, V506): a payload
-     * naming {@code from} when the test encoded no such reference (an undeclared mention is not translated), and a
-     * mention inside a map key (renaming it could change the key's place among its neighbours).
+     * with the evaluation's typed own-script references renamed to {@code to}: inside the opaque payloads (the redeemers, the
+     * datum map's values, inline datums and the spending datum), a byte string equal to {@code from} is renamed when it is
+     * one of {@code refs}' occurrences: it sits at one of a reference's paths inside a subtree equal to that reference's
+     * encoded value (Coins' beneficiary: "the beneficiary cannot be this contract's own script"; an argument naming the own
+     * policy), which a user of the other build would name by its hash. Nothing outside the payloads changes (a token name or
+     * a policy in a value is the retargeting's: renamed or refused). Refused (an untranslatable context, recorded in the skip
+     * record and never counted; #245 r2 C101, V506, r3 C106): any other mention of {@code from} in a payload (an undeclared
+     * occurrence is not translated, whatever else the evaluation declared), and a mention inside a map key (renaming it could
+     * change the key's place among its neighbours). Stack-safe on payloads of any depth (#245 r3 C107).
      */
-    static PlutusData ownScript(PlutusData context, byte[] from, byte[] to) {
+    static PlutusData ownScript(PlutusData context, byte[] from, byte[] to, OwnRefs refs) {
         if (java.util.Arrays.equals(from, to)) return context;
-        boolean declared = ownRefs().hashes().contains(HexFormat.of().formatHex(from));
-        PlutusData out = mapOpaque(context, d -> ownRefs(d, from, to, declared, false));
-        if (!out.equals(context)) OWN_RENAMED.incrementAndGet();
+        boolean[] renamed = {false};
+        PlutusData out = mapOpaque(context, d -> {
+            PlutusData r = ownRefs(d, from, to, refs);
+            if (r != d) renamed[0] = true;
+            return r;
+        });
+        if (renamed[0]) OWN_RENAMED.incrementAndGet();
         return out;
     }
 
     /** #245 r2 V506: the translations in which {@link #ownScript} renamed a typed own-script reference (reported). */
     static final java.util.concurrent.atomic.AtomicInteger OWN_RENAMED = new java.util.concurrent.atomic.AtomicInteger();
 
-    /** A payload with each {@code from} renamed (declared, not in a map key), else refused. */
-    private static PlutusData ownRefs(PlutusData d, byte[] from, byte[] to, boolean declared, boolean inKey) {
+    /** A node's children in path order: a constructor's fields, a list's items, a map's keys and values interleaved. */
+    private static List<PlutusData> children(PlutusData d) {
         return switch (d) {
-            case PlutusData.BytesData b when java.util.Arrays.equals(b.value(), from) -> {
-                if (!declared) throw new IllegalArgumentException("own script: " + HexFormat.of().formatHex(from)
-                        + " in a payload, no such reference encoded by this test: not translated");
-                if (inKey) throw new IllegalArgumentException("own script: a map key names the script (its order may change): not translated");
-                yield new PlutusData.BytesData(to.clone());
-            }
-            case PlutusData.ConstrData c -> {
-                var fs = new ArrayList<PlutusData>(c.fields().size());
-                boolean changed = false;
-                for (PlutusData x : c.fields()) {
-                    PlutusData y = ownRefs(x, from, to, declared, inKey);
-                    changed |= y != x;
-                    fs.add(y);
+            case PlutusData.ConstrData c -> c.fields();
+            case PlutusData.ListData l -> l.items();
+            case PlutusData.MapData m -> {
+                var xs = new ArrayList<PlutusData>(2 * m.entries().size());
+                for (var e : m.entries()) {
+                    xs.add(e.key());
+                    xs.add(e.value());
                 }
-                yield changed ? new PlutusData.ConstrData(c.constructorTag(), fs) : c;
+                yield xs;
+            }
+            default -> List.of();
+        };
+    }
+
+    /** {@code d} with its child {@code i} (in {@link #children}' order) replaced by {@code x}. */
+    private static PlutusData withChild(PlutusData d, int i, PlutusData x) {
+        return switch (d) {
+            case PlutusData.ConstrData c -> {
+                var fs = new ArrayList<>(c.fields());
+                fs.set(i, x);
+                yield new PlutusData.ConstrData(c.constructorTag(), fs);
             }
             case PlutusData.ListData l -> {
-                var xs = new ArrayList<PlutusData>(l.items().size());
-                boolean changed = false;
-                for (PlutusData x : l.items()) {
-                    PlutusData y = ownRefs(x, from, to, declared, inKey);
-                    changed |= y != x;
-                    xs.add(y);
-                }
-                yield changed ? new PlutusData.ListData(xs) : l;
+                var xs = new ArrayList<>(l.items());
+                xs.set(i, x);
+                yield new PlutusData.ListData(xs);
             }
             case PlutusData.MapData m -> {
-                var es = new ArrayList<PlutusData.Pair>(m.entries().size());
-                boolean changed = false;
-                for (var e : m.entries()) {
-                    PlutusData k = ownRefs(e.key(), from, to, declared, true), v = ownRefs(e.value(), from, to, declared, inKey);
-                    changed |= k != e.key() || v != e.value();
-                    es.add(new PlutusData.Pair(k, v));
-                }
-                yield changed ? new PlutusData.MapData(es) : m;
+                var es = new ArrayList<>(m.entries());
+                var e = es.get(i / 2);
+                es.set(i / 2, i % 2 == 0 ? new PlutusData.Pair(x, e.value()) : new PlutusData.Pair(e.key(), x));
+                yield new PlutusData.MapData(es);
             }
-            default -> d;
+            default -> throw new IllegalStateException("no child " + i + " in " + d.getClass().getSimpleName());
         };
+    }
+
+    /**
+     * One payload with each declared occurrence of {@code from} renamed, else refused (C106). Iterative: an explicit stack of
+     * the open nodes (their path and next child), so a payload of any depth is walked in constant Java stack (C107); the
+     * rename rebuilds only the nodes on each renamed path, bottom-up, and reports itself by identity (no recursive equality).
+     */
+    static PlutusData ownRefs(PlutusData payload, byte[] from, byte[] to, OwnRefs refs) {
+        var nodes = new ArrayList<PlutusData>();          // the open nodes, root first
+        var kids = new ArrayList<List<PlutusData>>();      // their children
+        var next = new ArrayList<Integer>();              // the next child of each
+        var keyed = new ArrayList<Boolean>();             // whether each is inside a map key
+        var renames = new ArrayList<int[]>();
+        nodes.add(payload);
+        kids.add(children(payload));
+        next.add(0);
+        keyed.add(false);
+        while (!nodes.isEmpty()) {
+            int top = nodes.size() - 1;
+            PlutusData node = nodes.get(top);
+            if (node instanceof PlutusData.BytesData b && java.util.Arrays.equals(b.value(), from)) {
+                int[] path = new int[top];
+                for (int k = 1; k <= top; k++) path[k - 1] = next.get(k - 1) - 1;
+                if (keyed.get(top)) throw new IllegalArgumentException("own script: a map key names the script (its order may change): not translated");
+                if (!declared(nodes, path, refs)) {
+                    throw new IllegalArgumentException("own script: " + HexFormat.of().formatHex(from) + " in a payload at "
+                            + java.util.Arrays.toString(path) + ", no such reference encoded for this evaluation: not translated");
+                }
+                renames.add(path);
+            }
+            int i = next.get(top);
+            List<PlutusData> cs = kids.get(top);
+            if (i < cs.size()) {
+                next.set(top, i + 1);
+                PlutusData c = cs.get(i);
+                nodes.add(c);
+                kids.add(children(c));
+                next.add(0);
+                keyed.add(keyed.get(top) || (node instanceof PlutusData.MapData && i % 2 == 0));
+            } else {
+                nodes.remove(top);
+                kids.remove(top);
+                next.remove(top);
+                keyed.remove(top);
+            }
+        }
+        PlutusData out = payload;
+        for (int[] path : renames) {
+            var chain = new ArrayList<PlutusData>(path.length + 1);
+            PlutusData at = out;
+            chain.add(at);
+            for (int step : path) {
+                at = children(at).get(step);
+                chain.add(at);
+            }
+            PlutusData x = new PlutusData.BytesData(to.clone());
+            for (int k = path.length - 1; k >= 0; k--) x = withChild(chain.get(k), path[k], x);
+            out = x;
+        }
+        return out;
+    }
+
+    /**
+     * Whether the occurrence at {@code path} (its ancestors {@code nodes}, root first) is one of {@code refs}: a reference's
+     * path is the occurrence's path's suffix, and the ancestor where that suffix starts equals the reference's encoded value.
+     * The equality is the encoded value's (an encoder's value: bounded depth, so it stops within that depth).
+     */
+    private static boolean declared(List<PlutusData> nodes, int[] path, OwnRefs refs) {
+        for (OwnRef r : refs.refs()) {
+            for (int[] p : r.paths()) {
+                if (p.length > path.length) continue;
+                int base = path.length - p.length;
+                boolean suffix = true;
+                for (int k = 0; k < p.length && suffix; k++) suffix = path[base + k] == p[k];
+                if (suffix && r.value().equals(nodes.get(base))) return true;
+            }
+        }
+        return false;
     }
 
     /**
      * The observer's translation of a context built for the JuLC script ({@code from}) to the script whose hash is
      * {@code to}: {@link ScriptContexts#retargetWithRuntime} at the typed and runtime positions, then {@link #ownScript} at
-     * the typed own-script references (the one path every leg evaluation takes, tested by AikenLegOwnScriptTest).
+     * the evaluation's typed own-script references {@code refs} (the one path every leg evaluation takes, tested by
+     * AikenLegOwnScriptTest).
      */
-    static PlutusData forBuild(PlutusData context, byte[] from, byte[] to) {
-        return ownScript(ScriptContexts.retargetWithRuntime(context, from, to), from, to);
+    static PlutusData forBuild(PlutusData context, byte[] from, byte[] to, OwnRefs refs) {
+        return ownScript(ScriptContexts.retargetWithRuntime(context, from, to), from, to, refs);
     }
 
     /**
@@ -1597,6 +1729,8 @@ final class AikenLeg {
               observe:
               {
                 var tamper = TAMPER.get();   // #242 r10 C167: a regression's edit of the observed context (or failure); none otherwise
+                // #245 r3 C106: this evaluation's typed own-script references, captured now (the deferred raw edits keep them).
+                OwnRefs refs = f.own.captured();
                 PlutusData context = tamper == null ? observed : tamper.apply(observed);
                 Set<String> attached = ATTACHED.get();
                 if (attached != null) attached.add(contract);
@@ -1618,9 +1752,9 @@ final class AikenLeg {
                 boolean ordered;
                 try {
                     // #245 C81: under a counterfactual own hash, both validators see the context retargeted to it.
-                    julcContext = as == null ? context : forBuild(context, julcPolicy, as);
+                    julcContext = as == null ? context : forBuild(context, julcPolicy, as, refs);
                     aikenContext = as != null ? julcContext
-                            : forBuild(julcContext, julcPolicy, aiken.policy());
+                            : forBuild(julcContext, julcPolicy, aiken.policy(), refs);
                     ordered = ScriptContexts.valuesInLedgerOrder(context);   // #234 r14: the values only, never the payloads
                 } catch (IllegalArgumentException | ClassCastException | IndexOutOfBoundsException untranslatable) {
                     String armName;
@@ -1655,7 +1789,7 @@ final class AikenLeg {
                                 + (j.isSuccess() ? "accepts" : "refuses") + " (" + testName() + (VECTOR.get() == null ? "" : ", vector " + VECTOR.get()) + ")");
                         if (a.isSuccess() && !mutant.allBut().isEmpty() && mutant.scripts().containsKey(contract)) {
                             confirm(mutant, f.spec, params, p -> as != null ? julcContext
-                                            : forBuild(julcContext, julcPolicy, p),
+                                            : forBuild(julcContext, julcPolicy, p, refs),
                                     contract + " " + key);
                         }
                     } else if (!a.isSuccess()) {
@@ -1674,7 +1808,7 @@ final class AikenLeg {
                         String arm = arm(contract, key, julcContext);
                         Program jp = f.harness.program();
                         var spec = f.spec;
-                        if (mutant.rawDone().add(arm)) mutant.rawPending().add(() -> raw(contract, arm, aiken, built, jp, julcContext, julcPolicy, mutant, spec, params));
+                        if (mutant.rawDone().add(arm)) mutant.rawPending().add(() -> raw(contract, arm, aiken, built, jp, julcContext, julcPolicy, mutant, spec, params, refs));
                     }
                     break observe;
                 }
@@ -1688,7 +1822,7 @@ final class AikenLeg {
                 }
                 if (RAW && ledger && a.isSuccess() && j.isSuccess()) {
                     String arm = arm(contract, key, julcContext);
-                    if (RAW_DONE.add(arm)) raw(contract, arm, aiken, built, f.harness.program(), julcContext, julcPolicy, null, f.spec, params);
+                    if (RAW_DONE.add(arm)) raw(contract, arm, aiken, built, f.harness.program(), julcContext, julcPolicy, null, f.spec, params, refs);
                 }
                 int[] t = TALLY.computeIfAbsent(contract, k -> new int[4]);
                 synchronized (t) {

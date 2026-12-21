@@ -87,6 +87,12 @@ class AikenReaderAllowListTest {
                 + " bound from the fold's tuple, no empty-list test");
         allow("lib/joust/effects.ak|made_all|[]:let hit = claim_by(cl) == by && claim_output(cl) == at && value.data(", VG + "2222"
                 + " depositsMade's claim match: claim_output(cl) == at compares the Int index index_with returns, no empty-list test");
+        // #245 r3 C111: each operand now read whole (across lines, through brackets), so a possibly empty name inside a call
+        // or a lambda in an operand makes a site; these compare byte strings and an Ordering, no empty-list test.
+        allow("lib/joust/auth.ak|quorum_well_formed|[]:) != Less", VG + "1441 quorumWellFormed's ascending-keys test: previous (bound"
+                + " from the fold's tuple) is a key, compared with bytearray.compare, no empty-list test");
+        allow("lib/joust/effects.ak|made_all|[]:fn(e) { e.policy == d.policy && e.instance == d.instance },", VG + "2245 depositsMade's"
+                + " distinct test: policies and instances (byte strings) of the transition's deposits, no empty-list test");
         allow("lib/joust/effects.ak|fold_policies|aiken/collection/list.is_empty", VG + "1982 foldPolicies' Builtins.nullList(unMapData(sndPair(pair))):"
                 + " the same emptiness test of the same policy's token map, one element read, as list.is_empty; the value is a method value,"
                 + " the transition's or (made_all, #245 C88) a registry claim's claim_value, decoded by a typed expect first");
@@ -404,16 +410,11 @@ class AikenReaderAllowListTest {
                 }
             }
             boolean cmp = k.is("==") || k.is("!=");
-            boolean emptyAfter = cmp && i + 2 < t.size() && t.get(i + 1).is("[") && t.get(i + 2).is("]")
-                    || cmp && i + 1 < t.size() && t.get(i + 1).kind() == 'i' && empties.contains(t.get(i + 1).text())
-                    && !(i + 2 < t.size() && (t.get(i + 2).is(".") || t.get(i + 2).is("(")));
-            boolean emptyBefore = cmp && i >= 2 && t.get(i - 2).is("[") && t.get(i - 1).is("]")
-                    || cmp && i >= 1 && t.get(i - 1).kind() == 'i' && empties.contains(t.get(i - 1).text()) && !(i >= 2 && t.get(i - 2).is("."));
-            // #245 C89: a tuple's element read by projection (t.1st, x.2nd) may be an empty list whatever the scanner bound:
-            // a comparison with one is a site (more sites, never fewer).
-            // #245 r2 C98: anywhere in either operand (t.1st, defaults().1st, (a, b).2nd), at the operand's own depth.
-            boolean projection = cmp && (operandProjects(t, i, 1) || operandProjects(t, i, -1));
-            if (emptyAfter || emptyBefore || projection) {
+            // #245 r3 C111: each operand of the comparison as a whole balanced span, across continued lines and through
+            // brackets (xs ==\n  defaults().1st; xs == (empty)): a site when the span holds [], a name bound to the empty
+            // list or a tuple projection, anywhere in it (more sites, never fewer).
+            boolean operandEmpty = cmp && (holdsEmpty(t, operandSpan(t, i, 1), empties) || holdsEmpty(t, operandSpan(t, i, -1), empties));
+            if (operandEmpty) {
                 String code = k.line() - 1 < lines.length ? lines[k.line() - 1] : "";
                 int comment = commentStart(code);
                 // #245 V503: a generated check's local (ok__5) is keyed without its number, which a renumbering changes.
@@ -533,6 +534,38 @@ class AikenReaderAllowListTest {
             if (d == 0 && k != i + dir && x.line() != t.get(i).line()) return false;
         }
         return false;
+    }
+
+    /**
+     * #245 r3 C111: the token span {from, to} of the operand of the comparison at {@code i}, on its right ({@code dir} 1) or
+     * its left (-1): through balanced brackets, onto another line while the line ends open or the next starts with an
+     * operator (as {@link #rhsEnd} reads), up to the first token at its own depth that ends it ({@link #OPERAND_ENDS}) or a
+     * bracket closing outside it. Empty (from > to) when nothing is there.
+     */
+    static int[] operandSpan(List<Tok> t, int i, int dir) {
+        int d = 0, last = i;
+        for (int k = i + dir; k >= 0 && k < t.size(); k += dir) {
+            Tok x = t.get(k);
+            if (d == 0 && x.line() != t.get(k - dir).line()) {
+                Tok before = dir > 0 ? t.get(k - 1) : x, after = dir > 0 ? x : t.get(k + 1);
+                if (!(before.kind() != 's' && ENDS_OPEN.contains(before.text())) && !(after.kind() != 's' && STARTS_ON.contains(after.text()))) break;
+            }
+            boolean open = x.kind() == 'p' && (dir > 0 ? "([" : ")]").contains(x.text());
+            boolean close = x.kind() == 'p' && (dir > 0 ? ")]" : "([").contains(x.text());
+            if (open) d++;
+            else if (close) {
+                if (d == 0) break;
+                d--;
+            } else if (d == 0 && x.kind() != 's' && OPERAND_ENDS.contains(x.text())) {
+                break;
+            }
+            last = k;
+        }
+        return dir > 0 ? new int[]{i + 1, last} : new int[]{last, i - 1};
+    }
+
+    static boolean holdsEmpty(List<Tok> t, int[] span, java.util.Set<String> empties) {
+        return span[0] <= span[1] && holdsEmpty(t, span[0], span[1], empties);
     }
 
     /** A tuple projection's ordinal ({@code 1st}, {@code 2nd}, {@code 3rd}, {@code 4th}, ...). */
@@ -919,6 +952,48 @@ class AikenReaderAllowListTest {
         assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:xs == t.1st",
                 "lib/joust/instance.ak|h|[]:t.1st != xs", "lib/joust/instance.ak|i|[]:xs == empty",
                 "lib/joust/instance.ak|j|[]:xs == defaults().1st", "lib/joust/instance.ak|k|[]:(xs, 1).1st != xs"), found.keySet());
+    }
+
+    /**
+     * #245 r3 C111 (Codex): a comparison's operand read whole, across a line break and through parentheses: a projection on
+     * the next line, and an empty name in parentheses, each in both operand orders. A comparison of neither stays no site.
+     */
+    @Test
+    void anOperandAcrossALineOrInParentheses_isReadWhole() {
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                fn defaults() -> (List<Int>, Int) {
+                  ([], 1)
+                }
+
+                pub fn a(xs: List<Int>) -> Bool {
+                  xs ==
+                    defaults().1st
+                }
+
+                pub fn b(xs: List<Int>) -> Bool {
+                  defaults().1st
+                    == xs
+                }
+
+                pub fn c(xs: List<Int>) -> Bool {
+                  let empty = defaults().1st
+                  xs == (empty)
+                }
+
+                pub fn d(xs: List<Int>) -> Bool {
+                  let empty = defaults().1st
+                  (empty) != xs
+                }
+
+                pub fn e(xs: List<Int>, n: Int) -> Bool {
+                  n ==
+                    list.length(xs)
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|a|[]:xs ==", "lib/joust/instance.ak|b|[]:== xs",
+                "lib/joust/instance.ak|c|[]:xs == (empty)", "lib/joust/instance.ak|d|[]:(empty) != xs"), found.keySet());
     }
 
     @Test
