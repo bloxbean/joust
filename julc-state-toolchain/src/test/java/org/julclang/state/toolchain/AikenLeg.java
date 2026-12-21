@@ -290,13 +290,16 @@ final class AikenLeg {
             throw new IllegalStateException(contract + ": the Aiken and the JuLC script have the same hash: the leg is not the Aiken build");
         }
         JULC_CONTRACTS.put(HexFormat.of().formatHex(julcPolicy), contract);
+        harness.buildInLedgerOrder();   // #253 C187: contexts ordered where they are built; the observer never reorders one
         SCRIPT_NAMES.put(HexFormat.of().formatHex(julcPolicy), contract);
         PlutusData paramsData = javaParams == null ? null : javaParams instanceof PlutusData d ? d
                 : org.julclang.clientlib.PlutusDataAdapter.fromClientLib(org.julclang.clientlib.PlutusDataAdapter.convert(javaParams));
         harness.observer((key, context, result) -> {
-            PlutusData julcContext = normalized(context);
-            boolean ordered = julcContext.equals(context);
-            EvalResult j = ordered ? result : ValidatorTest.evaluate(harness.program(), julcContext);
+            // #253 C187: the context as observed (the harness builds it in ledger order, buildInLedgerOrder): never reordered or
+            // repaired here, before or after the translation.
+            PlutusData julcContext = context;
+            boolean ordered = builtInLedgerOrder(context);
+            EvalResult j = result;
             // #253 V601: the JuLC run's record, which the native pass compares with the Aiken build's on its own transaction.
             int position = record(contract, key, harness.program(), julcPolicy, julcContext, j);
             PlutusData aikenContext;
@@ -308,7 +311,7 @@ final class AikenLeg {
                 // order names it) is not guessed: the native pass alone compares it.
                 // #253 C136: each with its test, its position there (the native pass's record index), its purpose and the reason.
                 LEG_UNTRANSLATED.computeIfAbsent(contract, k -> java.util.Collections.synchronizedList(new ArrayList<>()))
-                        .add(currentTest + " #" + position + " " + maskedKey(key) + " (" + purposeName(julcContext) + "): " + untranslatable.getMessage());
+                        .add(currentTest + " #" + position + " " + maskedKey(key) + " (" + purposeName(julcContext) + "): " + hashesMasked(untranslatable.getMessage()));
                 return;
             }
             EvalResult a = ValidatorTest.evaluate(aiken.program(), aikenContext);
@@ -1147,19 +1150,29 @@ final class AikenLeg {
 
     /**
      * #253 C180 (m1d C180): the contexts the M3 leg may skip, exactly: the certificates past Conway's (tags 11, 12 and 255
-     * for StakedVault; 11 and 255 for Steward) of JscV2M3cAttackTest's A37, which name the script at a position no
-     * certificate kind has (retarget refuses them; the native pass compares them). Each as LEG_UNTRANSLATED records it:
-     * contract, then test, position, purpose and reason.
+     * for StakedVault; 11 and 12 for Steward) of JscV2M3cAttackTest's A37, no V3 TxCert (retarget refuses them as
+     * malformed; the native pass compares them). Each as LEG_UNTRANSLATED records it: contract, then test, position, purpose
+     * and reason, hashes masked ({@link #hashesMasked}).
      */
     static final List<String> EXPECTED_UNTRANSLATED = expectedUntranslated();
 
     private static List<String> expectedUntranslated() {
         String test = "[engine:junit-jupiter]/[class:org.julclang.state.toolchain.JscV2M3cAttackTest]/[method:aCertificatePastConway_isRefused_notTakenByTheLastArm()]";
-        String why = " CERTIFY (certifying): not retargeted: a certificate naming the script at a position not retargeted";
+        // #234 r12 (e5f1e35c): retarget validates the whole V3 context first, so a TxCert tag past Conway's (0-10) is
+        // refused as malformed, the certificate's own script credential masked (it is the JuLC build's hash).
+        String why = " CERTIFY (certifying): not retargeted: malformed: a TxCert of another shape: ConstrData[tag=";
+        String cred = ", fields=[ConstrData[tag=1, fields=[BytesData[<hash>]]]";
         var out = new ArrayList<String>();
-        for (int i : new int[]{1, 2, 3}) out.add("StakedVault " + test + " #" + i + why);
-        for (int i : new int[]{6, 7}) out.add("Steward " + test + " #" + i + why);
+        int i = 1;
+        for (int tag : new int[]{11, 12, 255}) out.add("StakedVault " + test + " #" + i++ + why + tag + cred + ", ConstrData[tag=1, fields=[]]]]");
+        i = 6;
+        for (int tag : new int[]{11, 12}) out.add("Steward " + test + " #" + i++ + why + tag + cred + "]]");
         return List.copyOf(out);
+    }
+
+    /** {@code message} with every script-sized hash (28 or 32 bytes in hex) as {@code <hash>}: the same in both builds. */
+    static String hashesMasked(String message) {
+        return String.valueOf(message).replaceAll("(?<![0-9a-fA-F])([0-9a-fA-F]{64}|[0-9a-fA-F]{56})(?![0-9a-fA-F])", "<hash>");
     }
 
     /** #253 C180: the skipped contexts that are not expected, and the expected ones that were not skipped (empty: as pinned). */
@@ -1240,13 +1253,14 @@ final class AikenLeg {
             throw new IllegalStateException(contract + ": the native pass's harness is not the Aiken build (" + HexFormat.of().formatHex(harness.policy())
                     + ", the Aiken script's hash " + HexFormat.of().formatHex(aiken.policy()) + ")");
         }
+        harness.buildInLedgerOrder();   // #253 C187: as observeM3
         PlutusData paramsData = javaParams == null ? null : javaParams instanceof PlutusData d ? d
                 : org.julclang.clientlib.PlutusDataAdapter.fromClientLib(org.julclang.clientlib.PlutusDataAdapter.convert(javaParams));
         boolean staked = spec.stakeSelf();
         SCRIPT_NAMES.put(HexFormat.of().formatHex(aiken.policy()), contract);
         harness.observer((key, context, result) -> {
-            PlutusData ordered = normalized(context);
-            EvalResult r = ordered.equals(context) ? result : ValidatorTest.evaluate(harness.program(), ordered);
+            PlutusData ordered = context;   // #253 C187: as observed (built in ledger order), never reordered here
+            EvalResult r = result;
             record(contract, key, harness.program(), harness.policy(), ordered, r);
             if (staked) STAKED.add(new StakedEvaluation(contract, maskedKey(key), paramsData, ordered, r.isSuccess(), traces(r)));
         });
@@ -1326,43 +1340,25 @@ final class AikenLeg {
     }
 
     /**
-     * #253 C184: the harness's transaction in ledger order (TxModel builds values in insertion order: an artefact of the
-     * harness, put right for both builds alike), only when every value is a well-formed value whose order alone is off
-     * (byte-string keys, each once, at both levels; integer quantities). A malformed value (another key type, a key twice,
-     * another shape) is a vector's malformation: the context is evaluated, recorded and translated as built, never repaired.
-     * A deliberate order malformation is a recorded value edit ({@link #valueEdits}), evaluated as made.
+     * #253 C184, C187: whether every value of the observed context is a well-formed value in ledger order (a predicate only,
+     * for the summary: the harness builds contexts in ledger order, and no observer reorders or repairs one).
      */
-    static PlutusData normalized(PlutusData context) {
+    static boolean builtInLedgerOrder(PlutusData context) {
         try {
             var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
+            var values = new ArrayList<PlutusData>();
             for (int i : new int[]{0, 1}) {
                 for (PlutusData in : ((PlutusData.ListData) info.fields().get(i)).items()) {
-                    if (!wellFormedValue(((PlutusData.ConstrData) ((PlutusData.ConstrData) in).fields().get(1)).fields().get(1))) return context;
+                    values.add(((PlutusData.ConstrData) ((PlutusData.ConstrData) in).fields().get(1)).fields().get(1));
                 }
             }
-            for (PlutusData out : ((PlutusData.ListData) info.fields().get(2)).items()) {
-                if (!wellFormedValue(((PlutusData.ConstrData) out).fields().get(1))) return context;
-            }
-            if (!wellFormedValue(info.fields().get(4))) return context;
+            for (PlutusData out : ((PlutusData.ListData) info.fields().get(2)).items()) values.add(((PlutusData.ConstrData) out).fields().get(1));
+            values.add(info.fields().get(4));
+            for (PlutusData v : values) if (!(v instanceof PlutusData.MapData m) || !ScriptContexts.inLedgerOrder(m)) return false;
+            return true;
         } catch (ClassCastException | IndexOutOfBoundsException malformed) {
-            return context;
+            return false;
         }
-        return ScriptContexts.ledgerOrdered(context);
-    }
-
-    private static boolean wellFormedValue(PlutusData v) {
-        if (!(v instanceof PlutusData.MapData m)) return false;
-        var policies = new java.util.HashSet<String>();
-        for (var p : m.entries()) {
-            if (!(p.key() instanceof PlutusData.BytesData k) || !policies.add(HexFormat.of().formatHex(k.value()))) return false;
-            if (!(p.value() instanceof PlutusData.MapData tokens)) return false;
-            var names = new java.util.HashSet<String>();
-            for (var t : tokens.entries()) {
-                if (!(t.key() instanceof PlutusData.BytesData n) || !names.add(HexFormat.of().formatHex(n.value()))
-                        || !(t.value() instanceof PlutusData.IntData)) return false;
-            }
-        }
-        return true;
     }
 
     /** The scripts of the M3 contracts attached in this run (either build), hash hex to contract (#253 C130). */
@@ -1596,6 +1592,20 @@ final class AikenLeg {
             String expected = cborOf(c);
             if (!expected.equals(baseline.get(c))) {
                 throw new IllegalStateException(c + ": the kept project's rebuild is not the script the native pass ran");
+            }
+        }
+        // #253 C192: a kill counts only on an evaluation the unmutated rebuild reproduces exactly (verdict and traces): the
+        // evidence is the native contexts as evaluated, with no translation, so a kill is the mutant's difference alone.
+        var basePrograms = new java.util.HashMap<String, Program>();
+        synchronized (STAKED) {
+            for (var e : STAKED) {
+                String cbor = baseline.get(e.contract());
+                Program prog = basePrograms.computeIfAbsent(e.contract() + "|" + (e.params() == null ? "" : e.params().toString()),
+                        k -> evaluationOnly(null, e.params(), cbor).program());
+                EvalResult r = ValidatorTest.evaluate(prog, e.context());
+                if (r.isSuccess() != e.accepted() || (!r.isSuccess() && !traces(r).equals(e.traces()))) {
+                    throw new IllegalStateException(e.contract() + " " + e.key() + ": the unmutated rebuild does not reproduce the native evaluation");
+                }
             }
         }
         var kills = new java.util.LinkedHashMap<String, List<String>>();

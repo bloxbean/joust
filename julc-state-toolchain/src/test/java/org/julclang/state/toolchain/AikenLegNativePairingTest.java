@@ -96,6 +96,34 @@ class AikenLegNativePairingTest {
         assertEquals(1, AikenLeg.untranslatedProblems(skipped, pinned).size(), "the same skip twice");
     }
 
+    /**
+     * #253 C187 (m1d C187): no M3 observer reorders or repairs an observed context; the harness builds it in ledger order
+     * ({@code StateHarness.buildInLedgerOrder}, set when the leg attaches).
+     */
+    @Test
+    void theM3Observers_neverReorderAnObservedContext() throws Exception {
+        String src = java.nio.file.Files.readString(java.nio.file.Path.of("src/test/java/org/julclang/state/toolchain/AikenLeg.java"));
+        for (String fn : List.of("private static void observeM3(", "private static void observeNative(")) {
+            int at = src.indexOf(fn);
+            assertTrue(at >= 0, fn);
+            int open = src.indexOf('{', at), depth = 0, end = open;
+            for (; end < src.length(); end++) {
+                if (src.charAt(end) == '{') depth++;
+                else if (src.charAt(end) == '}' && --depth == 0) break;
+            }
+            String body = src.substring(open, end);
+            for (String repair : List.of("ledgerOrdered(", "orderedValue(", "normalized(")) assertFalse(body.contains(repair), fn + " calls " + repair);
+            assertTrue(body.contains("harness.buildInLedgerOrder()"), fn + " orders where contexts are built");
+        }
+    }
+
+    /** #253 C180: a skip's reason names no build's hash (a 28- or 32-byte hex run is masked; a longer one is not a hash). */
+    @Test
+    void aSkipsReason_masksScriptHashes() {
+        String h28 = "0a".repeat(28), h32 = "0b".repeat(32), h33 = "0c".repeat(33);
+        assertEquals("x BytesData[<hash>] <hash> " + h33, AikenLeg.hashesMasked("x BytesData[" + h28 + "] " + h32 + " " + h33));
+    }
+
     @Test
     void aRecordWithoutAVectorId_isADisagreement() {
         var none = honest();

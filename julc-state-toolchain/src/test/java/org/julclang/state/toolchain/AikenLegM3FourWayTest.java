@@ -107,7 +107,7 @@ class AikenLegM3FourWayTest {
             if (!AikenLeg.M3.contains(c)) return;
             int[] tr = AikenLeg.M3_TRACED.getOrDefault(c, new int[3]);
             System.out.println("[aiken leg m3]   " + c + ": " + t[0] + " contexts on both validators (" + t[1] + " accepted, " + t[2]
-                    + " refused; " + t[3] + " built out of ledger order, evaluated ordered); refusals with equal whole trace lists "
+                    + " refused; " + t[3] + " out of ledger order as observed, evaluated as observed); refusals with equal whole trace lists "
                     + tr[0] + " of " + t[2] + " (untraced on both " + tr[2] + "; D12 refuse-more "
                     + AikenLeg.REFUSE_MORE.stream().filter(m -> m.startsWith(c + " ")).count() + ", I8 exceptions "
                     + AikenLeg.UNTRACED.stream().filter(m -> m.startsWith(c + " ")).count() + "), mismatches "

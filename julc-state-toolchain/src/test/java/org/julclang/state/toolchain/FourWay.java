@@ -249,7 +249,9 @@ final class FourWay {
         // #253 C130: the run's script of an M3 contract, named as soon as it exists (a context may name it before its leg
         // attaches: a migration's successor), so the records' vector ids mask it.
         String m3 = AikenLeg.onM3() ? AikenLeg.m3Name(spec) : null;
-        if (m3 != null) AikenLeg.SCRIPT_NAMES.put(java.util.HexFormat.of().formatHex(h.policy()), m3);
+        if (m3 != null) {
+            AikenLeg.SCRIPT_NAMES.put(java.util.HexFormat.of().formatHex(h.policy()), m3);
+        }
         return h;
     }
 
