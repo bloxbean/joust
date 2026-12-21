@@ -220,6 +220,16 @@ jobs:
           cp -r julc-state-toolchain/build/test-results/aikenLegM3NativeTest "$RUNNER_TEMP/aiken-leg-m3/untraced-native"
           ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM3Test :julc-state-toolchain:aikenLegM3NativeTest -Pjoust.traces -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
+      # ADR-0026 M4b: the same over the M4 contracts (BigMap state, the .jsc library Shop imports): the four-way tests with
+      # the Aiken leg (the MapVerifier's claims renamed to the Aiken policy), the size table on both backends, the
+      # toolchain's two phases against examples:dsl-aiken-m4's Gradle build, then the native pass; untraced and traced.
+      - name: M4 four-way vectors on the Aiken validators, the native pass, and the toolchain's M4 parity
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM4Test :julc-state-toolchain:aikenLegM4NativeTest -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          mkdir -p "$RUNNER_TEMP/aiken-leg-m4" && cp -r julc-state-toolchain/build/test-results/aikenLegM4Test "$RUNNER_TEMP/aiken-leg-m4/untraced"
+          cp -r julc-state-toolchain/build/test-results/aikenLegM4NativeTest "$RUNNER_TEMP/aiken-leg-m4/untraced-native"
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM4Test :julc-state-toolchain:aikenLegM4NativeTest -Pjoust.traces -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
       - name: Upload the test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -234,6 +244,10 @@ jobs:
             ${{ runner.temp }}/aiken-leg-m3/untraced-native/*.xml
             julc-state-toolchain/build/test-results/aikenLegM3Test/*.xml
             julc-state-toolchain/build/test-results/aikenLegM3NativeTest/*.xml
+            ${{ runner.temp }}/aiken-leg-m4/untraced/*.xml
+            ${{ runner.temp }}/aiken-leg-m4/untraced-native/*.xml
+            julc-state-toolchain/build/test-results/aikenLegM4Test/*.xml
+            julc-state-toolchain/build/test-results/aikenLegM4NativeTest/*.xml
             julc-state-toolchain/build/test-results/test/*.xml
             julc-state-toolchain/build/fuzz/*.txt
           if-no-files-found: warn
@@ -1361,7 +1375,7 @@ jobs:
           (cd examples/dapp/frontend && npm ci --ignore-scripts)
           npm install --no-save --no-package-lock --ignore-scripts --prefix js vite-plugin-node-polyfills@0.28.0 @rollup/plugin-inject@5.0.5
 
-      # examples:dsl-aiken and examples:dsl-aiken-m3 (ADR-0026 M3c) deploy their Aiken validators (ADR-0026 D10): their
+      # examples:dsl-aiken, examples:dsl-aiken-m3 (ADR-0026 M3c) and examples:dsl-aiken-m4 (M4b) deploy their Aiken validators (ADR-0026 D10): their
       # shard installs the pinned compiler and requires it (#234 review D3).
       - name: Install Aiken v1.1.23
         if: contains(matrix.shard.tasks, ':examples:dsl-aiken')
@@ -1410,6 +1424,26 @@ jobs:
               bad = [c.get('name') for c in cases if c.find('skipped') is not None or c.find('failure') is not None or c.find('error') is not None]
               names[suite] = sorted(c.get('name') for c in cases)
               print(f"examples:dsl-aiken-m3 {suite}: {len(cases)} tests, {len(bad)} failed or skipped")
+              if not cases: problems.append(f"{suite}: no test ran")
+              if bad: problems.append(f"{suite}: failed or skipped {bad}")
+          if names['test'] != names['julcTwinTest']: problems.append(f"the suites ran different tests: {names}")
+          for p in problems: print(f"::error::{p}")
+          sys.exit(1 if problems else 0)
+          EOF
+      # ADR-0026 M4b: examples:dsl-aiken-m4's DevKit runs on the Aiken scripts (test) and on the JuLC twin
+      # (julcTwinTest) both ran in full: the same tests in both, none failed or skipped.
+      - name: Check that both M4 DevKit suites ran
+        if: always() && contains(matrix.shard.tasks, ':examples:dsl-aiken-m4:test')
+        run: |
+          python3 - <<'EOF'
+          import glob, sys, xml.etree.ElementTree as ET
+          names, problems = {}, []
+          for suite in ('test', 'julcTwinTest'):
+              fs = glob.glob(f'examples/dsl-aiken-m4/build/test-results/{suite}/*.xml')
+              cases = [c for f in fs for c in ET.parse(f).getroot().iter('testcase')]
+              bad = [c.get('name') for c in cases if c.find('skipped') is not None or c.find('failure') is not None or c.find('error') is not None]
+              names[suite] = sorted(c.get('name') for c in cases)
+              print(f"examples:dsl-aiken-m4 {suite}: {len(cases)} tests, {len(bad)} failed or skipped")
               if not cases: problems.append(f"{suite}: no test ran")
               if bad: problems.append(f"{suite}: failed or skipped {bad}")
           if names['test'] != names['julcTwinTest']: problems.append(f"the suites ran different tests: {names}")

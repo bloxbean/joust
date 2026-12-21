@@ -46,11 +46,31 @@ final class AikenLeg {
     /** The M1 contracts examples:dsl-aiken builds. */
     static final Set<String> M1 = Set.of("Counter2", "Pledges", "Vectors", "Vault", "Escrow", "Oracle", "Guards", "Branches");
     static final String CLASSES = System.getProperty("joust.aiken.leg.classes");
-    /** ADR-0026 M3c: the M3 contracts (ADR-0026 §8) examples:dsl-aiken-m3 builds, and its classes ({@code aikenLegM3Test}). */
-    static final Set<String> M3 = Set.of("Bank", "Market", "Twin", "Jar", "Pool", "Registry", "Ferry", "Vouch", "Keys", "Members",
+    /**
+     * ADR-0026 M4b: the M4 contracts (ADR-0026 §8: BigMap state, the .jsc library Shop imports) examples:dsl-aiken-m4 builds,
+     * and its classes ({@code aikenLegM4Test}). The M4 legs are M3c's (the same observer, native pass and records), on in
+     * their own task and JVM: with {@code joust.aiken.leg.m4classes} set, {@link #M3} and {@link #M3_CLASSES} name M4's
+     * contracts and classes instead (the two tasks never share a JVM).
+     */
+    static final Set<String> M4 = Set.of("Points", "Token", "Ledger", "Shelf", "Bounds", "Locker", "Safes", "Armory", "MapInbox",
+            "MapVotes", "Shop");
+    static final String M4_CLASSES = System.getProperty("joust.aiken.leg.m4classes");
+    /** Whether this JVM runs the M4 legs ({@code aikenLegM4Test}, {@code aikenLegM4NativeTest}). */
+    static boolean onM4() {
+        return M4_CLASSES != null && !M4_CLASSES.isBlank();
+    }
+
+    /** M3c's M3 contracts. */
+    static final Set<String> M3_ONLY = Set.of("Bank", "Market", "Twin", "Jar", "Pool", "Registry", "Ferry", "Vouch", "Keys", "Members",
             "CounterV1", "Guardrail", "OwnedIntents", "TallyV1", "TallyV2", "CounterV2", "Mix", "Mixed", "RelayV1", "RelayV2", "TwinReader",
             "Desk", "StakedCounterV1", "StakedCounterV2", "StakedDesk", "StakedQueue", "StakedVault", "Steward", "Guild", "Studio");
-    static final String M3_CLASSES = System.getProperty("joust.aiken.leg.m3classes");
+    /**
+     * ADR-0026 M3c: the contracts of the extended legs ({@link #observeM3}, the native pass) in this JVM: M3's
+     * (examples:dsl-aiken-m3 builds them, {@code aikenLegM3Test}) or, in the M4 tasks, M4's ({@link #M4}).
+     */
+    static final Set<String> M3 = onM4() ? M4 : M3_ONLY;
+    /** The classes of the extended legs' Aiken builds: examples:dsl-aiken-m3's, or examples:dsl-aiken-m4's in the M4 tasks. */
+    static final String M3_CLASSES = onM4() ? M4_CLASSES : System.getProperty("joust.aiken.leg.m3classes");
     /**
      * M3c: the trace comparison of the M3 legs (ADR-0026 I8), in both builds (#253 C121): on every context both validators
      * refuse, the two validators' whole trace lists are equal; there is no exception (no D12 or I8 trace exception is taken
@@ -380,6 +400,8 @@ final class AikenLeg {
 
     /** The OutputVerifier's hash (JOUST's shared verifier of sends and deposits, ADR-0007 D5). */
     static final byte[] OUTPUT_VERIFIER = hashOf(org.julclang.state.verifier.OutputVerifier.class);
+    /** The MapVerifier's hash (JOUST's shared verifier of MerkleMap claims, ADR-0002 D9; ADR-0026 M4 reads it by hash). */
+    static final byte[] MAP_VERIFIER = hashOf(org.julclang.state.verifier.MapVerifier.class);
 
     private static byte[] hashOf(Class<?> validator) {
         try {
@@ -444,6 +466,7 @@ final class AikenLeg {
             String w = withdrawingScript(p.key());
             PlutusData v = p.value();
             if (ov.equals(w)) v = outputClaims(v, rewardRef(from), rewardRef(to));
+            else if (HexFormat.of().formatHex(MAP_VERIFIER).equals(w)) v = mapClaims(v, from, to);
             else if (w != null && governors.contains(w)) v = approvals(v, from, to, targets);
             entries.add(new PlutusData.Pair(p.key(), v));
         }
@@ -801,6 +824,29 @@ final class AikenLeg {
     /** The target an authorized purpose handler names (ValidatorGenerator: blake2b_224 of its script info's data). */
     static byte[] purposeTarget(PlutusData purpose) {
         return com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash224(org.julclang.core.cbor.PlutusDataCborEncoder.encode(purpose));
+    }
+
+    /**
+     * ADR-0026 M4: the MapVerifier's redeemer (MapClaims: field 0 a list of claims, each with its map's policy at field 0),
+     * read as {@code bigmap.claim_for} and JuLC's {@code MapWitnesses.claimFor} read it: a claim whose policy is {@code from}
+     * names {@code to}. Everything else (owners, fields, roots, proofs, other claims, malformed elements) stays as it is.
+     */
+    static PlutusData mapClaims(PlutusData r, byte[] from, byte[] to) {
+        if (!(r instanceof PlutusData.ConstrData c) || c.fields().isEmpty() || !(c.fields().get(0) instanceof PlutusData.ListData l)) return r;
+        var items = new ArrayList<PlutusData>();
+        for (PlutusData x : l.items()) {
+            if (x instanceof PlutusData.ConstrData claim && !claim.fields().isEmpty() && claim.fields().get(0) instanceof PlutusData.BytesData p
+                    && Arrays.equals(p.value(), from)) {
+                var cf = new ArrayList<>(claim.fields());
+                cf.set(0, PlutusData.bytes(to));
+                items.add(new PlutusData.ConstrData(claim.constructorTag(), cf));
+            } else {
+                items.add(x);
+            }
+        }
+        var fields = new ArrayList<>(c.fields());
+        fields.set(0, new PlutusData.ListData(items));
+        return new PlutusData.ConstrData(c.constructorTag(), fields);
     }
 
     /**
@@ -1264,9 +1310,9 @@ final class AikenLeg {
      * #253 C180 (m1d C180): the contexts the M3 leg may skip, exactly: the certificates past Conway's (tags 11, 12 and 255
      * for StakedVault; 11 and 12 for Steward) of JscV2M3cAttackTest's A37, no V3 TxCert (retarget refuses them as
      * malformed; the native pass compares them). Each as LEG_UNTRANSLATED records it: contract, then test, position, purpose
-     * and reason, hashes masked ({@link #hashesMasked}).
+     * and reason, hashes masked ({@link #hashesMasked}). ADR-0026 M4: none for the M4 contracts (none certifies).
      */
-    static final List<String> EXPECTED_UNTRANSLATED = expectedUntranslated();
+    static final List<String> EXPECTED_UNTRANSLATED = onM4() ? List.of() : expectedUntranslated();
 
     private static List<String> expectedUntranslated() {
         String test = "[engine:junit-jupiter]/[class:org.julclang.state.toolchain.JscV2M3cAttackTest]/[method:aCertificatePastConway_isRefused_notTakenByTheLastArm()]";

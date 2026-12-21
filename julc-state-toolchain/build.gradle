@@ -116,6 +116,9 @@ tasks.named('test') {
         excludeTestsMatching 'org.julclang.state.toolchain.AikenLegM3FourWayTest'      // aikenLegM3Test's (ADR-0026 M3c)
         excludeTestsMatching 'org.julclang.state.toolchain.AikenLegM3NativeTest'       // aikenLegM3NativeTest's (#253 V601)
         excludeTestsMatching 'org.julclang.state.toolchain.AikenToolchainM3ParityTest'
+        excludeTestsMatching 'org.julclang.state.toolchain.AikenLegM4FourWayTest'      // aikenLegM4Test's (ADR-0026 M4b)
+        excludeTestsMatching 'org.julclang.state.toolchain.AikenLegM4NativeTest'       // aikenLegM4NativeTest's
+        excludeTestsMatching 'org.julclang.state.toolchain.AikenToolchainM4ParityTest'
     }
     fourWayInputs(it)
     dependsOn ':examples:counter:classes', ':examples:bank:classes', ':examples:vault:classes', ':examples:escrow:classes',
@@ -224,6 +227,62 @@ def aikenLegM3Test = tasks.register('aikenLegM3Test', Test) {
 }
 aikenLegM3NativeTest.configure { mustRunAfter aikenLegM3Test }
 tasks.named('check') { dependsOn aikenLegM3Test }
+
+// ADR-0026 M4b: the same legs over the M4 contracts (BigMap state, the .jsc library Shop imports), on
+// examples:dsl-aiken-m4's build: AikenLegM4FourWayTest (the leg, budgets, the size table on both backends), the toolchain's
+// two phases against the Gradle path (AikenToolchainM4ParityTest), then the native pass (AikenLegM4NativeTest). Their own
+// JVMs: joust.aiken.leg.m4classes makes AikenLeg's extended legs M4's. Part of check.
+def aikenM4Classes = project(':examples:dsl-aiken-m4').layout.buildDirectory.dir('classes/java/main')
+def aikenLegM4Records = layout.buildDirectory.dir("aikenLegM4/${(project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false') ? 'traced' : 'default'}")
+def aikenLegM4Common = { Test t ->
+    t.group = 'verification'
+    t.testClassesDirs = sourceSets.test.output.classesDirs
+    t.classpath = sourceSets.test.runtimeClasspath
+    t.useJUnitPlatform()
+    t.jvmArgs '--enable-native-access=ALL-UNNAMED'
+    t.maxHeapSize = '2g'
+    t.systemProperty 'joust.mapStore', 'memory'
+    t.systemProperty 'joust.aiken.leg.m4classes', aikenM4Classes.get().asFile.absolutePath
+    t.systemProperty 'joust.aiken.leg.records', aikenLegM4Records.get().asFile.absolutePath
+    t.systemProperty 'joust.aiken.m3work', project(':examples:dsl-aiken-m4').layout.buildDirectory.dir('aiken').get().asFile.absolutePath
+    if (project.hasProperty('joust.aiken.leg.dump')) t.systemProperty 'joust.aiken.leg.dump', project.property('joust.aiken.leg.dump').toString()
+    t.inputs.dir(aikenM4Classes).withPropertyName('aikenM4Classes').withPathSensitivity(PathSensitivity.RELATIVE)
+    fourWayInputs(t)
+    t.dependsOn ':examples:dsl-aiken-m4:classes'
+    t.dependsOn tasks.named('test').get().dependsOn
+    t.testLogging { showStandardStreams = true; events 'passed', 'failed', 'skipped' }
+    def records = new File(aikenM4Classes.get().asFile, 'META-INF/joust/onchain')
+    def required = joustAikenRequired
+    def traced = (project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false').toString()
+    t.systemProperty 'joust.aiken.traces', traced
+    t.systemProperty 'joust.aiken.leg.traces', traced
+    def name = t.name
+    t.onlyIf('examples:dsl-aiken-m4 built its Aiken validators') {
+        if (!records.isDirectory() && required) {
+            throw new GradleException("$name: examples:dsl-aiken-m4 built no Aiken validators ($records), and -Pjoust.aiken.required is set")
+        }
+        records.isDirectory()
+    }
+}
+def aikenLegM4NativeTest = tasks.register('aikenLegM4NativeTest', Test) {
+    description = 'Runs the M4 contracts\' tests on their Aiken builds natively and compares each evaluation with the JuLC run'
+    aikenLegM4Common(it)
+    filter { includeTestsMatching 'org.julclang.state.toolchain.AikenLegM4NativeTest' }
+    systemProperty 'joust.aiken.leg.native', 'true'
+    inputs.file(aikenLegM4Records.map { it.file('julc.jsonl') }).withPropertyName('julcRecords').optional()
+}
+def aikenLegM4Test = tasks.register('aikenLegM4Test', Test) {
+    description = 'Runs the M4 contracts\' four-way tests with the Aiken validator as a further leg (ADR-0026 M4b), then the native pass'
+    aikenLegM4Common(it)
+    filter {
+        includeTestsMatching 'org.julclang.state.toolchain.AikenLegM4FourWayTest'
+        includeTestsMatching 'org.julclang.state.toolchain.AikenToolchainM4ParityTest'
+    }
+    outputs.file(aikenLegM4Records.map { it.file('julc.jsonl') }).withPropertyName('julcRecords')
+    finalizedBy aikenLegM4NativeTest
+}
+aikenLegM4NativeTest.configure { mustRunAfter aikenLegM4Test }
+tasks.named('check') { dependsOn aikenLegM4Test }
 
 tasks.register('i1Dump', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
