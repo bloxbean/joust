@@ -117,6 +117,7 @@ class AikenMigrationEvaluationTest {
 
     /** D10: every generated conjunct of the four validators is killed by a vector above. */
     @AfterAll
+    @org.junit.jupiter.api.Timeout(value = AikenMutants.MUTATION_RUN_MINUTES, unit = java.util.concurrent.TimeUnit.MINUTES)
     static void noSurvivingMutant() throws Exception {
         // The migration arms: Adopt, the migrating destroy (and the spend's kind guard), and seedNotPrior in the create arm, by
         // its stable id (review r3 C20: its point is a forced local, ok__N, which a text match never selected).

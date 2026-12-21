@@ -22,9 +22,11 @@ name: Build
 #   aiken     julc-state-aiken's tests with the pinned Aiken compiler (ADR-0026 D10: no silent skip): installs
 #             @aiken-lang/aiken@1.1.23, prints the binary's SHA-256, runs the module's tests with
 #             -Pjoust.aiken.required=true and checks from the JUnit XML that every compiler-backed test ran.
-#   aiken-processor  julc-state-processor's tests with the pinned compiler required: AikenBuildModesParityTest, the M3
-#             evaluation suites with their mutation runs and the closing step, each checked method by method from the JUnit
-#             XML against its source (.github/ci/check-processor-aiken.py). Publishes `aiken-processor-test-results`.
+#   aiken-processor  julc-state-processor's tests with the pinned compiler required, in the shards of
+#             .github/ci/processor-aiken-shards.txt: AikenBuildModesParityTest, the M3 evaluation suites with their mutation
+#             runs and the closing step, each checked method by method from the JUnit XML against its source
+#             (.github/ci/check-processor-aiken.py). Each shard publishes `aiken-processor-test-results-<shard>`.
+#   aiken-processor-check  the union of those shards: every class ran exactly once, every validator closed once.
 #   fuzz-long the long fuzz campaigns, only when a workflow_dispatch gives fuzz_minutes (then nothing else runs).
 # bloxbean-snapshot.yml publishes only commits whose push run of this workflow passed: every job must pass.
 #
@@ -211,13 +213,20 @@ jobs:
             julc-state-toolchain/build/test-results/aikenLegTest/*.xml
           if-no-files-found: warn
 
-  # #244 r9: the processor suite with the compiler required, in its own job. Its M3 mutation runs (every mutant of each
-  # fixture on every recorded vector, ADR-0026 D10) and their closing step (AikenMutationClosingTest, which replays them
-  # on the vectors later suites record) took the aiken job past its 75 minutes on a hosted runner, which cancelled it.
+  # #244 r9: the processor suite with the compiler required, in its own jobs. Its M3 mutation runs (every mutant of each
+  # fixture on every recorded vector, ADR-0026 D10) and their closing step took the aiken job past its 75 minutes on a
+  # hosted runner, and the whole suite in one job past 150 minutes (r10): it runs in the shards of
+  # .github/ci/processor-aiken-shards.txt (each fixture with the classes that record vectors on its validators, the
+  # closing step in each), and aiken-processor-check checks that the shards together ran every class exactly once.
   aiken-processor:
     if: ${{ !inputs.fuzz_minutes }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        # The lines of .github/ci/processor-aiken-shards.txt, and rest (aiken-processor-check fails on a difference).
+        shard: [ m3-shared, keys-desk-purposes, rest ]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -245,27 +254,53 @@ jobs:
         run: .github/ci/install-aiken.sh
 
       # #230 review round 5 (D14): the processor suite with the compiler required, so that AikenBuildModesParityTest (the
-      # compiled default and traced builds on hand-built boundary contexts) cannot skip while CI is green; then the check
-      # that its report is there, non-empty, and nothing in it skipped or failed.
-      - name: Test julc-state-processor with the compiler required
-        run: ./gradlew --no-watch-fs :julc-state-processor:test -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" -Djoust.mapStore=memory --stacktrace
+      # compiled default and traced builds on hand-built boundary contexts) cannot skip while CI is green.
+      - name: Test julc-state-processor with the compiler required (shard ${{ matrix.shard }})
+        run: ./gradlew --no-watch-fs :julc-state-processor:test -PprocessorShard=${{ matrix.shard }} -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" -Djoust.mapStore=memory --stacktrace
 
-      # #244 r9, r10 C170: every compiler-backed suite ran in full. For AikenBuildModesParityTest, the nine M3 fixtures
-      # with mutation runs and their closing step, each test method the class's source declares (read here from its
-      # @Test methods) has exactly one testcase in the class's report, none skipped or failed and no other testcase; and
-      # the closing step closed all 12 validators. Its own tests run first (scripts/test/processor_aiken_check_test.py).
-      - name: Check that AikenBuildModesParityTest, the mutation fixtures and the closing step ran in full
+      # #244 r9, r10 C170: the shard's compiler-backed suites ran in full. For each required class the shard runs (among
+      # AikenBuildModesParityTest, the nine M3 fixtures with mutation runs, and the closing step in every shard), each test
+      # method the class's source declares (read here from its @Test methods) has exactly one testcase in the class's
+      # report, none skipped or failed and no other testcase. Its own tests run first.
+      - name: Check that the shard's compiler-backed suites ran in full
         run: |
           python3 scripts/test/processor_aiken_check_test.py
-          python3 .github/ci/check-processor-aiken.py
+          python3 .github/ci/check-processor-aiken.py --shard ${{ matrix.shard }}
 
       - name: Upload the test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: aiken-processor-test-results
+          name: aiken-processor-test-results-${{ matrix.shard }}
           path: julc-state-processor/build/test-results/test/*.xml
           if-no-files-found: warn
+
+  # #244 r10: the union of the aiken-processor shards: every shard reported; each required class ran in exactly one shard,
+  # method by method against its source; every test class of the module ran in exactly one shard; the closing step ran in
+  # full in every shard, and closed each of the 12 mutation-tested validators in exactly one.
+  aiken-processor-check:
+    if: ${{ !cancelled() && !inputs.fuzz_minutes }}
+    needs: aiken-processor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+
+      - name: Download the shards' test results
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: aiken-processor-test-results-*
+          path: ${{ runner.temp }}/shards
+
+      - name: Check the union of the shards
+        run: |
+          python3 scripts/test/processor_aiken_check_test.py
+          args=()
+          for d in "$RUNNER_TEMP"/shards/aiken-processor-test-results-*; do args+=("${d##*/aiken-processor-test-results-}=$d"); done
+          python3 .github/ci/check-processor-aiken.py --union "${args[@]}"
 
   build:
     if: ${{ !inputs.fuzz_minutes }}

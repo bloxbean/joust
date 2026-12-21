@@ -69,6 +69,7 @@ class AikenBatchEvaluationTest {
 
     /** D10: every generated conjunct of Pool's validator is killed by a vector here, but the listed equivalents. */
     @AfterAll
+    @org.junit.jupiter.api.Timeout(value = AikenMutants.MUTATION_RUN_MINUTES, unit = java.util.concurrent.TimeUnit.MINUTES)
     static void noSurvivingMutant() throws Exception {
         // Review r3 C20: per kind, by stable id: cancellation's signature and burn, and each clause's kind guard.
         AikenMutants.assertKilled(traced, "Pool", true, AikenMutants.vectors(aiken), java.util.Set.of(

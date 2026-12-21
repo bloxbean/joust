@@ -89,6 +89,7 @@ class AikenDeskEvaluationTest {
 
     /** D10: every generated conjunct of Desk's validator is killed by a vector here (equivalents listed with reasons). */
     @AfterAll
+    @org.junit.jupiter.api.Timeout(value = AikenMutants.MUTATION_RUN_MINUTES, unit = java.util.concurrent.TimeUnit.MINUTES)
     static void noSurvivingMutant() throws Exception {
         // Equivalents (pr-notes): Start's invariant (a contract property: start always makes one page; the invariant kind is
         // killed alone in Add, Tear and Pass); Start's underInstance (objects.shared_state, computed before the conjunction,

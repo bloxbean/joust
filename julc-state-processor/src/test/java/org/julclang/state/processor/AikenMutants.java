@@ -56,9 +56,36 @@ final class AikenMutants {
         return n != null ? n : "program@" + System.identityHashCode(aiken);
     }
 
+    /**
+     * #244 r10: the test classes that recorded vectors of each validator (the outermost test class on the recording
+     * thread's stack). A validator's recorders must run in the test JVM of its mutation runs: CI shards the processor
+     * suite (.github/ci/processor-aiken-shards.txt), and the closing step fails on a mutation-tested validator with
+     * vectors and no mutation run in its JVM.
+     */
+    private static final Map<String, TreeSet<String>> RECORDERS = new java.util.HashMap<>();
+
+    /**
+     * The validators the M3 fixtures mutation-test (their fixtures' {@code @AfterAll}): wherever vectors of one are
+     * recorded, its mutation runs must run in the same JVM (#244 r10, the processor shards).
+     */
+    static final Set<String> MUTATED = Set.of("Bank", "Desk", "Drifter", "Elder", "Guild", "Heir", "Keys", "Pool", "Registry",
+            "Rewarder", "Settler", "Staked").stream().map(n -> "t.aiken." + n + "Validator").collect(java.util.stream.Collectors.toSet());
+
+    static String recorder() {
+        String pkg = AikenMutants.class.getPackageName();
+        return StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).walk(s -> s
+                .map(StackWalker.StackFrame::getDeclaringClass)
+                .filter(c -> c.getPackageName().equals(pkg) && c.getSimpleName().endsWith("Test"))
+                .map(Class::getSimpleName)
+                .reduce((inner, outer) -> outer))
+                .orElse("(a thread without a test class on its stack)");
+    }
+
     private static void add(Program aiken, Vector v) {
         String key = key(aiken);
+        String by = recorder();
         synchronized (VECTORS) {
+            RECORDERS.computeIfAbsent(key, k -> new TreeSet<>()).add(by);
             boolean fresh = VECTORS.computeIfAbsent(key, k -> new java.util.LinkedHashSet<>()).add(v);
             // #244 r6 C70: once the closing step has run, a new vector of a mutation-tested validator could never be
             // consumed: the test recording it fails.
@@ -152,6 +179,16 @@ final class AikenMutants {
         throw new AssertionError(contract + ": the fixture's @BeforeAll built no validator (its failure is reported with the class);"
                 + " the mutation assertions cannot run");
     }
+
+    /**
+     * #244 r10: the timeout of each fixture's mutation runs ({@code noSurvivingMutant}, an {@code @AfterAll}), in minutes,
+     * in place of the module's 10-minute default (build.gradle). Measured at ef5baceb on CI's ubuntu-24.04 runner (4
+     * cores), the whole suite in one JVM: Batch 7.9, Desk 6.4, Owned 5.3, Purposes 4.5, PurposeGovernors 3.3 minutes, and
+     * Guild, Keyed, Keys and Migration past the 10 minutes. On 16 cores the same classes take 0.6 to 2.3 minutes, and CI
+     * took 5 to 11 times as long, so the slowest (Keyed, 2.3 minutes here) needs about 25 minutes there: 45 leaves room
+     * for a loaded runner. A timeout fails the class; it never skips.
+     */
+    static final long MUTATION_RUN_MINUTES = 45;
 
     /** The validators whose closing step has run. */
     private static final java.util.Set<String> CLOSED = new java.util.HashSet<>();
@@ -301,6 +338,18 @@ final class AikenMutants {
         }
     }
 
+    /** Of {@code unowned} (validators with vectors and no mutation run in this JVM), the mutation-tested ones (#244 r10). */
+    static List<String> strays(java.util.Collection<String> unowned) {
+        return unowned.stream().filter(MUTATED::contains).sorted().toList();
+    }
+
+    /** The test classes that recorded vectors of {@code validator} (sorted). */
+    static List<String> recorders(String validator) {
+        synchronized (VECTORS) {
+            return List.copyOf(RECORDERS.getOrDefault(validator, new TreeSet<>()));
+        }
+    }
+
     static List<String> unowned() {
         synchronized (VECTORS) {
             var s = new TreeSet<>(VECTORS.keySet());
@@ -321,6 +370,7 @@ final class AikenMutants {
             ALONE.remove(validator);
             REST.remove(validator);
             CLOSED.remove(validator);
+            RECORDERS.remove(validator);
         }
     }
 
