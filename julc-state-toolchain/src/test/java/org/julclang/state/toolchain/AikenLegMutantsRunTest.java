@@ -1,0 +1,104 @@
+package org.julclang.state.toolchain;
+
+import org.julclang.state.examples.dsl.CounterV2;
+import org.julclang.state.examples.dsl.CounterV2Client;
+import org.julclang.state.examples.dsl.CounterV2Validator;
+import org.julclang.state.testkit.StateHarness;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigInteger;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass;
+
+/**
+ * #234 r16 C202, C203 (on M2): a four-way mutant run ({@link AikenLegMutants#run}) explains a test's failure only by
+ * explicit attribution (the harness's verdict assertion, unwrapped, naming an evaluation whose verdicts differed in the
+ * run), and counts aborted containers as failures.
+ */
+class AikenLegMutantsRunTest {
+
+    @BeforeAll
+    static void crypto() {
+        org.julclang.stdlib.Builtins.setCryptoProvider(new org.julclang.state.runtime.CclCryptoProvider());
+    }
+
+    /** A real verdict assertion: CounterV2's valid increment, asserted rejected. */
+    static StateHarness.VerdictAssertion aVerdictAssertion() {
+        byte[] admin = StateHarness.fill(28, 0xAD);
+        @SuppressWarnings("unchecked")
+        var h = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(CounterV2Client.SPEC, new CounterV2.Config(StateHarness.fill(28, 0x7E)));
+        var s = new CounterV2.State(admin, BigInteger.valueOf(41), BigInteger.ONE);
+        var live = h.live(s, BigInteger.valueOf(10_000_000));
+        var tx = h.act(live, new CounterV2Validator.Increment(), new CounterV2.State(admin, BigInteger.valueOf(42), BigInteger.ONE), null, null);
+        return assertThrows(StateHarness.VerdictAssertion.class, () -> h.assertRejected(tx, "a valid increment"));
+    }
+
+    /** Armed only by the regressions below (unarmed it passes). */
+    static class Throws {
+        static volatile Supplier<Throwable> armed;
+
+        @Test
+        void fails() throws Throwable {
+            var t = armed;
+            if (t != null) throw t.get();
+        }
+    }
+
+    /** Armed only by the regressions below (unarmed it passes, and so does its cleanup). */
+    static class CleanupAborts {
+        static volatile boolean armed;
+
+        @Test
+        void passes() {
+        }
+
+        @AfterAll
+        static void cleanup() {
+            Assumptions.assumeTrue(!armed, "the cleanup aborts");
+        }
+    }
+
+    @Test
+    void onlyAnUnwrappedVerdictAssertion_namingARecordedDifference_isExplained() {
+        var va = aVerdictAssertion();
+        var mutant = new AikenLeg.Mutant(Map.of());
+        for (long id : va.observations()) mutant.disagreements().add(id);
+        var cases = new LinkedHashMap<String, Supplier<Throwable>>();
+        cases.put("a verdict assertion naming another evaluation", AikenLegMutantsRunTest::aVerdictAssertion);
+        cases.put("an unrelated IllegalStateException", () -> new IllegalStateException("unrelated"));
+        cases.put("an unrelated AssertionError", () -> new AssertionError("unrelated"));
+        cases.put("a wrapped StackOverflowError", () -> new org.opentest4j.AssertionFailedError("wrapped", new StackOverflowError()));
+        cases.put("the verdict assertion wrapped", () -> new RuntimeException(va));
+        try {
+            Throws.armed = () -> va;
+            assertEquals(List.of(), AikenLegMutants.run(List.of(selectClass(Throws.class)), mutant, null), "explained");
+            for (var c : cases.entrySet()) {
+                Throws.armed = c.getValue();
+                var failures = AikenLegMutants.run(List.of(selectClass(Throws.class)), mutant, null);
+                assertEquals(1, failures.size(), c.getKey() + ": " + failures);
+            }
+        } finally {
+            Throws.armed = null;
+        }
+    }
+
+    @Test
+    void aCleanupThatAborts_isAFailureOfTheRun() {
+        CleanupAborts.armed = true;
+        try {
+            var failures = AikenLegMutants.run(List.of(selectClass(CleanupAborts.class)), new AikenLeg.Mutant(Map.of()), null);
+            assertTrue(failures.stream().anyMatch(f -> f.startsWith("containers: aborted")), failures.toString());
+            assertFalse(AikenLegMutants.evidence(new AikenLeg.Mutant(Map.of()), failures));
+        } finally {
+            CleanupAborts.armed = false;
+        }
+    }
+}

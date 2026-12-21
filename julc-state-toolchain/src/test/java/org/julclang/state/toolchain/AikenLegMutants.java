@@ -219,6 +219,18 @@ public final class AikenLegMutants {
         return !mutant.uncompared() && failures.isEmpty();
     }
 
+    /**
+     * Whether {@code x} is a verdict assertion attributable to a recorded verdict difference (#234 r16 C202, on M2): exactly
+     * a {@link org.julclang.state.testkit.StateHarness.VerdictAssertion}, unwrapped (no cause, nothing suppressed), naming
+     * an evaluation {@code disagreed} accepts.
+     */
+    static boolean attributed(Throwable x, java.util.function.LongPredicate disagreed) {
+        if (x == null || x.getClass() != org.julclang.state.testkit.StateHarness.VerdictAssertion.class) return false;
+        if (x.getCause() != null || x.getSuppressed().length > 0) return false;
+        for (long id : ((org.julclang.state.testkit.StateHarness.VerdictAssertion) x).observations()) if (disagreed.test(id)) return true;
+        return false;
+    }
+
     /** A throwable's description, best-effort: never its toString; a constant when describing it fails (#234 r15 C196). */
     static String describe(Throwable e) {
         try {
@@ -244,13 +256,12 @@ public final class AikenLegMutants {
         // #245 C90: every test that does not finish successfully (failed, aborted, skipped), each recorded.
         var notPassed = java.util.Collections.synchronizedList(new ArrayList<String>());
         var finished = ConcurrentHashMap.<String>newKeySet();
+        var failedCount = new java.util.concurrent.atomic.AtomicLong();
+        var explainedCount = new java.util.concurrent.atomic.AtomicLong();
         TestExecutionListener record = new TestExecutionListener() {
-            int before;
-
             @Override
             public void executionStarted(TestIdentifier t) {
                 if (t.isTest()) AikenLeg.ATTACHED.set(new HashSet<>());
-                if (t.isTest()) before = mutant.mismatches().size();
             }
 
             @Override
@@ -263,12 +274,15 @@ public final class AikenLegMutants {
                 if (result.getStatus() == TestExecutionResult.Status.ABORTED) {
                     notPassed.add(t.getDisplayName() + ": aborted (" + result.getThrowable().map(AikenLegMutants::describe).orElse("") + ")");
                 }
-                // A failure is the run's unless this test recorded a verdict difference of its own before it (#245 C90); a
-                // VirtualMachineError (a stack overflow, out of memory) never is explained by one: the run did not complete
-                // (#234 r14, r15). Described best-effort (never the throwable's toString).
-                boolean vm = result.getThrowable().filter(x -> x instanceof VirtualMachineError).isPresent();
-                if (result.getStatus() == TestExecutionResult.Status.FAILED && (vm || !(t.isTest() && mutant.mismatches().size() > before))) {
-                    notPassed.add(t.getDisplayName() + ": " + result.getThrowable().map(AikenLegMutants::describe).orElse("failed"));
+                // #245 C90, #234 r16 C202 (on M2): a failure is the run's unless explicitly attributed: the test's own
+                // throwable is exactly the harness's verdict assertion (StateHarness.VerdictAssertion), unwrapped, naming an
+                // evaluation whose verdicts differed in this run (AikenLeg.Mutant#disagreements). Anything else (another
+                // assertion or exception, a wrapped or chained VirtualMachineError) breaks the run. Counted first, described
+                // best-effort (never the throwable's toString).
+                if (result.getStatus() == TestExecutionResult.Status.FAILED) {
+                    boolean isExplained = t.isTest() && result.getThrowable().filter(x -> attributed(x, mutant.disagreements()::contains)).isPresent();
+                    (isExplained ? explainedCount : failedCount).incrementAndGet();
+                    if (!isExplained) notPassed.add(t.getDisplayName() + ": " + result.getThrowable().map(AikenLegMutants::describe).orElse("failed"));
                 }
                 if (!t.isTest()) return;
                 finished.add(t.getUniqueId());
@@ -287,6 +301,17 @@ public final class AikenLegMutants {
         }
         if (byContract != null) byContract.putAll(seen);
         var failures = new ArrayList<String>(notPassed);
+        var s = summary.getSummary();
+        // #234 r16 C203 (on M2): an aborted, skipped or unfinished container (a class cleanup that aborts after its tests
+        // finished) is a failure of a mutant's run too (the baseline drops skipped and aborted entries, as for tests: they are
+        // no contract's scenarios there). And every failure the summary reports must have been counted (fail-closed).
+        if (s.getContainersAbortedCount() > 0) failures.add("containers: aborted (" + s.getContainersAbortedCount() + ")");
+        if (s.getContainersSkippedCount() > 0) failures.add("containers: skipped (" + s.getContainersSkippedCount() + ")");
+        long containersUnfinished = s.getContainersFoundCount() - s.getContainersSucceededCount() - s.getContainersFailedCount()
+                - s.getContainersAbortedCount() - s.getContainersSkippedCount();
+        if (containersUnfinished > 0) failures.add(containersUnfinished + " container(s) found but never finished");
+        long reported = s.getTestsFailedCount() + s.getContainersFailedCount(), counted = failedCount.get() + explainedCount.get();
+        if (reported != counted) failures.add((reported - counted) + " failure(s) not counted (" + reported + " reported, " + counted + " counted)");
         // A selected test (a unique id from the baseline) that never ran to its end: discovery lost it, or a container failed.
         for (DiscoverySelector sel : selectors) {
             if (sel instanceof org.junit.platform.engine.discovery.UniqueIdSelector u && !finished.contains(u.getUniqueId().toString())) {

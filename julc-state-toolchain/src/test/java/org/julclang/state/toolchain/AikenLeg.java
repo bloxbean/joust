@@ -131,7 +131,7 @@ final class AikenLeg {
                   java.util.function.Predicate<String> skip, List<String> traces, Set<String> rawDone, Map<String, String> allBut,
                   Map<String, String> confirmed, Set<String> sameKeys, List<Runnable> rawPending,
                   org.julclang.state.testkit.Untranslated untranslated, List<String> translationErrors, List<String> observerErrors,
-                  java.util.concurrent.atomic.AtomicLong started, java.util.concurrent.atomic.AtomicLong completed) {
+                  java.util.concurrent.atomic.AtomicLong started, java.util.concurrent.atomic.AtomicLong completed, Set<Long> disagreements) {
         Mutant(Map<String, String> scripts) {
             this(scripts, null);
         }
@@ -153,7 +153,7 @@ final class AikenLeg {
                     ConcurrentHashMap.newKeySet(), java.util.Collections.synchronizedList(new ArrayList<>()),
                     new org.julclang.state.testkit.Untranslated(), java.util.Collections.synchronizedList(new ArrayList<>()),
                     java.util.Collections.synchronizedList(new ArrayList<>()), new java.util.concurrent.atomic.AtomicLong(),
-                    new java.util.concurrent.atomic.AtomicLong());
+                    new java.util.concurrent.atomic.AtomicLong(), ConcurrentHashMap.newKeySet());
         }
 
         /**
@@ -345,18 +345,8 @@ final class AikenLeg {
     }
 
     /** A raw edit's full identity: the arm, the edit (index and name) and the whole JuLC context it edits (D43: no hash). */
-    record RawKey(String arm, int index, String edit, PlutusData context) {}
-
-    /**
-     * #234 r15 C199 (on M2): the deepest context the raw cache keys by its whole value (the key's hashing and equality walk
-     * it recursively); a deeper one is evaluated in every run, never cached ({@link #rawKey} gives null). A cached key is
-     * the whole context compared exactly, so distinct transactions never share a result.
-     */
-    static final int RAW_KEY_DEPTH = 1_000;
-
-    static RawKey rawKey(String arm, int index, String edit, PlutusData context) {
-        return ScriptContexts.depth(context, RAW_KEY_DEPTH) > RAW_KEY_DEPTH ? null : new RawKey(arm, index, edit, context);
-    }
+    /** Keyed by the context's exact byte encoding ({@link org.julclang.state.testkit.DataKey}, #234 r16 C204: stack-safe by construction). */
+    record RawKey(String arm, int index, String edit, org.julclang.state.testkit.DataKey context) {}
 
     private static final Map<RawKey, RawBase> RAW_BASELINE = new ConcurrentHashMap<>();
     private static final Set<RawKey> RAW_RECHECKED = ConcurrentHashMap.newKeySet();
@@ -366,7 +356,6 @@ final class AikenLeg {
      * evaluated again from cold; a difference fails the run (a warm cache must give what a cold one gives).
      */
     static RawBase rawBase(RawKey key, java.util.function.Supplier<EvalResult> j, java.util.function.Supplier<EvalResult> a, boolean recheck) {
-        if (key == null) return RawBase.of(j.get(), a.get());   // a context too deep to key (C199): evaluated, never cached
         boolean[] fresh = {false};
         RawBase base = RAW_BASELINE.computeIfAbsent(key, k -> {
             fresh[0] = true;
@@ -444,6 +433,7 @@ final class AikenLeg {
         var rename = RawContexts.renaming(julcPolicy, aiken.policy());
         var renameBuilt = RawContexts.renaming(julcPolicy, built.policy());
         var variants = RawContexts.variants(julcContext);
+        var contextKey = org.julclang.state.testkit.DataKey.of(julcContext);   // once: the context every edit of the arm edits
         for (int i = 0; i < variants.size(); i++) {
             RawContexts.Variant v = variants.get(i);
             PlutusData jc, ac;
@@ -453,7 +443,7 @@ final class AikenLeg {
             } catch (RuntimeException e) {
                 throw new IllegalStateException(arm + ": raw edit " + v.list() + " / " + v.name() + " failed", e);
             }
-            RawKey bk = rawKey(arm, i, v.list() + ": " + v.name(), julcContext);
+            RawKey bk = new RawKey(arm, i, v.list() + ": " + v.name(), contextKey);
             if (mutant != null) {
                 RawContexts.Variant vv = v;
                 PlutusData jcc = jc;
@@ -709,6 +699,8 @@ final class AikenLeg {
                         e[0]++;
                     }
                     if (a.isSuccess() != j.isSuccess()) {
+                        // #234 r16 C202: the harness's id of this evaluation, the only one a verdict assertion may be explained by.
+                        mutant.disagreements().add(StateHarness.observation());
                         mutant.mismatches().add(contract + " " + key + ": Aiken " + (a.isSuccess() ? "accepts" : "refuses") + ", JuLC "
                                 + (j.isSuccess() ? "accepts" : "refuses"));
                         if (a.isSuccess() && !mutant.allBut().isEmpty() && mutant.scripts().containsKey(contract)) {
