@@ -112,6 +112,43 @@ public final class RawCoverage {
         return problems;
     }
 
+    // #245 r2 C97: the nested redeemer lists rule 8 edits (RawContexts' "redeemer values"), by the redeemer they are in.
+    private final int[] approvals = new int[2], claims = new int[2];   // {edits, malformed elements inserted after the first}
+
+    /**
+     * One "redeemer values" edit of a nested list in an Approvals redeemer ({@code approvals}) or an output registry's
+     * claims ({@code claims}); {@code malformedAfter}: a malformed element inserted after the list's first element (after
+     * the element a validator matches first).
+     */
+    public synchronized void nested(String category, boolean malformedAfter) {
+        int[] n = switch (category) {
+            case "approvals" -> approvals;
+            case "claims" -> claims;
+            default -> throw new IllegalArgumentException("no nested category " + category);
+        };
+        n[0]++;
+        if (malformedAfter) n[1]++;
+    }
+
+    /**
+     * The nested-list gate (where it applies: the M2 contracts' four-way leg, whose arms take approvals and claims): approval
+     * and registry-claim edits each, and malformed elements after the first of each, counted separately.
+     */
+    public synchronized List<String> nestedProblems() {
+        var problems = new ArrayList<String>();
+        if (approvals[0] == 0) problems.add("rule 8: no edited element of an Approvals redeemer's list");
+        if (approvals[1] == 0) problems.add("rule 8: no malformed element after the first of an Approvals redeemer's list");
+        if (claims[0] == 0) problems.add("rule 8: no edited element of an output registry's claim lists");
+        if (claims[1] == 0) problems.add("rule 8: no malformed element after the first of an output registry's claim list");
+        return problems;
+    }
+
+    /** The nested-list line: {@code <prefix> raw nested: approvals A edits (M malformed after the first), claims ...}. */
+    public synchronized String nestedReport(String prefix) {
+        return prefix + " raw nested: approvals " + approvals[0] + " edits (" + approvals[1] + " malformed after the first), claims "
+                + claims[0] + " edits (" + claims[1] + " malformed after the first)";
+    }
+
     /** The report lines ({@code prefix}, e.g. {@code [aiken parity]}): the coverage line, then edits per arm kind and list. */
     public synchronized void report(String prefix, Consumer<String> out) {
         var known = new TreeSet<String>();

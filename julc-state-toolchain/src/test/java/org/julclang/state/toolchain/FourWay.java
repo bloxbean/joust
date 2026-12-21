@@ -630,7 +630,7 @@ final class FourWay {
      * refused by a check of the transaction, untraced or named) is counted apart ({@link #JVM_KEY_BEFORE}) and listed.
      */
     void jvmKeyParity(String key, List<String> aiken, List<List<String>> traces, String what) {
-        StateHarness.Verdict v = lastVerdict;
+        StateHarness.Verdict v = lastVerdict;   // this call's own (validator clears it first, C95), null when none ran
         if (v == null || v.accepted()) return;
         var julc = new ArrayList<String>();
         for (var e : v.results().entrySet()) if (!e.getValue().isSuccess()) julc.addAll(e.getValue().traces());
@@ -646,6 +646,9 @@ final class FourWay {
                 assertEquals(traces.get(k + 1), traces.get(k), "I8, refused before the require \"" + key + "\": Aiken's traces against JuLC's: " + what);
             }
             boolean ledger = v.results().containsKey("LEDGER");
+            // #245 r2 V507: gated against AikenLegFourWayTest.EXPECTED_BEFORE_REQUIRE by this identity.
+            JVM_KEY_BEFORE_IDS.add(name + ": " + key + " [" + (ledger ? "ledger" : traces == null || traces.isEmpty()
+                    ? "untraced, no Aiken leg" : "untraced, both validators") + "]");
             JVM_KEY_BEFORE.add(name + ": " + key + " (" + (ledger ? "the ledger refuses it, no script runs" : "the JuLC validator refuses it untraced, "
                     + (traces == null || traces.isEmpty() ? "no Aiken leg" : traces.size() / 2 + " Aiken evaluations with the same traces")) + "; " + failing(v) + ")");
             if (Boolean.getBoolean("joust.failedTerm")) System.out.println("[I8 before] " + name + ": " + key + "\n" + v);
@@ -687,6 +690,8 @@ final class FourWay {
 
     /** Calls refused by a require on the JVM whose transaction both validators refuse before any require (listed). */
     static final java.util.Set<String> JVM_KEY_BEFORE = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** {@link #JVM_KEY_BEFORE}'s calls by contract, key and how they were refused (#245 r2 V507: gated, not only listed). */
+    static final java.util.Set<String> JVM_KEY_BEFORE_IDS = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     void keyedParity(String method, String cls, StateHarness.Verdict v, String what) {
         if (keyedType(method) == null || v == null) return;
@@ -1046,7 +1051,10 @@ final class FourWay {
             return switch (v) {
                 case BigInteger i -> i;
                 case Boolean x -> x;
-                case Bytes x -> x.bytes();
+                case Bytes x -> {
+                    if (harness != null && java.util.Arrays.equals(x.bytes(), harness.policy())) AikenLeg.typedOwnBytes(x.bytes());
+                    yield x.bytes();
+                }
                 case Opt o -> o.present() ? Optional.of(java(o.value(), c)) : Optional.empty();
                 case List<?> l -> {
                     if (l.isEmpty()) yield JulcList.empty();
@@ -1116,7 +1124,11 @@ final class FourWay {
         return switch (v) {
             case BigInteger i -> org.julclang.core.PlutusData.integer(i);
             case Boolean x -> org.julclang.core.PlutusData.constr(x ? 1 : 0);
-            case Bytes x -> org.julclang.core.PlutusData.bytes(x.bytes());
+            case Bytes x -> {
+                // #245 r2 C101: a value the test built from this contract's own hash is a typed own-script reference.
+                if (harness != null && java.util.Arrays.equals(x.bytes(), harness.policy())) AikenLeg.typedOwnBytes(x.bytes());
+                yield org.julclang.core.PlutusData.bytes(x.bytes());
+            }
             case Opt o -> o.present() ? org.julclang.core.PlutusData.constr(0, raw(o.value())) : org.julclang.core.PlutusData.constr(1);
             case List<?> l -> new org.julclang.core.PlutusData.ListData(l.stream().map(this::raw).toList());
             case MapV m -> {
@@ -1140,7 +1152,10 @@ final class FourWay {
                 }
                 yield new org.julclang.core.PlutusData.MapData(ps);
             }
-            case CredV x -> org.julclang.core.PlutusData.constr(x.script() ? 1 : 0, org.julclang.core.PlutusData.bytes(x.hash().bytes()));
+            case CredV x -> {
+                AikenLeg.typedCredential(x);
+                yield org.julclang.core.PlutusData.constr(x.script() ? 1 : 0, org.julclang.core.PlutusData.bytes(x.hash().bytes()));
+            }
             case AddrV x -> org.julclang.core.PlutusData.constr(0, raw(x.payment()), x.stake().present()
                     ? org.julclang.core.PlutusData.constr(0, x.stake().value() instanceof StakeHash h ? org.julclang.core.PlutusData.constr(0, raw(h.credential()))
                     : org.julclang.core.PlutusData.constr(1, org.julclang.core.PlutusData.integer(((StakePtr) x.stake().value()).slot()),
@@ -1173,6 +1188,7 @@ final class FourWay {
     }
 
     static Credential credential(CredV c) {
+        AikenLeg.typedCredential(c);
         return c.script() ? new Credential.ScriptCredential(new ScriptHash(c.hash().bytes())) : new Credential.PubKeyCredential(new PubKeyHash(c.hash().bytes()));
     }
 
@@ -1676,6 +1692,9 @@ final class FourWay {
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     Boolean validator(String method, Rec state, List<Object> args, Tx t, byte[] signer, Rec candidate) throws Exception {
+        // #245 r2 C95: a verdict is this invocation's or none: every path that evaluates sets it, every other leaves null, so
+        // I8's parity (jvmKeyParity, in its finally) never compares a JVM refusal with an earlier call's verdict.
+        lastVerdict = null;
         String kind = kindOf(method);
         // The transition's outcome builds the transaction; a broken modifier leaves it honest, for the validator to refuse.
         // The transition's outcome as the generated Java's values: the interpreter's, or (three legs, M4b: a Java library
@@ -3076,12 +3095,24 @@ final class FourWay {
             if (keyed) AikenLeg.REFUSALS.set(new ArrayList<>());
             if (keyed) AikenLeg.REFUSAL_TRACES.set(new ArrayList<>());
             Boolean accepted;
+            Throwable primary = null;
             try {
                 accepted = validator(method, state, args, t, signer, candidate);
+            } catch (Exception | Error x) {
+                primary = x;
+                throw x;
             } finally {
-                if (keyed) jvmKeyParity(requireKey, AikenLeg.REFUSALS.get(), AikenLeg.REFUSAL_TRACES.get(), what);
-                AikenLeg.REFUSALS.remove();
-                AikenLeg.REFUSAL_TRACES.remove();
+                // #245 r2 V507: a parity failure after the validator threw never replaces that exception (it is kept as
+                // suppressed); after a normal return it is the call's failure.
+                try {
+                    if (keyed) jvmKeyParity(requireKey, AikenLeg.REFUSALS.get(), AikenLeg.REFUSAL_TRACES.get(), what);
+                } catch (RuntimeException | Error parity) {
+                    if (primary == null) throw parity;
+                    primary.addSuppressed(parity);
+                } finally {
+                    AikenLeg.REFUSALS.remove();
+                    AikenLeg.REFUSAL_TRACES.remove();
+                }
             }
             if (transactionLevel) {
                 assertEquals(Boolean.FALSE, accepted, "a transaction-level failure: the validator (or the ledger) refuses " + what + " " + lastVerdict);

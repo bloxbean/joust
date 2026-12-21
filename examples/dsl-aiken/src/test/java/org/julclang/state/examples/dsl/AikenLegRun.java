@@ -81,6 +81,8 @@ final class AikenLegRun {
                 r.path("confirmed").fields().forEachRemaining(e -> confirmed.put(e.getKey(), e.getValue().asText()));
                 var sameKeys = new java.util.TreeSet<String>();
                 r.path("sameKeys").forEach(x -> sameKeys.add(x.asText()));
+                // #245 r2: the verdict differences behind a kill on the four-way tests (test and named vector), for the report.
+                r.path("verdictDetail").forEach(x -> System.out.println("[aiken mutants]   leg verdict: " + r.get("id").asText() + ": " + x.asText()));
                 results.put(r.get("id").asText(), new Object[]{r.get("by").isNull() ? null : r.get("by").asText(), b,
                         r.path("trace").isTextual() ? r.get("trace").asText() : null,
                         r.path("traceDetail").isTextual() ? r.get("traceDetail").asText() : null, confirmed, sameKeys});

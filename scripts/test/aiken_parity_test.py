@@ -29,7 +29,13 @@ def raw(who):
             ' alone in a D12 refuse-more class; 0 problems\n'
             + ''.join(f'[aiken {who}]   raw list {l}: 100 edits, 99 equal, 0 accepted by Aiken alone, 1 refused by Aiken alone\n' for l in LISTS)
             + f'[aiken {who}] raw coverage: 40 expected arms of 7 contracts (from their descriptions), 40 covered, 0 missing\n'
-            + ''.join(f'[aiken {who}]   raw arm kind {k} list {l}: 50 edits\n' for k in ('MINT', 'SPEND') for l in LISTS))
+            + ''.join(f'[aiken {who}]   raw arm kind {k} list {l}: 50 edits\n' for k in ('MINT', 'SPEND') for l in LISTS)
+            + (NESTED if who == 'leg' else ''))
+
+
+# #245 r2 C97: the leg's nested redeemer lists.
+NESTED = ('[aiken leg]   raw list redeemer values: 40 edits, 40 equal, 0 accepted by Aiken alone, 0 refused by Aiken alone\n'
+          '[aiken leg] raw nested: approvals 12 edits (3 malformed after the first), claims 20 edits (4 malformed after the first)\n')
 
 
 RULE9 = '[aiken parity] rule 9: 49 reader sites, 49 allow-list entries, 0 problems\n'
@@ -289,6 +295,18 @@ class LegTest(unittest.TestCase):
         self.assertTrue(any('RAW' in p or 'problems' in p for p in self.leg(out=self.OUT + '[aiken leg]   RAW PROBLEM: Coins mint#1 [inputs: x]\n')))
         self.assertTrue(any('accepted by the Aiken' in p for p in self.leg(out=self.OUT.replace('0 accepted by the Aiken', '1 accepted by the Aiken'))))
 
+
+    def test_theNestedRedeemerLists_areGatedOnTheLeg(self):
+        # #245 r2 C97: redeemer values, approvals and registry claims, each with a malformed element after the first.
+        values = '[aiken leg]   raw list redeemer values: 40 edits'
+        nested = '[aiken leg] raw nested: approvals 12 edits (3 malformed after the first), claims 20 edits (4 malformed after the first)'
+        self.assertEqual([], self.leg())
+        self.assertTrue(any('redeemer values' in p for p in self.leg(out=self.OUT.replace(values, values.replace('40 edits', '0 edits')))))
+        self.assertTrue(any('nested-list line' in p for p in self.leg(out=self.OUT.replace(nested, ''))))
+        self.assertTrue(any('approvals' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('approvals 12', 'approvals 0')))))
+        self.assertTrue(any('approvals' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('(3 malformed', '(0 malformed')))))
+        self.assertTrue(any('claims' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('claims 20', 'claims 0')))))
+        self.assertTrue(any('claims' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('(4 malformed', '(0 malformed')))))
 
     def test_theToolchainParity_isRequired(self):
         self.assertTrue(any('AikenToolchainParityTest did not run' in p for p in self.leg(parity=None)))

@@ -74,6 +74,9 @@ RAW_COVERAGE = re.compile(r'\[aiken (parity|leg)\] raw coverage: (\d+) expected 
                           r' (\d+) covered, (\d+) missing')
 RAW_KIND = re.compile(r'\[aiken (parity|leg)\]\s+raw arm kind ([A-Z]+) list ([a-z ]+): (\d+) edits')
 RAW_KINDS = ('MINT', 'SPEND')
+# #245 r2 C97: the leg's nested redeemer lists (approvals and registry claims), each with malformed elements after the first.
+RAW_NESTED = re.compile(r'\[aiken leg\] raw nested: approvals (\d+) edits \((\d+) malformed after the first\), claims (\d+) edits'
+                        r' \((\d+) malformed after the first\)')
 RAW_COVERAGE_PROBLEM = re.compile(r'\[aiken (parity|leg)\]\s+RAW COVERAGE: (.*)')
 RULE9 = re.compile(r'\[aiken parity\] rule 9: (\d+) reader sites, (\d+) allow-list entries, (\d+) problems')
 LEG_ROW = re.compile(r'\[aiken leg\]\s+(\w+): (\d+) contexts, each on both validators \((\d+) accepted, (\d+) refused;[^)]*\), mismatches (\d+)')
@@ -113,6 +116,19 @@ def check_raw(out, who):
     unreached = [l for l in RAW_LISTS if lists.get(l, 0) == 0]
     if unreached:
         problems.append(f"rule 8: no edited context for {unreached}")
+    if who == 'leg':
+        # #245 r2 C97: the M2 arms' nested redeemer lists, approvals and registry claims counted apart.
+        if lists.get('redeemer values', 0) == 0:
+            problems.append("rule 8: no edited context for ['redeemer values']")
+        nested = RAW_NESTED.search(out)
+        if not nested:
+            problems.append("rule 8: the nested-list line is missing ([aiken leg] raw nested:)")
+        else:
+            approvals, approvals_after, claims, claims_after = (int(nested.group(i)) for i in range(1, 5))
+            if approvals == 0 or approvals_after == 0:
+                problems.append(f"rule 8: approvals {approvals} edits, {approvals_after} malformed after the first")
+            if claims == 0 or claims_after == 0:
+                problems.append(f"rule 8: registry claims {claims} edits, {claims_after} malformed after the first")
     cov = next((x for x in RAW_COVERAGE.finditer(out) if x.group(1) == who), None)
     if not cov:
         problems.append(f"rule 8: the coverage line is missing ([aiken {who}] raw coverage:)")

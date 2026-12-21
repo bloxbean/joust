@@ -96,7 +96,7 @@ public final class AikenLegMutants {
             // The baseline: each test's contracts, and no disagreement.
             var byContract = new TreeMap<String, Set<String>>();
             var baseline = new AikenLeg.Mutant(Map.of());
-            var failures = run(AikenLegFourWayTest.CLASSES.stream().map(DiscoverySelectors::selectClass).map(s -> (DiscoverySelector) s).toList(),
+            var failures = runStructured(AikenLegFourWayTest.CLASSES.stream().map(DiscoverySelectors::selectClass).map(s -> (DiscoverySelector) s).toList(),
                     baseline, byContract);
             ObjectNode b = JSON.createObjectNode().put("id", "#baseline");
             var tests = b.putObject("tests");
@@ -104,9 +104,10 @@ public final class AikenLegMutants {
             var evaluated = b.putObject("evaluated");
             baseline.evaluated().forEach((c, n) -> evaluated.put(c, n[0]));
             var broken = b.putArray("broken");
-            // A test skipped or aborted in the baseline is no contract's scenario (only the passing ones are recorded), so
-            // it breaks nothing here; in a mutant's run every selected test must pass (C90).
-            failures.stream().filter(f -> !f.contains(": skipped (") && !f.contains(": aborted (")).forEach(broken::add);
+            // #245 r2 C100: the baseline is complete or the run is broken: every test that does not pass (failed, aborted,
+            // skipped, unfinished) and every container problem breaks it, by its recorded status, never by its text. The
+            // tests intentionally inapplicable here (the JavaScript leg's) are excluded before discovery (run's filter).
+            baselineBroken(failures).forEach(broken::add);
             baseline.mismatches().forEach(m -> broken.add("an unmutated disagreement: " + m));
             baseline.traces().forEach(m -> broken.add("an unmutated trace difference (I8): " + m));
             // #234 r11 C185, C186: a context the retargeting refused, or a translation that failed, breaks the run.
@@ -117,6 +118,9 @@ public final class AikenLegMutants {
                 broken.add((baseline.started().get() - baseline.completed().get()) + " observations of the unmutated run did not complete");
             }
             lines.add(JSON.writeValueAsString(b));
+            // #245 r2 C100: no mutant runs against an incomplete or disagreeing baseline (the consumer reports it broken and
+            // fails on the mutants without a result).
+            if (!broken.isEmpty()) return;
 
             ExecutorService pool = Executors.newFixedThreadPool(threads);   // 1: the four-way classes share their legs (not thread-safe)
             try {
@@ -132,8 +136,8 @@ public final class AikenLegMutants {
             }
         } finally {
             System.setOut(stdout);
+            Files.write(out, lines);
         }
-        Files.write(out, lines);
     }
 
     /** The mutant's result line: the contract whose tests killed it (or null), and its broken runs. */
@@ -142,6 +146,7 @@ public final class AikenLegMutants {
         String by = null, traceBy = null, traceDetail = null;
         var confirmed = new TreeMap<String, String>();
         var sameKeys = new TreeSet<String>();
+        var verdictDetail = new ArrayList<String>();
         for (JsonNode cn : m.get("contracts")) {
             String c = cn.asText();
             var ids = byContract.get(c);
@@ -187,6 +192,7 @@ public final class AikenLegMutants {
             if (!evidence) continue;
             if (verdict) {
                 by = c;
+                mutant.mismatches().stream().filter(x -> x.startsWith(c + " ")).forEach(verdictDetail::add);
                 break;
             }
             if (traceBy == null && mutant.traces().stream().anyMatch(x -> x.startsWith(c + " "))) {
@@ -201,6 +207,9 @@ public final class AikenLegMutants {
         else r.put("trace", traceBy);
         // The first trace difference on that contract (for the report: which checks the two validators named).
         if (traceBy != null) r.put("traceDetail", traceDetail);
+        // #245 r2: the verdict differences behind a kill (the first few, each with its test and named vector), for the report.
+        var vd = r.putArray("verdictDetail");
+        verdictDetail.stream().limit(5).forEach(vd::add);
         var cf = r.putObject("confirmed");
         confirmed.forEach(cf::put);
         var sk = r.putArray("sameKeys");
@@ -248,6 +257,22 @@ public final class AikenLegMutants {
      * contracts in {@code byContract} when given; returns the failures.
      */
     static List<String> run(List<DiscoverySelector> selectors, AikenLeg.Mutant mutant, Map<String, Set<String>> byContract) {
+        return runStructured(selectors, mutant, byContract).stream().map(Failure::what).toList();
+    }
+
+    /** How a test or container did not pass (#245 r2 C100): recorded where JUnit reports it, never parsed from text. */
+    enum Status { FAILED, ABORTED, SKIPPED, CONTAINER_ABORTED, CONTAINER_SKIPPED, CONTAINER_UNFINISHED, NOT_COUNTED, NEVER_FINISHED }
+
+    /** A test or container that did not pass: its status and its description. */
+    record Failure(Status status, String what) {}
+
+    /** What breaks the baseline (#245 r2 C100): every failure, whatever its status or its text. */
+    static List<String> baselineBroken(List<Failure> failures) {
+        return failures.stream().map(f -> f.status() + ": " + f.what()).toList();
+    }
+
+    /** {@link #run}, each failure with its status. */
+    static List<Failure> runStructured(List<DiscoverySelector> selectors, AikenLeg.Mutant mutant, Map<String, Set<String>> byContract) {
         // The tests that need the JavaScript leg (skipped in a mutation run) are not the Aiken leg's scenarios here.
         LauncherDiscoveryRequest request = LauncherDiscoveryRequestBuilder.request().selectors(selectors)
                 .filters((org.junit.platform.launcher.PostDiscoveryFilter) d -> org.junit.platform.engine.FilterResult.includedIf(
@@ -257,7 +282,7 @@ public final class AikenLegMutants {
         var summary = new SummaryGeneratingListener();
         Map<String, Set<String>> seen = new ConcurrentHashMap<>();
         // #245 C90: every test that does not finish successfully (failed, aborted, skipped), each recorded.
-        var notPassed = java.util.Collections.synchronizedList(new ArrayList<String>());
+        var notPassed = java.util.Collections.synchronizedList(new ArrayList<Failure>());
         var finished = ConcurrentHashMap.<String>newKeySet();
         var failedCount = new java.util.concurrent.atomic.AtomicLong();
         var explainedCount = new java.util.concurrent.atomic.AtomicLong();
@@ -271,13 +296,13 @@ public final class AikenLegMutants {
 
             @Override
             public void executionSkipped(TestIdentifier t, String reason) {
-                notPassed.add(t.getDisplayName() + ": skipped (" + reason + ")");
+                notPassed.add(new Failure(Status.SKIPPED, t.getDisplayName() + ": skipped (" + reason + ")"));
             }
 
             @Override
             public void executionFinished(TestIdentifier t, TestExecutionResult result) {
                 if (result.getStatus() == TestExecutionResult.Status.ABORTED) {
-                    notPassed.add(t.getDisplayName() + ": aborted (" + result.getThrowable().map(AikenLegMutants::describe).orElse("") + ")");
+                    notPassed.add(new Failure(Status.ABORTED, t.getDisplayName() + ": aborted (" + result.getThrowable().map(AikenLegMutants::describe).orElse("") + ")"));
                 }
                 // #245 C90, #234 r16 C202 (on M2): a failure is the run's unless explicitly attributed: the test's own
                 // throwable is exactly the harness's verdict assertion (StateHarness.VerdictAssertion), unwrapped, naming an
@@ -287,7 +312,7 @@ public final class AikenLegMutants {
                 if (result.getStatus() == TestExecutionResult.Status.FAILED) {
                     boolean isExplained = t.isTest() && result.getThrowable().filter(x -> attributed(x, mutant.disagreements()::contains)).isPresent();
                     (isExplained ? explainedCount : failedCount).incrementAndGet();
-                    if (!isExplained) notPassed.add(t.getDisplayName() + ": " + result.getThrowable().map(AikenLegMutants::describe).orElse("failed"));
+                    if (!isExplained) notPassed.add(new Failure(Status.FAILED, t.getDisplayName() + ": " + result.getThrowable().map(AikenLegMutants::describe).orElse("failed")));
                 }
                 if (!t.isTest()) return;
                 finished.add(t.getUniqueId());
@@ -305,22 +330,22 @@ public final class AikenLegMutants {
             AikenLeg.MUTANT.remove();
         }
         if (byContract != null) byContract.putAll(seen);
-        var failures = new ArrayList<String>(notPassed);
+        var failures = new ArrayList<Failure>(notPassed);
         var s = summary.getSummary();
         // #234 r16 C203 (on M2): an aborted, skipped or unfinished container (a class cleanup that aborts after its tests
         // finished) is a failure of a mutant's run too (the baseline drops skipped and aborted entries, as for tests: they are
         // no contract's scenarios there). And every failure the summary reports must have been counted (fail-closed).
-        if (s.getContainersAbortedCount() > 0) failures.add("containers: aborted (" + s.getContainersAbortedCount() + ")");
-        if (s.getContainersSkippedCount() > 0) failures.add("containers: skipped (" + s.getContainersSkippedCount() + ")");
+        if (s.getContainersAbortedCount() > 0) failures.add(new Failure(Status.CONTAINER_ABORTED, "containers: aborted (" + s.getContainersAbortedCount() + ")"));
+        if (s.getContainersSkippedCount() > 0) failures.add(new Failure(Status.CONTAINER_SKIPPED, "containers: skipped (" + s.getContainersSkippedCount() + ")"));
         long containersUnfinished = s.getContainersFoundCount() - s.getContainersSucceededCount() - s.getContainersFailedCount()
                 - s.getContainersAbortedCount() - s.getContainersSkippedCount();
-        if (containersUnfinished > 0) failures.add(containersUnfinished + " container(s) found but never finished");
+        if (containersUnfinished > 0) failures.add(new Failure(Status.CONTAINER_UNFINISHED, containersUnfinished + " container(s) found but never finished"));
         long reported = s.getTestsFailedCount() + s.getContainersFailedCount(), counted = failedCount.get() + explainedCount.get();
-        if (reported != counted) failures.add((reported - counted) + " failure(s) not counted (" + reported + " reported, " + counted + " counted)");
+        if (reported != counted) failures.add(new Failure(Status.NOT_COUNTED, (reported - counted) + " failure(s) not counted (" + reported + " reported, " + counted + " counted)"));
         // A selected test (a unique id from the baseline) that never ran to its end: discovery lost it, or a container failed.
         for (DiscoverySelector sel : selectors) {
             if (sel instanceof org.junit.platform.engine.discovery.UniqueIdSelector u && !finished.contains(u.getUniqueId().toString())) {
-                failures.add(u.getUniqueId() + ": selected, never finished");
+                failures.add(new Failure(Status.NEVER_FINISHED, u.getUniqueId() + ": selected, never finished"));
             }
         }
         return failures;

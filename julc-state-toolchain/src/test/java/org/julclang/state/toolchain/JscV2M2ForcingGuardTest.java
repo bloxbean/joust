@@ -156,6 +156,57 @@ class JscV2M2ForcingGuardTest {
         assertEquals(4, n);
     }
 
+    /**
+     * #245 r2 (D10, address.credential_data's constructor check): Aiken does not decode a validator's params (its handlers'
+     * redeemers and the states it reads are decoded in full), so the generated params check is the only refusal of a
+     * Credential params field of another constructor with a 28-byte hash: Treasury's guardian and Council's auditor, each
+     * at the init (check__config, "#params:mint0.0"). The JuLC validator's AddressAdapter.credentialOk refuses it alike.
+     */
+    @Test
+    void aCredentialParamsField_ofAnotherConstructor_refusesTheInit() throws Exception {
+        int n = 0;
+        PlutusData tag2 = constr(2, bytes(fill(0x6A)));
+        var t = JscV2M2bFourWayTest.LEGS.get("Treasury");
+        n += paramsGuard(t, "Treasury.init with a guardian of constructor 2", 0, tag2, () -> t.rawCall("init", null,
+                List.of(keys(JscV2M2bFourWayTest.A, JscV2M2bFourWayTest.B), n(1)), at(JscV2M2bFourWayTest.A, 500_000_000, 0), JscV2M2bFourWayTest.A));
+        var c = JscV2M2bFourWayTest.LEGS.get("Council");
+        n += paramsGuard(c, "Council.init with an auditor of constructor 2", 2, tag2, () -> c.rawCall("init", null,
+                List.of(keys(JscV2M2bFourWayTest.A, JscV2M2bFourWayTest.B), n(1), keyCred(JscV2M2bFourWayTest.KEEPER)),
+                at(OWNER, 0, 0), OWNER));
+        assertEquals(2, n);
+    }
+
+    /**
+     * #245 r2 (D10, reads.foreign_state's instance length): Kiosk's oracle params field with a 31-byte instance, and the
+     * reference input holding a token of that 31-byte name under the oracle's policy (no Oracle validator mints one: the
+     * transaction is the harness's). foreign_state's length check is its only refusal (Kiosk.buy decodes no Instance
+     * params field); JuLC's foreignState refuses it alike. The honest params, on the same path, are accepted.
+     */
+    @Test
+    void aReadInstanceOfAnotherLength_isRefusedByTheRead() throws Exception {
+        var k = JscV2M2cFourWayTest.LEGS.get("Kiosk");
+        Rec shop = rec("State", Bytes.of(fill(0x0A)), n(0));
+        Rec fresh = rec("Oracle.State", Bytes.of(PUB), n(3_000_000), T0.subtract(n(60_000)));
+        byte[] id31 = JscV2M2FourWayTest.bytes(31, 0x0D);
+        PlutusData short31 = constr(0, bytes(ORACLE_POLICY), bytes(id31));
+        // Only on the malformed params (the honest control reads the honest oracle).
+        k.txTweak = tx -> tx.referenceInputs.replaceAll(in -> {
+            if (k.rawParams == null || !k.rawParams.equals(with(k.raw(k.params), 0, short31))) return in;
+            var o = in.resolved();
+            if (org.julclang.state.api.Assets.quantity(o.value(), ORACLE_POLICY, ORACLE_ID).signum() == 0) return in;
+            var v = org.julclang.state.api.Assets.add(org.julclang.state.api.Assets.lovelace(org.julclang.state.api.Assets.lovelaceOf(o.value())),
+                    org.julclang.state.api.Assets.of(ORACLE_POLICY, id31, java.math.BigInteger.ONE));
+            return new org.julclang.ledger.TxInInfo(in.outRef(), new org.julclang.ledger.TxOut(o.address(), v, o.datum(), o.referenceScript()));
+        });
+        try {
+            int n = paramsGuard(k, "Kiosk.buy reading an oracle of a 31-byte instance", 0, short31,
+                    () -> k.rawCall("buy", shop, List.of(n(2)), reading(at(BUYER, 6_000_000, 0), fresh), BUYER));
+            assertEquals(1, n);
+        } finally {
+            k.txTweak = null;
+        }
+    }
+
     /** Malformed shapes of the honest read-state data {@code honest}: another tag, a missing field, an extra field. */
     static Map<String, PlutusData> shapes(PlutusData honest) {
         var m = new LinkedHashMap<String, PlutusData>();

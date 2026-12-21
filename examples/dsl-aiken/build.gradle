@@ -25,9 +25,10 @@ ext.aikenContracts = m1 + m2
 def probes = ['Probe']
 // TEST ONLY (ADR-0026 D10, #245): the M2 probes, whose scenarios are the toolchain's four-way tests (AikenProbeFourWayTest,
 // in aikenLegTest), never this module's: Settle (the value library and the effect checks, each the only refusal of some
-// call) and Booth (Stall without its price floor: a fee that rounds to 0), with the examples/dsl contracts they import.
+// call), Booth (Stall without its price floor: a fee that rounds to 0) and Addrs (address equality on stored addresses,
+// where a staking pointer reaches it), with the examples/dsl contracts they import.
 // Built like Probe (Aiken in main, JuLC in the probe source set); mutated as the M2 contracts are; never in the size table.
-def legProbes = ['Settle', 'Booth']
+def legProbes = ['Settle', 'Booth', 'Addrs']
 def legProbeImports = ['Pot']
 def probeJsc = file('src/probe/jsc')
 
@@ -266,5 +267,7 @@ tasks.named('test', Test) {
     systemProperty 'joust.aiken.traces', joustAiken.traces.toString()
     // I7's mutants rebuild the generated project once per check (-PaikenMutants=false leaves them out of a quick run).
     systemProperty 'joust.aiken.mutants', (findProperty('aikenMutants') ?: 'true').toString()
+    // Debugging only: a regex over mutant ids; a filtered run always fails (it is never a mutation run's evidence).
+    if (findProperty('aikenMutantFilter')) systemProperty 'joust.aiken.mutantFilter', findProperty('aikenMutantFilter').toString()
     testLogging { showStandardStreams = true }
 }

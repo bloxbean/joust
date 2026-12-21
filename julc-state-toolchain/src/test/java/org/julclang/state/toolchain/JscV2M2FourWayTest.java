@@ -370,6 +370,11 @@ class JscV2M2FourWayTest {
         assertEquals("refused", f.check("spread", s0, List.of(List.of(rec("Share", new AddrV(keyCred(bytes(27, 1)), Opt.NONE), n(1))), Bytes.of(TOKEN_POLICY), TOKEN),
                 f.funds(at(OWNER, 0, 10_000_000), none, tokens(9)), OWNER));
         assertEquals("input:shares", f.lastRefusal);
+        // #245 r2 (D10, address.not_own_script): a share to the contract's own script, from the redeemer (no other check
+        // reads it): refused in the method, as by both validators.
+        assertEquals("refused", f.check("spread", s0, List.of(List.of(rec("Share", new AddrV(scriptCred(f.harness.policy()), Opt.NONE), n(1))),
+                Bytes.of(TOKEN_POLICY), TOKEN), f.funds(at(OWNER, 0, 10_000_000), none, tokens(9)), OWNER));
+        assertEquals("domain:send", f.lastRefusal);
         // Review F1: sending 5 of a token the instance holds 1 of: every leg but the ledger accepts (a negative output).
         f.transactionLevel("spread", s0, List.of(List.of(rec("Share", wallet(ANN), n(5))), Bytes.of(TOKEN_POLICY), TOKEN),
                 f.funds(at(OWNER, 0, 10_000_000), none, tokens(1)), OWNER);

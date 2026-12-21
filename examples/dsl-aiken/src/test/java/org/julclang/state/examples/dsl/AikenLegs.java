@@ -418,7 +418,9 @@ public final class AikenLegs {
                                 String vector) {
         for (var e : mutant.allBut().entrySet()) {
             if (mutant.sink().confirmed().containsKey(e.getKey())) continue;
-            Leg l = ALL_BUT.computeIfAbsent(e.getValue().hashCode() + "|" + (params == null ? "" : StateHarness.data(params)),
+            // #260 V801 (#245 C102): keyed by the exact script source and the params' data, never a hash code (a collision
+            // would confirm a member with another member's script).
+            Leg l = ALL_BUT.computeIfAbsent(e.getValue() + "\u0000|" + (params == null ? "" : StateHarness.data(params)),
                     k -> leg(withScript(spec, e.getValue()), params));
             PlutusData c;
             try {

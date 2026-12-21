@@ -111,4 +111,35 @@ class AikenLegMutantsRunTest {
             CleanupAborts.armed = false;
         }
     }
+
+    /**
+     * #245 r2 C100: the baseline breaks on every failure by its recorded status, never by its text: a fixture failing with
+     * "skipped (" in its message, an abort and a skip each break it (the old filter dropped all three).
+     */
+    @Test
+    void theBaseline_breaksOnEveryFailure_byItsStatus() {
+        try {
+            Throws.armed = () -> new IllegalStateException("fixture: skipped (invalid)");
+            var failed = AikenLegMutants.runStructured(List.of(selectClass(Throws.class)), new AikenLeg.Mutant(Map.of()), null);
+            assertEquals(1, failed.size(), failed.toString());
+            assertEquals(AikenLegMutants.Status.FAILED, failed.get(0).status());
+            assertEquals(1, AikenLegMutants.baselineBroken(failed).size());
+            Throws.armed = () -> new org.opentest4j.TestAbortedException("aborted fixture");
+            var aborted = AikenLegMutants.runStructured(List.of(selectClass(Throws.class)), new AikenLeg.Mutant(Map.of()), null);
+            assertTrue(aborted.stream().anyMatch(f -> f.status() == AikenLegMutants.Status.ABORTED), aborted.toString());
+            assertFalse(AikenLegMutants.baselineBroken(aborted).isEmpty());
+        } finally {
+            Throws.armed = null;
+        }
+        CleanupAborts.armed = true;
+        try {
+            var cleanup = AikenLegMutants.runStructured(List.of(selectClass(CleanupAborts.class)), new AikenLeg.Mutant(Map.of()), null);
+            assertTrue(cleanup.stream().anyMatch(f -> f.status() == AikenLegMutants.Status.CONTAINER_ABORTED), cleanup.toString());
+            assertFalse(AikenLegMutants.baselineBroken(cleanup).isEmpty());
+        } finally {
+            CleanupAborts.armed = false;
+        }
+        assertEquals(List.of(), AikenLegMutants.baselineBroken(
+                AikenLegMutants.runStructured(List.of(selectClass(Throws.class)), new AikenLeg.Mutant(Map.of()), null)), "a passing baseline");
+    }
 }

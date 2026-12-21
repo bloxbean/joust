@@ -292,6 +292,31 @@ class JscV2M2cFourWayTest {
         assertEquals("refused", f.check("credit", empty, List.of(), deposits(f, at(BUYER, 0, 0),
                 new DepositV(vv(new byte[0], new byte[0], ada(1)), rec("Note", Bytes.of(new byte[27]), Bytes.hex("01")))), BUYER));
         assertEquals("input:deposits", f.lastRefusal);
+        // #245 r2 C94: a 65-byte Note.to, with the proposed next state that credits it (group map-Tips-credit65): the honest
+        // credit's transaction (its deposit, its value) with the memo's key replaced on chain and the next state crediting
+        // that key. Both validators refuse it: JuLC's decode of the memo (a Key has 28 bytes), Aiken's dec__key length check,
+        // and behind it Map.set's key bound (64 bytes); each alone refuses, with both gone the Aiken validator accepts it.
+        // The control: the same transaction with the 28-byte key and its credit, accepted by both.
+        {
+            byte[] key65 = new byte[65];
+            java.util.Arrays.fill(key65, (byte) 0x65);
+            Tx one = deposits(f, at(BUYER, 0, 0), new DepositV(vv(new byte[0], new byte[0], ada(1)), note(A, "01")));
+            var last = Opt.some(rec("Last", Bytes.of(BUYER), vv(new byte[0], new byte[0], ada(1))));
+            Object[] control = f.receiverRaw("credit", empty, one, List.of(new org.julclang.core.PlutusData.ConstrData(0,
+                    List.of(org.julclang.core.PlutusData.bytes(A), org.julclang.core.PlutusData.bytes(new byte[]{1})))),
+                    tips(map(Bytes.of(A), ada(1)), ValueV.NONE, last), BUYER);
+            assertEquals(true, control[1], "the control: " + f.lastVerdict);
+            AikenLeg.VECTOR.set("c94:tips-note-to-65");
+            try {
+                Object[] r = f.receiverRaw("credit", empty, one, List.of(new org.julclang.core.PlutusData.ConstrData(0,
+                        List.of(org.julclang.core.PlutusData.bytes(key65), org.julclang.core.PlutusData.bytes(new byte[]{1})))),
+                        tips(map(Bytes.of(key65), ada(1)), ValueV.NONE, last), BUYER);
+                assertEquals("refused", r[0], "a 65-byte Note.to: the transition program");
+                assertEquals(false, r[1], "a 65-byte Note.to: the validator " + f.lastVerdict);
+            } finally {
+                AikenLeg.VECTOR.remove();
+            }
+        }
         Rec credited = tips(map(Bytes.of(A), ada(4), Bytes.of(B), ada(2)), taken, Opt.some(rec("Last", Bytes.of(BUYER),
                 vv(new byte[0], new byte[0], ada(6), TOKEN_POLICY, N00FF, n(1), TOKEN_POLICY, N01, n(2)))));
         ok(f.check("credit", credited, List.of(), deposits(f, at(BUYER, 0, 0), new DepositV(vv(new byte[0], new byte[0], ada(1)), note(B, "04"))), BUYER));
@@ -406,6 +431,27 @@ class JscV2M2cFourWayTest {
         assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("0102"), ada(3)),
                 jar(funds(f, at(BUYER, 3_000_000, 5_000_000), vv(new byte[0], new byte[0], n(5), TOKEN_POLICY, N01, n(1)), ValueV.NONE), jarState), BUYER));
         assertEquals("domain:accepted", f.lastRefusal);
+        // #245 r2 C93: a tip offering one unit of a foreign asset with a 33-byte name (assets_in is redeemer data), which the
+        // tip accepts and deposits with the lovelace: in the settle the accepted asset and the outgoing deposit cancel, so the
+        // continuing output owes no negative quantity of it. Both validators refuse it: JuLC's builtin value insertion
+        // (InsertCoin: a token name over 32 bytes), Aiken's value library. The D10 group scale-Tipper-tip33 is confirmed on
+        // it: insert_raw's name guard, without_lovelace's and add's valid, and scale_value's valid, each kept alone, refuse it;
+        // with the four gone the Aiken validator accepts. The reference interpreter (and the JVM) accept such funds: the
+        // semantics take funds.received from the ledger, where no name exceeds 32 bytes; the transition program refuses
+        // them, so the validators are evaluated directly (never f.check, whose legs would differ on this ledger-impossible input).
+        {
+            byte[] name33 = new byte[33];
+            java.util.Arrays.fill(name33, (byte) 0x33);
+            AikenLeg.VECTOR.set("c93:tipper-foreign33-deposited");
+            try {
+                assertEquals(Boolean.FALSE, f.validator("tip", s, List.of(Bytes.of(A), Bytes.hex("01"), ada(3)),
+                        jar(funds(f, at(BUYER, 3_000_000, 5_000_000), vv(TOKEN_POLICY, Bytes.of(name33), n(1)), ValueV.NONE), jarState), BUYER, null),
+                        "a 33-byte foreign name, accepted and deposited: refused");
+            } finally {
+                AikenLeg.VECTOR.remove();
+            }
+            assertTrue(String.valueOf(f.lastVerdict).contains("REJECTED"), String.valueOf(f.lastVerdict));
+        }
         report(f);
     }
 

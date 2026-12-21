@@ -57,7 +57,7 @@ class AikenLegFourWayTest {
     /** The M1 contracts those classes cover (each must reach the Aiken leg). */
     static final Set<String> COVERED = Set.of("Counter2", "Pledges", "Vectors", "Vault", "Escrow", "Oracle", "Branches",
             "Crowdfund", "StdBytes", "Coins", "Wards", "Dex", "Pot", "Council", "Ratio", "Stash", "StashReader", "Tips", "Tipper",
-            "Stall", "Kiosk", "Inbox", "Treasury", "Settle", "Booth");
+            "Stall", "Kiosk", "Inbox", "Treasury", "Settle", "Booth", "Addrs");
 
     @Test
     void theFourWayVectorsOfTheM1ContractsAgreeWithTheAikenValidators() {
@@ -149,7 +149,24 @@ class AikenLegFourWayTest {
     }
 
     /** The lists and maps rule 8 must cover with a non-zero count (ADR-0026 D10 rule 8, r6). */
-    static final List<String> RAW_REQUIRED = org.julclang.state.testkit.RawCoverage.REQUIRED;
+    /** The lists rule 8 must edit on this leg: the shared ones and (#245 r2 C97) the nested redeemer lists of the M2 arms. */
+    static final List<String> RAW_REQUIRED = java.util.stream.Stream.concat(org.julclang.state.testkit.RawCoverage.REQUIRED.stream(),
+            java.util.stream.Stream.of("redeemer values")).toList();
+
+    /**
+     * #245 r2 V507: the four-way calls the JVM refuses at a require while the transaction is refused before any require
+     * (ADR-0026 r22): the ledger refuses the proposed transaction (a negative output), or the JuLC validator refuses it
+     * untraced where no Aiken leg runs (M1c's Java ports).
+     */
+    static final java.util.Set<String> EXPECTED_BEFORE_REQUIRE = new java.util.TreeSet<>(List.of(
+            "Coins: not enough held [ledger]",
+            "Dex: slippage: output below minOut [ledger]",
+            "Ledger: insufficient balance [untraced, no Aiken leg]",
+            "Ledger: over the holder's limit [untraced, no Aiken leg]",
+            "Shelf: no such note [untraced, no Aiken leg]",
+            "Token: cannot burn that much [untraced, no Aiken leg]",
+            "Token: insufficient balance [untraced, no Aiken leg]",
+            "Treasury: not enough funds [ledger]"));
 
     /** ADR-0026 D10 rule 8: the raw-context differential's report and gate ({@link AikenLeg#raw}). */
     static void raw() {
@@ -177,6 +194,10 @@ class AikenLegFourWayTest {
                 + FourWay.JVM_KEY_CHECKS_AIKEN.get() + " of them by the Aiken validator too; " + FourWay.JVM_KEY_BEFORE.size()
                 + " refused by both before any require (the proposed transaction refused by a check of the transaction)");
         new java.util.TreeSet<>(FourWay.JVM_KEY_BEFORE).forEach(x -> System.out.println("[aiken leg]   refused before the require: " + x));
+        // #245 r2 V507: the calls refused before any require are exactly the expected ones (a change moving more calls there
+        // fails here), and the JVM's key is checked on the Aiken validator for some call.
+        assertEquals(EXPECTED_BEFORE_REQUIRE, new java.util.TreeSet<>(FourWay.JVM_KEY_BEFORE_IDS), "I8: the calls refused before any require");
+        assertTrue(FourWay.JVM_KEY_CHECKS_AIKEN.get() > 0, "I8: no JVM require key checked on the Aiken validator");
         System.out.println("[aiken leg] raw I8 (#245 C86): " + AikenLeg.RAW_SAME_REFUSAL.get() + " edits both refuse naming the same check, "
                 + AikenLeg.RAW_I8_EXCEPTIONS.size() + " a D12 I8 exception");
         AikenLeg.RAW_I8_EXCEPTIONS.stream().sorted().forEach(x -> System.out.println("[aiken leg]   raw I8 exception: " + x));
@@ -196,7 +217,11 @@ class AikenLegFourWayTest {
             }
         }
         AikenLeg.RAW_COVERAGE.report("[aiken leg]", System.out::println);
-        var coverage = AikenLeg.RAW_COVERAGE.problems();
+        System.out.println(AikenLeg.RAW_COVERAGE.nestedReport("[aiken leg]"));
+        System.out.println("[aiken leg] own script (#245 r2 C101, V506): " + AikenLeg.OWN_RENAMED.get() + " translations renamed a typed"
+                + " own-script reference in a payload; an undeclared or map-key mention is refused (untranslated, gated)");
+        var coverage = new ArrayList<>(AikenLeg.RAW_COVERAGE.problems());
+        coverage.addAll(AikenLeg.RAW_COVERAGE.nestedProblems());   // #245 r2 C97: the M2 arms take approvals and claims
         coverage.forEach(x -> System.out.println("[aiken leg]   RAW COVERAGE: " + x));
         assertEquals(List.of(), coverage, "ADR-0026 D10 rule 8 (coverage per arm and arm kind)");
         assertEquals(AikenLeg.RAW_COVERAGE.expectedArms(), (int) arms, "rule 8: the edited arms are the inventory's");

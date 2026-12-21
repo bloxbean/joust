@@ -270,7 +270,14 @@ class AikenMutationTest {
         all.addAll(legContracts);
         var mutants = enumerate(all);
         var singles = mutants.stream().map(Mutant::id).toList();
+        // #245 r2 C92: an unreached adapter check has a disposition; value.from_ledger's valid is reached (via effects.ledger).
+        assertEquals(List.of(), UNREACHED.stream().filter(id -> !UNREACHED_WHY.containsKey(id.substring(0, id.indexOf(':')))).toList(),
+                "adapter checks unreached without a disposition (UNREACHED_WHY)");
+        if (M2) assertTrue(singles.contains("value.from_ledger: expect valid(r)"), "value.from_ledger's valid is a mutant (C92)");
         mutants.addAll(groups(mutants));
+        // Debugging only (-PaikenMutantFilter=<regex>): the mutants whose id matches; the run then fails at its end.
+        String filter = System.getProperty("joust.aiken.mutantFilter");
+        if (filter != null) mutants.removeIf(m -> !java.util.regex.Pattern.compile(filter).matcher(m.id()).find());
         // The scope, for .github/ci/check-aiken-parity.py --m2 (the M2 run must not pass as an M1 one).
         System.out.println("[aiken mutants] scope: " + (M2 ? "M1+M2" : "M1") + ", " + all.size() + " contracts ("
                 + legContracts.size() + " on the toolchain's four-way tests), " + SUPPORT_MODULES.size() + " support modules");
@@ -453,6 +460,7 @@ class AikenMutationTest {
             MISSING_GROUPS.forEach(g -> d10.add("group not generated: " + g));
             d10report.forEach(x -> System.out.println("[aiken mutants]   kind " + x));
             d10.forEach(x -> System.out.println("[aiken mutants]   D10 PROBLEM: " + x));
+            assertNull(filter, "a run filtered by -PaikenMutantFilter (debugging only) is never a mutation run's evidence");
             // Single mutants here (killed + survived + did not compile); the group mutants are counted in the D10 line.
             System.out.println("[aiken mutants] " + (mutants.size() - groupVerdicts.size()) + " mutants, " + killed + " killed, " + survivors.size()
                     + " survived (" + (survivors.size() - unexplained.size()) + " equivalent), " + stillborn.size() + " did not compile, "
@@ -462,7 +470,7 @@ class AikenMutationTest {
             ORDER_NOTED.forEach(n -> System.out.println("[aiken mutants]   order: " + n));
             System.out.println("[aiken mutants] " + notMade().size() + " support-library candidates not made, each with its reviewed reason"
                     + " (#245 C81): " + notMade());
-            System.out.println("[aiken mutants] " + UNREACHED.size() + " adapter checks in functions no built contract calls (not run): " + UNREACHED);
+            System.out.println("[aiken mutants] " + UNREACHED.size() + " adapter checks in functions no built contract reaches (not run): " + UNREACHED);
             System.out.println("[aiken mutants] " + SETTLE_DEAD.size() + " settlement checks true by construction on their contract (not made, #245 C81):");
             new java.util.TreeSet<>(SETTLE_DEAD).forEach(x -> System.out.println("[aiken mutants]   settle dead: " + x));
             killedBy.forEach((k, n) -> System.out.println("[aiken mutants]   killed: " + k + " x" + n));
@@ -505,7 +513,7 @@ class AikenMutationTest {
         var calls = new ArrayList<String>();
         List<Path> files;
         try (var w = java.nio.file.Files.walk(PROJECT)) {
-            files = w.filter(p -> p.toString().endsWith(".ak") && !p.toString().contains("/build/")).sorted().toList();
+            files = w.filter(p -> p.toString().endsWith(".ak") && !PROJECT.relativize(p).toString().replace('\\', '/').startsWith("build/")).sorted().toList();
         }
         Pattern def = Pattern.compile("^(?:pub )?fn (\\w+)\\(");
         for (Path p : files) {
@@ -536,6 +544,73 @@ class AikenMutationTest {
         }
         assertEquals(List.of(), calls, "DEAD (no validator calls) helpers that something calls");
         System.out.println("[aiken mutants] DEAD uncalled helpers: " + uncalled + ", called by nothing");
+    }
+
+    /**
+     * #245 r2 (D10): the DEAD entries of joust/address's constructor and arity checks (same_credential_data, same_staking,
+     * decoded, address_ok, stake_data, paid_to) rest on every address and credential they read being decoded by Aiken first:
+     * a field of a handler's typed redeemer or of a state read with {@code expect}, never params. These are all the calls of
+     * the helpers that reach them, outside joust/address, each argument reviewed as such; a new call fails here until it is.
+     * (address.credential_ok is not among them: params reach it, and its check is killed by a verdict.)
+     */
+    static final List<String> TYPED_ONLY_CALLS = List.of(
+            "lib/org/julclang/state/examples/dsl/addrs/transitions.ak: jaddr.address_ok(a)",
+            "lib/org/julclang/state/examples/dsl/addrs/transitions.ak: jaddr.address_ok(b)",
+            "lib/org/julclang/state/examples/dsl/addrs/transitions.ak: jaddr.same_address(state.a, state.b)",
+            "lib/org/julclang/state/examples/dsl/addrs/transitions.ak: jaddr.same_address(state.a, state.b)",
+            "lib/org/julclang/state/examples/dsl/coins/transitions.ak: jaddr.address_ok(beneficiary)",
+            "lib/org/julclang/state/examples/dsl/coins/transitions.ak: jaddr.payment_script(beneficiary)",
+            "lib/org/julclang/state/examples/dsl/coins/transitions.ak: jaddr.payment_script(beneficiary)",
+            "lib/org/julclang/state/examples/dsl/wards/transitions.ak: jaddr.address_ok(beneficiary)",
+            // check__share(v): called only by check__list__share(shares), spread's typed argument.
+            "lib/org/julclang/state/examples/dsl/wards/transitions.ak: jaddr.address_ok(builtin.head_list(builtin.snd_pair(builtin.un_constr_data(v))))",
+            "lib/org/julclang/state/examples/dsl/wards/transitions.ak: jaddr.address_ok(to)",
+            "lib/org/julclang/state/examples/dsl/wards/transitions.ak: jaddr.credential_cases(state.guard)",
+            "lib/org/julclang/state/examples/dsl/wards/transitions.ak: jaddr.credential_cases(state.guard)",
+            "lib/org/julclang/state/examples/dsl/wards/transitions.ak: jaddr.payment_key(state.beneficiary)",
+            "lib/org/julclang/state/examples/dsl/wards/transitions.ak: jaddr.payment_script(to)",
+            "lib/org/julclang/state/examples/dsl/wards/transitions.ak: jaddr.payment_script(to)",
+            "lib/org/julclang/state/examples/dsl/wards/transitions.ak: jaddr.same_address(s.to, state.beneficiary)",
+            "lib/org/julclang/state/examples/dsl/wards/transitions.ak: jaddr.same_address(to, state.beneficiary)",
+            "lib/org/julclang/state/examples/dsl/wards/transitions.ak: jaddr.same_credential(g, jaddr.script_cred(j__v18))",
+            "lib/org/julclang/state/examples/dsl/wards/transitions.ak: jaddr.same_credential(g, state.guard)");
+
+    @Test
+    void typedOnlyAddressHelpers_takeOnlyDecodedInputs() throws java.io.IOException {
+        assumeTrue(M2, "the M2 contracts call the address helpers");
+        List<Path> files;
+        try (var w = java.nio.file.Files.walk(PROJECT)) {
+            files = w.filter(p -> p.toString().endsWith(".ak") && !PROJECT.relativize(p).toString().replace('\\', '/').startsWith("build/")).sorted().toList();
+        }
+        Pattern call = Pattern.compile("\\b(\\w+)\\.(address_ok|same_address|same_credential|payment_key|payment_script|credential_cases|hash_of)\\(");
+        var found = new ArrayList<String>();
+        for (Path p : files) {
+            String rel = PROJECT.relativize(p).toString().replace('\\', '/');
+            if (rel.equals("lib/joust/address.ak")) continue;
+            boolean inTest = false;
+            for (String line : read(p).split("\n", -1)) {
+                if (line.startsWith("test ")) inTest = true;
+                else if (inTest && line.equals("}")) {
+                    inTest = false;
+                    continue;
+                }
+                if (inTest || line.strip().startsWith("//")) continue;
+                Matcher m = call.matcher(line);
+                while (m.find()) {
+                    if (!List.of("jaddr", "address", "addr").contains(m.group(1))) continue;
+                    int depth = 0, end = m.end() - 1;
+                    for (; end < line.length(); end++) {
+                        if (line.charAt(end) == '(') depth++;
+                        else if (line.charAt(end) == ')' && --depth == 0) break;
+                    }
+                    found.add(rel + ": " + line.substring(m.start(), Math.min(end + 1, line.length())));
+                }
+            }
+        }
+        java.util.Collections.sort(found);
+        assertTrue(files.size() > 10, "the kept project's modules: " + files.size());
+        assertEquals(TYPED_ONLY_CALLS.stream().sorted().toList(), found, "the address helpers' calls (TYPED_ONLY_CALLS): review a new one");
+        System.out.println("[aiken mutants] address helpers called on decoded inputs only: " + found.size() + " calls reviewed");
     }
 
     /**
@@ -607,6 +682,49 @@ class AikenMutationTest {
                 "instance.mints_exactly_one: ledger_tokens_data(mint, policy) == builtin.map_data(one) -> list.map(builtin.un_map_data(ledger_tokens_data(mint, policy)), builtin.fst_pair) == list.map(one, builtin.fst_pair)")) {
             assertTrue(ids.contains(id), "no support mutant " + id);
         }
+        // #245 r2 C91: the Boolean expects and the accumulated checks of M2's modules, each a mutant of its own.
+        if (M2) {
+            for (String id : List.of("reads.foreign_state: bytearray.length(instance) == 32", "reads.foreign_state: builtin.fst_pair(shape) == 0",
+                    "reads.foreign_state: list.length(builtin.snd_pair(shape)) == fields", "reads.holds_instance: expect tag == 0 || tag == 1",
+                    "auth.authorized: expect tag == 0 || tag == 1", "effects.lifecycle_token_of: builtin.un_i_data(builtin.snd_pair(t)) == 1",
+                    "effects.lifecycle_token_of: guard ok", "effects.lifecycle_token_of: guard entries == 1")) {
+                assertTrue(ids.contains(id), "no support mutant " + id);
+            }
+            assertEquals(java.util.Set.of(), EXPECT_AND_UNREWRITTEN, "expect and entries not rewritten");
+        }
+    }
+
+    /**
+     * #245 r2 C92: adapter reachability follows calls through the other support modules and their aliases, from every
+     * generated contract (validator and transitions). value.from_ledger is reached through effects.ledger; every adapter
+     * check whose function no contract reaches has a disposition in {@link #UNREACHED_WHY}, and no disposition names a
+     * reached function.
+     */
+    @Test
+    void adapterReachability_crossesSupportModules() {
+        assumeTrue(M2, "M2's support modules");
+        var modules = supportModuleTexts();
+        var contracts = new java.util.LinkedHashSet<String>(AikenParityTest.SCENARIOS);
+        contracts.addAll(AikenLegs.PROBES);
+        contracts.addAll(AikenParityTest.CONTRACTS);
+        contracts.addAll(AikenLegs.LEG_PROBES);
+        var reached = new java.util.TreeSet<String>();
+        for (String c : contracts) {
+            reached.addAll(reachable(modules, read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")) + "\n"
+                    + read(PROJECT.resolve(transitionsFile(c)))));
+        }
+        assertTrue(reached.contains("effects.ledger"), "effects.ledger is called by the asset validators");
+        assertTrue(reached.contains("value.from_ledger"), "value.from_ledger is reached through effects.ledger");
+        // An alias (reads: use joust/instance as joust_instance) resolves to its module.
+        assertTrue(reachable(modules, "use joust/reads\nfn f() { reads.foreign_state(a, b, c, d) }").contains("instance.ledger_tokens_data"));
+        var unreached = new java.util.TreeSet<String>();
+        for (String module : ADAPTERS) {
+            for (var sm : supportMutants(module, modules.get(module))) {
+                if (!reached.contains(module + "." + sm.fn())) unreached.add(module + "." + sm.fn());
+            }
+        }
+        System.out.println("[aiken mutants] adapter functions no generated contract reaches (" + unreached.size() + "): " + unreached);
+        assertEquals(new java.util.TreeSet<>(UNREACHED_WHY.keySet()), unreached, "UNREACHED_WHY: exactly the unreached adapter functions");
     }
 
     /**
@@ -946,6 +1064,13 @@ class AikenMutationTest {
         // Support-library checks, inside each check function (#234 review D1, C7).
         var transitions = new LinkedHashMap<String, String>();
         for (String c : contracts) transitions.put(c, read(PROJECT.resolve(transitionsFile(c))));
+        // #245 r2 C92: reachability across the support modules, from each generated contract (its validator and its
+        // transitions), through every module's imports and aliases (effects.ledger reaches value.from_ledger).
+        var moduleTexts = supportModuleTexts();
+        var reach = new LinkedHashMap<String, java.util.Set<String>>();
+        for (String c : contracts) reach.put(c, reachable(moduleTexts, validators.get(c) + "\n" + transitions.get(c)));
+        REACHED.clear();
+        reach.values().forEach(REACHED::addAll);
         for (String module : SUPPORT_MODULES) {
             String file = "lib/joust/" + module + ".ak";
             String text = read(PROJECT.resolve(file));
@@ -959,8 +1084,9 @@ class AikenMutationTest {
                     // An adapter's check is tried on the contracts calling its function; one no contract calls is unreached.
                     // A contract calls the function when it names it or a function of the module that reaches it (keys_from
                     // reaches before): tried on every contract that can reach it.
-                    var reaching = reaching(text, sm.fn());
-                    var callers = users.stream().filter(c -> reaching.stream().anyMatch(fn -> names(validators.get(c), transitions.get(c), module, fn))).toList();
+                    // #245 r2 C92: a contract reaching it through another support module calls it too (any contract, whether
+                    // or not it imports this module).
+                    var callers = contracts.stream().filter(c -> reach.get(c).contains(module + "." + sm.fn())).toList();
                     if (callers.isEmpty()) {
                         UNREACHED.add(sm.id());
                         continue;
@@ -1108,6 +1234,130 @@ class AikenMutationTest {
         return out;
     }
 
+    /** Every module of the emitted support library ({@code lib/joust/<m>.ak}): its name and its text. */
+    static Map<String, String> supportModuleTexts() {
+        var out = new LinkedHashMap<String, String>();
+        try (Stream<Path> ls = Files.list(PROJECT.resolve("lib/joust"))) {
+            for (Path pth : ls.filter(x -> x.toString().endsWith(".ak")).sorted().toList()) {
+                String name = pth.getFileName().toString();
+                out.put(name.substring(0, name.length() - 3), read(pth));
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return out;
+    }
+
+    /**
+     * #245 r2 C92: the adapter functions no generated contract reaches (through any chain of support modules), each with
+     * why: their checks are listed as unreached and never run. The generation fails when an adapter check is unreached
+     * without a disposition here, and {@link #adapterReachability_crossesSupportModules} when one listed here is reached.
+     */
+    static final Map<String, String> UNREACHED_WHY = Map.ofEntries(
+            // #245 r2 C92: no generated contract of the M1+M2 corpus reaches these (validators and transitions, through
+            // every support module, imports and aliases resolved); adapterReachability_crossesSupportModules pins the set.
+            Map.entry("bytes.less_or_equal", "std/bytes lessOrEqual: no .jsc contract of the corpus compares bytes by order"),
+            Map.entry("bytes.less_than", "std/bytes lessThan: no .jsc contract of the corpus compares bytes by order"),
+            Map.entry("list.drop", "List.drop: no contract of the corpus drops list elements"),
+            Map.entry("list.nth", "List.nth: no contract of the corpus indexes a list"),
+            Map.entry("list.range_all", "List range all (a counted loop): no contract of the corpus uses it"),
+            Map.entry("list.range_any", "List range any (a counted loop): no contract of the corpus uses it"),
+            Map.entry("list.take", "List.take: no contract of the corpus takes list elements"),
+            Map.entry("map.keys_from", "the key-order recursion of the typed keys_ok: reached only through map.keys_ok, which nothing reaches"),
+            Map.entry("map.keys_ok", "the checked-input rule of a typed map's keys: the corpus checks its map inputs as data, through keys_ok_data, never this typed twin"),
+            Map.entry("math.div", "std/math div (floor division with a zero check): no contract of the corpus divides through it"),
+            Map.entry("math.mod", "std/math mod: no contract of the corpus takes a remainder through it"),
+            Map.entry("value.checked", "UnValueData on a typed Value: the generated code decodes values through from_ledger and from_wire, never this"),
+            Map.entry("value.insert_coin", "std/value insertCoin: no contract of the corpus calls it"),
+            Map.entry("value.lookup_coin", "std/value lookupCoin: no contract of the corpus calls it"),
+            Map.entry("value.union_value", "std/value unionValue (checked): the generated Value + is value.add"),
+            Map.entry("value.value_contains", "std/value valueContains: no contract of the corpus calls it"));
+
+    /** The support functions ({@code module.fn}) the generated contracts reach, filled by the generation (#245 r2 C92). */
+    static final java.util.Set<String> REACHED = new java.util.TreeSet<>();
+
+    /**
+     * The support functions ({@code module.fn}) that {@code root} (a contract's validator and transitions) reaches: the
+     * functions it calls by a module's qualifier (its name or the alias of a {@code use joust/<m> as <alias>}) or by an
+     * unqualified import ({@code use joust/<m>.{f}}), and transitively the functions those call, inside their module (an
+     * unqualified call of a function of the same module) and through the module's own imports. #245 r2 C92.
+     */
+    static java.util.Set<String> reachable(Map<String, String> modules, String root) {
+        var bodies = new LinkedHashMap<String, String>();   // module.fn -> body (comments and tests left out)
+        for (var m : modules.entrySet()) functionBodies(m.getValue()).forEach((fn, body) -> bodies.put(m.getKey() + "." + fn, body));
+        var out = new java.util.TreeSet<String>();
+        var work = new java.util.ArrayDeque<String>(calls(modules.keySet(), bodies, root, root, null));
+        while (!work.isEmpty()) {
+            String f = work.pop();
+            if (!out.add(f)) continue;
+            String module = f.substring(0, f.indexOf('.'));
+            work.addAll(calls(modules.keySet(), bodies, modules.get(module), bodies.get(f), module).stream().filter(x -> !out.contains(x)).toList());
+        }
+        return out;
+    }
+
+    /**
+     * The support functions {@code code} calls: {@code imports} is the text whose {@code use} lines resolve qualifiers;
+     * {@code self}, when not null, is the support module {@code code} is a function of, whose unqualified calls of the
+     * module's own functions (and functions passed by name) count too.
+     */
+    static java.util.Set<String> calls(java.util.Set<String> modules, Map<String, String> bodies, String imports, String code, String self) {
+        var qualifiers = new java.util.HashMap<String, String>();   // qualifier -> module
+        var unqualified = new java.util.HashMap<String, String>();  // fn -> module
+        Matcher u = Pattern.compile("(?m)^use joust/(\\w+)(?:\\.\\{([^}]*)\\})?(?:\\s+as\\s+(\\w+))?").matcher(imports);
+        while (u.find()) {
+            String m = u.group(1);
+            if (!modules.contains(m)) continue;
+            qualifiers.put(u.group(3) != null ? u.group(3) : m, m);
+            if (u.group(2) != null) {
+                for (String nm : u.group(2).split(",")) {
+                    String t = nm.strip();
+                    if (!t.isEmpty() && Character.isLowerCase(t.charAt(0))) unqualified.put(t, m);
+                }
+            }
+        }
+        var out = new java.util.TreeSet<String>();
+        Matcher q = Pattern.compile("(?<![\\w.])(\\w+)\\.(\\w+)\\(").matcher(code);
+        while (q.find()) {
+            String m = qualifiers.get(q.group(1));
+            if (m != null && bodies.containsKey(m + "." + q.group(2))) out.add(m + "." + q.group(2));
+        }
+        Matcher b = Pattern.compile("(?<![\\w.])(\\w+)\\(").matcher(code);
+        while (b.find()) {
+            String fn = b.group(1);
+            if (unqualified.containsKey(fn) && bodies.containsKey(unqualified.get(fn) + "." + fn)) out.add(unqualified.get(fn) + "." + fn);
+            if (self != null && bodies.containsKey(self + "." + fn)) out.add(self + "." + fn);
+        }
+        // A function passed by name (list.foldl(xs, acc, step)): a module function named as an argument is reached too.
+        if (self != null) {
+            Matcher r = Pattern.compile("(?<![\\w.])(\\w+)(?=\\s*[,)])").matcher(code);
+            while (r.find()) if (bodies.containsKey(self + "." + r.group(1))) out.add(self + "." + r.group(1));
+        }
+        return out;
+    }
+
+    /** A module's functions and their bodies, each up to the next function (its tests and comments left out). */
+    static Map<String, String> functionBodies(String text) {
+        var bodies = new LinkedHashMap<String, String>();
+        int end = text.indexOf("\n// ---- tests");
+        String code = end < 0 ? text : text.substring(0, end);
+        Matcher d = Pattern.compile("(?m)^(?:pub )?fn (\\w+)\\(").matcher(code);
+        var starts = new ArrayList<Integer>();
+        var names = new ArrayList<String>();
+        while (d.find()) {
+            starts.add(d.start());
+            names.add(d.group(1));
+        }
+        for (int i = 0; i < names.size(); i++) {
+            int stop = i + 1 < names.size() ? starts.get(i + 1) : code.length();
+            String body = code.substring(starts.get(i), stop);
+            int t = body.indexOf("\ntest ");
+            bodies.put(names.get(i), java.util.Arrays.stream((t < 0 ? body : body.substring(0, t)).split("\n", -1))
+                    .filter(l -> !l.strip().startsWith("//")).collect(java.util.stream.Collectors.joining("\n")));
+        }
+        return bodies;
+    }
+
     static boolean names(String validator, String transitions, String module, String fn) {
         String call = module + "." + fn + "(";
         return validator.contains(call) || transitions.contains(call);
@@ -1197,6 +1447,10 @@ class AikenMutationTest {
     }
 
     /** An expect of a Boolean call: {@code expect valid(v)} (no binding, no pattern). */
+    /** #245 r2 C91: an {@code expect <condition>} statement (no pattern: checked by the caller). */
+    static final Pattern EXPECT_CONDITION = Pattern.compile("^(\\s*expect )(.+)$");
+    /** #245 r2 C91: entries of an {@code expect and} block that are no single balanced line (listed, must stay empty). */
+    static final java.util.Set<String> EXPECT_AND_UNREWRITTEN = new java.util.TreeSet<>();
     static final Pattern EXPECT_CHECK = Pattern.compile("^(\\s*expect )([a-z_][\\w.]*\\(.*\\))$");
     /** The forcing calls an expect makes (a value computed where it is), not checks. */
     static final Pattern FORCING = Pattern.compile("(?:\\w+\\.)?(?:(?:seq|seq_bool|forced|j__seq)\\(|if_then_else\\([^,]+, True, True\\)$"
@@ -1412,6 +1666,43 @@ class AikenMutationTest {
             // each `||` operand of the condition as False; an `if <cond> {` whose else branch is the fail: the condition as
             // True (as_key, as_hash).
             for (int k = open + 1; k < close; k++) {
+                // #245 r2 C91 (M2's modules; M1's keep the patterns they were reviewed with): Boolean expects in a function of
+                // any result type. An `expect and {` block's entries, each as True (reads.foreign_state's instance length,
+                // constructor and field count); an `expect <condition>` that is no pattern and no call (reads.holds_instance's
+                // and auth.authorized's `tag == 0 || tag == 1`), the condition as True, and each && operand as True.
+                if (!M1_MODULES.contains(module) && lines[k].strip().equals("expect and {")) {
+                    int ad = 1, j = k + 1;
+                    for (; j < close && ad > 0; j++) {
+                        String sj = lines[j].strip();
+                        if (ad == 1 && sj.endsWith(",") && unmatched(sj).isEmpty()) {
+                            String[] copy = lines.clone();
+                            copy[j] = lines[j].substring(0, lines[j].indexOf(sj)) + "True,";
+                            add.accept(copy, label + sj.substring(0, sj.length() - 1));
+                        } else if (ad == 1 && !sj.equals("}") && !sj.isEmpty()) {
+                            EXPECT_AND_UNREWRITTEN.add(label + sj);
+                        }
+                        ad += count(lines[j], '{') - count(lines[j], '}');
+                    }
+                    k = j - 1;
+                    continue;
+                }
+                Matcher bx = EXPECT_CONDITION.matcher(lines[k]);
+                if (!M1_MODULES.contains(module) && bx.matches() && unmatched(bx.group(2)).isEmpty() && !EXPECT_CHECK.matcher(lines[k]).matches()
+                        && !bx.group(2).replace("==", "").replace("!=", "").replace("<=", "").replace(">=", "").contains("=")) {
+                    String cond = bx.group(2);
+                    String[] copy = lines.clone();
+                    copy[k] = bx.group(1) + "True";
+                    add.accept(copy, label + "expect " + cond);
+                    var ands = operands(cond, "&&");
+                    if (ands.size() > 1) {
+                        for (int[] op : ands) {
+                            String[] c2 = lines.clone();
+                            c2[k] = bx.group(1) + cond.substring(0, op[0]) + "True" + cond.substring(op[1]);
+                            add.accept(c2, label + "expect " + cond.substring(op[0], op[1]));
+                        }
+                    }
+                    continue;
+                }
                 // #245 C81: an `expect <check>(...)` statement (value's expect valid(v), address's expect credential_ok(pay)):
                 // the check as True. The forcing statements (seq, seq_bool, forced, if_then_else, choose_data) are not checks.
                 Matcher ex = EXPECT_CHECK.matcher(lines[k]);
@@ -1519,6 +1810,16 @@ class AikenMutationTest {
                             String[] copy = lines.clone();
                             copy[k] = g.group(1) + "True" + g.group(3);
                             add.accept(copy, label + "guard " + cond);
+                            // #245 r2 C91 (M2's modules): each && operand of the condition as True too, so that each
+                            // protection is a mutant of its own (effects.lifecycle_token_of's `ok && entries == 1`).
+                            var ands = operands(cond, "&&");
+                            if (!M1_MODULES.contains(module) && ands.size() > 1) {
+                                for (int[] op : ands) {
+                                    String[] c2 = lines.clone();
+                                    c2[k] = g.group(1) + cond.substring(0, op[0]) + "True" + cond.substring(op[1]) + g.group(3);
+                                    add.accept(c2, label + "guard " + cond.substring(op[0], op[1]));
+                                }
+                            }
                         }
                         break;
                     }
@@ -1530,6 +1831,22 @@ class AikenMutationTest {
             // conjuncts rewritten too (only those: its results are not Bool).
             boolean tupleFn = signature.matches(".*\\)\\s*->\\s*\\(.*\\bBool\\b.*\\)\\s*\\{\\s*$");
             if (!signature.matches(".*\\)\\s*->\\s*Bool\\s*\\{\\s*$") && !tupleFn) {
+                // #245 r2 C91 (M2's modules): a function of another result type still accumulates Boolean checks in a fold
+                // (effects.lifecycle_token_of's `(e + 1, n, good && <quantity> == 1)`): each && operand of a tuple line
+                // as True, but the accumulator itself (a bare name: a reset, no check).
+                if (!M1_MODULES.contains(module)) {
+                    for (int k = open + 1; k < close; k++) {
+                        String st = lines[k].strip();
+                        if (!(st.startsWith("(") && (st.endsWith(")") || st.endsWith("),")) && unmatched(st).isEmpty())) continue;
+                        for (int[] op : operands(lines[k], "&&")) {
+                            String operand = lines[k].substring(op[0], op[1]);
+                            if (operand.matches("\\(?\\w+")) continue;
+                            String[] copy = lines.clone();
+                            copy[k] = lines[k].substring(0, op[0]) + "True" + lines[k].substring(op[1]);
+                            add.accept(copy, label + operand);
+                        }
+                    }
+                }
                 i = close;
                 continue;
             }

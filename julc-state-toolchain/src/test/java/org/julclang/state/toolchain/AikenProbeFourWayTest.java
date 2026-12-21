@@ -44,7 +44,8 @@ class AikenProbeFourWayTest {
 
     /** The test methods {@link AikenLegFourWayTest} requires to run and pass (#234 review C21). */
     static final Set<String> REQUIRED = Set.of("settle_eachValueCheckIsTheOnlyRefusalOfSomeCall",
-            "booth_aFeeThatRoundsToZero_andADepositOfAnyAmount", "stashParams_aLaterPolicyOfAnotherLength_isRefused");
+            "booth_aFeeThatRoundsToZero_andADepositOfAnyAmount", "stashParams_aLaterPolicyOfAnotherLength_isRefused",
+            "addrs_storedAddressesCompare_pointerBranchesIncluded");
 
     static final Map<String, FourWay> LEGS = new LinkedHashMap<>();
     static Map<String, String> SOURCES;
@@ -62,7 +63,7 @@ class AikenProbeFourWayTest {
         org.julclang.stdlib.Builtins.setCryptoProvider(new org.julclang.state.runtime.CclCryptoProvider());
         if (!LEGS.isEmpty()) return;
         var srcs = new LinkedHashMap<String, String>();
-        for (String c : List.of("Settle", "Booth")) srcs.put(c + ".jsc", Files.readString(PROBES.resolve(c + ".jsc")));
+        for (String c : List.of("Settle", "Booth", "Addrs")) srcs.put(c + ".jsc", Files.readString(PROBES.resolve(c + ".jsc")));
         for (String c : List.of("Pot", "Stash")) srcs.put(c + ".jsc", Files.readString(JscV2FourWayTest.DSL.resolve(c + ".jsc")));
         Map<String, String> files = new LinkedHashMap<>();
         srcs.forEach((n, t) -> files.put("org/julclang/state/examples/dsl/" + n, t));
@@ -74,7 +75,7 @@ class AikenProbeFourWayTest {
                 "Booth", boothConfig(JscV2M2cFourWayTest.inst(JscV2M2cFourWayTest.POT_POLICY, JscV2M2cFourWayTest.POT_ID), POT2, 500));
         for (var c : r.contracts()) {
             TRANSITIONS.put(c.name(), c.transitions());
-            if (!List.of("Settle", "Booth").contains(c.name())) continue;
+            if (!List.of("Settle", "Booth", "Addrs").contains(c.name())) continue;
             System.out.println("[probes] " + c.name() + ": " + c.scriptSizeBytes() + " bytes (test only)");
             LEGS.put(c.name(), new FourWay(c.name(), srcs.get(c.name() + ".jsc"), c.transitions(), params.get(c.name()), MODULES));
         }
@@ -92,6 +93,32 @@ class AikenProbeFourWayTest {
     }
 
     // ------------------------------------------------------------------ Settle: the value library and the effect checks
+
+    /** A spend redeemer whose last field (assets_in) holds two policies, those policies in descending order. */
+    static org.julclang.core.PlutusData descendingAssetsIn(org.julclang.core.PlutusData r) {
+        var c = (org.julclang.core.PlutusData.ConstrData) r;
+        var fields = new java.util.ArrayList<>(c.fields());
+        var m = (org.julclang.core.PlutusData.MapData) fields.get(fields.size() - 1);
+        assertEquals(2, m.entries().size(), "the offered value's policies: " + m);
+        var es = new java.util.ArrayList<>(m.entries());
+        java.util.Collections.reverse(es);
+        fields.set(fields.size() - 1, new org.julclang.core.PlutusData.MapData(es));
+        return new org.julclang.core.PlutusData.ConstrData(c.constructorTag(), fields);
+    }
+
+    /** A spend redeemer whose last field (assets_in) holds one policy with one name, that name's entry repeated. */
+    static org.julclang.core.PlutusData repeatedName(org.julclang.core.PlutusData r) {
+        var c = (org.julclang.core.PlutusData.ConstrData) r;
+        var fields = new java.util.ArrayList<>(c.fields());
+        var m = (org.julclang.core.PlutusData.MapData) fields.get(fields.size() - 1);
+        assertEquals(1, m.entries().size(), "the offered value's policies: " + m);
+        var policy = m.entries().get(0);
+        var tokens = (org.julclang.core.PlutusData.MapData) policy.value();
+        assertEquals(1, tokens.entries().size(), "the offered value's names: " + tokens);
+        var twice = new org.julclang.core.PlutusData.MapData(List.of(tokens.entries().get(0), tokens.entries().get(0)));
+        fields.set(fields.size() - 1, new org.julclang.core.PlutusData.MapData(List.of(new org.julclang.core.PlutusData.Pair(policy.key(), twice))));
+        return new org.julclang.core.PlutusData.ConstrData(c.constructorTag(), fields);
+    }
 
     static Rec settle(ValueV kept) {
         return rec("State", Bytes.of(OWNER), kept);
@@ -133,6 +160,15 @@ class AikenProbeFourWayTest {
         // value.acceptable and value.tokens_ok: two accepts that cancel at (q, b); the call is offered {p: {a: 1}, q: {a: 1}}.
         ValueV offered = vv(P, A, n(1), Q, A, n(1));
         ok(f.check("take", s, List.of(p, q, A, B, n(0)), with(f, CALLER, 0, 0, offered, none), CALLER));
+        // #245 r2 (D10, value.wire_policies' order operand): the same call with the redeemer's offered value (assets_in, the
+        // redeemer's last field) holding its two policies in descending order. from_wire refuses it (JuLC's
+        // ValueAdapter.fromWire alike); a from_wire without the order check rebuilds the canonical value and accepts the call.
+        f.txTweak = tx -> tx.spendRedeemers.replaceAll((ref, r) -> descendingAssetsIn(r));
+        try {
+            f.transactionLevel("take", s, List.of(p, q, A, B, n(0)), with(f, CALLER, 0, 0, offered, none), CALLER);
+        } finally {
+            f.txTweak = null;
+        }
         refused(f, "take", s, List.of(p, q, A, B, n(1)), with(f, CALLER, 0, 0, offered, none), CALLER, "domain:accept");
         refused(f, "take", s, List.of(p, q, A, B, n(-1)), with(f, CALLER, 0, 0, offered, none), CALLER, "domain:accept");
         // ADR-0026 r14 (#234 V208): offered less than the two accepts, refused by take's #funds check alone and by the settle
@@ -142,6 +178,15 @@ class AikenProbeFourWayTest {
         // One accept: #accept (a negative quantity) and #funds, value.same's (offered nothing), each with the settle (groups
         // settle-take1 and same-take1).
         ok(f.check("take1", s, List.of(p, A, n(1)), with(f, CALLER, 0, 0, vv(P, A, n(1)), none), CALLER));
+        // #245 r2 (D10, value.wire_tokens' repeated-name operand): the same call with the redeemer's offered value holding
+        // its one name twice, {p: [(a, 1), (a, 1)]}. from_wire refuses it (JuLC's ValueAdapter.fromWire alike); a from_wire
+        // without the lookup puts the name once, rebuilding the honest {p: {a: 1}}, and accepts the call.
+        f.txTweak = tx -> tx.spendRedeemers.replaceAll((ref, r) -> repeatedName(r));
+        try {
+            f.transactionLevel("take1", s, List.of(p, A, n(1)), with(f, CALLER, 0, 0, vv(P, A, n(1)), none), CALLER);
+        } finally {
+            f.txTweak = null;
+        }
         refused(f, "take1", s, List.of(p, A, n(-1)), with(f, CALLER, 0, 0, none, none), CALLER, "domain:accept");
         refused(f, "take1", s, List.of(p, A, n(1)), with(f, CALLER, 0, 0, none, none), CALLER, "domain:accepted");
         // A reserved name of the own policy, offered as accepted: refused by #accept alone and by the settle alone
@@ -212,6 +257,57 @@ class AikenProbeFourWayTest {
 
     static Rec boothConfig(Object pot, Object pot2, int bps) {
         return rec("Config", pot, pot2, n(bps));
+    }
+
+    // ------------------------------------------------------------------ Addrs: address equality with staking pointers
+
+    static org.julclang.state.dsl.v2.Interpreter.AddrV pointer(long slot, long tx, long cert) {
+        return new org.julclang.state.dsl.v2.Interpreter.AddrV(new org.julclang.state.dsl.v2.Interpreter.CredV(false, Bytes.of(OWNER)),
+                org.julclang.state.dsl.v2.Interpreter.Opt.some(new org.julclang.state.dsl.v2.Interpreter.StakePtr(java.math.BigInteger.valueOf(slot),
+                        java.math.BigInteger.valueOf(tx), java.math.BigInteger.valueOf(cert))));
+    }
+
+    static org.julclang.state.dsl.v2.Interpreter.AddrV staked(byte[] stake) {
+        return new org.julclang.state.dsl.v2.Interpreter.AddrV(new org.julclang.state.dsl.v2.Interpreter.CredV(false, Bytes.of(OWNER)),
+                org.julclang.state.dsl.v2.Interpreter.Opt.some(new org.julclang.state.dsl.v2.Interpreter.StakeHash(
+                        new org.julclang.state.dsl.v2.Interpreter.CredV(false, Bytes.of(stake)))));
+    }
+
+    static Rec addrs(Object a, Object b) {
+        return rec("State", Bytes.of(OWNER), a, b);
+    }
+
+    /**
+     * #245 r2 (D10): address.same_address's pointer branches, each the only check that decides some call. A stored state is
+     * not a checked input, so a staking pointer reaches the comparison here (on Wards every compared address is a checked
+     * input, and address_ok refuses a pointer).
+     */
+    @Test
+    void addrs_storedAddressesCompare_pointerBranchesIncluded() throws Exception {
+        var f = LEGS.get("Addrs");
+        var p123 = pointer(1, 2, 3);
+        var p124 = pointer(1, 2, 4);
+        var hashed = staked(CALLER);
+        // The init's arguments are checked inputs: a pointer is refused there.
+        ok(f.check("init", null, List.of(hashed, hashed), at(OWNER, 0, 0), OWNER));
+        refused(f, "init", null, List.of(p123, hashed), at(OWNER, 0, 0), OWNER, "input:a");
+        refused(f, "init", null, List.of(hashed, p123), at(OWNER, 0, 0), OWNER, "input:b");
+        // Two pointers: equal (same_pointer, true), and different at the certificate index (same_pointer, false).
+        ok(f.check("same", addrs(p123, p123), List.of(), at(CALLER, 0, 0), null));
+        refused(f, "same", addrs(p123, p124), List.of(), at(CALLER, 0, 0), null, "different");
+        refused(f, "differ", addrs(p123, p123), List.of(), at(CALLER, 0, 0), null, "the same");
+        ok(f.check("differ", addrs(p123, p124), List.of(), at(CALLER, 0, 0), null));
+        // A staking hash against a pointer, and a pointer against a staking hash: different (no credential compared).
+        ok(f.check("differ", addrs(hashed, p123), List.of(), at(CALLER, 0, 0), null));
+        ok(f.check("differ", addrs(p123, hashed), List.of(), at(CALLER, 0, 0), null));
+        refused(f, "same", addrs(hashed, p123), List.of(), at(CALLER, 0, 0), null, "different");
+        // Two staking hashes, the same and different.
+        ok(f.check("same", addrs(hashed, hashed), List.of(), at(CALLER, 0, 0), null));
+        ok(f.check("differ", addrs(hashed, staked(OWNER)), List.of(), at(CALLER, 0, 0), null));
+        f.mutants("init", null, List.of(hashed, hashed), at(OWNER, 0, 0), OWNER);
+        f.mutants("same", addrs(p123, p123), List.of(), at(CALLER, 0, 0), null);
+        f.mutants("differ", addrs(p123, p124), List.of(), at(CALLER, 0, 0), null);
+        JscV2M2FourWayTest.report(f);
     }
 
     @Test

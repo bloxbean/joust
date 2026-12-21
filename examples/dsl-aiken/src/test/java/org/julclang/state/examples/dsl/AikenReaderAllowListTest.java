@@ -403,8 +403,8 @@ class AikenReaderAllowListTest {
                     || cmp && i >= 1 && t.get(i - 1).kind() == 'i' && empties.contains(t.get(i - 1).text()) && !(i >= 2 && t.get(i - 2).is("."));
             // #245 C89: a tuple's element read by projection (t.1st, x.2nd) may be an empty list whatever the scanner bound:
             // a comparison with one is a site (more sites, never fewer).
-            boolean projection = cmp && (i + 3 < t.size() && t.get(i + 1).kind() == 'i' && t.get(i + 2).is(".") && ordinal(t.get(i + 3))
-                    || i >= 2 && ordinal(t.get(i - 1)) && t.get(i - 2).is("."));
+            // #245 r2 C98: anywhere in either operand (t.1st, defaults().1st, (a, b).2nd), at the operand's own depth.
+            boolean projection = cmp && (operandProjects(t, i, 1) || operandProjects(t, i, -1));
             if (emptyAfter || emptyBefore || projection) {
                 String code = k.line() - 1 < lines.length ? lines[k.line() - 1] : "";
                 int comment = commentStart(code);
@@ -499,6 +499,34 @@ class AikenReaderAllowListTest {
         return out.size() >= 2 ? out : null;
     }
 
+    /** Tokens that end a comparison's operand at its own depth. */
+    static final java.util.Set<String> OPERAND_ENDS = java.util.Set.of("==", "!=", "&&", "||", ",", "->", "=", "{", "}", "if", "else",
+            "let", "expect", "when", "is", "and", "or", "<", ">", "<=", ">=");
+
+    /**
+     * #245 r2 C98: whether the operand of the comparison at {@code i}, on its right ({@code dir} 1) or its left (-1), holds a
+     * tuple projection ({@code .} then an ordinal) at any depth inside it: the operand runs to the first token at its own
+     * depth that ends it (an operator of lower precedence, a separator, a brace) or to a bracket closing outside it.
+     */
+    static boolean operandProjects(List<Tok> t, int i, int dir) {
+        int d = 0;
+        for (int k = i + dir; k >= 0 && k < t.size(); k += dir) {
+            Tok x = t.get(k);
+            boolean open = x.kind() == 'p' && (dir > 0 ? "([" : ")]").contains(x.text());
+            boolean close = x.kind() == 'p' && (dir > 0 ? ")]" : "([").contains(x.text());
+            if (open) d++;
+            else if (close) {
+                if (d == 0) return false;
+                d--;
+            } else if (d == 0 && OPERAND_ENDS.contains(x.text())) {
+                return false;
+            }
+            if (x.is(".") && k + 1 < t.size() && ordinal(t.get(k + 1))) return true;
+            if (d == 0 && k != i + dir && x.line() != t.get(i).line()) return false;
+        }
+        return false;
+    }
+
     /** A tuple projection's ordinal ({@code 1st}, {@code 2nd}, {@code 3rd}, {@code 4th}, ...). */
     static boolean ordinal(Tok x) {
         return x.kind() == 'n' && x.text().matches("\\d+(st|nd|rd|th)");
@@ -508,6 +536,9 @@ class AikenReaderAllowListTest {
     static boolean holdsEmpty(List<Tok> t, int from, int to, java.util.Set<String> empties) {
         for (int k = from; k <= to && k < t.size(); k++) {
             if (t.get(k).is("[") && k + 1 < t.size() && t.get(k + 1).is("]")) return true;
+            // #245 r2 C98: a tuple projection (of a name, a call or a grouped expression) may be an empty list whatever the
+            // tuple was bound to: a binding whose value holds one is a possibly empty name.
+            if (t.get(k).is(".") && k + 1 <= to && k + 1 < t.size() && ordinal(t.get(k + 1))) return true;
             if (t.get(k).kind() == 'i' && empties.contains(t.get(k).text()) && !(k > 0 && t.get(k - 1).is("."))) return true;
         }
         return false;
@@ -860,10 +891,26 @@ class AikenReaderAllowListTest {
                 pub fn h(xs: List<Int>, t: (List<Int>, Int)) -> Bool {
                   t.1st != xs
                 }
+
+                pub fn i(xs: List<Int>) -> Bool {
+                  let t = defaults()
+                  let empty = t.1st
+                  xs == empty
+                }
+
+                pub fn j(xs: List<Int>) -> Bool {
+                  xs == defaults().1st
+                }
+
+                pub fn k(xs: List<Int>) -> Bool {
+                  (xs, 1).1st != xs
+                }
                 """, problems);
         assertEquals(List.of(), problems);
+        // #245 r2 C98: a name bound to a projection (i), and a projection of a call (j) or of a grouped expression (k).
         assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:xs == t.1st",
-                "lib/joust/instance.ak|h|[]:t.1st != xs"), found.keySet());
+                "lib/joust/instance.ak|h|[]:t.1st != xs", "lib/joust/instance.ak|i|[]:xs == empty",
+                "lib/joust/instance.ak|j|[]:xs == defaults().1st", "lib/joust/instance.ak|k|[]:(xs, 1).1st != xs"), found.keySet());
     }
 
     @Test
