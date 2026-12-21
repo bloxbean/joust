@@ -322,8 +322,8 @@ final class AikenLeg {
         // The redeemer (field 1).
         for (var w : variants(fs.get(1), DEPTH).entrySet()) vectors.put("redeemer" + w.getKey(), with(context, 1, w.getValue()));
         // The spent datum: the script info Spending (Constr 1 [ref, Some(datum)]) and the spending input's own datum.
-        if (fs.get(2) instanceof PlutusData.ConstrData si && si.tag() == 1 && si.fields().get(1) instanceof PlutusData.ConstrData some
-                && some.tag() == 0 && !some.fields().isEmpty()) {
+        if (fs.get(2) instanceof PlutusData.ConstrData si && is(si, 1) && si.fields().get(1) instanceof PlutusData.ConstrData some
+                && is(some, 0) && !some.fields().isEmpty()) {
             PlutusData ref = si.fields().get(0), datum = some.fields().get(0);
             var ws = variants(datum, DEPTH);
             for (var w : ws.entrySet()) vectors.put("spent datum" + w.getKey(), spent(context, ref, datum, w.getValue()));
@@ -333,7 +333,7 @@ final class AikenLeg {
         var info = (PlutusData.ConstrData) fs.get(0);
         var outs = ((PlutusData.ListData) info.fields().get(2)).items();
         for (int i = 0; i < outs.size(); i++) {
-            if (!(outs.get(i) instanceof PlutusData.ConstrData o && o.fields().get(2) instanceof PlutusData.ConstrData od && od.tag() == 2)) continue;
+            if (!(outs.get(i) instanceof PlutusData.ConstrData o && o.fields().get(2) instanceof PlutusData.ConstrData od && is(od, 2))) continue;
             for (var w : variants(od.fields().get(0), DEPTH).entrySet()) {
                 var newOuts = new ArrayList<>(outs);
                 newOuts.set(i, with(o, 2, new PlutusData.ConstrData(2, List.of(w.getValue()))));
@@ -394,7 +394,7 @@ final class AikenLeg {
         for (int i = 0; i < inputs.size(); i++) {
             if (!(inputs.get(i) instanceof PlutusData.ConstrData in) || !in.fields().get(0).equals(ref)) continue;
             var out = (PlutusData.ConstrData) in.fields().get(1);
-            if (!(out.fields().get(2) instanceof PlutusData.ConstrData od && od.tag() == 2 && od.fields().get(0).equals(from))) {
+            if (!(out.fields().get(2) instanceof PlutusData.ConstrData od && is(od, 2) && od.fields().get(0).equals(from))) {
                 throw new IllegalStateException("ADR-0026 ill-typed vectors: the spending input " + ref + " does not hold the spent datum inline");
             }
             newInputs.set(i, with(in, 1, with(out, 2, new PlutusData.ConstrData(2, List.of(to)))));
@@ -424,9 +424,10 @@ final class AikenLeg {
         if (x instanceof PlutusData.ConstrData c) {
             var trailing = new ArrayList<>(c.fields());
             trailing.add(PlutusData.integer(java.math.BigInteger.ZERO));
-            out.accept(path + " with a trailing field", new PlutusData.ConstrData(c.tag(), trailing));
-            out.accept(path + " of an unknown constructor", new PlutusData.ConstrData(c.tag() + 17, c.fields()));
-            if (!c.fields().isEmpty()) out.accept(path + " short of its last field", new PlutusData.ConstrData(c.tag(), c.fields().subList(0, c.fields().size() - 1)));
+            // By the full tag (#234 r13 C194, on M2c): a datum or a redeemer may carry any constructor tag.
+            out.accept(path + " with a trailing field", new PlutusData.ConstrData(c.constructorTag(), trailing));
+            out.accept(path + " of an unknown constructor", new PlutusData.ConstrData(c.constructorTag().add(java.math.BigInteger.valueOf(17)), c.fields()));
+            if (!c.fields().isEmpty()) out.accept(path + " short of its last field", new PlutusData.ConstrData(c.constructorTag(), c.fields().subList(0, c.fields().size() - 1)));
             if (depth > 0) {
                 for (int i = 0; i < c.fields().size(); i++) {
                     int at = i;
@@ -540,7 +541,12 @@ final class AikenLeg {
         var cc = (PlutusData.ConstrData) c;
         var fs = new ArrayList<>(cc.fields());
         fs.set(i, x);
-        return new PlutusData.ConstrData(cc.tag(), fs);
+        return new PlutusData.ConstrData(cc.constructorTag(), fs);
+    }
+
+    /** Whether {@code c}'s constructor tag is {@code tag}, by the full tag (#234 r13 C194: tag() refuses one outside an int). */
+    static boolean is(PlutusData.ConstrData c, int tag) {
+        return c.constructorTag().equals(java.math.BigInteger.valueOf(tag));
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
