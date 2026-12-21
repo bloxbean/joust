@@ -55,8 +55,18 @@ class AikenMutationClosingTest {
             } catch (AssertionError e) {
                 failures.add(e.getMessage());
             }
+            System.out.println("D10 closing: " + v + " recorded by " + String.join(", ", AikenMutants.recorders(v)));
         }
-        for (String v : AikenMutants.unowned()) System.out.println("D10 closing: " + v + ": vectors, no mutation run in this module");
+        for (String v : AikenMutants.unowned()) {
+            // #244 r10: CI shards this suite; a mutation-tested validator's vectors recorded in a JVM without its mutation
+            // runs would escape them (its recorders belong in its fixture's shard, .github/ci/processor-aiken-shards.txt).
+            if (AikenMutants.strays(List.of(v)).contains(v)) {
+                failures.add(v + ": vectors recorded (by " + String.join(", ", AikenMutants.recorders(v)) + ") in a test JVM without its"
+                        + " mutation runs: run its recorders with its fixture (D10 rule 8)");
+            } else {
+                System.out.println("D10 closing: " + v + ": vectors, no mutation run in this module");
+            }
+        }
         assertEquals(List.of(), failures, "the closing step");
     }
 
@@ -80,7 +90,12 @@ class AikenMutationClosingTest {
         assertTrue(broken.isEmpty());
         var kinds = new java.util.ArrayList<String>();
         for (String v : AikenMutants.owned()) for (String p : AikenMutants.points(v)) if (p.startsWith("kind:")) kinds.add(p);
-        org.junit.jupiter.api.Assumptions.assumeTrue(!kinds.isEmpty(), "no mutation fixture ran (the kind points come from them)");
+        if (kinds.isEmpty()) {
+            // #244 r10: no fixture with mutation runs in this JVM (CI's shard `rest`): its kind points are checked in the
+            // shards of their fixtures (check-processor-aiken.py requires this line, N > 0, wherever a validator closed).
+            System.out.println("D10 closing: no mutation fixture in this test JVM, so no kind point to check here");
+            return;
+        }
         for (String kind : kinds) {
             // Forward: the kill.
             broken.clear();
@@ -96,6 +111,20 @@ class AikenMutationClosingTest {
             assertEquals(2, broken.size(), broken.toString());
         }
         System.out.println("D10 closing: " + kinds.size() + " kind points, the reverse verdict broken on each");
+    }
+
+    /**
+     * #244 r10: the shard guard. A mutation-tested validator with vectors and no mutation run in the JVM is a stray (its
+     * recorders ran in another shard than its fixture); a validator no fixture mutation-tests is not. Recorders are the
+     * outermost test class on the recording thread's stack.
+     */
+    @Test
+    @Order(6)
+    void aMutationTestedValidator_recordedWithoutItsFixture_isAStray() {
+        assertEquals(List.of("t.aiken.PoolValidator", "t.aiken.RegistryValidator"),
+                AikenMutants.strays(List.of("t.aiken.RegistryValidator", "t.aiken.JarValidator", "t.aiken.PoolValidator", "t.m3.RegistryValidator")));
+        assertEquals(12, AikenMutants.MUTATED.size());
+        assertEquals("AikenMutationClosingTest", AikenMutants.recorder());
     }
 
     /**

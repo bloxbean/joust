@@ -1307,6 +1307,7 @@ class AikenKeyedEvaluationTest {
 
     /** D10: every generated conjunct of Registry's validator is killed by a vector here, but the listed equivalents. */
     @AfterAll
+    @org.junit.jupiter.api.Timeout(value = AikenMutants.MUTATION_RUN_MINUTES, unit = java.util.concurrent.TimeUnit.MINUTES)
     static void noSurvivingMutant() throws Exception {
         AikenMutants.assertNoSurvivor(traced, "Registry", true, AikenMutants.vectors(aiken), p -> true, java.util.Set.of(
                 // anchor == removed: prev and gone are one input, so relinked needs an output holding the removed token

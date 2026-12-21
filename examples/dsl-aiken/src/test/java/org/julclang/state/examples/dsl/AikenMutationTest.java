@@ -354,7 +354,13 @@ class AikenMutationTest {
                             + " by " + failed : o);
                 }
             }
-            var unexplained = survivors.stream().filter(s -> equivalent(s) == null).toList();
+            var unexplained = survivors.stream().filter(s -> equivalent(s) == null && !pinnedM3Only(s)).toList();
+            M3_ONLY.forEach((id, why) -> System.out.println("[aiken mutants] pinned M3-only mutant (" + why + "): " + id + ": "
+                    + (!M3_ONLY_SEEN.contains(id) ? "NOT GENERATED" : M3_ONLY_REACHED.contains(id) ? "REACHED BY M1" : "unreached by M1")
+                    + ", " + (survivors.contains(id) ? "survived" : "killed")));
+            assertEquals(M3_ONLY.keySet(), M3_ONLY_SEEN, "the pinned M3-only mutants are generated (stale pin otherwise)");
+            assertEquals(List.of(), M3_ONLY_REACHED.stream().filter(survivors::contains).toList(),
+                    "pinned M3-only mutants that an M1 contract reaches and that still survive");
             System.out.println("[aiken mutants] D10: " + verdictKilled.size() + " killed by a verdict, " + traceKilled.size()
                     + " by a trace class alone (I8), " + boundaryKilled.size() + " by a support-library unit test alone (F21 boundary); "
                     + groupVerdicts.size() + " group mutants, "
@@ -362,6 +368,8 @@ class AikenMutationTest {
             outcomes.forEach(System.out::println);
             var d10report = new ArrayList<String>();
             var d10 = D10.problems(singles, verdictKilled, traceKilled, boundaryKilled, groupVerdicts, groupConfirmed, sameKeys, false, ROOT, d10report);
+            // #253: a pinned M3-only mutant no M1 contract reaches has no kill here by construction (its kind is its id).
+            d10.removeIf(x -> M3_ONLY.keySet().stream().anyMatch(id -> pinnedM3Only(id) && x.equals("F21: the kind " + id + " has no kill (1 mutants)")));
             MISSING_GROUPS.forEach(g -> d10.add("group not generated: " + g));
             d10report.forEach(x -> System.out.println("[aiken mutants]   kind " + x));
             d10.forEach(x -> System.out.println("[aiken mutants]   D10 PROBLEM: " + x));
@@ -743,6 +751,14 @@ class AikenMutationTest {
                     out.add(new Mutant(Kind.SUPPORT, sm.id(), file, sm.source(), callers, null));
                     continue;
                 }
+                if (M3_ONLY.containsKey(sm.id())) {
+                    // A pinned M3-only mutant: recorded whether an M1 contract reaches its function (it is still run).
+                    M3_ONLY_SEEN.add(sm.id());
+                    var reaching = reaching(text, sm.fn());
+                    if (users.stream().anyMatch(c -> reaching.stream().anyMatch(fn -> names(validators.get(c), transitions.get(c), module, fn)))) {
+                        M3_ONLY_REACHED.add(sm.id());
+                    }
+                }
                 // A contract naming the function is tried first.
                 var order = new ArrayList<>(users);
                 order.sort((x, y) -> Boolean.compare(!names(validators.get(x), transitions.get(x), module, sm.fn()),
@@ -779,6 +795,35 @@ class AikenMutationTest {
 
     /** Killed mutants whose run also met out-of-order contexts evaluating otherwise as built (C23: listed, never lost). */
     static final List<String> ORDER_NOTED = new ArrayList<>();
+
+    /**
+     * #253: support mutants in functions only M3 stakeSelf contracts reach (ADR-0010 I36), pinned by exact id. A survivor here
+     * is not a failure while no M1 contract reaches its function; any other survivor still fails, and so does one of these
+     * once an M1 contract reaches it. The kill evidence is not in this branch (#244, m3b): no m3b test mutates the support
+     * library for M3 (its processor mutation runs mutate the generated validators' conjuncts; support-library mutants for the
+     * M3 modules are the M3 parity PR's). Each is killed by a verdict on the stakeSelf contracts' native contexts by #253's
+     * julc-state-toolchain aikenLegM3NativeTest (AikenLeg.PINNED_M3_MUTANTS, the same ids; 5/5/5/4 kills, as listed here).
+     * The pin goes when the M3 mutation runs land (#245).
+     */
+    static final Map<String, String> M3_ONLY = pinned();
+
+    private static Map<String, String> pinned() {
+        var m = new LinkedHashMap<String, String>();
+        String why = "reached only by M3 stakeSelf contracts";
+        m.put("instance.is_staked_state_address: ledger.credential_is_script(credential)", why);
+        m.put("instance.is_staked_state_address: ledger.credential_hash(credential) == policy", why);
+        m.put("instance.is_staked_state_address: stake == self_stake", why);
+        m.put("instance.is_state_address_of: if staked { is_staked_state_address(address, policy) } else { is_state_address(address, policy) }", why);
+        return java.util.Collections.unmodifiableMap(m);
+    }
+
+    static final java.util.Set<String> M3_ONLY_SEEN = new java.util.TreeSet<>();
+    static final java.util.Set<String> M3_ONLY_REACHED = new java.util.TreeSet<>();
+
+    /** A survivor that is a pinned M3-only mutant no M1 contract reaches. */
+    static boolean pinnedM3Only(String id) {
+        return M3_ONLY.containsKey(id) && M3_ONLY_SEEN.contains(id) && !M3_ONLY_REACHED.contains(id);
+    }
 
     /** Adapter mutants in functions no M1 contract calls (listed, not run). */
     static final java.util.Set<String> UNREACHED = new java.util.TreeSet<>();
