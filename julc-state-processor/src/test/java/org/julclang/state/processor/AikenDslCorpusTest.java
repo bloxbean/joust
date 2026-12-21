@@ -140,7 +140,7 @@ class AikenDslCorpusTest {
         var untyped = new ArrayList<String>();
         int[] reads = {0};
         boolean sanity = false, priorSanity = false, arrivingSanity = false;
-        int renameSanity = 0;
+        int renameSanity = 0, flippedSanity = 0, crossSanity = 0;
         for (Path f : bindings) {
             var binding = AikenBindingReader.parse(Files.readAllBytes(f));
             String c = binding.contract().substring(binding.contract().lastIndexOf('.') + 1);
@@ -158,7 +158,7 @@ class AikenDslCorpusTest {
             statesAreBoundTypedFirst(c, binding, gen.source());
             spendPreambleIsJulcsBoundary(c, gen.source());
             // R6 (#243 r2): every state, purpose argument and intent a transition receives was read with a typed expect.
-            for (String problem : AikenTypedReads.check(gen.source(), binding, reads)) untyped.add(c + ": " + problem);
+            for (String problem : AikenTypedReads.check(gen.source(), binding, reads, ir.stakeSelf())) untyped.add(c + ": " + problem);
             // The check bites: the same source with its first typed state read made an unchecked binding is refused.
             for (String typed : List.of("expect current: State = ", "expect held: Holding = ", "expect shared: State = ")) {
                 if (gen.source().contains(typed)) {
@@ -191,6 +191,20 @@ class AikenDslCorpusTest {
                 assertTrue(!retyped.equals(gen.source()) && !AikenTypedReads.check(retyped, binding, new int[1]).isEmpty(),
                         c + ": the check misses an arriving object read as another type");
                 arrivingSanity = true;
+                // Review r5 C49: the address-selection Boolean flipped, and the arriving object taken from another arm's
+                // redeemer field (in both arrives_here and arriving_value of its own arm, so only the arm's scope tells).
+                String flipped = gen.source().replaceFirst("(objects\\.arriving_value\\(self, policy, r__\\w+, )(True|False)\\)",
+                        "$1" + (ir.stakeSelf() ? "False" : "True") + ")");
+                assertTrue(!flipped.equals(gen.source()) && !AikenTypedReads.check(flipped, binding, new int[1], ir.stakeSelf()).isEmpty(),
+                        c + ": the check misses an arriving read at the other state address");
+                flippedSanity++;
+                String crossed = crossArm(gen.source());
+                if (crossed != null) {
+                    assertTrue(AikenTypedReads.check(gen.source(), binding, new int[1], ir.stakeSelf()).isEmpty(), c);
+                    assertTrue(!AikenTypedReads.check(crossed, binding, new int[1], ir.stakeSelf()).isEmpty(),
+                            c + ": the check misses an arriving object taken from another arm's redeemer field");
+                    crossSanity++;
+                }
             }
             var call = AikenTypedReads.CALL.matcher(gen.source());
             if (call.find()) {
@@ -203,6 +217,9 @@ class AikenDslCorpusTest {
         assertTrue(sanity && reads[0] > 100, "typed reads checked: " + reads[0]);
         assertTrue(priorSanity && arrivingSanity && renameSanity > 40, "negative mutations: prior " + priorSanity + ", arriving "
                 + arrivingSanity + ", renamed calls " + renameSanity);
+        assertTrue(flippedSanity > 0 && crossSanity > 0, "r5 C49 negative mutations: flipped stakeSelf " + flippedSanity + ", cross-arm "
+                + crossSanity);
+        System.out.println("[C49] negative mutations: flipped stakeSelf " + flippedSanity + ", cross-arm arriving object " + crossSanity);
         System.out.println("[aiken] typed reads: " + reads[0] + " transition arguments, each bound by its typed read");
         System.out.println("[aiken] every example: " + bindings.size() + " bindings, " + purposes + " with purpose handlers");
         assertEquals(all.size(), bindings.size(), "a binding per contract");
@@ -239,6 +256,40 @@ class AikenDslCorpusTest {
      * </ul>
      * A contract with spend methods (an action or destroy taking the state) must have a spend handler.
      */
+    /**
+     * Review r5 C49: {@code ak} with its first arriving read's object replaced, in its own arm's arrives_here and
+     * arriving_value, by a redeemer field another arm binds and this arm does not (null: no such field).
+     */
+    static String crossArm(String ak) {
+        String[] lines = ak.split("\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            var bm = java.util.regex.Pattern.compile("objects\\.arriving_value\\(self, policy, (r__\\w+),").matcher(lines[i]);
+            if (!bm.find()) continue;
+            int[] arm = AikenTypedReads.arm(lines, i);
+            if (arm == null) return null;
+            String own = AikenTypedReads.head(lines[arm[0]]).group(3);
+            String x = bm.group(1);
+            for (int h = 0; h < lines.length; h++) {
+                if (h == arm[0]) continue;
+                var hm = AikenTypedReads.head(lines[h]);
+                if (hm == null || hm.group(3) == null) continue;
+                var fm = java.util.regex.Pattern.compile("\\w+: (r__\\w+)").matcher(hm.group(3));
+                while (fm.find()) {
+                    String other = fm.group(1);
+                    if (own != null && own.matches(".*\\b" + other + "\\b.*")) continue;
+                    var out = lines.clone();
+                    for (int k = arm[0]; k <= arm[1]; k++) {
+                        out[k] = out[k].replace("objects.arrives_here(self, policy, " + x + ",", "objects.arrives_here(self, policy, " + other + ",")
+                                .replace("objects.arriving_value(self, policy, " + x + ",", "objects.arriving_value(self, policy, " + other + ",");
+                    }
+                    return String.join("\n", out);
+                }
+            }
+            return null;
+        }
+        return null;
+    }
+
     static void statesAreBoundTypedFirst(String contract, AikenBindingReader.Binding b, String ak) {
         var withState = new java.util.LinkedHashMap<String, Integer>();
         boolean spends = false;

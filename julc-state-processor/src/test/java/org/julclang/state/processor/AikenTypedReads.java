@@ -72,6 +72,51 @@ final class AikenTypedReads {
 
     /** The problems found in {@code source} (empty: every typed read is in place); {@code reads} counts what was checked. */
     static List<String> check(String source, AikenBindingReader.Binding binding, int[] reads) {
+        return check(source, binding, reads, null);
+    }
+
+    /** An object helper's address-selection Boolean, its last argument. */
+    static final Pattern STAKE_SELF = Pattern.compile("objects\\.(arrives_here|arriving_value|admitted_by|shared_state)\\((?:[^()]|\\([^()]*\\))*, (True|False)\\)");
+
+    /** A redeemer arm's head: {@code Ctor { pattern } -> {} or {@code let Ctor { pattern } = redeemer}. */
+    static final Pattern HEAD = Pattern.compile("^(\\s*)(?:let )?(Call\\w+|Init\\w+|Adopt)(?: \\{ (.*) \\})?( -> \\{| = redeemer)$");
+
+    static Matcher head(String line) {
+        Matcher m = HEAD.matcher(line);
+        return m.matches() ? m : null;
+    }
+
+    /** The arm (its head's line, its last line) whose scope holds line {@code at}, or null. */
+    static int[] arm(String[] lines, int at) {
+        for (int h = at - 1; h >= 0; h--) {
+            Matcher m = head(lines[h]);
+            if (m == null) continue;
+            int indent = m.group(1).length();
+            boolean let = m.group(4).equals(" = redeemer");
+            int end = lines.length - 1;
+            for (int j = h + 1; j < lines.length; j++) {
+                String x = lines[j];
+                if (x.isBlank()) continue;
+                int xi = x.length() - x.stripLeading().length();
+                if (let ? xi < indent : (xi == indent && x.strip().equals("}"))) {
+                    end = let ? j - 1 : j;
+                    break;
+                }
+                if (!let && xi < indent) {
+                    end = j - 1;
+                    break;
+                }
+            }
+            if (at <= end) return new int[] {h, end};
+        }
+        return null;
+    }
+
+    /**
+     * The problems found in {@code source}; {@code stakeSelf}, when given, is the contract's (the address-selection Boolean of
+     * every object helper).
+     */
+    static List<String> check(String source, AikenBindingReader.Binding binding, int[] reads, Boolean stakeSelf) {
         var out = new ArrayList<String>();
         String[] lines = source.split("\n");
         // Every binding of a checked name is the typed read.
@@ -97,25 +142,71 @@ final class AikenTypedReads {
             }
             if (binds(l, "it") && !l.equals("expect it: Intent = d")) out.add("binds it otherwise: " + l);
         }
-        // Review r4 C44: the declared types are the binding's for the role, and the arriving object is the one the call names
-        // (the admitted call's redeemer field, the same as arrives_here's).
-        for (String raw : lines) {
-            String l = raw.strip();
+        // Review r4 C44 and r5 C49: each protected read resolved in its consuming transition's arm (its lexical scope): the
+        // declared type is the consuming method's parameter's, the arriving object is the redeemer field that method's
+        // object id is, arrives_here checks that same object in the same arm, and the address-selection Booleans are the
+        // contract's stakeSelf.
+        for (int i = 0; i < lines.length; i++) {
+            String l = lines[i].strip();
             for (String n : List.of("prior__", "arriving__")) {
                 Matcher bm = BINDINGS.get(n).matcher(l);
                 if (!binds(l, n) || !bm.matches()) continue;
                 String role = n.replace("__", "");
-                var types = new java.util.TreeSet<String>();
-                for (var mm : binding.methods()) for (var p : mm.params()) if (p.role().equals(role)) types.add(p.type());
-                if (!types.contains(bm.group(1))) out.add("reads " + n + " as " + bm.group(1) + ", its binding's types " + types + ": " + l);
-                if (n.equals("arriving__")) {
-                    String object = bm.group(2);
-                    if (!source.contains("let arrives__ = objects.arrives_here(self, policy, " + object + ", id, ")) {
-                        out.add("reads arriving__ for " + object + ", not the object arrives_here checks: " + l);
+                int[] arm = arm(lines, i);
+                if (arm == null) {
+                    out.add("reads " + n + " outside a redeemer arm: " + l);
+                    continue;
+                }
+                Matcher head = head(lines[arm[0]]);
+                String pattern = head.group(3) == null ? "" : head.group(3);
+                String scope = String.join("\n", java.util.Arrays.asList(lines).subList(arm[0], arm[1] + 1));
+                // The consuming transition: a call in this arm that takes the read.
+                AikenBindingReader.Method consumer = null;
+                Matcher cm = CALL.matcher(scope);
+                while (cm.find()) {
+                    if (!args(scope, cm.end()).contains(n)) continue;
+                    for (var mm : binding.methods()) if (mm.function().equals(cm.group(1))) consumer = mm;
+                }
+                if (consumer == null) {
+                    out.add("reads " + n + " that no transition in its arm (" + head.group(2) + ") takes: " + l);
+                    continue;
+                }
+                String declared = null, firstArg = null;
+                for (var p : consumer.params()) {
+                    if (p.role().equals(role)) declared = p.type();
+                    if (firstArg == null && p.role().equals("arg")) firstArg = "r__" + p.aiken().replaceFirst("^_+", "");
+                }
+                if (!bm.group(1).equals(declared)) {
+                    out.add("reads " + n + " as " + bm.group(1) + ", " + consumer.function() + "'s parameter is " + declared + ": " + l);
+                }
+                if (n.equals("prior__")) {
+                    if (!head.group(2).equals("Adopt") || !Pattern.compile("(^|, )seed(,|$)").matcher(pattern).find()) {
+                        out.add("reads prior__ outside Adopt's arm binding the seed: " + l);
                     }
-                    if (!Pattern.compile("\\{[^}\\n]*\\b\\w+: " + Pattern.quote(object) + "\\b").matcher(source).find()) {
-                        out.add("reads arriving__ for " + object + ", which no redeemer pattern binds: " + l);
+                    for (String src : List.of("prior_out__", "prior_data__")) {
+                        if (!Pattern.compile("(?m)^\\s*let " + src + "\\b").matcher(scope).find()) out.add("reads prior__ from a " + src + " bound outside its arm: " + l);
                     }
+                    continue;
+                }
+                String object = bm.group(2);
+                if (!object.equals(firstArg)) out.add("reads arriving__ for " + object + ", " + consumer.function() + "'s object is " + firstArg + ": " + l);
+                if (!Pattern.compile("(^|, )\\w+: " + Pattern.quote(object) + "(,|$)").matcher(pattern).find()) {
+                    out.add("reads arriving__ for " + object + ", which its arm's redeemer pattern does not bind: " + l);
+                }
+                if (!scope.contains("let arrives__ = objects.arrives_here(self, policy, " + object + ", id, ")) {
+                    out.add("reads arriving__ for " + object + ", not the object arrives_here checks in its arm: " + l);
+                }
+                if (stakeSelf != null && !bm.group(3).equals(stakeSelf ? "True" : "False")) {
+                    out.add("reads arriving__ at the state address of stakeSelf " + bm.group(3) + ", the contract's " + stakeSelf + ": " + l);
+                }
+            }
+        }
+        // The address selection of every object helper is the contract's stakeSelf (r5 C49).
+        if (stakeSelf != null) {
+            Matcher sm = STAKE_SELF.matcher(source);
+            while (sm.find()) {
+                if (!sm.group(2).equals(stakeSelf ? "True" : "False")) {
+                    out.add("objects." + sm.group(1) + " selects the state address of stakeSelf " + sm.group(2) + ", the contract's " + stakeSelf);
                 }
             }
         }
