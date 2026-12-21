@@ -62,7 +62,7 @@ export function generation(n) {
   else if (seen !== n) throw new Error('the build changed while the page loaded (generation ' + seen + ', then ' + n + '): reload the page');
 }
 `;
-const stamp = (n) => `\nimport { generation as __joustGeneration } from '${GENERATION}';\n__joustGeneration(${n});\n`;
+const stamp = (n, from = GENERATION) => `\nimport { generation as __joustGeneration } from '${from}';\n__joustGeneration(${n});\n`;
 
 /** The network a build is for (see above). */
 function buildNetwork(config, name, mode) {
@@ -92,8 +92,11 @@ async function checkedBuild(ctx, root, name, mode) {
   return { config, network, out, files, name: (f) => outputName(files, f) };
 }
 
-/** The inlined network module of a build (see above), from its checked snapshot. */
-async function builtNetwork(ctx, snapshot, base) {
+/**
+ * The network module's value, from a checked snapshot (see above): its deployment, contracts and validators, and the
+ * engine at {@code engineUrl}.
+ */
+function networkValue(ctx, snapshot, engineUrl) {
   const { config, network, files } = snapshot;
   const n = config.networks[network];
   const read = (f) => JSON.parse(files.get(snapshot.name(f)).toString('utf8'));
@@ -101,18 +104,25 @@ async function builtNetwork(ctx, snapshot, base) {
     ctx.error(`no ${config.out}/deployments.${network}.json: deploy first (joust deploy --network ${network})`);
   }
   const d = read(`deployments.${network}.json`);
-  const contracts = read('contracts.json');
+  const engine = engineFiles();
+  return {
+    network, networkId: n.networkId ?? d.networkId, chain: n.pageChain ?? '/chain', clock: d.clock ?? n.clock,
+    ttlMs: pageTtlMs(config, n), explorer: n.explorer ?? null, deployments: d.contracts ?? {}, contracts: read('contracts.json'),
+    validators: snapshot.name('validators.json') !== undefined ? read('validators.json') : [],
+    engine: { url: engineUrl(engine), integrity: { script: engine.script.integrity, wasm: engine.wasm.integrity } },
+  };
+}
+
+/** The inlined network module of a build (see above), from its checked snapshot; the engine copied into the build. */
+async function builtNetwork(ctx, snapshot, base) {
   const engine = engineFiles();
   const dir = `joust/engine-${engine.id}`;
   for (const f of [engine.script, engine.wasm]) ctx.emitFile({ type: 'asset', fileName: `${dir}/${f.name}`, source: f.bytes });
-  const value = {
-    network, networkId: n.networkId ?? d.networkId, chain: n.pageChain ?? '/chain', clock: d.clock ?? n.clock,
-    ttlMs: pageTtlMs(config, n), explorer: n.explorer ?? null, deployments: d.contracts ?? {}, contracts,
-    validators: snapshot.name('validators.json') !== undefined ? read('validators.json') : [],
-    engine: { url: `${base}${dir}/${engine.script.name}`, integrity: { script: engine.script.integrity, wasm: engine.wasm.integrity } },
-  };
-  return `export default ${JSON.stringify(value)};\n`;
+  return `export default ${JSON.stringify(networkValue(ctx, snapshot, (e) => `${base}${dir}/${e.script.name}`))};\n`;
 }
+
+/** The engine's path under Vite on its own (configureServer serves it there, ahead of Vite's base handling). */
+const STANDALONE_ENGINE = '/@joust/engine/';
 
 // Under joust dev: what the dev server says now (it redeploys on save), of the generation this module was made for
 // (#254 C167: the server refuses another, and the page refuses to run it beside clients of another).
@@ -162,21 +172,37 @@ export function joust({ root = process.cwd(), network } = {}) {
     return standalone;
   };
   const loaded = new Set();   // the ids of the modules made from a snapshot (dropped with it)
+  const generations = new Map();   // an output module's id -> the generation it was loaded from (serve)
   const buffer = fileURLToPath(new URL('./shims/buffer.js', import.meta.url));   // one Buffer class (see the shim)
   const proc = shim('process');
   // Module aliases only (absolute paths); the globals are injected below, from absolute paths too.
   const polyfills = () => nodePolyfills({ include: ['buffer', 'events', 'util', 'stream', 'process', 'assert'],
     globals: { Buffer: false, global: false, process: false } });
   const globals = () => inject({ Buffer: [buffer, 'Buffer'], process: [proc, 'process'] });
+  // #254 C177: after every other transform (Vite's JSON plugin makes a .json output a module), each module of the
+  // snapshot carries the generation it was loaded from; a page with modules of two generations stops.
+  const stamping = {
+    name: 'joust:generation',
+    enforce: 'post',
+    apply: 'serve',
+    transform(code, id) {
+      if (!id.startsWith(OUTPUT) || !generations.has(id)) return null;
+      // Vite's import analysis still resolves a client's imports after this; it skips JSON modules, which therefore
+      // import the generation module by the URL the dev server serves it at.
+      const from = /\.json$/i.test(id) ? `${base}@id/__x00__joust:generation` : GENERATION;
+      return { code: code + stamp(generations.get(id), from), map: null };
+    },
+  };
   return [
     polyfills(),
+    stamping,
     {
       name: 'joust',
       // Before Vite's own resolver, which would make an output's import a plain file path.
       enforce: 'pre',
       resolveId(id, importer) {
         if (id === VIRTUAL) return RESOLVED;
-        if (id === GENERATION) return GENERATION_ID;
+        if (id === GENERATION || id === GENERATION_ID) return GENERATION_ID;
         if (id.startsWith(OUTPUT)) return id;   // already the snapshot's (a dev server's /@id/ request)
         // An output's own imports (a client's '@julclang/state-client') resolve as from the output directory, where the
         // module is written: Vite resolves a virtual module's bare imports from its root, which may be the page's.
@@ -210,16 +236,24 @@ export function joust({ root = process.cwd(), network } = {}) {
           // the one the check resolved (pairing.js outputName).
           const name = rel.includes('/') ? undefined : s.name(rel);
           if (name === undefined) this.error(`${rel} is not an output of the checked build (joust build writes it)`);
+          // #254 C177: a page imports an output as a module: a client (.js) or JSON (.json); nothing else becomes one.
+          if (!/\.(?:js|json)$/i.test(name)) {
+            this.error(`${rel} cannot be imported by a page: import its client (<Name>.js) or a JSON output`);
+          }
           loaded.add(id);
-          const code = s.files.get(name).toString('utf8');
-          // A client (a module: .js) under the dev server carries its generation.
-          return command === 'serve' && /\.js$/.test(name) ? code + stamp(s.generation) : code;
+          // Under the dev server, the module carries its generation (transform, after Vite makes JSON a module).
+          generations.set(id, s.generation);
+          return s.files.get(name).toString('utf8');
         }
         if (id !== RESOLVED) return null;
         if (command === 'build') return builtNetwork(this, await snapshotOf(this), base);
         loaded.add(id);
         const s = await snapshotOf(this);
-        return devNetwork(s.dev ? s.generation : undefined);
+        // Under joust dev: fetched, of this generation (the server refuses another). #254 C178: Vite on its own: from the
+        // same checked snapshot as the clients, with its generation.
+        if (s.dev) return devNetwork(s.generation);
+        const value = networkValue(this, s, (e) => `${STANDALONE_ENGINE}${e.script.name}`);
+        return `${stamp(s.generation)}export default ${JSON.stringify(value)};\n`;
       },
       buildStart() {
         snapshot = null;
@@ -246,6 +280,17 @@ export function joust({ root = process.cwd(), network } = {}) {
           };
           return;
         }
+        // On its own: the engine the network module names, from @julclang/joust-runtime (as joust dev serves it).
+        server.middlewares.use((req, res, next) => {
+          const path = (req.url ?? '').split('?')[0];
+          if (!path.startsWith(STANDALONE_ENGINE)) return next();
+          const engine = engineFiles();
+          const f = [engine.script, engine.wasm].find((x) => path === STANDALONE_ENGINE + x.name);
+          if (!f) return next();
+          res.setHeader('content-type', f.name.endsWith('.wasm') ? 'application/wasm' : 'text/javascript');
+          res.setHeader('cache-control', 'no-cache');
+          res.end(f.bytes);
+        });
         // On its own: the output directory changed (a rebuild, a deploy).
         const out = outDir();
         let timer = null;

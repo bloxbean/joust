@@ -460,10 +460,10 @@ test('#254 C166: concurrent loads of one build share one checked snapshot', asyn
   };
   syncBuiltinESMExports();
   try {
-    const [client, types, network] = await Promise.all([plugin.load.call(ctx, '\0joust:out/Counter.js'),
-      plugin.load.call(ctx, '\0joust:out/Counter.d.ts'), plugin.load.call(ctx, '\0joust:network')]);
+    const [client, description, network] = await Promise.all([plugin.load.call(ctx, '\0joust:out/Counter.js'),
+      plugin.load.call(ctx, '\0joust:out/Counter.json'), plugin.load.call(ctx, '\0joust:network')]);
     assert.equal(client, files.get('Counter.js').toString('utf8'));
-    assert.equal(types, files.get('Counter.d.ts').toString('utf8'));
+    assert.equal(description, files.get('Counter.json').toString('utf8'));
     assert.ok(network.includes(scriptDigest(A)));
   } finally {
     fs.readdirSync = readdir;
@@ -542,6 +542,7 @@ test('#254 C167: under joust dev, an activation drops the modules of the last ge
   assert.equal(first.status, 200);
   assert.ok(first.text.includes(hashOf(A)) && !first.text.includes(hashOf(B)));
   assert.match(first.text, /__joustGeneration\(1\)/);
+  assert.match(first.text, /from\s+["']\/@id\/__x00__joust:generation["']/, 'the generation module by a URL a browser loads');
   assert.match((await get(NETWORK)).text, /generation=1/);
   // The dev server activates generation 2 and tells the plugin.
   current = { files: genB, generation: 2 };
@@ -570,6 +571,15 @@ test('#254 C171: Vite on its own checks the selected network\'s deployment and k
   assert.ok(ok.text.includes(hashOf(A)));
   assert.match(ok.text, /__joustGeneration\((\d+)\)/);
   const g = Number(/__joustGeneration\((\d+)\)/.exec(ok.text)[1]);
+  // C178: the network module is built from the same checked snapshot, with the same generation, and names the engine
+  // this server serves.
+  const network = (await get(NETWORK)).text;
+  assert.match(network, new RegExp(`__joustGeneration\\(${g}\\)`));
+  assert.ok(network.includes(scriptDigest(A)) && network.includes(hashOf(A)) && !network.includes(scriptDigest(B)), network.slice(0, 300));
+  assert.ok(!network.includes('fetch('), 'nothing fetched from elsewhere');
+  const engineUrl = /"url":"([^"]+)"/.exec(network)[1];
+  const engine = await get(engineUrl);
+  assert.equal(engine.status, 200, engineUrl);
   // A rebuild (generation B, deployed): the directory changed, so a new generation is checked and served.
   const genB = outputs([entry(aiken(hashOf(B)), B)], { over: { 'deployments.devkit.json': record(B) } });
   for (const [name, bytes] of genB) writeFileSync(join(out, name), bytes);
@@ -579,5 +589,59 @@ test('#254 C171: Vite on its own checks the selected network\'s deployment and k
     next = await get(CLIENT);
   }
   assert.ok(next.text.includes(hashOf(B)), next.text.slice(0, 200));
-  assert.ok(Number(/__joustGeneration\((\d+)\)/.exec(next.text)[1]) > g, 'a later generation');
+  const later = Number(/__joustGeneration\((\d+)\)/.exec(next.text)[1]);
+  assert.ok(later > g, 'a later generation');
+  const network2 = (await get(NETWORK)).text;
+  assert.match(network2, new RegExp(`__joustGeneration\\(${later}\\)`));
+  assert.ok(network2.includes(scriptDigest(B)) && !network2.includes(scriptDigest(A)), 'the new snapshot\'s deployment');
+});
+
+/** Evaluates transformed modules in one realm, each importing the one generation module (as a page's modules do). */
+async function evaluate(generationCode, modules) {
+  const nonce = `// ${Math.random()}\n`;
+  const generation = 'data:text/javascript,' + encodeURIComponent(nonce + generationCode);
+  const results = [];
+  for (const code of modules) {
+    const rewritten = code.replace(/from\s+["']\/@id\/__x00__joust:generation["']/g, `from ${JSON.stringify(generation)}`)
+      .replace(/\/\/# sourceMappingURL=.*$/m, '');
+    try {
+      results.push(await import('data:text/javascript,' + encodeURIComponent(nonce + rewritten)));
+    } catch (e) {
+      results.push(e);
+    }
+  }
+  return results;
+}
+
+test('#254 C177: every module of the snapshot carries its generation (JSON too); modules from both sides of an activation refuse to run together', async (t) => {
+  const record = (s) => JSON.stringify({ network: 'devkit', contracts: { 'app.Counter': { policy: hashOf(s), scriptDigest: scriptDigest(s) } } });
+  const genA = outputs([entry(aiken(hashOf(A)), A)], { over: { 'deployments.devkit.json': record(A) } });
+  const genB = outputs([entry(aiken(hashOf(B)), B)], { over: { 'deployments.devkit.json': record(B) } });
+  const root = viteProject(t, genA);
+  const snapshots = (globalThis[Symbol.for('@julclang/joust.dev-snapshots')] ??= new Map());
+  const out = realpathSync.native(join(root, 'build', 'joust'));
+  let current = { files: genA, generation: 1 };
+  const listeners = new Set();
+  snapshots.set(out, { current: () => current, listeners });
+  t.after(() => snapshots.delete(out));
+  const { get } = await viteServer(t, root);
+  const generationCode = (await get('/@id/__x00__joust:generation')).text;
+  const description = (await get('/@id/__x00__joust:out/Counter.json?import')).text;
+  const deployment = (await get('/@id/__x00__joust:out/deployments.devkit.json?import')).text;
+  assert.match(description, /__joustGeneration\(1\)/, 'a JSON module carries its generation');
+  assert.match(deployment, /__joustGeneration\(1\)/);
+  // Of one generation: they run together.
+  const [d, r] = await evaluate(generationCode, [description, deployment]);
+  for (const m of [d, r]) if (m instanceof Error) throw m;
+  assert.equal(r.default.contracts['app.Counter'].policy, hashOf(A));
+  // An activation; a module of the new generation beside one of the last: refused.
+  current = { files: genB, generation: 2 };
+  for (const l of listeners) l();
+  const bundle = (await get('/@id/__x00__joust:out/contracts.json?import')).text;
+  assert.match(bundle, /__joustGeneration\(2\)/);
+  const [old, fresh] = await evaluate(generationCode, [description, bundle]);
+  if (old instanceof Error) throw old;
+  assert.match(String(fresh), /the build changed while the page loaded \(generation 1, then 2\): reload the page/);
+  // Only clients and JSON become modules.
+  assert.notEqual((await get('/@id/__x00__joust:out/Counter.plutus?import')).status, 200);
 });

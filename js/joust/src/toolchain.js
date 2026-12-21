@@ -2,6 +2,7 @@
 // compiles .java and .jsc contracts exactly as the Gradle build does (I1), with no JVM.
 import { fileURLToPath } from 'node:url';
 import { fork, spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
 import { heapProblem } from './toolchain-heap.js';
 
 let loading;
@@ -192,6 +193,8 @@ export function hostEnv(env = process.env, platform = process.platform) {
 
 let current = null;
 let seq = 0;
+/** #254 C180: per Aiken project parent, the settling of the last build queued there. */
+const aikenQueues = new Map();
 /** Every worker started and not yet exited. */
 const live = new Set();
 
@@ -383,10 +386,23 @@ export function buildInWorker({ files, options = {}, dir, limits, javaLibraries 
     // #254 C148, C164: an Aiken build runs in a host of its own, stopped with its whole process group when the build
     // settles (succeeded, failed or expired), so nothing the compiler started outlives the build; JuLC builds keep the
     // shared host.
-    const own = spawn(l);
-    own.retiring = true;
-    own.aikenDir = aiken.engineDir;
-    return run(own, l, { files, options, dir, javaLibraries, packages, aiken });
+    // #254 C180: and one at a time per project parent: a build that succeeds prunes the other working projects beside
+    // its own (aiken.js pruneProjects), so a build of the same project must not still need one. The time limit counts
+    // from when the build's host takes it, not its wait here.
+    const key = resolve(String(aiken.parent ?? ''));
+    const before = aikenQueues.get(key) ?? Promise.resolve();
+    const mine = before.then(() => {
+      const own = spawn(l);
+      own.retiring = true;
+      own.aikenDir = aiken.engineDir;
+      return run(own, l, { files, options, dir, javaLibraries, packages, aiken });
+    });
+    const settled = mine.then(() => {}, () => {});
+    aikenQueues.set(key, settled);
+    settled.then(() => {
+      if (aikenQueues.get(key) === settled) aikenQueues.delete(key);
+    });
+    return mine;
   }
   if (!current || current.dead || current.key !== key) {
     if (current && !current.dead) {

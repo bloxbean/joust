@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { request as httpRequest } from 'node:http';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dev } from '../src/dev.js';
@@ -9,6 +9,7 @@ import { stageDevelopment } from '../src/dev-stage.js';
 import { artifactWriter } from '../src/artifacts.js';
 import { generate } from '@julclang/state-client/codegen';
 import { unappliedHash } from '../src/pairing.js';
+import { outputKey } from '../src/snapshot.js';
 
 // Scripts as contracts.json holds them (the CBOR byte string of a program's CBOR).
 const scriptOf = (inner) => (0x40 + inner.length / 2).toString(16) + inner;
@@ -417,4 +418,40 @@ test('dev serves only a build whose Aiken descriptions pair with their scripts, 
     '/linked/Counter.plutus', '/x/../custom/Counter.plutus', ...(['darwin', 'win32'].includes(process.platform) ? ['/CUSTOM/Counter.plutus'] : [])]) {
     assert.equal(await raw(alias), 404, alias);
   }
+});
+
+test('#254 C179: after a first build that failed, the activated snapshot is found by the output directory\'s real path', async t => {
+  // The project by a path that is not its real one (on macOS the temporary directory is /var, really /private/var).
+  const root = mkdtempSync(join(tmpdir(), 'joust-key-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const net = { chain: 'http://chain.invalid', networkId: 0, clock: { zeroSlot: 0, zeroTimeMs: 1000, slotLengthMs: 1000 } };
+  const config = { contracts: 'contracts', out: 'build/joust', network: 'devkit', networks: { devkit: net } };
+  mkdirSync(join(root, config.contracts));
+  t.mock.method(globalThis, 'fetch', async () => new Response('{}'));
+  let fail = true;
+  const server = await dev({ root, config, log: () => {}, port: 0 }, {
+    getEngineFiles: () => ({ script: {}, wasm: {} }),
+    wallet: {},
+    compile: ({ out }) => {
+      if (fail) throw new Error('bad source');
+      writeBuild(join(root, out), [{ description: described('app.Counter'), script: AA }]);
+      return { ok: true };
+    },
+    runtime: ({ deployments, contracts }) => {
+      const policy = unappliedHash(contracts[0].script);
+      if (!deployments) return { ensureDeployment: () => ({ policy, address: policy, referenceScripts: [policy] }) };
+      return { service: { prepare: () => ({}) } };
+    },
+  });
+  t.after(() => server.close());
+  const registry = globalThis[Symbol.for('@julclang/joust.dev-snapshots')];
+  const real = () => outputKey(join(realpathSync.native(root), config.out));
+  assert.equal(existsSync(join(root, config.out, 'contracts.json')), false, 'the first build failed');
+  assert.equal(registry.get(real())?.current(), null, 'registered, nothing activated yet');
+  fail = false;
+  await server.rebuild();
+  assert.ok(existsSync(join(root, config.out, 'contracts.json')));
+  // The plugin (a project config naming the project by its real path) finds the same entry, now activated.
+  assert.equal(registry.get(real())?.current()?.generation, 1);
+  assert.equal(outputKey(join(root, config.out)), real(), 'one key for both spellings');
 });

@@ -5,7 +5,7 @@
 // A build's time counts from when the worker starts it; a build past it stops the worker. No worker is left behind.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -319,6 +319,33 @@ test('#254 C164: a compiler that exits before what it started: the build settles
       assert.equal(alive(child), false, `the compiler's child ${child} was stopped with the build: ${out}`);
     } finally {
       if (child && alive(child)) process.kill(child, 'SIGKILL');
+    }
+  });
+
+test('#254 C180: Aiken builds of one project run one at a time, so none prunes a project another still needs; other projects overlap',
+  { timeout: 90_000 }, async () => {
+    const { execFileSync } = await import('node:child_process');
+    const parent = mkdtempSync(join(tmpdir(), 'joust-projects-'));
+    const other = mkdtempSync(join(tmpdir(), 'joust-projects-'));
+    try {
+      const script = `
+        import { buildInWorker, setEngineHostForTests } from ${JSON.stringify(new URL('../src/toolchain.js', import.meta.url).href)};
+        setEngineHostForTests(new URL(${JSON.stringify(new URL('./hosts/slow-compiler.mjs', import.meta.url).href)}));
+        const build = (label, parent, holdMs) => buildInWorker({ files: {}, limits: { timeoutS: 30 },
+          aiken: { engineDir: '/e/project', binary: '/bin/false', parent, label, holdMs } });
+        // The first holds its project longest: the second, were it to run beside it, would finish first and prune it.
+        await Promise.all([build('a', ${JSON.stringify(parent)}, 2500), build('b', ${JSON.stringify(parent)}, 300),
+          build('c', ${JSON.stringify(other)}, 1500)]);
+        process.exit(0);`;
+      const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 80_000 });
+      const runs = Object.fromEntries([...out.matchAll(/build (\w) (\d+) (\d+) (\w+)/g)].map((m) => [m[1], { start: Number(m[2]), end: Number(m[3]), state: m[4] }]));
+      assert.deepEqual(Object.keys(runs).sort(), ['a', 'b', 'c'], out);
+      for (const k of ['a', 'b', 'c']) assert.equal(runs[k].state, 'intact', `${k}'s project was there until it finished: ${out}`);
+      assert.ok(runs.b.start >= runs.a.end, `one project: one build at a time: ${out}`);
+      assert.ok(runs.c.start < runs.a.end && runs.a.start < runs.c.end, `another project's build overlaps: ${out}`);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true });
     }
   });
 

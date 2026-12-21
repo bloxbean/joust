@@ -1,17 +1,26 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { portableName } from './artifacts.js';
 
 /**
  * The key of an output directory in the dev servers' registry (dev.js DEV_SNAPSHOTS): its real path, so the dev server
  * and a Vite config that names the project by another path (a link, /var and /private/var on macOS) find one entry.
+ * #254 C179: the same before and after the directory exists (a first build that failed creates none): the real path of
+ * its nearest existing ancestor, with the missing components after it.
  */
 export function outputKey(dir) {
-  const p = resolve(dir);
-  try {
-    return existsSync(p) ? realpathSync.native(p) : p;
-  } catch {
-    return p;
+  let at = resolve(dir);
+  const missing = [];
+  for (;;) {
+    try {
+      if (existsSync(at)) return join(realpathSync.native(at), ...missing.reverse());
+    } catch {
+      // Unreadable: treat as missing and go up.
+    }
+    const up = dirname(at);
+    if (up === at) return resolve(dir);
+    missing.push(basename(at));
+    at = up;
   }
 }
 

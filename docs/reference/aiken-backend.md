@@ -66,10 +66,12 @@ description's.
    - each contract's `<Name>.json`, `<Name>.plutus`, `<Name>.js` and `<Name>.d.ts` are the bundle's description,
      script and generated client (the client is regenerated and compared byte for byte);
    - every validator has its `.plutus`, and there are no orphans;
-   - an entry with transition programs has a program manifest, and the manifest passes the runtime's own check
+   - an entry with transition programs has a program manifest, and the manifest passes the runtime's rules
      (`ProgramManifest`, mirrored in `js/joust/src/manifest.js`): its form, contract, compiler, script, description
      (canonical JSON), substitutions, and each program's hash and argument layout. The JuLC version is checked only by
-     the engine that evaluates the programs, since a build cannot know which engine that will be;
+     the engine that evaluates the programs, since a build cannot know which engine that will be. The mirror reads the
+     manifest as `contracts.json` parses it, so what JSON parsing erases (a duplicate member, `2.0` for `2`) is left to
+     the engine, which checks the manifest again before it runs any program;
    - `joust.lock.json` names the same contracts, each contract's script hash (none for one with `@Params`), the same
      build records and validators, and exactly the flat outputs, each with its bytes;
    - the active `deployments.<network>.json` is the selected network's, and each of its records is of a contract of
@@ -81,10 +83,15 @@ description's.
    - `joust dev` serves `/joust/` from the snapshot, plus canonical `generated/` paths with no link in them and other
      networks' deployment records;
    - its page route never serves the output directory;
-   - the Vite plugin turns each import of an output into a module from the snapshot. Under the dev server each
-     activation is a new generation: the modules of the last one are dropped and the page reloads. The clients and the
-     network module carry their generation, so a page that loaded across an activation stops with a reload message
-     instead of pairing them;
+   - the Vite plugin turns each import of an output into a module from the snapshot: a client (`.js`) or a JSON output;
+     importing any other output is refused. Under the dev server each activation is a new generation: the modules of
+     the last one are dropped and the page reloads. Every module made from the snapshot (clients and JSON modules alike)
+     and the network module carry their generation, so a page that loaded across an activation stops with a reload
+     message instead of pairing them. Under `joust dev` the network module fetches the bundle of its generation (another
+     is answered 409); under Vite on its own it is built from the same checked snapshot as the clients, and Vite serves
+     the engine it names (`/@joust/engine/`). The dev server registers its snapshot by the output directory's real path
+     (the real path of its nearest existing ancestor while it does not exist yet), so a project config that names the
+     project by another path finds it, also after a first build that failed;
    - Vite's `server.fs.deny` covers the output directory, a `publicDir` that overlaps it is refused, and `joust dev`
      refuses a project's Vite config that does not use the JOUST plugin.
 
@@ -129,7 +136,9 @@ handle before it decodes anything else, so a report that cannot be decoded spend
 
 `joust build` owns the compiler's processes (#254 C154, C155, C164):
 - each Aiken build runs in an engine host of its own, which leads a process group; every process the build starts (the
-  version check, the compiler, and anything those start) stays in it;
+  version check, the compiler, and anything those start) stays in it. Builds that share a project parent
+  (`.joust/aiken`) run one at a time, since a build that succeeds prunes the other working projects there (#254 C180);
+  builds in separate `joust` processes are not coordinated;
 - when the build settles (it succeeded, failed or expired: `JOUST_ENGINE_TIMEOUT_S`), or `joust` exits or is
   interrupted, the whole group is killed, so nothing the compiler started outlives its build, also a process left by a
   compiler that exited first. Nothing depends on a process being reported first. On Windows the host's process tree is
