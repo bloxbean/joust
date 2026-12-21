@@ -396,6 +396,8 @@ class AikenParityTest {
         System.out.println(report);
         assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(skips, AikenLegs.EXPECTED_UNTRANSLATED),
                 "contexts the legs could not compare (the retargeting refuses them)");
+        // #234 r13 C194: the observer's own failures (each failed its test too): none.
+        assertEquals(List.of(), AikenLegs.OBSERVER_ERRORS, "the Aiken leg's observer failed");
         if (AikenLegs.RAW) {
             // ADR-0026 D10 rule 8 on the scenarios' arms (the four-way leg reports its own: aikenLegTest).
             var perList = new TreeMap<String, int[]>();

@@ -12,7 +12,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * #234 r12 C187, through the real observer ({@link AikenLegs#of}): the harness orders an ordinary transaction's values where
+ * #234 r12 C187 and r13 C194, through the real observer ({@link AikenLegs#of}): the harness orders an ordinary transaction's values where
  * it builds it, and the observer retargets the context it observes as it is, never repaired. A context supplied as data
  * with a value out of ledger order is refused (skipped and recorded) when the value names the script as a policy, and
  * evaluated as given by both validators, not sorted, when it does not. The observer records into its own sink here (a
@@ -81,6 +81,98 @@ class AikenObserverOrderTest {
             assertTrue(sink.translationErrors().isEmpty());
         } finally {
             AikenLegs.MUTANT.remove();
+        }
+    }
+
+    static final List<BigInteger> WIDE_TAGS = List.of(BigInteger.ONE.shiftLeft(31), BigInteger.ONE.shiftLeft(40));
+
+    /** {@code ctx} with its redeemer replaced. */
+    static PlutusData withRedeemer(PlutusData ctx, PlutusData redeemer) {
+        var sc = (PlutusData.ConstrData) ctx;
+        return new PlutusData.ConstrData(0, List.of(sc.fields().get(0), redeemer, sc.fields().get(2)));
+    }
+
+    /** {@code ctx} with one more reference input, a key-held output carrying an inline datum. */
+    static PlutusData withInlineDatum(PlutusData ctx, PlutusData datum) {
+        var sc = (PlutusData.ConstrData) ctx;
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        var f = new ArrayList<>(info.fields());
+        var refs = new ArrayList<>(((PlutusData.ListData) f.get(1)).items());
+        PlutusData lovelace = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[0]),
+                new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[0]), PlutusData.integer(2_000_000)))))));
+        refs.add(c(0, c(0, PlutusData.bytes(StateHarness.fill(32, 0x5F)), PlutusData.integer(0)),
+                c(0, c(0, c(0, PlutusData.bytes(OWNER)), c(1)), lovelace, c(2, datum), c(1))));
+        f.set(1, new PlutusData.ListData(refs));
+        return new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
+    }
+
+    /**
+     * #234 r13 C194: opaque data of any constructor tag (2^31, 2^40) in a redeemer and in an inline datum is compared like
+     * any other, named by its full tag, never an exception of the observer's bookkeeping; rule 8's edits of such a context
+     * keep the tag whole. And a failure of the observer itself is recorded in the run's sink, which is then never compared
+     * (never a kill), and never thrown into the scenario (where a verdict difference of the same test would explain it); in
+     * an unmutated run it is recorded and fails the test.
+     */
+    @Test
+    void opaqueDataOfAnyTag_isCompared_andAnObserverFailure_breaksTheRun() {
+        var sink = new AikenLegs.Sink();
+        AikenLegs.MUTANT.set(new AikenLegs.Mutant("(no mutant: the observer regression)", null, sink));
+        StateHarness<Counter2.State> h;
+        AikenLegs.Run base;
+        try {
+            h = AikenLegs.of(Counter2Client.SPEC);
+            var s = new Counter2.State(BigInteger.valueOf(4), OWNER);
+            var live = h.live(s, BigInteger.valueOf(3_000_000));
+            h.evaluate(h.act(live, new Counter2Validator.Increment(BigInteger.valueOf(5)), Counter2.increment(s, BigInteger.valueOf(5)), null, null));
+            base = sink.runs().get(0);
+            int runs = 1;
+            for (BigInteger tag : WIDE_TAGS) {
+                // A redeemer of that tag: both validators refuse it, the call named by its full tag.
+                h.evaluateContext(base.key(), withRedeemer(base.context(), new PlutusData.ConstrData(tag, List.of())));
+                assertEquals(++runs, sink.runs().size(), "the redeemer of tag " + tag + " is compared");
+                AikenLegs.Run r = sink.runs().get(runs - 1);
+                assertEquals("Calls#" + tag, r.call());
+                assertFalse(r.aiken() || r.julc(), "refused on both legs");
+                assertTrue(AikenLegs.arm(base.contract(), base.key(), r.context()).endsWith(" #" + tag), "the arm by its full tag");
+                // An inline datum of that tag at a reference input: compared, and rule 8 edits it with its tag kept whole.
+                PlutusData withDatum = withInlineDatum(base.context(), new PlutusData.ConstrData(tag, List.of(PlutusData.integer(1))));
+                h.evaluateContext(base.key(), withDatum);
+                assertEquals(++runs, sink.runs().size(), "the inline datum of tag " + tag + " is compared");
+                var variants = org.julclang.state.testkit.RawContexts.variants(withDatum);
+                BigInteger next = tag.add(BigInteger.ONE);
+                assertTrue(variants.stream().anyMatch(v -> v.name().endsWith("datum field replaced by its fields under constructor " + next)),
+                        "the inline datum retagged to " + next);
+            }
+            assertTrue(sink.observerErrors().isEmpty(), "no observer failure: " + sink.observerErrors());
+            assertFalse(sink.uncompared());
+
+            // A failure of the observer itself (injected): recorded in the sink, not thrown into the scenario; the run is then
+            // never compared, whatever its verdicts.
+            AikenLegs.FAULT.set(() -> { throw new IllegalStateException("injected"); });
+            try {
+                assertDoesNotThrow(() -> h.evaluateContext(base.key(), base.context()));
+            } finally {
+                AikenLegs.FAULT.remove();
+            }
+            assertEquals(1, sink.observerErrors().size());
+            assertTrue(sink.observerErrors().get(0).contains("injected"), sink.observerErrors().get(0));
+            assertTrue(sink.uncompared(), "a run with an observer failure is never compared");
+        } finally {
+            AikenLegs.MUTANT.remove();
+        }
+
+        // In an unmutated run, the observer's failure is recorded and fails the test.
+        StateHarness<Counter2.State> u = AikenLegs.of(Counter2Client.SPEC);
+        AikenLegs.FAULT.set(() -> { throw new IllegalStateException("injected, unmutated"); });
+        int before = AikenLegs.OBSERVER_ERRORS.size();
+        try {
+            var e = assertThrows(AssertionError.class, () -> u.evaluateContext(base.key(), base.context()));
+            assertTrue(e.getMessage().contains("observer failed"), e.getMessage());
+            assertEquals(before + 1, AikenLegs.OBSERVER_ERRORS.size());
+        } finally {
+            AikenLegs.FAULT.remove();
+            // This regression's own entry only (the parity summary gates the list empty).
+            AikenLegs.OBSERVER_ERRORS.removeIf(x -> x.contains("injected, unmutated"));
         }
     }
 }

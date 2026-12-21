@@ -101,7 +101,8 @@ final class AikenLeg {
     /** The arm of a context: contract, purpose (the key's first word) and the redeemer's constructor. */
     static String arm(String contract, String key, PlutusData context) {
         PlutusData r = ((PlutusData.ConstrData) context).fields().get(1);
-        return contract + " " + key.replaceAll(" .*", "") + " " + (r instanceof PlutusData.ConstrData c ? "#" + c.tag() : "?");
+        // The full tag (#234 r13 C194): a redeemer is opaque data, of any tag; tag() refuses one outside an int.
+        return contract + " " + key.replaceAll(" .*", "") + " " + (r instanceof PlutusData.ConstrData c ? "#" + c.constructorTag() : "?");
     }
 
     /** D12's refuse-more classes an edit can reach: the own state's or a read state's datum decoded at entry. */
@@ -112,7 +113,7 @@ final class AikenLeg {
         var sc = (PlutusData.ConstrData) context;
         var info = (PlutusData.ConstrData) sc.fields().get(0);
         var purpose = (PlutusData.ConstrData) sc.fields().get(2);
-        if (purpose.tag() != 1) return null;
+        if (!purpose.constructorTag().equals(java.math.BigInteger.ONE)) return null;
         PlutusData in = ((PlutusData.ListData) info.fields().get(0)).items().get(Integer.parseInt(m.group(2)));
         return ((PlutusData.ConstrData) in).fields().get(0).equals(purpose.fields().get(0)) ? "D12 class 2: the own state's typed decode" : null;
     }

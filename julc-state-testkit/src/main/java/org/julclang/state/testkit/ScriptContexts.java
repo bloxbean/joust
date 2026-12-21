@@ -289,11 +289,15 @@ public final class ScriptContexts {
         return c;
     }
 
-    /** {@code d} as a constructor of a sum: its tag below {@code arities.length}, with exactly {@code arities[tag]} fields. */
+    /**
+     * {@code d} as a constructor of a sum: its tag in {@code [0, arities.length)}, with exactly {@code arities[tag]} fields.
+     */
     private static ConstrData sum(PlutusData d, String what, int... arities) {
-        // By the full tag (constructorTag): tag() refuses one past an int with an ArithmeticException.
-        if (!(d instanceof ConstrData c) || c.constructorTag().compareTo(java.math.BigInteger.valueOf(arities.length)) >= 0
-                || c.fields().size() != arities[c.tag()]) {
+        // By the full tag (constructorTag), range-checked on both sides before it is narrowed or indexes (#234 r13 C193):
+        // tag() refuses one past an int with an ArithmeticException, and a negative tag would index below the table.
+        if (!(d instanceof ConstrData c) || c.constructorTag().signum() < 0
+                || c.constructorTag().compareTo(java.math.BigInteger.valueOf(arities.length)) >= 0
+                || c.fields().size() != arities[c.constructorTag().intValueExact()]) {
             throw malformed(what + " of another shape: " + brief(d));
         }
         return c;
