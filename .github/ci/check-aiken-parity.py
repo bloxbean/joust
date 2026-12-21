@@ -7,7 +7,7 @@ mutation summary must be consistent (killed + survived + did not compile = mutan
 did not compile, no broken run). In both builds (--traced or not), refusals were compared by trace class and tied to
 their .jsc sites: the default build traces the transition `require` keys, the traced one also names each failing check.
 
-With --leg: `:julc-state-toolchain:aikenLegTest` ran its test with no failure or skip, and the four-way tests ran with
+With --leg: `:julc-state-toolchain:aikenLegTest` ran its tests (AikenLegFourWayTest, AikenSpreadOrderTest and AikenLegPairingTest) with no failure or skip, and the four-way tests ran with
 the Aiken leg on (none aborted or skipped), reaching it with a non-zero number of contexts.
 
 With mutants, ADR-0026 D10 as tightened by #226 F21/F22: the D10 line is there (kills by a verdict, by a trace class and by a
@@ -124,6 +124,35 @@ def check_raw(out, who):
                       f" {refuse_more} refused by it alone in a refuse-more class")
 
 
+BASELINE_UNTRANSLATED = re.compile(r'\[aiken mutants\] baseline untranslated: (\d+) contexts skipped')
+UNTRANSLATED = re.compile(r'\[aiken (parity|leg|mutants)\] untranslated: (\d+) contexts skipped')
+# #234 r11 C180: the contexts a leg may skip because the retargeting refuses them, by summary ({who}: stable identities, as
+# Untranslated.Skip.stable() prints them). None at M1: any skip fails the gate, whatever the remaining coverage.
+EXPECTED_UNTRANSLATED = {'parity': [], 'leg': [], 'mutants': []}
+
+
+def check_untranslated(out, who):
+    """C180: the summary's untranslated line is there, and its skips are exactly the expected list (none at M1)."""
+    found = [m for m in UNTRANSLATED.finditer(out) if m.group(1) == who]
+    if not found:
+        return [f"the untranslated line is missing ([aiken {who}] untranslated:)"]
+    problems = []
+    n = sum(int(m.group(2)) for m in found)
+    listed = re.findall(rf'\[aiken {who}\]   untranslated (.*?)(?: \| run \d+)?$', out, re.M)
+    left = list(EXPECTED_UNTRANSLATED[who])
+    for entry in listed:
+        if entry in left:
+            left.remove(entry)
+        else:
+            problems.append(f"{who}: a context the retargeting refuses, not on the expected list: {entry}")
+    if n != len(listed):
+        problems.append(f"{who}: {n} untranslated contexts counted, {len(listed)} listed")
+    if n and not listed:
+        problems.append(f"{who}: {n} untranslated contexts")
+    problems += [f"{who}: an expected untranslated context did not occur: {e}" for e in left]
+    return problems
+
+
 def check_parity(root, traced=False, mutants=True):
     """The problems of examples:dsl-aiken's run, and a one-line summary."""
     try:
@@ -167,6 +196,7 @@ def check_parity(root, traced=False, mutants=True):
     raw_problems, raw_summary = check_raw(out, 'parity')
     problems += raw_problems
     summary += "; " + raw_summary
+    problems += check_untranslated(out, 'parity')
     r9 = RULE9.search(out)
     if not r9:
         problems.append("rule 9: the reader allow-list's line is missing")
@@ -192,6 +222,17 @@ def check_parity(root, traced=False, mutants=True):
                 problems.append(f"mutants: {stillborn} did not compile")
             if broken:
                 problems.append(f"mutants: {broken} broken runs")
+            problems += check_untranslated(out, 'mutants')
+            # #234 r12 C191: the mutation baseline's own skips, gated before any mutant ran, are in the report too.
+            # #234 r13 C195: exactly one baseline summary (a second could hide the first's skips, or carry its own).
+            bases = BASELINE_UNTRANSLATED.findall(out)
+            if not bases:
+                problems.append("mutants: the baseline's untranslated line is missing ([aiken mutants] baseline untranslated:)")
+            elif len(bases) > 1:
+                problems.append(f"mutants: {len(bases)} baseline untranslated lines, not one ({', '.join(bases)} contexts)")
+            for n in bases:
+                if int(n):
+                    problems.append(f"mutants: {n} contexts the unmutated baseline could not compare")
         d10 = D10.search(out)
         if not d10:
             problems.append("the D10 line is missing (kills by verdict and by trace, group mutants)")
@@ -219,6 +260,18 @@ def check_leg(root):
     tests, failed, skipped, out = t
     if tests == 0 or failed or skipped:
         problems.append(f"AikenLegFourWayTest: {tests} tests, {failed} failed, {len(skipped)} skipped")
+    # #234 D61: I8's spread pin runs in the same compiler-required task, every test of it passing.
+    spread = s.get('org.julclang.state.toolchain.AikenSpreadOrderTest')
+    if spread is None:
+        problems.append("AikenSpreadOrderTest did not run in aikenLegTest (no results)")
+    elif spread[0] == 0 or spread[1] or spread[2]:
+        problems.append(f"AikenSpreadOrderTest: {spread[0]} tests, {spread[1]} failed, {len(spread[2])} skipped")
+    # #234 V212: the leg's script/description pairing (D65) runs in the same task, its built-files case too (no skip).
+    pairing = s.get('org.julclang.state.toolchain.AikenLegPairingTest')
+    if pairing is None:
+        problems.append("AikenLegPairingTest did not run in aikenLegTest (no results)")
+    elif pairing[0] == 0 or pairing[1] or pairing[2]:
+        problems.append(f"AikenLegPairingTest: {pairing[0]} tests, {pairing[1]} failed, {len(pairing[2])} skipped")
     ran = re.search(r'\[aiken leg\] (\d+) four-way tests passed, (\d+) failed, (\d+) aborted, (\d+) skipped', out)
     if not ran:
         problems.append("the four-way summary is missing")
@@ -238,6 +291,7 @@ def check_leg(root):
             problems.append(f"{c}: {r[1]} accepted, {r[2]} refused, {r[3]} mismatches on the Aiken leg")
     raw_problems, raw_summary = check_raw(out, 'leg')
     problems += raw_problems
+    problems += check_untranslated(out, 'leg')
     return problems, (f"aikenLegTest: {tests} tests, {failed} failed, {len(skipped)} skipped; {contexts} contexts on the Aiken leg; "
                       + raw_summary)
 

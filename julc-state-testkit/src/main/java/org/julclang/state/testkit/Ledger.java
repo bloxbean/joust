@@ -258,7 +258,7 @@ public final class Ledger {
                 default -> throw new IllegalStateException("purpose not modelled: " + purpose);
             };
             b.redeemer(redeemer);
-            EvalResult r = ValidatorTest.evaluate(program, fill(b, tx, id).buildPlutusData());
+            EvalResult r = ValidatorTest.evaluate(program, StateHarness.built(fill(b, tx, id)));   // in ledger order (#234 r12 C187)
             scriptsRun.put(label(purpose), r);
             cpu += r.budgetConsumed().cpuSteps();
             mem += r.budgetConsumed().memoryUnits();
