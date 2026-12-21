@@ -43,12 +43,15 @@ final class Scenarios {
     record Result(long tests, List<String> failures, List<String> explained) {}
 
     /**
-     * Whether {@code x} is a verdict assertion attributable to a recorded verdict difference (#234 r16 C202): exactly a
-     * {@link org.julclang.state.testkit.StateHarness.VerdictAssertion}, unwrapped (no cause, nothing suppressed), naming an
-     * evaluation {@code disagreed} accepts.
+     * Whether {@code x} is a verdict assertion attributable to a recorded verdict difference (#234 r16 C202, r17 C207):
+     * exactly a {@link org.julclang.state.testkit.StateHarness.VerdictAssertion} a verdict check issued during the running
+     * test (the registered instance, by identity: not one saved by an earlier test, nor a copy), unwrapped (no cause, nothing
+     * suppressed), naming an evaluation {@code disagreed} accepts. The ids are those of the results the check judged (r17
+     * C206: never an observer's nested evaluations).
      */
     static boolean attributed(Throwable x, java.util.function.LongPredicate disagreed) {
         if (x == null || x.getClass() != org.julclang.state.testkit.StateHarness.VerdictAssertion.class) return false;
+        if (!org.julclang.state.testkit.StateHarness.VerdictAssertion.issued(x)) return false;
         if (x.getCause() != null || x.getSuppressed().length > 0) return false;
         for (long id : ((org.julclang.state.testkit.StateHarness.VerdictAssertion) x).observations()) if (disagreed.test(id)) return true;
         return false;
@@ -120,6 +123,12 @@ final class Scenarios {
         // #245 C90: each failure attributed to its own test: explained only when that test recorded a verdict difference.
         var listener = new org.junit.platform.launcher.TestExecutionListener() {
             @Override
+            public void executionStarted(org.junit.platform.launcher.TestIdentifier t) {
+                // #234 r17 C207: a test boundary: only verdict assertions issued from here on can explain this test's failure.
+                if (t.isTest()) org.julclang.state.testkit.StateHarness.VerdictAssertion.startTest();
+            }
+
+            @Override
             public void executionFinished(org.junit.platform.launcher.TestIdentifier t, org.junit.platform.engine.TestExecutionResult r) {
                 if (r.getStatus() != org.junit.platform.engine.TestExecutionResult.Status.FAILED) return;
                 // #234 r16 C202: explicit attribution. The only explainable failure is the harness's verdict assertion
@@ -147,6 +156,16 @@ final class Scenarios {
             if (quiet) System.setOut(out);
         }
         var s = summary.getSummary();
+        // r15: a failure whose record did not complete (the listener itself failed while recording it) is a failure of the
+        // run, never lost: the summary's failed tests and containers against the failures counted and recorded.
+        // #234 r17 C208: reconciled first, over the listener's records only (the completeness diagnostics below are not
+        // failed events).
+        long counted = failedCount.get() + explainedCount.get(), recorded = failures.size() + explained.size();
+        long reported = s.getTestsFailedCount() + s.getContainersFailedCount();
+        if (counted != recorded || reported != counted) {
+            failures.add((reported - Math.min(reported, recorded)) + " failure(s) not recorded (" + reported + " reported, " + counted + " counted, "
+                    + recorded + " recorded)");
+        }
         // #234 r16 C203: an aborted, skipped or unfinished container (a class whose @BeforeAll or @AfterAll aborts, say) is a
         // failure of the run too, as a test is.
         if (s.getContainersAbortedCount() > 0) failures.add(s.getContainersAbortedCount() + " container(s) aborted");
@@ -154,14 +173,6 @@ final class Scenarios {
         long containersUnfinished = s.getContainersFoundCount() - s.getContainersSucceededCount() - s.getContainersFailedCount()
                 - s.getContainersAbortedCount() - s.getContainersSkippedCount();
         if (containersUnfinished > 0) failures.add(containersUnfinished + " container(s) found but never finished");
-        // r15: a failure whose record did not complete (the listener itself failed while recording it) is a failure of the
-        // run, never lost: the summary's failed tests and containers against the failures counted and recorded.
-        long counted = failedCount.get() + explainedCount.get(), recorded = failures.size() + explained.size();
-        long reported = s.getTestsFailedCount() + s.getContainersFailedCount();
-        if (counted != recorded || reported != counted) {
-            failures.add((reported - Math.min(reported, recorded)) + " failure(s) not recorded (" + reported + " reported, " + counted + " counted, "
-                    + recorded + " recorded)");
-        }
         // #245 C90: an aborted or skipped test, or one that never finished, is a failure of the run too (D10: a broken run).
         if (s.getTestsAbortedCount() > 0) failures.add(s.getTestsAbortedCount() + " test(s) aborted");
         if (s.getTestsSkippedCount() > 0) failures.add(s.getTestsSkippedCount() + " test(s) skipped");
