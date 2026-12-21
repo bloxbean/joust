@@ -58,33 +58,19 @@ public final class DescriptionWriter {
 
     /**
      * Stands in a description for the script hash until the Aiken build gives it (#230 final pass D38): not a hash, so a
-     * description that still carries it names no script. {@link #withScriptHash} replaces it.
+     * description that still carries it names no script. Only the Aiken build's verified attachment replaces it
+     * ({@code AikenContracts.attach}, review C65 on #242: no public substitution of a hash into a description).
      */
     public static final String SCRIPT_HASH_PENDING = "<joust: the Aiken build's script hash>";
 
     /**
      * The description as JSON; {@code onchain}: the backend of a contract not built with JuLC ({@code aiken}), written as
      * {@code x-joust.onchain: {"backend": …, "scriptHash": …}} (ADR-0026 D6): the hash is {@link #SCRIPT_HASH_PENDING}
-     * until the build gives it ({@link #withScriptHash}), and a runtime uses a script given with the description only
+     * until the build gives it ({@code AikenContracts.attach}), and a runtime uses a script given with the description only
      * when it has that hash (#230 final pass D38). Null: unchanged.
      */
     public static String generate(ContractIR c, TypeElement contract, ProcessingEnvironment env, String onchain) {
         return Json.write(new DescriptionWriter(c, contract, env, onchain).document());
-    }
-
-    /**
-     * {@code description} (from {@link #generate(ContractIR, TypeElement, ProcessingEnvironment, String)}) with the
-     * script hash its build gave ({@code hash}, 56 lowercase hex digits) in place of {@link #SCRIPT_HASH_PENDING}, which
-     * must occur exactly once.
-     */
-    public static String withScriptHash(String description, String hash) {
-        if (hash == null || !hash.matches("[0-9a-f]{56}")) throw new IllegalArgumentException("not a script hash: " + hash);
-        String pending = Json.write(SCRIPT_HASH_PENDING).strip();
-        int at = description.indexOf(pending);
-        if (at < 0 || description.indexOf(pending, at + 1) >= 0) {
-            throw new IllegalStateException("the description does not hold exactly one pending script hash");
-        }
-        return description.substring(0, at) + Json.write(hash).strip() + description.substring(at + pending.length());
     }
 
     private Map<String, Object> document() {

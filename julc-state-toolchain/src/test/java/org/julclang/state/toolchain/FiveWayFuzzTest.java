@@ -39,6 +39,12 @@ class FiveWayFuzzTest {
     static final String OVER_SCRIPT_LIMIT = "programs over a reference script's size (built both ways, not deployable)";
     static final BigInteger BALANCE = BigInteger.valueOf(100_000_000);
 
+    /**
+     * Per program this test ran with the Aiken leg ({@link GeneratedContracts#aikenProgram}): the contexts its calls
+     * evaluated on both validators, and how many of them the Aiken validator accepted and refused (review C9 on #242).
+     */
+    static final java.util.Map<String, int[]> AIKEN_RUNS = new java.util.concurrent.ConcurrentHashMap<>();
+
     @BeforeAll
     static void crypto() {
         org.julclang.stdlib.Builtins.setCryptoProvider(new org.julclang.state.runtime.CclCryptoProvider());
@@ -47,12 +53,48 @@ class FiveWayFuzzTest {
     @AfterAll
     static void report() {
         TALLY.count("programs seen (distinct)", GeneratedContracts.POPULATION.total());
-        TALLY.write();
         // A bound on what the over-limit skip can remove (review r3, design F20): past 2% of the distinct programs seen
         // (once there are 100 to judge by), oversized ones included (#123, review r4 Codex C15), the generator is making
         // contracts too large to deploy, and the run fails rather than test a shrinking share. The long campaigns saw 1
         // in about 2,000.
         String verdict = GeneratedContracts.Population.verdict(GeneratedContracts.POPULATION.total(), GeneratedContracts.POPULATION.over());
+        // ADR-0026 M2c: the Aiken leg, per program this test ran (review C9 on #242), and the ill-typed vectors (I2).
+        int programs = AIKEN_RUNS.size(), contexts = 0, accepted = 0, refused = 0;
+        for (int[] r : AIKEN_RUNS.values()) {
+            contexts += r[0];
+            accepted += r[1];
+            refused += r[2];
+        }
+        TALLY.count("programs with the Aiken leg (distinct, run here)", programs);
+        TALLY.count("legs: Aiken validator", contexts);
+        TALLY.count("Aiken validator accepted", accepted);
+        TALLY.count("Aiken validator refused", refused);
+        AikenLeg.ILL_TYPED.forEach((k, n) -> TALLY.count("ill-typed vectors: " + k, n));
+        AikenLeg.ILL_TYPED_BY_PLACE.forEach((k, n) -> TALLY.count("ill-typed vectors by place: " + k, n));
+        TALLY.write();
+        int violations = AikenLeg.ILL_TYPED.getOrDefault("Aiken accepts, JuLC refuses (I2 violated)", 0);
+        // One line, every count present: .github/ci/check-aiken-parity.py --five-way reads it (no silent skip, D10).
+        System.out.println("[five-way aiken] required=" + AikenTestCompiler.REQUIRED + " off=" + GeneratedContracts.AIKEN_OFF + "; "
+                + programs + " programs with the Aiken leg, " + GeneratedContracts.AIKEN_GATE_REFUSED.size() + " refused by the gate, "
+                + GeneratedContracts.AIKEN_BACKEND_REFUSED.size() + " refused by the backend; " + contexts + " contexts on both validators ("
+                + accepted + " accepted, " + refused + " refused by the Aiken validator); ill-typed vectors "
+                + AikenLeg.ILL_TYPED.values().stream().mapToInt(Integer::intValue).sum() + ", I2 violations " + violations
+                + "; mismatches " + AikenLeg.MISMATCHES.size());
+        System.out.println("[five-way aiken] ill-typed vectors " + new java.util.TreeMap<>(AikenLeg.ILL_TYPED));
+        new java.util.TreeMap<>(AikenLeg.ILL_TYPED_BY_PLACE).forEach((k, n) -> System.out.println("[five-way aiken]   " + k + ": " + n));
+        System.out.println("[five-way aiken] spent-datum fields varied by arity " + new java.util.TreeMap<>(AikenLeg.FIELDS_VARIED));
+        assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
+        // Under required, the leg must have run here (no silent skip): some program the gate admits, its contexts on both
+        // validators, some of them accepted (review R8), and its ill-typed vectors.
+        if (AikenTestCompiler.REQUIRED && GeneratedContracts.POPULATION.total() > 0) {
+            assertTrue(programs > 0 && contexts > 0, "-Pjoust.aiken.required: the five-way Aiken leg ran on no program");
+            assertTrue(accepted > 0, "-Pjoust.aiken.required: the Aiken validator accepted no context (the leg compared refusals only)");
+            assertTrue(AikenLeg.ILL_TYPED.values().stream().mapToInt(Integer::intValue).sum() > 0,
+                    "-Pjoust.aiken.required: no ill-typed vector ran");
+            // Review C16: every field of the spent state, the later ones too, was varied, at every arity seen.
+            assertFalse(AikenLeg.FIELDS_VARIED.isEmpty(), "-Pjoust.aiken.required: no spent datum was varied");
+            assertEquals(java.util.Map.of(), AikenLeg.fieldsNotVaried(), "spent-datum fields no ill-typed vector varied, by arity");
+        }
         assertNull(verdict, verdict);
     }
 
@@ -100,6 +142,11 @@ class FiveWayFuzzTest {
         f.jsCalls.clear();
         Rec chained = null;
         int calls = 0;
+        // The Aiken leg's evaluations of this program's calls (review C9 on #242): every call the validator leg evaluates
+        // is evaluated on the Aiken script too, so a program with the leg whose validator ran must show paired contexts.
+        String aikenProgram = built.aikenProgram();
+        int[] pairedBefore = aikenProgram == null ? null : AikenLeg.paired(aikenProgram);
+        int validatorRunsAtStart = f.validatorRuns;
         try {
             for (JscGen.Step s : plan.steps()) {
                 String kind = plan.kinds().get(s.method());
@@ -173,6 +220,13 @@ class FiveWayFuzzTest {
             }
             int js = JsLeg.check(f);
             TALLY.count("legs: JavaScript interpreter", js);
+            if (aikenProgram != null) {
+                int[] after = AikenLeg.paired(aikenProgram);
+                int[] run = {after[0] - pairedBefore[0], after[1] - pairedBefore[1], after[2] - pairedBefore[2]};
+                assertTrue(f.validatorRuns == validatorRunsAtStart || run[0] > 0, "the Aiken leg of " + aikenProgram
+                        + " evaluated none of the " + (f.validatorRuns - validatorRunsAtStart) + " validator runs of its calls");
+                AIKEN_RUNS.merge(aikenProgram, run, (x, y) -> new int[]{x[0] + y[0], x[1] + y[1], x[2] + y[2]});
+            }
         } catch (Throwable e) {
             var path = FuzzData.reproducer("FiveWayFuzzTest", plan.describe() + "\nafter " + calls + " calls:\n" + e);
             throw new AssertionError("the legs disagree on a generated program (" + path + "): " + e.getMessage(), e);

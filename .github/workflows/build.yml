@@ -104,7 +104,7 @@ jobs:
   aiken:
     if: ${{ !inputs.fuzz_minutes }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -214,6 +214,15 @@ jobs:
           python3 .github/ci/check-aiken-parity.py --leg
           ./gradlew --no-watch-fs :julc-state-gradle-plugin:test --tests '*AikenConsumerTest*' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
+      # ADR-0026 M2c (#242 review C2/C3/R2): the five-way target's Aiken leg on generated programs (its seeds replayed,
+      # each program's Aiken script from the toolchain's two phases), the toolchain's parity with the processor path for
+      # M1 and M2 at both trace levels, and its phase tests, with the compiler required; then the check that the leg ran
+      # (required=true reached the test JVM, programs and contexts on both validators, ill-typed vectors, no mismatch).
+      - name: Five-way Aiken leg on generated programs, and the toolchain's M2 parity
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*FiveWayFuzzTest' --tests '*AikenToolchainCorpusParityTest' --tests '*AikenToolchainPhasesTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --five-way
+
       - name: Upload the test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -225,6 +234,8 @@ jobs:
             ${{ runner.temp }}/dsl-aiken/untraced/*.xml
             examples/dsl-aiken/build/test-results/test/*.xml
             julc-state-toolchain/build/test-results/aikenLegTest/*.xml
+            julc-state-toolchain/build/test-results/test/*.xml
+            julc-state-toolchain/build/fuzz/*.txt
           if-no-files-found: warn
 
   build:
