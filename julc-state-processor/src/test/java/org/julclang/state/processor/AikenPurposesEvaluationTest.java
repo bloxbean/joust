@@ -380,6 +380,25 @@ class AikenPurposesEvaluationTest {
     }
 
     /**
+     * #244 Fable r5 V112: a withdrawal key repeated, 60 and 40 under one key, cap 100 (the ledger never writes it). The Java
+     * twin's totalOf sums {@code get(k)} per key, the first match: 2 x the first entry's amount. With 60 first (120) JuLC
+     * refuses; with 40 first (80) it accepts. The fixture's Aiken body reads each key's first match too (before r6 it summed
+     * every entry, 100, and accepted both). Both orders: the same verdicts and traces, one refused, one accepted.
+     */
+    @Test
+    void propose_aRepeatedWithdrawalKey_readsEachKeysFirstMatch() {
+        byte[] k0 = AikenEvaluationOrderTest.fill(28, 0x20), k1 = AikenEvaluationOrderTest.fill(28, 0x21);
+        same(proposing(treasury(60, 40)), true);
+        int refusedRows = 0;
+        for (PlutusData ctx : List.of(AikenMutants.swap(proposing(treasury(60, 40)), k1, k0), AikenMutants.swap(proposing(treasury(40, 60)), k1, k0))) {
+            boolean julcAccepts = AikenRawContextGate.evaluate(julc, PARAMS, ctx).isSuccess();
+            same(ctx, julcAccepts);
+            if (!julcAccepts) refusedRows++;
+        }
+        assertEquals(1, refusedRows, "one order puts 60 first (refused), the other 40 (accepted)");
+    }
+
+    /**
      * Review r3 V103 (Fable): Staked has all six handlers, so Aiken's dispatch would run the last one (propose) for a script
      * info tag no ledger writes; JuLC's entry switch has no arm for it. Propose is a branch of the fallback, whose other
      * branches fail: tags 6, 7 and 8 (the accepted context's fields unchanged) are refused by both, untraced.

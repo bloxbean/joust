@@ -134,7 +134,79 @@ public final class RawContextsExtra {
             }
         }
         ownTokenAndDatum(out, sc, info);
+        repeatedKeys(out, sc);
         return out;
+    }
+
+    /**
+     * #244 Fable r5 V112: one key repeated in each map of the context (every MapData node, in depth-first order): the first
+     * entry's key again at the end, once with its own value and once with an integer value zeroed (a reader that sums
+     * every entry and one that reads each key's first match then differ). A ledger map never repeats a key; JuLC's
+     * {@code get} reads the first match, so a validator must read as it does on any data (D12).
+     */
+    private static void repeatedKeys(List<RawContexts.Variant> out, PlutusData ctx) {
+        var maps = new ArrayList<MapData>();
+        collectMaps(ctx, maps);
+        for (int n = 0; n < maps.size(); n++) {
+            MapData m = maps.get(n);
+            if (m.entries().isEmpty()) continue;
+            var first = m.entries().get(0);
+            int at = n;
+            String where = "map #" + n + " (" + m.entries().size() + " entries)";
+            add(out, "maps", where + ": its first key repeated last, same value", c -> editMap(c, at, new int[1],
+                    x -> appended(x, new PlutusData.Pair(first.key(), first.value()))));
+            if (first.value() instanceof IntData q && q.value().signum() != 0) {
+                add(out, "maps", where + ": its first key repeated last, value 0", c -> editMap(c, at, new int[1],
+                        x -> appended(x, new PlutusData.Pair(first.key(), new IntData(BigInteger.ZERO)))));
+            }
+        }
+    }
+
+    private static MapData appended(MapData m, PlutusData.Pair p) {
+        var es = new ArrayList<>(m.entries());
+        es.add(p);
+        return new MapData(es);
+    }
+
+    private static void collectMaps(PlutusData d, List<MapData> out) {
+        switch (d) {
+            case MapData m -> {
+                out.add(m);
+                for (var e : m.entries()) {
+                    collectMaps(e.key(), out);
+                    collectMaps(e.value(), out);
+                }
+            }
+            case ConstrData c -> c.fields().forEach(f -> collectMaps(f, out));
+            case ListData l -> l.items().forEach(f -> collectMaps(f, out));
+            default -> { }
+        }
+    }
+
+    /** {@code d} with its {@code target}-th map (depth-first, as {@link #collectMaps} counts) replaced by {@code edit}. */
+    private static PlutusData editMap(PlutusData d, int target, int[] seen, UnaryOperator<MapData> edit) {
+        return switch (d) {
+            case MapData m -> {
+                if (seen[0]++ == target) yield edit.apply(m);
+                var es = new ArrayList<PlutusData.Pair>();
+                for (var e : m.entries()) {
+                    PlutusData k = editMap(e.key(), target, seen, edit);
+                    es.add(new PlutusData.Pair(k, editMap(e.value(), target, seen, edit)));
+                }
+                yield new MapData(es);
+            }
+            case ConstrData c -> {
+                var fs = new ArrayList<PlutusData>();
+                for (PlutusData f : c.fields()) fs.add(editMap(f, target, seen, edit));
+                yield new ConstrData(c.tag(), fs);
+            }
+            case ListData l -> {
+                var xs = new ArrayList<PlutusData>();
+                for (PlutusData f : l.items()) xs.add(editMap(f, target, seen, edit));
+                yield new ListData(xs);
+            }
+            default -> d;
+        };
     }
 
     /** The token kinds by name (ADR-0016's table): an instance 32 bytes; an object, intent or key 29 bytes after its tag byte. */

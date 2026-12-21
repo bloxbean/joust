@@ -1,6 +1,7 @@
 //// Test fixture: Staked's transitions (the Java twin's lowering, by hand).
 
 use aiken/collection/list
+use aiken/collection/pairs
 use cardano/address.{Address, VerificationKey}
 use cardano/governance.{Abstain, GovernanceActionId, Vote, Voter, Yes}
 use cardano/transaction.{NoDatum}
@@ -80,10 +81,19 @@ pub fn vote(_params: Config, _voter: Voter, _action: GovernanceActionId, vote: V
   vote == Yes
 }
 
+/// As the Java twin's totalOf: for each key (repeats included), its value through get, the first entry with that key
+/// (#244 Fable r5 V112: not the sum of every entry's value).
 pub fn proposal(params: Config, p: ProposalProcedure) -> Bool {
   when p.governance_action is {
     TreasuryWithdrawal { beneficiaries, .. } ->
-      list.foldl(beneficiaries, 0, fn(b, sum) { sum + b.2nd }) <= params.cap
+      list.foldl(
+        beneficiaries,
+        0,
+        fn(b, sum) {
+          expect Some(v) = pairs.get_first(beneficiaries, b.1st)
+          sum + v
+        },
+      ) <= params.cap
     _ -> True
   }
 }

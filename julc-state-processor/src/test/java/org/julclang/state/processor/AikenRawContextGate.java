@@ -99,6 +99,23 @@ final class AikenRawContextGate {
         return c != null ? c : "?";
     }
 
+    /** The shape of {@code d}: constructor tags, lists and maps empty or not (their first element's shape), leaves kinds. */
+    static String skeleton(PlutusData d) {
+        return switch (d) {
+            case PlutusData.ConstrData c -> {
+                var sb = new StringBuilder("C").append(c.tag()).append('(');
+                for (PlutusData f : c.fields()) sb.append(skeleton(f)).append(',');
+                yield sb.append(')').toString();
+            }
+            case PlutusData.ListData l -> l.items().isEmpty() ? "L0" : "L[" + skeleton(l.items().get(0)) + "]";
+            case PlutusData.MapData m -> m.entries().isEmpty() ? "M0"
+                    : "M[" + skeleton(m.entries().get(0).key()) + ":" + skeleton(m.entries().get(0).value()) + "]";
+            case PlutusData.IntData x -> "i";
+            case PlutusData.BytesData x -> "b";
+            default -> "?";
+        };
+    }
+
     static String arm(PlutusData ctx) {
         var sc = (PlutusData.ConstrData) ctx;
         PlutusData r = sc.fields().get(1);
@@ -113,7 +130,11 @@ final class AikenRawContextGate {
         String arm = arm(ctx);
         // Once per pair, params and arm: params decide which checks run (a governor's script credential hashes the script
         // info, a key's signature does not; review r3 C15 went unreached when only the first params of an arm were edited).
-        if (!DONE.add(System.identityHashCode(julc) + "/" + System.identityHashCode(aiken) + " " + Objects.hashCode(params) + " " + arm)) return;
+        // And per shape of the purpose's argument (#244 Fable r5 V112: Staked's propose was edited only on its first
+        // accepted proposal, an InfoAction, so a treasury withdrawal's map was never edited): constructors by tag, lists
+        // and maps empty or not.
+        String shape = skeleton(((PlutusData.ConstrData) ctx).fields().get(2));
+        if (!DONE.add(System.identityHashCode(julc) + "/" + System.identityHashCode(aiken) + " " + Objects.hashCode(params) + " " + arm + " " + shape)) return;
         int[] t = TALLY.computeIfAbsent(test, k -> new int[4]);
         var problems = new ArrayList<String>();
         int edits = 0, equal = 0, refuseMore = 0;
