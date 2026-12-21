@@ -112,6 +112,7 @@ public final class AikenLegMutants {
             // #234 r11 C185, C186: a context the retargeting refused, or a translation that failed, breaks the run.
             baseline.untranslated().all().forEach(x -> broken.add("an unmutated context the retargeting refuses: " + x));
             baseline.translationErrors().forEach(x -> broken.add("an unmutated translation failed: " + x));
+            baseline.observerErrors().forEach(x -> broken.add("the observer failed in an unmutated run: " + x));
             lines.add(JSON.writeValueAsString(b));
 
             ExecutorService pool = Executors.newFixedThreadPool(threads);   // 1: the four-way classes share their legs (not thread-safe)
@@ -157,7 +158,7 @@ public final class AikenLegMutants {
             boolean verdict = mutant.mismatches().stream().anyMatch(x -> x.startsWith(c + " "));
             // #234 r12 C192 (carried to M2): a run with a context the retargeting refused or a failed translation is never a
             // kill, and none of its confirmations or same-key vectors counts as evidence.
-            boolean untranslated = !mutant.untranslated().all().isEmpty() || !mutant.translationErrors().isEmpty();
+            boolean untranslated = mutant.uncompared();
             if (!untranslated) {
                 mutant.confirmed().forEach(confirmed::putIfAbsent);
                 sameKeys.addAll(mutant.sameKeys());
@@ -173,6 +174,7 @@ public final class AikenLegMutants {
             // confirming a group member, breaks the run; neither is ever a kill.
             for (var x : mutant.untranslated().all()) broken.add(m.get("id").asText() + " on " + c + ": a context the retargeting refuses: " + x);
             mutant.translationErrors().forEach(x -> broken.add(m.get("id").asText() + " on " + c + ": a translation failed: " + x));
+            mutant.observerErrors().forEach(x -> broken.add(m.get("id").asText() + " on " + c + ": the observer failed: " + x));
             if (untranslated) continue;
             if (verdict) {
                 by = c;

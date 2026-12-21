@@ -240,11 +240,15 @@ def check_parity(root, traced=False, mutants=True, m2=False):
                 problems.append(f"mutants: {broken} broken runs")
             problems += check_untranslated(out, 'mutants')
             # #234 r12 C191: the mutation baseline's own skips, gated before any mutant ran, are in the report too.
-            base = BASELINE_UNTRANSLATED.search(out)
-            if not base:
+            # #234 r13 C195: exactly one baseline summary (a second could hide the first's skips, or carry its own).
+            bases = BASELINE_UNTRANSLATED.findall(out)
+            if not bases:
                 problems.append("mutants: the baseline's untranslated line is missing ([aiken mutants] baseline untranslated:)")
-            elif int(base.group(1)):
-                problems.append(f"mutants: {base.group(1)} contexts the unmutated baseline could not compare")
+            elif len(bases) > 1:
+                problems.append(f"mutants: {len(bases)} baseline untranslated lines, not one ({', '.join(bases)} contexts)")
+            for n in bases:
+                if int(n):
+                    problems.append(f"mutants: {n} contexts the unmutated baseline could not compare")
         d10 = D10.search(out)
         if not d10:
             problems.append("the D10 line is missing (kills by verdict and by trace, group mutants)")

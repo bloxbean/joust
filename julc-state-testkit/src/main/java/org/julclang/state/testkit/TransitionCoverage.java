@@ -51,7 +51,8 @@ public final class TransitionCoverage {
     }
 
     synchronized void observe(String purpose, PlutusData data, boolean accepted) {
-        if (!(data instanceof PlutusData.ConstrData c)) return;
+        // No declared transition has a tag outside an int (#234 r13 C194: tag() would refuse it with an exception).
+        if (!(data instanceof PlutusData.ConstrData c) || c.constructorTag().bitLength() > 31) return;
         // A destroy's accompanying burn is not a second declared transition.
         calls.computeIfPresent(new Redeemer(purpose, c.tag()), (key, call) ->
                 new Call(call.kind(), call.name(), call.accepted() + (accepted ? 1 : 0), call.rejected() + (accepted ? 0 : 1)));

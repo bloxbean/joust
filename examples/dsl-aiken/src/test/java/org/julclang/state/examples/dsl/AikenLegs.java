@@ -128,18 +128,33 @@ public final class AikenLegs {
      */
     record Sink(List<Run> runs, List<String> verdicts, List<String> orders, List<String> all, List<String> traces,
                 Map<String, String> confirmed, java.util.Set<String> sameKeys, java.util.Set<String> rawDone, List<Runnable> rawPending,
-                org.julclang.state.testkit.Untranslated untranslated, List<String> translationErrors) {
+                org.julclang.state.testkit.Untranslated untranslated, List<String> translationErrors, List<String> observerErrors) {
         Sink() {
             this(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ConcurrentHashMap<>(),
                     ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet(), new ArrayList<>(), new org.julclang.state.testkit.Untranslated(),
-                    java.util.Collections.synchronizedList(new ArrayList<>()));
+                    java.util.Collections.synchronizedList(new ArrayList<>()), java.util.Collections.synchronizedList(new ArrayList<>()));
+        }
+
+        /**
+         * Whether this run is broken for want of a comparison (#234 r11 C185, C186, r12 C192, r13 C194): a context the
+         * retargeting refused, a translation that failed while confirming a group member, or a failure of the observer
+         * itself. Such a run is never a kill, and none of its confirmations or same-key vectors counts as evidence.
+         */
+        boolean uncompared() {
+            return untranslated.size() > 0 || !translationErrors.isEmpty() || !observerErrors.isEmpty();
         }
 
         /** Rule 8's edits recorded during the run, evaluated after it when its own vectors did not decide the mutant. */
         void runRaw() {
             var pending = List.copyOf(rawPending);
             rawPending.clear();
-            pending.forEach(Runnable::run);
+            for (Runnable r : pending) {
+                try {
+                    r.run();
+                } catch (RuntimeException e) {
+                    observerErrors.add("rule 8's edits: " + e);   // #234 r13 C194: the run is broken, never a kill
+                }
+            }
         }
     }
 
@@ -236,7 +251,8 @@ public final class AikenLegs {
 
     static String arm(String contract, String key, PlutusData context) {
         PlutusData r = ((PlutusData.ConstrData) context).fields().get(1);
-        return contract + " " + key.replaceAll(" .*", "") + " " + (r instanceof PlutusData.ConstrData c ? "#" + c.tag() : "?");
+        // The full tag (#234 r13 C194): a redeemer is opaque data, of any tag; tag() refuses one outside an int.
+        return contract + " " + key.replaceAll(" .*", "") + " " + (r instanceof PlutusData.ConstrData c ? "#" + c.constructorTag() : "?");
     }
 
     /** Whether every quantity of every input's and output's value in {@code context} is non-negative (as the ledger requires). */
@@ -264,7 +280,7 @@ public final class AikenLegs {
         var sc = (PlutusData.ConstrData) context;
         var info = (PlutusData.ConstrData) sc.fields().get(0);
         var purpose = (PlutusData.ConstrData) sc.fields().get(2);
-        if (purpose.tag() != 1) return null;
+        if (!purpose.constructorTag().equals(java.math.BigInteger.ONE)) return null;
         PlutusData in = ((PlutusData.ListData) info.fields().get(0)).items().get(Integer.parseInt(m.group(2)));
         return ((PlutusData.ConstrData) in).fields().get(0).equals(purpose.fields().get(0)) ? "D12 class 2: the own state's typed decode" : null;
     }
@@ -394,110 +410,125 @@ public final class AikenLegs {
         if (!Arrays.equals(aikenPolicy, aiken.policy())) throw new IllegalStateException(spec.name() + ": the harness is not the Aiken leg");
         String contract = spec.name();
         h.observer((key, context, result) -> {
-            // Both legs see the same transaction (#234 review C4, C5): for the JuLC leg only the typed script-hash positions
-            // retargeted (never a redeemer or a datum). #234 r12 C187: the context is retargeted as it was observed, never
-            // repaired: the harness puts an ordinary transaction's values in ledger order where it builds it
-            // (StateHarness.built), and a context a test supplies as data (a malformed vector) stays as it is: retarget
-            // validates it whole and refuses what it cannot translate faithfully (a value out of ledger order naming the
-            // script among them); one it keeps is evaluated as given by both validators (counted in REORDERED).
-            PlutusData aikenContext = context, julcContext;
-            boolean ordered;
             try {
-                julcContext = ScriptContexts.retargetWithRuntime(context, aikenPolicy, julc.policy());
-                ordered = ScriptContexts.ledgerOrdered(context).equals(context);
-            } catch (IllegalArgumentException | ClassCastException | IndexOutOfBoundsException untranslatable) {
-                // #234 r10, r11 (C185): a context retarget refuses (the script's hash at a position it does not rename, a
-                // malformed position, a value out of ledger order naming it) is not guessed: skipped, never counted, and each
-                // occurrence recorded with its test, call, run and reason (a mutation run's in its own sink).
-                String callName;
+                FAULT.get().run();   // a regression's injected failure (#234 r13 C194); a no-op otherwise
+                // Both legs see the same transaction (#234 review C4, C5): for the JuLC leg only the typed script-hash positions
+                // retargeted (never a redeemer or a datum). #234 r12 C187: the context is retargeted as it was observed, never
+                // repaired: the harness puts an ordinary transaction's values in ledger order where it builds it
+                // (StateHarness.built), and a context a test supplies as data (a malformed vector) stays as it is: retarget
+                // validates it whole and refuses what it cannot translate faithfully (a value out of ledger order naming the
+                // script among them); one it keeps is evaluated as given by both validators (counted in REORDERED).
+                PlutusData aikenContext = context, julcContext;
+                boolean ordered;
                 try {
-                    callName = call(spec.validatorClass(), key, context);
-                } catch (RuntimeException e) {
-                    callName = key + " (no call: " + e.getMessage() + ")";
-                }
-                var skip = new org.julclang.state.testkit.Untranslated.Skip(contract, testSource(), callName, SEQ.incrementAndGet(),
-                        String.valueOf(untranslatable.getMessage()));
-                (sink != null ? sink.untranslated() : CAPTURE.get() != null ? CAPTURE.get() : UNTRANSLATED).add(skip);
-                return;
-            }
-            EvalResult a = result;
-            EvalResult j = ValidatorTest.evaluate(julc.program(), julcContext);
-            if (!ordered && sink == null) REORDERED.incrementAndGet();
-            String expected = EXPECTED.get();
-            Run run = new Run(contract, key, call(spec.validatorClass(), key, context), a.isSuccess(), j.isSuccess(), lastTrace(a), lastTrace(j),
-                    a.budgetConsumed().cpuSteps(), a.budgetConsumed().memoryUnits(), j.budgetConsumed().cpuSteps(), j.budgetConsumed().memoryUnits(),
-                    aikenContext, testSource(), SEQ.incrementAndGet());
-            if (sink == null) RUNS.add(run);
-            else sink.runs().add(run);
-            // Rule 8's base is an arm's first accepted context the ledger could hold: never one whose inputs or outputs carry a
-            // negative quantity (#234 V208: a harness-only vector's burn, accepted by the policy while its spend is refused).
-            if (RAW && j.isSuccess() && (sink == null ? a.isSuccess() : mutant.contract().equals(contract)) && ledgerQuantities(julcContext)) {
-                String arm = arm(contract, key, julcContext);
-                if (sink == null ? RAW_DONE.add(arm) : sink.rawDone().add(arm)) {
-                    Runnable r = () -> raw(contract, arm, run.call(), julc, julcContext, aiken.program(), aikenPolicy, aikenContext, spec, params, sink, mutant);
-                    if (sink == null) r.run();
-                    else sink.rawPending().add(r);
-                }
-            }
-            if (sink != null && !run.agree() && run.aiken() && !mutant.allBut().isEmpty() && mutant.contract().equals(contract)) {
-                confirm(mutant, spec, params, p -> ScriptContexts.retargetWithRuntime(aikenContext, aikenPolicy, p), contract + " " + key);
-            }
-            if (sink != null && !run.aiken() && !run.julc() && run.aikenTrace() != null && run.julcTrace() != null
-                    && traceClass(run.aikenTrace()).equals(traceClass(run.julcTrace()))) {
-                sink.sameKeys().add(traceClass(run.aikenTrace()));
-            }
-            // #234 review C23: the ordering problem and the verdict problem are recorded independently (a kill must not
-            // hide an ordering failure of the same run); the trace comparison applies when the verdicts agree.
-            // #234 r12 C187: no context is re-evaluated in another order, so no ordering problem arises here (kept null).
-            String order = null, verdict = null, problem = null, traceDiff = null;
-            if (!run.agree()) {
-                verdict = contract + " " + key + ": the Aiken validator " + (run.aiken() ? "ACCEPTS" : "refuses") + " what the JuLC validator "
-                        + (run.julc() ? "accepts" : "refuses") + " (Aiken: " + describe(a) + "; JuLC: " + describe(j) + ")";
-            } else if (!rawTraces(a).equals(rawTraces(j))) {
-                // I8 in both builds (#230 review round 4, D7: compact everywhere), on every evaluation, an acceptance
-                // included (round 5, D13): the two validators leave the same list of traces, compared as they are
-                // (traceClass only resolves a key).
-                problem = contract + " " + key + ": " + (!run.aiken() && (run.aikenTrace() == null) != (run.julcTrace() == null)
-                        ? "a one-sided refusal trace" : "the traces differ") + " (Aiken: " + rawTraces(a) + ", " + describe(a) + "; JuLC: "
-                        + rawTraces(j) + ", " + describe(j) + ")";
-                traceDiff = problem;
-            } else if (!run.aiken()) {
-                // The same traces: every refusal names its key the way the JVM refused, when the test states it. Both
-                // untraced is a refusal no key names on either side (a failing expect or builtin, as in JuLC).
-                if (run.aikenTrace() == null) {
-                    if (expected != null && !expected.equals(NO_KEY)) {
-                        problem = contract + " " + key + ": both refuse untraced, but the JVM refused with \"" + expected + "\"";
+                    julcContext = ScriptContexts.retargetWithRuntime(context, aikenPolicy, julc.policy());
+                    ordered = ScriptContexts.ledgerOrdered(context).equals(context);
+                } catch (IllegalArgumentException | ClassCastException | IndexOutOfBoundsException untranslatable) {
+                    // #234 r10, r11 (C185): a context retarget refuses (the script's hash at a position it does not rename, a
+                    // malformed position, a value out of ledger order naming it) is not guessed: skipped, never counted, and each
+                    // occurrence recorded with its test, call, run and reason (a mutation run's in its own sink).
+                    String callName;
+                    try {
+                        callName = call(spec.validatorClass(), key, context);
+                    } catch (RuntimeException e) {
+                        callName = key + " (no call: " + e.getMessage() + ")";
                     }
-                } else if (NO_KEY.equals(expected)) {
-                    problem = contract + " " + key + ": a builtin failure on the JVM, but both legs trace \"" + traceClass(run.aikenTrace()) + "\"";
-                } else if (expected != null && !traceClass(run.aikenTrace()).equals(expected)) {
-                    problem = contract + " " + key + ": both refuse with \"" + traceClass(run.aikenTrace()) + "\", but the JVM refused with \""
-                            + expected + "\"";
-                } else {
-                    problem = site(contract, run.call(), traceClass(run.aikenTrace()), expected != null);
+                    var skip = new org.julclang.state.testkit.Untranslated.Skip(contract, testSource(), callName, SEQ.incrementAndGet(),
+                            String.valueOf(untranslatable.getMessage()));
+                    (sink != null ? sink.untranslated() : CAPTURE.get() != null ? CAPTURE.get() : UNTRANSLATED).add(skip);
+                    return;
                 }
+                EvalResult a = result;
+                EvalResult j = ValidatorTest.evaluate(julc.program(), julcContext);
+                if (!ordered && sink == null) REORDERED.incrementAndGet();
+                String expected = EXPECTED.get();
+                Run run = new Run(contract, key, call(spec.validatorClass(), key, context), a.isSuccess(), j.isSuccess(), lastTrace(a), lastTrace(j),
+                        a.budgetConsumed().cpuSteps(), a.budgetConsumed().memoryUnits(), j.budgetConsumed().cpuSteps(), j.budgetConsumed().memoryUnits(),
+                        aikenContext, testSource(), SEQ.incrementAndGet());
+                if (sink == null) RUNS.add(run);
+                else sink.runs().add(run);
+                // Rule 8's base is an arm's first accepted context the ledger could hold: never one whose inputs or outputs carry a
+                // negative quantity (#234 V208: a harness-only vector's burn, accepted by the policy while its spend is refused).
+                if (RAW && j.isSuccess() && (sink == null ? a.isSuccess() : mutant.contract().equals(contract)) && ledgerQuantities(julcContext)) {
+                    String arm = arm(contract, key, julcContext);
+                    if (sink == null ? RAW_DONE.add(arm) : sink.rawDone().add(arm)) {
+                        Runnable r = () -> raw(contract, arm, run.call(), julc, julcContext, aiken.program(), aikenPolicy, aikenContext, spec, params, sink, mutant);
+                        if (sink == null) r.run();
+                        else sink.rawPending().add(r);
+                    }
+                }
+                if (sink != null && !run.agree() && run.aiken() && !mutant.allBut().isEmpty() && mutant.contract().equals(contract)) {
+                    confirm(mutant, spec, params, p -> ScriptContexts.retargetWithRuntime(aikenContext, aikenPolicy, p), contract + " " + key);
+                }
+                if (sink != null && !run.aiken() && !run.julc() && run.aikenTrace() != null && run.julcTrace() != null
+                        && traceClass(run.aikenTrace()).equals(traceClass(run.julcTrace()))) {
+                    sink.sameKeys().add(traceClass(run.aikenTrace()));
+                }
+                // #234 review C23: the ordering problem and the verdict problem are recorded independently (a kill must not
+                // hide an ordering failure of the same run); the trace comparison applies when the verdicts agree.
+                // #234 r12 C187: no context is re-evaluated in another order, so no ordering problem arises here (kept null).
+                String order = null, verdict = null, problem = null, traceDiff = null;
+                if (!run.agree()) {
+                    verdict = contract + " " + key + ": the Aiken validator " + (run.aiken() ? "ACCEPTS" : "refuses") + " what the JuLC validator "
+                            + (run.julc() ? "accepts" : "refuses") + " (Aiken: " + describe(a) + "; JuLC: " + describe(j) + ")";
+                } else if (!rawTraces(a).equals(rawTraces(j))) {
+                    // I8 in both builds (#230 review round 4, D7: compact everywhere), on every evaluation, an acceptance
+                    // included (round 5, D13): the two validators leave the same list of traces, compared as they are
+                    // (traceClass only resolves a key).
+                    problem = contract + " " + key + ": " + (!run.aiken() && (run.aikenTrace() == null) != (run.julcTrace() == null)
+                            ? "a one-sided refusal trace" : "the traces differ") + " (Aiken: " + rawTraces(a) + ", " + describe(a) + "; JuLC: "
+                            + rawTraces(j) + ", " + describe(j) + ")";
+                    traceDiff = problem;
+                } else if (!run.aiken()) {
+                    // The same traces: every refusal names its key the way the JVM refused, when the test states it. Both
+                    // untraced is a refusal no key names on either side (a failing expect or builtin, as in JuLC).
+                    if (run.aikenTrace() == null) {
+                        if (expected != null && !expected.equals(NO_KEY)) {
+                            problem = contract + " " + key + ": both refuse untraced, but the JVM refused with \"" + expected + "\"";
+                        }
+                    } else if (NO_KEY.equals(expected)) {
+                        problem = contract + " " + key + ": a builtin failure on the JVM, but both legs trace \"" + traceClass(run.aikenTrace()) + "\"";
+                    } else if (expected != null && !traceClass(run.aikenTrace()).equals(expected)) {
+                        problem = contract + " " + key + ": both refuse with \"" + traceClass(run.aikenTrace()) + "\", but the JVM refused with \""
+                                + expected + "\"";
+                    } else {
+                        problem = site(contract, run.call(), traceClass(run.aikenTrace()), expected != null);
+                    }
+                }
+                if (expected != null && !run.aiken()) EXPECTED_CHECKED.incrementAndGet();
+                // #234 review C11: a kill is a disagreement of the two legs on the same context (r12: as observed); a test's
+                // context that is out of order and evaluates otherwise as built is a broken run, never a kill.
+                if (sink != null) {   // a mutation run: recorded in its own sink, never thrown
+                    if (order != null) sink.orders().add(order);
+                    if (verdict != null) sink.verdicts().add(verdict);
+                    if (traceDiff != null && order == null) sink.traces().add(traceDiff);
+                    for (String x : new String[]{order, verdict, problem}) if (x != null) sink.all().add(x);
+                    return;
+                }
+                if (order != null) {
+                    MISMATCHES.add(order);
+                    ORDER_MISMATCHES.add(order);
+                }
+                if (verdict != null) {
+                    MISMATCHES.add(verdict);
+                    VERDICT_MISMATCHES.add(verdict);
+                }
+                if (problem != null) MISMATCHES.add(problem);
+                String first = order != null ? order : verdict != null ? verdict : problem;
+                if (first != null) throw new AssertionError("ADR-0026 verdict equality: " + first);
+            } catch (RuntimeException e) {
+                // #234 r13 C194: a failure while the observer processes an evaluation (retargeting, naming the call, comparing,
+                // recording) is never left to the scenario, where a mutation run would count it as explained after a verdict
+                // difference of the same test: a mutation run records it in its own sink (the run is broken, never a kill); an
+                // unmutated run records it and fails the test.
+                String x = contract + " " + key + " in " + testSource() + ": " + e;
+                if (sink != null) {
+                    sink.observerErrors().add(x);
+                    return;
+                }
+                OBSERVER_ERRORS.add(x);
+                throw new AssertionError("ADR-0026: the Aiken leg's observer failed: " + x, e);
             }
-            if (expected != null && !run.aiken()) EXPECTED_CHECKED.incrementAndGet();
-            // #234 review C11: a kill is a disagreement of the two legs on the same context (r12: as observed); a test's
-            // context that is out of order and evaluates otherwise as built is a broken run, never a kill.
-            if (sink != null) {   // a mutation run: recorded in its own sink, never thrown
-                if (order != null) sink.orders().add(order);
-                if (verdict != null) sink.verdicts().add(verdict);
-                if (traceDiff != null && order == null) sink.traces().add(traceDiff);
-                for (String x : new String[]{order, verdict, problem}) if (x != null) sink.all().add(x);
-                return;
-            }
-            if (order != null) {
-                MISMATCHES.add(order);
-                ORDER_MISMATCHES.add(order);
-            }
-            if (verdict != null) {
-                MISMATCHES.add(verdict);
-                VERDICT_MISMATCHES.add(verdict);
-            }
-            if (problem != null) MISMATCHES.add(problem);
-            String first = order != null ? order : verdict != null ? verdict : problem;
-            if (first != null) throw new AssertionError("ADR-0026 verdict equality: " + first);
         });
         return h;
     }
@@ -522,6 +553,13 @@ public final class AikenLegs {
      * baseline, which runs after the parity summary has gated {@link #UNTRANSLATED}, captures and gates its own).
      */
     static final ThreadLocal<org.julclang.state.testkit.Untranslated> CAPTURE = new ThreadLocal<>();
+    /**
+     * #234 r13 C194: the observer's own failures in unmutated runs (each also fails its test); a mutation run's are in its
+     * sink ({@link Sink#observerErrors}). Gated empty by AikenParityTest's summary and by the mutation baseline.
+     */
+    static final List<String> OBSERVER_ERRORS = java.util.Collections.synchronizedList(new ArrayList<>());
+    /** A regression's injected observer failure (AikenObserverOrderTest); a no-op otherwise. */
+    static final ThreadLocal<Runnable> FAULT = ThreadLocal.withInitial(() -> () -> { });
     /** Contexts a test built out of ledger order whose as-built Aiken verdict differs from the ordered one (C11). */
     public static final List<String> ORDER_MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
     /** The verdict mismatches only (no trace differences): what kills a mutant (#234 review C6). */
@@ -634,10 +672,13 @@ public final class AikenLegs {
         for (Class<?> n : validator.getDeclaredClasses()) {
             if (n.getSimpleName().equals(family) && n.isSealed()) {
                 Class<?>[] variants = n.getPermittedSubclasses();
-                return r.tag() < variants.length ? variants[r.tag()].getSimpleName() : family + "#" + r.tag();
+                // By the full tag, narrowed only inside the variants' range (#234 r13 C194: a redeemer may carry any tag).
+                java.math.BigInteger tag = r.constructorTag();
+                return tag.signum() >= 0 && tag.compareTo(java.math.BigInteger.valueOf(variants.length)) < 0
+                        ? variants[tag.intValueExact()].getSimpleName() : family + "#" + tag;
             }
         }
-        return family + "#" + r.tag();
+        return family + "#" + r.constructorTag();
     }
 
     /** {@code spec} with its script given (as a described contract's is), for a mutant. */

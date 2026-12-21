@@ -502,6 +502,11 @@ class ScriptContextsTest {
         return d instanceof PlutusData.IntData ? b(new byte[]{1}) : i(1);
     }
 
+    /** Tags no V3 constructor has: past every sum, negative, and outside an int on both sides. */
+    static final List<BigInteger> OUT_OF_RANGE_TAGS = List.of(BigInteger.valueOf(99), BigInteger.valueOf(-1),
+            BigInteger.valueOf(Integer.MIN_VALUE).subtract(BigInteger.ONE), BigInteger.ONE.shiftLeft(31), BigInteger.ONE.shiftLeft(40),
+            BigInteger.ONE.shiftLeft(80).negate());
+
     static void refused(PlutusData ctx, String what) {
         var e = assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(ctx, A, B), what);
         assertTrue(e.getMessage().startsWith("not retargeted: "), what + ": " + e.getMessage());
@@ -556,8 +561,11 @@ class ScriptContextsTest {
                             refused(set(ctx, path, new PlutusData.ConstrData(con.tag(), other)), "field " + k + " of another kind at " + path);
                             cases++;
                         }
-                        refused(set(ctx, path, new PlutusData.ConstrData(99, fs)), "an unknown tag at " + path);
-                        cases++;
+                        // An unknown tag, past the sum or outside an int on either side (#234 r13 C193: a negative tag too).
+                        for (BigInteger tag : OUT_OF_RANGE_TAGS) {
+                            refused(set(ctx, path, new PlutusData.ConstrData(tag, fs)), "the tag " + tag + " at " + path);
+                            cases++;
+                        }
                     }
                     case PlutusData.ListData l when !l.items().isEmpty() -> {
                         var items = new java.util.ArrayList<>(l.items());
@@ -666,5 +674,26 @@ class ScriptContextsTest {
         refused(set(base, List.of(new Step('f', 0, false), new Step('f', 6, false)), map(script(OTHER), b(A))), "a withdrawal amount of A's bytes");
         // A tag past an int is refused as malformed, not an ArithmeticException.
         refused(withInfo.apply(new PlutusData.ConstrData(java.math.BigInteger.ONE.shiftLeft(80), List.of(b(A)))), "a tag past an int");
+    }
+
+    /**
+     * Codex's r12 cases (#234 r13 C193): a script info of tag -1 (it indexed below the arity table) and of tag -2^31-1 (it
+     * overflowed the narrowing), each refused as malformed, never another exception; so too a negative tag at a purpose
+     * (a redeemer key), a credential, a certificate and an output datum.
+     */
+    @Test
+    void retarget_negativeTags_areRefusedAsMalformed() {
+        PlutusData base = kitchenSink(c(0, b(A)));
+        var sc = (PlutusData.ConstrData) base;
+        for (BigInteger tag : List.of(BigInteger.valueOf(-1), BigInteger.valueOf(Integer.MIN_VALUE).subtract(BigInteger.ONE))) {
+            refused(new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1), new PlutusData.ConstrData(tag, List.of(b(A))))),
+                    "a script info of tag " + tag);
+            refused(set(base, List.of(new Step('f', 0, false), new Step('f', 9, false)), map(new PlutusData.ConstrData(tag, List.of(b(A))), OPQ)),
+                    "a redeemer key of tag " + tag);
+            refused(set(base, List.of(new Step('f', 0, false), new Step('f', 6, false)), map(new PlutusData.ConstrData(tag, List.of(b(A))), i(0))),
+                    "a withdrawal credential of tag " + tag);
+            refused(set(base, List.of(new Step('f', 0, false), new Step('f', 5, false)), list(new PlutusData.ConstrData(tag, List.of(script(A), c(1))))),
+                    "a certificate of tag " + tag);
+        }
     }
 }

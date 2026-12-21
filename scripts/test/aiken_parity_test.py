@@ -192,6 +192,15 @@ class ParityTest(unittest.TestCase):
         base = '[aiken mutants] baseline untranslated: 0 contexts'
         self.assertTrue(any("baseline's untranslated line is missing" in p for p in self.run_with(out=LEGS + MUTANTS.replace(base, '[aiken mutants] (none)') + SITES)))
         self.assertTrue(any('unmutated baseline' in p for p in self.run_with(out=LEGS + MUTANTS.replace(base, base.replace(': 0', ': 1')) + SITES)))
+        # #234 r13 C195: a second baseline summary (here one skip, with its detail) is refused, whichever comes first.
+        second = '[aiken mutants] baseline untranslated: 1 contexts skipped in the unmutated run (retarget refuses them)\n' \
+                 '[aiken mutants]   baseline untranslated' + SKIP
+        for out in (LEGS + MUTANTS + SITES + second, second + LEGS + MUTANTS + SITES):
+            found = self.run_with(out=out)
+            self.assertTrue(any('2 baseline untranslated lines, not one' in p for p in found), found)
+            self.assertTrue(any('1 contexts the unmutated baseline could not compare' in p for p in found), found)
+        twice = '[aiken mutants] baseline untranslated: 0 contexts skipped in the unmutated run (retarget refuses them)\n'
+        self.assertTrue(any('2 baseline untranslated lines, not one' in p for p in self.run_with(out=LEGS + MUTANTS + SITES + twice)))
 
     def test_rule9_needsItsLine_andNoProblem(self):
         self.assertTrue(any('rule 9' in p for p in self.run_with(out=LEGS.replace(RULE9, '') + MUTANTS)))

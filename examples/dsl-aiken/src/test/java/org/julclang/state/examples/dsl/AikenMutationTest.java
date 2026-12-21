@@ -297,6 +297,7 @@ class AikenMutationTest {
         assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(baselineSkips.all(), AikenLegs.EXPECTED_UNTRANSLATED),
                 "contexts the unmutated mutation baseline could not compare (the retargeting refuses them)");
         assertEquals(List.of(), baseline.failures(), "the scenarios fail without a mutant");
+        assertEquals(List.of(), AikenLegs.OBSERVER_ERRORS, "the Aiken leg's observer failed in the unmutated baseline (#234 r13 C194)");
         assertEquals(List.of(), AikenLegs.ORDER_MISMATCHES, "the unmutated validators evaluate a context otherwise out of ledger order");
 
         // Each mutant is built (one compiler process per temporary project) and then run (its scenarios, on the thread that
@@ -697,12 +698,14 @@ class AikenMutationTest {
             // translation that failed while confirming a group member, breaks the run, and such a run is never a kill: no
             // verdict or trace kill is read from it, and none of its confirmations or same-key vectors counts as evidence.
             var skips = sink.untranslated().all();
-            boolean untranslated = !skips.isEmpty() || !sink.translationErrors().isEmpty();
+            boolean untranslated = sink.uncompared();
             for (var skip : skips) {
                 MUTANT_UNTRANSLATED.add(m.id() + " on " + c + ": " + skip);
                 broken.add(m.id() + " on " + c + ": a context the retargeting refuses: " + skip);
             }
             sink.translationErrors().forEach(x -> broken.add(m.id() + " on " + c + ": a translation failed: " + x));
+            // #234 r13 C194: the observer's own failures too, whatever the verdicts (never explained by a difference).
+            sink.observerErrors().forEach(x -> broken.add(m.id() + " on " + c + ": the observer failed: " + x));
             if (!untranslated) {
                 sink.confirmed().forEach(confirmed::putIfAbsent);
                 sameKeys.addAll(sink.sameKeys());
