@@ -15,7 +15,7 @@ Only `.jsc` contracts use this backend. Hand-written Java `@StateContract`s keep
 | Lowering (`JscV2.lowerAiken`) | Each contract's Java (the same as under JuLC, plus the mark below), its Aiken modules `types.ak` and `transitions.ak`, and a binding file `bindings/<package>.<Contract>.aiken.json` (schema `joust.aiken.binding/2`, or `/3` for a contract that uses an M3 feature: owned or keyed types, a purpose handler, a migration, a batched action, stakeSelf) that maps each `.jsc` name to Aiken and holds each module's SHA-256 | Gradle writes them under `build/generated/aiken/` (`generateJsc --onchain aiken --aiken-out`). The toolchain and npm keep them in memory |
 | The mark | `@org.julclang.state.api.OnchainBinding(backend = "aiken", sha256 = "<SHA-256 of the binding file>")` on the generated contract class. It is the only thing that selects the backend (`OnchainBindings`, `AikenContracts.verifyBinding`) | the generated Java (npm: `build/joust/generated/`) |
 | Generation (`AikenContracts.generate`) | The holder, client and description, as under JuLC. The Aiken validator is generated from the State IR (`AikenValidatorGenerator`), and the modules are checked against the binding (`AikenContracts.checkModule`) | in memory |
-| The project (`AikenProject`) | `aiken.toml`, `aiken.lock`, the vendored stdlib (aiken-lang/stdlib v3.0.0) under `build/packages/aiken-lang-stdlib/`, the support library `lib/joust/`, the contracts' modules under `lib/<package path>/<contract>/`, and `validators/<contract>.ak` | a fresh `project-<random>` directory, kept (see below) |
+| The project (`AikenProject`) | `aiken.toml`, `aiken.lock`, the vendored stdlib (aiken-lang/stdlib v3.0.0) under `build/packages/aiken-lang-stdlib/`, the support library `lib/joust/`, the contracts' modules under `lib/<package path>/<contract>/`, and each validator at `validators/<package path>/<contract>/script.ak` (`Binding.validatorModule`: derived from the qualified name, so two contracts of one name in two packages build side by side) | a fresh `project-<random>` directory, kept (see below) |
 | Compile | `aiken build -D -t <level>` (`AikenCompiler.buildSnapshot`; `js/joust/src/aiken.js` `compileProject`). `-D` turns warnings into errors. JOUST builds use `compact`, traced or not (`Built.traceLevel`, `BuildRecord`): a traced build's validator also names its checks, which gives it another hash | `plutus.json` in the project |
 | Attach (`AikenContracts.attach`, `AikenToolchain.attachScripts`) | The scripts, after the wire check (`AikenWireCheck`, which compares each validator's blueprint types with the State IR). Also the script hand-off files, a build record per contract, the pin `<Holder>Aiken.SCRIPT_HASH`, the final description with `x-joust.onchain = {"backend": "aiken", "scriptHash": "<hash of the unapplied script>"}`, and the ADR-0020 manifest over each attached script | jar resources (Gradle), `Attached.resources()` (toolchain), the outputs of `joust build` (npm) |
 
@@ -46,10 +46,30 @@ changes the binding, the importer's `@OnchainBinding` mark, the manifest's hash 
 (`AikenToolchainPhasesTest`). A refusal inside a library is reported at the importer's import of that library, and names
 the library's own position.
 
+A type, enum or variant keeps its `.jsc` name in Aiken, unless the generated Aiken uses that name itself (a prelude or
+stdlib type such as `Ordering` or `Input`, the support library's `Payout`, the validator's wire types:
+`AikenNames.RESERVED_TYPES`, which is `AikenDeclarations.RESERVED`). Such a name is written with `__` (`Ordering__`, its variant `Less__`), and so is its
+helpers' name fragment (`eq__ordering__`). No declared name has an underscore (JSC0206), and no generated name with one
+ends in it, so the renamed name is no other's. Only the name changes: Aiken encodes a constructor by its index and
+fields, so the data is the same. The processor's I1 check derives the same name (`AikenBindingReader.ownTypeName`; its
+set is the dsl's, `AikenReservedTypesTest`). Contract and library types are treated alike
+(`AikenReservedTypeNamesFourWayTest`). A declared type named like one of the contract's generated redeemer constructors
+(`Call<Variant>` for an action or destroy, `Init<Variant>` for an owned init: a type `CallBump` beside an action `bump`)
+is renamed the same way (`CallBump__`), by a set the dsl (`AikenNames.generatedCtors`) and the processor
+(`AikenBindingReader.generatedCtors`) derive alike (`AikenDslCorpusTest` compares them for every example;
+`AikenGeneratedCtorNamesFourWayTest`).
+
+A contract with an init and views but no action or destroy has no `Calls`, and JuLC's validator has no SPEND entrypoint:
+JuLC's dispatch fails every spend at the purpose tag, untraced, before it reads anything. The Aiken validator's spend
+handler does the same (`spend(_datum: Option<State>, _redeemer: Data, …) { fail }`). Its datum argument keeps the state's
+type, uncast, so the state is in the blueprint and the wire check walks it against the description's `x-joust.state`
+(`AikenActionlessFourWayTest`, which also reads such a contract from another).
+
 A `BigMap` (M4) is `joust/bigmap`'s `MerkleMap`, the datum's `root`, `reads` and `writes`. The reads and writes are
 kept as undecoded `List<Data>` and read lazily, as JuLC reads them. The validator reads the map verifier's claims from
 its Rewarding redeemer, by the verifier's hash (ADR-0026 D8). The wire check allows `Data` there and nowhere else
-(`AikenWireCheck.MERKLE_MAP`, `AikenWireCheckMerkleMapTest`).
+(`AikenWireCheck.MERKLE_MAP`, `AikenWireCheckMerkleMapTest`), apart from the spend redeemer of a contract without
+actions or destroys, above.
 
 The npm build writes it as the contract's `built.onchain` entry in `contracts.json`, and as `contracts.<key>.onchain`
 in `joust.lock.json` (`build.js` `onchainRecord`). The npm build refuses a record whose `scriptHash` differs from the
@@ -192,7 +212,7 @@ Codes JSC1400–JSC1419 are reserved for the backend (`AikenException`).
 
 | Code | When |
 |---|---|
-| JSC1400 | A feature outside the supported subset (`AikenGate`; the message names it and the milestone that adds it). Also `std/math`'s `expMod`, which Aiken v1.1.23 has no builtin for (`AikenGate.NOT_PORTABLE`), a generated program past the shape limits below, or two contracts of one build with the same Aiken validator name |
+| JSC1400 | A feature outside the supported subset (`AikenGate`; the message names it and the milestone that adds it). Also `std/math`'s `expMod`, which Aiken v1.1.23 has no builtin for (`AikenGate.NOT_PORTABLE`), a generated program past the shape limits below (each a measured Aiken v1.1.23 limit; the message names it), or a contract whose qualified name would shadow the fully qualified `@OnchainBinding` mark (`org`, or a prefix of `org.julclang.state.api.OnchainBinding`; `AikenGate.markable`) |
 | JSC1401 | No compiler, or not v1.1.23, or `--version` failed (`AikenCompiler`, `AikenVersion`; npm: `aiken.js` `locateAiken`, and also a missing `@julclang/joust-aiken` engine or one at another version, `locateEngine`). Also: `joust.onchain=aiken` given to the base toolchain or its Wasm engine (`Toolchain.build`: "never in a page or the Wasm engine", Q5), and a `joust.onchain` other than `julc` or `aiken` |
 | JSC1402 | A `java:` import, or a call of one: a Java body has no Aiken twin (`AikenGate`) |
 | JSC1403 | The vendored stdlib does not match its pinned tree hash |

@@ -126,6 +126,8 @@ public final class AikenWireCheck {
     private final Map<Object, Map<Object, Set<String>>> visited = new IdentityHashMap<>();
     /** The description key of the state record (the spend datum's), whose Aiken type is State whatever its Java name. */
     private String stateJavaKey;
+    /** The validator's redeemer constructor names, which a declared type of the same name gives way to (r28). */
+    private Set<String> generatedCtors = Set.of();
 
     private AikenWireCheck(AikenBindingReader.Binding binding, String validatorModule, Map<String, Object> descDefs,
                            Map<String, Object> bpDefs) {
@@ -142,14 +144,17 @@ public final class AikenWireCheck {
      * {@code descriptionJson} (validators titled {@code <Name>Validator.mint} and {@code .spend}), the binding, and the
      * validator-owned constructors the generator declared ({@link AikenValidatorGenerator.Output}): {@code Lifecycle},
      * {@code Calls} and the other own types ({@code types}: ADR-0004's {@code Intent}, {@code IntentCall}). Every caller
-     * passes all three (#253 C128: no overload that would default {@code types} to none).
+     * passes all three (#253 C128: no overload that would default {@code types} to none), and the generator's redeemer
+     * constructor names ({@code generatedCtors}, by which the declared types' Aiken names are derived).
      */
     @SuppressWarnings("unchecked")
     public static void check(Blueprint blueprint, String validator, String descriptionJson, AikenBindingReader.Binding binding,
-                             List<OwnedCtor> lifecycle, List<OwnedCtor> calls, Map<String, List<OwnedCtor>> types) {
+                             List<OwnedCtor> lifecycle, List<OwnedCtor> calls, Map<String, List<OwnedCtor>> types,
+                             Set<String> generatedCtors) {
         Map<String, Object> desc = Json.object(descriptionJson);
         var w = new AikenWireCheck(binding, validator.substring(0, validator.indexOf('.')),
                 (Map<String, Object>) desc.getOrDefault("definitions", Map.of()), blueprint.definitions());
+        w.generatedCtors = Set.copyOf(generatedCtors);
         w.owned.put("Lifecycle", lifecycle);
         w.owned.put("Calls", calls);
         types.forEach(w.owned::put);
@@ -167,8 +172,26 @@ public final class AikenWireCheck {
             }
         }
         if (descHandlers.get("spend") != null) w.stateJavaKey = refKey(node("state", schema(descHandlers.get("spend"), "datum"), "description"));
+        if (descHandlers.get("spend") == null && calls.isEmpty() && bpHandlers.get("spend") != null) {
+            // ADR-0026 r28 (M4b, item 7): a contract without actions or destroys. Its description has no spend handler (JuLC's
+            // validator has no SPEND entrypoint); the Aiken one fails every spend and reads nothing, its redeemer opaque Data,
+            // its datum the state, walked against the description's x-joust.state.
+            var a = bpHandlers.get("spend");
+            Object xj = desc.get("x-joust");
+            Object state = xj instanceof Map<?, ?> m ? m.get("state") : null;
+            if (state == null) throw mismatch("state", "is not in the description (x-joust.state)");
+            w.stateJavaKey = refKey(node("state", state, "description"));
+            if (w.stateJavaKey == null) throw mismatch("state", "is not a reference in the description (x-joust.state)");
+            Map<String, Object> r = node("spend redeemer", schema(a, "redeemer"), "Aiken blueprint");
+            if (!form("spend redeemer", resolve("spend redeemer", r, w.bpDefs, "Aiken blueprint"), "Aiken blueprint").equals("data")) {
+                throw mismatch("spend redeemer", "is not opaque Data in the Aiken blueprint, where the contract has no spend call");
+            }
+            w.params("spend", desc, a);
+            w.walk("state", state, w.unwrapOption(state, schema(a, "datum")));
+        }
         for (String handler : List.of("mint", "spend")) {
             var d = descHandlers.get(handler);
+            if (handler.equals("spend") && d == null && calls.isEmpty() && bpHandlers.get("spend") != null) continue;   // just above
             var a = bpHandlers.get(handler);
             if (d == null || a == null) {
                 throw mismatch(handler, "is " + (d == null ? "not in the description" : "not in the Aiken blueprint"));
@@ -315,7 +338,7 @@ public final class AikenWireCheck {
         // The Aiken names are derived from the Java names by the dsl's rules (review N1 on #238 r3: the contract's types and
         // variants keep their names), never taken from the binding's aliases; the binding must say the same.
         if (java.indexOf('.') != java.lastIndexOf('.')) throw mismatch(path, "has the type " + dKey + ", nested below the contract's types");
-        String aikenType = dKey.equals(stateJavaKey) ? "State" : AikenBindingReader.ownTypeName(simpleName(java));
+        String aikenType = dKey.equals(stateJavaKey) ? "State" : AikenBindingReader.ownTypeName(simpleName(java), generatedCtors);
         String mapped = binding.aikenType(java);
         if (mapped == null) throw binding(path, "maps no Aiken type to " + java);
         if (!mapped.equals(aikenType)) throw mismatch(path, "maps " + java + " to " + mapped + ", but the dsl names it " + aikenType);
@@ -343,7 +366,7 @@ public final class AikenWireCheck {
             if (!v.java().equals(javaVariant)) {
                 throw binding(path, "gives the tag " + i + " to " + v.java() + ", but Java's variant " + i + " of " + java + " is " + javaVariant);
             }
-            String ctor = AikenBindingReader.ownTypeName(dc.get(i).title());
+            String ctor = AikenBindingReader.ownTypeName(dc.get(i).title(), generatedCtors);
             if (!v.constructor().equals(ctor)) {
                 throw mismatch(path, "gives Java's variant " + i + " of " + java + " (" + javaVariant + ") the constructor " + v.constructor()
                         + ", but the dsl names it " + ctor);

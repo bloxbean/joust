@@ -133,7 +133,7 @@ final class AikenEmitter {
 
     /** Emits {@code p}, which {@link AikenGate#check} accepted. */
     static Emitted emit(Ir.Program p) {
-        return new AikenEmitter(p).run();
+        return AikenNames.forProgram(p, () -> new AikenEmitter(p).run());
     }
 
     private Emitted run() {
@@ -252,6 +252,21 @@ final class AikenEmitter {
     private int branchesSoFar;
 
     /**
+     * The program's peaks so far, over its functions: nesting depth, grouping parentheses, statements in one function,
+     * branches in one function ({@link #MAX_DEPTH}, {@link #MAX_GROUPING}, {@link #MAX_STATEMENTS}, {@link #MAX_BRANCHES}).
+     */
+    private final int[] peaks = new int[4];
+
+    /** {@code p}'s peaks ({@link #peaks}), from its emission: how near it comes to each shape limit (tests, the PR's table). */
+    static int[] shape(Ir.Program p) {
+        return AikenNames.forProgram(p, () -> {
+            var e = new AikenEmitter(p);
+            e.run();
+            return e.peaks.clone();
+        });
+    }
+
+    /**
      * The deepest nesting of grouping parentheses ({@code (a - (b - c))}, not a call's) one generated function may have
      * (review r4 on #229). Aiken v1.1.23's parser takes time exponential in it, doubling per level: {@code aiken fmt}
      * alone takes 0.1 s at 12 levels, 1.6 s at 16 and 28.6 s at 20 (the jsc parser allows 64). 12 keeps parsing under
@@ -303,6 +318,9 @@ final class AikenEmitter {
                 if (c == ')' && !groups.isEmpty() && groups.pop()) grouping--;
             }
         }
+        peaks[0] = Math.max(peaks[0], max);
+        peaks[1] = Math.max(peaks[1], maxGrouping);
+        peaks[2] = Math.max(peaks[2], statements);
         if (max > MAX_DEPTH) throw AikenGate.tooDeep(where(deepAt), max, MAX_DEPTH);
         if (maxGrouping > MAX_GROUPING) throw AikenGate.tooLong(where(groupAt), maxGrouping + " levels of parentheses in one expression", MAX_GROUPING,
                 "Aiken v1.1.23 parses nested parentheses in time exponential in their depth");
@@ -485,14 +503,16 @@ final class AikenEmitter {
         return out;
     }
 
-    private String record(String name, Ir.RecordType r) {
+    private String record(String declared, Ir.RecordType r) {
+        String name = AikenNames.typeName(declared);   // r27: a reserved name with "__" (idempotent: State, C_T, X__ stay)
         if (r.fields().isEmpty()) return "pub type " + name + " {\n  " + name + "\n}\n\n";
         var out = new StringBuilder("pub type ").append(name).append(" {\n");
         for (String f : fields(r)) out.append("  ").append(f).append(",\n");
         return out.append("}\n\n").toString();
     }
 
-    private String sum(String name, Ir.EnumType e) {
+    private String sum(String declared, Ir.EnumType e) {
+        String name = AikenNames.typeName(declared);   // r27, as record's
         var out = new StringBuilder("pub type ").append(name).append(" {\n");
         for (Ir.RecordType v : e.variants().values()) {
             out.append("  ").append(AikenNames.typeName(v.name()));
@@ -1878,6 +1898,7 @@ final class AikenEmitter {
         // are emitted, an outer chain before the chains in its arms); refused at the first branch past it.
         int before = branchesSoFar;
         branchesSoFar += branches.size() - from;
+        peaks[3] = Math.max(peaks[3], branchesSoFar);
         if (branchesSoFar > MAX_BRANCHES)
             throw AikenGate.tooLong(branches.get(from + MAX_BRANCHES - before).pos(), branchesSoFar
                     + " if/else-if branches in one function", MAX_BRANCHES, "Aiken v1.1.23 overflows its stack on long or nested chains");
@@ -2618,7 +2639,8 @@ final class AikenEmitter {
 
     private static String typeMangle(String name) {
         int d = name.indexOf('.');
-        if (d < 0) return AikenNames.modulePath(null, name);
+        // r27: a declared type with a reserved name (Address, Int) is not the ledger's or the prelude's type of that name.
+        if (d < 0) return AikenNames.modulePath(null, name) + (AikenNames.own(name).equals(name) ? "" : "__");
         return AikenNames.modulePath(null, name.substring(0, d)) + "__" + AikenNames.modulePath(null, name.substring(d + 1));
     }
 

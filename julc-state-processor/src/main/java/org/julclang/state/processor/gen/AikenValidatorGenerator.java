@@ -57,18 +57,24 @@ public final class AikenValidatorGenerator {
     /**
      * A generated validator.
      *
-     * @param name      the validator's module and name ({@code counter2}): blueprint name {@code <name>.<name>}
-     * @param path      its project path ({@code validators/counter2.ak})
+     * @param name      the validator's module ({@code org/example/counter2/script}, {@link AikenBindingReader.Binding#validatorModule}):
+     *                  blueprint name {@code <module>.<validator>}
+     * @param path      its project path ({@code validators/org/example/counter2/script.ak})
      * @param source    the Aiken source
      * @param emitted   per arm, the identifiers of the checks it emitted (the recorded ones, as a set, I3)
      * @param lifecycle the constructors of {@code Lifecycle} it declared, by index (for the wire check, I1)
      * @param calls     the constructors of {@code Calls} it declared, by index
      * @param types     the other validator-owned types it declared (ADR-0004: {@code Intent}, {@code IntentCall}), by name
+     * @param generatedCtors its redeemer constructors' names, which a declared type of the same name gives way to
+     *                  ({@link AikenBindingReader#generatedCtors}; the wire check derives the Aiken names with them)
      */
     public record Output(String name, String path, String source, Map<String, List<String>> emitted,
                          List<AikenWireCheck.OwnedCtor> lifecycle, List<AikenWireCheck.OwnedCtor> calls, String validator,
-                         Map<String, List<AikenWireCheck.OwnedCtor>> types) {
-        /** The blueprint name of the validator ({@code counter2.counter2}; {@code effects.effects_validator}, see {@link #validatorId}). */
+                         Map<String, List<AikenWireCheck.OwnedCtor>> types, Set<String> generatedCtors) {
+        /**
+         * The blueprint name of the validator ({@code org/example/counter2/script.counter2}; {@code …/effects/script.effects_validator},
+         * see {@link #validatorId}).
+         */
         public String blueprintName() {
             return name + "." + validator;
         }
@@ -869,11 +875,9 @@ public final class AikenValidatorGenerator {
             throw new AikenException(UNSUPPORTED, "keyed objects in an asset-aware contract (" + c.name() + "; ADR-0026 M3) are not"
                     + " supported by the Aiken backend yet; build with onchain = julc");
         }
-        if (spend.isEmpty() && !c.hasBatched()) {
-            // Without a spend handler the state's type is not in the blueprint, and the wire check (I1) could not see it.
-            throw new AikenException(UNSUPPORTED, "a contract without actions or destroys (" + c.name() + ") is not supported by the"
-                    + " Aiken backend yet; build with onchain = julc");
-        }
+        // ADR-0026 r28 (M4b, item 7): a contract without actions or destroys (an init and views) has no Calls, and JuLC's
+        // validator no SPEND entrypoint: its dispatch fails every spend at the purpose tag (spendless()).
+        boolean spendless = spend.isEmpty() && !c.hasBatched() && !c.hasKeyed();
         checkRecorded();
         var taken = contractNames();
         for (TransitionIR t : spend) {
@@ -980,22 +984,25 @@ public final class AikenValidatorGenerator {
                 types.append("pub type Holding {\n  instance: ByteArray,\n  value: ").append(type(ownedType(c.owned().get(0)))).append(",\n}\n\n");
             }
         }
-        types.append("/// The spend redeemer (").append(c.validatorName())
-                .append(".Calls): one constructor per action and destroy, in declaration order (Call<record>).\n");
-        types.append("pub type Calls {\n");
-        for (TransitionIR t : spend) {
-            var fs = fieldDecls(t);
-            types.append("  ").append(ctor(t));
-            if (!fs.isEmpty()) types.append(" { ").append(String.join(", ", fs)).append(" }");
-            types.append("\n");
+        // No Calls without a spend call: Aiken declares no empty type (spendless()).
+        if (!spendless) {
+            types.append("/// The spend redeemer (").append(c.validatorName())
+                    .append(".Calls): one constructor per action and destroy, in declaration order (Call<record>).\n");
+            types.append("pub type Calls {\n");
+            for (TransitionIR t : spend) {
+                var fs = fieldDecls(t);
+                types.append("  ").append(ctor(t));
+                if (!fs.isEmpty()) types.append(" { ").append(String.join(", ", fs)).append(" }");
+                types.append("\n");
+            }
+            if (c.hasBatched()) {
+                // ADR-0004 D3: after every action and destroy, in ValidatorGenerator's order.
+                types.append("  Batch { valid_from: Int, valid_to: Int }\n  InBatch\n  CancelIntent\n");
+            }
+            // ADR-0016 I48: a keyed neighbour spent by a structural operation (after every action and destroy).
+            if (c.hasKeyed()) types.append("  Link\n");
+            types.append("}\n\n");
         }
-        if (c.hasBatched()) {
-            // ADR-0004 D3: after every action and destroy, in ValidatorGenerator's order.
-            types.append("  Batch { valid_from: Int, valid_to: Int }\n  InBatch\n  CancelIntent\n");
-        }
-        // ADR-0016 I48: a keyed neighbour spent by a structural operation (after every action and destroy).
-        if (c.hasKeyed()) types.append("  Link\n");
-        types.append("}\n\n");
         if (c.hasBatched()) types.append(intentTypes());
         var withdraw = c.purpose("WITHDRAW").orElse(null);
         if (withdraw != null) {
@@ -1024,7 +1031,7 @@ public final class AikenValidatorGenerator {
         if (c.hasMints()) body.append("      ByAction { by } -> {\n").append(indent(byActionArm(), 8)).append("      }\n");
         if (c.migrate() != null) body.append(indent(adoptArm(c.migrate()), 6));
         body.append("    }\n  }\n\n");
-        body.append(indent(spendHandler(spend), 2));
+        body.append(indent(spendless ? spendless() : spendHandler(spend), 2));
         body.append(purposeHandlers());
         if (governedElse != null) {
             // The purpose arms with governors read the script info from the context (review r3 C15); the fallback fails on
@@ -1168,8 +1175,9 @@ public final class AikenValidatorGenerator {
             calls.add(new AikenWireCheck.OwnedCtor("Link", "Link", List.of()));
             extra.put("Holding", holdingSpec());
         }
-        return new Output(name, "validators/" + name + ".ak", out.toString(), Collections.unmodifiableMap(em), List.copyOf(lifecycle),
-                List.copyOf(calls), validatorId(name), Collections.unmodifiableMap(extra));
+        String module = b.validatorModule();
+        return new Output(module, "validators/" + module + ".ak", out.toString(), Collections.unmodifiableMap(em), List.copyOf(lifecycle),
+                List.copyOf(calls), validatorId(name), Collections.unmodifiableMap(extra), AikenBindingReader.generatedCtors(c));
     }
 
     /**
@@ -2869,6 +2877,22 @@ public final class AikenValidatorGenerator {
 
     /** A spend arm: its constructor pattern (null: a constructor without fields) and its body. */
     private record SpendArm(String ctor, String pattern, String body) {}
+
+    /**
+     * ADR-0026 r28 (M4b, item 7): the spend handler of a contract without actions or destroys. {@link ValidatorGenerator}
+     * declares no {@code Calls} and no SPEND entrypoint for it, so JuLC's multi-validator dispatch (ValidatorWrapper's
+     * {@code wrapMultiValidator}) fails a spend at the script info's tag, with its fallback {@code Error}: untraced, in
+     * either build, before the datum, the redeemer, the own input or its token is read. This handler does the same: it
+     * reads nothing and fails without a trace. Its datum argument keeps the state's type (no cast: Aiken casts no argument
+     * it is not asked to read), so the state is in the blueprint and the wire check (I1) walks it against the description's
+     * {@code x-joust.state}; the redeemer is opaque Data, as JuLC reads none.
+     */
+    private String spendless() {
+        typeNames.add("State");
+        return "spend(\n  _datum: Option<State>,\n  _redeemer: Data,\n  _own_ref: OutputReference,\n  _self: Transaction,\n) {\n"
+                + "  // As JuLC's validator: no SPEND entrypoint, so its dispatch fails every spend, untraced, reading nothing.\n"
+                + "  fail\n}\n";
+    }
 
     private String spendHandler(List<TransitionIR> spend) {
         typeNames.add("State");

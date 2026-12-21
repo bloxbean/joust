@@ -110,7 +110,8 @@ public final class AikenDeclarations {
     /**
      * The names a generated types module may never declare (review R1 on #238 r4): the prelude's types and constructors,
      * the stdlib's and the support library's types the generated Aiken names, and the validator's own wire types. The dsl
-     * refuses each of them as a {@code .jsc} type name (AikenNames.RESERVED_TYPES, less the result records it writes).
+     * writes a {@code .jsc} type of one of these names with {@code __} (r27; AikenNames.RESERVED_TYPES, the same set;
+     * {@link AikenBindingReader#AIKEN_RESERVED_TYPES}).
      */
     public static final java.util.Set<String> RESERVED = java.util.Set.of(
             "Int", "Bool", "ByteArray", "String", "Data", "List", "Option", "Some", "None", "Void", "Never", "Ordering", "Less",

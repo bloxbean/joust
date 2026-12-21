@@ -145,9 +145,20 @@ public final class AikenBindingReader {
             return "lib/" + transitionsModule + ".ak";
         }
 
-        /** The validator's module and name: the module path's last segment ({@code counter2}). */
+        /** The validator's name in its module: the module path's last segment ({@code counter2}). */
         public String validatorName() {
             return module.substring(module.lastIndexOf('/') + 1);
+        }
+
+        /**
+         * The validator's module ({@code org/example/counter2/script}): below the contract's module path, beside its
+         * {@code types} and {@code transitions}, so derived from the qualified name as they are. Two contracts of one name in
+         * two packages have two validator modules (r28; before, {@code validators/<name>.ak} refused the second). Every
+         * module of a contract is a child of its path, so no contract's module is another's. Not {@code validator}: Aiken
+         * v1.1.23 fails, without a message, on a module of that name (a keyword).
+         */
+        public String validatorModule() {
+            return module + "/script";
         }
 
         /** The Aiken type the binding gives the Java type text {@code javaType} ({@code Counter2.State}), or null. */
@@ -595,9 +606,41 @@ public final class AikenBindingReader {
      * The Aiken name the dsl gives a type, enum or variant {@code simple} declared in the contract itself (AikenNames: its
      * own name; a decoded deposit {@code Deposit__M} is {@code Deposit_M}).
      */
-    public static String ownTypeName(String simple) {
-        return simple.startsWith("Deposit__") ? "Deposit_" + simple.substring("Deposit__".length()) : simple;
+    public static String ownTypeName(String simple, java.util.Set<String> generatedCtors) {
+        if (simple.startsWith("Deposit__")) return "Deposit_" + simple.substring("Deposit__".length());
+        // r27: a declared name the generated Aiken keeps for itself, or gives one of the contract's redeemer constructors,
+        // is written with "__" (the dsl's AikenNames.own).
+        return AIKEN_RESERVED_TYPES.contains(simple) || generatedCtors.contains(simple) ? simple + "__" : simple;
     }
+
+    /**
+     * The names AikenValidatorGenerator gives {@code c}'s redeemer constructors ({@code Call<Variant>} for an action or
+     * destroy, owned or not, and the migrating init; {@code Init<Variant>} for an owned init), less those with an
+     * underscore, which no declared name has. A declared type of one of these names is written with {@code __}
+     * ({@link #ownTypeName}); the dsl derives the same set from its IR ({@code AikenNames.generatedCtors}).
+     */
+    public static java.util.Set<String> generatedCtors(org.julclang.state.processor.ir.ContractIR c) {
+        var out = new java.util.TreeSet<String>();
+        var all = new ArrayList<>(c.allTransitions());
+        if (c.migrate() != null) all.add(c.migrate());
+        for (var t : all) {
+            String ctor = switch (t.kind()) {
+                case INIT -> null;
+                case OWNED_INIT -> "Init" + t.variant();
+                default -> "Call" + t.variant();
+            };
+            if (ctor != null && ctor.indexOf('_') < 0) out.add(ctor);
+        }
+        return java.util.Set.copyOf(out);
+    }
+
+    /**
+     * The type and constructor names the generated Aiken keeps for itself, which the dsl writes with {@code __} when a
+     * contract or library declares one: those no types module may declare ({@link AikenDeclarations#RESERVED}). The dsl's
+     * {@code AikenNames.RESERVED_TYPES}, exactly (AikenReservedTypesTest). The generated result records ({@code Received}, …)
+     * keep their names: a declared type cannot share one with them (the Java lowering's records of those names would clash).
+     */
+    public static final java.util.Set<String> AIKEN_RESERVED_TYPES = AikenDeclarations.RESERVED;
 
     /** The Aiken name the dsl gives a type, enum or variant {@code simple} of the imported contract {@code contract} ({@code Src_Inner}). */
     public static String foreignTypeName(String contract, String simple) {

@@ -22,8 +22,8 @@ import java.util.regex.Pattern;
  *   <li><b>Temporaries and helpers</b> the emitter makes contain {@code __} ({@code j__amount3}, {@code check__key}),
  *       which no {@code .jsc} name has (JSC0210) and no mapped name has either.</li>
  *   <li><b>Types</b> (the state, records, enums and variants) keep their {@code .jsc} names; a name the generated Aiken
- *       needs for itself (the prelude's, the support library's, the validator's wire types, the result records) is
- *       refused with JSC1400.</li>
+ *       needs for itself (the prelude's, the stdlib's, the support library's, the validator's wire types) is written
+ *       with {@code __} ({@code Payout__}; r27, {@link #own}). Only the name changes, never the data.</li>
  * </ul>
  */
 final class AikenNames {
@@ -50,7 +50,8 @@ final class AikenNames {
     /**
      * Type and constructor names the generated Aiken uses for itself: the prelude's and the stdlib's types the generated
      * modules import, the support library's ({@code Ctx}, {@code Payout}), the validator-owned wire types (ADR-0026 D3,
-     * F4: {@code Lifecycle}, {@code Calls}, {@code Holding}, {@code Intent}, {@code Link}) and the result records.
+     * F4: {@code Lifecycle}, {@code Calls}, {@code Holding}, {@code Intent}, {@code Link}). A declared type of one of these
+     * names is written with {@code __} ({@link #own}); this is {@code AikenDeclarations.RESERVED}, exactly (AikenReservedTypesTest).
      */
     static final Set<String> RESERVED_TYPES = Set.of(
             // prelude
@@ -64,9 +65,11 @@ final class AikenNames {
             // the support library
             "Ctx", "Payout", "Funds", "Send", "Deposit", "DepositClaim", "ForeignInstance",
             // the validator's wire types and their mint constructors (ADR-0026 D3)
-            "Lifecycle", "Calls", "Holding", "Intent", "Link", "CreateInstance", "BurnInstance",
-            // the result records (JavaEmitter's)
-            "Outcome", "Received", "Settled", "Stepped", "Created", "Exchanged");
+            "Lifecycle", "Calls", "Holding", "Intent", "Link", "CreateInstance", "BurnInstance");
+    // r27: the result records (Outcome, Received, Settled, Stepped, Created, Exchanged) are not here. The Aiken result records
+    // are the Java lowering's, of the same names in the contract's class, so a declared type of one of those names beside the
+    // generated record does not compile in Java either; and the generated record keeps its name (the processor's I1 pairs it
+    // with the Java class of that name).
 
     private static final Pattern CAMEL = Pattern.compile("[a-z][a-z0-9]*([A-Z][a-z0-9]*)*");
     private static final Pattern PASCAL = Pattern.compile("[A-Z][a-z0-9]*([A-Z][a-z0-9]*)*");
@@ -79,7 +82,7 @@ final class AikenNames {
     /** Whether a library's fn is being written: its locals then need not avoid the importer's names (see {@link #local}). */
     private boolean inLibraryFn;
 
-    /** Names {@code p}'s methods and fns, and checks its type names and module path (JSC1400 on a reserved one). */
+    /** Names {@code p}'s methods and fns, and checks its type names (a reserved one is renamed, {@link #own}). */
     AikenNames(Ir.Program p) {
         this.p = p;
         for (Ir.Method m : p.methods()) function(methods, m.name(), value(m.name()), m.pos());
@@ -159,10 +162,13 @@ final class AikenNames {
         }
     }
 
-    /** A type, enum or variant name, as Aiken writes it: the same, unless reserved (JSC1400). */
+    /**
+     * A type, enum or variant name, as Aiken writes it ({@link #own}). The checker already refuses a name that does not start
+     * with a capital (JSC0205) or holds an underscore (JSC0206): these refusals are a defence only.
+     */
     static String type(String name, Pos pos) {
-        if (RESERVED_TYPES.contains(name) || !Character.isUpperCase(name.charAt(0))) {
-            throw AikenGate.name(pos, "the type name '" + name + "' is", "the generated Aiken uses it for itself; rename it");
+        if (!Character.isUpperCase(name.charAt(0))) {
+            throw AikenGate.name(pos, "the type name '" + name + "' is", "an Aiken type name starts with a capital; rename it");
         }
         // M2: the generated Aiken names an imported contract's types C_T (Tips_State) and the decoded deposits Deposit_T,
         // so a declared name with an underscore could meet one of them.
@@ -170,15 +176,65 @@ final class AikenNames {
             throw AikenGate.name(pos, "the type name '" + name + "' (an underscore) is", "the generated Aiken names other contracts' types"
                     + " C_T; rename it");
         }
-        return name;
+        return own(name);
     }
 
     /**
-     * The Aiken name of a type the program names: its own as {@link #type}; another contract's ({@code Tips.State},
+     * A declared type's, enum's or variant's Aiken name (r27, the coordinator's decision on M4b): its own name, or, for one
+     * the generated Aiken keeps for itself ({@link #RESERVED_TYPES}: {@code Payout}, {@code Ordering}, {@code Input}, …), that
+     * name and {@code __} ({@code Payout__}). No declared name has an underscore (JSC0206), and the generated names with one
+     * ({@code C_T}, {@code Deposit_T}) never end in one, so the renamed name is no other's. Only the name changes: an
+     * Aiken type's data is its constructor's index and fields, so the wire is the same (I1 pairs the names by this rule,
+     * {@code AikenBindingReader.ownTypeName}). The same holds for a name the processor's validator gives one of the
+     * program's redeemer constructors ({@link #generatedCtors}: a type {@code CallBump} beside an action {@code bump}),
+     * while the program is lowered ({@link #forProgram}).
+     */
+    static String own(String name) {
+        return RESERVED_TYPES.contains(name) || GENERATED.get().contains(name) ? name + "__" : name;
+    }
+
+    /** The redeemer constructor names of the program being lowered ({@link #forProgram}); empty outside a lowering. */
+    private static final ThreadLocal<Set<String>> GENERATED = ThreadLocal.withInitial(Set::of);
+
+    /** {@code body}, run with {@code p}'s redeemer constructor names in force for {@link #own} (on this thread only). */
+    static <T> T forProgram(Ir.Program p, java.util.function.Supplier<T> body) {
+        Set<String> before = GENERATED.get();
+        GENERATED.set(generatedCtors(p));
+        try {
+            return body.get();
+        } finally {
+            GENERATED.set(before);
+        }
+    }
+
+    /**
+     * The names the processor's Aiken validator gives {@code p}'s redeemer constructors (AikenValidatorGenerator's
+     * {@code ctor} and {@code initCtor}, from ContractReader's variant: the method's name, capitalised; {@code Adopt} for a
+     * migrating init; {@code Insert_<m>} for a keyed type's init): {@code Call<Variant>} for an action or destroy (owned
+     * or not) and a migrating init, {@code Init<Variant>} for an owned init. Names with an underscore are left out: no
+     * declared name has one. The processor derives the same set from its IR ({@code AikenBindingReader.generatedCtors}).
+     */
+    static Set<String> generatedCtors(Ir.Program p) {
+        var out = new TreeSet<String>();
+        for (Ir.Method m : p.methods()) {
+            String variant = Character.toUpperCase(m.name().charAt(0)) + m.name().substring(1);
+            String ctor = switch (m.kind()) {
+                case ACTION, DESTROY, OWNED_ACTION, OWNED_DESTROY -> "Call" + variant;
+                case MIGRATE -> "CallAdopt";
+                case OWNED_INIT -> m.owned() != null && p.keyedOf(m.owned().on()) != null ? null : "Init" + variant;
+                case INIT, VIEW, WITHDRAW, CERTIFY, VOTE, PROPOSE -> null;
+            };
+            if (ctor != null && ctor.indexOf('_') < 0) out.add(ctor);
+        }
+        return Set.copyOf(out);
+    }
+
+    /**
+     * The Aiken name of a type the program names: its own as {@link #own}; another contract's ({@code Tips.State},
      * M2c) {@code Tips_State}.
      */
     static String typeName(String name) {
-        return name.replace('.', '_');
+        return name.indexOf('.') >= 0 ? name.replace('.', '_') : own(name);
     }
 
     /** A fn's name in the transitions module (the contract's, or a library's: {@link #libraryFn}). */

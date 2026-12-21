@@ -222,6 +222,21 @@ public final class JscV2 {
     public static final String ONCHAIN_BINDING = "org.julclang.state.api.OnchainBinding";
 
     /**
+     * The redeemer constructor names the processor's Aiken validator gives the contract {@code id} of the build {@code files}
+     * (by module id): a declared type of one of these names is written with {@code __} (r28). Tests compare it with the
+     * processor's {@code AikenBindingReader.generatedCtors}.
+     */
+    public static Set<String> aikenRedeemerCtors(java.util.Map<String, String> files, String id) {
+        String fileName = id.substring(id.lastIndexOf('/') + 1);
+        return AikenNames.generatedCtors(check(files.get(id), fileName, id, JscModules.of(files), JavaLibraries.NONE, null));
+    }
+
+    /** The type names the Aiken backend keeps for itself; a contract's type of such a name is written with {@code __}. */
+    public static java.util.Set<String> aikenReservedTypes() {
+        return AikenNames.RESERVED_TYPES;
+    }
+
+    /**
      * A contract lowered for the Aiken backend (ADR-0026 D2, D3): its Java lowering (annotated with the binding's hash), the
      * Aiken module path, {@code types.ak}, {@code transitions.ak}, the binding file and its SHA-256, and every message
      * the Aiken code can trace (the generated keys, the requires' and the adapters' messages).

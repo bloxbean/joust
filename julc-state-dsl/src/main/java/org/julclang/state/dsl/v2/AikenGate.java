@@ -282,7 +282,8 @@ final class AikenGate {
         boolean clashes = apiPackage.equals(qualified) || apiPackage.startsWith(qualified + ".");
         throw new JscException(at.line(), at.col(), "JSC1400", "a contract named " + qualified + " cannot be built by the Aiken backend: its"
                 + " generated Java would shadow the package " + (p.name().equals(first) ? first : qualified) + " in the fully qualified @"
-                + annotation + " written on it; " + (clashes ? "rename it (its class would also clash with the package " + qualified
+                + annotation + " written on it (the mark is fully qualified, with no import, so that every other contract name stays"
+                + " legal, OnchainBinding included: ADR-0026 D3a); " + (clashes ? "rename it (its class would also clash with the package " + qualified
                 + " of JOUST's API under onchain = julc)" : "rename it, or build with onchain = julc"));
     }
 

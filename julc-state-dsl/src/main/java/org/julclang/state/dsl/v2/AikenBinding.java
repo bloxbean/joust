@@ -116,6 +116,10 @@ final class AikenBinding {
 
     /** The binding of {@code p} (emitted as {@code e}). */
     static String json(Ir.Program p, AikenEmitter.Emitted e) {
+        return AikenNames.forProgram(p, () -> jsonOf(p, e));
+    }
+
+    private static String jsonOf(Ir.Program p, AikenEmitter.Emitted e) {
         Ir.Program before = PROGRAM.get();
         PROGRAM.set(p);
         try {
@@ -140,13 +144,13 @@ final class AikenBinding {
         // Every named shape: the state, records, enums' variants, the params, the imported contracts' types.
         var shapes = new LinkedHashMap<String, Ir.RecordType>();
         shapes.put("State", p.state());
-        for (Ir.RecordType r : p.records().values()) shapes.put(r.name(), r);
-        for (Ir.EnumType en : p.enums().values()) for (Ir.RecordType v : en.variants().values()) shapes.put(v.name(), v);
+        for (Ir.RecordType r : p.records().values()) shapes.put(AikenNames.own(r.name()), r);
+        for (Ir.EnumType en : p.enums().values()) for (Ir.RecordType v : en.variants().values()) shapes.put(AikenNames.own(v.name()), v);
         if (p.params() != null) shapes.put(Ir.PARAMS, p.params());
         // M4: the .jsc libraries' records and variants, declared in the contract's types module under their own names.
         for (Ir.Library l : p.libraries()) {
-            for (Ir.RecordType r : l.records().values()) shapes.put(r.name(), r);
-            for (Ir.EnumType en : l.enums().values()) for (Ir.RecordType v : en.variants().values()) shapes.put(v.name(), v);
+            for (Ir.RecordType r : l.records().values()) shapes.put(AikenNames.own(r.name()), r);
+            for (Ir.EnumType en : l.enums().values()) for (Ir.RecordType v : en.variants().values()) shapes.put(AikenNames.own(v.name()), v);
         }
         for (Ir.Foreign f : AikenEmitter.foreign(p)) {
             shapes.put(AikenNames.typeName(f.state().name()), f.state());
@@ -154,17 +158,17 @@ final class AikenBinding {
             for (Ir.EnumType en : f.enums().values()) for (Ir.RecordType v : en.variants().values()) shapes.put(AikenNames.typeName(v.name()), v);
         }
         types.put(javaType(c, Ty.STATE, false), "State");
-        for (Ir.RecordType r : p.records().values()) types.put(javaType(c, new Ty.Rec(r.name()), false), r.name());
+        for (Ir.RecordType r : p.records().values()) types.put(javaType(c, new Ty.Rec(r.name()), false), AikenNames.own(r.name()));
         if (p.params() != null) types.put(javaType(c, new Ty.Rec(Ir.PARAMS), false), Ir.PARAMS);
         for (Ir.Foreign f : AikenEmitter.foreign(p)) {
             types.put(javaType(c, new Ty.Rec(f.state().name()), false), AikenNames.typeName(f.state().name()));
             for (Ir.RecordType r : f.records().values()) types.put(javaType(c, new Ty.Rec(r.name()), false), AikenNames.typeName(r.name()));
             for (Ir.EnumType en : f.enums().values()) types.put(javaType(c, new Ty.EnumT(en.name()), false), AikenNames.typeName(en.name()));
         }
-        for (Ir.EnumType en : p.enums().values()) types.put(javaType(c, new Ty.EnumT(en.name()), false), en.name());
+        for (Ir.EnumType en : p.enums().values()) types.put(javaType(c, new Ty.EnumT(en.name()), false), AikenNames.own(en.name()));
         for (Ir.Library l : p.libraries()) {
-            for (Ir.RecordType r : l.records().values()) types.put(javaType(c, new Ty.Rec(r.name()), false), r.name());
-            for (Ir.EnumType en : l.enums().values()) types.put(javaType(c, new Ty.EnumT(en.name()), false), en.name());
+            for (Ir.RecordType r : l.records().values()) types.put(javaType(c, new Ty.Rec(r.name()), false), AikenNames.own(r.name()));
+            for (Ir.EnumType en : l.enums().values()) types.put(javaType(c, new Ty.EnumT(en.name()), false), AikenNames.own(en.name()));
         }
         shapes.values().forEach(r -> r.fields().values().forEach(t -> addType(types, c, t)));
         var out = new StringBuilder("{\n");
@@ -271,7 +275,7 @@ final class AikenBinding {
         for (Ir.EnumType en : p.enums().values()) {
             int tag = 0;
             for (Ir.RecordType v : en.variants().values()) {
-                vs.add("    {\"java\": " + q(c + "." + v.name()) + ", \"type\": " + q(en.name()) + ", \"constructor\": " + q(v.name())
+                vs.add("    {\"java\": " + q(c + "." + v.name()) + ", \"type\": " + q(AikenNames.own(en.name())) + ", \"constructor\": " + q(AikenNames.own(v.name()))
                         + ", \"tag\": " + (tag++) + "}");
             }
         }
@@ -279,8 +283,8 @@ final class AikenBinding {
             for (Ir.EnumType en : l.enums().values()) {
                 int tag = 0;
                 for (Ir.RecordType v : en.variants().values()) {
-                    vs.add("    {\"java\": " + q(l.simpleName() + "." + v.name()) + ", \"type\": " + q(en.name()) + ", \"constructor\": "
-                            + q(v.name()) + ", \"tag\": " + (tag++) + "}");
+                    vs.add("    {\"java\": " + q(l.simpleName() + "." + v.name()) + ", \"type\": " + q(AikenNames.own(en.name())) + ", \"constructor\": "
+                            + q(AikenNames.own(v.name())) + ", \"tag\": " + (tag++) + "}");
                 }
             }
         }

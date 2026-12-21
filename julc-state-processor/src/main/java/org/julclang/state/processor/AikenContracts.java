@@ -483,7 +483,7 @@ public final class AikenContracts {
             if (e instanceof TypeElement te && render(te.asType()).equals(ir.stateType())) state = te;
         }
         if (state == null) throw AikenBindingReader.bug(binding, "has the state " + ir.stateType() + ", which is no member of " + type.getQualifiedName());
-        var w = new Walk(binding, type, state, foreign, libraries);
+        var w = new Walk(binding, type, state, foreign, libraries, AikenBindingReader.generatedCtors(ir));
         w.walk(state.asType());
         for (Element e : type.getEnclosedElements()) {
             if (e instanceof TypeElement te && ir.paramsType() != null && render(te.asType()).equals(ir.paramsType())) w.walk(te.asType());
@@ -512,10 +512,13 @@ public final class AikenContracts {
         final Map<String, AikenBindingReader.JavaType> out = new java.util.LinkedHashMap<>();
         final Map<String, String> texts = new java.util.LinkedHashMap<>();
         private final java.util.Set<String> visiting = new java.util.HashSet<>();
+        /** The validator's redeemer constructor names, which a declared type of the same name gives way to (r28). */
+        private final java.util.Set<String> generatedCtors;
 
         Walk(AikenBindingReader.Binding binding, TypeElement owner, TypeElement state, java.util.Collection<TypeElement> foreign,
-             java.util.Collection<TypeElement> libraries) {
+             java.util.Collection<TypeElement> libraries, java.util.Set<String> generatedCtors) {
             this.binding = binding;
+            this.generatedCtors = generatedCtors;
             this.owner = owner;
             this.state = state;
             this.foreign = foreign;
@@ -591,12 +594,12 @@ public final class AikenContracts {
             if (!shape || !(te.getEnclosingElement() instanceof TypeElement outer)) return null;
             String simple = te.getSimpleName().toString();
             if (te.getQualifiedName().contentEquals(state.getQualifiedName())) return "State";
-            if (outer.getQualifiedName().contentEquals(owner.getQualifiedName())) return AikenBindingReader.ownTypeName(simple);
+            if (outer.getQualifiedName().contentEquals(owner.getQualifiedName())) return AikenBindingReader.ownTypeName(simple, generatedCtors);
             for (TypeElement f : foreign) {
                 if (outer.getQualifiedName().contentEquals(f.getQualifiedName())) return AikenBindingReader.foreignTypeName(f.getSimpleName().toString(), simple);
             }
             for (TypeElement l : libraries) {
-                if (outer.getQualifiedName().contentEquals(l.getQualifiedName())) return AikenBindingReader.ownTypeName(simple);
+                if (outer.getQualifiedName().contentEquals(l.getQualifiedName())) return AikenBindingReader.ownTypeName(simple, generatedCtors);
             }
             return null;
         }
@@ -1019,7 +1022,7 @@ public final class AikenContracts {
             throw new AikenException(AikenException.BUILD, "the blueprint has no validator " + name + " for " + p.fqcn() + ": " + e.getMessage(), e);
         }
         AikenWireCheck.check(blueprint, name, p.generated().descriptionJson(), p.binding(), p.validator().lifecycle(), p.validator().calls(),
-                p.validator().types());
+                p.validator().types(), p.validator().generatedCtors());
         // M4: the .jsc libraries the binding names, each with the SHA-256 of its file (coordinator, #242 C160's rule for sources).
         var libraries = new TreeMap<String, BuildRecord.Library>();
         for (var l : p.binding().libraries()) libraries.put(l.fqcn(), new BuildRecord.Library(l.source(), l.sha256()));

@@ -31,7 +31,7 @@ public final class AikenProject {
     public static final String STDLIB_DIR = "build/packages/aiken-lang-stdlib/";
 
     private static final Pattern NAME = Pattern.compile("[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*");
-    private static final Pattern CALLER_PATH = Pattern.compile("(lib/[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*\\.ak)|(validators/[a-z][a-z0-9_]*\\.ak)");
+    private static final Pattern CALLER_PATH = Pattern.compile("(lib/[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*\\.ak)|(validators/[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*\\.ak)");
     private static final Pattern COMPILER_FIELD = Pattern.compile("(?m)^compiler\\s*=\\s*\"([^\"]*)\"\\s*$");
 
     private final String name;
@@ -185,7 +185,7 @@ public final class AikenProject {
             this.name = name;
         }
 
-        /** Adds a caller file: {@code lib/<module>/….ak} (not {@code lib/joust}, the support library's) or {@code validators/<name>.ak}. */
+        /** Adds a caller file: {@code lib/<module>/….ak} (not {@code lib/joust}, the support library's) or {@code validators/<module>.ak}. */
         public Builder file(String path, String text) {
             return file(path, text.getBytes(StandardCharsets.UTF_8));
         }
@@ -193,7 +193,7 @@ public final class AikenProject {
         /** {@link #file(String, String)} with bytes. */
         public Builder file(String path, byte[] bytes) {
             if (!CALLER_PATH.matcher(path).matches() || path.startsWith("lib/joust/") || path.equals("lib/joust.ak")) {
-                throw new IllegalArgumentException("not a project source path (lib/<module>/<name>.ak or validators/<name>.ak,"
+                throw new IllegalArgumentException("not a project source path (lib/<module>/<name>.ak or validators/<module>.ak,"
                         + " lib/joust being JOUST's): " + path);
             }
             if (caller.put(path, bytes.clone()) != null) throw new IllegalArgumentException("two files at " + path);
