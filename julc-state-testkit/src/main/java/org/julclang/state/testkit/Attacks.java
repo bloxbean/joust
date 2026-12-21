@@ -501,15 +501,16 @@ public final class Attacks {
         var accepted2 = new ArrayList<String>();
         var ids = new ArrayList<Long>();
         for (Attack a : attacks) {
-            var o = StateHarness.observed(() -> h.evaluate(a.mutate().apply(accepted)));
-            if (o.value().accepted()) {
+            var j = h.judge(a.mutate().apply(accepted));
+            if (j.verdict().accepted()) {
                 accepted2.add(a.name() + " (" + a.invariant() + ")");
-                for (long id : o.ids()) ids.add(id);
+                for (long id : j.ids()) ids.add(id);
             }
         }
-        // #234 r16 C202: the verdict assertion's own failure, naming the evaluations of the attacks accepted.
+        // #234 r16 C202, r17 C206: the verdict assertion's own failure, naming the evaluations whose results made up the
+        // verdicts of the attacks accepted (never an observer's nested evaluations).
         if (!accepted2.isEmpty()) {
-            throw new StateHarness.VerdictAssertion("attacks NOT rejected:\n  " + String.join("\n  ", accepted2),
+            throw StateHarness.verdictFailure("attacks NOT rejected:\n  " + String.join("\n  ", accepted2),
                     ids.stream().mapToLong(Long::longValue).toArray());
         }
         return attacks.size();
