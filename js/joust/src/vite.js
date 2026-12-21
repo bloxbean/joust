@@ -21,7 +21,8 @@
 //   takes one snapshot, however many modules load it at once; Vite on its own takes one checked snapshot (the selected
 //   network's deployment included) until the directory changes; and in the dev server each generation (an activation
 //   under joust dev, a new snapshot otherwise) drops the modules made from the last one and reloads the page. The page's
-//   clients and its network module carry their generation and refuse to run beside another's (virtual:joust/generation).
+//   modules of the snapshot (clients and JSON outputs, made at load from one snapshot with its generation: C177, C185)
+//   and its network module carry their generation and refuse to run beside another's (virtual:joust/generation).
 // - `virtual:joust/network` is what the page runs on: { network, networkId, chain, clock, ttlMs, deployments,
 //   contracts, validators, engine: { url, integrity } }.
 //   (explorer: the network's block-explorer transaction page, "{tx}" for the hash, or null.)
@@ -50,6 +51,11 @@ const shim = (name) => require.resolve(`vite-plugin-node-polyfills/shims/${name}
 const VIRTUAL = 'virtual:joust/network';
 const RESOLVED = '\0joust:network';
 const OUTPUT = '\0joust:out/';
+// #254 C185: a JSON output's module id ends in this, not ".json": the plugin makes the module itself, with its stamp, at
+// load (Vite's JSON plugin, which would convert it again, takes only ids ending in .json).
+const JSON_MODULE = '.module.js';
+/** The module id of the output {@code rel}. */
+const outputId = (rel) => OUTPUT + rel + (/\.json$/i.test(rel) ? JSON_MODULE : '');
 const GENERATION = 'virtual:joust/generation';
 const GENERATION_ID = '\0joust:generation';
 const DEV_SNAPSHOTS = Symbol.for('@julclang/joust.dev-snapshots');
@@ -62,7 +68,7 @@ export function generation(n) {
   else if (seen !== n) throw new Error('the build changed while the page loaded (generation ' + seen + ', then ' + n + '): reload the page');
 }
 `;
-const stamp = (n, from = GENERATION) => `\nimport { generation as __joustGeneration } from '${from}';\n__joustGeneration(${n});\n`;
+const stamp = (n) => `\nimport { generation as __joustGeneration } from '${GENERATION}';\n__joustGeneration(${n});\n`;
 
 /** The network a build is for (see above). */
 function buildNetwork(config, name, mode) {
@@ -172,30 +178,14 @@ export function joust({ root = process.cwd(), network } = {}) {
     return standalone;
   };
   const loaded = new Set();   // the ids of the modules made from a snapshot (dropped with it)
-  const generations = new Map();   // an output module's id -> the generation it was loaded from (serve)
   const buffer = fileURLToPath(new URL('./shims/buffer.js', import.meta.url));   // one Buffer class (see the shim)
   const proc = shim('process');
   // Module aliases only (absolute paths); the globals are injected below, from absolute paths too.
   const polyfills = () => nodePolyfills({ include: ['buffer', 'events', 'util', 'stream', 'process', 'assert'],
     globals: { Buffer: false, global: false, process: false } });
   const globals = () => inject({ Buffer: [buffer, 'Buffer'], process: [proc, 'process'] });
-  // #254 C177: after every other transform (Vite's JSON plugin makes a .json output a module), each module of the
-  // snapshot carries the generation it was loaded from; a page with modules of two generations stops.
-  const stamping = {
-    name: 'joust:generation',
-    enforce: 'post',
-    apply: 'serve',
-    transform(code, id) {
-      if (!id.startsWith(OUTPUT) || !generations.has(id)) return null;
-      // Vite's import analysis still resolves a client's imports after this; it skips JSON modules, which therefore
-      // import the generation module by the URL the dev server serves it at.
-      const from = /\.json$/i.test(id) ? `${base}@id/__x00__joust:generation` : GENERATION;
-      return { code: code + stamp(generations.get(id), from), map: null };
-    },
-  };
   return [
     polyfills(),
-    stamping,
     {
       name: 'joust',
       // Before Vite's own resolver, which would make an output's import a plain file path.
@@ -203,7 +193,8 @@ export function joust({ root = process.cwd(), network } = {}) {
       resolveId(id, importer) {
         if (id === VIRTUAL) return RESOLVED;
         if (id === GENERATION || id === GENERATION_ID) return GENERATION_ID;
-        if (id.startsWith(OUTPUT)) return id;   // already the snapshot's (a dev server's /@id/ request)
+        // Already the snapshot's (a dev server's /@id/ request).
+        if (id.startsWith(OUTPUT)) return id.endsWith(JSON_MODULE) ? id : outputId(id.slice(OUTPUT.length));
         // An output's own imports (a client's '@julclang/state-client') resolve as from the output directory, where the
         // module is written: Vite resolves a virtual module's bare imports from its root, which may be the page's.
         if (importer?.startsWith(OUTPUT) && !id.startsWith('.') && !id.startsWith('/') && !id.startsWith('\0')) {
@@ -219,10 +210,10 @@ export function joust({ root = process.cwd(), network } = {}) {
         else if (isAbsolute(clean)) candidates.push(clean);
         const out = outDir();
         // By its path or its real path (Vite names modules by real paths: /var is /private/var on macOS).
-        for (const dir of new Set([out, existsSync(out) ? realpathSync(out) : out])) {
+        for (const dir of new Set([out, outputKey(out)])) {
           for (const c of candidates) {
             const rel = relative(dir, c);
-            if (rel && !rel.startsWith('..') && !isAbsolute(rel)) return OUTPUT + rel.split(sep).join('/');
+            if (rel && !rel.startsWith('..') && !isAbsolute(rel)) return outputId(rel.split(sep).join('/'));
           }
         }
         return null;
@@ -230,20 +221,32 @@ export function joust({ root = process.cwd(), network } = {}) {
       async load(id) {
         if (id === GENERATION_ID) return GENERATION_MODULE;
         if (id.startsWith(OUTPUT)) {
-          const rel = id.slice(OUTPUT.length);
+          const json = id.endsWith(JSON_MODULE);
+          const rel = json ? id.slice(OUTPUT.length, -JSON_MODULE.length) : id.slice(OUTPUT.length);
+          // #254 C185: one snapshot per load: the module's content and its generation stamp come from it together.
           const s = await snapshotOf(this);
           // Only the snapshot's top-level files: never a path below the directory or a file it does not hold. A name is
           // the one the check resolved (pairing.js outputName).
           const name = rel.includes('/') ? undefined : s.name(rel);
           if (name === undefined) this.error(`${rel} is not an output of the checked build (joust build writes it)`);
           // #254 C177: a page imports an output as a module: a client (.js) or JSON (.json); nothing else becomes one.
-          if (!/\.(?:js|json)$/i.test(name)) {
+          if (json !== /\.json$/i.test(name) || !/\.(?:js|json)$/i.test(name)) {
             this.error(`${rel} cannot be imported by a page: import its client (<Name>.js) or a JSON output`);
           }
           loaded.add(id);
-          // Under the dev server, the module carries its generation (transform, after Vite makes JSON a module).
-          generations.set(id, s.generation);
-          return s.files.get(name).toString('utf8');
+          const text = s.files.get(name).toString('utf8');
+          let code = text;
+          if (json) {
+            // Its default export only (what JSON.parse gives in the page).
+            try {
+              JSON.parse(text);
+            } catch (e) {
+              this.error(`${rel} is not JSON: ${e.message}`);
+            }
+            code = `export default JSON.parse(${JSON.stringify(text)});\n`;
+          }
+          // Under the dev server, the module carries the generation it was read from.
+          return command === 'serve' ? code + stamp(s.generation) : code;
         }
         if (id !== RESOLVED) return null;
         if (command === 'build') return builtNetwork(this, await snapshotOf(this), base);
@@ -305,11 +308,11 @@ export function joust({ root = process.cwd(), network } = {}) {
         base = c.base ?? '/';
         viteRoot = c.root ?? root;
         // #254 C168: Vite copies and serves its public directory as it is, past every check: never the output directory.
+        // #254 C187: by real paths too (snapshot.js outputKey), also while the output directory does not exist yet.
         if (c.publicDir) {
           const out = outDir();
-          const real = (p) => (existsSync(p) ? realpathSync(p) : p);
           const pub = resolve(viteRoot, c.publicDir);
-          if (inside(pub, out) || inside(out, pub) || inside(real(pub), real(out)) || inside(real(out), real(pub))) {
+          if (inside(pub, out) || inside(out, pub) || inside(outputKey(pub), outputKey(out)) || inside(outputKey(out), outputKey(pub))) {
             throw new Error(`Vite's publicDir (${pub}) overlaps JOUST's output directory (${out}): a page reads the build only`
               + ' through its imports (the checked snapshot). Choose another publicDir');
           }
@@ -335,7 +338,8 @@ export function joust({ root = process.cwd(), network } = {}) {
         // its imports (above) and /joust/, from the checked snapshot. (Vite's own defaults first: a deny list replaces them.)
         server: { fs: { allow: [...new Set([root, c.root ?? root].flatMap((p) => [p, realpathSync(p)]))],
           deny: [...new Set([...(c.server?.fs?.deny ?? ['.env', '.env.*', '*.{crt,pem}', '**/.git/**']),
-            ...[outDir(), existsSync(outDir()) ? realpathSync(outDir()) : outDir()].map((p) => `${globEscape(p)}/**`)])] } },
+            // #254 C187: its path and its real path, also while it does not exist yet (a first build that failed).
+            ...[outDir(), outputKey(outDir())].map((p) => `${globEscape(p)}/**`)])] } },
       }),
     },
   ];

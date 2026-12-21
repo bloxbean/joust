@@ -2,6 +2,7 @@
 // script beside it (src/pairing.js). The dev server's use is dev-stage.test.js; this is the check itself and the Vite
 // plugin's refusal of a crossed bundle at `vite build`.
 import { test } from 'node:test';
+import { outputKey } from '../src/snapshot.js';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -461,9 +462,10 @@ test('#254 C166: concurrent loads of one build share one checked snapshot', asyn
   syncBuiltinESMExports();
   try {
     const [client, description, network] = await Promise.all([plugin.load.call(ctx, '\0joust:out/Counter.js'),
-      plugin.load.call(ctx, '\0joust:out/Counter.json'), plugin.load.call(ctx, '\0joust:network')]);
+      plugin.load.call(ctx, plugin.resolveId.call(ctx, '\0joust:out/Counter.json')), plugin.load.call(ctx, '\0joust:network')]);
     assert.equal(client, files.get('Counter.js').toString('utf8'));
-    assert.equal(description, files.get('Counter.json').toString('utf8'));
+    // A JSON output is the plugin's module (#254 C185), of the snapshot's bytes.
+    assert.equal(description, `export default JSON.parse(${JSON.stringify(files.get('Counter.json').toString('utf8'))});\n`);
     assert.ok(network.includes(scriptDigest(A)));
   } finally {
     fs.readdirSync = readdir;
@@ -496,12 +498,12 @@ test('#254 C168: a publicDir that overlaps the output directory is refused', asy
 });
 
 /** A Vite dev server (middleware mode) for {@code root}'s page behind node:http, with a fetch for it. */
-async function viteServer(t, root, { watch = null } = {}) {
+async function viteServer(t, root, { watch = null, plugins = [] } = {}) {
   const { createServer } = await import('vite');
   const { joust } = await import('../src/vite.js');
   const vite = await createServer({ root: join(root, 'page'), configFile: false, logLevel: 'silent', appType: 'spa',
     optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false, ws: false, watch },
-    plugins: joust({ root }) });
+    plugins: [...joust({ root }), ...plugins] });
   t.after(() => vite.close());
   const { createServer: http } = await import('node:http');
   const server = http((req, res) => vite.middlewares(req, res, (err) => {
@@ -644,4 +646,86 @@ test('#254 C177: every module of the snapshot carries its generation (JSON too);
   assert.match(String(fresh), /the build changed while the page loaded \(generation 1, then 2\): reload the page/);
   // Only clients and JSON become modules.
   assert.notEqual((await get('/@id/__x00__joust:out/Counter.plutus?import')).status, 200);
+});
+
+test('#254 C185: a load binds its content and generation together; a transform held across an activation keeps both', async (t) => {
+  const record = (s) => JSON.stringify({ network: 'devkit', contracts: { 'app.Counter': { policy: hashOf(s), scriptDigest: scriptDigest(s) } } });
+  const genA = outputs([entry(aiken(hashOf(A)), A)], { over: { 'deployments.devkit.json': record(A) } });
+  const genB = outputs([entry(aiken(hashOf(B)), B)], { over: { 'deployments.devkit.json': record(B) } });
+  const root = viteProject(t, genA);
+  const snapshots = (globalThis[Symbol.for('@julclang/joust.dev-snapshots')] ??= new Map());
+  const out = realpathSync.native(join(root, 'build', 'joust'));
+  let current = { files: genA, generation: 1 };
+  const listeners = new Set();
+  snapshots.set(out, { current: () => current, listeners });
+  t.after(() => snapshots.delete(out));
+  // Holds the first transform of each module until a second transform of it has started (or 5 s).
+  const held = new Map();
+  const hold = {
+    name: 'hold',
+    transform(code, id) {
+      if (!id.startsWith('\0joust:out/')) return null;
+      const h = held.get(id);
+      if (!h) {
+        let release;
+        const gate = new Promise((ok) => { release = ok; });
+        const timer = setTimeout(() => release(), 5000);
+        held.set(id, { release: () => { clearTimeout(timer); release(); } });
+        return gate.then(() => null);
+      }
+      h.release();
+      return null;
+    },
+  };
+  const { get } = await viteServer(t, root, { plugins: [hold] });
+  const generationOf = (text) => Number(/__joustGeneration\((\d+)\)/.exec(text)?.[1]);
+  for (const url of ['/@id/__x00__joust:out/Counter.json?import', '/@id/__x00__joust:out/Counter.js']) {
+    const first = get(url);
+    while (held.size === 0) await new Promise((ok) => setTimeout(ok, 10));
+    // An activation while the first response is held; then the same module again.
+    current = { files: current.generation === 1 ? genB : genA, generation: current.generation + 1 };
+    for (const l of listeners) l();
+    const second = await get(url);
+    const r1 = await first;
+    assert.equal(r1.status, 200, r1.text.slice(0, 200));
+    assert.equal(second.status, 200, second.text.slice(0, 200));
+    const [oldScript, newScript] = current.generation === 2 ? [A, B] : [B, A];
+    assert.equal(generationOf(r1.text), current.generation - 1, `${url}: the held response keeps its own generation`);
+    assert.ok(r1.text.includes(hashOf(oldScript)) && !r1.text.includes(hashOf(newScript)), `${url}: and its own content`);
+    assert.equal(generationOf(second.text), current.generation, url);
+    assert.ok(second.text.includes(hashOf(newScript)) && !second.text.includes(hashOf(oldScript)), url);
+    held.clear();
+  }
+});
+
+test('#254 C187: after a first build that failed, Vite serves no file of the output directory by either spelling, and a publicDir by its real path is refused', async (t) => {
+  const root = viteProject(t, []);
+  rmSync(join(root, 'build', 'joust'), { recursive: true });   // the first build failed: no output directory
+  const realRoot = realpathSync.native(root);
+  const { joust } = await import('../src/vite.js');
+  const plugin = joust({ root }).find((p) => p.name === 'joust');
+  plugin.config({ root: join(root, 'page') }, { command: 'serve', mode: 'development' });
+  for (const pub of [join(realRoot, 'build'), join(realRoot, 'build', 'joust')]) {
+    assert.throws(() => plugin.configResolved({ base: '/', root: join(root, 'page'), publicDir: pub }), /publicDir .* overlaps JOUST's output directory/, pub);
+  }
+  const snapshots = (globalThis[Symbol.for('@julclang/joust.dev-snapshots')] ??= new Map());
+  const key = outputKey(join(root, 'build', 'joust'));
+  let current = null;
+  const listeners = new Set();
+  snapshots.set(key, { current: () => current, listeners });
+  t.after(() => snapshots.delete(key));
+  const { get } = await viteServer(t, root);
+  // The next build succeeds: the directory appears and the snapshot activates.
+  const files = outputs([entry(julc(), A)]);
+  mkdirSync(join(root, 'build', 'joust'));
+  for (const [name, bytes] of files) writeFileSync(join(root, 'build', 'joust', name), bytes);
+  current = { files, generation: 1 };
+  for (const l of listeners) l();
+  assert.equal((await get(CLIENT)).status, 200, 'the activated snapshot is served');
+  for (const dir of [root, realRoot]) {
+    for (const f of ['Counter.plutus', 'contracts.json']) {
+      const r = await get(`/@fs${join(dir, 'build', 'joust', f)}`);
+      assert.notEqual(r.status, 200, `${dir}: ${f} is not served from the directory`);
+    }
+  }
 });

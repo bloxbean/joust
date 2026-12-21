@@ -322,10 +322,18 @@ test('#254 C164: a compiler that exits before what it started: the build settles
     }
   });
 
-test('#254 C180: Aiken builds of one project run one at a time, so none prunes a project another still needs; other projects overlap',
+test('#254 C180, C186: Aiken builds of one project run one at a time, however its parent is spelled, so none prunes a project another still needs; other projects overlap',
   { timeout: 90_000 }, async () => {
     const { execFileSync } = await import('node:child_process');
-    const parent = mkdtempSync(join(tmpdir(), 'joust-projects-'));
+    const { realpathSync, symlinkSync } = await import('node:fs');
+    // One project parent (not created yet: the first build makes it) by three spellings: its path, its real path (on
+    // macOS the temporary directory is /var, really /private/var) and through a link.
+    const base = mkdtempSync(join(tmpdir(), 'joust-projects-'));
+    const parent = join(base, '.joust', 'aiken');
+    const real = join(realpathSync.native(base), '.joust', 'aiken');
+    const linked = mkdtempSync(join(tmpdir(), 'joust-projects-link-'));
+    symlinkSync(base, join(linked, 'p'), 'dir');
+    const viaLink = join(linked, 'p', '.joust', 'aiken');
     const other = mkdtempSync(join(tmpdir(), 'joust-projects-'));
     try {
       const script = `
@@ -333,19 +341,19 @@ test('#254 C180: Aiken builds of one project run one at a time, so none prunes a
         setEngineHostForTests(new URL(${JSON.stringify(new URL('./hosts/slow-compiler.mjs', import.meta.url).href)}));
         const build = (label, parent, holdMs) => buildInWorker({ files: {}, limits: { timeoutS: 30 },
           aiken: { engineDir: '/e/project', binary: '/bin/false', parent, label, holdMs } });
-        // The first holds its project longest: the second, were it to run beside it, would finish first and prune it.
-        await Promise.all([build('a', ${JSON.stringify(parent)}, 2500), build('b', ${JSON.stringify(parent)}, 300),
-          build('c', ${JSON.stringify(other)}, 1500)]);
+        // The first holds its project longest: the others, were they to run beside it, would finish first and prune it.
+        await Promise.all([build('a', ${JSON.stringify(parent)}, 2500), build('b', ${JSON.stringify(real)}, 300),
+          build('d', ${JSON.stringify(viaLink)}, 300), build('c', ${JSON.stringify(other)}, 1500)]);
         process.exit(0);`;
       const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 80_000 });
       const runs = Object.fromEntries([...out.matchAll(/build (\w) (\d+) (\d+) (\w+)/g)].map((m) => [m[1], { start: Number(m[2]), end: Number(m[3]), state: m[4] }]));
-      assert.deepEqual(Object.keys(runs).sort(), ['a', 'b', 'c'], out);
-      for (const k of ['a', 'b', 'c']) assert.equal(runs[k].state, 'intact', `${k}'s project was there until it finished: ${out}`);
+      assert.deepEqual(Object.keys(runs).sort(), ['a', 'b', 'c', 'd'], out);
+      for (const k of ['a', 'b', 'c', 'd']) assert.equal(runs[k].state, 'intact', `${k}'s project was there until it finished: ${out}`);
       assert.ok(runs.b.start >= runs.a.end, `one project: one build at a time: ${out}`);
+      assert.ok(runs.d.start >= runs.b.end, `one project by a link too: ${out}`);
       assert.ok(runs.c.start < runs.a.end && runs.a.start < runs.c.end, `another project's build overlaps: ${out}`);
     } finally {
-      rmSync(parent, { recursive: true, force: true });
-      rmSync(other, { recursive: true, force: true });
+      for (const d of [base, linked, other]) rmSync(d, { recursive: true, force: true });
     }
   });
 

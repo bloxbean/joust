@@ -308,7 +308,7 @@ annotation catalogue is `docs/research/annotation-catalog.md`.
   The project's `aiken.toml` version is `0.0.0+<tree hash>` (`AikenProject.version`): the blueprint's `preamble.version`
   binds it to its project (#254 C141, C161). Each Aiken build gets an engine host of its own, which leads a process group
   that every compiler process inherits; `toolchain.js` kills the whole group when the build settles, on exit or a signal
-  (C154, C164), and runs builds sharing a project parent one at a time (pruning, C180). There is no pty rerun (C155).
+  (C154, C164), and runs builds sharing a project parent (keyed by `outputKey`) one at a time (pruning, C180, C186). There is no pty rerun (C155).
   `checkOutputs` (`pairing.js`) checks the output snapshot:
   - no two files under one portable name; readers use `outputName` (C172);
   - flat artifacts including the regenerated clients, with no orphans;
@@ -319,9 +319,10 @@ annotation catalogue is `docs/research/annotation-catalog.md`.
   Pages read outputs only from that snapshot. Vite resolves imports of `out/` to `\0joust:out/` modules, and
   `fs.deny` covers `out/` (C156). A build shares one snapshot promise (C166). Under `joust dev` the registry
   (`dev.js` `DEV_SNAPSHOTS`: `{ current, listeners }`) tells the plugin of each activation, which drops the modules and
-  reloads the page; every snapshot module (clients and JSON, stamped after Vite's transforms by `joust:generation`) and the
-  network module carry their generation (`virtual:joust/generation`; `network.json?generation=` answers 409 for another)
-  (C167, C177). Registry keys: `snapshot.js` `outputKey` (real path of the nearest existing ancestor, C179). Vite on its
+  reloads the page; every snapshot module (clients and JSON, made and stamped at load from one snapshot; a JSON output's id
+  ends in `.module.js` so Vite's JSON plugin skips it, C185) and the network module carry their generation (`virtual:joust/generation`; `network.json?generation=` answers 409 for another)
+  (C167, C177). Registry keys, `server.fs.deny` and the publicDir check: `snapshot.js` `outputKey` (real path of the
+  nearest existing ancestor, C179, C187). Vite on its
   own checks the network's deployment and builds the network module from that snapshot (engine at `/@joust/engine/`)
   (C171, C178).
   `aikenAttach` takes JSON text (C162). Flat-name rule: `artifacts.js` `FLAT_NAME` (C163). Out of scope (trusted project
