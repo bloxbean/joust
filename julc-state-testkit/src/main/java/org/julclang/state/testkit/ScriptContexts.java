@@ -50,7 +50,11 @@ public final class ScriptContexts {
         }
     }
 
-    /** {@code scriptContext} with every value (outputs, resolved inputs, reference inputs, mint) in ledger order. */
+    /**
+     * {@code scriptContext} with every value (outputs, resolved inputs, reference inputs, mint) in ledger order. Only the order
+     * is normalised: a value of another shape (a policy or a name that is no byte string, tokens that are no map, a quantity
+     * that is no integer) is refused ("not retargeted: ..."), never repaired (#234 r11 C183, C184).
+     */
     public static PlutusData ledgerOrdered(PlutusData scriptContext) {
         ConstrData sc = constr(scriptContext, 0, 3, "ScriptContext");
         ConstrData info = constr(sc.fields().get(0), 0, -1, "TxInfo");
@@ -90,32 +94,41 @@ public final class ScriptContexts {
     private static PlutusData output(PlutusData d, byte[] from, byte[] to) {
         ConstrData out = constr(d, 0, 4, "TxOut");
         return new ConstrData(0, List.of(address(out.fields().get(0), from, to), value(out.fields().get(1), from, to), out.fields().get(2),
-                maybe(out.fields().get(3), h -> hash(h, from, to))));
+                maybe(out.fields().get(3), from, "a reference script", h -> hash(bytes(h, "a reference script hash"), from, to))));
     }
 
     private static PlutusData address(PlutusData d, byte[] from, byte[] to) {
         ConstrData a = constr(d, 0, 2, "Address");
-        return new ConstrData(0, List.of(credential(a.fields().get(0), from, to), maybe(a.fields().get(1), s -> staking(s, from, to))));
+        return new ConstrData(0, List.of(credential(a.fields().get(0), from, to),
+                maybe(a.fields().get(1), from, "an address's staking part", s -> staking(s, from, to))));
     }
 
     /**
      * A staking credential: a StakingHash (0) of a credential is renamed there ({@link #credential}), every other field kept;
-     * a pointer (1) or another constructor is not renamed (#253 C132: naming the script there, it is refused).
+     * a pointer (1) is not renamed (#253 C132: naming the script there, it is refused). #234 r11 C183: another constructor, a
+     * StakingHash without its credential, or a pointer without its three integers is refused as malformed.
      */
     private static PlutusData staking(PlutusData d, byte[] from, byte[] to) {
-        PlutusData r = d instanceof ConstrData s && s.tag() == 0 ? at(d, 0, c -> credential(c, from, to)) : d;
-        return residual(r, from, "a staking credential");
+        ConstrData s = shape(d, "a staking credential", 1, 0, 1);
+        if (s.tag() == 1) {
+            if (s.fields().size() < 3) throw malformed("a staking pointer without its slot, transaction and certificate indexes: " + d);
+            for (int i = 0; i < 3; i++) if (!(s.fields().get(i) instanceof PlutusData.IntData)) throw malformed("a staking pointer's index is no integer: " + d);
+            return residual(s, from, "a staking credential");
+        }
+        return residual(at(s, 0, c -> credential(c, from, to)), from, "a staking credential");
     }
 
     /**
      * A credential holding {@code from} becomes one holding {@code to}, under the same constructor (#253 V601: decided by
      * position: a key credential, 0, holding the script's hash is a vector's "own hash under the wrong constructor", and
      * stays that for the other script). #253 C132: only field 0 is rewritten, every other field kept (never rebuilt from
-     * field 0); another constructor, or the hash anywhere else in it, is refused.
+     * field 0); another constructor, or the hash anywhere else in it, is refused. #234 r11 C183: a credential that is no
+     * constructor 0 or 1, or whose field 0 is missing or no byte string, is refused as malformed.
      */
     private static PlutusData credential(PlutusData d, byte[] from, byte[] to) {
-        PlutusData r = d instanceof ConstrData c && (c.tag() == 0 || c.tag() == 1) ? at(d, 0, h -> hash(h, from, to)) : d;
-        return residual(r, from, "a credential");
+        ConstrData c = shape(d, "a credential", 1, 0, 1);
+        bytes(c.fields().get(0), "a credential's hash");
+        return residual(at(c, 0, h -> hash(h, from, to)), from, "a credential");
     }
 
     /**
@@ -124,22 +137,65 @@ public final class ScriptContexts {
      * its field, every other field kept; the hash left anywhere else refuses.
      */
     private static PlutusData purpose(PlutusData d, byte[] from, byte[] to) {
-        if (!(d instanceof ConstrData p)) return residual(d, from, "a purpose");
+        // #234 r11 C183: a purpose that is no constructor 0-5, or lacks the fields its kind names, is refused as malformed.
+        ConstrData p = shape(d, "a purpose", 1, 0, 1, 2, 3, 4, 5);
+        if ((p.tag() == 3 || p.tag() == 5) && p.fields().size() < 2) throw malformed("a certifying or proposing purpose without its index and item: " + d);
+        if ((p.tag() == 3 || p.tag() == 5) && !(p.fields().get(0) instanceof PlutusData.IntData)) throw malformed("a purpose's index is no integer: " + d);
         PlutusData r = switch (p.tag()) {
-            case 0 -> at(p, 0, h -> hash(h, from, to));
+            case 0 -> at(p, 0, h -> hash(bytes(h, "a minting purpose's policy"), from, to));
             case 2 -> at(p, 0, c -> credential(c, from, to));
-            case 1 -> p;   // spending names an input
+            case 1 -> outRef(p);   // spending names an input
             case 3 -> at(p, 1, c -> cert(c, from, to));
             case 4 -> at(p, 0, v -> voter(v, from, to));
-            case 5 -> at(p, 1, x -> proposal(x, from, to));
-            default -> unsupported(p, from, "a purpose of another kind");
+            default -> at(p, 1, x -> proposal(x, from, to));
         };
         return residual(r, from, "a purpose");
     }
 
-    /** The script info: as a purpose ({@link #purpose}), but spending (1) also carries the datum, which stays. */
+    /**
+     * The script info: as a purpose ({@link #purpose}), but spending (1) also carries the datum, which stays opaque. #234 r11
+     * C182: the rest of a spending script info (its input and any trailing field) is checked for the script's hash.
+     */
     private static PlutusData scriptInfo(PlutusData d, byte[] from, byte[] to) {
-        return d instanceof ConstrData p && p.tag() == 1 ? p : purpose(d, from, to);
+        if (!(d instanceof ConstrData p) || p.tag() != 1) return purpose(d, from, to);
+        if (p.fields().size() < 2) throw malformed("a spending script info without its input and datum: " + d);
+        outRef(p);
+        shape(p.fields().get(1), "a spending script info's optional datum", 0, 0, 1);
+        for (int i = 0; i < p.fields().size(); i++) {
+            if (i != 1 && mentions(p.fields().get(i), from)) {
+                throw new IllegalArgumentException("not retargeted: a spending script info naming the script at a position not retargeted (field " + i + ")");
+            }
+        }
+        return p;
+    }
+
+    /** {@code p} after checking that its field 0 is a TxOutRef: a constructor 0 with a byte-string id and an integer index. */
+    private static ConstrData outRef(ConstrData p) {
+        ConstrData ref = shape(p.fields().get(0), "an input reference", 2, 0);
+        bytes(ref.fields().get(0), "an input reference's transaction id");
+        if (!(ref.fields().get(1) instanceof PlutusData.IntData)) throw malformed("an input reference's index is no integer: " + ref);
+        return p;
+    }
+
+    /**
+     * {@code d} as a constructor with one of {@code tags} and at least {@code minFields} fields (#234 r11 C183: the shape a
+     * position needs, checked explicitly), else refused as malformed.
+     */
+    private static ConstrData shape(PlutusData d, String what, int minFields, int... tags) {
+        if (!(d instanceof ConstrData c) || Arrays.stream(tags).noneMatch(t -> t == c.tag()) || c.fields().size() < minFields) {
+            throw malformed(what + " of another shape: " + d);
+        }
+        return c;
+    }
+
+    /** {@code d} when it is a byte string, else refused as malformed. */
+    private static BytesData bytes(PlutusData d, String what) {
+        if (!(d instanceof BytesData b)) throw malformed(what + " is no byte string: " + d);
+        return b;
+    }
+
+    private static IllegalArgumentException malformed(String what) {
+        return new IllegalArgumentException("not retargeted: malformed: " + what);
     }
 
     /**
@@ -190,10 +246,10 @@ public final class ScriptContexts {
         ConstrData p = constr(d, 0, 3, "ProposalProcedure");
         PlutusData a = p.fields().get(2);
         int tag = a instanceof ConstrData ac ? ac.tag() : -1;
-        if (tag == 0) a = at(a, 2, m -> maybe(m, h -> hash(h, from, to)));
+        if (tag == 0) a = at(a, 2, m -> maybe(m, from, "a parameter change's guardrail", h -> hash(bytes(h, "a guardrail script hash"), from, to)));
         if (tag == 2) {
             a = at(a, 0, m -> renamedKeys(m, k -> credential(k, from, to), "a treasury withdrawal"));
-            a = at(a, 1, m -> maybe(m, h -> hash(h, from, to)));
+            a = at(a, 1, m -> maybe(m, from, "a treasury withdrawal's guardrail", h -> hash(bytes(h, "a guardrail script hash"), from, to)));
         }
         // An UpdateCommittee (4, #253 C123): the committee members removed (field 1, a list of cold credentials) and added
         // (field 2, a map from cold credential to its term's epoch); the quorum (3) and the terms stay.
@@ -203,7 +259,8 @@ public final class ScriptContexts {
         }
         // A new constitution (5, #253 V601): its guardrail script (Constitution's field 0, an optional script hash) holding
         // the script's hash is the proposing script's own guardrail, for the other script too.
-        if (tag == 5) a = at(a, 1, c -> at(c, 0, m -> maybe(m, h -> hash(h, from, to))));
+        if (tag == 5) a = at(a, 1, c -> at(shape(c, "a constitution", 1, 0), 0, m -> maybe(m, from, "a constitution's guardrail",
+                h -> hash(bytes(h, "a guardrail script hash"), from, to))));
         // #253 V605: any other position naming the script (another action kind, a parameter change's parameters) refuses.
         return residual(new ConstrData(0, List.of(p.fields().get(0), credential(p.fields().get(1), from, to), a)), from, "a proposal procedure");
     }
@@ -247,7 +304,8 @@ public final class ScriptContexts {
      * (its order depends on the hash's bytes); else it stays as it is.
      */
     private static PlutusData value(PlutusData d, byte[] from, byte[] to) {
-        MapData m = (MapData) d;
+        // #234 r11 C183: a value of another shape is malformed, refused; only a well-formed value can be out of order.
+        MapData m = valueShape(d);
         if (!inLedgerOrder(m)) {
             for (Pair p : m.entries()) {
                 if (p.key() instanceof BytesData b && Arrays.equals(b.value(), from)) {
@@ -298,9 +356,26 @@ public final class ScriptContexts {
         return true;
     }
 
+    /**
+     * {@code d} as a value: a map of byte-string policies to maps of byte-string names to integers (#234 r11 C183), else
+     * refused as malformed (never read as an ordering problem, never repaired).
+     */
+    static MapData valueShape(PlutusData d) {
+        if (!(d instanceof MapData m)) throw malformed("a value that is no map: " + d);
+        for (Pair p : m.entries()) {
+            if (!(p.key() instanceof BytesData)) throw malformed("a value's policy is no byte string: " + p.key());
+            if (!(p.value() instanceof MapData tokens)) throw malformed("a value's tokens are no map: " + p.value());
+            for (Pair t : tokens.entries()) {
+                if (!(t.key() instanceof BytesData)) throw malformed("a value's token name is no byte string: " + t.key());
+                if (!(t.value() instanceof PlutusData.IntData)) throw malformed("a value's quantity is no integer: " + t.value());
+            }
+        }
+        return m;
+    }
+
     /** A value's policies ascending, and each policy's token names ascending (unsigned byte order, shorter first). */
     static PlutusData orderedValue(PlutusData d) {
-        MapData m = (MapData) d;
+        MapData m = valueShape(d);
         var entries = new ArrayList<Pair>();
         for (Pair p : m.entries()) {
             var tokens = new ArrayList<>(((MapData) p.value()).entries());
@@ -319,7 +394,7 @@ public final class ScriptContexts {
 
     private static ConstrData constr(PlutusData d, int tag, int fields, String what) {
         if (!(d instanceof ConstrData c) || c.tag() != tag || (fields >= 0 && c.fields().size() != fields)) {
-            throw new IllegalArgumentException("not a V3 " + what + ": " + d);
+            throw new IllegalArgumentException("not retargeted: not a V3 " + what + ": " + d);
         }
         return c;
     }
@@ -396,8 +471,14 @@ public final class ScriptContexts {
         if (f && t) throw new IllegalArgumentException("not retargeted: " + what + " holds both policies");
     }
 
-    /** An Optional (Some = constructor 0 with one field, None = constructor 1). */
-    private static PlutusData maybe(PlutusData d, java.util.function.UnaryOperator<PlutusData> f) {
-        return d instanceof ConstrData c && c.tag() == 0 ? at(c, 0, f) : d;
+    /**
+     * An Optional (Some = constructor 0 with its value at field 0, None = constructor 1): Some's value rewritten by {@code f}.
+     * #234 r11 C181: the whole rewritten optional is then checked, so the script's hash left in a trailing field (a
+     * {@code Some(A, A)}) or in a None refuses; another constructor, or a Some without its value, is malformed (C183).
+     */
+    private static PlutusData maybe(PlutusData d, byte[] from, String what, java.util.function.UnaryOperator<PlutusData> f) {
+        ConstrData c = shape(d, what, 0, 0, 1);
+        if (c.tag() == 0 && c.fields().isEmpty()) throw malformed(what + ": a Some without its value: " + d);
+        return residual(c.tag() == 0 ? at(c, 0, f) : c, from, what);
     }
 }
