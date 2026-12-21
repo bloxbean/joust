@@ -403,7 +403,11 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
      verifies both halves.
      **REDECODE** (r5): a later generated decode refuses the same input with the same key (for example `#read`
      followed by the read state's decoder); it needs a vector on which the unmutated validator and the mutant both
-     refuse, with that key (r6).
+     refuse, with that key (r6). *(r23, #245 C83)* A check that cannot raise its key on any input (it answers True or
+     fails untraced), whose every failure the later generated decode repeats on the same value, is instead an
+     individually named equivalent: the entry states that proof, rule 7's reviewer confirms it, and the checker
+     verifies a vector on which the check's own failure occurs and both the unmutated validator and the mutant refuse
+     untraced. No pattern or kind-wide entry is allowed.
   5. **The list's form.** Entries name exact mutants (contract, arm, check) with their scope (contracts, milestone) and
      reason; no pattern. An entry that matches no **surviving** mutant in scope fails the run, and so does an exemption whose kind is killed
      (r5). Each milestone exit
@@ -835,3 +839,5 @@ original, check by check, in the PR that ports it.
   masking failure is the ledger's or a builtin's; a generated or library check that masks the condition makes a group.
 - **r22** (2026-12-21; from #245 Codex r1, C85): I8's JVM-key clause applies when JuLC's validator refuses at a
   `require`; a refusal before any `require` is compared Aiken against JuLC, trace list for trace list.
+- **r23** (2026-12-21; from #245 Codex r1, C83): a REDECODE check that cannot raise its key on any input becomes an
+  individually named equivalent with a proof and an untraced both-refuse vector, in place of a citation.
