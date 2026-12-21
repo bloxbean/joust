@@ -132,8 +132,26 @@ class AikenToolchainCorpusParityTest {
             problems.addAll(AikenToolchainParityTest.manifestProblems(c));
             sizes.put(c.name(), c.scriptSizeBytes());
         }
+        // #242 r8 V412 (#254 C140): the transition programs are the JuLC build's of the same files, program for program.
+        var plain = new LinkedHashMap<String, String>();
+        files.forEach((p, t) -> {
+            if (!p.endsWith(".abi.json")) plain.put(p, t);
+        });
+        Toolchain.Result julc = Toolchain.build(plain, traces ? Map.of("joust.traces", "true") : Map.of());
+        assertTrue(julc.ok(), julc.diagnostics().toString());
+        if (built.result().diagnostics().stream().anyMatch(d -> d.message().contains("not compiled"))) {
+            problems.add("phase one did not compile a transition program: " + built.result().diagnostics());
+        }
+        int programs = 0;
+        for (Toolchain.Contract c : attached.result().contracts()) {
+            Toolchain.Contract j = julc.contracts().stream().filter(x -> x.name().equals(c.name())).findFirst().orElse(null);
+            if (j == null) problems.add(c.name() + ": not in the JuLC build");
+            else if (!j.transitions().equals(c.transitions())) problems.add(c.name() + ": the transition programs differ from the JuLC build's");
+            else programs += j.transitions().size();
+        }
         assertEquals(List.of(), problems);
         assertTrue(sizes.keySet().containsAll(M2), sizes.keySet().toString());
+        System.out.println("[M2c toolchain corpus traces=" + traces + "] " + programs + " transition programs, the JuLC build's");
         System.out.println("[M2c toolchain corpus traces=" + traces + "] " + sizes.size() + " contracts, hand-off files, build records and"
                 + " descriptions byte-identical to the processor path's: " + sizes);
     }

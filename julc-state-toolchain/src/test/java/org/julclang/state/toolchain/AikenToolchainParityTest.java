@@ -178,9 +178,20 @@ class AikenToolchainParityTest {
      * description. Empty when it does.
      */
     static List<String> manifestProblems(Toolchain.Contract c) {
+        return manifestProblems(c, false);
+    }
+
+    /**
+     * As above; {@code transitionsOff}: the build ran with {@code joust.transitions=false}, the only build without
+     * transition programs (#242 r8 V412: otherwise an empty map is a problem, never a contract without a manifest).
+     */
+    static List<String> manifestProblems(Toolchain.Contract c, boolean transitionsOff) {
         String fq = c.packageName() + "." + c.name();
         var problems = new ArrayList<String>();
-        if (c.transitions() == null || c.transitions().isEmpty()) return problems;   // no transition programs, no manifest
+        if (c.transitions() == null || c.transitions().isEmpty()) {
+            if (!transitionsOff) problems.add(fq + ": no transition programs (the build did not set joust.transitions=false)");
+            return problems;
+        }
         String m = c.manifestJson();
         if (m == null || m.isBlank()) {
             problems.add(fq + ": no program manifest");
