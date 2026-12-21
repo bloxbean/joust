@@ -157,7 +157,8 @@ class AikenCrossedDepositClaimTest {
      * The crossed row and its controls on one build: {@code crossed} (malformed {@code by} and the other fault) and
      * {@code restored} (the same with {@code by} restored), {@code classThree} (the malformed {@code by} alone) and
      * {@code valid} (nothing malformed). {@code key}: the trace JuLC refuses the restored row with; null where this build
-     * traces none (then both refuse every faulty row untraced, and the crossed row is no difference).
+     * traces none (then both refuse the crossed and restored rows untraced, and the crossed row is no difference; the
+     * {@code classThree} row stays asymmetric in every build: JuLC accepts it, Aiken refuses it, D12 class 3).
      */
     static void pinned(int build, String contract, PlutusData crossed, PlutusData restored, PlutusData classThree, PlutusData valid,
                        String key) {

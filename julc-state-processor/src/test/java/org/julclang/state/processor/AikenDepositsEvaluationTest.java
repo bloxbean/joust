@@ -40,7 +40,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * run on one transaction in which a sale deposits its fee into the pot, which collects it. Each validator runs on its
  * own spend of that transaction; every case gets the same verdict and traces from both backends: the sale and the
  * collection accepted; a claim with another memo, no registry, or no pot input refused for the stall; a pot keeping too
- * little, and a non-receiving action with a claim on its output, refused for the pot.
+ * little, and a non-receiving action with a claim on its output, refused for the pot. Malformed deployment inputs are
+ * the exception (ADR-0026 D12): an ill-typed {@code params.pot} of another tag is accepted by JuLC and refused by Aiken
+ * at its {@code #params:} key ({@code sell_underIllTypedPotParams_isRefusedAtTheParamsKey}).
  */
 class AikenDepositsEvaluationTest {
 
