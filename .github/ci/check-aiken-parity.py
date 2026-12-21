@@ -7,7 +7,7 @@ mutation summary must be consistent (killed + survived + did not compile = mutan
 did not compile, no broken run). In both builds (--traced or not), refusals were compared by trace class and tied to
 their .jsc sites: the default build traces the transition `require` keys, the traced one also names each failing check.
 
-With --leg: `:julc-state-toolchain:aikenLegTest` ran its tests (AikenLegFourWayTest and AikenSpreadOrderTest) with no failure or skip, and the four-way tests ran with
+With --leg: `:julc-state-toolchain:aikenLegTest` ran its tests (AikenLegFourWayTest, AikenSpreadOrderTest and AikenLegPairingTest) with no failure or skip, and the four-way tests ran with
 the Aiken leg on (none aborted or skipped), reaching it with a non-zero number of contexts.
 
 With mutants, ADR-0026 D10 as tightened by #226 F21/F22: the D10 line is there (kills by a verdict, by a trace class and by a
@@ -225,6 +225,12 @@ def check_leg(root):
         problems.append("AikenSpreadOrderTest did not run in aikenLegTest (no results)")
     elif spread[0] == 0 or spread[1] or spread[2]:
         problems.append(f"AikenSpreadOrderTest: {spread[0]} tests, {spread[1]} failed, {len(spread[2])} skipped")
+    # #234 V212: the leg's script/description pairing (D65) runs in the same task, its built-files case too (no skip).
+    pairing = s.get('org.julclang.state.toolchain.AikenLegPairingTest')
+    if pairing is None:
+        problems.append("AikenLegPairingTest did not run in aikenLegTest (no results)")
+    elif pairing[0] == 0 or pairing[1] or pairing[2]:
+        problems.append(f"AikenLegPairingTest: {pairing[0]} tests, {pairing[1]} failed, {len(pairing[2])} skipped")
     ran = re.search(r'\[aiken leg\] (\d+) four-way tests passed, (\d+) failed, (\d+) aborted, (\d+) skipped', out)
     if not ran:
         problems.append("the four-way summary is missing")
