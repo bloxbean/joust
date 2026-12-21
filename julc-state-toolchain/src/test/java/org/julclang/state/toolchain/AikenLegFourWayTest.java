@@ -92,7 +92,7 @@ class AikenLegFourWayTest {
         perClass.forEach((c, t) -> System.out.println("[aiken leg]   " + c + ": " + t[0] + " passed, " + t[1] + " failed, " + t[2] + " aborted, "
                 + t[3] + " skipped"));
         AikenLeg.tally().forEach((c, t) -> System.out.println("[aiken leg]   " + c + ": " + t[0] + " contexts, each on both validators ("
-                + t[1] + " accepted, " + t[2] + " refused; " + t[3] + " built out of ledger order, evaluated ordered), mismatches "
+                + t[1] + " accepted, " + t[2] + " refused; " + t[3] + " out of ledger order, evaluated as given), mismatches "
                 + AikenLeg.MISMATCHES.stream().filter(m -> m.startsWith(c + " ")).count()));
         // #234 r10, r11 (C180, C185): the contexts the retargeting refuses, skipped, each occurrence listed (never counted as
         // equal), and gated: any not on the expected list (none at M1) fails, whatever the remaining coverage.

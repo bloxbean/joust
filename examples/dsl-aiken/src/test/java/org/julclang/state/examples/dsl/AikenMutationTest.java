@@ -247,7 +247,23 @@ class AikenMutationTest {
                 + (AikenLegs.TRACES ? " (traced validators, -t compact)" : ""));
 
         // The unmutated scenarios pass on both legs (the baseline every kill is measured against).
-        var baseline = Scenarios.run(contracts, true);
+        // #234 r12 C191: the baseline's own skips are captured (not left in the parity summary's global record, which has
+        // already been gated), reported in the mutation report and gated here, before any mutant runs.
+        var baselineSkips = new org.julclang.state.testkit.Untranslated();
+        AikenLegs.CAPTURE.set(baselineSkips);
+        Scenarios.Result baseline;
+        try {
+            baseline = Scenarios.run(contracts, true);
+        } finally {
+            AikenLegs.CAPTURE.remove();
+        }
+        System.out.println("[aiken mutants] baseline untranslated: " + baselineSkips.size() + " contexts skipped in the unmutated run (retarget refuses them)");
+        baselineSkips.all().forEach(s -> {
+            System.out.println("[aiken mutants]   baseline untranslated " + s);
+            MUTANT_UNTRANSLATED.add("#baseline: " + s);
+        });
+        assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(baselineSkips.all(), AikenLegs.EXPECTED_UNTRANSLATED),
+                "contexts the unmutated mutation baseline could not compare (the retargeting refuses them)");
         assertEquals(List.of(), baseline.failures(), "the scenarios fail without a mutant");
         assertEquals(List.of(), AikenLegs.ORDER_MISMATCHES, "the unmutated validators evaluate a context otherwise out of ledger order");
 
@@ -379,7 +395,7 @@ class AikenMutationTest {
                         + (why != null ? " (equivalent: " + why + ")" : ""));
             });
             stillborn.forEach(s -> System.out.println("[aiken mutants]   did not compile: " + s));
-            System.out.println("[aiken mutants] untranslated: " + MUTANT_UNTRANSLATED.size() + " contexts skipped in mutant runs (retarget refuses them)");
+            System.out.println("[aiken mutants] untranslated: " + MUTANT_UNTRANSLATED.size() + " contexts skipped in the baseline and mutant runs (retarget refuses them)");
             MUTANT_UNTRANSLATED.forEach(s -> System.out.println("[aiken mutants]   untranslated " + s));
             broken.forEach(s -> System.out.println("[aiken mutants]   BROKEN RUN: " + s));
             assertEquals(List.of(), stillborn, "every mutant compiles");
@@ -553,8 +569,20 @@ class AikenMutationTest {
             long evaluated = sink.runs().stream().filter(x -> x.contract().equals(c)).count();
             boolean verdict = sink.runs().stream().anyMatch(x -> x.contract().equals(c) && !x.agree());
             List<String> order = sink.orders();
-            sink.confirmed().forEach(confirmed::putIfAbsent);
-            sameKeys.addAll(sink.sameKeys());
+            // #234 r11 C185, C186, r12 C192: a context the retargeting refused in the mutant's run (its own sink), or a
+            // translation that failed while confirming a group member, breaks the run, and such a run is never a kill: no
+            // verdict or trace kill is read from it, and none of its confirmations or same-key vectors counts as evidence.
+            var skips = sink.untranslated().all();
+            boolean untranslated = !skips.isEmpty() || !sink.translationErrors().isEmpty();
+            for (var skip : skips) {
+                MUTANT_UNTRANSLATED.add(m.id() + " on " + c + ": " + skip);
+                broken.add(m.id() + " on " + c + ": a context the retargeting refuses: " + skip);
+            }
+            sink.translationErrors().forEach(x -> broken.add(m.id() + " on " + c + ": a translation failed: " + x));
+            if (!untranslated) {
+                sink.confirmed().forEach(confirmed::putIfAbsent);
+                sameKeys.addAll(sink.sameKeys());
+            }
             if (evaluated == 0) broken.add(m.id() + " on " + c + ": no transaction reached the legs (" + r.failures() + ")");
             // #234 review C23: recorded whether or not the mutant is killed. With a kill (an ordered disagreement) the
             // as-built difference is the mutant's own, on a context no ledger admits: listed; without one it breaks the run.
@@ -571,14 +599,8 @@ class AikenMutationTest {
                 broken.add(m.id() + " on " + c + ": " + r.failures().size() + " scenario failures without a verdict difference of their own"
                         + (verdict ? " (another scenario differs)" : "") + ", first: " + r.failures().get(0));
             }
-            // #234 r11 C185, C186: a context the retargeting refused in the mutant's run (its own sink), or a translation that
-            // failed while confirming a group member, breaks the run; neither is ever a kill.
-            for (var skip : sink.untranslated().all()) {
-                MUTANT_UNTRANSLATED.add(m.id() + " on " + c + ": " + skip);
-                broken.add(m.id() + " on " + c + ": a context the retargeting refuses: " + skip);
-            }
-            sink.translationErrors().forEach(x -> broken.add(m.id() + " on " + c + ": a translation failed: " + x));
-            if (verdict && sink.translationErrors().isEmpty()) return c;
+            if (untranslated) continue;
+            if (verdict) return c;
             if (traced == null && order.isEmpty() && sink.traces().stream().anyMatch(x -> x.startsWith(c + " "))) {
                 traced = c + TRACE;
                 TRACE_DETAIL.put(m.id(), sink.traces().stream().filter(x -> x.startsWith(c + " ")).findFirst().orElse(""));
