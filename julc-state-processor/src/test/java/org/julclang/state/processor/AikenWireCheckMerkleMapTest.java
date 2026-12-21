@@ -63,7 +63,7 @@ class AikenWireCheckMerkleMapTest {
 
     private static void check(Probe p, String bindingText) {
         AikenWireCheck.check(Blueprint.parse(Json.write(p.bp())), output.blueprintName(), Json.write(p.desc()),
-                AikenBindingReader.parse(bindingText.getBytes(StandardCharsets.UTF_8)), output.lifecycle(), output.calls(), output.types());
+                AikenBindingReader.parse(bindingText.getBytes(StandardCharsets.UTF_8)), output.lifecycle(), output.calls(), output.types(), output.generatedCtors());
     }
 
     private static void refused(Probe p, String bindingText, String fragment) {

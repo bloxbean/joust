@@ -137,7 +137,13 @@ class AikenDslCorpusTest {
         try (Stream<Path> s = Files.walk(emitted)) {
             s.filter(p -> p.toString().endsWith(".aiken.json")).sorted().forEach(bindings::add);
         }
-        int purposes = 0;
+        int purposes = 0, ctorSets = 0;
+        var corpus = new java.util.LinkedHashMap<String, String>();
+        try (Stream<Path> s = Files.list(src)) {
+            for (Path p : s.filter(p -> p.toString().endsWith(".jsc")).toList()) {
+                corpus.put("org/julclang/state/examples/dsl/" + p.getFileName(), Files.readString(p));
+            }
+        }
         var untyped = new ArrayList<String>();
         int[] reads = {0};
         boolean sanity = false, priorSanity = false, arrivingSanity = false;
@@ -150,6 +156,10 @@ class AikenDslCorpusTest {
             assertTrue(Files.exists(r.out().resolve("META-INF/plutus/" + c + "Validator.plutus.json")), c);
             if (!ir.purposes().isEmpty()) purposes++;
             var gen = AikenValidatorGenerator.generate(ir, binding, false);
+            // r28: the dsl renames a declared type named like a redeemer constructor by the processor's own set.
+            assertEquals(AikenBindingReader.generatedCtors(ir), org.julclang.state.dsl.v2.JscV2.aikenRedeemerCtors(corpus,
+                    "org/julclang/state/examples/dsl/" + c + ".jsc"), c);
+            ctorSets++;
             var recorded = ValidatorGenerator.checks(ir);
             assertEquals(recorded.keySet(), gen.emitted().keySet(), c);
             for (var e : recorded.entrySet()) {
@@ -239,6 +249,7 @@ class AikenDslCorpusTest {
         System.out.println("[aiken] every example: " + bindings.size() + " bindings, " + purposes + " with purpose handlers");
         assertEquals(all.size(), bindings.size(), "a binding per contract");
         assertTrue(purposes >= 11, purposes + " with purposes");
+        assertEquals(bindings.size(), ctorSets, "every contract's redeemer constructor names compared");
         // Review r3 C23: the size bound of theCorpus_buildsWithAiken on every contract of this (default) build, each loaded
         // through its spec and scriptFor with the pin; a contract without a measurement fails.
         var sizes = AikenCorpusSizeReport.aikenSizes(r, all);

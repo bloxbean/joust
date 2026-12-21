@@ -44,8 +44,7 @@ class AikenHashFixtureTest {
             for (var g : generated.values()) Files.writeString(dir.resolve("validators/" + g.name() + ".ak"), traced ? g.traced() : g.source());
             var hashes = new TreeMap<String, String>();
             for (String c : AikenParityTest.CONTRACTS) {
-                String m = AikenParityTest.module(c);
-                hashes.put(c, AikenBuild.compile(cc, dir, m + "." + m, AikenParityTest.PKG + "." + c + "Validator", level).validator().hash());
+                hashes.put(c, AikenBuild.compile(cc, dir, AikenParityTest.title(c), AikenParityTest.PKG + "." + c + "Validator", level).validator().hash());
             }
             levels.put(traced ? "traced" : "default", hashes);
         }

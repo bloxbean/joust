@@ -111,7 +111,7 @@ class AikenBackendEndToEndTest {
         Built b = build("timed", false);
         assertTrue(b.result().success(), b.result().errors().toString());
         assertTrue(Files.exists(b.result().out().resolve("META-INF/plutus/TimedValidator.plutus.json")));
-        String ak = Files.readString(b.project().resolve("validators/timed.ak"));
+        String ak = Files.readString(AikenTestSupport.validatorFile(b.project(), "timed"));
         assertTrue(ak.contains("context.starts_at_or_after(self.validity_range, current.start)"), ak);
         assertTrue(ak.contains("context.ends_at_or_before(self.validity_range, current.end)"), ak);
         assertTrue(ak.contains("context.verify(ctx, self, in_lovelace - min_ada, True, max_validity_ms)"), ak);
@@ -125,7 +125,7 @@ class AikenBackendEndToEndTest {
         for (boolean traces : List.of(false, true)) {
             Built b = build("board", traces);
             assertTrue(b.result().success(), b.result().errors().toString());
-            String ak = Files.readString(b.project().resolve("validators/board.ak"));
+            String ak = Files.readString(AikenTestSupport.validatorFile(b.project(), "board"));
             assertTrue(ak.contains("validator board(params: Config) {"), ak);
             assertTrue(ak.contains("auth.quorum_of(self, params.board, params.board_quorum)"), ak);
             assertTrue(ak.contains("auth.quorum_of(self, current.members, current.need)"), ak);
@@ -148,7 +148,7 @@ class AikenBackendEndToEndTest {
         for (boolean traces : List.of(false, true)) {
             Built b = build("dex", traces);
             assertTrue(b.result().success(), b.result().errors().toString());
-            String ak = Files.readString(b.project().resolve("validators/dex.ak"));
+            String ak = Files.readString(AikenTestSupport.validatorFile(b.project(), "dex"));
             assertTrue(ak.contains("let id = effects.lifecycle_token_of(own.output.value, policy)"), ak);
             assertTrue(ak.contains("ByAction { by } -> {"), ak);
             assertTrue(ak.contains("effects.by_action(self, policy, by, [0, 1, 2], False)"), ak);
@@ -173,13 +173,13 @@ class AikenBackendEndToEndTest {
         for (boolean traces : List.of(false, true)) {
             Built pot = build("pot", traces);
             assertTrue(pot.result().success(), pot.result().errors().toString());
-            String ak = Files.readString(pot.project().resolve("validators/pot.ak"));
+            String ak = Files.readString(AikenTestSupport.validatorFile(pot.project(), "pot"));
             assertTrue(ak.contains("effects.deposits_into(self, policy, id, output_verifier)"), ak);
             assertTrue(ak.contains("effects.no_deposits_at(self, policy, id, output_verifier)"), ak);
             assertCheckParity(pot, "Pot", traces);
             Built stall = build("stall", traces);
             assertTrue(stall.result().success(), stall.result().errors().toString());
-            ak = Files.readString(stall.project().resolve("validators/stall.ak"));
+            ak = Files.readString(AikenTestSupport.validatorFile(stall.project(), "stall"));
             assertTrue(ak.contains("effects.deposits_made(self, own.output_reference, deposits, policy, id, output_verifier)"), ak);
             assertCheckParity(stall, "Stall", traces);
         }
@@ -190,7 +190,7 @@ class AikenBackendEndToEndTest {
         for (boolean traces : List.of(false, true)) {
             Built b = buildWith("reader", traces, "feed");
             assertTrue(b.result().success(), b.result().errors().toString());
-            String ak = Files.readString(b.project().resolve("validators/reader.ak"));
+            String ak = Files.readString(AikenTestSupport.validatorFile(b.project(), "reader"));
             assertTrue(ak.contains("validator reader(params: Config) {"), ak);
             assertTrue(ak.contains("expect rd__got: Feed_State = reads.foreign_state(self, params.feed.policy, params.feed.instance, 2)"), ak);
             assertTrue(ak.contains("transitions.peek(current, params, rd__got)"), ak);
@@ -222,7 +222,7 @@ class AikenBackendEndToEndTest {
 
         // The script loads through ValidatorScripts, and its hash is the blueprint's.
         var blueprint = Blueprint.parse(Files.readString(b.project().resolve("plutus.json")));
-        var v = blueprint.validator("counter2.counter2");
+        var v = blueprint.validator("t/aiken/counter2/script.counter2");
         assertEquals(v.hash(), record.scriptHash());
         try (var loader = new URLClassLoader(new java.net.URL[]{out.toUri().toURL()}, getClass().getClassLoader())) {
             Class<?> cls = loader.loadClass("t.aiken.Counter2Validator");
@@ -244,7 +244,7 @@ class AikenBackendEndToEndTest {
     void counter2_withTraces_namesEachCheckAsJulcDoes() throws Exception {
         Built b = build(true);
         assertTrue(b.result().success(), b.result().errors().toString());
-        String ak = Files.readString(b.project().resolve("validators/counter2.ak"));
+        String ak = Files.readString(AikenTestSupport.validatorFile(b.project(), "counter2"));
         // Every check of the create is a local JuLC computes in order (review r7 on #238, C20; m1c's Arm.conj): bound and
         // forced at its position, then traced in the conjunction.
         assertTrue(ak.contains("let ok__1 = instance.seed_consumed(self.inputs, seed)\n        expect j__bool(ok__1)\n"), ak);
@@ -448,12 +448,14 @@ class AikenBackendEndToEndTest {
     @Test
     void anEnumWithVariantsNamedFalseAndTrue_isRefusedBeforeTheBuild() {
         // Review C17 built Choice { False { n: Int }, True } as the contract's enum, not a Bool. Since review R1 on #238 r4
-        // a types module may not declare a prelude name (False and True shadow Bool's constructors), as the dsl never writes
-        // one (AikenNames refuses them, JSC1400); the wire walk's kind-by-shape rule stays covered by AikenWireCheckTest
-        // (aContractEnumTitledFalseTrue_takesTheContractPath).
+        // a types module may not declare a prelude name (False and True shadow Bool's constructors). Since r28 (decision 3)
+        // the dsl writes such a variant False__ (AikenNames.own), and the processor derives the same name, so this
+        // hand-written binding, which keeps False, is refused first, before the build (D3a); the wire walk's kind-by-shape
+        // rule stays covered by AikenWireCheckTest (aContractEnumTitledFalseTrue_takesTheContractPath).
         Built b = build("chooser", false);
         assertFalse(b.result().success());
-        assertTrue(b.result().hasError("has a types module the dsl does not write: it declares the constructor False"), b.result().errors().toString());
+        assertTrue(b.result().hasError("gives the variant Chooser.False of Chooser.Choice Choice.False at tag 0, not Choice.False__ at tag 0"),
+                b.result().errors().toString());
     }
 
     @Test

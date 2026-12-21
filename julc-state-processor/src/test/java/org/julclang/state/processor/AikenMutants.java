@@ -112,7 +112,7 @@ final class AikenMutants {
      */
     static void assertSettlePaysNothing(AikenBackendEndToEndTest.Built b, String name) throws Exception {
         built(b, name);
-        String src = Files.readString(b.project().resolve("validators/" + name + ".ak"));
+        String src = Files.readString(AikenTestSupport.validatorFile(b.project(), name));
         int calls = 0;
         for (int at = src.indexOf("j__settle("); at >= 0; at = src.indexOf("j__settle(", at + 1)) {
             if (src.startsWith("fn ", at - 3)) continue;

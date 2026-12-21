@@ -89,7 +89,7 @@ class AikenPurposeGovernorsEvaluationTest {
         assertTrue(built.result().success(), built.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(built, "Rewarder", true);
         aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.RewarderValidator");
-        String ak = Files.readString(built.project().resolve("validators/rewarder.ak"));
+        String ak = Files.readString(AikenTestSupport.validatorFile(built.project(), "rewarder"));
         var v = java.util.regex.Pattern.compile("const output_verifier: ByteArray =\\s+#\"([0-9a-f]+)\"").matcher(ak);
         assertTrue(v.find());
         outputVerifier = HexFormat.of().parseHex(v.group(1));

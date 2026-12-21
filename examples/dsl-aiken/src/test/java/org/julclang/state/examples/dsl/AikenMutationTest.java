@@ -717,7 +717,7 @@ class AikenMutationTest {
     static List<Mutant> enumerate(List<String> contracts) {
         var out = new ArrayList<Mutant>();
         var validators = new LinkedHashMap<String, String>();
-        for (String c : contracts) validators.put(c, read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")));
+        for (String c : contracts) validators.put(c, read(PROJECT.resolve(AikenParityTest.validatorPath(c))));
 
         // Validator checks, named by their check identifiers: each arm's forced `let ok__N = <check>` becomes `= True`
         // (the check switched off where it is computed), in the order of the arm's emitted identifiers less its bindings,
@@ -726,7 +726,7 @@ class AikenMutationTest {
         // test, `if instance.is_instance_token(id)`, becomes `if True`.
         var generated = AikenCheckIds.generate(Path.of(AikenLegs.prop("joust.aiken.jsc")), Path.of(AikenLegs.prop("joust.aiken.emitted")));
         for (var e : validators.entrySet()) {
-            String c = e.getKey(), file = "validators/" + AikenParityTest.module(c) + ".ak";
+            String c = e.getKey(), file = AikenParityTest.validatorPath(c);
             var g = generated.get(c);
             assertNotNull(g, c + ": AikenCheckIds found no contract");
             assertEquals(e.getValue(), AikenLegs.TRACES ? g.traced() : g.source(), c + ": the regenerated validator is the kept one");
@@ -1233,10 +1233,10 @@ class AikenMutationTest {
         Path dir = Files.createTempDirectory("joust-aiken-mutant-").resolve("project");
         AikenParityTest.copyProject(PROJECT, dir);
         // Only the validators the mutant can change are built.
-        try (Stream<Path> s = Files.list(dir.resolve("validators"))) {
-            for (Path p : s.toList()) {
-                String name = p.getFileName().toString().replace(".ak", "");
-                if (m.contracts().stream().noneMatch(c -> AikenParityTest.module(c).equals(name))) Files.delete(p);
+        try (Stream<Path> s = Files.walk(dir.resolve("validators"))) {
+            for (Path p : s.filter(Files::isRegularFile).toList()) {
+                String rel = dir.relativize(p).toString().replace('\\', '/');
+                if (m.contracts().stream().noneMatch(c -> AikenParityTest.validatorPath(c).equals(rel))) Files.delete(p);
             }
         }
         for (var f : m.sources().entrySet()) Files.writeString(dir.resolve(f.getKey()), f.getValue());
@@ -1248,8 +1248,7 @@ class AikenMutationTest {
         Blueprint bp = Blueprint.parse(Files.readString(dir.resolve("plutus.json")));
         var out = new LinkedHashMap<String, String>();
         for (String c : m.contracts()) {
-            String mod = AikenParityTest.module(c);
-            out.put(c, ScriptHandOff.of(PKG + "." + c + "Validator", bp.validator(mod + "." + mod)).cborHex());
+            out.put(c, ScriptHandOff.of(PKG + "." + c + "Validator", bp.validator(AikenParityTest.title(c))).cborHex());
         }
         deleteTree(dir.getParent());
         return out;
@@ -1269,8 +1268,8 @@ class AikenMutationTest {
     static String unitTests(AikenCompiler cc, Map<String, String> sources, String file) throws IOException {
         Path dir = Files.createTempDirectory("joust-aiken-unit-").resolve("project");
         AikenParityTest.copyProject(PROJECT, dir);
-        try (Stream<Path> s = Files.list(dir.resolve("validators"))) {
-            for (Path p : s.toList()) Files.delete(p);
+        try (Stream<Path> s = Files.walk(dir.resolve("validators"))) {
+            for (Path p : s.filter(Files::isRegularFile).toList()) Files.delete(p);
         }
         for (var f : sources.entrySet()) Files.writeString(dir.resolve(f.getKey()), f.getValue());
         var args = new ArrayList<>(List.of("check", "--seed", "1"));

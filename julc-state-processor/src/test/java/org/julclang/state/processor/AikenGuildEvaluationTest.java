@@ -120,7 +120,7 @@ class AikenGuildEvaluationTest {
         assertTrue(built.result().success(), built.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(built, "Guild", true);
         aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.GuildValidator");
-        var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(Files.readString(built.project().resolve("validators/guild.ak")));
+        var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(Files.readString(AikenTestSupport.validatorFile(built.project(), "guild")));
         assertTrue(m.find());
         minAda = Long.parseLong(m.group(1));
         String java = AikenTestSupport.marked(AikenTestSupport.resource("aiken/guild/Guild.java.txt"), null);

@@ -72,7 +72,7 @@ class AikenKeysEvaluationTest {
         assertTrue(built.result().success(), built.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(built, "Keys", true);
         aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.KeysValidator");
-        String v = Files.readString(built.project().resolve("validators/keys.ak"));
+        String v = Files.readString(AikenTestSupport.validatorFile(built.project(), "keys"));
         var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(v);
         assertTrue(m.find());
         minAda = Long.parseLong(m.group(1));

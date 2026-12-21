@@ -226,6 +226,21 @@ final class AikenTestSupport {
         }
     }
 
+    /**
+     * The validator module {@code module} of an Aiken project: {@code validators/<package path>/<module>/script.ak}
+     * (r28, Binding.validatorModule: one module per contract's qualified path), exactly one.
+     */
+    static Path validatorFile(Path project, String module) {
+        try (var files = Files.walk(project.resolve("validators"))) {
+            var found = files.filter(f -> f.getFileName().toString().equals("script.ak") && f.getParent().getFileName().toString().equals(module))
+                    .toList();
+            if (found.size() != 1) throw new IllegalStateException("validators/**/" + module + "/script.ak in " + project + ": " + found);
+            return found.get(0);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     static void write(Path file, String text) {
         try {
             Files.createDirectories(file.getParent());

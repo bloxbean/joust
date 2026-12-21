@@ -92,7 +92,7 @@ final class Measurements {
             var defaultHash = new java.util.HashMap<String, byte[]>();
             long ts = 0, td = 0;
             for (String c : AikenParityTest.CONTRACTS) {
-                String name = AikenParityTest.module(c) + "." + AikenParityTest.module(c);
+                String name = AikenParityTest.title(c);
                 Blueprint.Validator d = built.get(AikenCompiler.TraceLevel.COMPACT).validator(name);
                 Blueprint.Validator q = built.get(AikenCompiler.TraceLevel.SILENT).validator(name);
                 if (!d.hash().equals(scriptHash(c))) {

@@ -67,7 +67,12 @@ class AikenProjectTest {
         assertThatThrownBy(() -> b.file("aiken.toml", "")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> b.file("build/packages/aiken-lang-stdlib/lib/aiken/math.ak", "")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> b.file("lib/../validators/x.ak", "")).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> b.file("validators/sub/x.ak", "")).isInstanceOf(IllegalArgumentException.class);
+        // r28: a validator module may be nested (validators/<package path>/<contract>/script.ak), in lowercase segments only.
+        b.file("validators/org/acme/counter/script.ak", "");
+        assertThatThrownBy(() -> b.file("validators/Sub/x.ak", "")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> b.file("validators/sub//x.ak", "")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> b.file("validators/sub/../x.ak", "")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> b.file("validators/9sub/x.ak", "")).isInstanceOf(IllegalArgumentException.class);
         b.file("lib/vault/types.ak", "");
         assertThatThrownBy(() -> b.file("lib/vault/types.ak", "")).hasMessageContaining("two files");
         assertThatThrownBy(() -> AikenProject.builder("Counter2")).hasMessageContaining("owner/project");

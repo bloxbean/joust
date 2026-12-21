@@ -103,6 +103,16 @@ class AikenParityTest {
         return contract.toLowerCase(java.util.Locale.ROOT);
     }
 
+    /** The blueprint title of a contract's validator: {@code <package path>/<module>/script.<module>} (r28, Binding.validatorModule). */
+    static String title(String contract) {
+        return PKG.replace('.', '/') + "/" + module(contract) + "/script." + module(contract);
+    }
+
+    /** The project path of a contract's validator module: {@code validators/<package path>/<module>/script.ak}. */
+    static String validatorPath(String contract) {
+        return "validators/" + PKG.replace('.', '/') + "/" + module(contract) + "/script.ak";
+    }
+
     // ------------------------------------------------------------------ I6
 
     @Test
@@ -289,7 +299,7 @@ class AikenParityTest {
             Class<?> holder = Class.forName(PKG + "." + c + "Validator");
             var script = ValidatorScripts.load(holder);
             String hash = HexFormat.of().formatHex(script.getScriptHash());
-            Blueprint.Validator v = bp.validator(module(c) + "." + module(c));
+            Blueprint.Validator v = bp.validator(title(c));
             assertEquals(v.hash(), hash, c + ": ValidatorScripts loads a script that is not the Aiken blueprint's");
             assertFalse(v.parameterized(), c + " has no @Params");
             assertNotEquals(HexFormat.of().formatHex(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder()
@@ -339,7 +349,7 @@ class AikenParityTest {
             copyProject(AikenLegs.keptProject(), dir);
             var built = new TreeMap<String, String>();
             for (String c : CONTRACTS) {
-                var r = AikenBuild.compile(cc, dir, module(c) + "." + module(c), PKG + "." + c + "Validator", level);
+                var r = AikenBuild.compile(cc, dir, title(c), PKG + "." + c + "Validator", level);
                 built.put(c, r.validator().hash());
             }
             hashes.add(built);

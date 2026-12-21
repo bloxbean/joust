@@ -314,8 +314,10 @@ class AikenBackendTest {
     }
 
     @Test
-    void aContractWithoutSpendArms_isJsc1400() throws Exception {
-        // Review C9: without a spend handler the state's type is not in the blueprint, so the wire check could not see it.
+    void aContractWithoutSpendArms_failsEverySpend() throws Exception {
+        // Review C9 refused it (without a spend handler the state's type is not in the blueprint, so the wire check could
+        // not see it). ADR-0026 r28 (M4b, item 7): its spend handler fails every spend, reading nothing, as JuLC's
+        // dispatch does without a SPEND entrypoint; its datum keeps the state's type (AikenActionlessContractTest).
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
         String java = AikenTestSupport.counter2(emitted);
         String viewOnly = java.replaceAll("(?s)    // Counter2.jsc:1[0-9]:3\n    @Action.*?\n    }\n", "")
@@ -323,9 +325,9 @@ class AikenBackendTest {
         ContractIR ir = AikenTestSupport.ir("t/aiken/Counter2.java", viewOnly);
         assertTrue(ir.spendTransitions().isEmpty(), viewOnly);
         var binding = AikenBindingReader.parse(Files.readAllBytes(emitted.resolve(AikenBindingReader.path("t.aiken.Counter2"))));
-        var e = assertThrows(AikenException.class, () -> AikenValidatorGenerator.generate(ir, binding, false));
-        assertEquals("JSC1400", e.code());
-        assertTrue(e.getMessage().contains("without actions or destroys"), e.getMessage());
+        String ak = AikenValidatorGenerator.generate(ir, binding, false).source();
+        assertTrue(ak.contains("  spend(\n    _datum: Option<State>,\n    _redeemer: Data,\n"), ak);
+        assertFalse(ak.contains("pub type Calls"), ak);
     }
 
     @Test

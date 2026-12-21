@@ -67,7 +67,7 @@ class AikenDeskEvaluationTest {
         assertTrue(built.result().success(), built.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(built, "Desk", true);
         aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.DeskValidator");
-        String v = Files.readString(built.project().resolve("validators/desk.ak"));
+        String v = Files.readString(AikenTestSupport.validatorFile(built.project(), "desk"));
         var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(v);
         assertTrue(m.find());
         minAda = Long.parseLong(m.group(1));

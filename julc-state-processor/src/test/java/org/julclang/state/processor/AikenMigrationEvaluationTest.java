@@ -194,7 +194,7 @@ class AikenMigrationEvaluationTest {
     }
 
     static long minAda(AikenBackendEndToEndTest.Built b, String name) throws Exception {
-        var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(Files.readString(b.project().resolve("validators/" + name + ".ak")));
+        var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(Files.readString(AikenTestSupport.validatorFile(b.project(), name)));
         return m.find() ? Long.parseLong(m.group(1)) : 2_000_000L;
     }
 
@@ -858,7 +858,7 @@ class AikenMigrationEvaluationTest {
     /** The output verifier the validator {@code validators/<name>.ak} names (its const). */
     static byte[] outputVerifier(AikenBackendEndToEndTest.Built b, String name) throws Exception {
         var m = java.util.regex.Pattern.compile("const output_verifier: ByteArray =\\s*#\"([0-9a-f]+)\"")
-                .matcher(Files.readString(b.project().resolve("validators/" + name + ".ak")));
+                .matcher(Files.readString(AikenTestSupport.validatorFile(b.project(), name)));
         assertTrue(m.find(), name + ": no output_verifier");
         return HexFormat.of().parseHex(m.group(1));
     }

@@ -187,18 +187,18 @@ class JscV2AikenGateTest {
     }
 
     /**
-     * F45 on ADR r26, AikenNames' path: a refusal AikenNames raises for a library's name (a library type with a name the
-     * generated Aiken keeps for itself, as for the contract's own types) is the library's: at the import of that library,
-     * with the type's position in the library file, never the library's line against Shop.jsc.
+     * r27 (the coordinator's decision on reserved type names): a library type with a name the generated Aiken keeps for
+     * itself builds, written with {@code __}, in the library's block. (Before, AikenNames refused it, and F45 placed that
+     * refusal at the library's import; no AikenNames refusal of a library's name is reachable any more.)
      */
     @Test
-    void aLibraryTypeWithAReservedName_isRefusedAtThatLibrarysImport_withItsOwnPosition() {
+    void aLibraryTypeWithAReservedName_buildsUnderItsRenamedName() {
         String id = Examples.DIR + "Shop.jsc";
-        var files = shopWithExtra("type Fuzzer = { n: Int }\n", "Fuzzer");
-        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(files.get(id), "Shop.jsc", id, JscModules.of(files), JavaLibraries.NONE));
-        String f = e.format("Shop.jsc");
-        assertTrue(f.startsWith("Shop.jsc:5:1: error[JSC1400]: the imported library extra.jsc cannot be built by the Aiken backend (extra.jsc:4:1:"
-                + " the type name 'Fuzzer' is not supported by the Aiken backend yet"), f);
+        var files = shopWithExtra("type Fuzzer = { n: Int }\n\nfn fuzz(n: Int): Fuzzer = Fuzzer { n: n }\n", "Fuzzer, fuzz");
+        assertNotNull(JscV2.lower(files.get(id), "Shop.jsc", id, JscModules.of(files)).java(), "JuLC builds it");
+        var a = JscV2.lowerAiken(files.get(id), "Shop.jsc", id, JscModules.of(files), JavaLibraries.NONE);
+        assertTrue(a.typesAk().contains("pub type Fuzzer__ {\n  n: Int,\n}"), a.typesAk());
+        assertTrue(a.transitionsAk().contains("Fuzzer__ { n") && !a.transitionsAk().contains("Fuzzer {"), a.transitionsAk());
     }
 
     /**
@@ -745,21 +745,30 @@ class JscV2AikenGateTest {
         assertTrue(e.format("J.jsc").startsWith("J.jsc:3:1: error[JSC1402]: the java: import of com.acme.L"), e.format("J.jsc"));
     }
 
+    /**
+     * r27: a type, enum or variant with a name the generated Aiken keeps for itself builds, as on JuLC, under that name with
+     * {@code __}; the binding pairs the Java name with it, and the processor's I1 check derives the same name
+     * (AikenBindingReader.ownTypeName). AikenReservedTypeNamesFourWayTest (toolchain) runs such a contract on every leg.
+     */
     @Test
-    void aReservedTypeNameIsRefused() {
+    void aReservedTypeName_buildsWithADoubleUnderscore() {
         String src = """
                 jsc 1
                 package t
                 type Redeemer = { n: Int }
+                enum Ordering { Less, Greater { by: Int } }
                 contract T {
-                  state { owner: Key, l: Redeemer }
-                  init() { return { owner: caller, l: Redeemer { n: 0 } } }
+                  state { owner: Key, l: Redeemer, o: Ordering }
+                  init() { return { owner: caller, l: Redeemer { n: 0 }, o: Less } }
                 }
                 """;
-        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "T.jsc"));
-        assertEquals("JSC1400", e.code);
-        assertTrue(e.getMessage().contains("the type name 'Redeemer'"), e.getMessage());
         assertNotNull(JscV2.lower(src, "T.jsc").java(), "JuLC builds it");
+        var a = JscV2.lowerAiken(src, "T.jsc");
+        assertTrue(a.typesAk().contains("pub type Redeemer__ {\n  n: Int,\n}"), a.typesAk());
+        assertTrue(a.typesAk().contains("pub type Ordering__ {\n  Less__\n  Greater__ { by: Int }"), a.typesAk());
+        assertTrue(a.typesAk().contains("l: Redeemer__,") && a.typesAk().contains("o: Ordering__,"), a.typesAk());
+        assertTrue(a.bindingJson().contains("\"Redeemer__\""), a.bindingJson());
+        for (String n : JscV2.aikenReservedTypes()) assertFalse(n.contains("_"), n);
     }
 
     /**

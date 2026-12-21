@@ -97,7 +97,7 @@ class AikenPurposesEvaluationTest {
         assertTrue(built.result().success(), built.result().errors().toString());
         AikenBackendEndToEndTest.assertCheckParity(built, "Staked", true);
         aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.StakedValidator");
-        String ak = Files.readString(built.project().resolve("validators/staked.ak"));
+        String ak = Files.readString(AikenTestSupport.validatorFile(built.project(), "staked"));
         var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(ak);
         assertTrue(m.find());
         minAda = Long.parseLong(m.group(1));
@@ -593,7 +593,7 @@ class AikenPurposesEvaluationTest {
     void withdraw_anAmountInsertCoinRefuses_failsUntraced_asJuLC() throws Exception {
         var variant = AikenDenyWarningsTest.build("staked", true, AikenPurposesEvaluationTest::noneBelowOne);
         assertTrue(variant.result().success(), variant.result().errors().toString());
-        assertTrue(Files.readString(variant.project().resolve("validators/staked.ak")).contains("let allocated_v__: Value = value.lovelace(r.amount)"));
+        assertTrue(Files.readString(AikenTestSupport.validatorFile(variant.project(), "staked")).contains("let allocated_v__: Value = value.lovelace(r.amount)"));
         var a = AikenEvaluationOrderTest.loadAiken(variant.result().out(), "t.aiken.StakedValidator");
         var j = AikenDenyWarningsTest.julcOf("staked", AikenPurposesEvaluationTest::noneBelowOne);
         BigInteger big = BigInteger.ONE.shiftLeft(127);

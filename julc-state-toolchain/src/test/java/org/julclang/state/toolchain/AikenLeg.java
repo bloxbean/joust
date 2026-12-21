@@ -1029,6 +1029,17 @@ final class AikenLeg {
                 ValidatorTest.evaluate(aiken.program(), ScriptContexts.retarget(julcContext, f.harness.policy(), aiken.policy()))};
     }
 
+    /**
+     * {@link #both(FourWay, PlutusData)} on {@code julcContext} edited by {@code after} on both sides, the Aiken one after its
+     * retargeting (r28: a malformed datum argument, which {@link ScriptContexts#retarget} refuses to read).
+     */
+    static EvalResult[] both(FourWay f, PlutusData julcContext, java.util.function.UnaryOperator<PlutusData> after) {
+        Script aiken = ATTACHED.get(f);
+        if (aiken == null) throw new IllegalStateException(f.name + ": no Aiken leg attached");
+        return new EvalResult[]{ValidatorTest.evaluate(f.harness.program(), after.apply(julcContext)),
+                ValidatorTest.evaluate(aiken.program(), after.apply(ScriptContexts.retarget(julcContext, f.harness.policy(), aiken.policy())))};
+    }
+
     private static void observe(FourWay f, String cborHex, String contract, String program) {
         boolean illTyped = program != null;
         Script aiken = script(f.spec, f.params == null ? null : f.java(f.params), cborHex);
@@ -2293,10 +2304,10 @@ final class AikenLeg {
             }
             var modules = new java.util.HashMap<String, String>();
             for (String c : contracts) modules.put(snake(c), c);
-            try (var s = Files.list(dir.resolve("validators"))) {
-                for (Path v : s.toList()) {
-                    String n = v.getFileName().toString();
-                    if (!modules.containsKey(n.substring(0, n.length() - ".ak".length()))) Files.delete(v);
+            // r28: each validator is validators/<package path>/<module>/script.ak (Binding.validatorModule).
+            try (var s = Files.walk(dir.resolve("validators"))) {
+                for (Path v : s.filter(Files::isRegularFile).toList()) {
+                    if (!modules.containsKey(v.getParent().getFileName().toString())) Files.delete(v);
                 }
             }
             if (find != null) {
@@ -2311,7 +2322,9 @@ final class AikenLeg {
             var blueprint = org.julclang.state.aiken.Blueprint.parse(Files.readString(dir.resolve("plutus.json")));
             var out = new java.util.HashMap<String, String>();
             for (var v : blueprint.validators().entrySet()) {
-                String module = v.getKey().substring(0, v.getKey().indexOf('.'));
+                String path = v.getKey().substring(0, v.getKey().indexOf('.'));   // <package path>/<module>/script
+                String module = path.endsWith("/script") ? path.substring(path.lastIndexOf('/', path.length() - "/script".length() - 1) + 1,
+                        path.length() - "/script".length()) : path;
                 String c = modules.get(module);
                 if (c != null) out.put(c, cborBytes(v.getValue().compiledCode()));
             }
