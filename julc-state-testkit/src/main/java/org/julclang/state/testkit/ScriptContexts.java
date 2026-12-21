@@ -21,9 +21,10 @@ import java.util.List;
  *       (the redeemer map's keys, the script info). Redeemers, datums and every other byte string stay as they are, even
  *       when they hold the same bytes. Two cases are refused rather than guessed (IllegalArgumentException): a map that
  *       already has {@code to} beside {@code from} (a value, the mint, the withdrawals, the redeemers: the ledger would
- *       hold one entry), and {@code from} in a certificate, a vote or a proposal, in their purposes or in the script
- *       info. Certifying, voting and proposing purposes are not retargeted yet: M1's contracts have none (ADR-0026 M3
- *       brings them).</li>
+ *       hold one entry). ADR-0026 M3c: certifying, voting and proposing
+ *       purposes and the transaction's certificates, voters and proposal procedures are retargeted at their script
+ *       credential and guardrail positions; a key credential with the same bytes, or a new constitution's script, is not
+ *       the script's hash in its ledger role and stays.</li>
  *   <li>{@link #ledgerOrdered}: every value in ledger order, policies ascending (lovelace's empty policy first) and each
  *       policy's token names ascending, as the ledger holds a value.</li>
  * </ul>
@@ -60,12 +61,13 @@ public final class ScriptContexts {
         f.set(4, value(f.get(4), from, to));                  // mint
         f.set(6, keys(f.get(6), k -> credential(k, from, to), from, to, "the withdrawals"));   // withdrawals
         f.set(9, keys(f.get(9), k -> purpose(k, from, to), from, to, "the redeemers"));      // redeemers
-        // Not retargeted (M3): certificates (5), votes (12) and proposal procedures (13) must not name the script. (V3
-        // TxInfo: 10 is the datum map and 11 the transaction id, user data that may hold the same bytes.)
-        for (int i : new int[]{5, 12, 13}) {
-            if (i < f.size() && mentions(f.get(i), from)) {
-                throw new IllegalArgumentException("not retargeted: TxInfo field " + i + " (certificates, votes or proposals) names the script");
-            }
+        // ADR-0026 M3c: certificates (5), votes (12: the voters) and proposal procedures (13), at their typed script-credential
+        // and guardrail positions. A key credential, a pool's key hash or a governance action id that holds the same bytes is
+        // not a script hash and stays, as user data does (V3 TxInfo: 10 is the datum map and 11 the transaction id).
+        if (f.size() > 13) {
+            f.set(5, map(f.get(5), c -> cert(c, from, to)));
+            f.set(12, renamedKeys(f.get(12), v -> voter(v, from, to), "the votes"));
+            f.set(13, map(f.get(13), x -> proposal(x, from, to)));
         }
         return new ConstrData(0, f);
     }
@@ -97,26 +99,89 @@ public final class ScriptContexts {
         return c.tag() == 1 ? new ConstrData(1, List.of(hash(c.fields().get(0), from, to))) : c;
     }
 
-    /** A script purpose (the redeemer map's keys): minting (0) a policy, rewarding (2) a credential. */
+    /**
+     * A script purpose (the redeemer map's keys): minting (0) a policy, rewarding (2) a credential; M3c: certifying (3) a
+     * certificate, voting (4) as a voter, proposing (5) a proposal procedure (the index stays).
+     */
     private static PlutusData purpose(PlutusData d, byte[] from, byte[] to) {
         ConstrData p = (ConstrData) d;
         return switch (p.tag()) {
             case 0 -> new ConstrData(0, List.of(hash(p.fields().get(0), from, to)));
             case 2 -> new ConstrData(2, List.of(credential(p.fields().get(0), from, to)));
             case 1 -> p;   // spending names an input
-            default -> unsupported(p, from, "a certifying, voting or proposing purpose");
+            case 3 -> new ConstrData(3, List.of(p.fields().get(0), cert(p.fields().get(1), from, to)));
+            case 4 -> new ConstrData(4, List.of(voter(p.fields().get(0), from, to)));
+            case 5 -> new ConstrData(5, List.of(p.fields().get(0), proposal(p.fields().get(1), from, to)));
+            default -> unsupported(p, from, "a purpose of another kind");
         };
     }
 
-    /** The script info: minting (0) a policy, rewarding (2) a credential; spending names an input, not a hash. */
+    /** The script info: as a purpose ({@link #purpose}), but spending (1) also carries the datum, which stays. */
     private static PlutusData scriptInfo(PlutusData d, byte[] from, byte[] to) {
         ConstrData p = (ConstrData) d;
-        return switch (p.tag()) {
-            case 0 -> new ConstrData(0, List.of(hash(p.fields().get(0), from, to)));
-            case 2 -> new ConstrData(2, List.of(credential(p.fields().get(0), from, to)));
-            case 1 -> p;
-            default -> unsupported(p, from, "a certifying, voting or proposing script info");
+        return p.tag() == 1 ? p : purpose(p, from, to);
+    }
+
+    /**
+     * A certificate (V3 TxCert): the staking credential of a (de)registration or delegation (0-3), the DRep credential of
+     * a DRep's certificates (4-6), both committee credentials (9, 10), and a delegatee's DRep (2, 3). Pool certificates
+     * (7, 8) name key hashes.
+     */
+    private static PlutusData cert(PlutusData d, byte[] from, byte[] to) {
+        ConstrData c = (ConstrData) d;
+        var f = new ArrayList<>(c.fields());
+        switch (c.tag()) {
+            case 0, 1, 4, 5, 6, 10 -> f.set(0, credential(f.get(0), from, to));
+            case 2, 3 -> {
+                f.set(0, credential(f.get(0), from, to));
+                f.set(1, delegatee(f.get(1), from, to));
+            }
+            case 9 -> {
+                f.set(0, credential(f.get(0), from, to));
+                f.set(1, credential(f.get(1), from, to));
+            }
+            default -> { }
+        }
+        return new ConstrData(c.tag(), f);
+    }
+
+    /** A delegatee: stake (0) to a pool, vote (1) to a DRep, both (2). */
+    private static PlutusData delegatee(PlutusData d, byte[] from, byte[] to) {
+        ConstrData c = (ConstrData) d;
+        return switch (c.tag()) {
+            case 1 -> new ConstrData(1, List.of(drep(c.fields().get(0), from, to)));
+            case 2 -> new ConstrData(2, List.of(c.fields().get(0), drep(c.fields().get(1), from, to)));
+            default -> c;
         };
+    }
+
+    /** A DRep: a credential (0), or always abstain (1) or no confidence (2). */
+    private static PlutusData drep(PlutusData d, byte[] from, byte[] to) {
+        ConstrData c = (ConstrData) d;
+        return c.tag() == 0 ? new ConstrData(0, List.of(credential(c.fields().get(0), from, to))) : c;
+    }
+
+    /** A voter: a committee member (0) or a DRep (1) by credential; a stake pool (2) by key hash. */
+    private static PlutusData voter(PlutusData d, byte[] from, byte[] to) {
+        ConstrData c = (ConstrData) d;
+        return c.tag() == 0 || c.tag() == 1 ? new ConstrData(c.tag(), List.of(credential(c.fields().get(0), from, to))) : c;
+    }
+
+    /**
+     * A proposal procedure (deposit, return credential, governance action): the return credential, and the action's
+     * guardrail script hash (a parameter change, 0, or a treasury withdrawal, 2, whose withdrawal credentials too).
+     */
+    private static PlutusData proposal(PlutusData d, byte[] from, byte[] to) {
+        ConstrData p = constr(d, 0, 3, "ProposalProcedure");
+        ConstrData a = (ConstrData) p.fields().get(2);
+        var af = new ArrayList<>(a.fields());
+        if (a.tag() == 0) af.set(2, maybe(af.get(2), h -> hash(h, from, to)));
+        if (a.tag() == 2) {
+            af.set(0, renamedKeys(af.get(0), k -> credential(k, from, to), "a treasury withdrawal"));
+            af.set(1, maybe(af.get(1), h -> hash(h, from, to)));
+        }
+        // A new constitution's script (5) is the next guardrail, not the proposing script: user data, as a datum is.
+        return new ConstrData(0, List.of(p.fields().get(0), credential(p.fields().get(1), from, to), new ConstrData(a.tag(), af)));
     }
 
     private static PlutusData unsupported(ConstrData p, byte[] from, String what) {
@@ -200,6 +265,26 @@ public final class ScriptContexts {
             if (!seen.add(java.util.HexFormat.of().formatHex(org.julclang.core.cbor.PlutusDataCborEncoder.encode(p.key())))) {
                 throw new IllegalArgumentException("not retargeted: " + what + " would hold " + p.key() + " twice");
             }
+        }
+        return new MapData(entries);
+    }
+
+    /**
+     * A map with its keys renamed by {@code f}: refused when a renamed key equals a key that was not renamed (the map would
+     * hold it twice where the original held two keys); keys the map already repeats are carried as they are.
+     */
+    private static PlutusData renamedKeys(PlutusData d, java.util.function.UnaryOperator<PlutusData> f, String what) {
+        var entries = new ArrayList<Pair>();
+        var unchanged = new java.util.HashSet<String>();
+        var renamed = new java.util.HashSet<String>();
+        for (Pair p : ((MapData) d).entries()) {
+            PlutusData k = f.apply(p.key());
+            String enc = java.util.HexFormat.of().formatHex(org.julclang.core.cbor.PlutusDataCborEncoder.encode(k));
+            (k.equals(p.key()) ? unchanged : renamed).add(enc);
+            entries.add(new Pair(k, p.value()));
+        }
+        for (String r : renamed) {
+            if (unchanged.contains(r)) throw new IllegalArgumentException("not retargeted: " + what + " would hold a renamed key twice");
         }
         return new MapData(entries);
     }

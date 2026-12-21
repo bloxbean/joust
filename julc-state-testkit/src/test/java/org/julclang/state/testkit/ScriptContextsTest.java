@@ -72,9 +72,12 @@ class ScriptContextsTest {
         assertEquals(ctx, ScriptContexts.retarget(moved, B, A), "retargeting back gives the context");
     }
 
-    /** #234 review C15, C16: what retargeting cannot do faithfully is refused, never produced. */
+    /**
+     * #234 review C15, C16: what retargeting cannot do faithfully is refused, never produced. ADR-0026 M3c: a certifying
+     * script info and the TxInfo's certificate naming the script are retargeted (they were refused before M3).
+     */
     @Test
-    void retarget_refusesACollision_andThePurposesItDoesNotRetarget() {
+    void retarget_refusesACollision_andRetargetsCertificates() {
         PlutusData userData = PlutusData.constr(0, PlutusData.integer(0));
         // A mint (and an output) holding both policies: renamed, the ledger would hold one entry.
         PlutusData both = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(userData).output(out(A, value(A, B), userData))
@@ -91,12 +94,30 @@ class ScriptContextsTest {
         PlutusData cert = PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(A)));
         PlutusData certifying = new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1),
                 PlutusData.constr(3, PlutusData.integer(0), cert)));
-        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(certifying, A, B));
+        PlutusData certifyingB = ScriptContexts.retarget(certifying, A, B);
+        assertEquals(0, count(certifyingB, A), "the script info's certificate names B");
+        assertEquals(certifying, ScriptContexts.retarget(certifyingB, B, A));
         var info = (PlutusData.ConstrData) sc.fields().get(0);
         var f = new java.util.ArrayList<>(info.fields());
-        f.set(5, new PlutusData.ListData(List.of(cert)));
+        // A delegation (2) of the script's stake credential to a pool, and a registration with deposit (0) of it.
+        PlutusData deleg = PlutusData.constr(2, PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.constr(0, PlutusData.bytes(OTHER)));
+        f.set(5, new PlutusData.ListData(List.of(cert, deleg)));
         PlutusData withCert = new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
-        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withCert, A, B));
+        PlutusData withCertB = ScriptContexts.retarget(withCert, A, B);
+        assertEquals(0, count(withCertB, A));
+        assertEquals(1, count(withCertB, OTHER), "the pool's key hash stays");
+        // A DRep registration (4) of the script, and a vote delegation (2: stake and vote) to the script as DRep.
+        PlutusData drepReg = PlutusData.constr(4, PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.integer(500_000_000L));
+        PlutusData voteDeleg = PlutusData.constr(2, PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(2, PlutusData.bytes(OTHER), PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(A)))));
+        f.set(5, new PlutusData.ListData(List.of(drepReg, voteDeleg)));
+        PlutusData dreps = new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
+        assertEquals(0, count(ScriptContexts.retarget(dreps, A, B), A));
+        // A key credential (0) holding the script's bytes is not a script hash: it stays.
+        f.set(5, new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(A)), PlutusData.constr(1)))));
+        PlutusData keyCred = new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
+        var keyCredInfo = (PlutusData.ConstrData) ((PlutusData.ConstrData) ScriptContexts.retarget(keyCred, A, B)).fields().get(0);
+        assertEquals(f.get(5), keyCredInfo.fields().get(5));
         // A certificate of another script is carried unchanged.
         f.set(5, new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(OTHER))))));
         PlutusData otherCert = new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
@@ -113,19 +134,53 @@ class ScriptContextsTest {
         return new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
     }
 
-    /** #234 review C19: V3 TxInfo's votes (12) and proposals (13) naming the script are refused; datums (10) are user data. */
+    /**
+     * #234 review C19, ADR-0026 M3c: V3 TxInfo's voters (12) and proposal procedures (13) naming the script are retargeted
+     * at their typed positions (the voter's credential; the return credential and a guardrail script hash); a new
+     * constitution's script and datums (10) are user data.
+     */
     @Test
-    void retarget_refusesVotesAndProposalsNamingTheScript_butKeepsADatumWithTheSameBytes() {
+    void retarget_votesAndProposals_atTypedPositions_butKeepsADatumWithTheSameBytes() {
         // votes: Map Voter (Map GovernanceActionId Vote); a DRep voter (1) with a script credential (1).
         PlutusData voter = PlutusData.constr(1, PlutusData.constr(1, PlutusData.bytes(A)));
         PlutusData actionId = PlutusData.constr(0, PlutusData.bytes(new byte[32]), PlutusData.integer(0));
         PlutusData votes = new PlutusData.MapData(List.of(new PlutusData.Pair(voter,
                 new PlutusData.MapData(List.of(new PlutusData.Pair(actionId, PlutusData.constr(1)))))));
-        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withInfoField(12, votes), A, B));
-        // proposal procedures: [ProposalProcedure deposit returnCredential action], the return credential a script.
+        PlutusData votesB = ScriptContexts.retarget(withInfoField(12, votes), A, B);
+        assertEquals(0, count(votesB, A));
+        assertEquals(withInfoField(12, votes), ScriptContexts.retarget(votesB, B, A));
+        // Both voters at once: renamed, the map would hold B twice.
+        PlutusData both = new PlutusData.MapData(List.of(new PlutusData.Pair(voter, new PlutusData.MapData(List.of())),
+                new PlutusData.Pair(PlutusData.constr(1, PlutusData.constr(1, PlutusData.bytes(B))), new PlutusData.MapData(List.of()))));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withInfoField(12, both), A, B));
+        // proposal procedures: [ProposalProcedure deposit returnCredential action], the return credential a script; a
+        // treasury withdrawal (2) whose guardrail is the script.
         PlutusData proposal = PlutusData.constr(0, PlutusData.integer(100_000_000_000L), PlutusData.constr(1, PlutusData.bytes(A)),
                 PlutusData.constr(6));
-        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withInfoField(13, new PlutusData.ListData(List.of(proposal))), A, B));
+        PlutusData treasury = PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(2, new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(0, PlutusData.bytes(OTHER)), PlutusData.integer(5)))),
+                        PlutusData.constr(0, PlutusData.bytes(A))));
+        PlutusData proposals = withInfoField(13, new PlutusData.ListData(List.of(proposal, treasury)));
+        PlutusData proposalsB = ScriptContexts.retarget(proposals, A, B);
+        assertEquals(0, count(proposalsB, A));
+        assertEquals(count(proposals, A), count(proposalsB, B), "the return credential, the guardrail and the minting purposes");
+        assertEquals(proposals, ScriptContexts.retarget(proposalsB, B, A));
+        // A treasury withdrawal that already repeats a key is carried as it is (only a renamed key meeting an unrenamed one
+        // is refused).
+        PlutusData repeated = PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(2, new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(0, PlutusData.bytes(OTHER)), PlutusData.integer(5)),
+                        new PlutusData.Pair(PlutusData.constr(0, PlutusData.bytes(OTHER)), PlutusData.integer(6)))), PlutusData.constr(0, PlutusData.bytes(A))));
+        assertEquals(0, count(ScriptContexts.retarget(withInfoField(13, new PlutusData.ListData(List.of(repeated))), A, B), A));
+        PlutusData meets = PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(2, new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.integer(5)),
+                        new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(B)), PlutusData.integer(6)))), PlutusData.constr(1)));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withInfoField(13, new PlutusData.ListData(List.of(meets))), A, B));
+        // A new constitution (5) naming the script: the next guardrail, not the proposing script's ledger role; it stays.
+        PlutusData constitution = PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(5, PlutusData.constr(1), PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(A)))));
+        PlutusData constitutions = new PlutusData.ListData(List.of(constitution));
+        var cInfo = (PlutusData.ConstrData) ((PlutusData.ConstrData) ScriptContexts.retarget(withInfoField(13, constitutions), A, B)).fields().get(0);
+        assertEquals(constitutions, cInfo.fields().get(13));
         // A datum holding A's bytes (field 10, the datum map) is user data: carried unchanged.
         PlutusData datums = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[32]), PlutusData.bytes(A))));
         PlutusData moved = ScriptContexts.retarget(withInfoField(10, datums), A, B);

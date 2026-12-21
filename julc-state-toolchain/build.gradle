@@ -113,6 +113,8 @@ tasks.named('test') {
     filter {
         excludeTestsMatching 'org.julclang.state.toolchain.AikenLegFourWayTest'
         excludeTestsMatching 'org.julclang.state.toolchain.AikenToolchainParityTest'
+        excludeTestsMatching 'org.julclang.state.toolchain.AikenLegM3FourWayTest'      // aikenLegM3Test's (ADR-0026 M3c)
+        excludeTestsMatching 'org.julclang.state.toolchain.AikenToolchainM3ParityTest'
     }
     fourWayInputs(it)
     dependsOn ':examples:counter:classes', ':examples:bank:classes', ':examples:vault:classes', ':examples:escrow:classes',
@@ -159,6 +161,45 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
     }
 }
 tasks.named('check') { dependsOn aikenLegTest }
+
+// ADR-0026 M3c: the four-way tests of the M3 contracts with the Aiken leg on (AikenLegM3FourWayTest: verdicts, and the
+// refusals' keys in both builds), the size table, and the toolchain's two phases against the Gradle path for the M3
+// contracts (AikenToolchainM3ParityTest): examples:dsl-aiken-m3's validators, read from its classes by path. Part of check.
+// -Pjoust.traces builds examples/dsl and examples:dsl-aiken-m3 traced, and the keys compared are then the checks' names too.
+def aikenM3Classes = project(':examples:dsl-aiken-m3').layout.buildDirectory.dir('classes/java/main')
+def aikenLegM3Test = tasks.register('aikenLegM3Test', Test) {
+    group = 'verification'
+    description = 'Runs the M3 contracts\' four-way tests with the Aiken validator as a further leg (ADR-0026 M3c)'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    filter {
+        includeTestsMatching 'org.julclang.state.toolchain.AikenLegM3FourWayTest'
+        includeTestsMatching 'org.julclang.state.toolchain.AikenToolchainM3ParityTest'
+    }
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+    maxHeapSize = '2g'
+    systemProperty 'joust.mapStore', 'memory'
+    systemProperty 'joust.aiken.leg.m3classes', aikenM3Classes.get().asFile.absolutePath
+    if (project.hasProperty('joust.aiken.leg.dump')) systemProperty 'joust.aiken.leg.dump', project.property('joust.aiken.leg.dump').toString()
+    inputs.dir(aikenM3Classes).withPropertyName('aikenM3Classes').withPathSensitivity(PathSensitivity.RELATIVE)
+    fourWayInputs(it)
+    dependsOn ':examples:dsl-aiken-m3:classes'
+    dependsOn tasks.named('test').get().dependsOn
+    testLogging { showStandardStreams = true; events 'passed', 'failed', 'skipped' }
+    def records = new File(aikenM3Classes.get().asFile, 'META-INF/joust/onchain')
+    def required = joustAikenRequired
+    def traced = (project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false').toString()
+    systemProperty 'joust.aiken.traces', traced
+    systemProperty 'joust.aiken.leg.traces', traced
+    onlyIf('examples:dsl-aiken-m3 built its Aiken validators') {
+        if (!records.isDirectory() && required) {
+            throw new GradleException("aikenLegM3Test: examples:dsl-aiken-m3 built no Aiken validators ($records), and -Pjoust.aiken.required is set")
+        }
+        records.isDirectory()
+    }
+}
+tasks.named('check') { dependsOn aikenLegM3Test }
 
 tasks.register('i1Dump', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath

@@ -44,6 +44,22 @@ final class AikenLeg {
     /** The M1 contracts examples:dsl-aiken builds. */
     static final Set<String> M1 = Set.of("Counter2", "Pledges", "Vectors", "Vault", "Escrow", "Oracle", "Guards", "Branches");
     static final String CLASSES = System.getProperty("joust.aiken.leg.classes");
+    /** ADR-0026 M3c: the M3 contracts (ADR-0026 §8) examples:dsl-aiken-m3 builds, and its classes ({@code aikenLegM3Test}). */
+    static final Set<String> M3 = Set.of("Bank", "Market", "Twin", "Jar", "Pool", "Registry", "Ferry", "Vouch", "Keys", "Members",
+            "CounterV1", "Guardrail", "OwnedIntents", "TallyV1", "TallyV2", "CounterV2", "Mix", "Mixed", "RelayV1", "RelayV2", "TwinReader",
+            "Desk", "StakedCounterV1", "StakedCounterV2", "StakedDesk", "StakedQueue", "StakedVault", "Steward", "Guild", "Studio");
+    static final String M3_CLASSES = System.getProperty("joust.aiken.leg.m3classes");
+    /**
+     * M3c: the trace comparison of the M3 legs (ADR-0026 I8, r22), in both builds: on every context both validators
+     * refuse, the Aiken validator's last trace (its refusal's key or check name, {@link #traceClass}) is JuLC's, and when
+     * JuLC traces nothing Aiken traces nothing. Per contract: refusals compared, of which the whole trace lists are equal.
+     */
+    static final Map<String, int[]> M3_TRACED = new ConcurrentHashMap<>();
+    /**
+     * M3c, ADR-0026 D7: per contract and arm (purpose and redeemer constructor), the largest budget of a context both
+     * validators accept: {JuLC CPU, Aiken CPU, JuLC mem, Aiken mem}, each the own script's evaluation of the same context.
+     */
+    static final Map<String, long[]> M3_BUDGETS = new ConcurrentHashMap<>();
 
     /** Per contract: evaluations, Aiken accepted, Aiken refused. */
     static final Map<String, int[]> TALLY = new ConcurrentHashMap<>();
@@ -71,7 +87,12 @@ final class AikenLeg {
 
     /** The description of {@code contract}'s Aiken build (its arm inventory), beside its script in dsl-aiken's classes. */
     static Path descriptionFile(String contract) {
-        return Path.of(CLASSES).resolve("META-INF/joust/org.julclang.state.examples.dsl." + contract + ".json");
+        return classesOf(contract).resolve("META-INF/joust/org.julclang.state.examples.dsl." + contract + ".json");
+    }
+
+    /** The classes that hold {@code contract}'s Aiken build: examples:dsl-aiken's (M1), examples:dsl-aiken-m3's (M3c). */
+    static Path classesOf(String contract) {
+        return Path.of(M1.contains(contract) || M3_CLASSES == null ? CLASSES : M3_CLASSES);
     }
 
     /** The arm of a context: contract, purpose (the key's first word) and the redeemer's constructor. */
@@ -133,14 +154,23 @@ final class AikenLeg {
         return CLASSES != null && !CLASSES.isBlank();
     }
 
-    /** The contract's Aiken script ({@code .plutus.json} beside its holder in dsl-aiken's classes), or null without one. */
-    static Path scriptFile(String contract) {
-        return Path.of(CLASSES).resolve("META-INF/plutus/org/julclang/state/examples/dsl/" + contract + "Validator.plutus.json");
+    /** M3c: whether the M3 legs are on ({@code aikenLegM3Test}: examples:dsl-aiken-m3's classes). */
+    static boolean onM3() {
+        return M3_CLASSES != null && !M3_CLASSES.isBlank();
     }
 
-    /** Attaches the leg to {@code f}'s validator harness, when it is on and {@code f} is an M1 contract of examples/dsl. */
+    /** The contract's Aiken script ({@code .plutus.json} beside its holder in dsl-aiken's classes), or null without one. */
+    static Path scriptFile(String contract) {
+        return classesOf(contract).resolve("META-INF/plutus/org/julclang/state/examples/dsl/" + contract + "Validator.plutus.json");
+    }
+
+    /**
+     * Attaches the leg to {@code f}'s validator harness, when it is on and {@code f} is an M1 contract of examples/dsl, or
+     * (M3c) when the M3 legs are on and {@code f} is an M3 contract.
+     */
     static void attach(FourWay f) {
-        if (!on() || !FourWay.PKG.equals(f.pkg) || !M1.contains(f.name)) return;
+        boolean m3 = onM3() && FourWay.PKG.equals(f.pkg) && M3.contains(f.name);
+        if (!m3 && (!on() || !FourWay.PKG.equals(f.pkg) || !M1.contains(f.name))) return;
         if (!Files.exists(scriptFile(f.name))) {
             throw new IllegalStateException("ADR-0026 Aiken leg: no Aiken script for " + f.name + " at " + scriptFile(f.name)
                     + " (examples:dsl-aiken was not built)");
@@ -151,7 +181,221 @@ final class AikenLeg {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        observe(f, cborHex, f.name, null);
+        if (m3) observeM3(f, cborHex);
+        else observe(f, cborHex, f.name, null);
+    }
+
+    /**
+     * M3c: an M3 contract's Aiken leg. As {@link #observe} (the same context, values in ledger order, the script's own hash
+     * retargeted, verdicts equal), and on a refusal by both the trace comparison ({@link #M3_TRACED}); on an acceptance by
+     * both, the budgets ({@link #M3_BUDGETS}). Rule 8's raw edits and the mutation runs over M3 are not run here: they
+     * join examples:dsl-aiken's harness after #245 (ADR-0026 M3, deferred).
+     */
+    private static void observeM3(FourWay f, String cborHex) {
+        String contract = f.name;
+        Script aiken = M3_TRACES ? evaluationOnly(f.spec, f.params == null ? null : f.java(f.params), cborHex)
+                : script(f.spec, f.params == null ? null : f.java(f.params), cborHex);
+        byte[] julcPolicy = f.harness.policy();
+        if (Arrays.equals(julcPolicy, aiken.policy())) {
+            throw new IllegalStateException(f.name + ": the Aiken and the JuLC script have the same hash: the leg is not the Aiken build");
+        }
+        f.harness.observer((key, context, result) -> {
+            PlutusData julcContext = ScriptContexts.ledgerOrdered(context);
+            boolean ordered = julcContext.equals(context);
+            EvalResult j = ordered ? result : ValidatorTest.evaluate(f.harness.program(), julcContext);
+            EvalResult a = ValidatorTest.evaluate(aiken.program(), forOther(julcContext, julcPolicy, aiken.policy()));
+            int[] t = TALLY.computeIfAbsent(contract, k -> new int[4]);
+            synchronized (t) {
+                t[0]++;
+                t[a.isSuccess() ? 1 : 2]++;
+                if (!ordered) t[3]++;
+            }
+            String problem = null;
+            if (!ordered && j.isSuccess() != result.isSuccess()) {
+                problem = contract + " " + key + ": the vector's transaction is not in ledger order, and in ledger order the JuLC validator "
+                        + (j.isSuccess() ? "accepts" : "refuses") + " it";
+            } else if (a.isSuccess() != j.isSuccess()) {
+                problem = contract + " " + key + ": the Aiken validator " + (a.isSuccess() ? "ACCEPTS" : "refuses")
+                        + " what the JuLC validator " + (j.isSuccess() ? "accepts" : "refuses") + " (Aiken traces " + a.traces()
+                        + ", JuLC traces " + j.traces() + ")";
+                if (DUMP != null) dump(contract, key, julcContext, julcPolicy, aiken.policy());
+            } else if (!a.isSuccess()) {
+                String at = lastTrace(a), jt = lastTrace(j);
+                if ((at == null) != (jt == null)) {
+                    problem = contract + " " + key + ": a one-sided refusal trace (Aiken " + a.traces() + ", JuLC " + j.traces() + ")";
+                } else if (at != null && !traceClass(at).equals(traceClass(jt))) {
+                    problem = contract + " " + key + ": both refuse, with different keys: Aiken traces \"" + at + "\", JuLC \"" + jt
+                            + "\" (Aiken " + a.traces() + ", JuLC " + j.traces() + ")";
+                } else {
+                    int[] c = M3_TRACED.computeIfAbsent(contract, k -> new int[3]);
+                    synchronized (c) {
+                        c[0]++;
+                        if (java.util.Objects.equals(a.traces(), j.traces())) c[1]++;
+                        if (at == null) c[2]++;
+                    }
+                }
+            } else {
+                String arm = arm(contract, key, julcContext);
+                var ju = consumed(j);
+                var au = consumed(a);
+                M3_BUDGETS.merge(arm, new long[]{ju.cpuSteps(), au.cpuSteps(), ju.memoryUnits(), au.memoryUnits()},
+                        (x, y) -> x[0] >= y[0] ? x : y);
+            }
+            if (problem != null) {
+                MISMATCHES.add(problem);
+                throw new AssertionError("ADR-0026 verdict and trace equality (four-way Aiken leg, M3): " + problem);
+            }
+        });
+    }
+
+    /**
+     * M3c: {@code julcContext} (a context built for the script {@code from}) as JOUST's runtime would build the same
+     * transaction for the script {@code to}: {@link ScriptContexts#retarget}'s ledger positions, and the redeemer values the
+     * runtime derives from the script's hash, in every redeemer (the redeemer map's values and the script's own):
+     * <ul>
+     *   <li>the claims a purpose without an own input makes in the OutputVerifier's registry (a withdraw handler's sends,
+     *   ADR-0010 with ADR-0007 D5) name it by {@code reward_ref(h)} = {@code TxOutRef(blake2b_256(h), -1)} (an output
+     *   index of -1 is no output's);</li>
+     *   <li>a governor's {@code Approvals} (ADR-0009, an {@code authorized} modifier): an approval of the contract's policy
+     *   names {@code from}, and for a purpose handler its target is {@code blake2b_224} of the purpose's script info (the
+     *   redeemer map's purposes and the context's own script info), which holds the script's hash: both are renamed (a
+     *   target that is no own purpose's hash, such as a thread token, stays).</li>
+     * </ul>
+     * Nothing else in a redeemer or a datum is touched. (#245's ScriptContexts.retargetWithRuntime has related rules for
+     * M2: an Approvals' policy, but not its purpose target, and a call redeemer's top-level wire values, but no reward
+     * refs. The two are to be one rule set after the merge.)
+     */
+    static PlutusData forOther(PlutusData julcContext, byte[] from, byte[] to) {
+        PlutusData context = ScriptContexts.retarget(julcContext, from, to);
+        var swaps = new java.util.LinkedHashMap<PlutusData, PlutusData>();
+        swaps.put(rewardRef(from), rewardRef(to));
+        var targets = new java.util.HashMap<String, byte[]>();
+        var julcInfo = (PlutusData.ConstrData) ((PlutusData.ConstrData) julcContext).fields().get(0);
+        var otherInfo = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
+        var julcKeys = ((PlutusData.MapData) julcInfo.fields().get(9)).entries();
+        var otherKeys = ((PlutusData.MapData) otherInfo.fields().get(9)).entries();
+        for (int i = 0; i < julcKeys.size(); i++) {
+            var k = (PlutusData.ConstrData) julcKeys.get(i).key();
+            if (k.tag() >= 2 && !k.equals(otherKeys.get(i).key())) targets.put(HexFormat.of().formatHex(purposeTarget(k)), purposeTarget(otherKeys.get(i).key()));
+        }
+        var sc = (PlutusData.ConstrData) context;
+        // The script's own script info too (a purpose the harness evaluates need not be among the redeemer map's keys).
+        PlutusData julcSi = ((PlutusData.ConstrData) julcContext).fields().get(2), otherSi = sc.fields().get(2);
+        if (((PlutusData.ConstrData) julcSi).tag() >= 2 && !julcSi.equals(otherSi)) targets.put(HexFormat.of().formatHex(purposeTarget(julcSi)), purposeTarget(otherSi));
+        var fs = new ArrayList<>(otherInfo.fields());
+        var entries = new ArrayList<PlutusData.Pair>();
+        for (var p : otherKeys) entries.add(new PlutusData.Pair(p.key(), runtimeValues(p.value(), swaps, from, to, targets)));
+        fs.set(9, new PlutusData.MapData(entries));
+        return new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, fs), runtimeValues(sc.fields().get(1), swaps, from, to, targets),
+                sc.fields().get(2)));
+    }
+
+    /** The target an authorized purpose handler names (ValidatorGenerator: blake2b_224 of its script info's data). */
+    static byte[] purposeTarget(PlutusData purpose) {
+        return com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash224(org.julclang.core.cbor.PlutusDataCborEncoder.encode(purpose));
+    }
+
+    private static PlutusData runtimeValues(PlutusData r, Map<PlutusData, PlutusData> swaps, byte[] from, byte[] to, Map<String, byte[]> targets) {
+        PlutusData x = r;
+        for (var e : swaps.entrySet()) x = replace(x, e.getKey(), e.getValue());
+        return approvals(x, from, to, targets);
+    }
+
+    /** {@code Approvals([Approval(policy, target, action)])} with the own policy (and an own purpose's target) renamed. */
+    private static PlutusData approvals(PlutusData r, byte[] from, byte[] to, Map<String, byte[]> targets) {
+        if (!(r instanceof PlutusData.ConstrData c) || c.tag() != 0 || c.fields().size() != 1 || !(c.fields().get(0) instanceof PlutusData.ListData l)
+                || l.items().isEmpty()) return r;
+        var out = new ArrayList<PlutusData>();
+        for (PlutusData a : l.items()) {
+            if (!(a instanceof PlutusData.ConstrData x && x.tag() == 0 && x.fields().size() == 3 && x.fields().get(0) instanceof PlutusData.BytesData p
+                    && x.fields().get(1) instanceof PlutusData.BytesData t && x.fields().get(2) instanceof PlutusData.IntData)) return r;
+            if (!Arrays.equals(p.value(), from)) {
+                out.add(a);
+                continue;
+            }
+            byte[] target = targets.getOrDefault(HexFormat.of().formatHex(t.value()), t.value());
+            out.add(new PlutusData.ConstrData(0, List.of(PlutusData.bytes(to), PlutusData.bytes(target), x.fields().get(2))));
+        }
+        return new PlutusData.ConstrData(0, List.of(new PlutusData.ListData(out)));
+    }
+
+    static PlutusData rewardRef(byte[] h) {
+        return new PlutusData.ConstrData(0, List.of(PlutusData.bytes(com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash256(h)),
+                PlutusData.integer(java.math.BigInteger.ONE.negate())));
+    }
+
+    private static PlutusData replace(PlutusData d, PlutusData from, PlutusData to) {
+        if (d.equals(from)) return to;
+        return switch (d) {
+            case PlutusData.ConstrData c -> new PlutusData.ConstrData(c.tag(), c.fields().stream().map(x -> replace(x, from, to)).toList());
+            case PlutusData.ListData l -> new PlutusData.ListData(l.items().stream().map(x -> replace(x, from, to)).toList());
+            case PlutusData.MapData m -> new PlutusData.MapData(m.entries().stream()
+                    .map(e -> new PlutusData.Pair(replace(e.key(), from, to), replace(e.value(), from, to))).toList());
+            default -> d;
+        };
+    }
+
+    /** M3c debugging: {@code -Djoust.aiken.leg.dump=<dir>} writes each disagreeing context (both scripts' forms) there. */
+    static final String DUMP = System.getProperty("joust.aiken.leg.dump");
+
+    private static void dump(String contract, String key, PlutusData julcContext, byte[] from, byte[] to) {
+        try {
+            Path dir = Path.of(DUMP);
+            Files.createDirectories(dir);
+            String name = contract + "-" + key.replaceAll("[^A-Za-z0-9]+", "_") + "-" + System.nanoTime();
+            Files.writeString(dir.resolve(name + ".julc.txt"), julcContext.toString());
+            Files.writeString(dir.resolve(name + ".aiken.txt"), forOther(julcContext, from, to).toString());
+            Files.writeString(dir.resolve(name + ".julc.cbor"), HexFormat.of().formatHex(org.julclang.core.cbor.PlutusDataCborEncoder.encode(julcContext)));
+            Files.writeString(dir.resolve(name + ".aiken.cbor"), HexFormat.of().formatHex(org.julclang.core.cbor.PlutusDataCborEncoder.encode(forOther(julcContext, from, to))));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static org.julclang.vm.ExBudget consumed(EvalResult r) {
+        return switch (r) {
+            case EvalResult.Success s -> s.consumed();
+            case EvalResult.Failure x -> x.consumed();
+            case EvalResult.BudgetExhausted b -> b.consumed();
+        };
+    }
+
+    /** Whether the M3 legs compare traced builds ({@code -Pjoust.traces}: examples/dsl and examples:dsl-aiken-m3 alike). */
+    static final boolean M3_TRACES = Boolean.getBoolean("joust.aiken.leg.traces");
+
+    /**
+     * A traced build's Aiken script with its params applied, for evaluation only (a traced build may exceed the 15,000-byte
+     * bound StateContractHandle.scriptFor holds every applied script to; a default build is always applied through it).
+     * As the testkit's EvaluationScripts.forEvaluationOnly in #245; the two are to be one after the merge.
+     */
+    @SuppressWarnings({"rawtypes"})
+    private static Script evaluationOnly(ContractSpec spec, Object params, String cborHex) {
+        try {
+            com.bloxbean.cardano.client.plutus.spec.PlutusV3Script s;
+            if (params == null) {
+                s = com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder().cborHex(cborHex).build();
+            } else {
+                PlutusData data = params instanceof PlutusData d ? d
+                        : org.julclang.clientlib.PlutusDataAdapter.fromClientLib(org.julclang.clientlib.PlutusDataAdapter.convert(params));
+                s = org.julclang.clientlib.JulcScriptAdapter.fromProgram(org.julclang.clientlib.JulcScriptAdapter.toProgram(cborHex).applyParams(data));
+            }
+            return new Script(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(s.getCborHex()))), s.getScriptHash());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** A refusal's last trace, or null when it traces nothing. */
+    static String lastTrace(EvalResult r) {
+        List<String> t = r.traces();
+        return t == null || t.isEmpty() ? null : t.get(t.size() - 1);
+    }
+
+    /** What a refusal trace names (its first line): a require key, or a validator check's name. */
+    static String traceClass(String trace) {
+        String x = trace.strip();
+        int nl = x.indexOf('\n');
+        return nl < 0 ? x : x.substring(0, nl);
     }
 
     /** Per generated program's leg, all programs together: contexts, Aiken accepted, Aiken refused, (unused). */
