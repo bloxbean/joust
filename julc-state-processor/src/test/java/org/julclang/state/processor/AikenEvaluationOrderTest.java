@@ -135,6 +135,7 @@ class AikenEvaluationOrderTest {
             }
             Program p = UplcFlatDecoder.decodeProgram(unwrapCbor(HexFormat.of().parseHex(hex)));
             AikenRawContextGate.loaded(p, out);   // ADR-0026 D10 rule 8 over the M3 suites: which backend built it
+            AikenMutants.named(p, validator);      // review r5 C48: every build of a validator shares its vectors
             return p;
         }
     }

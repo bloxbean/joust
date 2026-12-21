@@ -36,25 +36,58 @@ final class AikenMutants {
     /** A vector: the params (null for none) and the script context. */
     record Vector(PlutusData params, PlutusData ctx) {}
 
-    private static final Map<Program, List<Vector>> VECTORS = Collections.synchronizedMap(new IdentityHashMap<>());
+    /**
+     * The vectors by validator (review r5 C48): every build of a fixture's validator (traced, default, rebuilt by another
+     * suite) shares one set, keyed by its validator class; identical vectors (the same params and context) count once.
+     * Any context is a sound vector for a mutation run (a kill is a verdict that differs from the validator's own on it).
+     */
+    private static final Map<String, java.util.LinkedHashSet<Vector>> VECTORS = new java.util.HashMap<>();
+
+    /** The validator class each loaded Aiken program was built for. */
+    private static final Map<Program, String> NAMES = Collections.synchronizedMap(new IdentityHashMap<>());
+
+    /** Names {@code aiken} as a build of {@code validator} (a validator class, e.g. t.aiken.PoolValidator). */
+    static void named(Program aiken, String validator) {
+        NAMES.put(aiken, validator);
+    }
+
+    private static String key(Program aiken) {
+        String n = NAMES.get(aiken);
+        return n != null ? n : "program@" + System.identityHashCode(aiken);
+    }
+
+    private static void add(Program aiken, Vector v) {
+        synchronized (VECTORS) {
+            VECTORS.computeIfAbsent(key(aiken), k -> new java.util.LinkedHashSet<>()).add(v);
+        }
+    }
 
     /** Notes a vector evaluated on the Aiken program {@code aiken}. */
     static void record(Program aiken, PlutusData params, PlutusData ctx) {
-        VECTORS.computeIfAbsent(aiken, k -> Collections.synchronizedList(new ArrayList<>())).add(new Vector(params, ctx));
+        add(aiken, new Vector(params, ctx));
     }
 
-    /** The vectors the raw-context gate recorded (D10 rule 8), by identity: a mutation run must consume them. */
-    private static final Map<Vector, String> RAW = Collections.synchronizedMap(new IdentityHashMap<>());
+    /** The vectors the raw-context gate recorded (D10 rule 8), with their edit's name: a mutation run must consume them. */
+    private static final Map<Vector, String> RAW = Collections.synchronizedMap(new java.util.HashMap<>());
+
+    /** The raw vectors recorded per validator, deduplicated. */
+    private static final Map<String, java.util.LinkedHashSet<Vector>> RAW_BY = new java.util.HashMap<>();
 
     /** Notes an edited context of the raw-context gate (the edit {@code name}) as a vector of {@code aiken} (#244 r4 C43). */
     static void recordRaw(Program aiken, PlutusData params, PlutusData ctx, String name) {
         var v = new Vector(params, ctx);
-        RAW.put(v, name);
-        VECTORS.computeIfAbsent(aiken, k -> Collections.synchronizedList(new ArrayList<>())).add(v);
+        RAW.putIfAbsent(v, name);
+        add(aiken, v);
+        synchronized (VECTORS) {
+            RAW_BY.computeIfAbsent(key(aiken), k -> new java.util.LinkedHashSet<>()).add(v);
+        }
     }
 
+    /** Every vector recorded on any build of {@code aiken}'s validator, each once. */
     static List<Vector> vectors(Program aiken) {
-        return List.copyOf(VECTORS.getOrDefault(aiken, List.of()));
+        synchronized (VECTORS) {
+            return List.copyOf(VECTORS.getOrDefault(key(aiken), new java.util.LinkedHashSet<>()));
+        }
     }
 
     /**
@@ -80,10 +113,19 @@ final class AikenMutants {
         Program original = build(copy);
         var verdicts = new ArrayList<Boolean>();
         for (Vector v : vectors) verdicts.add(eval(original, v));
-        // D10 rule 8 (#244 r4 C43): the raw-context gate's edits are among the vectors every mutant runs.
+        // D10 rule 8 (#244 r4 C43, r5 C48): every edited context the raw-context gate recorded on any build of this
+        // validator (deduplicated) is among the vectors every mutant runs.
+        var consumed = new java.util.HashSet<>(vectors);
+        java.util.Set<Vector> recorded;
+        synchronized (VECTORS) {
+            recorded = new java.util.LinkedHashSet<>(RAW_BY.getOrDefault("t.aiken." + contract + "Validator", new java.util.LinkedHashSet<>()));
+        }
         long raw = vectors.stream().filter(RAW::containsKey).count();
-        assertTrue(raw > 0, contract + ": the mutation run has none of the raw-context gate's edited contexts");
-        System.out.println("D10 " + contract + ": " + vectors.size() + " vectors, " + raw + " of them the raw-context gate's edits");
+        long missing = recorded.stream().filter(v -> !consumed.contains(v)).count();
+        assertTrue(!recorded.isEmpty(), contract + ": the raw-context gate recorded no edited context for this validator");
+        assertEquals(0, missing, contract + ": raw-context edits recorded but not run (" + recorded.size() + " recorded)");
+        System.out.println("D10 " + contract + ": " + vectors.size() + " vectors (deduplicated), " + raw + " of them the raw-context gate's edits; "
+                + recorded.size() + " recorded on its builds, all consumed");
         var survivors = new ArrayList<String>();
         int built = 0;
         for (int i = 0; i < base.points().size(); i++) {
@@ -380,6 +422,25 @@ final class AikenMutants {
         throw new AssertionError("no Calls type under " + project);
     }
 
+    /**
+     * The constructor of the own spent input's inline datum (a spend: the script info's out-ref among the inputs, its
+     * OutputDatum the inline one), or -1.
+     */
+    static int ownInnerTag(PlutusData ctx) {
+        if (!(ctx instanceof PlutusData.ConstrData sc) || sc.fields().size() < 3) return -1;
+        if (!(sc.fields().get(2) instanceof PlutusData.ConstrData si) || si.tag() != 1 || si.fields().isEmpty()) return -1;
+        if (!(sc.fields().get(0) instanceof PlutusData.ConstrData info) || !(info.fields().get(0) instanceof PlutusData.ListData ins)) return -1;
+        for (PlutusData x : ins.items()) {
+            if (x instanceof PlutusData.ConstrData in && in.fields().size() == 2 && in.fields().get(0).equals(si.fields().get(0))
+                    && in.fields().get(1) instanceof PlutusData.ConstrData o && o.fields().size() == 4
+                    && o.fields().get(2) instanceof PlutusData.ConstrData od && od.tag() == 2 && od.fields().size() == 1
+                    && od.fields().get(0) instanceof PlutusData.ConstrData d) {
+                return (int) d.tag();
+            }
+        }
+        return -1;
+    }
+
     /** The redeemer's constructor tag of a script context, or -1. */
     static int redeemerTag(PlutusData ctx) {
         if (ctx instanceof PlutusData.ConstrData sc && sc.fields().size() > 1 && sc.fields().get(1) instanceof PlutusData.ConstrData r) return (int) r.tag();
@@ -487,10 +548,18 @@ final class AikenMutants {
             // the validator; the mutant gave the same verdict and traces on each (above).
             String arm = id.substring("kind:".length(), id.lastIndexOf(": "));
             int tag = callsTag(b.project(), arm);
+            // Review r5 C51: only the gate's inner-datum retag of the own spent input counts (not an outer OutputDatum
+            // constructor, not another input), on a spend under this arm's redeemer, its inner constructor not the guard's.
+            var expected = java.util.regex.Pattern.compile("== (\\d+)$").matcher(base.points().get(i));
+            assertTrue(expected.find(), contract + ": the tag of " + base.points().get(i));
+            int want = Integer.parseInt(expected.group(1));
             int own = 0;
             for (int k = 0; k < vectors.size(); k++) {
                 String name = RAW.get(vectors.get(k));
-                if (name != null && name.contains("resolved datum tag") && redeemerTag(vectors.get(k).ctx()) == tag && !results.get(k).isSuccess()) own++;
+                if (name == null || !name.matches("inputs \\d+: resolved datum inner constructor \\d+")) continue;
+                PlutusData ctx = vectors.get(k).ctx();
+                int inner = ownInnerTag(ctx);
+                if (redeemerTag(ctx) == tag && inner >= 0 && inner != want && !results.get(k).isSuccess()) own++;
             }
             assertTrue(own > 0, contract + ": REDECODE " + id + ": no vector of another constructor on its own arm (" + arm + ")");
             System.out.println("D10 " + contract + " " + id + " = " + base.points().get(i) + ": REDECODE (" + vectors.size()

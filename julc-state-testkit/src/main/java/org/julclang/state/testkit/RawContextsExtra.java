@@ -193,7 +193,7 @@ public final class RawContextsExtra {
                 for (int t = 0; t <= 5; t++) {
                     if (t == d.tag()) continue;
                     PlutusData retagged = new ConstrData(t, d.fields());
-                    add(out, "inputs", "inputs " + i + ": resolved datum tag " + t, c -> replace(c, d, retagged));
+                    add(out, "inputs", "inputs " + i + ": resolved datum inner constructor " + t, c -> replace(c, d, retagged));
                 }
             }
             return;
