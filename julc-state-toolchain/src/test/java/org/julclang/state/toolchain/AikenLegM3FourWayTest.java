@@ -87,10 +87,11 @@ class AikenLegM3FourWayTest {
                 if (id.isTest()) of(id)[3]++;
             }
         };
+        AikenLeg.clearRecords("julc.jsonl");   // #253 r4: a run starts with none; only a clean summary writes them
         LauncherFactory.create().execute(request.build(), summary, counts);
         // #253 V601: the JuLC run's records, which aikenLegM3NativeTest compares with the Aiken build's native run.
-        // Fail closed: the observations are counted once, here, before the records are exported (none when unsound).
-        var observed = AikenLeg.RECORDS != null ? AikenLeg.writeRecords("julc.jsonl") : AikenLeg.OBSERVED.snapshot();
+        // Fail closed: the observations are counted once, here; the records are exported last, only by a clean summary.
+        var observed = AikenLeg.OBSERVED.snapshot();
         var s = summary.getSummary();
         var failures = new ArrayList<String>();
         boolean traces = Boolean.getBoolean("joust.aiken.leg.traces");
@@ -175,6 +176,12 @@ class AikenLegM3FourWayTest {
         System.out.println("[aiken leg m3] | arm | JuLC CPU | Aiken CPU | ratio | JuLC mem | Aiken mem | ratio |");
         new TreeMap<>(AikenLeg.M3_BUDGETS).forEach((arm, b) -> System.out.printf("[aiken leg m3] | %s | %,d | %,d | %.2f | %,d | %,d | %.2f |%n",
                 arm, b[0], b[1], (double) b[1] / b[0], b[2], b[3], (double) b[3] / b[2]));
+        // #253 r4 (V601): the JuLC run's records, which aikenLegM3NativeTest pairs, exported last: only after every check
+        // above passed, and only when the observations and every test and container outcome are clean (exportRecords).
+        if (AikenLeg.RECORDS != null) {
+            var export = AikenLeg.writeRecords("julc.jsonl", s);
+            assertTrue(export.written(), "the JuLC run's records not exported: " + export.problems());
+        }
     }
 
     /** Bytes of a deployed script: its flat program in one CBOR byte string, as a reference script holds it. */

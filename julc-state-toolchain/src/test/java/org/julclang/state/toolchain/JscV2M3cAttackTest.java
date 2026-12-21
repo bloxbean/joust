@@ -228,6 +228,33 @@ class JscV2M3cAttackTest {
         System.out.println("[M3c attacks] A37: certificates of tags 11, 12 and 255 refused (StakedVault), 11 and 12 approved and refused (Steward)");
     }
 
+    /**
+     * #253 r3 follow-up: a 100,000-level opaque inline datum (on a wallet output beside StakedVault's registration) through
+     * the M3 leg: retargeted, translated, digested into its vector id and compared without recursion, accepted by both
+     * validators, and paired by the native pass with its Aiken build's record.
+     */
+    @Test
+    void aDeepOpaqueDatum_crossesTheLegWithoutRecursion() {
+        var h = AikenLeg.of(StakedVaultClient.SPEC, vaultParams());
+        var own = h.ownCredential();
+        var tx = h.withdrawTx(List.of(), A, B);
+        var reg = new TxCert.RegStaking(own, Optional.empty());
+        PlutusData deep = PlutusData.integer(7);
+        for (int i = 0; i < 100_000; i++) deep = new PlutusData.ListData(List.of(deep));
+        var sc = (PlutusData.ConstrData) h.certifyContext(tx, reg);
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        var fields = new ArrayList<>(info.fields());
+        var outputs = new ArrayList<>(((PlutusData.ListData) fields.get(2)).items());
+        PlutusData address = new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, List.of(PlutusData.bytes(A))), new PlutusData.ConstrData(1, List.of())));
+        PlutusData value = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[0]),
+                new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[0]), PlutusData.integer(2_000_000)))))));
+        outputs.add(new PlutusData.ConstrData(0, List.of(address, value, new PlutusData.ConstrData(2, List.of(deep)), new PlutusData.ConstrData(1, List.of()))));
+        fields.set(2, new PlutusData.ListData(outputs));
+        var ctx = new PlutusData.ConstrData(sc.constructorTag(), List.of(new PlutusData.ConstrData(info.constructorTag(), fields), sc.fields().get(1), sc.fields().get(2)));
+        accepted(h.evaluateContext("CERTIFY", ctx), "StakedVault's registration beside a 100,000-level datum");
+        System.out.println("[M3c attacks] deep data: a 100,000-level opaque inline datum through the M3 leg, accepted by both, no recursion");
+    }
+
     // ------------------------------------------------------------------ A44, K48: the adopted state as data
 
     static byte[] successorId() {

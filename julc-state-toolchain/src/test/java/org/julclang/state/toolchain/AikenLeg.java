@@ -430,10 +430,10 @@ final class AikenLeg {
         var otherKeys = ((PlutusData.MapData) otherInfo.fields().get(9)).entries();
         for (int i = 0; i < julcKeys.size(); i++) {
             var k = (PlutusData.ConstrData) julcKeys.get(i).key();
-            if (k.constructorTag().compareTo(BigInteger.TWO) >= 0 && !k.equals(otherKeys.get(i).key())) targets.put(HexFormat.of().formatHex(purposeTarget(k)), purposeTarget(otherKeys.get(i).key()));
+            if (k.constructorTag().compareTo(BigInteger.TWO) >= 0 && !same(k, otherKeys.get(i).key())) targets.put(HexFormat.of().formatHex(purposeTarget(k)), purposeTarget(otherKeys.get(i).key()));
         }
         PlutusData julcSi = julcSc.fields().get(2), otherSi = sc.fields().get(2);
-        if (((PlutusData.ConstrData) julcSi).constructorTag().compareTo(BigInteger.TWO) >= 0 && !julcSi.equals(otherSi)) targets.put(HexFormat.of().formatHex(purposeTarget(julcSi)), purposeTarget(otherSi));
+        if (((PlutusData.ConstrData) julcSi).constructorTag().compareTo(BigInteger.TWO) >= 0 && !same(julcSi, otherSi)) targets.put(HexFormat.of().formatHex(purposeTarget(julcSi)), purposeTarget(otherSi));
         Set<String> governors = governors(julcInfo, julcSc.fields().get(2), julcSc.fields().get(1), params, from, auth);
         governors.remove(HexFormat.of().formatHex(from));
         governors.remove(HexFormat.of().formatHex(OUTPUT_VERIFIER));
@@ -504,17 +504,17 @@ final class AikenLeg {
         var js = ((PlutusData.ListData) julcInputs).items();
         for (int n = 0; n < js.size(); n++) {
             var in = (PlutusData.ConstrData) js.get(n);
-            if (!in.fields().get(0).equals(si.fields().get(0))) continue;
+            if (!same(in.fields().get(0), si.fields().get(0))) continue;
             var jOut = (PlutusData.ConstrData) in.fields().get(1);
             if (jOut.fields().get(2) instanceof PlutusData.ConstrData jd && tagIs(jd, 2)) {
                 var oOut = (PlutusData.ConstrData) ((PlutusData.ConstrData) ((PlutusData.ListData) otherInputs).items().get(n)).fields().get(1);
                 PlutusData renamed = ((PlutusData.ConstrData) oOut.fields().get(2)).fields().get(0);
-                if (jd.fields().get(0).equals(datum)) {
-                    return renamed.equals(datum) ? scriptInfo : new PlutusData.ConstrData(1, List.of(si.fields().get(0), PlutusData.constr(0, renamed)));
+                if (same(jd.fields().get(0), datum)) {
+                    return same(renamed, datum) ? scriptInfo : new PlutusData.ConstrData(1, List.of(si.fields().get(0), PlutusData.constr(0, renamed)));
                 }
                 // #253 C140: a supplied datum that differs from the resolved one must still differ after the translation
                 // (the resolved datum's pin renamed to the supplied value would make a forged argument consistent).
-                if (renamed.equals(datum)) {
+                if (same(renamed, datum)) {
                     throw new IllegalArgumentException("not translated: the spending script info's datum differs from the spent input's"
                             + " and would equal it after the translation");
                 }
@@ -744,7 +744,7 @@ final class AikenLeg {
                 case 1 -> {
                     for (PlutusData in : inputs) {
                         var txIn = (PlutusData.ConstrData) in;
-                        if (p.fields().size() == 1 && txIn.fields().get(0).equals(p.fields().get(0))
+                        if (p.fields().size() == 1 && same(txIn.fields().get(0), p.fields().get(0))
                                 && own.equals(scriptAddress(((PlutusData.ConstrData) txIn.fields().get(1)).fields().get(0)))) {
                             spent = (PlutusData.ConstrData) txIn.fields().get(1);
                         }
@@ -814,7 +814,7 @@ final class AikenLeg {
             if (!(fields.get(i) instanceof PlutusData.ListData l)) continue;
             var items = new ArrayList<PlutusData>();
             for (PlutusData x : l.items()) {
-                if (x instanceof PlutusData.ConstrData claim && claim.fields().size() >= 2 && claim.fields().get(1).equals(f)) {
+                if (x instanceof PlutusData.ConstrData claim && claim.fields().size() >= 2 && same(claim.fields().get(1), f)) {
                     var cf = new ArrayList<>(claim.fields());
                     cf.set(1, t);
                     items.add(new PlutusData.ConstrData(claim.constructorTag(), cf));
@@ -1088,9 +1088,9 @@ final class AikenLeg {
         var newInputs = new ArrayList<>(inputs);
         int found = 0;
         for (int i = 0; i < inputs.size(); i++) {
-            if (!(inputs.get(i) instanceof PlutusData.ConstrData in) || !in.fields().get(0).equals(ref)) continue;
+            if (!(inputs.get(i) instanceof PlutusData.ConstrData in) || !same(in.fields().get(0), ref)) continue;
             var out = (PlutusData.ConstrData) in.fields().get(1);
-            if (!(out.fields().get(2) instanceof PlutusData.ConstrData od && tagIs(od, 2) && od.fields().get(0).equals(from))) {
+            if (!(out.fields().get(2) instanceof PlutusData.ConstrData od && tagIs(od, 2) && same(od.fields().get(0), from))) {
                 throw new IllegalStateException("ADR-0026 ill-typed vectors: the spending input " + ref + " does not hold the spent datum inline");
             }
             newInputs.set(i, with(in, 1, with(out, 2, new PlutusData.ConstrData(2, List.of(to)))));
@@ -1455,12 +1455,23 @@ final class AikenLeg {
         // #253 C138: only the build-dependent hashes above are masked; every other byte string (a test's constant: a pool, a
         // key, a datum) stays as it is, so independent constants keep their evaluations apart. The applied params (masked
         // alike) and the scenario (the test's label for the call or attack, as both builds run it) are part of the identity.
-        PlutusData m = new PlutusData.ListData(List.of(masked(ordered, subst),
-                params == null ? new PlutusData.ConstrData(1, List.of()) : new PlutusData.ConstrData(0, List.of(masked(params, subst))),
-                PlutusData.bytes(scenario().getBytes(java.nio.charset.StandardCharsets.UTF_8))));
-        byte[] d = com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash224(org.julclang.core.cbor.PlutusDataCborEncoder.encode(m));
-        String id = hex.formatHex(d).substring(0, 24);
-        if (VECTOR_DUMP != null) {
+        // #253 r3 follow-up: a content digest of the masked data, computed with an explicit stack (never recursion), so
+        // data of any depth (a 100,000-level opaque datum) gets its id; equal to the masked tree's identity: the same
+        // masked bytes, tags, integers, shapes and, for a hash-keyed map, its entries in one order.
+        var sha = sha256();
+        sha.update("joust-vector-v2".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        sha.update(maskedDigest(ordered, subst).digest());
+        if (params == null) sha.update((byte) 0);
+        else {
+            sha.update((byte) 1);
+            sha.update(maskedDigest(params, subst).digest());
+        }
+        sha.update(scenario().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String id = hex.formatHex(sha.digest()).substring(0, 24);
+        if (VECTOR_DUMP != null) {   // debugging only: renders the masked tree (recursive; never on in the suites)
+            PlutusData m = new PlutusData.ListData(List.of(masked(ordered, subst),
+                    params == null ? new PlutusData.ConstrData(1, List.of()) : new PlutusData.ConstrData(0, List.of(masked(params, subst))),
+                    PlutusData.bytes(scenario().getBytes(java.nio.charset.StandardCharsets.UTF_8))));
             try {
                 Path dir = Path.of(VECTOR_DUMP, NATIVE ? "aiken" : "julc");
                 Files.createDirectories(dir);
@@ -1516,15 +1527,181 @@ final class AikenLeg {
         return c.constructorTag().equals(BigInteger.valueOf(tag));
     }
 
-    /** Whether {@code d} holds the bytes {@code h} anywhere. */
+    /** Whether {@code d} holds the bytes {@code h} anywhere (an explicit stack: data of any depth). */
     static boolean mentions(PlutusData d, byte[] h) {
-        return switch (d) {
-            case PlutusData.BytesData b -> Arrays.equals(b.value(), h);
-            case PlutusData.ConstrData c -> c.fields().stream().anyMatch(x -> mentions(x, h));
-            case PlutusData.ListData l -> l.items().stream().anyMatch(x -> mentions(x, h));
-            case PlutusData.MapData m -> m.entries().stream().anyMatch(e -> mentions(e.key(), h) || mentions(e.value(), h));
-            default -> false;
-        };
+        var pending = new java.util.ArrayDeque<PlutusData>();
+        pending.push(d);
+        while (!pending.isEmpty()) {
+            switch (pending.pop()) {
+                case PlutusData.BytesData b -> {
+                    if (Arrays.equals(b.value(), h)) return true;
+                }
+                case PlutusData.ConstrData c -> c.fields().forEach(pending::push);
+                case PlutusData.ListData l -> l.items().forEach(pending::push);
+                case PlutusData.MapData m -> m.entries().forEach(e -> {
+                    pending.push(e.key());
+                    pending.push(e.value());
+                });
+                case PlutusData.IntData i -> { }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Structural equality with an explicit stack (#253 r3 follow-up: {@code PlutusData.equals} recurses, so a deep opaque
+     * payload compared with it overflows the stack).
+     */
+    static boolean same(PlutusData a, PlutusData b) {
+        var xs = new java.util.ArrayDeque<PlutusData>();
+        var ys = new java.util.ArrayDeque<PlutusData>();
+        xs.push(a);
+        ys.push(b);
+        while (!xs.isEmpty()) {
+            PlutusData x = xs.pop(), y = ys.pop();
+            if (x == y) continue;
+            switch (x) {
+                case PlutusData.ConstrData c -> {
+                    if (!(y instanceof PlutusData.ConstrData d) || !c.constructorTag().equals(d.constructorTag()) || c.fields().size() != d.fields().size()) return false;
+                    for (int i = 0; i < c.fields().size(); i++) { xs.push(c.fields().get(i)); ys.push(d.fields().get(i)); }
+                }
+                case PlutusData.ListData l -> {
+                    if (!(y instanceof PlutusData.ListData k) || l.items().size() != k.items().size()) return false;
+                    for (int i = 0; i < l.items().size(); i++) { xs.push(l.items().get(i)); ys.push(k.items().get(i)); }
+                }
+                case PlutusData.MapData m -> {
+                    if (!(y instanceof PlutusData.MapData n) || m.entries().size() != n.entries().size()) return false;
+                    for (int i = 0; i < m.entries().size(); i++) {
+                        xs.push(m.entries().get(i).key());
+                        ys.push(n.entries().get(i).key());
+                        xs.push(m.entries().get(i).value());
+                        ys.push(n.entries().get(i).value());
+                    }
+                }
+                case PlutusData.IntData i -> {
+                    if (!(y instanceof PlutusData.IntData j) || !i.value().equals(j.value())) return false;
+                }
+                case PlutusData.BytesData bb -> {
+                    if (!(y instanceof PlutusData.BytesData cc) || !Arrays.equals(bb.value(), cc.value())) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static java.security.MessageDigest sha256() {
+        try {
+            return java.security.MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** A node's digest in {@link #maskedDigest}, and whether it holds a masked hash. */
+    record Digest(byte[] digest, boolean touched) {}
+
+    private static final Object EXPANDED = new Object();
+
+    /**
+     * #253 r3 follow-up: the content digest of {@code d} as {@link #masked} masks it, computed bottom-up with an explicit
+     * stack (no recursion: data of any depth). A byte string hashes as its masked bytes ({@code <name>}, by {@code subst} or
+     * {@link #near}); an integer as its value; a constructor as its full tag and its fields' digests; a list as its items';
+     * a map as its entries' (each the key's and the value's digests), sorted by those digests when a key holds a masked hash
+     * (an order that depends on the hashes: one order for both builds).
+     */
+    static Digest maskedDigest(PlutusData d, Map<String, String> subst) {
+        var work = new java.util.ArrayDeque<Object>();
+        var done = new java.util.ArrayDeque<Digest>();
+        work.push(d);
+        while (!work.isEmpty()) {
+            Object top = work.pop();
+            if (top == EXPANDED) {
+                PlutusData n = (PlutusData) work.pop();
+                int k = switch (n) {
+                    case PlutusData.ConstrData c -> c.fields().size();
+                    case PlutusData.ListData l -> l.items().size();
+                    case PlutusData.MapData m -> 2 * m.entries().size();
+                    default -> 0;
+                };
+                var kids = new Digest[k];
+                for (int i = k - 1; i >= 0; i--) kids[i] = done.pop();
+                var sha = sha256();
+                boolean touched = false;
+                switch (n) {
+                    case PlutusData.ConstrData c -> {
+                        byte[] tag = c.constructorTag().toByteArray();
+                        sha.update((byte) 0);
+                        sha.update(java.nio.ByteBuffer.allocate(8).putInt(tag.length).putInt(k).array());
+                        sha.update(tag);
+                        for (Digest x : kids) { sha.update(x.digest()); touched |= x.touched(); }
+                    }
+                    case PlutusData.ListData l -> {
+                        sha.update((byte) 1);
+                        sha.update(java.nio.ByteBuffer.allocate(4).putInt(k).array());
+                        for (Digest x : kids) { sha.update(x.digest()); touched |= x.touched(); }
+                    }
+                    case PlutusData.MapData m -> {
+                        var pairs = new ArrayList<byte[]>();
+                        boolean hashKeyed = false;
+                        for (int i = 0; i < k; i += 2) {
+                            var pe = sha256();
+                            pe.update(kids[i].digest());
+                            pe.update(kids[i + 1].digest());
+                            pairs.add(pe.digest());
+                            hashKeyed |= kids[i].touched();
+                            touched |= kids[i].touched() || kids[i + 1].touched();
+                        }
+                        if (hashKeyed) pairs.sort(Arrays::compareUnsigned);
+                        sha.update((byte) 2);
+                        sha.update(java.nio.ByteBuffer.allocate(4).putInt(pairs.size()).array());
+                        pairs.forEach(sha::update);
+                    }
+                    default -> throw new IllegalStateException("a leaf expanded");
+                }
+                done.push(new Digest(sha.digest(), touched));
+                continue;
+            }
+            switch ((PlutusData) top) {
+                case PlutusData.BytesData b -> {
+                    String m = subst.get(HexFormat.of().formatHex(b.value()));
+                    boolean masked = m != null;
+                    if (m == null) m = near(b.value(), subst);
+                    byte[] v = m == null ? b.value() : ("<" + m + ">").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    var sha = sha256();
+                    sha.update((byte) 4);
+                    sha.update(java.nio.ByteBuffer.allocate(4).putInt(v.length).array());
+                    sha.update(v);
+                    done.push(new Digest(sha.digest(), masked));
+                }
+                case PlutusData.IntData i -> {
+                    byte[] v = i.value().toByteArray();
+                    var sha = sha256();
+                    sha.update((byte) 3);
+                    sha.update(java.nio.ByteBuffer.allocate(4).putInt(v.length).array());
+                    sha.update(v);
+                    done.push(new Digest(sha.digest(), false));
+                }
+                case PlutusData.ConstrData c -> {
+                    work.push(c);
+                    work.push(EXPANDED);
+                    for (int i = c.fields().size() - 1; i >= 0; i--) work.push(c.fields().get(i));
+                }
+                case PlutusData.ListData l -> {
+                    work.push(l);
+                    work.push(EXPANDED);
+                    for (int i = l.items().size() - 1; i >= 0; i--) work.push(l.items().get(i));
+                }
+                case PlutusData.MapData m -> {
+                    work.push(m);
+                    work.push(EXPANDED);
+                    for (int i = m.entries().size() - 1; i >= 0; i--) {
+                        work.push(m.entries().get(i).value());
+                        work.push(m.entries().get(i).key());
+                    }
+                }
+            }
+        }
+        return done.pop();
     }
 
     /**
@@ -1691,7 +1868,7 @@ final class AikenLeg {
         var inputs = ((PlutusData.ListData) tx.fields().get(0)).items();
         for (int i = 0; i < inputs.size(); i++) {
             var in = (PlutusData.ConstrData) inputs.get(i);
-            if (!in.fields().get(0).equals(ref)) continue;
+            if (!same(in.fields().get(0), ref)) continue;
             var resolved = (PlutusData.ConstrData) in.fields().get(1);
             if (!(resolved.fields().get(1) instanceof PlutusData.MapData value)) return out;
             var es = value.entries();
@@ -2075,23 +2252,55 @@ final class AikenLeg {
         return head + hex;
     }
 
-    /** Writes this run's records to {@code <RECORDS>/<file>} (one JSON object a line). */
-    static Observations writeRecords(String file) {
-        if (RECORDS == null) throw new IllegalStateException("joust.aiken.leg.records is not set");
+    /** The export's decision: whether the records were written, and why not. */
+    record Export(boolean written, List<String> problems) {}
+
+    /**
+     * #253 r4 (Codex: the summaries checked outcomes after writing records): this run's records to {@code <RECORDS>/<file>},
+     * decided once and before anything is written. The old file is deleted first; the records are written only when the
+     * observations are sound (every one completed, none failed) and the run's outcomes are clean: no test failed or
+     * aborted, no container failed or aborted, no failure at all. Otherwise nothing is written (and none is left over), so
+     * the native pass, which reads only the file, can never pair a run that failed or aborted after its observations.
+     */
+    static Export exportRecords(Path dir, String file, Observations observed, org.junit.platform.launcher.listeners.TestExecutionSummary s,
+                                List<Map<String, Object>> records) {
         try {
-            Path dir = Path.of(RECORDS);
             Files.createDirectories(dir);
-            // Fail closed: a run with an unfinished or failed observation exports no records (and leaves no stale ones).
             Files.deleteIfExists(dir.resolve(file));
-            var observed = OBSERVED.snapshot();
-            if (!observed.sound()) return observed;
+            var problems = new ArrayList<String>();
+            if (!observed.sound()) problems.add("observations " + observed);
+            if (s.getTestsFailedCount() != 0) problems.add(s.getTestsFailedCount() + " tests failed");
+            if (s.getTestsAbortedCount() != 0) problems.add(s.getTestsAbortedCount() + " tests aborted");
+            if (s.getContainersFailedCount() != 0) problems.add(s.getContainersFailedCount() + " containers failed");
+            if (s.getContainersAbortedCount() != 0) problems.add(s.getContainersAbortedCount() + " containers aborted");
+            if (s.getTotalFailureCount() != 0) problems.add(s.getTotalFailureCount() + " failures");
+            if (s.getTestsSucceededCount() == 0) problems.add("no test succeeded");
+            if (!problems.isEmpty()) return new Export(false, List.copyOf(problems));
             var mapper = new ObjectMapper();
             var sb = new StringBuilder();
-            synchronized (RECORDED) {
-                for (var m : RECORDED) sb.append(mapper.writeValueAsString(m)).append('\n');
-            }
+            for (var m : records) sb.append(mapper.writeValueAsString(m)).append('\n');
             Files.writeString(dir.resolve(file), sb.toString());
-            return observed;
+            return new Export(true, List.of());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** {@link #exportRecords} of this JVM's records and observations to {@link #RECORDS}. */
+    static Export writeRecords(String file, org.junit.platform.launcher.listeners.TestExecutionSummary s) {
+        if (RECORDS == null) throw new IllegalStateException("joust.aiken.leg.records is not set");
+        List<Map<String, Object>> records;
+        synchronized (RECORDED) {
+            records = List.copyOf(RECORDED);
+        }
+        return exportRecords(Path.of(RECORDS), file, OBSERVED.snapshot(), s, records);
+    }
+
+    /** Deletes {@code <RECORDS>/<file>} (a run starts with none: only a clean summary writes it). */
+    static void clearRecords(String file) {
+        if (RECORDS == null) return;
+        try {
+            Files.deleteIfExists(Path.of(RECORDS).resolve(file));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

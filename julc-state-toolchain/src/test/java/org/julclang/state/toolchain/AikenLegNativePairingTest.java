@@ -299,6 +299,103 @@ class AikenLegNativePairingTest {
         assertEquals(1, AikenLeg.replayCoverage(twice, recorded, java.util.Set.of("StakedVault")).size(), "one replayed twice");
     }
 
+    /**
+     * A fixture container (#253 r4): when armed, its test records one evaluation in a completed observation, and the
+     * container then aborts in its {@code @AfterAll}, after the records exist. Unarmed (ordinary discovery) it does nothing.
+     */
+    static class AbortingContainer {
+        static volatile boolean record, abort;
+        static final AikenLeg.Ledger LEDGER = new AikenLeg.Ledger();
+        static final List<Map<String, Object>> RECORDS = java.util.Collections.synchronizedList(new ArrayList<>());
+
+        @Test
+        void records() {
+            if (record) AikenLeg.broken(LEDGER, "StakedVault", "CERTIFY 0", () -> {
+                RECORDS.add(rec(0, "x"));
+                return null;
+            });
+        }
+
+        @org.junit.jupiter.api.AfterAll
+        static void abortsAfterwards() {
+            org.junit.jupiter.api.Assumptions.assumeFalse(abort, "the container aborts after its records were written");
+        }
+    }
+
+    static org.junit.platform.launcher.listeners.TestExecutionSummary runFixture(boolean abort) {
+        AbortingContainer.record = true;
+        AbortingContainer.abort = abort;
+        try {
+            var listener = new org.junit.platform.launcher.listeners.SummaryGeneratingListener();
+            org.junit.platform.launcher.core.LauncherFactory.create().execute(org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder.request()
+                    .selectors(org.junit.platform.engine.discovery.DiscoverySelectors.selectClass(AbortingContainer.class)).build(), listener);
+            return listener.getSummary();
+        } finally {
+            AbortingContainer.record = false;
+            AbortingContainer.abort = false;
+        }
+    }
+
+    /**
+     * #253 r4 (Codex: the summaries checked outcomes after writing records): a container that aborts after its records were
+     * written (its observations all sound) exports nothing and leaves no stale file; the same run without the abort exports.
+     */
+    @Test
+    void aContainerAbortingAfterItsRecords_exportsNothing(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Files.writeString(dir.resolve("julc.jsonl"), "{\"stale\":true}\n");
+        var s = runFixture(true);
+        assertEquals(1, s.getTestsSucceededCount());
+        assertEquals(1, s.getContainersAbortedCount());
+        assertTrue(AbortingContainer.LEDGER.snapshot().sound(), "the observation completed before the abort");
+        assertFalse(AbortingContainer.RECORDS.isEmpty(), "the records existed before the abort");
+        var export = AikenLeg.exportRecords(dir, "julc.jsonl", AbortingContainer.LEDGER.snapshot(), s, List.copyOf(AbortingContainer.RECORDS));
+        assertFalse(export.written());
+        assertEquals(List.of("1 containers aborted"), export.problems());
+        assertFalse(java.nio.file.Files.exists(dir.resolve("julc.jsonl")), "no stale records left");
+        AbortingContainer.RECORDS.clear();
+        var clean = runFixture(false);
+        var ok = AikenLeg.exportRecords(dir, "julc.jsonl", AbortingContainer.LEDGER.snapshot(), clean, List.copyOf(AbortingContainer.RECORDS));
+        assertTrue(ok.written(), ok.problems().toString());
+        assertEquals(1, java.nio.file.Files.readAllLines(dir.resolve("julc.jsonl")).size());
+        // An unsound observation (one never completed) blocks the export alike, whatever the outcomes.
+        var unsound = new AikenLeg.Observations(2, 1, 0);
+        assertEquals(List.of("observations " + unsound), AikenLeg.exportRecords(dir, "julc.jsonl", unsound, clean, List.of()).problems());
+        assertFalse(java.nio.file.Files.exists(dir.resolve("julc.jsonl")));
+        AbortingContainer.RECORDS.clear();
+    }
+
+    /**
+     * #253 r3 follow-up: the vector id's masked digest, equality and mentions take data of any depth (an explicit stack): a
+     * 100,000-level opaque payload is digested, compared and searched; the digest is the masked identity (a masked hash and
+     * a hash-keyed map's order do not move it; any other byte does).
+     */
+    @Test
+    void deepData_isDigestedComparedAndSearched_withoutRecursion() {
+        PlutusData deep = PlutusData.integer(0), twin = PlutusData.integer(0), other = PlutusData.integer(1);
+        for (int i = 0; i < 100_000; i++) {
+            deep = new PlutusData.ListData(List.of(deep));
+            twin = new PlutusData.ListData(List.of(twin));
+            other = new PlutusData.ListData(List.of(other));
+        }
+        assertTrue(AikenLeg.same(deep, twin));
+        assertFalse(AikenLeg.same(deep, other));
+        assertFalse(AikenLeg.mentions(deep, OWN));
+        PlutusData ctx = mintingContext(StateHarness.fill(28, 0x90), deep);
+        String id = AikenLeg.vectorId(ctx, OWN, null);
+        assertEquals(id, AikenLeg.vectorId(mintingContext(StateHarness.fill(28, 0x90), twin), OWN, null));
+        assertNotEquals(id, AikenLeg.vectorId(mintingContext(StateHarness.fill(28, 0x90), other), OWN, null));
+        var subst = Map.of(java.util.HexFormat.of().formatHex(OWN), "own policy");
+        byte[] b = StateHarness.fill(28, 0xB0);
+        PlutusData m1 = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(OWN), PlutusData.integer(1)),
+                new PlutusData.Pair(PlutusData.bytes(StateHarness.fill(28, 0x01)), PlutusData.integer(2))));
+        PlutusData m2 = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(StateHarness.fill(28, 0x01)), PlutusData.integer(2)),
+                new PlutusData.Pair(PlutusData.bytes(OWN), PlutusData.integer(1))));
+        assertArrayEquals(AikenLeg.maskedDigest(m1, subst).digest(), AikenLeg.maskedDigest(m2, subst).digest(), "a hash-keyed map in one order");
+        assertTrue(AikenLeg.maskedDigest(m1, subst).touched());
+        assertFalse(java.util.Arrays.equals(AikenLeg.maskedDigest(PlutusData.bytes(b), subst).digest(),
+                AikenLeg.maskedDigest(PlutusData.bytes(StateHarness.fill(28, 0xB1)), subst).digest()), "an unmasked byte string kept");
+    }
+
     @Test
     void aRecordWithoutAVectorId_isADisagreement() {
         var none = honest();

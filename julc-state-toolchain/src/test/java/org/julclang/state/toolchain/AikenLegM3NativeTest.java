@@ -84,13 +84,17 @@ class AikenLegM3NativeTest {
                 if (id.isTest()) of(id)[3]++;
             }
         };
+        AikenLeg.clearRecords("aiken.jsonl");
         LauncherFactory.create().execute(request.build(), summary, listener);
-        // Fail closed: counted once, before any evidence (records, pairing, kills); an unsound run exports and pairs nothing.
-        var observed = AikenLeg.writeRecords("aiken.jsonl");
+        var s = summary.getSummary();
+        // Fail closed, decided once before any evidence (records, pairing, kills): the observations and every test and
+        // container outcome (#253 r4); an unclean run exports and pairs nothing.
+        var observed = AikenLeg.OBSERVED.snapshot();
         System.out.println("[aiken native m3] observations: " + observed);
         AikenLeg.BROKEN.forEach(b -> System.out.println("[aiken native m3]   BROKEN " + b));
-        assertTrue(observed.sound(), "the native run's observations are not evidence (started, completed, failed): " + observed);
-        var s = summary.getSummary();
+        s.getFailures().forEach(f -> System.out.println("[aiken native m3]   FAILED " + f.getTestIdentifier().getUniqueId()));
+        var export = AikenLeg.writeRecords("aiken.jsonl", s);
+        assertTrue(export.written(), "the native run is not evidence; nothing exported or paired: " + export.problems());
         boolean traces = AikenLeg.M3_TRACES;
         var failures = new ArrayList<String>();
         s.getFailures().forEach(f -> failures.add(f.getTestIdentifier().getUniqueId() + ": " + f.getException()));
