@@ -318,7 +318,11 @@ class AikenReaderAllowListTest {
                     && !(i + 2 < t.size() && (t.get(i + 2).is(".") || t.get(i + 2).is("(")));
             boolean emptyBefore = cmp && i >= 2 && t.get(i - 2).is("[") && t.get(i - 1).is("]")
                     || cmp && i >= 1 && t.get(i - 1).kind() == 'i' && empties.contains(t.get(i - 1).text()) && !(i >= 2 && t.get(i - 2).is("."));
-            if (emptyAfter || emptyBefore) {
+            // #245 C89: a tuple's element read by projection (t.1st, x.2nd) may be an empty list whatever the scanner bound:
+            // a comparison with one is a site (more sites, never fewer).
+            boolean projection = cmp && (i + 3 < t.size() && t.get(i + 1).kind() == 'i' && t.get(i + 2).is(".") && ordinal(t.get(i + 3))
+                    || i >= 2 && ordinal(t.get(i - 1)) && t.get(i - 2).is("."));
+            if (emptyAfter || emptyBefore || projection) {
                 String code = k.line() - 1 < lines.length ? lines[k.line() - 1] : "";
                 int comment = commentStart(code);
                 found.computeIfAbsent(file + "|" + owner + "|[]:" + (comment < 0 ? code : code.substring(0, comment)).strip(),
@@ -350,9 +354,11 @@ class AikenReaderAllowListTest {
             boolean grew = false;
             for (int k = 0; k < names.size(); k++) {
                 String name = t.get(names.get(k).get(0)).text();
+                // #245 C89: a tuple from anything but a literal (a call, a name, a fold) may hold an empty list in any
+                // element, whether or not its expression shows one: every name it binds is taken as empty (more sites).
                 boolean empty = values != null && values.size() == names.size()
                         ? holdsEmpty(t, values.get(k).get(0), values.get(k).get(values.get(k).size() - 1), empties)
-                        : holdsEmpty(t, r, end, empties);
+                        : true;
                 if (empty && !name.equals("_") && empties.add(name)) grew = true;
             }
             return grew;
@@ -406,6 +412,11 @@ class AikenReaderAllowListTest {
         if (d != 0) return null;
         if (!cur.isEmpty()) out.add(cur);
         return out.size() >= 2 ? out : null;
+    }
+
+    /** A tuple projection's ordinal ({@code 1st}, {@code 2nd}, {@code 3rd}, {@code 4th}, ...). */
+    static boolean ordinal(Tok x) {
+        return x.kind() == 'n' && x.text().matches("\\d+(st|nd|rd|th)");
     }
 
     /** Whether t[from..to] holds {@code []} or a name bound to the empty list. */
@@ -739,6 +750,35 @@ class AikenReaderAllowListTest {
                 """, problems);
         assertEquals(List.of(), problems);
         assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:a != xs && b == [1]"), found.keySet());
+    }
+
+    @Test
+    void aTupleFromACall_andAProjection_areSites() {
+        // #245 C89 (Codex): a tuple from a call whose body is elsewhere binds every name as possibly empty, and a projection
+        // compared with anything is a site, whatever the tuple was bound to.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                fn defaults() -> (List<Int>, Int) {
+                  ([], 1)
+                }
+
+                pub fn f(xs: List<Int>) -> Bool {
+                  let (empty, _) = defaults()
+                  xs == empty
+                }
+
+                pub fn g(xs: List<Int>) -> Bool {
+                  let t = (xs, 1)
+                  xs == t.1st
+                }
+
+                pub fn h(xs: List<Int>, t: (List<Int>, Int)) -> Bool {
+                  t.1st != xs
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:xs == t.1st",
+                "lib/joust/instance.ak|h|[]:t.1st != xs"), found.keySet());
     }
 
     @Test
