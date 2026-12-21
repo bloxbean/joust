@@ -133,6 +133,179 @@ class ScriptContextsTest {
         assertEquals(datums, info.fields().get(10));
     }
 
+    /**
+     * #253 V602: a value out of ledger order is never re-sorted. Naming the script as a policy, it is refused: whether it is
+     * in order depends on the hash's bytes, so no context of the other script has the same malformation. Not naming it, it
+     * is carried as it is.
+     */
+    @Test
+    void retarget_aValueOutOfLedgerOrder_isNotRepaired() {
+        PlutusData lovelace = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[0]), PlutusData.integer(2_000_000))));
+        PlutusData one = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(1))));
+        byte[] high = StateHarness.fill(28, 0xFF);
+        // The lovelace entry's key raised above every policy (0xFF..., before A's 0xD0...): out of order, naming A.
+        PlutusData outOfOrder = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(high), lovelace), new PlutusData.Pair(PlutusData.bytes(A), one)));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withOutputValue(outOfOrder), A, B));
+        // Not naming A: carried exactly, not sorted.
+        PlutusData other = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(high), one), new PlutusData.Pair(PlutusData.bytes(OTHER), one)));
+        var moved = (PlutusData.ConstrData) ((PlutusData.ConstrData) ScriptContexts.retarget(withOutputValue(other), A, B)).fields().get(0);
+        var out = (PlutusData.ConstrData) ((PlutusData.ListData) moved.fields().get(2)).items().get(0);
+        assertEquals(other, out.fields().get(1));
+        // In ledger order, naming A: renamed and re-sorted (B's place may differ from A's).
+        PlutusData ordered = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(A), one), new PlutusData.Pair(PlutusData.bytes(high), one)));
+        assertEquals(0, count(ScriptContexts.retarget(withOutputValue(ordered), A, B), A));
+    }
+
+    /** A minting context for A with one output whose value is {@code value}. */
+    static PlutusData withOutputValue(PlutusData value) {
+        PlutusData output = PlutusData.constr(0, PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(OTHER)), PlutusData.constr(1)),
+                value, PlutusData.constr(0), PlutusData.constr(1));
+        return withInfoField(2, new PlutusData.ListData(List.of(output)));
+    }
+
+    /**
+     * #253 C132: a credential is rewritten at its field 0 only, every other field kept (never rebuilt from field 0), and the
+     * script's hash left at a position not retargeted (a credential of another constructor, a trailing field, a staking
+     * pointer, a withdrawal or rewarding credential of an unknown kind) refuses; the opaque datum and redeemer keep their bytes.
+     */
+    @Test
+    void retarget_malformedCredentials_keepTheirFields_orRefuse() {
+        PlutusData opaque = PlutusData.constr(0, PlutusData.bytes(A), PlutusData.constr(2, PlutusData.bytes(A)));
+        PlutusData none = PlutusData.constr(1);
+        java.util.function.BiFunction<PlutusData, PlutusData, PlutusData> output = (cred, stake) -> PlutusData.constr(0,
+                PlutusData.constr(0, cred, stake), new PlutusData.MapData(List.of()), PlutusData.constr(2, opaque), none);
+        java.util.function.Function<PlutusData, PlutusData> withOutput = o -> withRedeemer(withInfoField(2, new PlutusData.ListData(List.of(o))), opaque);
+        PlutusData scriptA = PlutusData.constr(1, PlutusData.bytes(A));
+        // Payment credentials: another constructor naming the script refuses; a trailing field is kept, not dropped.
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withOutput.apply(output.apply(PlutusData.constr(2, PlutusData.bytes(A)), none)), A, B));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withOutput.apply(output.apply(
+                PlutusData.constr(1, PlutusData.integer(1), PlutusData.bytes(A)), none)), A, B), "the hash past field 0 refuses");
+        PlutusData trailing = PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(7));
+        PlutusData kept = ScriptContexts.retarget(withOutput.apply(output.apply(trailing, none)), A, B);
+        assertEquals(info(withOutput.apply(output.apply(PlutusData.constr(1, PlutusData.bytes(B), PlutusData.integer(7)), none))),
+                info(kept), "the trailing field is kept");
+        assertEquals(2 * count(opaque, A), count(kept, A), "the output's datum and the redeemer keep the script's bytes");
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withOutput.apply(output.apply(
+                PlutusData.constr(1, PlutusData.bytes(A), PlutusData.bytes(A)), none)), A, B), "the hash in a trailing field refuses");
+        // Staking credentials: a StakingHash keeps its trailing field; a pointer, or another constructor, naming the script refuses.
+        PlutusData keyed = PlutusData.constr(0, PlutusData.bytes(OTHER));
+        PlutusData stakedKept = ScriptContexts.retarget(withOutput.apply(output.apply(keyed,
+                PlutusData.constr(0, PlutusData.constr(0, scriptA, PlutusData.integer(9))))), A, B);
+        assertEquals(info(withOutput.apply(output.apply(keyed, PlutusData.constr(0, PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(B)),
+                PlutusData.integer(9)))))), info(stakedKept));
+        for (PlutusData stake : List.of(PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(0), PlutusData.integer(0)),
+                PlutusData.constr(2, scriptA), PlutusData.constr(0, PlutusData.constr(2, PlutusData.bytes(A))))) {
+            assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withOutput.apply(output.apply(keyed,
+                    PlutusData.constr(0, stake))), A, B), stake.toString());
+        }
+        // Withdrawals: a credential of another constructor, or with the hash in a trailing field, refuses; a trailing field is kept.
+        for (PlutusData k : List.of(PlutusData.constr(2, PlutusData.bytes(A)), PlutusData.constr(1, PlutusData.bytes(OTHER), PlutusData.bytes(A)))) {
+            PlutusData w = withRedeemer(withInfoField(6, new PlutusData.MapData(List.of(new PlutusData.Pair(k, PlutusData.integer(0))))), opaque);
+            assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(w, A, B), k.toString());
+        }
+        PlutusData wKept = ScriptContexts.retarget(withInfoField(6, new PlutusData.MapData(List.of(new PlutusData.Pair(
+                PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(3)), PlutusData.integer(0))))), A, B);
+        assertEquals(new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(B), PlutusData.integer(3)),
+                PlutusData.integer(0)))), ((PlutusData.ConstrData) ((PlutusData.ConstrData) wKept).fields().get(0)).fields().get(6));
+        // Rewarding: as the script info and as a redeemer key, a credential of another kind refuses; a trailing field is kept.
+        PlutusData base = withRedeemer(withInfoField(6, new PlutusData.MapData(List.of())), opaque);
+        var sc = (PlutusData.ConstrData) base;
+        for (PlutusData purpose : List.of(PlutusData.constr(2, PlutusData.constr(2, PlutusData.bytes(A))),
+                PlutusData.constr(2, PlutusData.constr(0, PlutusData.bytes(OTHER)), PlutusData.bytes(A)))) {
+            PlutusData rewarding = new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1), purpose));
+            assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(rewarding, A, B), "script info " + purpose);
+            PlutusData keyedRedeemer = withInfoField(9, new PlutusData.MapData(List.of(new PlutusData.Pair(purpose, opaque))));
+            assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(keyedRedeemer, A, B), "redeemer key " + purpose);
+        }
+        PlutusData rewardingKept = new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1),
+                PlutusData.constr(2, PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(5)), PlutusData.integer(6))));
+        PlutusData moved = ScriptContexts.retarget(rewardingKept, A, B);
+        assertEquals(PlutusData.constr(2, PlutusData.constr(1, PlutusData.bytes(B), PlutusData.integer(5)), PlutusData.integer(6)),
+                ((PlutusData.ConstrData) moved).fields().get(2), "a purpose's and its credential's trailing fields are kept");
+        assertEquals(opaque, ((PlutusData.ConstrData) moved).fields().get(1), "the redeemer keeps its bytes");
+    }
+
+    /** {@code context}'s TxInfo. */
+    static PlutusData info(PlutusData context) {
+        return ((PlutusData.ConstrData) context).fields().get(0);
+    }
+
+    /** {@code context} with redeemer {@code redeemer}. */
+    static PlutusData withRedeemer(PlutusData context, PlutusData redeemer) {
+        var sc = (PlutusData.ConstrData) context;
+        return new PlutusData.ConstrData(0, List.of(sc.fields().get(0), redeemer, sc.fields().get(2)));
+    }
+
+    /**
+     * #234 r10 (#253's retarget rules, V601): a key credential holding the script's bytes is renamed by position, under the
+     * same constructor (an output's payment credential, a withdrawal's credential).
+     */
+    @Test
+    void retarget_keyCredentialsByPosition() {
+        PlutusData keyOut = PlutusData.constr(0, PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(A)), PlutusData.constr(1)),
+                new PlutusData.MapData(List.of()), PlutusData.constr(0), PlutusData.constr(1));
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) ScriptContexts.retarget(
+                withInfoField(2, new PlutusData.ListData(List.of(keyOut))), A, B)).fields().get(0);
+        var out = (PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(2)).items().get(0);
+        assertEquals(PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(B)), PlutusData.constr(1)), out.fields().get(0),
+                "the key credential holds B under the same constructor");
+        PlutusData keyWithdrawal = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(0, PlutusData.bytes(A)), PlutusData.integer(0))));
+        var w = (PlutusData.ConstrData) ((PlutusData.ConstrData) ScriptContexts.retarget(withInfoField(6, keyWithdrawal), A, B)).fields().get(0);
+        assertEquals(0, count(w.fields().get(6), A));
+        assertEquals(1, count(w.fields().get(6), B));
+    }
+
+    /**
+     * #234 r11 (Codex C181-C183): an optional is checked whole after its rewrite (a reference script's or a staking part's
+     * trailing field, a None), a spending script info is checked outside its opaque datum, and a position of another shape
+     * (an integer credential, an empty script credential, an integer purpose, a value whose policy is no byte string) is
+     * refused as malformed, apart from a well-formed value merely out of order.
+     */
+    @Test
+    void retarget_optionalsSpendingInfoAndShapes_refuseLeftoversAndMalformations() {
+        PlutusData none = PlutusData.constr(1);
+        PlutusData keyed = PlutusData.constr(0, PlutusData.bytes(OTHER));
+        PlutusData scriptA = PlutusData.constr(1, PlutusData.bytes(A));
+        java.util.function.BiFunction<PlutusData, PlutusData, PlutusData> out = (address, refScript) -> withInfoField(2, new PlutusData.ListData(List.of(
+                PlutusData.constr(0, address, new PlutusData.MapData(List.of()), PlutusData.constr(0), refScript))));
+        PlutusData plain = PlutusData.constr(0, keyed, none);
+        // C181: a reference script Some(A) is renamed; Some(A, A) and a None carrying A refuse.
+        PlutusData some = ScriptContexts.retarget(out.apply(plain, PlutusData.constr(0, PlutusData.bytes(A))), A, B);
+        assertEquals(0, count(info(some), A));
+        for (PlutusData ref : List.of(PlutusData.constr(0, PlutusData.bytes(A), PlutusData.bytes(A)), PlutusData.constr(1, PlutusData.bytes(A)))) {
+            assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(out.apply(plain, ref), A, B), ref.toString());
+        }
+        // C181: a staking part Some(StakingHash(Script A), A) refuses; without the trailing A it is renamed.
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(out.apply(PlutusData.constr(0, keyed,
+                PlutusData.constr(0, PlutusData.constr(0, scriptA), PlutusData.bytes(A))), none), A, B));
+        assertEquals(0, count(info(ScriptContexts.retarget(out.apply(PlutusData.constr(0, keyed,
+                PlutusData.constr(0, PlutusData.constr(0, scriptA))), none), A, B)), A));
+        // C182: Spending(outRef, None, A) refuses; the datum stays opaque (it may hold A).
+        var sc = (PlutusData.ConstrData) withInfoField(2, new PlutusData.ListData(List.of()));
+        PlutusData ref = PlutusData.constr(0, PlutusData.bytes(new byte[32]), PlutusData.integer(0));
+        PlutusData trailing = new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1), PlutusData.constr(1, ref, none, PlutusData.bytes(A))));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(trailing, A, B));
+        PlutusData datumA = PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(A)));
+        PlutusData opaque = new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1), PlutusData.constr(1, ref, datumA)));
+        assertEquals(PlutusData.constr(1, ref, datumA), ((PlutusData.ConstrData) ScriptContexts.retarget(opaque, A, B)).fields().get(2));
+        // C183: an integer payment credential, an empty script credential, an integer purpose refuse as malformed.
+        for (PlutusData cred : List.of(PlutusData.integer(1), PlutusData.constr(1))) {
+            var e = assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(out.apply(PlutusData.constr(0, cred, none), none), A, B));
+            assertTrue(e.getMessage().startsWith("not retargeted: malformed"), e.getMessage());
+        }
+        PlutusData intPurpose = withInfoField(9, new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.integer(0), PlutusData.integer(0)))));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(intPurpose, A, B));
+        // C183: a value whose policy is Constr(1, A) is malformed (refused by retarget and by ledgerOrdered alike, never
+        // repaired); a well-formed value out of order that does not name A is kept (an ordering matter, not a malformation).
+        PlutusData one = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(1))));
+        PlutusData bad = new PlutusData.MapData(List.of(new PlutusData.Pair(scriptA, one)));
+        var e = assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withOutputValue(bad), A, B));
+        assertTrue(e.getMessage().startsWith("not retargeted: malformed"), e.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.ledgerOrdered(withOutputValue(bad)));
+        PlutusData nonMapTokens = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(A), PlutusData.integer(1))));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.ledgerOrdered(withOutputValue(nonMapTokens)), "not a ClassCastException");
+    }
+
     /** #234 review C24: retargeting to the same hash is the identity (no collision with itself). */
     @Test
     void retarget_toItself_isTheIdentity() {

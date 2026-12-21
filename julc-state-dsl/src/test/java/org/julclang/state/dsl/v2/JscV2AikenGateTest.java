@@ -72,6 +72,32 @@ class JscV2AikenGateTest {
         assertTrue(e.format("Shop.jsc").startsWith("Shop.jsc:5:1: error[JSC1400]: importing a .jsc library (fees.jsc)"), e.format("Shop.jsc"));
     }
 
+    /**
+     * #229 D60: the program lists its libraries dependency-first, so with Shop importing fees and fees importing basis its
+     * first library is basis, which Shop never names. The refusal stays at the import that brings it in (5:1, fees.jsc,
+     * after a std/ import), never at 1:1.
+     */
+    @Test
+    void aTransitiveLibraryIsRefusedAtTheMainSourcesImport() {
+        String id = Examples.DIR + "Shop.jsc";
+        String marker = "import { Line, Tier,";
+        String mixed = Examples.files().get(id).replace(marker, "import { sign } from \"std/math\"\n" + marker);
+        var files = new java.util.LinkedHashMap<>(Examples.files());
+        String fees = files.get(Examples.DIR + "fees.jsc");
+        String feeFn = "fn fee(amount: Int, bps: Int): Int = amount * bps / 10_000";
+        assertTrue(fees.contains(feeFn) && fees.contains("import { slice } from \"std/bytes\"\n"), fees);
+        files.put(Examples.DIR + "fees.jsc", fees.replace("import { slice } from \"std/bytes\"\n",
+                "import { slice } from \"std/bytes\"\nimport { half } from \"./basis.jsc\"\n").replace(feeFn,
+                "fn fee(amount: Int, bps: Int): Int = half(amount * bps * 2) / 10_000"));
+        files.put(Examples.DIR + "basis.jsc", "jsc 1\nlibrary org.julclang.state.examples.dsl\n\nfn half(n: Int): Int = n / 2\n");
+        var modules = org.julclang.state.dsl.v2.JscModules.of(files);
+        // The JuLC lowering takes the arrangement (fees really imports basis), and lists basis first.
+        var program = Checker.check(mixed, "Shop.jsc", id, modules);
+        assertEquals(List.of("basis.jsc", "fees.jsc"), program.libraries().stream().map(Ir.Library::fileName).toList());
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(mixed, "Shop.jsc", id, modules, JavaLibraries.NONE));
+        assertTrue(e.format("Shop.jsc").startsWith("Shop.jsc:5:1: error[JSC1400]: importing a .jsc library (fees.jsc)"), e.format("Shop.jsc"));
+    }
+
     @Test
     void expModIsRefusedWhateverTheMilestone() {
         // The support library has no exp_mod: Aiken v1.1.23 has no ExpModInteger builtin (coordinator decision, R11).

@@ -15,7 +15,7 @@ import java.util.Set;
  * {@code x} the binder; {@code Wrap { x }} binds {@code x}). Everything after a parameter's top-level {@code :} is its type.
  * <p>
  * {@link #ifPatternEnd} finds where an {@code if … is} pattern ends: at the branch's brace, telling a record pattern's
- * brace ({@code Wrap { … }} followed by {@code :} or the branch) from the branch's. {@link #whenClauses} reads every
+ * brace ({@code Wrap { … }}, with an optional {@code as} alias, followed by {@code :} or the branch) from the branch's. {@link #whenClauses} reads every
  * {@code when} clause's whole pattern, forward from the clause's start to its {@code ->}, so a pattern broken over lines
  * ({@code Some(current)} then {@code as opt} on the next line) is read whole.
  */
@@ -138,8 +138,9 @@ final class AikenPatternReader {
 
     /**
      * Where the pattern of an {@code if … is} starting at {@code from} (just after {@code is}) ends: the index of the
-     * branch's opening brace, or -1. A constructor followed by a brace opens a record pattern when its closing brace is
-     * followed by the type annotation's {@code :} or by another brace (the branch); otherwise that brace is the branch's.
+     * branch's opening brace, or -1. A constructor followed by a brace opens a record pattern when its closing brace,
+     * with an optional alias ({@code as name}) after it, is followed by the type annotation's {@code :} or by another
+     * brace (the branch); otherwise that brace is the branch's.
      * After a top-level {@code :}, the first top-level brace is the branch's.
      */
     static int ifPatternEnd(String code, int from) {
@@ -151,10 +152,13 @@ final class AikenPatternReader {
             if (t.equals("{") && depth == 0) {
                 boolean afterCtor = !type && i > 0 && toks.get(i - 1).ident() && Character.isUpperCase(toks.get(i - 1).text().charAt(0));
                 if (afterCtor) {
-                    int close = matching(toks, i);
-                    String after = close >= 0 && close + 1 < toks.size() ? toks.get(close + 1).text() : "";
+                    // The whole record pattern, then an optional alias (`as name`; Codex C47, #238 final pass), then the
+                    // type annotation's `:` or the branch's brace.
+                    int close = matching(toks, i), next = close + 1;
+                    if (close >= 0 && next + 1 < toks.size() && toks.get(next).text().equals("as") && toks.get(next + 1).ident()) next += 2;
+                    String after = close >= 0 && next < toks.size() ? toks.get(next).text() : "";
                     if (after.equals(":") || after.equals("{")) {
-                        i = close;
+                        i = next - 1;
                         continue;
                     }
                 }

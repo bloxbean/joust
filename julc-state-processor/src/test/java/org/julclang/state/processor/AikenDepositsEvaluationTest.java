@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -39,7 +40,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * run on one transaction in which a sale deposits its fee into the pot, which collects it. Each validator runs on its
  * own spend of that transaction; every case gets the same verdict and traces from both backends: the sale and the
  * collection accepted; a claim with another memo, no registry, or no pot input refused for the stall; a pot keeping too
- * little, and a non-receiving action with a claim on its output, refused for the pot.
+ * little, and a non-receiving action with a claim on its output, refused for the pot. Malformed deployment inputs are
+ * the exception (ADR-0026 D12): an ill-typed {@code params.pot} of another tag is accepted by JuLC and refused by Aiken
+ * at its {@code #params:} key ({@code sell_underIllTypedPotParams_isRefusedAtTheParamsKey}).
  */
 class AikenDepositsEvaluationTest {
 
@@ -279,6 +282,34 @@ class AikenDepositsEvaluationTest {
                 .redeemerEntry(new ScriptPurpose.Rewarding(new Credential.ScriptCredential(new ScriptHash(outputVerifier))), registry(MEMO))
                 .buildPlutusData();
         stallRefused(ctx, null);
+    }
+
+    @Test
+    void sell_underIllTypedPotParams_isRefusedAtTheParamsKey() {
+        // Fable's V301 (#238 final pass): the fixture's sell checks the params it reads on entry, as the emitter's corpus
+        // Stall does, never at a later check's key. Aiken's entry decode fails with #params:spend0.0 on a wrong tag or
+        // arity and bare on a leaf of another kind, as the emitter's decoder does; JuLC's accessor fails bare where it
+        // reads the fault, and does not read the tag (Aiken refusing more: the I8 exception for malformed deployment
+        // inputs, deliberately stricter, ADR-0026 D12).
+        String key = "#params:spend0.0";
+        Object[][] rows = {
+                {i(7), false, null},                                              // not a record: bare
+                {PlutusData.constr(0, b(POT)), false, key},                       // no instance
+                {PlutusData.constr(1, b(POT), b(POT_ID)), true, key},             // another tag: JuLC accepts
+                {PlutusData.constr(0, b(POT), i(1)), false, null},                // an Int instance: bare
+                {PlutusData.constr(0, i(1), b(POT_ID)), false, null},             // an Int policy: bare
+        };
+        for (Object[] row : rows) {
+            PlutusData pot = (PlutusData) row[0];
+            PlutusData params = PlutusData.constr(0, pot, i(100));
+            PlutusData ctx = sale(registry(MEMO), true);
+            EvalResult j = ValidatorTest.evaluate(julcStall, params, ctx);
+            EvalResult a = ValidatorTest.evaluate(aikenStall, params, ctx);
+            assertEquals(row[1], j.isSuccess(), "JuLC's verdict for pot " + pot + ": " + j);
+            assertFalse(a.isSuccess(), "Aiken refuses pot " + pot + ": " + a);
+            assertEquals(List.of(), j.traces(), "JuLC traces nothing for pot " + pot);
+            assertEquals(row[2] == null ? List.of() : List.of(row[2]), a.traces(), "Aiken's entry check for pot " + pot);
+        }
     }
 
     // ------------------------------------------------------------------ the pot: deposits received
