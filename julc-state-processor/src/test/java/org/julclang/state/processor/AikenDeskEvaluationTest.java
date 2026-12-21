@@ -332,6 +332,9 @@ class AikenDeskEvaluationTest {
         refused(add(3, 3, 0, folderOut(DESK_A, folder(ALICE, 2), IN, 8), BOB), "Add: signed_owner");
         // Accepted differs from offered, the output keeps fewer tokens, another instance, another value.
         refused(add(3, 2, 0, folderOut(DESK_A, folder(ALICE, 2), IN, 7), ALICE), null);
+        // #244 r7: the redeemer's assetsIn alone differs from the accepted tokens (the output keeps them): acceptedOk alone.
+        refused(add(3, 2, 0, folderOut(DESK_A, folder(ALICE, 2), IN, 8), ALICE), null);
+        refused(add(3, 4, 0, folderOut(DESK_A, folder(ALICE, 2), IN, 8), ALICE), null);
         refused(add(3, 3, 0, folderOut(DESK_A, folder(ALICE, 2), IN, 7), ALICE), null);
         refused(add(3, 3, 0, folderOut(DESK_B, folder(ALICE, 2), IN, 8), ALICE), null);
         refused(add(3, 3, 0, folderOut(DESK_A, folder(ALICE, 3), IN, 8), ALICE), null);

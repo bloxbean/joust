@@ -8,6 +8,7 @@ import org.julclang.ledger.IntervalBoundType;
 import org.julclang.ledger.OutputDatum;
 import org.julclang.ledger.PolicyId;
 import org.julclang.ledger.PubKeyHash;
+import org.julclang.ledger.ScriptHash;
 import org.julclang.ledger.ScriptPurpose;
 import org.julclang.ledger.TxId;
 import org.julclang.ledger.TxInInfo;
@@ -84,6 +85,14 @@ class AikenBatchEvaluationTest {
         AikenMutants.assertMaskBroken(traced, "Pool", true, java.util.Set.of("spend:Batch: next_balance >= 0"), "lib/t/aiken/pool/transitions.ak",
                 AikenMutants.inFn("buy", "let change = ctx.received - s.price\n", "let change = ctx.received - s.price + " + x + "\n"),
                 AikenMutants.vectors(aiken));
+        // #244 r7: the rest of Pool's points (the create, the burn and the direct spends Donate, Withdraw and Close). Close's
+        // allocated is contract-masked (close pays exactly the balance, which ctxOk pins): close paying a lovelace less is
+        // refused by allocated and accepted without it (F33).
+        AikenMutants.assertNoSurvivor(traced, "Pool", true, AikenMutants.vectors(aiken), AikenMutants.rest("Pool"),
+                java.util.Set.of("spend:Close: ok__3"));
+        AikenMutants.assertMaskBroken(traced, "Pool", true, java.util.Set.of("spend:Close: ok__3"), "lib/t/aiken/pool/transitions.ak",
+                AikenMutants.inFn("close", "s.admin, ctx.balance)", "s.admin, ctx.balance - 1)"),
+                List.of(new AikenMutants.Vector(null, closePayingLess())));
     }
 
     @BeforeAll
@@ -336,6 +345,62 @@ class AikenBatchEvaluationTest {
         TxOut all = new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(IN)), new OutputDatum.OutputDatumInline(ref(OWN)), Optional.empty());
         same(julc, aiken, null, direct(close, ADMIN, token(POOL, ID, -1), all), true, true);
         same(julc, aiken, null, direct(close, ADMIN, null, all), false, true);
+    }
+
+    /** Pool's CreateInstance { seed, price, step, ctx } at SEED, by {@code signer}; {@code mint} of the instance token. */
+    static PlutusData createInstance(PlutusData ctx, byte[] signer, long mint, TxOut out, boolean seedSpent) {
+        byte[] id = AikenMigrationEvaluationTest.instanceId(SEED);
+        var sb = ScriptContextTestBuilder.minting(new PolicyId(POOL))
+                .redeemer(PlutusData.constr(0, ref(SEED), i(START.price()), i(START.step()), ctx)).validRange(window())
+                .signer(new PubKeyHash(signer));
+        if (seedSpent) sb.input(new TxInInfo(SEED, new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(20_000_000)),
+                new OutputDatum.NoOutputDatum(), Optional.empty())));
+        if (mint != 0) sb.mint(token(POOL, id, mint));
+        if (out != null) sb.output(out);
+        return sb.buildPlutusData();
+    }
+
+    /**
+     * #244 r7 (the closing step's scope check): Pool's plain arms, each check refused alone. The create: the seed unspent,
+     * two tokens minted, a reference script on the state output, another Ctx balance, another datum, a lovelace more. The
+     * burn: a mint under BurnInstance. Withdraw and Close by a caller who is not the admin (signed, so ctxOk holds).
+     */
+    @Test
+    void plainArms_eachCheckAlone() {
+        byte[] id = AikenMigrationEvaluationTest.instanceId(SEED);
+        TxOut out = at(POOL, id, START.data(), minAda);
+        same(julc, aiken, null, createInstance(ctx(ADMIN, 0, 0), ADMIN, 1, out, true), true, true);
+        same(julc, aiken, null, createInstance(ctx(ADMIN, 0, 0), ADMIN, 1, out, false), false, true);
+        same(julc, aiken, null, createInstance(ctx(ADMIN, 0, 0), ADMIN, 2, out, true), false, true);
+        same(julc, aiken, null, createInstance(ctx(ADMIN, 0, 0), ADMIN, 1, new TxOut(out.address(), out.value(), out.datum(),
+                Optional.of(new ScriptHash(AikenEvaluationOrderTest.fill(28, 0x77)))), true), false, true);
+        same(julc, aiken, null, createInstance(ctx(ADMIN, 0, 1), ADMIN, 1, out, true), false, true);
+        same(julc, aiken, null, createInstance(ctx(ADMIN, 0, 0), ADMIN, 1,
+                at(POOL, id, new PoolState(1, 0, START.price(), START.step()).data(), minAda), true), false, true);
+        same(julc, aiken, null, createInstance(ctx(ADMIN, 0, 0), ADMIN, 1, at(POOL, id, START.data(), minAda + 1), true), false, true);
+        // The burn.
+        var burn = ScriptContextTestBuilder.minting(new PolicyId(POOL)).redeemer(PlutusData.constr(1)).validRange(window());
+        same(julc, aiken, null, burn.mint(token(POOL, ID, -1)).buildPlutusData(), true, true);
+        same(julc, aiken, null, ScriptContextTestBuilder.minting(new PolicyId(POOL)).redeemer(PlutusData.constr(1)).validRange(window())
+                .mint(token(POOL, ID, 1)).buildPlutusData(), false, true);
+        // Withdraw and Close by BOB, who signs as the caller: signed_admin alone.
+        long bal = IN - minAda;
+        TxOut paid = new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(1_000_000)), new OutputDatum.OutputDatumInline(ref(OWN)), Optional.empty());
+        same(julc, aiken, null, direct(PlutusData.constr(1, i(1_000_000), ctx(BOB, 0, bal)), BOB, null,
+                at(POOL, ID, START.data(), IN - 1_000_000), paid), false, true);
+        TxOut all = new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(IN)), new OutputDatum.OutputDatumInline(ref(OWN)), Optional.empty());
+        same(julc, aiken, null, direct(PlutusData.constr(2, ctx(BOB, 0, IN)), BOB, token(POOL, ID, -1), all), false, true);
+    }
+
+    /** Close paying the admin a lovelace less than the balance (allocated's mask, noSurvivingMutant). */
+    static PlutusData closePayingLess() {
+        TxOut less = new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(IN - 1)), new OutputDatum.OutputDatumInline(ref(OWN)), Optional.empty());
+        return direct(PlutusData.constr(2, ctx(ADMIN, 0, IN)), ADMIN, token(POOL, ID, -1), less);
+    }
+
+    @Test
+    void close_payingLessThanTheBalance_isRefused() {
+        same(julc, aiken, null, closePayingLess(), false, true);
     }
 
     @Test

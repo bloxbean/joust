@@ -33,11 +33,38 @@ class AikenMutationClosingTest {
     @Test
     @Order(1)
     void everyRecordedVector_isConsumedByAMutationRun() throws Exception {
+        var failures = new java.util.ArrayList<String>();
         for (String v : AikenMutants.owned()) {
             if (v.equals(PROBE)) continue;
-            System.out.println("D10 closing: " + AikenMutants.close(v, true));
+            try {
+                System.out.println("D10 closing: " + AikenMutants.close(v, true));
+            } catch (AssertionError e) {
+                failures.add(e.getMessage());
+            }
         }
         for (String v : AikenMutants.unowned()) System.out.println("D10 closing: " + v + ": vectors, no mutation run in this module");
+        assertEquals(List.of(), failures, "the closing step");
+    }
+
+    /**
+     * #244 r7 (#245 C90's class): a mutant run with a kill on one vector and a broken verdict on another (the validator
+     * accepts, the dropped conjunct refuses) is not a kill: the broken run is recorded, whatever the vector order. A kind
+     * guard's reroute counts as its kill.
+     */
+    @Test
+    @Order(3)
+    void aBrokenVerdict_beside_aKill_isRecorded() {
+        var broken = new java.util.ArrayList<String>();
+        assertTrue(AikenMutants.killed("spend:X: ok__1", List.of(false, true), new boolean[]{true, false}, broken));
+        assertEquals(1, broken.size(), broken.toString());
+        broken.clear();
+        assertTrue(AikenMutants.killed("spend:X: ok__1", List.of(true, false), new boolean[]{false, true}, broken));
+        assertEquals(1, broken.size(), broken.toString());
+        broken.clear();
+        assertTrue(!AikenMutants.killed("spend:X: ok__1", List.of(true, false), new boolean[]{true, false}, broken));
+        assertTrue(broken.isEmpty());
+        assertTrue(AikenMutants.killed("kind:spend:X: instance.is_instance_token(id)", List.of(true), new boolean[]{false}, broken));
+        assertTrue(broken.isEmpty());
     }
 
     /**

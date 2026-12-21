@@ -157,6 +157,39 @@ class AikenMigrationEvaluationTest {
                 settle(stakedAt(DRIFTER, PRIOR_ID, PlutusData.constr(1, b(ADMIN), b(SETTLER), i(3)), IN), -1,
                         stakedAt(SETTLER, SETTLED_ID, PlutusData.constr(0, b(ADMIN), i(3)), IN))), "drifter");
         assertEquals(st.get(0), st.get(1));
+        // #244 r7: the rest of each contract's points (the create, the burn, the plain spends, the purposes, the settlement).
+        // #244 r7, F33 masks of the plain arms: Heir's create invariant (open makes bonus 0) and close's allocated (close pays
+        // the balance, which ctxOk pins); Drifter's and Settler's withdraw sent (collect sends nothing).
+        AikenMutants.assertMaskBroken(heir, "Heir", true, java.util.Set.of("mint:CreateInstance: ok__8"), "lib/t/aiken/heir/transitions.ak",
+                AikenMutants.inFn("open", "bonus: 0 }", "bonus: -1 }"), List.of(new AikenMutants.Vector(heirParams(2),
+                        createAt(HEIR, ctx(ADMIN, 0, 0), 1, at(HEIR, NEW_ID, heirState(ADMIN, 0, -1), heirMinAda), true))), "elder");
+        AikenMutants.assertMaskBroken(heir, "Heir", true, java.util.Set.of("spend:Close: ok__3"), "lib/t/aiken/heir/transitions.ak",
+                AikenMutants.inFn("close", "lovelace: ctx.balance }", "lovelace: ctx.balance - 1 }"), List.of(new AikenMutants.Vector(heirParams(2),
+                        heirClose(ctx(ADMIN, 0, IN), List.of(ADMIN, K1, K2), -1, IN - 1))), "elder");
+        AikenMutants.assertMaskBroken(drifter, "Drifter", true, java.util.Set.of("purpose:WITHDRAW: ok__5"), "lib/t/aiken/drifter/transitions.ak",
+                collectSends(), List.of(new AikenMutants.Vector(DRIFTER_PARAMS, withdrawalBy(DRIFTER, 74, 1, 1, true, outputVerifier(drifter, "drifter")))));
+        AikenMutants.assertMaskBroken(settler, "Settler", true, java.util.Set.of("purpose:WITHDRAW: ok__5"), "lib/t/aiken/settler/transitions.ak",
+                collectSends(), List.of(new AikenMutants.Vector(SETTLER_PARAMS, withdrawalBy(SETTLER, 74, 1, 1, true, outputVerifier(settler, "settler")))),
+                "drifter");
+        // Each settlement call passes the literal [] as payouts (assertSettlePaysNothing): settle's paid is True.
+        AikenMutants.assertSettlePaysNothing(drifter, "drifter");
+        AikenMutants.assertSettlePaysNothing(settler, "settler");
+        var failures = new ArrayList<String>();
+        for (AikenMutants.Replay r : List.<AikenMutants.Replay>of(
+                () -> AikenMutants.assertNoSurvivor(elder, "Elder", true, AikenMutants.vectors(elderAiken), AikenMutants.rest("Elder"), java.util.Set.of()),
+                () -> AikenMutants.assertNoSurvivor(heir, "Heir", true, AikenMutants.vectors(heirAiken), AikenMutants.rest("Heir"),
+                        java.util.Set.of(), "elder"),
+                () -> AikenMutants.assertNoSurvivor(drifter, "Drifter", true, AikenMutants.vectors(drifterAiken), AikenMutants.rest("Drifter"),
+                        java.util.Set.of("settle: paid")),
+                () -> AikenMutants.assertNoSurvivor(settler, "Settler", true, AikenMutants.vectors(settlerAiken), AikenMutants.rest("Settler"),
+                        java.util.Set.of("settle: paid"), "drifter"))) {
+            try {
+                r.run();
+            } catch (AssertionError e) {
+                failures.add(e.getMessage());
+            }
+        }
+        assertEquals(List.of(), failures);
     }
 
     static long minAda(AikenBackendEndToEndTest.Built b, String name) throws Exception {
@@ -711,4 +744,210 @@ class AikenMigrationEvaluationTest {
                 .mint(token(SETTLER, SETTLED_ID, 1)).output(stakedAt(SETTLER, SETTLED_ID, PlutusData.constr(0, b(ADMIN), i(0)), settlerMinAda))
                 .signer(new PubKeyHash(ADMIN)).buildPlutusData();
     }
+
+    // ------------------------------------------------------------------ #244 r7: the plain arms, each check alone
+
+    /** CreateInstance { seed, ctx } (Lifecycle 0) of {@code policy} at SEED, signed by ADMIN, minting {@code mint}. */
+    static PlutusData createAt(byte[] policy, PlutusData ctx, long mint, TxOut out, boolean seedSpent) {
+        var sb = ScriptContextTestBuilder.minting(new PolicyId(policy)).redeemer(PlutusData.constr(0, ref(SEED), ctx)).validRange(window())
+                .signer(new PubKeyHash(ADMIN));
+        if (seedSpent) sb.input(new TxInInfo(SEED, new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(20_000_000)),
+                new OutputDatum.NoOutputDatum(), Optional.empty())));
+        if (mint != 0) sb.mint(token(policy, NEW_ID, mint));
+        if (out != null) sb.output(out);
+        return sb.buildPlutusData();
+    }
+
+    /**
+     * A creation accepted, then each of its checks refused alone: the seed unspent, two tokens minted, a reference script
+     * on the state output, another Ctx balance, another datum, a lovelace more; {@code unstaked} (a staked contract's
+     * output at the unstaked address) and {@code badQuorum} (params whose quorum is malformed) when given.
+     */
+    static void createChecksAlone(Program julc, Program aiken, PlutusData params, byte[] policy, java.util.function.BiFunction<PlutusData, Long, TxOut> out,
+                                  PlutusData datum, PlutusData otherDatum, long minAda, TxOut unstaked, PlutusData badQuorum) {
+        PlutusData ok = ctx(ADMIN, 0, 0);
+        TxOut good = out.apply(datum, minAda);
+        same(julc, aiken, params, createAt(policy, ok, 1, good, true), true, true);
+        refused(julc, aiken, params, createAt(policy, ok, 1, good, false), null);
+        refused(julc, aiken, params, createAt(policy, ok, 2, good, true), null);
+        refused(julc, aiken, params, createAt(policy, ok, 1, new TxOut(good.address(), good.value(), good.datum(),
+                Optional.of(new org.julclang.ledger.ScriptHash(AikenEvaluationOrderTest.fill(28, 0x77)))), true), null);
+        refused(julc, aiken, params, createAt(policy, ctx(ADMIN, 0, 1), 1, good, true), null);
+        refused(julc, aiken, params, createAt(policy, ok, 1, out.apply(otherDatum, minAda), true), null);
+        refused(julc, aiken, params, createAt(policy, ok, 1, out.apply(datum, minAda + 1), true), null);
+        if (unstaked != null) refused(julc, aiken, params, createAt(policy, ok, 1, unstaked, true), null);
+        if (badQuorum != null) refused(julc, aiken, badQuorum, createAt(policy, ok, 1, good, true), null);
+    }
+
+    /** BurnInstance (Lifecycle 1) of {@code policy}: a burn accepted, a mint refused. */
+    static void burnChecksAlone(Program julc, Program aiken, PlutusData params, byte[] policy) {
+        same(julc, aiken, params, ScriptContextTestBuilder.minting(new PolicyId(policy)).redeemer(PlutusData.constr(1)).validRange(window())
+                .mint(token(policy, PRIOR_ID, -1)).buildPlutusData(), true, true);
+        refused(julc, aiken, params, ScriptContextTestBuilder.minting(new PolicyId(policy)).redeemer(PlutusData.constr(1)).validRange(window())
+                .mint(token(policy, PRIOR_ID, 1)).buildPlutusData(), null);
+    }
+
+    /** A spend of {@code in} at OWN with {@code call}, {@code outs} and {@code mint}, signed by {@code signers}. */
+    static PlutusData spendAt(TxOut in, PlutusData call, Value mint, List<byte[]> signers, TxOut... outs) {
+        PlutusData d = ((OutputDatum.OutputDatumInline) in.datum()).datum();
+        var sb = ScriptContextTestBuilder.spending(OWN, d).redeemer(call).validRange(window()).input(new TxInInfo(OWN, in));
+        for (byte[] s : signers) sb.signer(new PubKeyHash(s));
+        for (TxOut o : outs) sb.output(o);
+        if (mint != null) sb.mint(mint);
+        return sb.buildPlutusData();
+    }
+
+    static final byte[] OWN_ID = instanceId(OWN);
+
+    @Test
+    void elder_plainArms_eachCheckAlone() {
+        createChecksAlone(elderJulc, elderAiken, null, ELDER, (d, l) -> at(ELDER, NEW_ID, d, l), elderState(new byte[0], 0),
+                elderState(new byte[0], 1), elderMinAda, null, null);
+        burnChecksAlone(elderJulc, elderAiken, null, ELDER);
+        TxOut in = at(ELDER, OWN_ID, elderState(new byte[0], 3), IN);
+        same(elderJulc, elderAiken, null, spendAt(in, PlutusData.constr(0), null, List.of(), at(ELDER, OWN_ID, elderState(new byte[0], 4), IN)), true, true);
+        refused(elderJulc, elderAiken, null, spendAt(in, PlutusData.constr(0), null, List.of(), at(ELDER, OWN_ID, elderState(new byte[0], 3), IN)),
+                "Increment: continues");
+        PlutusData set = PlutusData.constr(1, b(HEIR));
+        same(elderJulc, elderAiken, null, spendAt(in, set, null, List.of(ADMIN), at(ELDER, OWN_ID, elderState(HEIR, 3), IN)), true, true);
+        refused(elderJulc, elderAiken, null, spendAt(in, set, null, List.of(BOB), at(ELDER, OWN_ID, elderState(HEIR, 3), IN)),
+                "SetSuccessor: signed_admin");
+        refused(elderJulc, elderAiken, null, spendAt(in, set, null, List.of(ADMIN), at(ELDER, OWN_ID, elderState(HEIR, 4), IN)),
+                "SetSuccessor: continues");
+    }
+
+    /** Heir's Close (Calls 1) of its instance at OWN, paying the admin {@code paid} (none for null), burning {@code burn}. */
+    static PlutusData heirClose(PlutusData ctx, List<byte[]> signers, long burn, Long paid) {
+        TxOut in = at(HEIR, OWN_ID, heirState(ADMIN, 3, 5), IN);
+        var outs = new ArrayList<TxOut>();
+        if (paid != null) outs.add(new TxOut(wallet(ADMIN), Value.lovelace(BigInteger.valueOf(paid)), new OutputDatum.OutputDatumInline(ref(OWN)),
+                Optional.empty()));
+        return spendAt(in, PlutusData.constr(1, ctx), burn == 0 ? null : token(HEIR, OWN_ID, burn), signers, outs.toArray(TxOut[]::new));
+    }
+
+    @Test
+    void heir_plainArms_eachCheckAlone() {
+        createChecksAlone(heirJulc, heirAiken, heirParams(2), HEIR, (d, l) -> at(HEIR, NEW_ID, d, l), heirState(ADMIN, 0, 0),
+                heirState(ADMIN, 1, 0), heirMinAda, null, heirParams(3));
+        burnChecksAlone(heirJulc, heirAiken, heirParams(2), HEIR);
+        // Bump: the admin's signature, the continuing state, and the invariant on a state that held a bonus above 100.
+        TxOut in = at(HEIR, OWN_ID, heirState(ADMIN, 3, 5), IN);
+        same(heirJulc, heirAiken, heirParams(2), spendAt(in, PlutusData.constr(0), null, List.of(ADMIN), at(HEIR, OWN_ID, heirState(ADMIN, 4, 5), IN)),
+                true, true);
+        refused(heirJulc, heirAiken, heirParams(2), spendAt(in, PlutusData.constr(0), null, List.of(BOB), at(HEIR, OWN_ID, heirState(ADMIN, 4, 5), IN)),
+                "Bump: signed_admin");
+        refused(heirJulc, heirAiken, heirParams(2), spendAt(in, PlutusData.constr(0), null, List.of(ADMIN), at(HEIR, OWN_ID, heirState(ADMIN, 3, 5), IN)),
+                "Bump: continues");
+        TxOut odd = at(HEIR, OWN_ID, heirState(ADMIN, 3, 101), IN);
+        refused(heirJulc, heirAiken, heirParams(2), spendAt(odd, PlutusData.constr(0), null, List.of(ADMIN), at(HEIR, OWN_ID, heirState(ADMIN, 4, 101), IN)),
+                "Bump: invariant_0");
+        // Close: the caller unsigned (ctxOk), one council key short (quorum), no burn, the payout short (paid).
+        List<byte[]> all = List.of(ADMIN, K1, K2);
+        same(heirJulc, heirAiken, heirParams(2), heirClose(ctx(ADMIN, 0, IN), all, -1, IN), true, true);
+        refused(heirJulc, heirAiken, heirParams(2), heirClose(ctx(BOB, 0, IN), all, -1, IN), "Close: ctxOk");
+        refused(heirJulc, heirAiken, heirParams(2), heirClose(ctx(ADMIN, 0, IN), List.of(ADMIN, K1), -1, IN), "Close: quorum");
+        refused(heirJulc, heirAiken, heirParams(2), heirClose(ctx(ADMIN, 0, IN), all, 0, IN), "Close: burned");
+        refused(heirJulc, heirAiken, heirParams(2), heirClose(ctx(ADMIN, 0, IN), all, -1, IN - 1), "Close: paid");
+    }
+
+    static org.julclang.ledger.Credential scriptCredential(byte[] script) {
+        return new org.julclang.ledger.Credential.ScriptCredential(new org.julclang.ledger.ScriptHash(script));
+    }
+
+    /** The output verifier the validator {@code validators/<name>.ak} names (its const). */
+    static byte[] outputVerifier(AikenBackendEndToEndTest.Built b, String name) throws Exception {
+        var m = java.util.regex.Pattern.compile("const output_verifier: ByteArray =\\s*#\"([0-9a-f]+)\"")
+                .matcher(Files.readString(b.project().resolve("validators/" + name + ".ak")));
+        assertTrue(m.find(), name + ": no output_verifier");
+        return HexFormat.of().parseHex(m.group(1));
+    }
+
+    /** A withdrawal by {@code script} (Rewards { marker, amount }), council-signed ({@code both}: K1 and K2), {@code registry} empty when true. */
+    static PlutusData withdrawalBy(byte[] script, long marker, long amount, long balance, boolean both, byte[] registry) {
+        var c = scriptCredential(script);
+        var sb = ScriptContextTestBuilder.rewarding(c).redeemer(PlutusData.constr(0, i(marker), i(amount))).withdrawal(c, BigInteger.valueOf(balance))
+                .signer(new PubKeyHash(K1));
+        if (both) sb.signer(new PubKeyHash(K2));
+        if (registry != null) sb.redeemerEntry(new org.julclang.ledger.ScriptPurpose.Rewarding(scriptCredential(registry)),
+                PlutusData.constr(0, PlutusData.list(), PlutusData.list()));
+        return sb.buildPlutusData();
+    }
+
+    static PlutusData certifyingBy(org.julclang.ledger.TxCert cert, boolean both) {
+        var sb = ScriptContextTestBuilder.certifying(BigInteger.ZERO, cert).redeemer(PlutusData.UNIT).certificate(cert).signer(new PubKeyHash(K1));
+        if (both) sb.signer(new PubKeyHash(K2));
+        return sb.buildPlutusData();
+    }
+
+    /** The purposes of a staked contract whose collect sends nothing and whose certificate allows a registration. */
+    static void purposesChecksAlone(Program julc, Program aiken, PlutusData params, byte[] script) {
+        same(julc, aiken, params, withdrawalBy(script, 74, 0, 0, true, null), true, true);
+        refused(julc, aiken, params, withdrawalBy(script, 75, 0, 0, true, null), "withdraw: marked");
+        refused(julc, aiken, params, withdrawalBy(script, 74, 0, 1, true, null), "withdraw: amountOk");
+        refused(julc, aiken, params, withdrawalBy(script, 74, 0, 0, false, null), "withdraw: quorum");
+        refused(julc, aiken, params, withdrawalBy(script, 74, 1, 1, true, null), "withdraw: allocated");
+        var reg = new org.julclang.ledger.TxCert.RegStaking(scriptCredential(script), Optional.empty());
+        same(julc, aiken, params, certifyingBy(reg, true), true, true);
+        refused(julc, aiken, params, certifyingBy(reg, false), "certify: quorum");
+        refused(julc, aiken, params, certifyingBy(new org.julclang.ledger.TxCert.DelegStaking(scriptCredential(script),
+                new org.julclang.ledger.Delegatee.Stake(new PubKeyHash(AikenEvaluationOrderTest.fill(28, 0x9A)))), true), "certify: allowed");
+    }
+
+    /**
+     * The mask of a staked contract's withdraw sent (collect sends nothing, F33): collect edited to send the amount to a
+     * key, and a withdrawal of 1 with the registry claiming nothing (allocated holds with the edit; sent refuses).
+     */
+    static java.util.function.UnaryOperator<String> collectSends() {
+        String key = HexFormat.of().formatHex(AikenEvaluationOrderTest.fill(28, 0xAB));
+        return t -> {
+            String from = "pub fn collect(_params: Config, _amount: Int) -> List<Send> {\n  []";
+            assertTrue(t.contains(from) && t.contains("use joust/funds.{Send}"), "collect sends nothing");
+            return t.replace("use joust/funds.{Send}", "use cardano/address.{Address, VerificationKey}\nuse cardano/transaction.{NoDatum}\n"
+                            + "use joust/funds.{Send}\nuse joust/value")
+                    .replace(from, "pub fn collect(_params: Config, amount: Int) -> List<Send> {\n  [Send { to: Address { payment_credential: "
+                            + "VerificationKey(#\"" + key + "\"), stake_credential: None }, value: value.lovelace(amount), datum: NoDatum }]");
+        };
+    }
+
+    @Test
+    void drifter_plainArms_eachCheckAlone() throws Exception {
+        long minAda = minAda(drifter, "drifter");
+        createChecksAlone(drifterJulc, drifterAiken, DRIFTER_PARAMS, DRIFTER, (d, l) -> stakedAt(DRIFTER, NEW_ID, d, l), elderState(new byte[0], 0),
+                elderState(new byte[0], 1), minAda, at(DRIFTER, NEW_ID, elderState(new byte[0], 0), minAda),
+                PlutusData.constr(0, b(ADMIN), PlutusData.list(b(K1), b(K2)), i(3)));
+        burnChecksAlone(drifterJulc, drifterAiken, DRIFTER_PARAMS, DRIFTER);
+        // SetSuccessor (Calls 0): the admin's signature; the settlement's value (a lovelace more, another state).
+        TxOut in = stakedAt(DRIFTER, OWN_ID, elderState(new byte[0], 3), IN);
+        PlutusData set = PlutusData.constr(0, b(SETTLER));
+        same(drifterJulc, drifterAiken, DRIFTER_PARAMS, spendAt(in, set, null, List.of(ADMIN), stakedAt(DRIFTER, OWN_ID, elderState(SETTLER, 3), IN)),
+                true, true);
+        refused(drifterJulc, drifterAiken, DRIFTER_PARAMS, spendAt(in, set, null, List.of(BOB), stakedAt(DRIFTER, OWN_ID, elderState(SETTLER, 3), IN)),
+                "SetSuccessor: signed_admin");
+        refused(drifterJulc, drifterAiken, DRIFTER_PARAMS, spendAt(in, set, null, List.of(ADMIN),
+                stakedAt(DRIFTER, OWN_ID, elderState(SETTLER, 3), IN + 1)), null);
+        refused(drifterJulc, drifterAiken, DRIFTER_PARAMS, spendAt(in, set, null, List.of(ADMIN),
+                stakedAt(DRIFTER, OWN_ID, elderState(SETTLER, 4), IN)), null);
+        purposesChecksAlone(drifterJulc, drifterAiken, DRIFTER_PARAMS, DRIFTER);
+        refused(drifterJulc, drifterAiken, DRIFTER_PARAMS, withdrawalBy(DRIFTER, 74, 1, 1, true, outputVerifier(drifter, "drifter")), null);
+    }
+
+    @Test
+    void settler_plainArms_eachCheckAlone() throws Exception {
+        createChecksAlone(settlerJulc, settlerAiken, SETTLER_PARAMS, SETTLER, (d, l) -> stakedAt(SETTLER, NEW_ID, d, l),
+                PlutusData.constr(0, b(ADMIN), i(0)), PlutusData.constr(0, b(ADMIN), i(1)), settlerMinAda,
+                at(SETTLER, NEW_ID, PlutusData.constr(0, b(ADMIN), i(0)), settlerMinAda),
+                PlutusData.constr(0, b(DRIFTER), PlutusData.list(b(K1), b(K2)), i(3)));
+        burnChecksAlone(settlerJulc, settlerAiken, SETTLER_PARAMS, SETTLER);
+        // Increment (Calls 0): the settlement's value (a lovelace more, the count unchanged).
+        TxOut in = stakedAt(SETTLER, OWN_ID, PlutusData.constr(0, b(ADMIN), i(3)), IN);
+        same(settlerJulc, settlerAiken, SETTLER_PARAMS, spendAt(in, PlutusData.constr(0), null, List.of(),
+                stakedAt(SETTLER, OWN_ID, PlutusData.constr(0, b(ADMIN), i(4)), IN)), true, true);
+        refused(settlerJulc, settlerAiken, SETTLER_PARAMS, spendAt(in, PlutusData.constr(0), null, List.of(),
+                stakedAt(SETTLER, OWN_ID, PlutusData.constr(0, b(ADMIN), i(4)), IN + 1)), null);
+        refused(settlerJulc, settlerAiken, SETTLER_PARAMS, spendAt(in, PlutusData.constr(0), null, List.of(),
+                stakedAt(SETTLER, OWN_ID, PlutusData.constr(0, b(ADMIN), i(3)), IN)), null);
+        purposesChecksAlone(settlerJulc, settlerAiken, SETTLER_PARAMS, SETTLER);
+        refused(settlerJulc, settlerAiken, SETTLER_PARAMS, withdrawalBy(SETTLER, 74, 1, 1, true, outputVerifier(settler, "settler")), null);
+    }
+
 }

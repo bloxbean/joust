@@ -75,6 +75,62 @@ final class AikenMutants {
     /** The mutation runs of each validator: a replay re-runs them on every vector recorded by then. */
     private static final Map<String, java.util.LinkedHashMap<String, Replay>> OWNERS = new java.util.HashMap<>();
 
+    /** Every mutation point of each validator, and those some mutation assertion took in scope (#244 r7). */
+    private static final Map<String, TreeSet<String>> POINTS = new java.util.HashMap<>();
+    private static final Map<String, TreeSet<String>> SCOPED = new java.util.HashMap<>();
+
+    /**
+     * #244 r7: the points of {@code contract}'s validator that no mutation assertion has taken in scope yet (a snapshot):
+     * a fixture's last assertion over "the rest", so every point is in some scope (the closing step checks it).
+     */
+    static java.util.function.Predicate<String> rest(String contract) {
+        TreeSet<String> done;
+        synchronized (VECTORS) {
+            // The first snapshot is kept: a replay (the closing step) re-runs the fixture with every point scoped by then,
+            // and its "rest" must be the same points.
+            String v = "t.aiken." + contract + "Validator";
+            done = REST.computeIfAbsent(v, k -> new TreeSet<>(SCOPED.getOrDefault(k, new TreeSet<>())));
+        }
+        return p -> !done.contains(p);
+    }
+
+    private static final Map<String, TreeSet<String>> REST = new java.util.HashMap<>();
+
+    /**
+     * #244 r7: the reason of a {@code settle: paid} equivalent, checked: every call of the settlement in the validator
+     * {@code validators/<name>.ak} passes the literal {@code []} as its payouts (its ninth argument), so
+     * {@code paid = payouts == [] || ...} is True in every arm, as JuLC's {@code payoutsPaid(.., [])} is (the class ADR
+     * r6a allows for Keys' Touch/Rename). The kind is killed alone elsewhere (Staked, Desk).
+     */
+    static void assertSettlePaysNothing(AikenBackendEndToEndTest.Built b, String name) throws Exception {
+        String src = Files.readString(b.project().resolve("validators/" + name + ".ak"));
+        int calls = 0;
+        for (int at = src.indexOf("j__settle("); at >= 0; at = src.indexOf("j__settle(", at + 1)) {
+            if (src.startsWith("fn ", at - 3)) continue;
+            var args = new ArrayList<String>();
+            int depth = 0, start = at + "j__settle(".length();
+            for (int i = start; ; i++) {
+                char ch = src.charAt(i);
+                if (ch == '(' || ch == '[' || ch == '{') depth++;
+                else if ((ch == ')' || ch == ']' || ch == '}') && depth > 0) depth--;
+                else if ((ch == ',' || ch == ')') && depth == 0) {
+                    args.add(src.substring(start, i).strip());
+                    start = i + 1;
+                    if (ch == ')') break;
+                }
+            }
+            assertEquals("[]", args.get(8), name + ": a settlement call that passes payouts: " + args);
+            calls++;
+        }
+        assertTrue(calls > 0, name + ": no settlement call");
+    }
+
+    static void scoped(String validator, String point) {
+        synchronized (VECTORS) {
+            SCOPED.computeIfAbsent(validator, k -> new TreeSet<>()).add(point);
+        }
+    }
+
     /** The validators whose closing step has run. */
     private static final java.util.Set<String> CLOSED = new java.util.HashSet<>();
 
@@ -155,12 +211,16 @@ final class AikenMutants {
         }
         int total;
         synchronized (VECTORS) {
+            // #244 r7 (#245 C81's class): no point of the validator escapes every mutation assertion's scope.
+            var unscoped = new TreeSet<>(POINTS.getOrDefault(validator, new TreeSet<>()));
+            unscoped.removeAll(SCOPED.getOrDefault(validator, new TreeSet<>()));
+            assertEquals(java.util.Set.of(), unscoped, validator + ": mutation points no assertion took in scope");
             CLOSED.add(validator);
             total = VECTORS.get(validator).size();
             assertTrue(CONSUMED.get(validator).containsAll(VECTORS.get(validator)), validator + ": a vector recorded and not consumed");
         }
         return validator + ": " + total + " vectors recorded, all consumed" + (late == 0 ? "" : " (" + late + " recorded after "
-                + names + ", replayed)");
+                + names + ", replayed)") + "; " + POINTS.getOrDefault(validator, new TreeSet<>()).size() + " mutation points, all in scope";
     }
 
     private static java.util.Set<Vector> missing(String validator) {
@@ -191,6 +251,9 @@ final class AikenMutants {
             RAW_BY.remove(validator);
             CONSUMED.remove(validator);
             OWNERS.remove(validator);
+            POINTS.remove(validator);
+            SCOPED.remove(validator);
+            REST.remove(validator);
             CLOSED.remove(validator);
         }
     }
@@ -262,20 +325,97 @@ final class AikenMutants {
         System.out.println("D10 " + contract + ": " + vectors.size() + " vectors (deduplicated), " + raw + " of them the raw-context gate's edits; "
                 + recorded.size() + " recorded on its builds, all consumed");
         var survivors = new ArrayList<String>();
+        var broken = new ArrayList<String>();
+        String validator = "t.aiken." + contract + "Validator";
+        assertInventory(contract, base, ir, binding, traces);
+        synchronized (VECTORS) {
+            POINTS.computeIfAbsent(validator, k -> new TreeSet<>()).addAll(base.points());
+        }
         int built = 0;
         for (int i = 0; i < base.points().size(); i++) {
             // A scope selects by the point or by its stable semantic id (review r3 C20).
             if (!scope.test(base.points().get(i)) && !scope.test(base.ids().get(i))) continue;
             built++;
+            scoped(validator, base.points().get(i));
+            scoped(validator, base.ids().get(i));
             var m = AikenValidatorGenerator.mutant(ir, binding, traces, i);
             Files.writeString(copy.resolve(m.output().path()), m.output().source());
             Program p = build(copy);
-            boolean killed = false;
-            for (int k = 0; k < vectors.size() && !killed; k++) killed = eval(p, vectors.get(k)) != verdicts.get(k);
-            if (!killed) survivors.add(base.points().get(i));
+            // #244 r7 (#245 C90's class): every vector runs on every mutant, and a kill is decided after all of them. A kill
+            // is a vector the validator refuses and the mutant accepts. Dropping a conjunct (True in its place) can only
+            // accept more, so a vector the validator accepts and the mutant refuses is a broken run, which fails (D10),
+            // except for a kind guard, whose True routes a token of another kind into its clause (rule 1's kill).
+            boolean[] accepts = new boolean[vectors.size()];
+            java.util.stream.IntStream.range(0, vectors.size()).parallel().forEach(k -> accepts[k] = eval(p, vectors.get(k)));
+            if (!killed(base.points().get(i), verdicts, accepts, broken)) {
+                survivors.add(base.points().get(i));
+                System.out.println("D10 " + contract + " survivor " + base.points().get(i) + " = " + base.ids().get(i));
+            }
         }
         assertTrue(built > 0, contract + ": no mutation point in scope");
+        assertEquals(List.of(), broken, contract + ": broken mutant runs (a dropped conjunct cannot refuse what the validator accepts)");
         return survivors;
+    }
+
+    /**
+     * The kill decision of one mutant over every vector (#244 r7): killed when some vector is refused by the validator and
+     * accepted by the mutant; a vector the validator accepts and the mutant refuses is a broken run (added to
+     * {@code broken}), except for a kind guard {@code point} ("kind:…"), whose True routes another kind into its clause.
+     */
+    static boolean killed(String point, List<Boolean> validator, boolean[] mutant, List<String> broken) {
+        assertEquals(validator.size(), mutant.length, point + ": a verdict per vector");
+        boolean kind = point.startsWith("kind:"), killed = false;
+        for (int k = 0; k < mutant.length; k++) {
+            if (!validator.get(k) && mutant[k]) killed = true;
+            else if (validator.get(k) && !mutant[k]) {
+                if (kind) killed = true;
+                else broken.add(point + " (vector #" + k + ": the validator accepts, the mutant refuses)");
+            }
+        }
+        return killed;
+    }
+
+    /**
+     * #244 r7 (#245 C80/C81's class): the mutation inventory reconciled with the validator's text, independently of the
+     * generator's point list. Each point's mutant is generated and diffed against the validator, line by line; every
+     * check site of the text must lie in some mutant's changed region: each {@code debug.check(} (a traced check), and
+     * each conjunct of an {@code and { ... }} block (each item line one indent deeper than the block). A check emitted
+     * without a mutation point (in a generated helper, a multiline conjunct the points miss) fails. Each mutant must
+     * change the text (no silent no-op point).
+     */
+    static void assertInventory(String contract, AikenValidatorGenerator.Mutant base, ContractIR ir, AikenBindingReader.Binding binding,
+                                boolean traces) {
+        String[] bl = base.output().source().split("\n", -1);
+        boolean[] hit = new boolean[bl.length];
+        for (int j = 0; j < base.points().size(); j++) {
+            String[] ml = AikenValidatorGenerator.mutant(ir, binding, traces, j).output().source().split("\n", -1);
+            int a = 0;
+            while (a < bl.length && a < ml.length && bl[a].equals(ml[a])) a++;
+            assertTrue(a < bl.length || a < ml.length, contract + ": the mutant of " + base.points().get(j) + " changes nothing");
+            int e = 0;
+            while (e < bl.length - a && e < ml.length - a && bl[bl.length - 1 - e].equals(ml[ml.length - 1 - e])) e++;
+            for (int x = a; x < bl.length - e; x++) hit[x] = true;
+        }
+        var unmutated = new ArrayList<String>();
+        var andIndents = new java.util.ArrayDeque<Integer>();
+        int sites = 0;
+        for (int x = 0; x < bl.length; x++) {
+            String line = bl[x];
+            int indent = line.length() - line.stripLeading().length();
+            String t = line.strip();
+            while (!andIndents.isEmpty() && !t.isEmpty() && indent <= andIndents.peek()) {
+                andIndents.pop();
+            }
+            boolean item = !andIndents.isEmpty() && indent == andIndents.peek() + 2 && !t.isEmpty() && !t.equals("}");
+            if (item || t.contains("debug.check(")) {
+                sites++;
+                if (!hit[x]) unmutated.add("line " + (x + 1) + ": " + t);
+            }
+            if (t.endsWith("and {")) andIndents.push(indent);
+        }
+        System.out.println("D10 inventory " + contract + (traces ? " (traced)" : "") + ": " + base.points().size() + " points, " + sites
+                + " check sites in the text, " + unmutated.size() + " without a mutant");
+        assertEquals(List.of(), unmutated, contract + ": check sites with no mutation point");
     }
 
     /**
@@ -365,6 +505,10 @@ final class AikenMutants {
             lines.add(m + ": vector #" + hit);
         }
         System.out.println("D10 " + label + " confirmed member by member:\n  " + String.join("\n  ", lines));
+        for (String g : points) {
+            scoped("t.aiken." + contract + "Validator", g);
+            scoped("t.aiken." + contract + "Validator", base.ids().get(index.get(g)));
+        }
     }
 
     /** Builds the variant of the validator with the members in {@code applied} applied (points dropped, edits made). */
@@ -436,6 +580,8 @@ final class AikenMutants {
             assertTrue(eval(dropped, v), contract + ": (b) with " + point + " dropped too, the validator must accept");
         }
         System.out.println("D10 " + contract + " mask pair " + point + ": (a) refused, (b) accepted on " + vectors.size() + " vector(s)");
+        scoped("t.aiken." + contract + "Validator", point);
+        scoped("t.aiken." + contract + "Validator", base.ids().get(i));
     }
 
     /**
@@ -465,6 +611,8 @@ final class AikenMutants {
         var r = run(mutant, vector);
         assertTrue(!o.isSuccess() && !r.isSuccess(), contract + ": REDECODE " + point + ": both must refuse the vector");
         System.out.println("D10 " + contract + " REDECODE " + point + ": validator " + o.traces() + " / mutant " + r.traces());
+        scoped("t.aiken." + contract + "Validator", point);
+        scoped("t.aiken." + contract + "Validator", base.ids().get(i));
         return List.of(o.traces(), r.traces());
     }
 

@@ -3268,7 +3268,9 @@ public final class AikenValidatorGenerator {
             checks.add(new String[]{"refuses", "refuses"});
         }
         var conj = new StringBuilder("and {\n");
-        for (String[] ck : checks) conj.append("  ").append(traced(ck[0], "settle: " + ck[1])).append(",\n");
+        // Each check of the settlement a mutation point of its own (#244 r7, #245 C81's class: a check inside a generated
+        // helper is in the inventory), arm "settle" (the helper every settling arm calls).
+        for (String[] ck : checks) conj.append("  ").append(traced(mutable("settle", ck[0], ck[1]), "settle: " + ck[1])).append(",\n");
         conj.append("}");
         body.add(conj.toString());
         for (String line : body) sb.append(indent(line + "\n", 2));

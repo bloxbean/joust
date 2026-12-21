@@ -68,7 +68,10 @@ class AikenPurposeGovernorsEvaluationTest {
                 // (boundary: withdraw_markerAmountAndSends_eachAlone's amounts 0 and -1, refused alike elsewhere).
                 "purpose:WITHDRAW: ok__5",
                 // vote returns true for every vote, so `all` holds whenever the votes are read (boundary: the accepted votes).
-                "purpose:VOTE: ok__3"));
+                "purpose:VOTE: ok__3",
+                // #244 r7: every settlement call passes the literal [] as payouts (assertSettlePaysNothing): paid is True.
+                "settle: paid"));
+        AikenMutants.assertSettlePaysNothing(built, "rewarder");
         // F33: each is contract-masked; the contract code mutated, member by member. The create's datumFits is one
         // conjunct with the datum's equality since #238 r9 (C29: JuLC's one datumOk local), killed alone by any wrong
         // datum; its size half is no separate mutation point.
