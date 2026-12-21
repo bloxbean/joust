@@ -827,6 +827,24 @@ public final class AikenContracts {
         return attachRaw(p, compilation.blueprint.blueprint(), compilation.record());
     }
 
+    /** The pending hash entry of a description generated for Aiken ({@code DescriptionWriter.SCRIPT_HASH_PENDING}). */
+    private static final java.util.regex.Pattern PENDING_SCRIPT_HASH = java.util.regex.Pattern.compile(",\\s*\"scriptHash\": "
+            + java.util.regex.Pattern.quote("\"" + org.julclang.state.processor.gen.DescriptionWriter.SCRIPT_HASH_PENDING + "\""));
+
+    /**
+     * A description generated for Aiken before its script is built, with no script hash at all (ADR-0026 r13 D6, #230
+     * D51): its pending entry removed, so the description of a contract whose script is not attached yet names no script,
+     * and every runtime refuses it ({@code ScriptPairing}: an Aiken description with no hash). The toolchain's phase one
+     * returns this one; {@link #description} is the final one. Refuses (ISE) a description without exactly one pending entry.
+     */
+    public static String withoutScriptHash(String description) {
+        var m = PENDING_SCRIPT_HASH.matcher(description);
+        if (!m.find()) throw new IllegalStateException("the description holds no pending script hash");
+        int start = m.start(), end = m.end();
+        if (m.find()) throw new IllegalStateException("the description holds more than one pending script hash");
+        return description.substring(0, start) + description.substring(end);
+    }
+
     /**
      * The hand-off file and the build record of {@code p} from {@code blueprint}, after the static wire check (I1,
      * JSC1404); {@code build} is the build's record (compiler, stdlib, support library, trace level), whose script hash is

@@ -231,8 +231,28 @@ public final class AikenToolchain {
         var diagnostics = new ArrayList<>(r.diagnostics());
         diagnostics.addAll(aiken.diagnostics);
         if (checkAbi && r.ok()) diagnostics.addAll(abiRefusals(r.generated(), manifests));
+        // ADR-0026 r13 D6 (#230 D51): before its script is attached, an Aiken contract's description carries no script hash
+        // (its pending entry removed): every runtime refuses it until attachScripts writes the final one.
+        var contracts = new ArrayList<Toolchain.Contract>();
+        for (Toolchain.Contract c : r.contracts()) {
+            String fq = c.packageName().isEmpty() ? c.name() : c.packageName() + "." + c.name();
+            if (!aiken.prepared.containsKey(fq)) {
+                contracts.add(c);
+                continue;
+            }
+            String description;
+            try {
+                description = AikenContracts.withoutScriptHash(c.descriptionJson());
+            } catch (IllegalStateException e) {
+                diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, "error[" + AikenException.BUILD + "]: " + fq + ": "
+                        + e.getMessage(), aiken.files.get(fq), 1, 1, "aiken", AikenException.BUILD));
+                description = null;
+            }
+            contracts.add(new Toolchain.Contract(c.name(), c.packageName(), c.validatorName(), c.validatorSource(), c.scriptCborHex(),
+                    c.scriptHash(), c.scriptSizeBytes(), description, c.transitionsSource(), c.transitions(), c.manifestJson()));
+        }
         boolean ok = r.ok() && diagnostics.stream().noneMatch(d -> d.severity() == Toolchain.Severity.ERROR);
-        var result = new Toolchain.Result(ok, r.contracts(), r.validators(), diagnostics, r.generated(), r.libraries());
+        var result = new Toolchain.Result(ok, contracts, r.validators(), diagnostics, r.generated(), r.libraries());
         var pending = new ArrayList<Pending>();
         if (ok) {
             for (var e : aiken.prepared.entrySet()) {
