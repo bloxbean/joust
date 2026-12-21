@@ -41,7 +41,7 @@ const VIRTUAL = 'virtual:joust/network';
 const RESOLVED = '\0joust:network';
 
 /** The inlined network module of a build (see above). */
-function builtNetwork(ctx, root, name, base, mode) {
+async function builtNetwork(ctx, root, name, base, mode) {
   const config = loadConfig(root);
   const network = name ?? process.env.JOUST_NETWORK ?? (config.networks[mode] ? mode : config.network);
   const n = config.networks[network];
@@ -52,12 +52,20 @@ function builtNetwork(ctx, root, name, base, mode) {
   const deployments = join(out, `deployments.${network}.json`);
   if (!existsSync(deployments)) ctx.error(`no ${config.out}/deployments.${network}.json: deploy first (joust deploy --network ${network})`);
   const d = read(`deployments.${network}.json`);
+  // Issue #248 (ADR-0026 D6): the bundle a page inlines is checked first, each description against its script; loaded
+  // here only (a page that never imports the network module needs no client package).
+  const contracts = read('contracts.json');
+  try {
+    (await import('./pairing.js')).checkBundle(contracts, `${config.out}/contracts.json`);
+  } catch (e) {
+    ctx.error(`${e.message}: rebuild with joust build`);
+  }
   const engine = engineFiles();
   const dir = `joust/engine-${engine.id}`;
   for (const f of [engine.script, engine.wasm]) ctx.emitFile({ type: 'asset', fileName: `${dir}/${f.name}`, source: f.bytes });
   const value = {
     network, networkId: n.networkId ?? d.networkId, chain: n.pageChain ?? '/chain', clock: d.clock ?? n.clock,
-    ttlMs: pageTtlMs(config, n), explorer: n.explorer ?? null, deployments: d.contracts ?? {}, contracts: read('contracts.json'),
+    ttlMs: pageTtlMs(config, n), explorer: n.explorer ?? null, deployments: d.contracts ?? {}, contracts,
     validators: existsSync(join(out, 'validators.json')) ? read('validators.json') : [],
     engine: { url: `${base}${dir}/${engine.script.name}`, integrity: { script: engine.script.integrity, wasm: engine.wasm.integrity } },
   };

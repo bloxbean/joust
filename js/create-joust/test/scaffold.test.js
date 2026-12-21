@@ -65,10 +65,36 @@ for (const template of TEMPLATES) {
 }
 
 test('the defaults: a Node script and a .jsc contract', () => {
-  assert.deepEqual(DEFAULTS, { template: 'node', lang: 'jsc' });
+  assert.deepEqual(DEFAULTS, { template: 'node', lang: 'jsc', onchain: 'julc' });
   const files = scaffold({ dir: join(tmp(), 'app') });
   assert.ok(files.includes('index.js') && files.includes('contracts/app/Counter.jsc'));
 });
+
+// ADR-0026 D11: --onchain aiken adds the pinned compiler and the Aiken engine (at this JOUST's version) as dev dependencies
+// and "onchain": "aiken" to joust.config.json; .jsc contracts only. Without it nothing of the Aiken backend is added.
+for (const template of TEMPLATES) {
+  test(`template ${template}, --onchain aiken`, () => {
+    const dir = join(tmp(), 'aiken-app');
+    const files = scaffold({ dir, template, lang: 'jsc', onchain: 'aiken' });
+    assert.ok(files.includes('contracts/app/Counter.jsc'));
+    const pkg = json(dir, 'package.json');
+    assert.equal(pkg.devDependencies['@aiken-lang/aiken'], '1.1.23');
+    assert.equal(pkg.devDependencies['@julclang/joust-aiken'], pkg.dependencies['@julclang/joust']);
+    assert.equal(json(dir, 'joust.config.json').onchain, 'aiken');
+    assert.equal(json(dir, 'joust.config.json').network, 'devkit', 'the rest of the config kept');
+    const readme = readFileSync(join(dir, 'README.md'), 'utf8');
+    assert.match(readme, /built with Aiken/);
+    assert.match(readme, /\.joust\/aiken\//);
+    assert.doesNotMatch(readme, /\{\{/);
+
+    const plain = join(tmp(), 'julc-app');
+    scaffold({ dir: plain, template, lang: 'jsc' });
+    const p = json(plain, 'package.json');
+    assert.ok(!p.devDependencies?.['@aiken-lang/aiken'] && !p.devDependencies?.['@julclang/joust-aiken']);
+    assert.equal(json(plain, 'joust.config.json').onchain, undefined);
+    assert.doesNotMatch(readFileSync(join(plain, 'README.md'), 'utf8'), /built with Aiken/);
+  });
+}
 
 test('refuses a directory that is not empty, and unknown options', () => {
   const dir = tmp();
@@ -76,6 +102,8 @@ test('refuses a directory that is not empty, and unknown options', () => {
   assert.throws(() => scaffold({ dir }), /is not empty/);
   assert.throws(() => scaffold({ dir: join(tmp(), 'a'), template: 'react' }), /unknown template 'react'/);
   assert.throws(() => scaffold({ dir: join(tmp(), 'a'), lang: 'kotlin' }), /unknown lang 'kotlin'/);
+  assert.throws(() => scaffold({ dir: join(tmp(), 'a'), onchain: 'plutarch' }), /unknown onchain 'plutarch'/);
+  assert.throws(() => scaffold({ dir: join(tmp(), 'a'), lang: 'java', onchain: 'aiken' }), /\.jsc contracts only/);
 });
 
 test('the command line', () => {
@@ -97,7 +125,16 @@ test('the command line', () => {
   assert.equal(r.status, 0, r.stderr);
   assert.ok(existsSync(join(cwd, 'short', 'contracts', 'app', 'Counter.java')));
 
-  for (const bad of [['x', '--template', 'react'], ['x', '--lang', 'kotlin'], ['x', '--nope'], ['a', 'b']]) {
+  r = run('aiken-app', '--onchain', 'aiken');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /built with Aiken \(@aiken-lang\/aiken@1\.1\.23/);
+  assert.equal(json(join(cwd, 'aiken-app'), 'joust.config.json').onchain, 'aiken');
+
+  r = run('aiken-java', '--onchain', 'aiken', '--lang', 'java');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /\.jsc contracts only/);
+
+  for (const bad of [['x', '--template', 'react'], ['x', '--lang', 'kotlin'], ['x', '--onchain', 'plutarch'], ['x', '--nope'], ['a', 'b']]) {
     r = run(...bad);
     assert.equal(r.status, 1, bad.join(' '));
     assert.match(r.stderr, /Usage: npm create joust/);
@@ -109,6 +146,7 @@ test('the command line', () => {
   r = run('--help');
   assert.equal(r.status, 0);
   assert.match(r.stdout, /--template {3}node/);
+  assert.match(r.stdout, /--onchain {4}julc/);
 });
 
 // The build (no DevKit): needs the toolchain engine and, beside js/joust, this repository's packages

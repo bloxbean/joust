@@ -23,6 +23,23 @@ export function loadToolchain({ dir } = {}) {
   return loading;
 }
 
+let loadingAiken;
+let aikenDir;
+
+/**
+ * The Node-only Aiken engine (ADR-0026 D11 r24: @julclang/joust-aiken's joust-toolchain-aiken), loaded once per thread
+ * from {@code dir}; a build worker loads it only for an "onchain": "aiken" build. Another directory in the same thread is
+ * refused (one engine per worker).
+ */
+export function loadAikenToolchain({ dir }) {
+  if (loadingAiken && aikenDir !== dir) throw new Error(`the Aiken engine was loaded from ${aikenDir}, not ${dir}: one engine per worker`);
+  if (!loadingAiken) {
+    aikenDir = dir;
+    loadingAiken = import('@julclang/joust-runtime/load').then(({ loadImage }) => loadImage(dir.replace(/\/?$/, '/') + 'joust-toolchain-aiken.js'));
+  }
+  return loadingAiken;
+}
+
 /**
  * The default stack of the engine's build worker, in MB, and its floor (ADR-0018 J18, r12; review r1 F2, S4). Node's
  * main thread has about 1 MB, on which a cold engine stopped at about 250 else-if branches in a contract (JuLC's passes
@@ -289,9 +306,10 @@ function settle(w, id) {
  * build from when the worker starts it, after which the worker is stopped and its builds rejected. One worker per
  * process: a build with other stack or heap limits replaces it, and the replaced one is stopped once its builds settle.
  * A failure of the engine (its stack or heap exhausted, the time limit) is a rejected promise, never a crash. Invalid
- * limits throw before any build.
+ * limits throw before any build. With {@code aiken} ({ engineDir, binary, parent }: ADR-0026 D11 r24) the worker runs the
+ * Node-only Aiken engine's two phases and the pinned compiler between them, in one message.
  */
-export function buildInWorker({ files, options = {}, dir, limits, javaLibraries = {}, packages = {} } = {}) {
+export function buildInWorker({ files, options = {}, dir, limits, javaLibraries = {}, packages = {}, aiken } = {}) {
   const l = engineLimits(process.env, limits);
   const key = `${l.stackMb}/${l.memoryMb}`;
   if (!current || current.dead || current.key !== key) {
@@ -313,7 +331,7 @@ export function buildInWorker({ files, options = {}, dir, limits, javaLibraries 
     w.ready.then(() => {
       if (!w.pending.has(id)) return;
       try {
-        w.worker.postMessage({ id, files, options, dir, javaLibraries, packages });
+        w.worker.postMessage({ id, files, options, dir, javaLibraries, packages, ...(aiken ? { aiken } : {}) });
       } catch (e) {
         // Not sent (files that cannot be cloned, say): the build fails, and a worker left with nothing to do is stopped
         // rather than kept alive by its reference until a timer (#80 review S4).

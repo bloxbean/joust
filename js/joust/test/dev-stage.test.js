@@ -196,3 +196,92 @@ test('a save during the initial compile queues another build', async t => {
   t.after(() => server.close());
   assert.equal(builds, 2);
 });
+
+// Issue #248 (ADR-0026 D6): joust dev checks each Aiken description against the unapplied script beside it before it
+// deploys or serves a build, and serves the contract bundle and artifacts from that checked snapshot only: a build whose
+// description names another script, or whose flat artifacts cross contracts.json, is refused (the last good build keeps
+// serving), and a file changed in the output directory afterwards is never served.
+test('dev serves only a build whose Aiken descriptions pair with their scripts, from the checked snapshot', async t => {
+  const { plutusScriptHash } = await import('@julclang/state-client');
+  const root = mkdtempSync(join(tmpdir(), 'joust-pair-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const net = { chain: 'http://chain.invalid', networkId: 0, clock: { zeroSlot: 0, zeroTimeMs: 1000, slotLengthMs: 1000 } };
+  const config = { contracts: 'contracts', out: 'custom', network: 'devkit', networks: { devkit: net } };
+  mkdirSync(join(root, config.contracts));
+  mkdirSync(join(root, config.out));
+  const request = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async () => new Response('{}'));
+  // A script and the hash of its unapplied program (contracts.json holds the CBOR byte string of the program's CBOR).
+  const scriptOf = (inner) => (0x40 + inner.length / 2).toString(16) + inner;
+  const good = scriptOf('01020304'), other = scriptOf('05060708');
+  const hashOf = (script) => plutusScriptHash(script.slice(2), 3);
+  const describe = (hash) => JSON.stringify({ preamble: { title: 'app.Counter' }, 'x-joust': { onchain: { backend: 'aiken', scriptHash: hash } } });
+  let build = { description: describe(hashOf(good)), script: good, flat: null };
+  const logs = [];
+  const server = await dev({ root, config, log: line => logs.push(line), port: 0 }, {
+    getEngineFiles: () => ({ script: {}, wasm: {} }),
+    wallet: {},
+    compile: ({ out }) => {
+      const dir = join(root, out);
+      const files = artifactWriter(dir, assert.fail);
+      files.write('Counter.plutus', build.flat?.script ?? build.script);
+      files.write('Counter.json', build.flat?.description ?? build.description);
+      writeFileSync(join(dir, 'contracts.json'), JSON.stringify([{ description: build.description, script: build.script }]));
+      writeFileSync(join(dir, 'validators.json'), '[]');
+      writeFileSync(join(dir, 'joust.lock.json'), JSON.stringify({ outputs: files.finish() }));
+      return { ok: true };
+    },
+    runtime: ({ deployments, contracts }) => {
+      const policy = hashOf(contracts[0].script);
+      if (!deployments) return { ensureDeployment: () => ({ policy, address: policy, referenceScripts: [policy] }) };
+      return { service: { prepare: () => ({}) } };
+    },
+  });
+  t.after(() => server.close());
+  const get = (path) => request(server.url + '/joust/' + path);
+  const served = async () => ({ plutus: await (await get('Counter.plutus')).text(), bundle: await (await get('contracts.json')).json() });
+  let s = await served();
+  assert.equal(s.plutus, good, logs.join('\n'));
+  assert.equal(s.bundle[0].script, good);
+
+  // The description names another script's hash: refused before the deploy; the good build keeps serving.
+  build = { description: describe(hashOf(other)), script: good, flat: null };
+  logs.length = 0;
+  await server.rebuild();
+  assert.ok(logs.some(l => /deploy failed: .*not one build/.test(l)), logs.join('\n'));
+  assert.ok(!logs.some(l => l.startsWith('wrote ')), logs.join('\n'));
+  s = await served();
+  assert.equal(s.plutus, good);
+  assert.equal(JSON.parse(s.bundle[0].description)['x-joust'].onchain.scriptHash, hashOf(good));
+
+  // A malformed or missing hash: refused too.
+  for (const hash of [undefined, 'ab', hashOf(good).toUpperCase()]) {
+    build = { description: describe(hash), script: good, flat: null };
+    logs.length = 0;
+    await server.rebuild();
+    assert.ok(logs.some(l => l.startsWith('deploy failed: ')), `${hash}: ${logs.join('\n')}`);
+  }
+
+  // A sound bundle whose flat artifacts are crossed (another build's Counter.plutus beside it): refused.
+  build = { description: describe(hashOf(other)), script: other, flat: { script: good, description: describe(hashOf(other)) } };
+  logs.length = 0;
+  await server.rebuild();
+  assert.ok(logs.some(l => /deploy failed: Counter\.plutus is not the script contracts\.json holds/.test(l)), logs.join('\n'));
+  s = await served();
+  assert.equal(s.plutus, good, 'the last good build');
+
+  // A consistent new build is served; a file changed in the output directory afterwards is not.
+  build = { description: describe(hashOf(other)), script: other, flat: null };
+  logs.length = 0;
+  await server.rebuild();
+  s = await served();
+  assert.equal(s.plutus, other, logs.join('\n'));
+  writeFileSync(join(root, config.out, 'Counter.plutus'), good);
+  writeFileSync(join(root, config.out, 'contracts.json'), JSON.stringify([{ description: describe(hashOf(good)), script: good }]));
+  writeFileSync(join(root, config.out, 'Stale.plutus'), good);
+  s = await served();
+  assert.equal(s.plutus, other, 'served from the checked snapshot, not the directory');
+  assert.equal(s.bundle[0].script, other);
+  assert.equal((await get('Stale.plutus')).status, 404, 'a file the snapshot does not hold');
+  assert.equal((await get('deployments.devkit.json')).status, 200);
+});

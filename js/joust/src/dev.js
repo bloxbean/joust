@@ -19,16 +19,26 @@
 
 import { servePrepare } from './http-prepare.js';
 import { createServer } from 'node:http';
-import { readFileSync, existsSync, statSync, watch, createReadStream } from 'node:fs';
+import { readFileSync, existsSync, statSync, watch, createReadStream, readdirSync, lstatSync } from 'node:fs';
 import { join, resolve, relative, extname, normalize } from 'node:path';
 import { spawn } from 'node:child_process';
 import { stageDevelopment } from './dev-stage.js';
 import { build } from './build.js';
 import { inside } from './lsp/paths.js';
 import { deploy } from './deploy.js';
-import { network } from './config.js';
+import { network, playgroundRefusal } from './config.js';
 import { TYPES, chainRoutes, staticFile as file, notFound } from './routes.js';
 import { engineFiles, pageTtlMs } from './engine-files.js';
+
+/** The top-level regular files of a build's output directory, name -> bytes (a snapshot: issue #248). */
+export function snapshotOutputs(dir) {
+  const files = new Map();
+  for (const name of readdirSync(dir).sort()) {
+    const st = lstatSync(join(dir, name));
+    if (st.isFile()) files.set(name, readFileSync(join(dir, name)));
+  }
+  return files;
+}
 
 /** Whether the chain API answers (its latest block). */
 async function chainUp(net) {
@@ -117,18 +127,27 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
             build: dir => compile({ root, src: config.contracts, out: relative(root, dir), sourceOut: config.out, log, acceptAbi }),
             prepare: async dir => {
               phase = 'deploy';
+              // Issue #248 (ADR-0026 D6): the build's outputs are checked (each description against its script) before
+              // anything is deployed, and served afterwards from the one snapshot checked again below.
+              const { checkOutputs } = await import('./pairing.js');
+              checkOutputs(snapshotOutputs(dir));
               // A recovery copy or deployment record only becomes visible if publication succeeds.
               const reportFile = message => reports.push(message.replaceAll(dir, () => out));
               await deploy({ root, config: { ...config, out: relative(root, dir) },
                 networkName: name, log, reportFile, fetchImpl: upstream, runtime, wallet });
               const makeRuntime = runtime ?? (await import('@julclang/joust-runtime')).joustRuntime;
-              const read = f => JSON.parse(readFileSync(join(dir, f), 'utf8'));
+              const files = snapshotOutputs(dir);
+              checkOutputs(files);
+              const read = f => {
+                if (!files.has(f)) throw new Error(`the build wrote no ${f}`);
+                return JSON.parse(files.get(f).toString('utf8'));
+              };
               // DevKit can restart between saves. Use this deployment's clock for both the service and the page.
               const { clock, contracts: deployments } = read(`deployments.${name}.json`);
               const bundle = { contracts: read('contracts.json'), validators: read('validators.json'), clock, deployments };
               const { service } = makeRuntime({ chainUrl: net.chain, projectId: net.projectId, fetchImpl: upstream,
                 ...bundle, networkId: net.networkId, ttlMs: pageTtlMs(config, net) });
-              return { service, bundle };
+              return { service, bundle, files };
             },
             activate: next => { live = next; },
           });
@@ -192,6 +211,19 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
   const playground = await mountPlayground({ root, config, net, log, pairTtlMs: playgroundPairTtlMs,
     onPaired: () => freshLink('the last one was used') }).catch(error => { stopWatching(); throw error; });
 
+  // Issue #248: the build's top-level outputs (the contract bundle, descriptions, scripts, clients, the lock and this
+  // network's deployments) come only from the activated, checked snapshot; a file changed or left in the output
+  // directory since is never served. Other networks' deployment records and generated/ are read from the directory.
+  function outputFile(res, rel) {
+    const served = live?.files?.get(rel);
+    if (served) {
+      res.writeHead(200, { 'content-type': TYPES[extname(rel)] ?? 'application/octet-stream' });
+      return res.end(served);
+    }
+    if (!rel.includes('/') && !/^deployments\.[^/]+\.json$/.test(rel)) return notFound(res);
+    return file(res, out, rel);
+  }
+
   const server = createServer(async (req, res) => {
     // Parsed once, before anything else (FD1): a request line no URL parses (`GET //`) is answered 400, never thrown.
     let url;
@@ -227,7 +259,7 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
         return servePrepare(req, res, live.service);   // a cooldown keeps its retryAtSlot (http-prepare.js)
       }
       if (url.pathname.startsWith('/joust/engine/')) return engineFile(req, res, url.pathname.slice('/joust/engine/'.length));
-      if (url.pathname.startsWith('/joust/')) return file(res, out, url.pathname.slice('/joust/'.length));
+      if (url.pathname.startsWith('/joust/')) return outputFile(res, url.pathname.slice('/joust/'.length));
       if (vite) return vite.middlewares(req, res, () => notFound(res));
       return file(res, pageDir, url.pathname === '/' ? 'index.html' : url.pathname.slice(1));
     } catch (e) {
@@ -296,6 +328,12 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
  */
 async function mountPlayground({ root, config, net, log, onPaired, pairTtlMs }) {
   if (resolve(root, config.out) !== resolve(root, 'build/joust')) return null;
+  // ADR-0026 Q5: no playground for an "onchain": "aiken" project (joust playground refuses it too).
+  const refusal = playgroundRefusal(config);
+  if (refusal) {
+    log(`the playground is not available: ${refusal}`);
+    return null;
+  }
   try {
     const { checkDevkitNetwork } = await import('./playground/devkit.js');
     checkDevkitNetwork(config.networks[net.name], net.name);

@@ -620,7 +620,7 @@ jobs:
       - name: Build the engines
         run: >-
           ./gradlew :julc-state-runtime-wasm:runtimeWasm :julc-state-toolchain:toolchainWasm
-          -PgraalvmHome="$GRAALVM_HOME" --stacktrace
+          :julc-state-toolchain:toolchainAikenWasm -PgraalvmHome="$GRAALVM_HOME" --stacktrace
 
       # ADR-0024 D6, Q1: the playground page ships prebuilt (playground/dist/), so an install without Vite (the native
       # joust's per-user cache) serves it. Built with the packages' pinned dependencies (setup-js), before the versions are rewritten.
@@ -632,19 +632,21 @@ jobs:
           node js/joust/scripts/build-playground.mjs
           test -f js/joust/playground/dist/index.html
 
-      # The four packages at the release version, depending on each other at that version; the template too. The
-      # local-registry publishConfig (development, js/publish-local.sh) is dropped.
+      # The five packages at the release version, depending on each other at that version; the template too. The
+      # local-registry publishConfig (development, js/publish-local.sh) is dropped. @julclang/joust-aiken (ADR-0026 D11
+      # r24) holds the Node-only Aiken engine; create-joust --onchain aiken adds it at the project's @julclang/joust version.
       - name: Prepare the packages
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p js/joust-runtime/engine js/joust/engine
+          mkdir -p js/joust-runtime/engine js/joust/engine js/joust-aiken/engine
           cp julc-state-runtime-wasm/build/wasm/{joust-runtime.js,joust-runtime.js.wasm,package.json} js/joust-runtime/engine/
           cp julc-state-toolchain/build/wasm/{joust-toolchain.js,joust-toolchain.js.wasm,package.json} js/joust/engine/
+          cp julc-state-toolchain/build/wasm-aiken/{joust-toolchain-aiken.js,joust-toolchain-aiken.js.wasm,package.json} js/joust-aiken/engine/
           node - <<'EOF'
           const fs = require('fs');
           const version = process.env.VERSION;
-          const files = ['state-client', 'joust-runtime', 'joust', 'create-joust'].map((p) => `js/${p}/package.json`);
+          const files = ['state-client', 'joust-runtime', 'joust', 'joust-aiken', 'create-joust'].map((p) => `js/${p}/package.json`);
           files.push('js/create-joust/template/package.json');
           for (const f of files) {
             const pkg = JSON.parse(fs.readFileSync(f, 'utf8'));
@@ -680,7 +682,7 @@ jobs:
           if [[ "$NPM_PUBLISH" != true ]]; then ARGS+=(--dry-run); fi
           : > "$RUNNER_TEMP/npm-tags.txt"
           rm -rf "$RUNNER_TEMP/npm-pack" && mkdir -p "$RUNNER_TEMP/npm-pack"
-          for p in state-client joust-runtime joust create-joust; do
+          for p in state-client joust-runtime joust joust-aiken create-joust; do
             name="$(node -p "require('./js/$p/package.json').name")"
             # Leading ./ : npm would read a bare path as a github:owner/repo shorthand.
             npm pack "./js/$p" --ignore-scripts --pack-destination "$RUNNER_TEMP/npm-pack" --json > "$RUNNER_TEMP/npm-pack/$p.json"
@@ -706,7 +708,7 @@ jobs:
             echo "## JOUST \`$VERSION\`: npm packages"
             echo
             if [[ "$NPM_PUBLISH" == true ]]; then
-              echo "Published @julclang/state-client, @julclang/joust-runtime, @julclang/joust and create-joust" \
+              echo "Published @julclang/state-client, @julclang/joust-runtime, @julclang/joust, @julclang/joust-aiken and create-joust" \
                 "\`$VERSION\` through npm trusted publishing, if the step above succeeded."
             else
               echo "Checked only (npm_publish=false in gradle.properties): \`npm publish --dry-run\`."
@@ -723,7 +725,7 @@ jobs:
               echo
               echo "Dist-tags on the registry now:"
               echo '```'
-              for p in state-client joust-runtime joust create-joust; do
+              for p in state-client joust-runtime joust joust-aiken create-joust; do
                 name="$(node -p "require('./js/$p/package.json').name")"
                 echo "$name: $(npm view "$name" dist-tags --json 2>/dev/null | tr -d '\n ' || echo '(unreadable)')"
               done

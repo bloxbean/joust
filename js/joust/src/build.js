@@ -20,6 +20,8 @@ import { outputCollision, artifactWriter } from './artifacts.js';
 import { abiGate } from './abi.js';
 import { libraryPackages, lockGate } from './libraries.js';
 import { deploymentsShape, scriptDigest } from './deploy.js';
+import { loadConfig, onchainOf } from './config.js';
+import { AikenError, PROJECTS_DIR, locateAiken, locateEngine } from './aiken.js';
 
 export const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -77,9 +79,22 @@ export async function compile({ root = process.cwd(), src = 'contracts', out = '
   return buildInWorker({ files, options, limits: engineLimits(), packages, javaLibraries });
 }
 
-/** Builds {@code root}'s contracts; returns { ok, contracts, diagnostics }. */
+/**
+ * ADR-0026 D11 (r24): what an "onchain": "aiken" build needs, from the project: its Aiken engine (@julclang/joust-aiken
+ * at this joust's version) and the pinned compiler, and where the compiler's projects are kept. Throws AikenError.
+ */
+export function aikenSetup(root) {
+  const engine = locateEngine(root, VERSION);
+  const compiler = locateAiken(root, { version: VERSION });
+  return { engineDir: engine.dir, binary: compiler.binary, from: compiler.from, parent: resolve(root, PROJECTS_DIR) };
+}
+
+/**
+ * Builds {@code root}'s contracts; returns { ok, contracts, diagnostics }. {@code onchain}: the on-chain backend, by
+ * default joust.config.json's (ADR-0026 D11: "julc" or "aiken").
+ */
 export async function build({ root = process.cwd(), src = 'contracts', out = 'build/joust', options = {}, log = console.log, keep, sourceOut = out,
-  acceptAbi = false, acceptLock = false, traces = false } = {}) {
+  acceptAbi = false, acceptLock = false, traces = false, onchain } = {}) {
   const dir = resolve(root, out);
   const generatedDir = join(dir, 'generated');
   const files = sources(resolve(root, src), keep, resolve(root, sourceOut, 'generated'));
@@ -94,6 +109,25 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
   }
   // ADR-0018 D12: joust build --traces keeps the contracts' traces in the scripts (Gradle: -Pjoust.traces).
   if (traces) options = { ...options, 'joust.traces': 'true' };
+  // ADR-0026 D11 (r24): the on-chain backend. Under "aiken" the build runs the Node-only Aiken engine and the pinned
+  // compiler (aiken.js); a missing engine or compiler is refused before anything runs.
+  let aiken = null;
+  try {
+    onchain = onchain ?? onchainOf(loadConfig(root));
+    if (onchain !== 'julc' && onchain !== 'aiken') throw new Error(`no on-chain backend ${onchain} (julc or aiken)`);
+    if (onchain === 'aiken') {
+      aiken = aikenSetup(root);
+      options = { ...options, 'joust.onchain': 'aiken' };
+      log(`onchain: aiken (${aiken.from}, ${aiken.binary})`);
+    } else if (options['joust.onchain'] && options['joust.onchain'] !== 'julc') {
+      throw new Error(`joust.onchain=${options['joust.onchain']} is given, but the project builds with ${onchain}`);
+    }
+  } catch (e) {
+    const error = { severity: 'error', message: e instanceof AikenError ? `error[${e.code}]: ${e.message}` : e.message,
+      ...(e instanceof AikenError ? { code: e.code, source: 'aiken' } : {}) };
+    console.error(diagnosticLine(error));
+    return { ok: false, contracts: [], diagnostics: [error] };
+  }
   const t = Date.now();
   // The worker's limits (issue #74): an invalid JOUST_ENGINE_* setting is the user's error, said before anything runs.
   const limits = engineLimits();
@@ -101,7 +135,7 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
   try {
     // On a worker with a set stack (ENGINE_STACK_MB), so a cold engine builds what the JVM builds (ADR-0018 J18, r12),
     // a heap limit and a time limit; with the npm packages' libraries (M4c).
-    r = await buildInWorker({ files, options, limits, packages, javaLibraries });
+    r = await buildInWorker({ files, options, limits, packages, javaLibraries, ...(aiken ? { aiken } : {}) });
   } catch (e) {
     // The engine's stack ran out past the front end (whose nesting cap keeps it within the stack, ADR-0018 J18): in
     // JuLC's passes, on a contract far larger than a script can be. Web Image surfaces that as a TypeError; the build
@@ -174,10 +208,14 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
     const messages = map ? { ...map, scriptHash: c.scriptHash } : undefined;
     // Review r3 F9: the compiler that built each script (this package's version, the engine's JOUST and JuLC versions),
     // carried into each deployment record.
+    // ADR-0026 D6: a contract built with Aiken carries its build record (compiler version and SHA-256, stdlib, support
+    // library, trace level, script hash) into the bundle and its deployment records.
+    const record = onchainRecord(r.aiken, c);
     bundle.push({ description: c.descriptionJson, script: c.scriptCborHex, transitions: c.transitions, manifest,
-      built: { joust: VERSION, engine: r.joust ?? null, julc: r.julc ?? null }, ...(messages ? { messages } : {}) });
+      built: { joust: VERSION, engine: r.joust ?? null, julc: r.julc ?? null, ...(record ? { onchain: record } : {}) },
+      ...(messages ? { messages } : {}) });
     log(`${c.packageName}.${c.name}: ${c.scriptSizeBytes} bytes, hash ${c.scriptHash || '(parameterised)'}, `
-      + `${Object.keys(c.transitions).length} transitions`);
+      + `${Object.keys(c.transitions).length} transitions${record ? `, Aiken ${record.compiler.version}` : ''}`);
   }
   writeFileSync(join(dir, 'contracts.json'), JSON.stringify(bundle) + '\n');
   // Plain JuLC validators (a governor for @AuthorizedBy, ADR-0009 D3): their scripts, parameters applied at deployment.
@@ -193,14 +231,35 @@ export async function build({ root = process.cwd(), src = 'contracts', out = 'bu
   writeFileSync(join(dir, 'joust.lock.json'), JSON.stringify({
     outputs,
     joust: VERSION, engine: { joust: r.joust ?? null, julc: r.julc ?? null }, descriptionVersion: 2,
-    contracts: Object.fromEntries(r.contracts.map((c) => [`${c.packageName}.${c.name}`, { scriptHash: c.scriptHash }])),
+    contracts: Object.fromEntries(r.contracts.map((c) => {
+      const record = onchainRecord(r.aiken, c);
+      return [`${c.packageName}.${c.name}`, { scriptHash: c.scriptHash, ...(record ? { onchain: record } : {}) }];
+    })),
     ...(validators.length ? { validators: Object.fromEntries(validators.map((v) => [`${v.package}.${v.name}`, { purpose: v.purpose, scriptHash: v.scriptHash }])) } : {}),
   }, null, 2) + '\n');
   // During joust dev only the active network is staged. Check every live deployment before redeploying.
   for (const w of staleDeployments(resolve(root, sourceOut), r.contracts)) log(w);
+  if (r.aiken?.project) log(`the Aiken project: ${relative(root, r.aiken.project)} (kept; aiken build -D -t compact rebuilds it)`);
   const destination = sourceOut === out ? ` into ${relative(root, dir)}` : ' for redeployment';
   log(`built ${r.contracts.length} contract(s)${destination} in ${Date.now() - t} ms`);
   return { ok: true, contracts: r.contracts, validators, diagnostics: r.diagnostics };
+}
+
+/**
+ * The build record of contract {@code c} from an Aiken build's resources (META-INF/joust/onchain/<pkg>.<Name>.json, as the
+ * processor writes it, ADR-0026 D6), parsed; null for a contract JuLC built. A record whose script hash is not the
+ * contract's is refused (thrown): the record and the script are one build.
+ */
+export function onchainRecord(aiken, c) {
+  const text = aiken?.resources?.[`META-INF/joust/onchain/${c.packageName ? c.packageName + '.' : ''}${c.name}.json`];
+  if (text === undefined) return null;
+  const record = JSON.parse(text);
+  const description = JSON.parse(c.descriptionJson);
+  if (record.scriptHash !== description['x-joust']?.onchain?.scriptHash) {
+    throw new Error(`${c.packageName}.${c.name}: its Aiken build record names the script ${record.scriptHash}, its description`
+      + ` ${description['x-joust']?.onchain?.scriptHash}: they are not one build (ADR-0026 D6)`);
+  }
+  return record;
 }
 
 /**
