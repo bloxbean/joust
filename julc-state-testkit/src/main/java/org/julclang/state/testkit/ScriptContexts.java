@@ -111,13 +111,15 @@ public final class ScriptContexts {
      * V3 one, everything else kept as it is (positionally, never by identity: the same object elsewhere is measured).
      */
     static PlutusData opaqueOutLoose(PlutusData scriptContext) {
-        if (!(scriptContext instanceof ConstrData sc) || sc.fields().size() != 3) return scriptContext;
+        // #234 r16 C205: each enclosing constructor by its full tag and its arity (ScriptContext, TxInfo, TxInInfo, TxOut 0;
+        // OutputDatum inline 2; ScriptInfo spending 1; Some 0); any other shape is cut nowhere and measured whole.
+        if (!(scriptContext instanceof ConstrData sc) || !shaped(sc, 0, 3)) return scriptContext;
         PlutusData info = sc.fields().get(0);
-        if (info instanceof ConstrData ti && ti.fields().size() == 16) {
+        if (info instanceof ConstrData ti && shaped(ti, 0, 16)) {
             var f = new ArrayList<>(ti.fields());
             for (int i : new int[]{0, 1}) {
                 if (f.get(i) instanceof ListData l) {
-                    f.set(i, new ListData(l.items().stream().map(in -> in instanceof ConstrData c && c.fields().size() == 2
+                    f.set(i, new ListData(l.items().stream().map(in -> in instanceof ConstrData c && shaped(c, 0, 2)
                             ? new ConstrData(c.constructorTag(), List.of(c.fields().get(0), datumOutLoose(c.fields().get(1)))) : in).toList()));
                 }
             }
@@ -128,16 +130,20 @@ public final class ScriptContexts {
             info = new ConstrData(ti.constructorTag(), f);
         }
         PlutusData si = sc.fields().get(2);
-        if (si instanceof ConstrData c && c.constructorTag().equals(java.math.BigInteger.ONE) && c.fields().size() == 2
-                && c.fields().get(1) instanceof ConstrData m && m.constructorTag().signum() == 0 && m.fields().size() == 1) {
+        if (si instanceof ConstrData c && shaped(c, 1, 2) && c.fields().get(1) instanceof ConstrData m && shaped(m, 0, 1)) {
             si = new ConstrData(c.constructorTag(), List.of(c.fields().get(0), new ConstrData(m.constructorTag(), List.of(HIDDEN))));
         }
         return new ConstrData(sc.constructorTag(), List.of(info, HIDDEN, si));
     }
 
+    /** Whether {@code c} has the full constructor tag {@code tag} and {@code arity} fields. */
+    private static boolean shaped(ConstrData c, int tag, int arity) {
+        return c.constructorTag().equals(java.math.BigInteger.valueOf(tag)) && c.fields().size() == arity;
+    }
+
     private static PlutusData datumOutLoose(PlutusData txOut) {
-        if (!(txOut instanceof ConstrData o) || o.fields().size() != 4) return txOut;
-        if (!(o.fields().get(2) instanceof ConstrData d) || !d.constructorTag().equals(java.math.BigInteger.TWO) || d.fields().size() != 1) return txOut;
+        if (!(txOut instanceof ConstrData o) || !shaped(o, 0, 4)) return txOut;
+        if (!(o.fields().get(2) instanceof ConstrData d) || !shaped(d, 2, 1)) return txOut;
         var f = new ArrayList<>(o.fields());
         f.set(2, new ConstrData(d.constructorTag(), List.of(HIDDEN)));
         return new ConstrData(o.constructorTag(), f);
