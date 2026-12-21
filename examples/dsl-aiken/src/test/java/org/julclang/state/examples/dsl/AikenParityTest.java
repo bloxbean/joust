@@ -113,7 +113,13 @@ class AikenParityTest {
             JsonNode julc = AikenLegs.JSON.readTree(read(AikenLegs.JULC_CLASSES.resolve(res)));
             JsonNode aiken = AikenLegs.JSON.readTree(read(AikenLegs.AIKEN_CLASSES.resolve(res)));
             assertFalse(julc.path("x-joust").has("onchain"), c + ": a JuLC build's description has no backend field (§7)");
-            assertEquals(AikenLegs.JSON.readTree("{\"backend\":\"aiken\"}"), aiken.path("x-joust").path("onchain"), c);
+            // #230 final pass D38: the backend, and the hash of the unapplied script the Aiken build wrote beside it.
+            String cbor = AikenLegs.JSON.readTree(read(AikenLegs.AIKEN_CLASSES.resolve("META-INF/plutus/" + PKG.replace('.', '/') + "/"
+                    + c + "Validator.plutus.json"))).get("cborHex").asText();
+            String hash = com.bloxbean.cardano.client.util.HexUtil.encodeHexString(
+                    com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder().cborHex(cbor).build().getScriptHash());
+            assertEquals(AikenLegs.JSON.readTree("{\"backend\":\"aiken\",\"scriptHash\":\"" + hash + "\"}"),
+                    aiken.path("x-joust").path("onchain"), c);
             ((ObjectNode) aiken.get("x-joust")).remove("onchain");
             assertEquals(julc, aiken, c + ": the descriptions differ beyond x-joust.onchain");
         }
@@ -402,10 +408,23 @@ class AikenParityTest {
             perContract.forEach((c, t) -> System.out.println("[aiken parity]   raw contract " + c + ": " + t[0] + " edits, " + t[1] + " equal"));
             AikenLegs.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken parity]   raw refuse-more: " + x));
             AikenLegs.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   RAW PROBLEM: " + x));
-            for (String l : List.of("inputs", "reference inputs", "outputs", "signatories", "mint", "withdrawals", "certificates", "redeemers",
-                    "votes", "proposal procedures", "datums")) {
+            for (String l : org.julclang.state.testkit.RawCoverage.REQUIRED) {
                 assertTrue(perList.containsKey(l) && perList.get(l)[0] > 0, "rule 8: no edited context for " + l);
             }
+            // #234 final pass D44: the arms each contract has, from its description (not from the run), each with edits, and
+            // every required list edited under every arm kind.
+            for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
+                String name = "META-INF/joust/org.julclang.state.examples.dsl." + c + ".json";
+                try (var in = getClass().getClassLoader().getResourceAsStream(name)) {
+                    assertNotNull(in, "no description " + name);
+                    AikenLegs.RAW_COVERAGE.inventory(c, new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                }
+            }
+            AikenLegs.RAW_COVERAGE.report("[aiken parity]", System.out::println);
+            var coverage = AikenLegs.RAW_COVERAGE.problems();
+            coverage.forEach(x -> System.out.println("[aiken parity]   RAW COVERAGE: " + x));
+            assertEquals(List.of(), coverage, "ADR-0026 D10 rule 8 (coverage per arm and arm kind)");
+            assertEquals(AikenLegs.RAW_COVERAGE.expectedArms(), AikenLegs.RAW_DONE.size(), "rule 8: the edited arms are the inventory's");
             assertEquals(List.of(), AikenLegs.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential)");
         }
         assertEquals(List.of(), AikenLegs.MISMATCHES, "verdict mismatches between the Aiken and the JuLC validator");

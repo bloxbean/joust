@@ -377,7 +377,17 @@ class M1RefusalsAikenTest {
         Ctx cl = vectors.ctx(ANN, BigInteger.ZERO, live.lovelace());
         kinds(vectors, vectors.destroy(live, new VectorsValidator.Close(cl), new VectorsValidator.BurnInstance(), Vectors.close(s, cl), ANN, cl),
                 live, null, "close");
-        // give(b, -1): without the #pay check the call pays -1, which the continuing output owes: it keeps one lovelace more.
+    }
+
+    /**
+     * give(b, -1) (#234 final pass D42): without the #pay check the call pays -1, which the continuing output owes: it keeps
+     * one lovelace more. In a method of its own: a group mutant killed by an earlier vector of a method ends that method, so
+     * the vector that confirms the group's #pay member must not follow one.
+     */
+    @Test
+    void vectors_aNegativePayout_isRefused() {
+        var s = new Vectors.State(OWNER, new byte[0], n(0), n(0), n(0), n(0), JulcList.empty(), Optional.empty());
+        var live = vectors.live(s, n(10_000_000));
         TxModel t = vectors.act(live, new VectorsValidator.Give(ANN, n(-1)), s, JulcList.empty(), null, null);
         t.outputs.set(t.stateOutput, vectors.stateOut(s, live.lovelace().add(BigInteger.ONE)));
         vectors.assertRejected(t, "a negative payout");
@@ -421,5 +431,19 @@ class M1RefusalsAikenTest {
         // settle(ANN, 5), as it would pay without its require.
         branches.assertRejected(branches.act(live, new BranchesValidator.Settle(ANN, n(5)), next, JulcList.of(new Payout(ANN, n(5_000_000))), OWNER, null),
                 "five is refused");
+    }
+
+    /**
+     * settle(ANN, -1) (#234 final pass D42): without the #pay check the call pays -1 ADA, which the continuing output owes:
+     * it keeps 1 ADA more. In a method of its own, for the reason {@link #vectors_aNegativePayout_isRefused} gives.
+     */
+    @Test
+    void branches_aNegativePayout_isRefused() {
+        var s = new Branches.State(OWNER, n(0));
+        var live = branches.live(s, n(20_000_000));
+        var next = new Branches.State(OWNER, n(1));
+        TxModel t = branches.act(live, new BranchesValidator.Settle(ANN, n(-1)), next, JulcList.empty(), OWNER, null);
+        t.outputs.set(t.stateOutput, branches.stateOut(next, live.lovelace().add(n(1_000_000))));
+        branches.assertRejected(t, "a negative payout");
     }
 }

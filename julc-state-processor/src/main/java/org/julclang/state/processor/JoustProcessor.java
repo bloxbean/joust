@@ -274,12 +274,18 @@ public class JoustProcessor extends AbstractProcessor {
         }
         write(g.validatorFqcn(), g.validatorSource(), origin);
         if (g.clientSource() != null) write(g.packageName() + "." + g.clientName(), g.clientSource(), origin);
-        describe(ir, g.descriptionJson(), origin);
+        // A marked contract's description is written by the Aiken build, with its script hash (#230 final pass D38).
+        if (!marked) describe(ir, g.descriptionJson(), origin);
+    }
+
+    /** {@code META-INF/joust/<package>.<Contract>.json}: where a contract's description is written. */
+    static String descriptionPath(String packageName, String contract) {
+        return "META-INF/joust/" + packageName + "." + contract + ".json";
     }
 
     /** {@code META-INF/joust/<package>.<Contract>.json}: the description JavaScript clients use (ADR-0013 D3). */
     private void describe(ContractIR ir, String json, TypeElement origin) {
-        String name = "META-INF/joust/" + ir.packageName() + "." + ir.name() + ".json";
+        String name = descriptionPath(ir.packageName(), ir.name());
         try {
             var file = processingEnv.getFiler().createResource(StandardLocation.CLASS_OUTPUT, "", name, origin);
             try (Writer w = file.openWriter()) {

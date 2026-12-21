@@ -148,9 +148,9 @@ public final class Toolchain {
 
         /**
          * A contract whose script is attached later ({@code AikenToolchain.attachScripts}): its transition programs'
-         * manifest, written over the script once it is known.
+         * manifest, written over the script and the description with the script's hash (#230 D38) once they are known.
          */
-        void pending(JoustGenerators.Generated g, java.util.function.Function<String, String> manifest);
+        void pending(JoustGenerators.Generated g, java.util.function.BiFunction<String, String, String> manifest);
 
         /**
          * Whether this backend builds a contract marked {@code @OnchainBinding} (only the Aiken backend's); a JuLC build
@@ -229,7 +229,7 @@ public final class Toolchain {
         }
 
         @Override
-        public void pending(JoustGenerators.Generated g, java.util.function.Function<String, String> manifest) {
+        public void pending(JoustGenerators.Generated g, java.util.function.BiFunction<String, String, String> manifest) {
             throw new IllegalStateException("JuLC's backend attaches no script later");
         }
     };
@@ -716,7 +716,25 @@ public final class Toolchain {
             // processing rounds here, so r7 D32 cannot arise). JuLC's attribution API does not list the pool's units, so it
             // runs whether or not a mark is present.
             int before = diagnostics.size();
-            for (CompilationUnitTree unit : attribution.roots()) {
+            // The units surveyed: the roots, then every source-pool unit their on-chain classes reach, transitively (#230
+            // final pass D41: a pool unit's own declarations, nested ones included, follow the roots' placement rules).
+            var units = new java.util.LinkedHashSet<CompilationUnitTree>(attribution.roots());
+            var queue = new java.util.ArrayDeque<CompilationUnitTree>(attribution.roots());
+            var seen = new java.util.HashSet<String>();
+            while (!queue.isEmpty()) {
+                CompilationUnitTree unit = queue.poll();
+                for (Tree decl : unit.getTypeDecls()) {
+                    if (!(decl instanceof ClassTree)) continue;
+                    if (!(attribution.trees().getElement(new TreePath(new TreePath(unit), decl)) instanceof TypeElement top)) continue;
+                    if (!OnchainBindings.julcCompiles(top)) continue;
+                    for (TypeElement used : OnchainBindings.uses(attribution.trees(), top).next().values()) {
+                        if (!seen.add(used.getQualifiedName().toString())) continue;
+                        TreePath path = attribution.trees().getPath(used);
+                        if (path != null && units.add(path.getCompilationUnit())) queue.add(path.getCompilationUnit());
+                    }
+                }
+            }
+            for (CompilationUnitTree unit : units) {
                 // A @StateContract on a type that is not top-level (a member, a local class in a method) is refused, as the
                 // processor's ContractReader refuses it, never left out of a build that then succeeds (reviews C23, C30).
                 refuseNonTopLevelContracts(env, attribution.trees(), unit);
@@ -854,8 +872,9 @@ public final class Toolchain {
                 // manifest over it then.
                 var programLibs = libs;
                 var programTransitions = Map.copyOf(transitions);
-                onchain.pending(g, script -> g.transitions() == null ? null : Manifests.write(g.packageName() + "." + g.contractName(),
-                        script, g.descriptionJson(), programLibs, substituted, programTransitions, g.transitions().args(), compilerOptions));
+                onchain.pending(g, (script, description) -> g.transitions() == null ? null : Manifests.write(g.packageName() + "."
+                        + g.contractName(), script, description, programLibs, substituted, programTransitions, g.transitions().args(),
+                        compilerOptions));
                 contracts.add(new Contract(g.contractName(), g.packageName(), g.validatorName(), g.validatorSource(), "", "", 0,
                         g.descriptionJson(), transitionsSource, transitions, null));
                 continue;

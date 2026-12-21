@@ -384,6 +384,11 @@ class AikenMutationTest {
             assertEquals(List.of(), broken, "mutant runs that failed without a verdict difference, or evaluated nothing");
             assertEquals(List.of(), unexplained, "surviving mutants (no scenario refuses what the mutant accepts)");
             assertEquals(List.of(), d10, "ADR-0026 D10 (#226 F21, F22): kinds, citations, stale entries, groups");
+            // #234 final pass D43: the raw baseline's warm cache gives what a cold evaluation gives (verdicts and traces).
+            System.out.println("[aiken mutants] raw baseline: " + AikenLegs.RAW_RECHECKED.size() + " cached outcomes evaluated again from cold, "
+                    + AikenLegs.RAW_CACHE_MISMATCHES.size() + " differ");
+            AikenLegs.RAW_CACHE_MISMATCHES.forEach(x -> System.out.println("[aiken mutants]   RAW CACHE MISMATCH: " + x));
+            assertEquals(List.of(), List.copyOf(AikenLegs.RAW_CACHE_MISMATCHES), "the raw baseline cache: warm = cold");
         } finally {
             System.setOut(out);
             pool.shutdownNow();

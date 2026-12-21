@@ -66,6 +66,13 @@ final class AikenLeg {
     static final Map<String, int[]> RAW_ARMS = new ConcurrentHashMap<>();
     static final List<String> RAW_PROBLEMS = java.util.Collections.synchronizedList(new ArrayList<>());
     static final List<String> RAW_REFUSE_MORE = java.util.Collections.synchronizedList(new ArrayList<>());
+    /** Rule 8's coverage per arm and arm kind, against the contracts' arm inventory (#234 final pass D44). */
+    static final org.julclang.state.testkit.RawCoverage RAW_COVERAGE = new org.julclang.state.testkit.RawCoverage();
+
+    /** The description of {@code contract}'s Aiken build (its arm inventory), beside its script in dsl-aiken's classes. */
+    static Path descriptionFile(String contract) {
+        return Path.of(CLASSES).resolve("META-INF/joust/org.julclang.state.examples.dsl." + contract + ".json");
+    }
 
     /** The arm of a context: contract, purpose (the key's first word) and the redeemer's constructor. */
     static String arm(String contract, String key, PlutusData context) {
@@ -108,6 +115,7 @@ final class AikenLeg {
             synchronized (ak) {
                 ak[0]++;
             }
+            RAW_COVERAGE.edit(arm, v.list());
             String what = arm + " [" + v.list() + ": " + v.name() + "]";
             if (a.isSuccess() && !j.isSuccess()) {
                 RAW_PROBLEMS.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (JuLC traces " + j.traces() + ")");

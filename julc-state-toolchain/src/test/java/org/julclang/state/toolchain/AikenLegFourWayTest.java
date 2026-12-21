@@ -119,8 +119,7 @@ class AikenLegFourWayTest {
     }
 
     /** The lists and maps rule 8 must cover with a non-zero count (ADR-0026 D10 rule 8, r6). */
-    static final List<String> RAW_REQUIRED = List.of("inputs", "reference inputs", "outputs", "signatories", "mint", "withdrawals",
-            "certificates", "redeemers", "votes", "proposal procedures", "datums");
+    static final List<String> RAW_REQUIRED = org.julclang.state.testkit.RawCoverage.REQUIRED;
 
     /** ADR-0026 D10 rule 8: the raw-context differential's report and gate ({@link AikenLeg#raw}). */
     static void raw() {
@@ -149,6 +148,20 @@ class AikenLegFourWayTest {
             assertTrue(t != null && t[0] > 0, "rule 8: no edited context for " + l);
         }
         for (String c : COVERED) assertTrue(perContract.containsKey(c), "rule 8: no edited context for " + c);
+        // #234 final pass D44: the arms each contract has, from its description (not from the run), each with edits, and every
+        // required list edited under every arm kind.
+        for (String c : COVERED) {
+            try {
+                AikenLeg.RAW_COVERAGE.inventory(c, java.nio.file.Files.readString(AikenLeg.descriptionFile(c)));
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }
+        AikenLeg.RAW_COVERAGE.report("[aiken leg]", System.out::println);
+        var coverage = AikenLeg.RAW_COVERAGE.problems();
+        coverage.forEach(x -> System.out.println("[aiken leg]   RAW COVERAGE: " + x));
+        assertEquals(List.of(), coverage, "ADR-0026 D10 rule 8 (coverage per arm and arm kind)");
+        assertEquals(AikenLeg.RAW_COVERAGE.expectedArms(), (int) arms, "rule 8: the edited arms are the inventory's");
         assertEquals(List.of(), AikenLeg.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential)");
     }
 }

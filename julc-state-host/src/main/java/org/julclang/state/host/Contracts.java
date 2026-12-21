@@ -86,6 +86,9 @@ record Contracts(Map<String, Contract> all) {
             // The script is read through the runtime's checked operation (ADR-0026 D3a layer 1, #230 r7 D31): an Aiken
             // contract's only when its build's pin vouches for it, so the catalogue never advertises another script.
             var script = org.julclang.state.runtime.StateContractHandle.unappliedScript(spec);
+            // ADR-0026 D6 (#230 D48): the description resolved here and the client's spec are one build: the backend, and
+            // an Aiken description's hash against that unapplied script (a template's too: never a deployment's policy).
+            org.julclang.state.runtime.ScriptPairing.check(name, x, spec);
             String hash = HexFormat.of().formatHex(script.getScriptHash());
             String code = x.has("params") ? "params" : null;
             var adapter = code == null ? ServedContract.of(client) : null;

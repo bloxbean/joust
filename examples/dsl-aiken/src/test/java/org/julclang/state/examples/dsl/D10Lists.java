@@ -13,10 +13,10 @@ final class D10Lists {
     private D10Lists() {}
 
     static final List<D10.Equivalent> EQUIVALENT = List.of(
-            // m2c (m2b 5d81ce05, #238 review r8): create's datum and datumFits are JuLC's one local datumOk, so the Aiken
-            // build has one site for both (AikenMutationTest's datum&&datumFits), killed by the datum scenarios; the M1
-            // equivalents for datumFits alone (Counter2, Vectors, Guards, Branches: a fixed-size initial datum) have no
-            // mutant here and are not listed.
+            // m2b (5d81ce05, #238 review r8): create's datum and datumFits are JuLC's one local datumOk, so the Aiken build has
+            // one site for both (AikenMutationTest's datum&&datumFits), killed by the datum scenarios; the M1 equivalents for
+            // datumFits alone (Counter2, Vectors, Guards, Branches: a fixed-size initial datum) have no mutant here and are
+            // not listed (as on m2c, 2296c019).
             new D10.Equivalent("Counter2 spend:Close allocated:in+received", "M1",
                     "implied on this arm by its own context.verify (ctx.balance == the input's lovelace, and ctx.received == 0: a destroy is not payable), since the destroy pays exactly balance in total (one pay(_, balance); Pledges.distribute: the shares' parts and the remainder); the emitted check is killed on Probe spend:Split (1 lovelace unallocated), and each verify conjunct alone on Probe",
                     List.of("context.verify: ctx.balance == balance", "context.verify: ctx.received == 0", "Probe spend:Split allocated:in+received")),
@@ -39,46 +39,46 @@ final class D10Lists {
                     "implied on this arm by its own context.verify (ctx.balance == the input's lovelace, and ctx.received == 0: a destroy is not payable), since the destroy pays exactly balance in total (one pay(_, balance); Pledges.distribute: the shares' parts and the remainder); the emitted check is killed on Probe spend:Split (1 lovelace unallocated), and each verify conjunct alone on Probe",
                     List.of("context.verify: ctx.balance == balance", "context.verify: ctx.received == 0", "Probe spend:Split allocated:in+received")),
             new D10.Equivalent("Counter2 require \"#pay:spend2.1\"", "M1",
-                    "an instance of #pay, whose kind is killed by the confirmed pair on Probe.take (group pay-Probe): here the contract's arithmetic and the Ctx balance check mask a negative payout, and payout.paid refuses every payout that is not positive (as the JuLC validator's payoutsTagged does)",
+                    "an instance of #pay, a DEAD kind (masked on every contract by the support library's payout.paid, which refuses every payout that is not positive, as the JuLC validator's payoutsTagged does; its groups confirmed member by member, pay-Probe on the test-only probe without a contract-code mask): here the contract's arithmetic and the Ctx balance check also mask a negative payout",
                     List.of("group:pay-Probe")),
             new D10.Equivalent("Pledges require \"#pay:spend3.3\"", "M1",
-                    "an instance of #pay, whose kind is killed by the confirmed pair on Probe.take (group pay-Probe): here the contract's arithmetic and the Ctx balance check mask a negative payout, and payout.paid refuses every payout that is not positive (as the JuLC validator's payoutsTagged does)",
+                    "an instance of #pay, a DEAD kind (masked on every contract by the support library's payout.paid, which refuses every payout that is not positive, as the JuLC validator's payoutsTagged does; its groups confirmed member by member, pay-Probe on the test-only probe without a contract-code mask): here the contract's arithmetic and the Ctx balance check also mask a negative payout",
                     List.of("group:pay-Probe")),
             new D10.Equivalent("Vectors require \"#pay:spend5.1\"", "M1",
-                    "an instance of #pay, whose kind is killed by the confirmed pair on Probe.take (group pay-Probe): here the contract's arithmetic and the Ctx balance check mask a negative payout, and payout.paid refuses every payout that is not positive (as the JuLC validator's payoutsTagged does)",
+                    "an instance of #pay, a DEAD kind (masked on every contract by the support library's payout.paid, which refuses every payout that is not positive, as the JuLC validator's payoutsTagged does; its groups confirmed member by member, pay-Probe on the test-only probe without a contract-code mask): here the contract's arithmetic and the Ctx balance check also mask a negative payout",
                     List.of("group:pay-Probe")),
             new D10.Equivalent("Vault require \"#pay:spend1.1\"", "M1",
-                    "an instance of #pay, whose kind is killed by the confirmed pair on Probe.take (group pay-Probe): here the contract's arithmetic and the Ctx balance check mask a negative payout, and payout.paid refuses every payout that is not positive (as the JuLC validator's payoutsTagged does)",
+                    "an instance of #pay, a DEAD kind (masked on every contract by the support library's payout.paid, which refuses every payout that is not positive, as the JuLC validator's payoutsTagged does; its groups confirmed member by member, pay-Probe on the test-only probe without a contract-code mask): here the contract's arithmetic and the Ctx balance check also mask a negative payout",
                     List.of("group:pay-Probe")),
             new D10.Equivalent("Vault require \"#pay:spend2.1\"", "M1",
-                    "an instance of #pay, whose kind is killed by the confirmed pair on Probe.take (group pay-Probe): here the contract's arithmetic and the Ctx balance check mask a negative payout, and payout.paid refuses every payout that is not positive (as the JuLC validator's payoutsTagged does)",
+                    "an instance of #pay, a DEAD kind (masked on every contract by the support library's payout.paid, which refuses every payout that is not positive, as the JuLC validator's payoutsTagged does; its groups confirmed member by member, pay-Probe on the test-only probe without a contract-code mask): here the contract's arithmetic and the Ctx balance check also mask a negative payout",
                     List.of("group:pay-Probe")),
             new D10.Equivalent("Escrow require \"#pay:spend0.1\"", "M1",
-                    "an instance of #pay, whose kind is killed by the confirmed pair on Probe.take (group pay-Probe): here the contract's arithmetic and the Ctx balance check mask a negative payout, and payout.paid refuses every payout that is not positive (as the JuLC validator's payoutsTagged does)",
+                    "an instance of #pay, a DEAD kind (masked on every contract by the support library's payout.paid, which refuses every payout that is not positive, as the JuLC validator's payoutsTagged does; its groups confirmed member by member, pay-Probe on the test-only probe without a contract-code mask): here the contract's arithmetic and the Ctx balance check also mask a negative payout",
                     List.of("group:pay-Probe")),
             new D10.Equivalent("Escrow require \"#pay:spend1.1\"", "M1",
-                    "an instance of #pay, whose kind is killed by the confirmed pair on Probe.take (group pay-Probe): here the contract's arithmetic and the Ctx balance check mask a negative payout, and payout.paid refuses every payout that is not positive (as the JuLC validator's payoutsTagged does)",
+                    "an instance of #pay, a DEAD kind (masked on every contract by the support library's payout.paid, which refuses every payout that is not positive, as the JuLC validator's payoutsTagged does; its groups confirmed member by member, pay-Probe on the test-only probe without a contract-code mask): here the contract's arithmetic and the Ctx balance check also mask a negative payout",
                     List.of("group:pay-Probe")),
             new D10.Equivalent("Oracle require \"#pay:spend1.1\"", "M1",
-                    "an instance of #pay, whose kind is killed by the confirmed pair on Probe.take (group pay-Probe): here the contract's arithmetic and the Ctx balance check mask a negative payout, and payout.paid refuses every payout that is not positive (as the JuLC validator's payoutsTagged does)",
+                    "an instance of #pay, a DEAD kind (masked on every contract by the support library's payout.paid, which refuses every payout that is not positive, as the JuLC validator's payoutsTagged does; its groups confirmed member by member, pay-Probe on the test-only probe without a contract-code mask): here the contract's arithmetic and the Ctx balance check also mask a negative payout",
                     List.of("group:pay-Probe")),
             new D10.Equivalent("Branches require \"#pay:spend0.1\"", "M1",
-                    "an instance of #pay, whose kind is killed by the confirmed pair on Probe.take (group pay-Probe): here the contract's arithmetic and the Ctx balance check mask a negative payout, and payout.paid refuses every payout that is not positive (as the JuLC validator's payoutsTagged does)",
+                    "an instance of #pay, a DEAD kind (masked on every contract by the support library's payout.paid, which refuses every payout that is not positive, as the JuLC validator's payoutsTagged does; its groups confirmed member by member, pay-Probe on the test-only probe without a contract-code mask): here the contract's arithmetic and the Ctx balance check also mask a negative payout",
                     List.of("group:pay-Probe")),
             new D10.Equivalent("Branches require \"#pay:spend0.2\"", "M1",
-                    "an instance of #pay, whose kind is killed by the confirmed pair on Probe.take (group pay-Probe): here the contract's arithmetic and the Ctx balance check mask a negative payout, and payout.paid refuses every payout that is not positive (as the JuLC validator's payoutsTagged does)",
+                    "an instance of #pay, a DEAD kind (masked on every contract by the support library's payout.paid, which refuses every payout that is not positive, as the JuLC validator's payoutsTagged does; its groups confirmed member by member, pay-Probe on the test-only probe without a contract-code mask): here the contract's arithmetic and the Ctx balance check also mask a negative payout",
                     List.of("group:pay-Probe")),
             new D10.Equivalent("Branches require \"#pay:spend0.3\"", "M1",
-                    "an instance of #pay, whose kind is killed by the confirmed pair on Probe.take (group pay-Probe): here the contract's arithmetic and the Ctx balance check mask a negative payout, and payout.paid refuses every payout that is not positive (as the JuLC validator's payoutsTagged does)",
+                    "an instance of #pay, a DEAD kind (masked on every contract by the support library's payout.paid, which refuses every payout that is not positive, as the JuLC validator's payoutsTagged does; its groups confirmed member by member, pay-Probe on the test-only probe without a contract-code mask): here the contract's arithmetic and the Ctx balance check also mask a negative payout",
                     List.of("group:pay-Probe")),
             new D10.Equivalent("Branches require \"#pay:spend0.5\"", "M1",
-                    "an instance of #pay, whose kind is killed by the confirmed pair on Probe.take (group pay-Probe): here the contract's arithmetic and the Ctx balance check mask a negative payout, and payout.paid refuses every payout that is not positive (as the JuLC validator's payoutsTagged does)",
+                    "an instance of #pay, a DEAD kind (masked on every contract by the support library's payout.paid, which refuses every payout that is not positive, as the JuLC validator's payoutsTagged does; its groups confirmed member by member, pay-Probe on the test-only probe without a contract-code mask): here the contract's arithmetic and the Ctx balance check also mask a negative payout",
                     List.of("group:pay-Probe")),
             new D10.Equivalent("Probe require \"#pay:spend10.1\"", "M1",
-                    "an instance of #pay, whose kind is killed by the confirmed pair on Probe.take (group pay-Probe): here the contract's arithmetic and the Ctx balance check mask a negative payout, and payout.paid refuses every payout that is not positive (as the JuLC validator's payoutsTagged does)",
+                    "an instance of #pay, a DEAD kind (masked on every contract by the support library's payout.paid, which refuses every payout that is not positive, as the JuLC validator's payoutsTagged does; its groups confirmed member by member, pay-Probe on the test-only probe without a contract-code mask): here the contract's arithmetic and the Ctx balance check also mask a negative payout",
                     List.of("group:pay-Probe")),
             new D10.Equivalent("Probe require \"#pay:spend10.2\"", "M1",
-                    "an instance of #pay, whose kind is killed by the confirmed pair on Probe.take (group pay-Probe): here the contract's arithmetic and the Ctx balance check mask a negative payout, and payout.paid refuses every payout that is not positive (as the JuLC validator's payoutsTagged does)",
+                    "an instance of #pay, a DEAD kind (masked on every contract by the support library's payout.paid, which refuses every payout that is not positive, as the JuLC validator's payoutsTagged does; its groups confirmed member by member, pay-Probe on the test-only probe without a contract-code mask): here the contract's arithmetic and the Ctx balance check also mask a negative payout",
                     List.of("group:pay-Probe")),
             new D10.Equivalent("context.forced: builtin.choose_data(x, True, True, True, True, True)", "M1",
                     "the force changes no verdict on any context: it makes the two bound reads run where they are written, before the conjunction; without it a read that fails (only on a bound type no ledger writes, a Finite without its time) is skipped when an earlier conjunct (the signature) is already False, which answers False: a refusal either way, as rule 8's bound edits with no signatory show (both validators refuse); on a ledger the reads cannot fail",
@@ -91,6 +91,9 @@ final class D10Lists {
                     List.of("bound:AikenMutationTest.deadUncalledHelpers_areCalledByNothing")));
 
     static final List<D10.Exemption> EXEMPT = List.of(
+            new D10.Exemption("#pay", "M1", DEAD,
+                    "masked on every contract by construction of the generator and the support library (#234 final pass D53): every amount a #pay check guards becomes a payout the validator checks with payout.paid, which refuses a payout of zero or less (as the JuLC validator's payoutsTagged does), or, on an arm whose effects the settle checks (Wards.tip, M2), with the settle; no verdict can tell the check from its mask, and each group pairing an instance with its mask (pay-Probe on the test-only probe, where no contract code masks it, pay-Pledges-1/2, pay-Vectors, pay-Branches, pay-Wards-tip) is killed by a verdict with every member confirmed",
+                    "ak:julc-state-aiken/src/main/aiken/lib/joust/payout.ak#paid_refuses_each_broken_part"),
             new D10.Exemption("bytes.byte_at: guard i < 0", "M1", BUILTIN,
                     "without the guard a negative index reaches builtin.index_bytearray, which fails on every index outside [0, length): exactly the inputs the guard refuses (i < 0), so only the trace differs",
                     "ak:julc-state-aiken/src/main/aiken/lib/joust/bytes.ak#byte_at_a_negative_index_fails"),
@@ -127,6 +130,22 @@ final class D10Lists {
                     "Probe require \"#pay:spend4.1\"",
                     "payout.paid: p.lovelace > 0"),
                     "r6 rule 3: the pay pair on a path with no Ctx coupling (Probe.take, the amount from the redeemer): take(-1) is accepted with both gone, refused with either one (ProbeAikenTest.aNegativePayout_isRefusedByThePayPair)"),
+            new D10.Group("pay-Pledges-1", "M1", "Pledges", List.of(
+                    "Pledges require \"#pay:spend3.1\"",
+                    "payout.paid: p.lovelace > 0"),
+                    "r6 rule 3 (#234 final pass D42): Pledges.distribute: a share paid a negative part is refused by #pay:spend3.1 alone and by payout.paid's positive-amount check alone (the Aiken mutant's trace, Distribute: paid), and accepted with both gone"),
+            new D10.Group("pay-Pledges-2", "M1", "Pledges", List.of(
+                    "Pledges require \"#pay:spend3.2\"",
+                    "payout.paid: p.lovelace > 0"),
+                    "r6 rule 3 (#234 final pass D42): Pledges.distribute: a negative remainder is refused by #pay:spend3.2 alone and by payout.paid's positive-amount check alone (Distribute: paid), and accepted with both gone"),
+            new D10.Group("pay-Vectors", "M1", "Vectors", List.of(
+                    "Vectors require \"#pay:spend4.1\"",
+                    "payout.paid: p.lovelace > 0"),
+                    "r6 rule 3 (#234 final pass D42): Vectors.give(-1), its continuing output keeping the lovelace owed (M1RefusalsAikenTest.vectors_aNegativePayout_isRefused): refused by #pay:spend4.1 alone and by payout.paid's positive-amount check alone, and accepted with both gone"),
+            new D10.Group("pay-Branches", "M1", "Branches", List.of(
+                    "Branches require \"#pay:spend0.4\"",
+                    "payout.paid: p.lovelace > 0"),
+                    "r6 rule 3 (#234 final pass D42): Branches.settle(to, -1), its continuing output keeping the 1 ADA owed (M1RefusalsAikenTest.branches_aNegativePayout_isRefused): refused by #pay:spend0.4 alone and by payout.paid's positive-amount check alone, and accepted with both gone"),
             new D10.Group("bound-after-Vault", "M1", "Vault", List.of(
                     "context.starts_at: is_finite(c)",
                     "context.starts_at_or_after: is_finite(c)"),

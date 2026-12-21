@@ -422,6 +422,10 @@ class AikenToolchainPhasesTest {
         assertEquals(java.util.Set.of(PKG + "Counter2ValidatorAiken.java"), ok.sources().keySet());
         assertTrue(ok.sources().get(PKG + "Counter2ValidatorAiken.java").contains("public static final String SCRIPT_HASH = \"" + ownHash + "\";"),
                 ok.sources().toString());
+        AikenToolchain.Built another = edited();
+        AikenToolchain.Attached anotherAttached = AikenToolchain.attachScripts(another, AikenToolchain.compile(another, compiler, work.resolve("other")));
+        assertTrue(anotherAttached.result().ok(), anotherAttached.result().diagnostics().toString());
+        assertDescriptionsPairOnlyWithTheirScripts(built, ok, anotherAttached);
 
         // Codex's mixed input: Counter2 with another guard (by > 1000: the same name, the same wire types). Its phase one
         // with the original's compiled result, and the original with the edited one's: refused, nothing attached.
@@ -560,10 +564,67 @@ class AikenToolchainPhasesTest {
         assertFalse(built.project().sources().isEmpty());
     }
 
+    /** Counter2 with another guard (by > 1000): another script of the same contract. */
+    static AikenToolchain.Built edited() throws Exception {
+        Map<String, String> files = new HashMap<>(counter2());
+        files.put(PKG + "Counter2.jsc", files.get(PKG + "Counter2.jsc").replace("require(by > 0,", "require(by > 1000,"));
+        AikenToolchain.Built b = AikenToolchain.build(files, Map.of());
+        assertTrue(b.ok(), b.result().diagnostics().toString());
+        return b;
+    }
+
+    /**
+     * ADR-0026 r13 D6 (#230 D51): phase one's description of an Aiken contract carries no script hash, and the runtime's
+     * pairing check refuses it. Phase two's has x-joust.onchain.scriptHash = the unapplied script's hash = the pin's, and loads
+     * through the runtime's consumers (DescribedContract, ScriptPairing) with its own script, never with {@code other}'s.
+     */
+    static void assertDescriptionsPairOnlyWithTheirScripts(AikenToolchain.Built built, AikenToolchain.Attached attached,
+                                                         AikenToolchain.Attached other) throws Exception {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (Toolchain.Contract c : built.result().contracts()) {
+            var d = json.readTree(c.descriptionJson());
+            var onchain = d.path("x-joust").path("onchain");
+            assertEquals("aiken", onchain.path("backend").asText(), c.name());
+            assertFalse(onchain.has("scriptHash"), c.name() + ": phase one's description names no script: " + onchain);
+            assertFalse(c.descriptionJson().contains("scriptHash"), c.name());
+            var e = assertThrows(org.julclang.state.runtime.JoustException.class,
+                    () -> org.julclang.state.runtime.ScriptPairing.onchain(c.name(), d.path("x-joust")));
+            assertTrue(e.getMessage().contains("gives no script hash"), e.getMessage());
+        }
+        assertFalse(attached.result().contracts().isEmpty());
+        for (Toolchain.Contract c : attached.result().contracts()) {
+            var d = json.readTree(c.descriptionJson());
+            String hash = d.path("x-joust").path("onchain").path("scriptHash").asText();
+            String unapplied = com.bloxbean.cardano.client.util.HexUtil.encodeHexString(
+                    com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder().cborHex(c.scriptCborHex()).build().getScriptHash());
+            assertEquals(unapplied, hash, c.name() + ": the description's hash is the unapplied script's");
+            String pin = attached.sources().get((c.packageName() + "." + c.validatorName()).replace('.', '/') + "Aiken.java");
+            assertTrue(pin != null && pin.contains("SCRIPT_HASH = \"" + hash + "\";"), c.name() + ": the pin names the description's hash");
+            // The runtime's consumers take the pair: DescribedContract (the runtime's description-driven contract) and
+            // the catalogue's check, with the script built with it.
+            var described = new org.julclang.state.runtime.described.DescribedContract(d, c.scriptCborHex(), null);
+            assertEquals("aiken", described.spec().onchain(), c.name());
+            org.julclang.state.runtime.ScriptPairing.check(c.name(), d.path("x-joust"), c.scriptCborHex());
+            // ... and never with another build's script of the same contract.
+            Toolchain.Contract theirs = other.result().contracts().stream().filter(o -> o.name().equals(c.name())).findFirst().orElseThrow();
+            assertNotEquals(c.scriptCborHex(), theirs.scriptCborHex());
+            var refused = assertThrows(org.julclang.state.runtime.JoustException.class,
+                    () -> new org.julclang.state.runtime.described.DescribedContract(d, theirs.scriptCborHex(), null));
+            assertTrue(refused.getMessage().contains(hash) && refused.getMessage().contains("refused"), refused.getMessage());
+            assertThrows(org.julclang.state.runtime.JoustException.class,
+                    () -> org.julclang.state.runtime.ScriptPairing.check(c.name(), d.path("x-joust"), theirs.scriptCborHex()));
+            // The manifest names this description (ADR-0020 D8).
+            assertEquals(List.of(), AikenToolchainParityTest.manifestProblems(c), c.name());
+        }
+    }
+
     static void assertMismatch(AikenToolchain.Attached a, String fragment) {
         assertFalse(a.result().ok());
         assertTrue(a.resources().isEmpty(), "no resources from a result of another build");
         assertTrue(a.sources().isEmpty(), "no pin from a result of another build");
+        for (Toolchain.Contract c : a.result().contracts()) {
+            assertFalse(c.descriptionJson() != null && c.descriptionJson().contains("scriptHash"), c.name() + ": a refused build emits no final description");
+        }
         var d = a.result().diagnostics().stream().filter(x -> AikenException.BUILD.equals(x.code())).findFirst()
                 .orElseThrow(() -> new AssertionError("no JSC1404: " + a.result().diagnostics()));
         assertTrue(d.message().contains(fragment), d.message());

@@ -52,26 +52,26 @@ pub fn quorum_of(
 
 /// The keys are strictly ascending (so distinct), each 28 bytes, and `1 <= threshold <= ` their number (I32).
 ///
-/// JuLC twin: ValidatorGenerator's `quorumWellFormed(keys, threshold)`.
+/// JuLC twin: ValidatorGenerator's `quorumWellFormed(keys, threshold)`. Every key is read, as JuLC's loop reads them
+/// all while it accumulates `ok` (#244 r4 C41: stopping at the first short key skipped an ill-typed key after it, which
+/// JuLC fails on, untraced).
 pub fn quorum_well_formed(keys: List<ByteArray>, threshold: Int) -> Bool {
+  let (ok, n, _) = list.foldl(
+    keys,
+    (True, 0, #""),
+    fn(key, acc) {
+      let (ok, n, previous) = acc
+      let bad = bytearray.length(key) != 28 || n > 0 && bytearray.compare(
+        previous,
+        key,
+      ) != Less
+      (ok && !bad, n + 1, key)
+    },
+  )
   and {
-    ascending(keys, None),
+    ok,
     threshold >= 1,
-    threshold <= list.length(keys),
-  }
-}
-
-fn ascending(keys: List<ByteArray>, previous: Option<ByteArray>) -> Bool {
-  when keys is {
-    [] -> True
-    [key, ..rest] -> and {
-        bytearray.length(key) == 28,
-        when previous is {
-          None -> True
-          Some(p) -> bytearray.compare(p, key) == Less
-        },
-        ascending(rest, Some(key)),
-      }
+    threshold <= n,
   }
 }
 

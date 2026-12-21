@@ -311,7 +311,7 @@ final class AikenBackend {
                     continue;
                 }
                 attached.resources().forEach((p, text) -> resource(p, text, q.origin()));
-                pin(attached, q.origin());
+                if (pin(attached, q.origin())) describe(q, attached);
             }
             ok = !failed;
         } catch (AikenException e) {
@@ -371,8 +371,15 @@ final class AikenBackend {
      * Writes the pin of {@code attached}'s script (#230 r6, item 1), {@code <holder>Aiken.SCRIPT_HASH}, as a source of
      * the next round: the shared {@link AikenContracts.Attached#pinSource}, which the toolchain hands off too.
      */
-    private void pin(AikenContracts.Attached attached, Element origin) {
+    private boolean pin(AikenContracts.Attached attached, Element origin) {
         String name = attached.pinClass();
+        String hash = attached.handOff().scriptHash();
+        if (hash == null || !hash.matches("[0-9a-f]{56}")) {
+            failed = true;
+            env.getMessager().printMessage(Diagnostic.Kind.ERROR, "JOUST: the Aiken build gave " + attached.handOff().validatorClass()
+                    + " no script hash", origin);
+            return false;
+        }
         try {
             String text = attached.pinSource();
             var file = env.getFiler().createSourceFile(name, origin);
@@ -382,7 +389,27 @@ final class AikenBackend {
         } catch (IOException | IllegalStateException e) {
             failed = true;
             env.getMessager().printMessage(Diagnostic.Kind.ERROR, "JOUST could not write " + name + ": " + e.getMessage(), origin);
+            return false;
         }
+        return true;
+    }
+
+    /**
+     * {@code q}'s description, written with its script (#230 final pass D38): {@code x-joust.onchain.scriptHash} is the
+     * unapplied script's hash, which a runtime given the description and a script compares with that script's
+     * ({@code DescribedContract}), so a description built by Aiken never runs with another backend's script.
+     */
+    private void describe(Queued q, AikenContracts.Attached attached) {
+        String json;
+        try {
+            json = AikenContracts.description(q.prepared(), attached);
+        } catch (RuntimeException e) {
+            failed = true;
+            env.getMessager().printMessage(Diagnostic.Kind.ERROR, "JOUST could not describe " + q.prepared().name() + ": " + e.getMessage(),
+                    q.origin());
+            return;
+        }
+        resource(JoustProcessor.descriptionPath(q.prepared().packageName(), q.prepared().name()), json, q.origin());
     }
 
     private void resource(String path, String text, Element origin) {

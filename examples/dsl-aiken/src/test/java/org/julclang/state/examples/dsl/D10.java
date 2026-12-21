@@ -96,7 +96,11 @@ final class D10 {
     }
 
     static Equivalent equivalent(String id, boolean m2) {
-        for (var e : EQUIVALENT) if (e.id().equals(id) && inScope(e.scope(), m2)) return e;
+        return equivalentIn(EQUIVALENT, id, m2);
+    }
+
+    static Equivalent equivalentIn(List<Equivalent> list, String id, boolean m2) {
+        for (var e : list) if (e.id().equals(id) && inScope(e.scope(), m2)) return e;
         return null;
     }
 
@@ -107,6 +111,27 @@ final class D10 {
     static List<String> problems(List<String> all, Set<String> verdict, Set<String> trace, Set<String> boundary,
                                  Map<String, Boolean> groups, Map<String, Set<String>> confirmed, Map<String, Set<String>> sameKeys,
                                  boolean m2, Path root, List<String> report) {
+        return problems(EQUIVALENT, EXEMPT, GROUPS, all, verdict, trace, boundary, groups, confirmed, sameKeys, m2, root, report);
+    }
+
+    /**
+     * Rule 4's pair (r6, #234 final pass D42): a group of exactly two members, a check and a transition mutant (a
+     * {@code rewrite:} of a generated transitions module) that breaks the contract-code mask, killed by a verdict with both
+     * members confirmed (the transition mutant refused with the check, accepted without it). Only such a pair counts as
+     * its check kind's rule-1 kill; an ordinary group confirms its own members and nothing else.
+     */
+    static boolean transitionPair(Group g) {
+        return g.members().size() == 2 && g.members().stream().filter(D10::transitionMutant).count() == 1;
+    }
+
+    static boolean transitionMutant(String member) {
+        return member.startsWith("rewrite:") && member.substring("rewrite:".length()).split("\\|", 2)[0].endsWith("/transitions.ak");
+    }
+
+    /** {@link #problems} over the given lists (the checker's own tests pass synthetic ones). */
+    static List<String> problems(List<Equivalent> EQUIVALENT, List<Exemption> EXEMPT, List<Group> GROUPS, List<String> all, Set<String> verdict,
+                                 Set<String> trace, Set<String> boundary, Map<String, Boolean> groups, Map<String, Set<String>> confirmed,
+                                 Map<String, Set<String>> sameKeys, boolean m2, Path root, List<String> report) {
         var problems = new ArrayList<String>();
         var kinds = new TreeMap<String, int[]>();   // kind -> {mutants, verdict kills, trace kills, boundary kills}
         for (String id : all) {
@@ -122,24 +147,32 @@ final class D10 {
                 + (exempt.containsKey(k) ? " (exempt: " + exempt.get(k).why() + ")" : "")));
         // Rule 3 (r6): a member is confirmed when its group is killed by a verdict and the member's pair was recorded.
         var confirmedMembers = new java.util.HashSet<String>();
+        var pairKilled = new java.util.HashSet<String>();   // the checks of rule-4 pairs, verdict-killed, both halves confirmed
         for (var g : GROUPS) {
-            if (inScope(g.scope(), m2) && Boolean.TRUE.equals(groups.get(g.name()))) confirmedMembers.addAll(confirmed.getOrDefault(g.name(), Set.of()));
+            if (!inScope(g.scope(), m2) || !Boolean.TRUE.equals(groups.get(g.name()))) continue;
+            Set<String> c = confirmed.getOrDefault(g.name(), Set.of());
+            confirmedMembers.addAll(c);
+            if (transitionPair(g) && c.containsAll(g.members())) {
+                g.members().stream().filter(mm -> !transitionMutant(mm)).forEach(pairKilled::add);
+            }
         }
         for (var e : kinds.entrySet()) {
             int[] n = e.getValue();
             Exemption x = exempt.get(e.getKey());
-            // A kind whose kills are all trace or boundary kills counts as killed only when each of those mutants is a
-            // confirmed member of a group killed by a verdict (rule 3, r6).
-            var weak = all.stream().filter(id -> kind(id).equals(e.getKey()) && (trace.contains(id) || boundary.contains(id))).toList();
-            // A kind is also killed by a pair (r6): one of its mutants a confirmed member of a group killed by a verdict (the
-            // check masked by the contract's own code: refused with it, accepted without it), whatever its other mutants'
-            // trace or boundary kills (a pair shows the kind on a verdict; its other instances are then equivalent ones).
-            boolean paired = all.stream().anyMatch(id -> kind(id).equals(e.getKey()) && confirmedMembers.contains(id));
-            boolean killed = n[1] > 0 || paired || (!weak.isEmpty() && confirmedMembers.containsAll(weak));
+            // A kind whose kills are all trace or boundary kills counts as killed only when each of its mutants is a
+            // confirmed member of a group killed by a verdict (rule 3, r6): every mutant of the kind, the surviving ones
+            // (listed equivalents) included, not only the ones a trace or a unit test killed (#234 final pass D53).
+            boolean weak = n[1] == 0 && n[2] + n[3] > 0;
+            var inventory = all.stream().filter(id -> kind(id).equals(e.getKey())).toList();
+            // A kind is also killed by rule 4's pair (a transition mutant breaking the contract-code mask, refused with the
+            // check and accepted without it, both halves confirmed): the pair is the kind's rule-1 kill. Membership of an
+            // ordinary group is not: it confirms that mutant alone (#234 final pass D42).
+            boolean paired = inventory.stream().anyMatch(pairKilled::contains);
+            boolean killed = n[1] > 0 || paired || (weak && confirmedMembers.containsAll(inventory));
             if (!killed && x == null) {
                 if (n[2] + n[3] == 0) problems.add("F21: the kind " + e.getKey() + " has no kill (" + n[0] + " mutants)");
-                else problems.add("rule 3: the kind " + e.getKey() + " is killed only by trace or boundary kills, and these are not confirmed"
-                        + " members of a group killed by a verdict: " + weak.stream().filter(id -> !confirmedMembers.contains(id)).toList());
+                else problems.add("rule 3: the kind " + e.getKey() + " is killed only by trace or boundary kills, and these of its mutants are"
+                        + " not confirmed members of a group killed by a verdict: " + inventory.stream().filter(id -> !confirmedMembers.contains(id)).toList());
             }
             if (x != null && killed) problems.add("F22: the exemption of " + e.getKey() + " is stale: the kind is killed");
             if (x != null && x.why() == Exempt.REDECODE) {
@@ -175,7 +208,7 @@ final class D10 {
         // (the protection is shown on a ledger transaction once its masks are gone too).
         var grouped = confirmedMembers;   // r6: a confirmed member of a group killed by a verdict
         for (String id : survivors) {
-            Equivalent e = equivalent(id, m2);
+            Equivalent e = equivalentIn(EQUIVALENT, id, m2);
             if (e == null) continue;   // unexplained: the caller lists those
             for (String cite : e.cites()) {
                 if (cite.startsWith("ledger:") || cite.startsWith("builtin:") || cite.startsWith("bound:")) continue;
@@ -188,7 +221,7 @@ final class D10 {
                     }
                     continue;
                 }
-                if (equivalent(cite, m2) != null) problems.add("F21: " + id + " relies on a listed equivalent, " + cite);
+                if (equivalentIn(EQUIVALENT, cite, m2) != null) problems.add("F21: " + id + " relies on a listed equivalent, " + cite);
                 else if (!verdict.contains(cite) && !((trace.contains(cite) || boundary.contains(cite)) && grouped.contains(cite))) {
                     problems.add("F21: " + id + " relies on " + cite + ", whose mutant is not killed by a verdict in this run"
                             + (trace.contains(cite) || boundary.contains(cite) ? " (only by a trace or a unit test, in no group killed by a verdict)"

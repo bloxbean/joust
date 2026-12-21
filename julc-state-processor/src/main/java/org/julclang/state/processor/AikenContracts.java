@@ -172,6 +172,15 @@ public final class AikenContracts {
         }
     }
 
+    /**
+     * {@code p}'s description with the hash of the script {@code a} attached (#230 final pass D38): {@code
+     * x-joust.onchain.scriptHash}, which a runtime given the description and a script compares with that script's. Every
+     * host writes this one (the processor's Filer, the toolchain's result).
+     */
+    public static String description(Prepared p, Attached a) {
+        return org.julclang.state.processor.gen.DescriptionWriter.withScriptHash(p.generated().descriptionJson(), a.handOff().scriptHash());
+    }
+
     /** The suffix of the pin class written beside a holder ({@code <Holder>Aiken}); the runtime reads the same name. */
     public static final String PIN_SUFFIX = "Aiken";
 
@@ -816,6 +825,24 @@ public final class AikenContracts {
             throw new AikenException(AikenException.BUILD, "the compiled blueprint's bytes are not the ones read after the build");
         }
         return attachRaw(p, compilation.blueprint.blueprint(), compilation.record());
+    }
+
+    /** The pending hash entry of a description generated for Aiken ({@code DescriptionWriter.SCRIPT_HASH_PENDING}). */
+    private static final java.util.regex.Pattern PENDING_SCRIPT_HASH = java.util.regex.Pattern.compile(",\\s*\"scriptHash\": "
+            + java.util.regex.Pattern.quote("\"" + org.julclang.state.processor.gen.DescriptionWriter.SCRIPT_HASH_PENDING + "\""));
+
+    /**
+     * A description generated for Aiken before its script is built, with no script hash at all (ADR-0026 r13 D6, #230
+     * D51): its pending entry removed, so the description of a contract whose script is not attached yet names no script,
+     * and every runtime refuses it ({@code ScriptPairing}: an Aiken description with no hash). The toolchain's phase one
+     * returns this one; {@link #description} is the final one. Refuses (ISE) a description without exactly one pending entry.
+     */
+    public static String withoutScriptHash(String description) {
+        var m = PENDING_SCRIPT_HASH.matcher(description);
+        if (!m.find()) throw new IllegalStateException("the description holds no pending script hash");
+        int start = m.start(), end = m.end();
+        if (m.find()) throw new IllegalStateException("the description holds more than one pending script hash");
+        return description.substring(0, start) + description.substring(end);
     }
 
     /**
