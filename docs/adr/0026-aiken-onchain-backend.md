@@ -535,7 +535,7 @@ redeemer (reachable, F23; fixed).
   typed differentials assert zero entry-check refusals on well-typed inputs);
 - *(r7, widened in r8)* crossed cases of classes 1 and 2: an ill-typed own state, foreign read state or params
   field, or *(r15, M3, provisional)* a migrate's prior state, on a transaction that JuLC refuses with a key (for the
-  prior state, JuLC's `#old:` key against Aiken untraced). The entry check or typed decode refuses first, with its
+  prior state, JuLC's key, `#old:` or *(r18)* `adopt: shapeOk`, against Aiken untraced). The entry check or typed decode refuses first, with its
   prefix or untraced (Codex D12 on #230; C25, C26 on #238). Each position is pinned by a crossed regression with a
   well-typed control that traces the same key on both;
 - *(r13)* **spread lists, against the JVM only** (#231): for a list literal with a spread whose items can fail,
@@ -825,3 +825,4 @@ original, check by check, in the PR that ports it.
 - **r16** (2026-12-21; from #238's C41 port): the `create: paramsQuorum_<i>` I8 case withdrawn (40 rows equal in both
   builds).
 - **r17** (2026-12-21; from #238's final pass, C46): crossed class-3 cases join the I8 list, pinned.
+- **r18** (2026-12-21; from #244 r5): the crossed prior-state case names JuLC's key generally (`#old:` or `adopt: shapeOk`).
