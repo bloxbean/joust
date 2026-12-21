@@ -339,6 +339,23 @@ final class AikenLeg {
 
     private static final Map<String, Script> SCRIPTS = new ConcurrentHashMap<>();
 
+    /**
+     * #234 D65 (ADR-0026 D6): the Aiken description {@code descriptionJson} of {@code contract} paired with the unapplied
+     * script {@code cborHex} the leg loads ({@link org.julclang.state.runtime.ScriptPairing#check}): the description names
+     * the Aiken backend and the script's hash. Returns that hash; a JuLC description, a missing or malformed hash, or another
+     * script's is refused.
+     */
+    static String pairedHash(String contract, String descriptionJson, String cborHex) throws IOException {
+        var x = new ObjectMapper().readTree(descriptionJson).path("x-joust");
+        var o = org.julclang.state.runtime.ScriptPairing.onchain(contract, x.isMissingNode() ? null : x);
+        if (!ContractSpec.AIKEN.equals(o.backend())) {
+            throw new IllegalStateException(contract + ": the leg's description is not the Aiken build's (no x-joust.onchain): "
+                    + descriptionFile(contract));
+        }
+        org.julclang.state.runtime.ScriptPairing.check(contract, x, cborHex);
+        return o.scriptHash();
+    }
+
     static boolean on() {
         return CLASSES != null && !CLASSES.isBlank();
     }
@@ -363,6 +380,9 @@ final class AikenLeg {
         String cborHex;
         try {
             cborHex = new ObjectMapper().readTree(Files.readString(scriptFile(f.name))).get("cborHex").asText();
+            // #234 D65: the hand-off's script paired with the Aiken description the leg's coverage reads, before any params
+            // or caching (a mutant's script, built later from its own source, is never paired with it).
+            pairedHash(f.name, Files.readString(descriptionFile(f.name)), cborHex);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

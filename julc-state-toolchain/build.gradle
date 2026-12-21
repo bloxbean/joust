@@ -141,6 +141,8 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
         includeTestsMatching 'org.julclang.state.toolchain.AikenToolchainParityTest'   // ADR-0026 M2c: the two phases vs the Gradle path
         // #234 D61: I8's spread pin (r14's exception until #231), compiled by the pinned compiler, here where it is required.
         includeTestsMatching 'org.julclang.state.toolchain.AikenSpreadOrderTest'
+        // #234 D65: the leg's script paired with its Aiken description, on the built files too.
+        includeTestsMatching 'org.julclang.state.toolchain.AikenLegPairingTest'
     }
     jvmArgs '--enable-native-access=ALL-UNNAMED'
     systemProperty 'joust.mapStore', 'memory'
