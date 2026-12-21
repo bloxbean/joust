@@ -36,6 +36,9 @@ import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass
  * accepted and refused contexts, and every refusal must have been compared. The JVM's refusal key (I8 r22, #253 C122)
  * comes with #245's FourWay. Rule 8's raw edits, rule 9 and the mutation runs over M3 are not part of this class
  * (deferred until #245's harness is merged).
+ * <p>
+ * #253 V601: this run also records every evaluation of the JuLC builds ({@code julc.jsonl}); the task then runs
+ * {@link AikenLegM3NativeTest}, the authoritative comparison, on the Aiken builds' own transactions.
  */
 class AikenLegM3FourWayTest {
 
@@ -70,6 +73,11 @@ class AikenLegM3FourWayTest {
             }
 
             @Override
+            public void executionStarted(TestIdentifier id) {
+                if (id.isTest()) AikenLeg.currentTest = id.getUniqueId();
+            }
+
+            @Override
             public void executionFinished(TestIdentifier id, TestExecutionResult r) {
                 if (id.isTest()) of(id)[switch (r.getStatus()) { case SUCCESSFUL -> 0; case FAILED -> 1; case ABORTED -> 2; }]++;
             }
@@ -80,6 +88,8 @@ class AikenLegM3FourWayTest {
             }
         };
         LauncherFactory.create().execute(request.build(), summary, counts);
+        // #253 V601: the JuLC run's records, which aikenLegM3NativeTest compares with the Aiken build's native run.
+        if (AikenLeg.RECORDS != null) AikenLeg.writeRecords("julc.jsonl");
         var s = summary.getSummary();
         var failures = new ArrayList<String>();
         boolean traces = Boolean.getBoolean("joust.aiken.leg.traces");
@@ -103,6 +113,8 @@ class AikenLegM3FourWayTest {
                     + AikenLeg.UNTRACED.stream().filter(m -> m.startsWith(c + " ")).count() + "), mismatches "
                     + AikenLeg.MISMATCHES.stream().filter(m -> m.startsWith(c + " ")).count());
         });
+        AikenLeg.LEG_UNTRANSLATED.forEach((c, l) -> System.out.println("[aiken leg m3]   " + c + ": " + l.size()
+                + " contexts the leg cannot translate (compared by the native pass only), e.g. " + l.get(0)));
         failures.forEach(f -> System.out.println("[aiken leg m3]   FAILED " + (f.length() > 1500 ? f.substring(0, 1500) + "..." : f)));
         AikenLeg.MISMATCHES.forEach(m -> System.out.println("[aiken leg m3]   MISMATCH " + m));
         AikenLeg.REFUSE_MORE.forEach(m -> System.out.println("[aiken leg m3]   REFUSE-MORE (D12, stated by the test) " + m));

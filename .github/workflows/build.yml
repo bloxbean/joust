@@ -225,12 +225,14 @@ jobs:
 
       # ADR-0026 M3c: the M3 contracts' four-way tests with the Aiken validator as a further leg (verdicts; refusals' keys,
       # whole trace lists in the traced build; budgets), their size table on both backends, and the toolchain's two phases
-      # against examples:dsl-aiken-m3's Gradle build, untraced and traced, with the compiler required.
-      - name: M3 four-way vectors on the Aiken validators, and the toolchain's M3 parity
+      # against examples:dsl-aiken-m3's Gradle build, untraced and traced, with the compiler required. #253 V601: then the
+      # native pass (the same classes on the Aiken builds' own transactions, each evaluation paired with the JuLC run's).
+      - name: M3 four-way vectors on the Aiken validators, the native pass, and the toolchain's M3 parity
         run: |
-          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM3Test -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM3Test :julc-state-toolchain:aikenLegM3NativeTest -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
           mkdir -p "$RUNNER_TEMP/aiken-leg-m3" && cp -r julc-state-toolchain/build/test-results/aikenLegM3Test "$RUNNER_TEMP/aiken-leg-m3/untraced"
-          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM3Test -Pjoust.traces -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          cp -r julc-state-toolchain/build/test-results/aikenLegM3NativeTest "$RUNNER_TEMP/aiken-leg-m3/untraced-native"
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM3Test :julc-state-toolchain:aikenLegM3NativeTest -Pjoust.traces -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
       - name: Upload the test results
         if: always()
@@ -244,7 +246,9 @@ jobs:
             examples/dsl-aiken/build/test-results/test/*.xml
             julc-state-toolchain/build/test-results/aikenLegTest/*.xml
             ${{ runner.temp }}/aiken-leg-m3/untraced/*.xml
+            ${{ runner.temp }}/aiken-leg-m3/untraced-native/*.xml
             julc-state-toolchain/build/test-results/aikenLegM3Test/*.xml
+            julc-state-toolchain/build/test-results/aikenLegM3NativeTest/*.xml
             julc-state-toolchain/build/test-results/test/*.xml
             julc-state-toolchain/build/fuzz/*.txt
           if-no-files-found: warn

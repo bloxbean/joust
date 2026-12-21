@@ -183,7 +183,8 @@ final class AikenLeg {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        if (m3) observeM3(f.name, f.harness, f.spec, f.params == null ? null : f.java(f.params), cborHex);
+        if (m3 && NATIVE) observeNative(f.name, f.harness, f.spec, f.params == null ? null : f.java(f.params), cborHex);
+        else if (m3) observeM3(f.name, f.harness, f.spec, f.params == null ? null : f.java(f.params), cborHex);
         else observe(f, cborHex, f.name, null);
     }
 
@@ -203,7 +204,8 @@ final class AikenLeg {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        observeM3(name, h, h.spec(), javaParams, cborHex);
+        if (NATIVE) observeNative(name, h, h.spec(), javaParams, cborHex);
+        else observeM3(name, h, h.spec(), javaParams, cborHex);
         return h;
     }
 
@@ -228,13 +230,16 @@ final class AikenLeg {
      * Runs {@code evaluation} with one D12 refuse-more class allowed (ADR-0026 D12, "Refusing more than JuLC": the class and
      * the vector named at the call, which a test states): inside, a context the Aiken validator refuses and the JuLC
      * validator accepts is recorded in {@link #REFUSE_MORE} instead of failing; the other direction (Aiken accepts what
-     * JuLC refuses) still fails, and so does any trace difference.
+     * JuLC refuses) still fails, and so does any trace difference. #253 V601, in the native pass ({@link #NATIVE}): the
+     * harness is the Aiken build's, so a refusal is returned as null (the stated class, compared with the JuLC run's
+     * record by {@link AikenLegM3NativeTest}); the test checks a non-null result as before.
      */
     static <T> T refuseMore(String d12Class, java.util.function.Supplier<T> evaluation) {
         String before = REFUSE_MORE_SCOPE.get();
         REFUSE_MORE_SCOPE.set(d12Class);
         try {
-            return evaluation.get();
+            T r = evaluation.get();
+            return NATIVE && (r instanceof EvalResult e ? !e.isSuccess() : r instanceof StateHarness.Verdict v && !v.accepted()) ? null : r;
         } finally {
             REFUSE_MORE_SCOPE.set(before);
         }
@@ -285,7 +290,19 @@ final class AikenLeg {
             PlutusData julcContext = ScriptContexts.ledgerOrdered(context);
             boolean ordered = julcContext.equals(context);
             EvalResult j = ordered ? result : ValidatorTest.evaluate(harness.program(), julcContext);
-            EvalResult a = ValidatorTest.evaluate(aiken.program(), forOther(julcContext, julcPolicy, aiken.policy(), paramsData));
+            // #253 V601: the JuLC run's record, which the native pass compares with the Aiken build's on its own transaction.
+            record(contract, key, harness.program(), julcPolicy, julcContext, j);
+            PlutusData aikenContext;
+            try {
+                aikenContext = forOther(julcContext, julcPolicy, aiken.policy(), paramsData);
+            } catch (IllegalArgumentException untranslatable) {
+                // #253 V605, V602: a context retarget refuses (a position not renamed names the script, or a value out of ledger
+                // order names it) is not guessed: the native pass alone compares it.
+                LEG_UNTRANSLATED.computeIfAbsent(contract, k -> java.util.Collections.synchronizedList(new ArrayList<>()))
+                        .add(key + ": " + untranslatable.getMessage());
+                return;
+            }
+            EvalResult a = ValidatorTest.evaluate(aiken.program(), aikenContext);
             int[] t = TALLY.computeIfAbsent(contract, k -> new int[4]);
             synchronized (t) {
                 t[0]++;
@@ -374,6 +391,12 @@ final class AikenLeg {
      * </ul>
      * (#245's ScriptContexts.retargetWithRuntime has related rules for M2: an Approvals' policy and a call redeemer's
      * top-level wire values. The two are to be one rule set after the merge.)
+     * <p>
+     * #253 V601: the native pass ({@link #NATIVE}, {@link AikenLegM3NativeTest}) is the authoritative comparison; this
+     * translation serves the leg (the budgets, and after #245 rule 8's edits, which only a translation reaches). Its limits:
+     * a target of an own purpose the transaction does not carry is a hash of a hash and cannot be recognised (it stays); a
+     * context {@link ScriptContexts#retarget} refuses (a ledger position it does not rename names the script, or a value out
+     * of ledger order names it) is skipped by the leg and recorded ({@link #LEG_UNTRANSLATED}), never guessed.
      */
     static PlutusData forOther(PlutusData julcContext, byte[] from, byte[] to, PlutusData params) {
         PlutusData context = ScriptContexts.retarget(julcContext, from, to);
@@ -983,6 +1006,194 @@ final class AikenLeg {
                 throw new IllegalStateException(e);
             }
         });
+    }
+
+    /**
+     * Per contract, the contexts {@link #forOther} cannot translate (#253 V605, V602: a position it does not rename names the
+     * script), with the reason: the leg skips them, and the native pass ({@link AikenLegM3NativeTest}) compares them.
+     */
+    static final Map<String, List<String>> LEG_UNTRANSLATED = new ConcurrentHashMap<>();
+
+    // ------------------------------------------------------------------ #253 V601: the native pass
+
+    /**
+     * #253 V601: the native pass ({@code joust.aiken.leg.native}, the task {@code aikenLegM3NativeTest}). Every M3 harness
+     * the classes build ({@link FourWay#harnessFor}, {@link #of}) is the Aiken build's ({@link #nativeHarness}): each test
+     * builds its transactions for the Aiken scripts, with no renaming, and its own assertions check the Aiken verdicts
+     * against the JVM's and the interpreters'. Every evaluation is recorded ({@link #record}), as the JuLC run records its
+     * own; {@link AikenLegM3NativeTest} pairs the two runs' records by test and position and compares verdicts and whole
+     * trace lists. This is the authoritative comparison; the leg ({@link #observeM3}) stays for the budgets and for the
+     * contexts only a translation can reach (rule 8's edits after #245).
+     */
+    static final boolean NATIVE = Boolean.getBoolean("joust.aiken.leg.native");
+    /** The directory both runs write their records to ({@code julc.jsonl}, {@code aiken.jsonl}). */
+    static final String RECORDS = System.getProperty("joust.aiken.leg.records");
+    /** The test running now (the launcher's listener sets it; the classes run one test at a time). */
+    static volatile String currentTest = "?";
+    private static final Map<String, Integer> NEXT_INDEX = new ConcurrentHashMap<>();
+    /** This run's records, in evaluation order. */
+    static final List<Map<String, Object>> RECORDED = java.util.Collections.synchronizedList(new ArrayList<>());
+    /** Native pass: per contract, the applied Aiken scripts over the reference-script bound (evaluated for evaluation only). */
+    static final Map<String, String> NATIVE_OVER_BOUND = new ConcurrentHashMap<>();
+
+    /** The M3 contract of {@code spec} (its validator class's name without "Validator"), or null. */
+    static String m3Name(ContractSpec<?> spec) {
+        Class<?> v = spec.validatorClass();
+        if (v == null || !v.getPackageName().equals(FourWay.PKG) || !v.getSimpleName().endsWith("Validator")) return null;
+        String name = v.getSimpleName().substring(0, v.getSimpleName().length() - "Validator".length());
+        return M3.contains(name) ? name : null;
+    }
+
+    static String cborOf(String contract) {
+        try {
+            return new ObjectMapper().readTree(Files.readString(scriptFile(contract))).get("cborHex").asText();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * The native pass's harness of an M3 contract: {@code spec} with the contract's Aiken script (examples:dsl-aiken-m3's
+     * build of the build being compared), its params applied. A script over the reference-script bound (traced builds only)
+     * is applied for evaluation only, recorded in {@link #NATIVE_OVER_BOUND}.
+     */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    static StateHarness<?> nativeHarness(String contract, ContractSpec<?> spec, Object javaParams) {
+        var a = new ContractSpec(spec.name(), spec.validatorClass(), spec.stateClass(), spec.minAda(), spec.maxDatumBytes(),
+                spec.maxValidityMs(), spec.stakeSelf(), cborOf(contract), spec.mapFields(), spec.keyed());
+        try {
+            return javaParams == null ? StateHarness.of(a) : StateHarness.of(a, javaParams);
+        } catch (org.julclang.state.runtime.JoustException overBound) {
+            NATIVE_OVER_BOUND.put(contract, overBound.getMessage());
+            return StateHarness.forEvaluationOnly(a, javaParams);
+        }
+    }
+
+    /** The native pass's observer: {@code harness} must be the Aiken build's; each evaluation is recorded. */
+    @SuppressWarnings({"rawtypes"})
+    private static void observeNative(String contract, StateHarness<?> harness, ContractSpec spec, Object javaParams, String cborHex) {
+        Script aiken = M3_TRACES ? evaluationOnly(spec, javaParams, cborHex) : script(spec, javaParams, cborHex);
+        if (!Arrays.equals(harness.policy(), aiken.policy())) {
+            throw new IllegalStateException(contract + ": the native pass's harness is not the Aiken build (" + HexFormat.of().formatHex(harness.policy())
+                    + ", the Aiken script's hash " + HexFormat.of().formatHex(aiken.policy()) + ")");
+        }
+        harness.observer((key, context, result) -> {
+            PlutusData ordered = ScriptContexts.ledgerOrdered(context);
+            EvalResult r = ordered.equals(context) ? result : ValidatorTest.evaluate(harness.program(), ordered);
+            record(contract, key, harness.program(), harness.policy(), ordered, r);
+        });
+    }
+
+    /**
+     * Records one evaluation (the context in ledger order, as the leg evaluates it) and, for a spend, the own input's value
+     * under three order-relative malformations ({@link #valueEdits}): the same malformation on both backends, whatever
+     * either script's hash (#253 V602).
+     */
+    static void record(String contract, String key, Program program, byte[] policy, PlutusData ordered, EvalResult result) {
+        String k = maskedKey(key);
+        add(contract, k, result);
+        if (k.startsWith("SPEND")) {
+            for (var e : valueEdits(ordered, policy).entrySet()) add(contract, k + " / " + e.getKey(), ValidatorTest.evaluate(program, e.getValue()));
+        }
+    }
+
+    private static synchronized void add(String contract, String key, EvalResult r) {
+        int i = NEXT_INDEX.merge(currentTest, 1, Integer::sum) - 1;
+        var m = new java.util.LinkedHashMap<String, Object>();
+        m.put("test", currentTest);
+        m.put("index", i);
+        m.put("contract", contract);
+        m.put("key", key);
+        m.put("accepted", r.isSuccess());
+        m.put("traces", traces(r));
+        m.put("refuseMore", REFUSE_MORE_SCOPE.get());
+        m.put("untraced", UNTRACED_SCOPE.get());
+        RECORDED.add(m);
+    }
+
+    /** A harness key without the spent input's transaction id ({@code SPEND <index>}): the two runs' ids may differ. */
+    static String maskedKey(String key) {
+        int at = key.indexOf('@');
+        return key.startsWith("SPEND ") && at > 0 ? key.substring(0, at) : key;
+    }
+
+    /**
+     * #253 V602: the own input's value (a spend's) under order-relative malformations, each the same for any script hash:
+     * the lovelace entry's key raised above every policy (28 bytes of 0xFF: out of order on both backends), lowered below
+     * every policy but kept a policy id (28 bytes of 0x00: in order on both), and the own policy's entry duplicated. An edit
+     * whose premise does not hold (no lovelace entry, a policy at or beyond the key) is skipped. Empty for a context with
+     * no own input.
+     */
+    static Map<String, PlutusData> valueEdits(PlutusData context, byte[] policy) {
+        var out = new java.util.LinkedHashMap<String, PlutusData>();
+        var sc = (PlutusData.ConstrData) context;
+        if (!(sc.fields().get(2) instanceof PlutusData.ConstrData info) || info.tag() != 1) return out;
+        PlutusData ref = info.fields().get(0);
+        var tx = (PlutusData.ConstrData) sc.fields().get(0);
+        var inputs = ((PlutusData.ListData) tx.fields().get(0)).items();
+        for (int i = 0; i < inputs.size(); i++) {
+            var in = (PlutusData.ConstrData) inputs.get(i);
+            if (!in.fields().get(0).equals(ref)) continue;
+            var resolved = (PlutusData.ConstrData) in.fields().get(1);
+            if (!(resolved.fields().get(1) instanceof PlutusData.MapData value)) return out;
+            var es = value.entries();
+            byte[] ff = StateHarness.fill(28, 0xFF), zero = StateHarness.fill(28, 0x00);
+            boolean lovelaceFirst = !es.isEmpty() && es.get(0).key() instanceof PlutusData.BytesData b0 && b0.value().length == 0;
+            boolean allBelowFf = true, allAboveZero = true;
+            int own = -1;
+            for (int e = lovelaceFirst ? 1 : 0; e < es.size(); e++) {
+                if (!(es.get(e).key() instanceof PlutusData.BytesData b)) return out;
+                if (Arrays.compareUnsigned(b.value(), ff) >= 0) allBelowFf = false;
+                if (Arrays.compareUnsigned(b.value(), zero) <= 0) allAboveZero = false;
+                if (Arrays.equals(b.value(), policy)) own = e;
+            }
+            if (lovelaceFirst && allBelowFf) out.put("value: the lovelace key raised above every policy", withValue(context, i, rekeyed(es, 0, ff)));
+            if (lovelaceFirst && allAboveZero) out.put("value: the lovelace key lowered below every policy", withValue(context, i, rekeyed(es, 0, zero)));
+            if (own >= 0) {
+                var dup = new ArrayList<>(es);
+                dup.add(own + 1, es.get(own));
+                out.put("value: the own policy's entry duplicated", withValue(context, i, dup));
+            }
+            return out;
+        }
+        return out;
+    }
+
+    private static List<PlutusData.Pair> rekeyed(List<PlutusData.Pair> es, int at, byte[] key) {
+        var r = new ArrayList<>(es);
+        r.set(at, new PlutusData.Pair(new PlutusData.BytesData(key), es.get(at).value()));
+        return r;
+    }
+
+    private static PlutusData withValue(PlutusData context, int input, List<PlutusData.Pair> value) {
+        var sc = (PlutusData.ConstrData) context;
+        var tx = (PlutusData.ConstrData) sc.fields().get(0);
+        var tf = new ArrayList<>(tx.fields());
+        var inputs = new ArrayList<>(((PlutusData.ListData) tf.get(0)).items());
+        var in = (PlutusData.ConstrData) inputs.get(input);
+        var resolved = (PlutusData.ConstrData) in.fields().get(1);
+        var rf = new ArrayList<>(resolved.fields());
+        rf.set(1, new PlutusData.MapData(value));
+        inputs.set(input, new PlutusData.ConstrData(0, List.of(in.fields().get(0), new PlutusData.ConstrData(0, rf))));
+        tf.set(0, new PlutusData.ListData(inputs));
+        return new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, tf), sc.fields().get(1), sc.fields().get(2)));
+    }
+
+    /** Writes this run's records to {@code <RECORDS>/<file>} (one JSON object a line). */
+    static void writeRecords(String file) {
+        if (RECORDS == null) throw new IllegalStateException("joust.aiken.leg.records is not set");
+        try {
+            Path dir = Path.of(RECORDS);
+            Files.createDirectories(dir);
+            var mapper = new ObjectMapper();
+            var sb = new StringBuilder();
+            synchronized (RECORDED) {
+                for (var m : RECORDED) sb.append(mapper.writeValueAsString(m)).append('\n');
+            }
+            Files.writeString(dir.resolve(file), sb.toString());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /** The per-contract tally, for the report. */

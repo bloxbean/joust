@@ -188,4 +188,43 @@ class AikenLegForOtherTest {
     void eachBudgetFigure_isItsOwnMaximum() {
         assertArrayEquals(new long[]{5, 9, 7, 8}, AikenLeg.eachMax(new long[]{5, 1, 7, 2}, new long[]{4, 9, 3, 8}));
     }
+
+    /**
+     * #253 V602: the native pass's value malformations are order-relative, so each is the same malformation for any hash.
+     * With the policy below 0xAB (Fable's StakedVault, JuLC 0x8f…) and above it (its Aiken build, 0xc3…; Desk the other way
+     * round), a fixed 28-byte key of 0xAB would be in ledger order for one script and out of it for the other; each edit
+     * here is out of order (or in order) for both.
+     */
+    @Test
+    void theValueMalformations_areTheSameForAnyHash() {
+        for (int lead : new int[]{0x8F, 0xC3, 0x01, 0xFE}) {
+            byte[] policy = StateHarness.fill(28, lead);
+            var edits = AikenLeg.valueEdits(spending(policy), policy);
+            assertEquals(List.of("value: the lovelace key raised above every policy", "value: the lovelace key lowered below every policy",
+                    "value: the own policy's entry duplicated"), new ArrayList<>(edits.keySet()), "policy 0x" + Integer.toHexString(lead));
+            var orders = new ArrayList<Boolean>();
+            for (var e : edits.values()) orders.add(org.julclang.state.testkit.ScriptContexts.inLedgerOrder(ownValue(e)));
+            assertEquals(List.of(false, true, false), orders, "out of order, in order, out of order (policy 0x" + Integer.toHexString(lead) + ")");
+        }
+    }
+
+    /** A spend of {@code (0x7a…, 1)} at {@code policy}'s script address, holding 2 ADA and one token of {@code policy}. */
+    private static PlutusData spending(byte[] policy) {
+        PlutusData ref = PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(32, 0x7A)), PlutusData.integer(1));
+        PlutusData value = new PlutusData.MapData(List.of(
+                new PlutusData.Pair(PlutusData.bytes(new byte[0]), new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[0]), PlutusData.integer(2_000_000))))),
+                new PlutusData.Pair(PlutusData.bytes(policy), new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(1)))))));
+        PlutusData out = PlutusData.constr(0, PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(policy)), PlutusData.constr(1)), value,
+                PlutusData.constr(0), PlutusData.constr(1));
+        List<PlutusData> info = new ArrayList<>();
+        info.add(new PlutusData.ListData(List.of(PlutusData.constr(0, ref, out))));
+        for (int i = 1; i < 16; i++) info.add(new PlutusData.ListData(List.of()));
+        return PlutusData.constr(0, new PlutusData.ConstrData(0, info), PlutusData.integer(0), PlutusData.constr(1, ref, PlutusData.constr(1)));
+    }
+
+    private static PlutusData.MapData ownValue(PlutusData context) {
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
+        var in = (PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(0)).items().get(0);
+        return (PlutusData.MapData) ((PlutusData.ConstrData) in.fields().get(1)).fields().get(1);
+    }
 }

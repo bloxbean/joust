@@ -97,6 +97,14 @@ class JscV2M3cAttackTest {
         assertTrue(v.accepted(), what + "\n" + v);
     }
 
+    /**
+     * {@link #accepted}, for a vector in a stated D12 refuse-more class ({@link AikenLeg#refuseMore}): in the native pass the
+     * Aiken build's refusal comes back as null, and the pass compares it with the JuLC run's acceptance (#253 V601).
+     */
+    static void acceptedUnlessRefusedMore(StateHarness.Verdict v, String what) {
+        if (v != null) accepted(v, what);
+    }
+
     static void refused(StateHarness.Verdict v, String what) {
         assertFalse(v.accepted(), "accepted: " + what + "\n" + v);
     }
@@ -318,14 +326,14 @@ class JscV2M3cAttackTest {
         stated.put("mode Plain with a field", field(honest, 7, d -> new PlutusData.ConstrData(0, List.of(PlutusData.integer(1)))));
         // ADR-0026 D12 class 2 (a migrate's prior state, M3 provisional): Aiken's typed decode may refuse these (M3c leg).
         String priorState = "D12 class 2: a migrate's prior state of the wrong shape (TallyV1, ";
-        for (var e : stated.entrySet()) accepted(AikenLeg.refuseMore(priorState + e.getKey() + ")",
+        for (var e : stated.entrySet()) acceptedUnlessRefusedMore(AikenLeg.refuseMore(priorState + e.getKey() + ")",
                 () -> h2.evaluate(tallyAdoption(h1, h2, old, e.getValue()))), "stated: " + e.getKey());
         // Stated (D5): the check is the checked-input rule (key and hash lengths, map order and keys), as for a read state;
         // a value's kind is its writer's type, so an Int that is bytes in a field the adoption never reads (a tag's value)
         // is not looked at: read, it would fail. No build of TallyV1 can write one (its outputs are its typed states).
         var unread = field(honest, 4, d -> new PlutusData.MapData(List.of(a, new PlutusData.Pair(PlutusData.bytes(new byte[]{'b'}),
                 PlutusData.bytes(new byte[]{4})))));
-        accepted(AikenLeg.refuseMore(priorState + "a tag value of the wrong kind, never read)",
+        acceptedUnlessRefusedMore(AikenLeg.refuseMore(priorState + "a tag value of the wrong kind, never read)",
                 () -> h2.evaluate(tallyAdoption(h1, h2, old, unread))), "stated: a tag value of the wrong kind, never read");
         System.out.println("[M3c attacks] A44/K48: " + bad.size() + " malformed old states refused by the adopting mint: " + bad.keySet());
     }

@@ -22,9 +22,15 @@ import java.util.List;
  *       when they hold the same bytes. Two cases are refused rather than guessed (IllegalArgumentException): a map that
  *       already has {@code to} beside {@code from} (a value, the mint, the withdrawals, the redeemers: the ledger would
  *       hold one entry). ADR-0026 M3c: certifying, voting and proposing
- *       purposes and the transaction's certificates, voters and proposal procedures are retargeted at their script
- *       credential and guardrail positions; a key credential with the same bytes, or a new constitution's script, is not
- *       the script's hash in its ledger role and stays.</li>
+ *       purposes and the transaction's certificates, voters and proposal procedures are retargeted at their credential
+ *       and guardrail positions. #253 V601: a credential position is decided by position, not by constructor: a key
+ *       credential holding {@code from} (a vector's "own hash under the wrong constructor") becomes {@code to} too, and a
+ *       new constitution's guardrail script holding {@code from} becomes {@code to}. #253 V605: a certificate, voter or
+ *       proposal procedure that still names {@code from} after renaming (a pool's key hash, another certificate or action
+ *       kind) is refused, never passed through. #253 V602: a value out of ledger order (policies or names not strictly
+ *       ascending) is not re-sorted: one naming {@code from} as a policy is refused (whether it is in order depends on the
+ *       hash's bytes, so no context of the other script has the same malformation), and one that does not is kept as it
+ *       is. Datums and redeemers are user data and stay; the Aiken leg renames their script-hash roles itself.</li>
  *   <li>{@link #ledgerOrdered}: every value in ledger order, policies ascending (lovelace's empty policy first) and each
  *       policy's token names ascending, as the ledger holds a value.</li>
  * </ul>
@@ -61,14 +67,12 @@ public final class ScriptContexts {
         f.set(4, value(f.get(4), from, to));                  // mint
         f.set(6, keys(f.get(6), k -> credential(k, from, to), from, to, "the withdrawals"));   // withdrawals
         f.set(9, keys(f.get(9), k -> purpose(k, from, to), from, to, "the redeemers"));      // redeemers
-        // ADR-0026 M3c: certificates (5), votes (12: the voters) and proposal procedures (13), at their typed script-credential
-        // and guardrail positions. A key credential, a pool's key hash or a governance action id that holds the same bytes is
-        // not a script hash and stays, as user data does (V3 TxInfo: 10 is the datum map and 11 the transaction id).
-        if (f.size() > 13) {
-            f.set(5, map(f.get(5), c -> cert(c, from, to)));
-            f.set(12, renamedKeys(f.get(12), v -> voter(v, from, to), "the votes"));
-            f.set(13, map(f.get(13), x -> proposal(x, from, to)));
-        }
+        // ADR-0026 M3c: certificates (5), votes (12: the voters) and proposal procedures (13), at their typed credential and
+        // guardrail positions (V3 TxInfo: 10 is the datum map and 11 the transaction id). #253 V605: each position present is
+        // retargeted, whatever the TxInfo's length (a short one is no reason to pass a field through).
+        if (f.size() > 5) f.set(5, map(f.get(5), c -> cert(c, from, to)));
+        if (f.size() > 12) f.set(12, renamedKeys(f.get(12), v -> voter(v, from, to), "the votes"));
+        if (f.size() > 13) f.set(13, map(f.get(13), x -> proposal(x, from, to)));
         return new ConstrData(0, f);
     }
 
@@ -93,10 +97,14 @@ public final class ScriptContexts {
         return s.tag() == 0 ? new ConstrData(0, List.of(credential(s.fields().get(0), from, to))) : s;   // StakingHash; a pointer has no hash
     }
 
-    /** A credential: a script credential (tag 1) holding {@code from} becomes {@code to}. */
+    /**
+     * A credential holding {@code from} becomes one holding {@code to}, under the same constructor (#253 V601: decided by
+     * position: a key credential, 0, holding the script's hash is a vector's "own hash under the wrong constructor", and
+     * stays that for the other script).
+     */
     private static PlutusData credential(PlutusData d, byte[] from, byte[] to) {
         ConstrData c = (ConstrData) d;
-        return c.tag() == 1 ? new ConstrData(1, List.of(hash(c.fields().get(0), from, to))) : c;
+        return c.tag() == 0 || c.tag() == 1 ? new ConstrData(c.tag(), List.of(hash(c.fields().get(0), from, to))) : c;
     }
 
     /**
@@ -142,7 +150,9 @@ public final class ScriptContexts {
             }
             default -> { }
         }
-        return new ConstrData(c.tag(), f);
+        // #253 V605: a pool certificate's key hashes (7, 8), a pool delegatee and another kind are not renamed: naming the
+        // script there, the certificate is refused.
+        return residual(new ConstrData(c.tag(), f), from, "a certificate");
     }
 
     /** A delegatee: stake (0) to a pool, vote (1) to a DRep, both (2). */
@@ -164,7 +174,8 @@ public final class ScriptContexts {
     /** A voter: a committee member (0) or a DRep (1) by credential; a stake pool (2) by key hash. */
     private static PlutusData voter(PlutusData d, byte[] from, byte[] to) {
         ConstrData c = (ConstrData) d;
-        return c.tag() == 0 || c.tag() == 1 ? new ConstrData(c.tag(), List.of(credential(c.fields().get(0), from, to))) : c;
+        return residual(c.tag() == 0 || c.tag() == 1 ? new ConstrData(c.tag(), List.of(credential(c.fields().get(0), from, to))) : c,
+                from, "a voter");
     }
 
     /**
@@ -187,8 +198,20 @@ public final class ScriptContexts {
             af.set(1, renamedItems(af.get(1), k -> credential(k, from, to), "a committee update's removed members"));
             af.set(2, renamedKeys(af.get(2), k -> credential(k, from, to), "a committee update's added members"));
         }
-        // A new constitution's script (5) is the next guardrail, not the proposing script: user data, as a datum is.
-        return new ConstrData(0, List.of(p.fields().get(0), credential(p.fields().get(1), from, to), new ConstrData(a.tag(), af)));
+        // A new constitution (5, #253 V601): its guardrail script (Constitution's field 0, an optional script hash) holding
+        // the script's hash is the proposing script's own guardrail, for the other script too.
+        if (a.tag() == 5) {
+            ConstrData constitution = constr(af.get(1), 0, 1, "Constitution");
+            af.set(1, new ConstrData(0, List.of(maybe(constitution.fields().get(0), h -> hash(h, from, to)))));
+        }
+        // #253 V605: any other position naming the script (another action kind, a parameter change's parameters) refuses.
+        return residual(new ConstrData(0, List.of(p.fields().get(0), credential(p.fields().get(1), from, to), new ConstrData(a.tag(), af))),
+                from, "a proposal procedure");
+    }
+
+    /** {@code renamed}, unless it still names {@code from} somewhere (#253 V605: a position not renamed is refused). */
+    private static PlutusData residual(ConstrData renamed, byte[] from, String what) {
+        return unsupported(renamed, from, what + ", at a position not retargeted,");
     }
 
     private static PlutusData unsupported(ConstrData p, byte[] from, String what) {
@@ -207,9 +230,22 @@ public final class ScriptContexts {
         };
     }
 
-    /** A value with policy {@code from} renamed {@code to} and then in ledger order. */
+    /**
+     * A value with policy {@code from} renamed {@code to} and then in ledger order. #253 V602: a value out of ledger order is
+     * never re-sorted (that would repair a malformation for one script only): naming {@code from} as a policy, it is refused
+     * (its order depends on the hash's bytes); else it stays as it is.
+     */
     private static PlutusData value(PlutusData d, byte[] from, byte[] to) {
         MapData m = (MapData) d;
+        if (!inLedgerOrder(m)) {
+            for (Pair p : m.entries()) {
+                if (p.key() instanceof BytesData b && Arrays.equals(b.value(), from)) {
+                    throw new IllegalArgumentException("not retargeted: a value out of ledger order naming the script as a policy (whether"
+                            + " it is in order depends on the hash's bytes; #253 V602)");
+                }
+            }
+            return m;
+        }
         collision(m, from, to, "a value");
         var entries = new ArrayList<Pair>();
         for (Pair p : m.entries()) entries.add(new Pair(hash(p.key(), from, to), p.value()));
@@ -232,6 +268,23 @@ public final class ScriptContexts {
         var f = new ArrayList<>(out.fields());
         f.set(1, orderedValue(f.get(1)));
         return new ConstrData(0, f);
+    }
+
+    /** Whether {@code m} is a value in ledger order: byte-string policies and names, each strictly ascending. */
+    public static boolean inLedgerOrder(MapData m) {
+        PlutusData prev = null;
+        for (Pair p : m.entries()) {
+            if (!(p.key() instanceof BytesData) || !(p.value() instanceof MapData tokens)) return false;
+            if (prev != null && compare(prev, p.key()) >= 0) return false;
+            prev = p.key();
+            PlutusData prevName = null;
+            for (Pair t : tokens.entries()) {
+                if (!(t.key() instanceof BytesData)) return false;
+                if (prevName != null && compare(prevName, t.key()) >= 0) return false;
+                prevName = t.key();
+            }
+        }
+        return true;
     }
 
     /** A value's policies ascending, and each policy's token names ascending (unsigned byte order, shorter first). */
