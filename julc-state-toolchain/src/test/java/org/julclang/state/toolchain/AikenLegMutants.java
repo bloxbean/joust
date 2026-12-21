@@ -220,12 +220,15 @@ public final class AikenLegMutants {
     }
 
     /**
-     * Whether {@code x} is a verdict assertion attributable to a recorded verdict difference (#234 r16 C202, on M2): exactly
-     * a {@link org.julclang.state.testkit.StateHarness.VerdictAssertion}, unwrapped (no cause, nothing suppressed), naming
+     * Whether {@code x} is a verdict assertion attributable to a recorded verdict difference (#234 r16 C202, r17 C206/C207,
+     * on M2): exactly a {@link org.julclang.state.testkit.StateHarness.VerdictAssertion} issued during the running test,
+     * whose ids are those of the results it judged, unwrapped (no cause, nothing suppressed), naming
      * an evaluation {@code disagreed} accepts.
      */
     static boolean attributed(Throwable x, java.util.function.LongPredicate disagreed) {
         if (x == null || x.getClass() != org.julclang.state.testkit.StateHarness.VerdictAssertion.class) return false;
+        // #234 r17 C207: the exact instance a verdict check issued during the running test (by identity, on its thread).
+        if (!org.julclang.state.testkit.StateHarness.VerdictAssertion.issued(x)) return false;
         if (x.getCause() != null || x.getSuppressed().length > 0) return false;
         for (long id : ((org.julclang.state.testkit.StateHarness.VerdictAssertion) x).observations()) if (disagreed.test(id)) return true;
         return false;
@@ -262,6 +265,8 @@ public final class AikenLegMutants {
             @Override
             public void executionStarted(TestIdentifier t) {
                 if (t.isTest()) AikenLeg.ATTACHED.set(new HashSet<>());
+                // #234 r17 C207 (on M2): a test boundary: only verdict assertions issued from here on explain this test's failure.
+                if (t.isTest()) org.julclang.state.testkit.StateHarness.VerdictAssertion.startTest();
             }
 
             @Override

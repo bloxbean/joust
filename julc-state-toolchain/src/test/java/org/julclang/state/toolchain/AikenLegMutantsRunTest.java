@@ -66,19 +66,29 @@ class AikenLegMutantsRunTest {
         }
     }
 
+    /** {@code v}'s ids recorded as the mutant's disagreements, then {@code v}. */
+    static StateHarness.VerdictAssertion recorded(AikenLeg.Mutant mutant, StateHarness.VerdictAssertion v) {
+        for (long id : v.observations()) mutant.disagreements().add(id);
+        return v;
+    }
+
+    /**
+     * #234 r16, r17 (on M2): only a verdict assertion issued in the failing test, unwrapped, naming a recorded disagreement
+     * explains it; one issued by an earlier test and rethrown (C207) is a failure, as are the r16 cases.
+     */
     @Test
     void onlyAnUnwrappedVerdictAssertion_namingARecordedDifference_isExplained() {
-        var va = aVerdictAssertion();
         var mutant = new AikenLeg.Mutant(Map.of());
-        for (long id : va.observations()) mutant.disagreements().add(id);
+        var va = recorded(mutant, aVerdictAssertion());   // issued outside (before) the run's test
         var cases = new LinkedHashMap<String, Supplier<Throwable>>();
         cases.put("a verdict assertion naming another evaluation", AikenLegMutantsRunTest::aVerdictAssertion);
+        cases.put("a genuine verdict assertion issued by an earlier test, rethrown", () -> va);
         cases.put("an unrelated IllegalStateException", () -> new IllegalStateException("unrelated"));
         cases.put("an unrelated AssertionError", () -> new AssertionError("unrelated"));
         cases.put("a wrapped StackOverflowError", () -> new org.opentest4j.AssertionFailedError("wrapped", new StackOverflowError()));
-        cases.put("the verdict assertion wrapped", () -> new RuntimeException(va));
+        cases.put("the verdict assertion wrapped", () -> new RuntimeException(recorded(mutant, aVerdictAssertion())));
         try {
-            Throws.armed = () -> va;
+            Throws.armed = () -> recorded(mutant, aVerdictAssertion());
             assertEquals(List.of(), AikenLegMutants.run(List.of(selectClass(Throws.class)), mutant, null), "explained");
             for (var c : cases.entrySet()) {
                 Throws.armed = c.getValue();
