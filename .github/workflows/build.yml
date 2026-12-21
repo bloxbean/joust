@@ -22,6 +22,9 @@ name: Build
 #   aiken     julc-state-aiken's tests with the pinned Aiken compiler (ADR-0026 D10: no silent skip): installs
 #             @aiken-lang/aiken@1.1.23, prints the binary's SHA-256, runs the module's tests with
 #             -Pjoust.aiken.required=true and checks from the JUnit XML that every compiler-backed test ran.
+#   aiken-processor  julc-state-processor's tests with the pinned compiler required: AikenBuildModesParityTest, the M3
+#             evaluation suites with their mutation runs and the closing step, each checked from the JUnit XML. Publishes
+#             `aiken-processor-test-results`.
 #   fuzz-long the long fuzz campaigns, only when a workflow_dispatch gives fuzz_minutes (then nothing else runs).
 # bloxbean-snapshot.yml publishes only commits whose push run of this workflow passed: every job must pass.
 #
@@ -158,25 +161,7 @@ jobs:
               sys.exit(1)
           EOF
 
-      # #230 review round 5 (D14): the processor suite with the compiler required, so that AikenBuildModesParityTest (the
-      # compiled default and traced builds on hand-built boundary contexts) cannot skip while CI is green; then the check
-      # that its report is there, non-empty, and nothing in it skipped or failed.
-      - name: Test julc-state-processor with the compiler required
-        run: ./gradlew --no-watch-fs :julc-state-processor:test -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" -Djoust.mapStore=memory --stacktrace
-
-      - name: Check that AikenBuildModesParityTest ran
-        run: |
-          python3 - <<'EOF'
-          import glob, sys, xml.etree.ElementTree as ET
-          fs = glob.glob('julc-state-processor/build/test-results/test/TEST-*AikenBuildModesParityTest.xml')
-          if not fs:
-              print("::error::julc-state-processor: no AikenBuildModesParityTest report"); sys.exit(1)
-          r = ET.parse(fs[0]).getroot()
-          tests, skipped, failed = int(r.get('tests')), int(r.get('skipped')), int(r.get('failures')) + int(r.get('errors'))
-          print(f"AikenBuildModesParityTest: {tests} tests, {skipped} skipped, {failed} failed")
-          if tests == 0 or skipped or failed:
-              print("::error::AikenBuildModesParityTest did not run in full with the compiler"); sys.exit(1)
-          EOF
+      # The processor suite with the compiler required runs in its own job, aiken-processor (#244 r9).
 
       # ADR-0026 D10 (#234 review D3): the M1 contracts' parity evidence. Every transaction of their scenarios on both
       # validators, I1 and I4-I8, with the compiler required, untraced (the deployed scripts' verdicts), then the check that
@@ -241,7 +226,6 @@ jobs:
           name: aiken-test-results
           path: |
             julc-state-aiken/build/test-results/test/*.xml
-            julc-state-processor/build/test-results/test/*.xml
             ${{ runner.temp }}/dsl-aiken/untraced/*.xml
             examples/dsl-aiken/build/test-results/test/*.xml
             julc-state-toolchain/build/test-results/aikenLegTest/*.xml
@@ -251,6 +235,101 @@ jobs:
             julc-state-toolchain/build/test-results/aikenLegM3NativeTest/*.xml
             julc-state-toolchain/build/test-results/test/*.xml
             julc-state-toolchain/build/fuzz/*.txt
+          if-no-files-found: warn
+
+  # #244 r9: the processor suite with the compiler required, in its own job. Its M3 mutation runs (every mutant of each
+  # fixture on every recorded vector, ADR-0026 D10) and their closing step (AikenMutationClosingTest, which replays them
+  # on the vectors later suites record) took the aiken job past its 75 minutes on a hosted runner, which cancelled it.
+  aiken-processor:
+    if: ${{ !inputs.fuzz_minutes }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          gradle-home-cache-strict-match: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      # The pinned compiler (AikenPins.COMPILER_NPM): .github/ci/install-aiken.sh sets AIKEN_BIN.
+      - name: Install Aiken v1.1.23
+        run: .github/ci/install-aiken.sh
+
+      # #230 review round 5 (D14): the processor suite with the compiler required, so that AikenBuildModesParityTest (the
+      # compiled default and traced builds on hand-built boundary contexts) cannot skip while CI is green; then the check
+      # that its report is there, non-empty, and nothing in it skipped or failed.
+      - name: Test julc-state-processor with the compiler required
+        run: ./gradlew --no-watch-fs :julc-state-processor:test -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" -Djoust.mapStore=memory --stacktrace
+
+      - name: Check that AikenBuildModesParityTest ran
+        run: |
+          python3 - <<'EOF'
+          import glob, sys, xml.etree.ElementTree as ET
+          fs = glob.glob('julc-state-processor/build/test-results/test/TEST-*AikenBuildModesParityTest.xml')
+          if not fs:
+              print("::error::julc-state-processor: no AikenBuildModesParityTest report"); sys.exit(1)
+          r = ET.parse(fs[0]).getroot()
+          tests, skipped, failed = int(r.get('tests')), int(r.get('skipped')), int(r.get('failures')) + int(r.get('errors'))
+          print(f"AikenBuildModesParityTest: {tests} tests, {skipped} skipped, {failed} failed")
+          if tests == 0 or skipped or failed:
+              print("::error::AikenBuildModesParityTest did not run in full with the compiler"); sys.exit(1)
+          EOF
+
+      # #244 r9: the M3 mutation evidence ran here, not only locally: each fixture with mutation runs, and the closing
+      # step, ran in full (none skipped, none failed), and the closing step closed every validator with a mutation run.
+      - name: Check that the mutation fixtures and the closing step ran
+        run: |
+          python3 - <<'EOF'
+          import glob, re, sys, xml.etree.ElementTree as ET
+          need = ['AikenBatchEvaluationTest', 'AikenDeskEvaluationTest', 'AikenGuildEvaluationTest', 'AikenKeyedEvaluationTest',
+                  'AikenKeysEvaluationTest', 'AikenMigrationEvaluationTest', 'AikenOwnedEvaluationTest',
+                  'AikenPurposeGovernorsEvaluationTest', 'AikenPurposesEvaluationTest', 'AikenMutationClosingTest']
+          validators = ['Bank', 'Desk', 'Drifter', 'Elder', 'Guild', 'Heir', 'Keys', 'Pool', 'Registry', 'Rewarder', 'Settler', 'Staked']
+          bad = []
+          closing = ''
+          for c in need:
+              fs = glob.glob(f'julc-state-processor/build/test-results/test/TEST-*.{c}.xml')
+              if not fs:
+                  bad.append(f'{c}: no report'); continue
+              r = ET.parse(fs[0]).getroot()
+              tests, skipped, failed = int(r.get('tests')), int(r.get('skipped')), int(r.get('failures')) + int(r.get('errors'))
+              print(f"{c}: {tests} tests, {skipped} skipped, {failed} failed")
+              if tests == 0 or skipped or failed:
+                  bad.append(f'{c}: {tests} tests, {skipped} skipped, {failed} failed')
+              if c == 'AikenMutationClosingTest':
+                  out = r.find('system-out')
+                  closing = (out.text if out is not None else '') or ''
+          for v in validators:
+              if not re.search(rf'D10 closing: t\.aiken\.{v}Validator: .*all consumed.*each run alone on every vector', closing):
+                  bad.append(f'the closing step did not close {v}')
+          for l in closing.splitlines():
+              if l.startswith('D10 closing'): print(l)
+          if bad:
+              for b in bad: print(f"::error::{b}")
+              sys.exit(1)
+          EOF
+
+      - name: Upload the test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aiken-processor-test-results
+          path: julc-state-processor/build/test-results/test/*.xml
           if-no-files-found: warn
 
   build:
