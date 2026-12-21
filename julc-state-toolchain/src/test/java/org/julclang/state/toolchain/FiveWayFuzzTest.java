@@ -83,6 +83,13 @@ class FiveWayFuzzTest {
         System.out.println("[five-way aiken] ill-typed vectors " + new java.util.TreeMap<>(AikenLeg.ILL_TYPED));
         new java.util.TreeMap<>(AikenLeg.ILL_TYPED_BY_PLACE).forEach((k, n) -> System.out.println("[five-way aiken]   " + k + ": " + n));
         System.out.println("[five-way aiken] spent-datum fields varied by arity " + new java.util.TreeMap<>(AikenLeg.FIELDS_VARIED));
+        // #234 r11 C180, C185 (carried to M2c): a generated program's context the retargeting refuses is skipped by the leg,
+        // each occurrence listed, and gated: none is expected.
+        var skips = AikenLeg.LEG_UNTRANSLATED.all();
+        System.out.println("[five-way aiken] untranslated: " + skips.size() + " contexts skipped (retarget refuses them)");
+        skips.forEach(x -> System.out.println("[five-way aiken]   untranslated " + x));
+        assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(skips, AikenLeg.EXPECTED_UNTRANSLATED),
+                "contexts the five-way Aiken leg could not compare (the retargeting refuses them)");
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
         // Under required, the leg must have run here (no silent skip): some program the gate admits, its contexts on both
         // validators, some of them accepted (review R8), and its ill-typed vectors.

@@ -131,20 +131,21 @@ def check_raw(out, who):
                       f" {refuse_more} refused by it alone in a refuse-more class")
 
 
-UNTRANSLATED = re.compile(r'\[aiken (parity|leg|mutants)\] untranslated: (\d+) contexts skipped')
+UNTRANSLATED = re.compile(r'\[(aiken parity|aiken leg|aiken mutants|five-way aiken)\] untranslated: (\d+) contexts skipped')
 # #234 r11 C180: the contexts a leg may skip because the retargeting refuses them, by summary ({who}: stable identities, as
 # Untranslated.Skip.stable() prints them). None at M1: any skip fails the gate, whatever the remaining coverage.
-EXPECTED_UNTRANSLATED = {'parity': [], 'leg': [], 'mutants': []}
+EXPECTED_UNTRANSLATED = {'parity': [], 'leg': [], 'mutants': [], 'five-way': []}
 
 
 def check_untranslated(out, who):
     """C180: the summary's untranslated line is there, and its skips are exactly the expected list (none at M1)."""
-    found = [m for m in UNTRANSLATED.finditer(out) if m.group(1) == who]
+    label = 'five-way aiken' if who == 'five-way' else f'aiken {who}'
+    found = [m for m in UNTRANSLATED.finditer(out) if m.group(1) == label]
     if not found:
-        return [f"the untranslated line is missing ([aiken {who}] untranslated:)"]
+        return [f"the untranslated line is missing ([{label}] untranslated:)"]
     problems = []
     n = sum(int(m.group(2)) for m in found)
-    listed = re.findall(rf'\[aiken {who}\]   untranslated (.*?)(?: \| run \d+)?$', out, re.M)
+    listed = re.findall(rf'\[{re.escape(label)}\]   untranslated (.*?)(?: \| run \d+)?$', out, re.M)
     left = list(EXPECTED_UNTRANSLATED[who])
     for entry in listed:
         if entry in left:
@@ -300,6 +301,7 @@ def check_five_way(root):
         problems.append("no ill-typed vector ran")
     if backend or violations or mismatches:
         problems.append(f"{backend} backend refusals, {violations} I2 violations, {mismatches} mismatches")
+    problems += check_untranslated(out, 'five-way')   # #234 r11 C180 on the five-way Aiken leg
     corpus = by_simple.get('AikenToolchainCorpusParityTest', (0, 0, [], ''))[3]
     levels = {m.group(1) for m in CORPUS_ROW.finditer(corpus) if int(m.group(2)) >= 24}
     if levels != {'true', 'false'}:

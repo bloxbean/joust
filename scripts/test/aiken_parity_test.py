@@ -266,14 +266,16 @@ class FiveWayTest(unittest.TestCase):
     CORPUS = ('[M2c toolchain corpus traces=false] 24 contracts, hand-off files, build records and descriptions byte-identical\n'
               '[M2c toolchain corpus traces=true] 24 contracts, hand-off files, build records and descriptions byte-identical\n')
 
-    def five(self, line=LINE, corpus=CORPUS, drop=(), **kw):
+    UNTR = '[five-way aiken] untranslated: 0 contexts skipped (retarget refuses them)\n'
+
+    def five(self, line=LINE, corpus=CORPUS, drop=(), untr=UNTR, **kw):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'julc-state-toolchain/build/test-results/test'
             d.mkdir(parents=True)
             for name in check.FIVE_WAY_NEED:
                 if name in drop:
                     continue
-                out = line if name == 'FiveWayFuzzTest' else corpus if name == 'AikenToolchainCorpusParityTest' else ''
+                out = line + untr if name == 'FiveWayFuzzTest' else corpus if name == 'AikenToolchainCorpusParityTest' else ''
                 suite(d, 'state.toolchain.' + name, out=out, **(kw.get(name) or {}))
             return check.check_five_way(root)[0]
 
@@ -293,6 +295,12 @@ class FiveWayTest(unittest.TestCase):
         self.assertTrue(self.five(line=self.LINE.replace('360 contexts', '0 contexts')))
         self.assertTrue(self.five(line=self.LINE.replace('(123 accepted, 237', '(0 accepted, 360')))
         self.assertTrue(self.five(line=self.LINE.replace('vectors 2856', 'vectors 0')))
+
+    def test_untranslated_isGated_aSingleSkipFails(self):
+        # #234 r11 C180, carried to the five-way leg: one skipped context fails a run that otherwise passes; so does no line.
+        one = self.UNTR.replace('0 contexts', '1 contexts') + '[five-way aiken]   untranslated' + SKIP
+        self.assertTrue(any('not on the expected list' in p for p in self.five(untr=one)))
+        self.assertTrue(any('untranslated line is missing' in p for p in self.five(untr='')))
 
     def test_aMismatchAViolationOrABackendRefusal_fails(self):
         self.assertTrue(self.five(line=self.LINE.replace('mismatches 0', 'mismatches 1')))
