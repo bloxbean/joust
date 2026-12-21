@@ -223,6 +223,33 @@ class AikenObserverOrderTest {
         }
     }
 
+    /** Armed only by the regression below (unarmed it passes): a scenario whose failure cannot be described. */
+    static class UndescribableScenario {
+        static volatile boolean armed;
+
+        @Test
+        void failsUndescribably() {
+            if (armed) throw new Undescribable(null, new StackOverflowError("while describing"));
+        }
+    }
+
+    /**
+     * #234 r15 (C196): a scenario failure whose description fails (a stack overflow in its getMessage), with no verdict
+     * difference, is a failure of the run, recorded with a constant description, never lost.
+     */
+    @Test
+    void aScenarioFailureThatCannotBeDescribed_isAFailure() throws Exception {
+        UndescribableScenario.armed = true;
+        try {
+            var r = Scenarios.runMethods(List.of(UndescribableScenario.class.getDeclaredMethod("failsUndescribably")), true, () -> 0);
+            assertEquals(List.of(), r.explained());
+            assertEquals(1, r.failures().size(), r.failures().toString());
+            assertTrue(r.failures().get(0).contains(Scenarios.UNDESCRIBED), r.failures().get(0));
+        } finally {
+            UndescribableScenario.armed = false;
+        }
+    }
+
     /** #234 r14: a scenario failing with a VirtualMachineError after its own verdict difference is a failure, never explained. */
     @Test
     void aStackOverflowAfterAVerdictDifference_isNeverExplained() throws Exception {
