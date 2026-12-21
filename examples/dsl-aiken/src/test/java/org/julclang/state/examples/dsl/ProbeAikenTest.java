@@ -87,16 +87,81 @@ class ProbeAikenTest {
     }
 
     /**
-     * ADR-0026 D10 rule 4 (r6): asHash, the only check between the redeemer and acceptance. A 28-byte value is accepted; a
-     * 5-byte value is refused by both validators (the JVM refuses the call too: the would-be state is built by hand), and by
-     * no mutant without the check.
+     * ADR-0026 D10 rule 4 (r6): asHash and a map argument's order check, each the only check between the redeemer and
+     * acceptance. A 28-byte value and a canonical map are accepted; a 5-byte value and keys out of order are refused by both
+     * validators (the JVM refuses both calls too: their would-be states are built by hand), and by no mutant without the check.
      */
     @Test
-    void asHash_isTheOnlyCheck() {
+    void asHashAndAMapArgumentsOrder_areTheOnlyChecks() {
         byte[] h28 = StateHarness.fill(28, 0x5C), h5 = {1, 2, 3, 4, 5};
         accepted(h.act(live, new ProbeValidator.Hash(h28), Probe.hash(s, h28), null, null), Probe.hash(s, h28));
         Probe.State five = new Probe.State(OWNER, BigInteger.ZERO, BigInteger.ZERO, h5, DEADLINE);
         h.assertRejected(h.act(live, new ProbeValidator.Hash(h5), five, null, null), "asHash of 5 bytes");
+        org.julclang.core.types.JulcMap<byte[], BigInteger> ordered = org.julclang.core.types.JulcMap.<byte[], BigInteger>empty()
+                .insert(OTHER, BigInteger.ONE).insert(OWNER, BigInteger.TWO);   // insert prepends: OWNER (0xA1..) before OTHER (0xB2..)
+        accepted(h.act(live, new ProbeValidator.Tally(ordered), Probe.tally(s, ordered), null, null), Probe.tally(s, ordered));
+        // The redeemer's map with its two keys swapped (the encoder writes maps canonical, so the swap is made on the data).
+        TxModel swapped = h.act(live, new ProbeValidator.Tally(ordered), new Probe.State(OWNER, BigInteger.valueOf(3), BigInteger.ZERO,
+                new byte[0], DEADLINE), null, null);
+        var ref = swapped.spendRedeemers.keySet().iterator().next();
+        var r = (org.julclang.core.PlutusData.ConstrData) swapped.spendRedeemers.get(ref);
+        var m = (org.julclang.core.PlutusData.MapData) r.fields().get(0);
+        var entries = new java.util.ArrayList<>(m.entries());
+        java.util.Collections.reverse(entries);
+        var fields = new java.util.ArrayList<>(r.fields());
+        fields.set(0, new org.julclang.core.PlutusData.MapData(entries));
+        swapped.spendRedeemers.put(ref, new org.julclang.core.PlutusData.ConstrData(r.tag(), fields));
+        h.assertRejected(swapped, "map keys out of order (the JVM refuses the call: the would-be state by hand)");
+        // Keys of unequal length: the shorter first is canonical (#ff before #0000), whatever the bytes; swapped, refused.
+        org.julclang.core.types.JulcMap<byte[], BigInteger> mixed = org.julclang.core.types.JulcMap.<byte[], BigInteger>empty()
+                .insert(new byte[]{0, 0}, BigInteger.ONE).insert(new byte[]{(byte) 0xFF}, BigInteger.TWO);
+        accepted(h.act(live, new ProbeValidator.Tally(mixed), Probe.tally(s, mixed), null, null), Probe.tally(s, mixed));
+        h.assertRejected(withMap(h.act(live, new ProbeValidator.Tally(mixed), Probe.tally(s, mixed), null, null), true, null),
+                "a longer key before a shorter one");
+        // Three keys, the last two swapped: the order is checked down the whole map, not at its head only
+        // (map.keys_data_from's recursion).
+        org.julclang.core.types.JulcMap<byte[], BigInteger> three = org.julclang.core.types.JulcMap.<byte[], BigInteger>empty()
+                .insert(new byte[]{3}, BigInteger.ONE).insert(new byte[]{2}, BigInteger.ONE).insert(new byte[]{1}, BigInteger.ONE);
+        accepted(h.act(live, new ProbeValidator.Tally(three), Probe.tally(s, three), null, null), Probe.tally(s, three));
+        TxModel tail = h.act(live, new ProbeValidator.Tally(three), Probe.tally(s, three), null, null);
+        var tref = tail.spendRedeemers.keySet().iterator().next();
+        var tr = (org.julclang.core.PlutusData.ConstrData) tail.spendRedeemers.get(tref);
+        var tentries = new java.util.ArrayList<>(((org.julclang.core.PlutusData.MapData) tr.fields().get(0)).entries());
+        java.util.Collections.swap(tentries, 1, 2);
+        var tfields = new java.util.ArrayList<>(tr.fields());
+        tfields.set(0, new org.julclang.core.PlutusData.MapData(tentries));
+        tail.spendRedeemers.put(tref, new org.julclang.core.PlutusData.ConstrData(tr.tag(), tfields));
+        h.assertRejected(tail, "the second and third map keys out of order");
+        // A later key of 65 bytes, after a 1-byte one (shorter first: canonical): each key is checked, not the first only
+        // (map.keys_data_from's key_ok).
+        TxModel longTail = h.act(live, new ProbeValidator.Tally(three), new Probe.State(OWNER, BigInteger.TWO, BigInteger.ZERO, new byte[0],
+                DEADLINE), null, null);   // the would-be state of the two entries, by hand (the JVM refuses the call)
+        var lref = longTail.spendRedeemers.keySet().iterator().next();
+        var lr = (org.julclang.core.PlutusData.ConstrData) longTail.spendRedeemers.get(lref);
+        var lfields = new java.util.ArrayList<>(lr.fields());
+        lfields.set(0, new org.julclang.core.PlutusData.MapData(java.util.List.of(
+                new org.julclang.core.PlutusData.Pair(new org.julclang.core.PlutusData.BytesData(new byte[]{1}), new org.julclang.core.PlutusData.IntData(BigInteger.ONE)),
+                new org.julclang.core.PlutusData.Pair(new org.julclang.core.PlutusData.BytesData(new byte[65]), new org.julclang.core.PlutusData.IntData(BigInteger.ONE)))));
+        longTail.spendRedeemers.put(lref, new org.julclang.core.PlutusData.ConstrData(lr.tag(), lfields));
+        h.assertRejected(longTail, "a later map key of 65 bytes");
+        // A first key of 65 bytes (a map's Bytes key is at most 64), the only entry.
+        h.assertRejected(withMap(h.act(live, new ProbeValidator.Tally(mixed), new Probe.State(OWNER, BigInteger.ONE, BigInteger.ZERO, new byte[0],
+                DEADLINE), null, null), false, new byte[65]), "a 65-byte map key");
+    }
+
+    /** {@code tx} with its spend redeemer's map (field 0) reversed, or replaced by the one entry {@code key -> 1}. */
+    static TxModel withMap(TxModel tx, boolean reverse, byte[] key) {
+        var ref = tx.spendRedeemers.keySet().iterator().next();
+        var r = (org.julclang.core.PlutusData.ConstrData) tx.spendRedeemers.get(ref);
+        var m = (org.julclang.core.PlutusData.MapData) r.fields().get(0);
+        var entries = new java.util.ArrayList<>(m.entries());
+        if (reverse) java.util.Collections.reverse(entries);
+        else entries = new java.util.ArrayList<>(java.util.List.of(new org.julclang.core.PlutusData.Pair(new org.julclang.core.PlutusData.BytesData(key),
+                new org.julclang.core.PlutusData.IntData(BigInteger.ONE))));
+        var fields = new java.util.ArrayList<>(r.fields());
+        fields.set(0, new org.julclang.core.PlutusData.MapData(entries));
+        tx.spendRedeemers.put(ref, new org.julclang.core.PlutusData.ConstrData(r.tag(), fields));
+        return tx;
     }
 
     @Test
@@ -180,6 +245,26 @@ class ProbeAikenTest {
         var ln = hn.live(s, FUNDS);
         BigInteger minus = BigInteger.ONE.negate();
         hn.assertRejected(hn.act(ln, new ProbeValidator.Take(minus), s, Payouts.of(OWNER, minus), OWNER, null), "take(-1)");
+    }
+
+    /**
+     * split(-1, 0) (#234 final pass V208): the part comes from the redeemer, unguarded, so only #pay:spend10.1 and
+     * payout.paid's positive-amount check refuse it; the two payouts to the owner sum to the balance, paid in one output.
+     * In a method of its own (a group mutant killed by an earlier vector of a method ends that method).
+     */
+    @Test
+    void split_aNegativePart_isRefusedByThePayPair() {
+        Ctx d = destroyCtx();
+        h.assertRejected(h.destroy(live, new ProbeValidator.Split(BigInteger.ONE.negate(), BigInteger.ZERO, d), new ProbeValidator.BurnInstance(),
+                Payouts.of(OWNER, live.lovelace()), OWNER, d), "split(-1, 0)");
+    }
+
+    /** split(balance + 1, 0) (V208): the second payout, balance - part, is -1; only #pay:spend10.2 and paid's check refuse it. */
+    @Test
+    void split_aPartOverTheBalance_isRefusedByThePayPair() {
+        Ctx d = destroyCtx();
+        h.assertRejected(h.destroy(live, new ProbeValidator.Split(live.lovelace().add(BigInteger.ONE), BigInteger.ZERO, d),
+                new ProbeValidator.BurnInstance(), Payouts.of(OWNER, live.lovelace()), OWNER, d), "split(balance + 1, 0)");
     }
 
     /**

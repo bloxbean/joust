@@ -162,7 +162,7 @@ class AikenLegM3NativeTest {
         // #253 C141: the evaluations the JuLC run's leg did not translate: compared here (parity), never kill evidence.
         var untranslated = new TreeSet<String>();
         julc.forEach((t, l) -> l.forEach(m -> { if (Boolean.TRUE.equals(m.get("untranslated"))) untranslated.add(t + " #" + m.get("index")); }));
-        assertEquals(AikenLeg.EXPECTED_UNTRANSLATED.size(), untranslated.size(), "the JuLC run's untranslated records, the pinned skips: " + untranslated);
+        assertEquals(AikenLeg.M3_EXPECTED_UNTRANSLATED.size(), untranslated.size(), "the JuLC run's untranslated records, the pinned skips: " + untranslated);
         // #253 C138: Codex's substitutions on the real records are disagreements (params and independent constants count).
         assertRealSubstitutionsDisagree(julc, aiken);
         AikenLeg.BROKEN.forEach(b -> System.out.println("[aiken native m3]   BROKEN " + b));

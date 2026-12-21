@@ -464,6 +464,17 @@ class Checker {
       this.sites.push(site);
     }
   }
+  /**
+   * ADR-0026 D6 (#230 D57), as the reference: no x-joust.onchain is JuLC's; else the backend aiken, a 56-hex scriptHash
+   * and, for a contract without params, the anchored contract policy equal to it (never a shared verifier's hash).
+   */
+  onchainAnchored() {
+    if (!Object.prototype.hasOwnProperty.call(this.x, 'onchain')) return true;
+    const o = this.x.onchain;
+    const hash = typeof o?.scriptHash === 'string' ? o.scriptHash : '';
+    return o !== null && typeof o === 'object' && !Array.isArray(o) && o.backend === 'aiken' && /^[0-9a-f]{56}$/.test(hash)
+      && ((this.x.params !== undefined && this.x.params !== null) || hash === this.policy);
+  }
   mapContract() { return has(rq(this.description, 'definitions'), MAP_TYPE); }
   reward(verifier) { return 'f' + this.network.toString(16) + asText(atp(this.anchors, `/${verifier}/hash`)); }
   definition(name) { const d = this.description.definitions?.[name]; req(d); return d; }
@@ -490,6 +501,7 @@ class Checker {
     this.test('governance/proposals', !this.ledger.b.has(20));
     this.test('governance/treasury', !this.ledger.b.has(21));
     this.test('governance/donation', !this.ledger.b.has(22));
+    this.test('notVerifiable/onchain', this.onchainAnchored());
     if (!this.classify()) {
       this.test('notVerifiable/classify', false);
       return;

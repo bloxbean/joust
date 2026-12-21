@@ -11,6 +11,7 @@ import org.junit.platform.launcher.listeners.SummaryGeneratingListener;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 
@@ -30,7 +31,9 @@ class AikenLegFourWayTest {
 
     /** The four-way test classes that build M1 contracts of examples/dsl. */
     static final List<Class<?>> CLASSES = List.of(JscV2FourWayTest.class, JscV2M1cFourWayTest.class, JscV2M2cFourWayTest.class,
-            JscV2M1eR2BuildTest.class);
+            JscV2M1eR2BuildTest.class, JscV2M1aFourWayTest.class, JscV2M2FourWayTest.class, JscV2M2bFourWayTest.class,
+            JscV2M2HostileInputTest.class, JscV2M2cHostileInputTest.class, JscV2M2ForcingGuardTest.class,
+            AikenProbeFourWayTest.class);   // TEST ONLY: examples:dsl-aiken's M2 probes (#245)
     /**
      * #234 review C21: the test methods that must pass, named here independently of discovery (a method that loses its
      * {@code @Test} is missing, not silently absent).
@@ -42,12 +45,19 @@ class AikenLegFourWayTest {
             "JscV2M2cFourWayTest", Set.of("oracle", "kiosk", "pot", "stall", "tips", "tipper", "aReceiverOfEveryMemoTypeBuilds", "inbox",
                     "stashParams_areCheckedAtInit_andEveryStateItMakesIsReadable"),
             "JscV2M1eR2BuildTest", Set.of("everyStringALinkedScriptTraces_isInItsMessageMap", "actualRefusalTraces_areExplainedAtTheirSites",
-                    "elseIfChains_onAllFourLegs"));
+                    "elseIfChains_onAllFourLegs"),
+            // ADR-0026 M2: the forcing guards (a checked input decoded only to be refused, malformed, on both validators).
+            "JscV2M2ForcingGuardTest", Set.of("anIntParamsField_decodedOnlyToBeChecked_refusesItsCall",
+                    "anInstanceHashOrValueParamsField_decodedOnlyToBeChecked_refusesItsCall",
+                    "aReadStateOfAnotherShape_whoseDecodedValueIsUnused_refusesItsCall"),
+            "AikenProbeFourWayTest", AikenProbeFourWayTest.REQUIRED);
     /** The least contexts each contract's Aiken leg evaluates (the vectors at this revision; more is fine, fewer is not). */
     static final java.util.Map<String, Integer> MIN_CONTEXTS = java.util.Map.of("Branches", 48, "Counter2", 22, "Escrow", 264, "Oracle", 75,
             "Pledges", 86, "Vault", 180, "Vectors", 292);
     /** The M1 contracts those classes cover (each must reach the Aiken leg). */
-    static final Set<String> COVERED = Set.of("Counter2", "Pledges", "Vectors", "Vault", "Escrow", "Oracle", "Branches");
+    static final Set<String> COVERED = Set.of("Counter2", "Pledges", "Vectors", "Vault", "Escrow", "Oracle", "Branches",
+            "Crowdfund", "StdBytes", "Coins", "Wards", "Dex", "Pot", "Council", "Ratio", "Stash", "StashReader", "Tips", "Tipper",
+            "Stall", "Kiosk", "Inbox", "Treasury", "Settle", "Booth", "Addrs");
 
     @Test
     void theFourWayVectorsOfTheM1ContractsAgreeWithTheAikenValidators() {
@@ -86,14 +96,35 @@ class AikenLegFourWayTest {
         LauncherFactory.create().execute(request.build(), summary, counts);
         var s = summary.getSummary();
         var failures = new ArrayList<String>();
-        s.getFailures().forEach(f -> failures.add(f.getTestIdentifier().getDisplayName() + ": " + f.getException()));
+        s.getFailures().forEach(f -> {
+            failures.add(f.getTestIdentifier().getDisplayName() + ": " + f.getException());
+            // Where it failed: the test's own frames (the nested launcher's report is otherwise only the message).
+            System.out.println("[aiken leg] FAILED " + f.getTestIdentifier().getUniqueId() + ": " + f.getException());
+            java.util.Arrays.stream(f.getException().getStackTrace()).filter(e -> e.getClassName().startsWith("org.julclang.state.toolchain"))
+                    .limit(8).forEach(e -> System.out.println("[aiken leg]     at " + e));
+        });
         System.out.println("[aiken leg] " + s.getTestsSucceededCount() + " four-way tests passed, " + s.getTestsFailedCount() + " failed, "
                 + s.getTestsAbortedCount() + " aborted, " + s.getTestsSkippedCount() + " skipped");
         perClass.forEach((c, t) -> System.out.println("[aiken leg]   " + c + ": " + t[0] + " passed, " + t[1] + " failed, " + t[2] + " aborted, "
                 + t[3] + " skipped"));
         AikenLeg.tally().forEach((c, t) -> System.out.println("[aiken leg]   " + c + ": " + t[0] + " contexts, each on both validators ("
-                + t[1] + " accepted, " + t[2] + " refused; " + t[3] + " built out of ledger order, evaluated ordered), mismatches "
+                + t[1] + " accepted, " + t[2] + " refused; " + t[3] + " out of ledger order, evaluated as given), mismatches "
                 + AikenLeg.MISMATCHES.stream().filter(m -> m.startsWith(c + " ")).count()));
+        // #234 r10, r11 (C180, C185): the contexts the retargeting refuses, skipped, each occurrence listed (never counted as
+        // equal), and gated: any not on the expected list (none at M1) fails, whatever the remaining coverage.
+        var skips = AikenLeg.LEG_UNTRANSLATED.all();
+        System.out.println("[aiken leg] untranslated: " + skips.size() + " contexts skipped (retarget refuses them)");
+        skips.forEach(x -> System.out.println("[aiken leg]   untranslated " + x));
+        assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(skips, AikenLeg.EXPECTED_UNTRANSLATED),
+                "contexts the leg could not compare (the retargeting refuses them)");
+        if (AikenLeg.TRACES) {
+            int compared = AikenLeg.TRACED.values().stream().mapToInt(c -> c[0]).sum();
+            System.out.println("[aiken leg] traced: " + compared + " trace classes compared, over " + AikenLeg.TRACED.size() + " contracts "
+                    + new TreeMap<>(AikenLeg.TRACED.entrySet().stream().collect(java.util.stream.Collectors.toMap(Map.Entry::getKey, e -> e.getValue()[0]))));
+            assertTrue(compared > 0, "a traced leg compared no trace class (-Pjoust.traces)");
+        }
+        measurements();
+        if (AikenLeg.RAW) raw();
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
         assertEquals(List.of(), failures, "four-way tests with the Aiken leg on");
         assertTrue(s.getTestsSucceededCount() > 0, "no four-way test ran");
@@ -115,11 +146,27 @@ class AikenLegFourWayTest {
             assertTrue(t[1] > 0 && t[2] > 0, c + ": accepted and refused contexts on the Aiken leg");
             assertTrue(t[0] >= MIN_CONTEXTS.getOrDefault(c, 1), c + ": " + t[0] + " contexts, fewer than " + MIN_CONTEXTS.get(c));
         }
-        if (AikenLeg.RAW) raw();
     }
 
     /** The lists and maps rule 8 must cover with a non-zero count (ADR-0026 D10 rule 8, r6). */
-    static final List<String> RAW_REQUIRED = org.julclang.state.testkit.RawCoverage.REQUIRED;
+    /** The lists rule 8 must edit on this leg: the shared ones and (#245 r2 C97) the nested redeemer lists of the M2 arms. */
+    static final List<String> RAW_REQUIRED = java.util.stream.Stream.concat(org.julclang.state.testkit.RawCoverage.REQUIRED.stream(),
+            java.util.stream.Stream.of("redeemer values")).toList();
+
+    /**
+     * #245 r2 V507: the four-way calls the JVM refuses at a require while the transaction is refused before any require
+     * (ADR-0026 r22): the ledger refuses the proposed transaction (a negative output), or the JuLC validator refuses it
+     * untraced where no Aiken leg runs (M1c's Java ports).
+     */
+    static final java.util.Set<String> EXPECTED_BEFORE_REQUIRE = new java.util.TreeSet<>(List.of(
+            "Coins: not enough held [ledger]",
+            "Dex: slippage: output below minOut [ledger]",
+            "Ledger: insufficient balance [untraced, no Aiken leg]",
+            "Ledger: over the holder's limit [untraced, no Aiken leg]",
+            "Shelf: no such note [untraced, no Aiken leg]",
+            "Token: cannot burn that much [untraced, no Aiken leg]",
+            "Token: insufficient balance [untraced, no Aiken leg]",
+            "Treasury: not enough funds [ledger]"));
 
     /** ADR-0026 D10 rule 8: the raw-context differential's report and gate ({@link AikenLeg#raw}). */
     static void raw() {
@@ -142,6 +189,18 @@ class AikenLegFourWayTest {
         new TreeMap<>(AikenLeg.RAW_ARMS).forEach((k, t) -> System.out.println("[aiken leg]   raw arm kind " + k + ": " + t[0] + " edits"));
         perContract.forEach((c, t) -> System.out.println("[aiken leg]   raw contract " + c + ": " + t[0] + " edits, " + t[1] + " equal"));
         AikenLeg.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken leg]   raw refuse-more: " + x));
+        System.out.println("[aiken leg] I8 against the JVM (#245 C85, " + (AikenLeg.TRACES ? "traced" : "default") + " build): "
+                + FourWay.JVM_KEY_CHECKS.get() + " calls refused by a require on the JVM, its key traced by the JuLC validator; "
+                + FourWay.JVM_KEY_CHECKS_AIKEN.get() + " of them by the Aiken validator too; " + FourWay.JVM_KEY_BEFORE.size()
+                + " refused by both before any require (the proposed transaction refused by a check of the transaction)");
+        new java.util.TreeSet<>(FourWay.JVM_KEY_BEFORE).forEach(x -> System.out.println("[aiken leg]   refused before the require: " + x));
+        // #245 r2 V507: the calls refused before any require are exactly the expected ones (a change moving more calls there
+        // fails here), and the JVM's key is checked on the Aiken validator for some call.
+        assertEquals(EXPECTED_BEFORE_REQUIRE, new java.util.TreeSet<>(FourWay.JVM_KEY_BEFORE_IDS), "I8: the calls refused before any require");
+        assertTrue(FourWay.JVM_KEY_CHECKS_AIKEN.get() > 0, "I8: no JVM require key checked on the Aiken validator");
+        System.out.println("[aiken leg] raw I8 (#245 C86): " + AikenLeg.RAW_SAME_REFUSAL.get() + " edits both refuse naming the same check, "
+                + AikenLeg.RAW_I8_EXCEPTIONS.size() + " a D12 I8 exception");
+        AikenLeg.RAW_I8_EXCEPTIONS.stream().sorted().forEach(x -> System.out.println("[aiken leg]   raw I8 exception: " + x));
         AikenLeg.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken leg]   RAW PROBLEM: " + x));
         for (String l : RAW_REQUIRED) {
             int[] t = perList.get(l);
@@ -158,10 +217,48 @@ class AikenLegFourWayTest {
             }
         }
         AikenLeg.RAW_COVERAGE.report("[aiken leg]", System.out::println);
-        var coverage = AikenLeg.RAW_COVERAGE.problems();
+        System.out.println(AikenLeg.RAW_COVERAGE.nestedReport("[aiken leg]"));
+        System.out.println("[aiken leg] own script (#245 r2 C101, V506): " + AikenLeg.OWN_RENAMED.get() + " translations renamed a typed"
+                + " own-script reference in a payload; an undeclared or map-key mention is refused (untranslated, gated)");
+        var coverage = new ArrayList<>(AikenLeg.RAW_COVERAGE.problems());
+        coverage.addAll(AikenLeg.RAW_COVERAGE.nestedProblems());   // #245 r2 C97: the M2 arms take approvals and claims
         coverage.forEach(x -> System.out.println("[aiken leg]   RAW COVERAGE: " + x));
         assertEquals(List.of(), coverage, "ADR-0026 D10 rule 8 (coverage per arm and arm kind)");
         assertEquals(AikenLeg.RAW_COVERAGE.expectedArms(), (int) arms, "rule 8: the edited arms are the inventory's");
         assertEquals(List.of(), AikenLeg.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential)");
+    }
+
+    /**
+     * ADR-0026 D7 for the contracts with an Aiken leg: each contract's two scripts as deployed (params applied), and each
+     * call's first evaluation both accept (the same context; the script's own spend or mint), JuLC beside Aiken. Written
+     * to build/aiken-leg/measurements.md.
+     */
+    static void measurements() {
+        var sb = new StringBuilder("| Contract | JuLC bytes | Aiken bytes | Change |\n|---|---:|---:|---:|\n");
+        long tj = 0, ta = 0;
+        for (var e : new TreeMap<>(AikenLeg.SIZES).entrySet()) {
+            long j = e.getValue()[0], a = e.getValue()[1];
+            tj += j;
+            ta += a;
+            sb.append("| %s | %,d | %,d | %s |%n".formatted(e.getKey(), j, a, pct(j, a)));
+        }
+        sb.append("| **total** | %,d | %,d | %s |%n%n".formatted(tj, ta, pct(tj, ta)));
+        sb.append("| Call | JuLC CPU | Aiken CPU | CPU | JuLC mem | Aiken mem | Mem |\n|---|---:|---:|---:|---:|---:|---:|\n");
+        for (var e : new TreeMap<>(AikenLeg.BUDGETS).entrySet()) {
+            long[] b = e.getValue();
+            sb.append("| %s | %,d | %,d | %s | %,d | %,d | %s |%n".formatted(e.getKey(), b[0], b[1], pct(b[0], b[1]), b[2], b[3], pct(b[2], b[3])));
+        }
+        var out = java.nio.file.Path.of("build/aiken-leg/measurements.md");
+        try {
+            java.nio.file.Files.createDirectories(out.getParent());
+            java.nio.file.Files.writeString(out, sb.toString());
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+        System.out.println("[aiken leg] sizes and budgets (" + out.toAbsolutePath() + "):\n" + sb);
+    }
+
+    static String pct(long julc, long aiken) {
+        return julc == 0 ? "n/a" : "%+.1f%%".formatted(100.0 * (aiken - julc) / julc);
     }
 }

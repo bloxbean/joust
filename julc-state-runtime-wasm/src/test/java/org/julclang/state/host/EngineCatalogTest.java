@@ -92,4 +92,41 @@ class EngineCatalogTest {
             }
         }
     }
+
+    /**
+     * #230 D59 (ADR-0026 D6): the transition-program boundary checks the description against the script, not only each
+     * against the manifest. A Counter description that says Aiken, with the manifest's description digest updated to it
+     * (so the manifest matches both the description and the script), is refused by {@code UplcTransitions.verified} when
+     * its hash is not the script's or is missing, with the programs and without them; with the script's own hash it is
+     * accepted, as is the genuine JuLC description.
+     */
+    @Test
+    void theProgramBoundaryChecksTheDescriptionAgainstTheScript() throws Exception {
+        var c = counter();
+        String hash = java.util.HexFormat.of().formatHex(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder()
+                .cborHex(c.scriptCborHex()).build().getScriptHash());
+        org.julclang.state.runtime.described.UplcTransitions.verified(c.manifestJson(), c.descriptionJson(), c.scriptCborHex(), c.transitions());
+        for (String claimed : java.util.Arrays.asList(hash, "ab".repeat(28), null)) {
+            var d = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.readTree(c.descriptionJson());
+            var onchain = ((com.fasterxml.jackson.databind.node.ObjectNode) d.get("x-joust")).putObject("onchain").put("backend", "aiken");
+            if (claimed != null) onchain.put("scriptHash", claimed);
+            String description = JSON.writeValueAsString(d);
+            var m = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.readTree(c.manifestJson());
+            m.put("description", org.julclang.state.runtime.described.ProgramManifest.descriptionHash(description));
+            String manifest = JSON.writeValueAsString(m);
+            assertEquals(java.util.List.of(), org.julclang.state.runtime.described.ProgramManifest.problems(manifest, description, c.scriptCborHex(), c.transitions()),
+                    "the manifest is consistent with the description and the script");
+            if (claimed != null && claimed.equals(hash)) {
+                org.julclang.state.runtime.described.UplcTransitions.verified(manifest, description, c.scriptCborHex(), c.transitions());
+                org.julclang.state.runtime.described.UplcTransitions.verified(null, description, c.scriptCborHex(), Map.of());
+                continue;
+            }
+            String refused = claimed == null ? "gives no script hash" : "they are not one build";
+            for (boolean programs : new boolean[]{true, false}) {
+                var e = assertThrows(org.julclang.state.runtime.JoustException.class, () -> org.julclang.state.runtime.described.UplcTransitions.verified(
+                        programs ? manifest : null, description, c.scriptCborHex(), programs ? c.transitions() : Map.of()));
+                assertTrue(e.getMessage().contains(refused), programs + " " + claimed + ": " + e.getMessage());
+            }
+        }
+    }
 }

@@ -43,7 +43,10 @@
       { "name": "Hash", "constr": 9, "fields": [
           { "name": "b", "type": "Bytes", "data": "bytes" }
         ] },
-      { "name": "Split", "constr": 10, "fields": [
+      { "name": "Tally", "constr": 10, "fields": [
+          { "name": "m", "type": "Map<Bytes, Int>", "data": "map<bytes, int>" }
+        ] },
+      { "name": "Split", "constr": 11, "fields": [
           { "name": "part", "type": "Int", "data": "int" },
           { "name": "gap", "type": "Int", "data": "int" },
           { "name": "ctx", "type": "Ctx", "data": "Ctx" }

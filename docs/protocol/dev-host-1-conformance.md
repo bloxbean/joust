@@ -97,7 +97,7 @@ The fee cap is normative (rule 3): ⌊1.2 × (min_fee_a × (S + 200) + min_fee_b
 | `bodyHash` | Blake2b-256 of the received body differs from the claimed hash. |
 | `scriptIntegrity` | Witness redeemers or datums and the client's language view do not match the body commitment. |
 | `planMismatch` | Shown plan, bound, signer claims or creation ID differ from the independent projection. |
-| `notVerifiable` | Contract or method outside the locally verifiable set. |
+| `notVerifiable` | Contract or method outside the locally verifiable set, or anchors that are not one build (an Aiken description whose `x-joust.onchain` is malformed or whose hash is not the contract policy, ADR-0026 D6). |
 | `network`, `isValid` | Wrong body or address network, or phase-2 validity flag differs from true. |
 | `unresolvedInput`, `scriptInput`, `referenceInput` | Missing node resolution, unexpected spending input or holding, or unpinned reference/script. |
 | `collateral` | Ownership, return, per-unit conservation or the 5,000,000-lovelace exposure limit fails. |
@@ -124,7 +124,7 @@ Each check of the reference has a stable id `<code>/<check>`. The vectors' `chec
 | --- | --- |
 | `bodyHash`, `scriptIntegrity`, `isValid`, `auxiliaryData` | `digest`; `hash`; `flag`; `present` |
 | `planMismatch` | `plan`, `validFrom`, `validTo`, `signers`, `creationId` |
-| `notVerifiable` | `classify` (method outside the M1 set), `field` (a constructor field the checker does not know) |
+| `notVerifiable` | `classify` (method outside the M1 set), `field` (a constructor field the checker does not know), `onchain` (the anchored description's `x-joust.onchain` names no backend `aiken` or no 56-hex `scriptHash`, or, without params, a hash other than the anchored contract policy; a shared verifier's hash is never the contract's: `reject-{publication,action}-onchain-*`) |
 | `network` | `client` (selected network and payer), `body`, `output` |
 | `unresolvedInput`, `scriptInput`, `referenceInput` | `spending`, `reference`, `collateral`; `foreign`, `target`, `datum`, `ownedInstance`; `allowed`, `scripts`, `witnessScript` |
 | `collateral` | `none`, `present`, `owner`, `returnAddress`, `returnClean`, `returnNonNegative`, `limit`, `conserved` |

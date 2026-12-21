@@ -58,6 +58,8 @@ class AikenParityTest {
     static final String PKG = "org.julclang.state.examples.dsl";
     static final String PKG_PATH = PKG.replace('.', '/');
     static final List<String> CONTRACTS = List.of(AikenLegs.prop("joust.aiken.contracts").split(","));
+    /** The contracts with scenarios in this module (verdict equality here and the mutation run). */
+    static final List<String> SCENARIOS = List.of(AikenLegs.prop("joust.aiken.scenarios").split(","));
     static final Path JULC_GEN = Path.of(AikenLegs.prop("joust.julc.generated"));
     /** The probes' JuLC build (this module's probe source set; examples/dsl is the contracts' JuLC build). */
     static final Path JULC_PROBE_GEN = Path.of(AikenLegs.prop("joust.julc.probe.generated"));
@@ -65,11 +67,11 @@ class AikenParityTest {
 
     /** Where {@code contract}'s JuLC build put its generated .jsc sources and message map. */
     static Path julcJsc(String contract) {
-        return AikenLegs.PROBES.contains(contract) ? JULC_PROBE_JSC : JULC_JSC;
+        return AikenLegs.probe(contract) ? JULC_PROBE_JSC : JULC_JSC;
     }
 
     static Path julcGen(String contract) {
-        return AikenLegs.PROBES.contains(contract) ? JULC_PROBE_GEN : JULC_GEN;
+        return AikenLegs.probe(contract) ? JULC_PROBE_GEN : JULC_GEN;
     }
     static final Path AIKEN_GEN = Path.of(AikenLegs.prop("joust.aiken.generated"));
     static final Path JULC_JSC = Path.of(AikenLegs.prop("joust.julc.jsc"));
@@ -99,8 +101,9 @@ class AikenParityTest {
         }
     }
 
+    /** The emitter's module name: the contract's name in snake case (StashReader: stash_reader; Counter2: counter2). */
     static String module(String contract) {
-        return contract.toLowerCase(java.util.Locale.ROOT);
+        return contract.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(java.util.Locale.ROOT);
     }
 
     // ------------------------------------------------------------------ I6
@@ -131,7 +134,7 @@ class AikenParityTest {
     @Order(2)
     void i6_theClientsAreTheSameFiles_andTheGeneratedJavaDiffersOnlyByTheMark() {
         // The probes too (#234 review r4, C20): their JuLC build is this module's probe source set.
-        for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
+        for (String c : java.util.stream.Stream.of(CONTRACTS, AikenLegs.PROBES, AikenLegs.LEG_PROBES).flatMap(List::stream).toList()) {
             // The client differs only by its spec's backend (#230 r6: the runtime then loads the script only when the
             // Aiken build's pin vouches for it): exactly one `.onchain("aiken")`, after SPEC's constructor.
             String client = PKG_PATH + "/" + c + "Client.java";
@@ -147,20 +150,55 @@ class AikenParityTest {
             assertTrue(aiken.contains("\n@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \""), c + ": generated without the Aiken mark");
             assertEquals(2, aiken.lines().filter(l -> l.contains(MARKER)).count(), c + ": the annotation and the note (no import)");
             assertEquals(julc, withoutMarker(aiken), c + ".java differs beyond the Aiken mark");
-            // The message maps: the same messages at the same .jsc sites; the Java lines move down by the mark's two lines.
+            // The message maps (#242 r10 C165, C166): the Aiken map is the JuLC map, compared as whole JSON trees (version,
+            // source, java and messages included), with every row's Java line moved down by the Aiken build's two added lines
+            // (the Javadoc line and the mark), plus exactly one row (#242 r8 V411): the mark's own line, mapped where the
+            // @StateContract annotation it marks maps; the source-map comment between them maps the same way. Every row of
+            // both maps is exactly three integers (no coercion).
             String map = PKG_PATH + "/" + c + ".jscmap.json";
             JsonNode jm = json(read(julcJsc(c).resolve(map))), am = json(read(AIKEN_JSC.resolve(map)));
-            assertEquals(jm.get("messages"), am.get("messages"), c + ".jscmap.json messages");
-            assertEquals(jm.get("source"), am.get("source"), c);
-            int shift = (int) aiken.lines().filter(l -> l.contains(MARKER)).count();
-            assertEquals(jm.get("lines").size(), am.get("lines").size(), c);
-            for (int i = 0; i < jm.get("lines").size(); i++) {
-                JsonNode jl = jm.get("lines").get(i), al = am.get("lines").get(i);
-                assertEquals(jl.get(0).asInt() + shift, al.get(0).asInt(), c + ".jscmap.json line " + i);
-                assertEquals(jl.get(1), al.get(1), c);
-                assertEquals(jl.get(2), al.get(2), c);
-            }
+            sameMap(c, julc, aiken, jm, am);
         }
+    }
+
+    /**
+     * #242 r10 C165, C166, on Counter2's maps: the check passes on them as built, and refuses Codex's cases, each on a copy:
+     * the mark's row with a string column or a fourth field, another version or java path, and a mark at the comment's
+     * position while the annotation maps elsewhere.
+     */
+    @Test
+    @Order(2)
+    void i6_theMapCheck_refusesMalformedRows_otherFields_andAMarkNotWhereItsAnnotationMaps() {
+        String c = "Counter2";
+        String java = PKG_PATH + "/" + c + ".java", map = PKG_PATH + "/" + c + ".jscmap.json";
+        String julc = read(julcJsc(c).resolve(java)), aiken = read(AIKEN_JSC.resolve(java));
+        ObjectNode jm = (ObjectNode) json(read(julcJsc(c).resolve(map))), am = (ObjectNode) json(read(AIKEN_JSC.resolve(map)));
+        sameMap(c, julc, aiken, jm, am);
+        int mark = aiken.lines().toList().indexOf(aiken.lines().filter(l -> l.startsWith("@org.julclang.state.api.OnchainBinding(")).findFirst().orElseThrow()) + 1;
+        int markRow = -1;
+        for (int i = 0; i < am.get("lines").size(); i++) if (am.get("lines").get(i).get(0).intValue() == mark) markRow = i;
+        assertTrue(markRow >= 0, "the mark's row");
+        int mr = markRow;
+        java.util.function.Consumer<java.util.function.BiConsumer<ObjectNode, ObjectNode>> refused = edit -> {
+            ObjectNode j = jm.deepCopy(), a = am.deepCopy();
+            edit.accept(j, a);
+            assertThrows(AssertionError.class, () -> sameMap(c, julc, aiken, j, a));
+        };
+        refused.accept((j, a) -> ((com.fasterxml.jackson.databind.node.ArrayNode) a.get("lines").get(mr)).set(1,
+                com.fasterxml.jackson.databind.node.TextNode.valueOf(a.get("lines").get(mr).get(1).asText())));
+        refused.accept((j, a) -> ((com.fasterxml.jackson.databind.node.ArrayNode) a.get("lines").get(mr)).add(0));
+        refused.accept((j, a) -> a.put("version", 3));
+        refused.accept((j, a) -> a.put("java", "elsewhere/" + c + ".java"));
+        // C166: the annotation (the mark's line + 2) maps to another column than the comment, in both maps; the mark keeps
+        // the comment's position.
+        refused.accept((j, a) -> {
+            for (var t : List.of(j, a)) {
+                int line = t == j ? mark : mark + 2;   // the JuLC annotation sits two lines higher
+                for (JsonNode row : t.get("lines")) {
+                    if (row.get(0).intValue() == line) ((com.fasterxml.jackson.databind.node.ArrayNode) row).set(2, com.fasterxml.jackson.databind.node.IntNode.valueOf(row.get(2).intValue() + 1));
+                }
+            }
+        });
     }
 
     @Test
@@ -173,6 +211,59 @@ class AikenParityTest {
         for (String c : CONTRACTS) {
             assertFalse(julc.get(c).methods().isEmpty(), c);
             assertEquals(julc.get(c), aiken.get(c), c + ": the transition program differs between the backends");
+        }
+    }
+
+    /**
+     * #242 r10 C165, C166: the Aiken build's message map is the JuLC build's, compared as whole JSON trees, every row's Java
+     * line moved down by the two added lines (the Javadoc line and the mark), plus exactly one row: the mark's line, where
+     * the @StateContract annotation it marks maps (the source-map comment between them mapping the same way).
+     */
+    static void sameMap(String c, String julc, String aiken, JsonNode jm, JsonNode am) {
+        rows(jm, c + " (JuLC)");
+        rows(am, c + " (Aiken)");
+        final int shift = 2;
+        assertEquals(shift, aiken.lines().count() - julc.lines().count(), c + ": the Aiken build adds two lines");
+        List<String> aikenLines = aiken.lines().toList();
+        int mark = -1;
+        for (int i = 0; i < aikenLines.size(); i++) {
+            if (aikenLines.get(i).startsWith("@org.julclang.state.api.OnchainBinding(")) {
+                assertEquals(-1, mark, c + ": one mark");
+                mark = i + 1;
+            }
+        }
+        assertTrue(mark > 0, c + ": the mark's line");
+        int markLine = mark, commentLine = mark + 1, annotationLine = mark + 2;
+        assertTrue(aikenLines.get(commentLine - 1).startsWith("// ") && aikenLines.get(annotationLine - 1).startsWith("@StateContract"),
+                c + ": the mark, then the @StateContract line's source-map comment, then the annotation");
+        ObjectNode expected = jm.deepCopy();
+        var shifted = new ArrayList<JsonNode>();
+        for (JsonNode row : jm.get("lines")) {
+            var r = AikenLegs.JSON.createArrayNode();
+            r.add(row.get(0).intValue() + shift).add(row.get(1).intValue()).add(row.get(2).intValue());
+            shifted.add(r);
+        }
+        JsonNode annotation = shifted.stream().filter(r -> r.get(0).intValue() == annotationLine).findFirst()
+                .orElseThrow(() -> new AssertionError(c + ": the @StateContract annotation is not mapped"));
+        JsonNode comment = shifted.stream().filter(r -> r.get(0).intValue() == commentLine).findFirst()
+                .orElseThrow(() -> new AssertionError(c + ": the @StateContract line's comment is not mapped"));
+        assertEquals(annotation.get(1), comment.get(1), c + ": the comment maps where the annotation does");
+        assertEquals(annotation.get(2), comment.get(2), c + ": the comment maps where the annotation does");
+        var markRow = AikenLegs.JSON.createArrayNode().add(markLine).add(annotation.get(1).intValue()).add(annotation.get(2).intValue());
+        int at = 0;
+        while (at < shifted.size() && shifted.get(at).get(0).intValue() < markLine) at++;
+        assertTrue(at == shifted.size() || shifted.get(at).get(0).intValue() > markLine, c + ": the JuLC map has no row at the mark's line");
+        shifted.add(at, markRow);
+        expected.set("lines", AikenLegs.JSON.createArrayNode().addAll(shifted));
+        assertEquals(expected, am, c + ".jscmap.json: the JuLC map shifted by two lines, plus the mark's row " + markRow);
+    }
+
+    /** #242 r10 C165: every row of a source map's {@code lines} is exactly three integers ({@code [java, line, col]}). */
+    static void rows(JsonNode map, String what) {
+        assertTrue(map.get("lines") != null && map.get("lines").isArray(), what + ": lines");
+        for (JsonNode row : map.get("lines")) {
+            assertTrue(row.isArray() && row.size() == 3 && row.get(0).isInt() && row.get(1).isInt() && row.get(2).isInt(),
+                    what + ": a row of three integers, not " + row);
         }
     }
 
@@ -277,19 +368,26 @@ class AikenParityTest {
         AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
         for (String c : CONTRACTS) {
             Class<?> holder = Class.forName(PKG + "." + c + "Validator");
-            var script = ValidatorScripts.load(holder);
-            String hash = HexFormat.of().formatHex(script.getScriptHash());
             Blueprint.Validator v = bp.validator(module(c) + "." + module(c));
-            assertEquals(v.hash(), hash, c + ": ValidatorScripts loads a script that is not the Aiken blueprint's");
-            assertFalse(v.parameterized(), c + " has no @Params");
-            assertNotEquals(HexFormat.of().formatHex(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder()
-                    .cborHex(AikenLegs.julcCborHex(c)).build().getScriptHash()), hash, c + ": the JuLC script");
             // One script per contract (I5): the two resource paths JuLC's processor writes hold the same hand-off.
             String simple = read(AikenLegs.AIKEN_CLASSES.resolve("META-INF/plutus/" + c + "Validator.plutus.json"));
             String full = read(AikenLegs.AIKEN_CLASSES.resolve("META-INF/plutus/" + PKG_PATH + "/" + c + "Validator.plutus.json"));
             assertEquals(simple, full, c);
             JsonNode handOff = AikenLegs.JSON.readTree(full);
             assertEquals("PlutusScriptV3", handOff.get("type").asText(), c);
+            String hash;
+            if (v.parameterized()) {
+                // A @Params contract (ADR-0009): ValidatorScripts refuses its unapplied script (its address would lock
+                // funds), so the hand-off's script is compared, unapplied, with the blueprint's.
+                assertThrows(IllegalArgumentException.class, () -> ValidatorScripts.load(holder), c + ": unapplied");
+                hash = HexFormat.of().formatHex(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder()
+                        .cborHex(handOff.get("cborHex").asText()).build().getScriptHash());
+            } else {
+                hash = HexFormat.of().formatHex(ValidatorScripts.load(holder).getScriptHash());
+            }
+            assertEquals(v.hash(), hash, c + ": the hand-off's script is not the Aiken blueprint's");
+            assertNotEquals(HexFormat.of().formatHex(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder()
+                    .cborHex(AikenLegs.julcCborHex(c)).build().getScriptHash()), hash, c + ": the JuLC script");
             // The build record (D6), outside the description namespace.
             var rec = BuildRecord.parse(read(AikenLegs.AIKEN_CLASSES.resolve(BuildRecord.resourcePath(PKG, c))));
             assertEquals(hash, rec.scriptHash(), c);
@@ -302,12 +400,11 @@ class AikenParityTest {
             assertEquals(AikenPins.STDLIB_TREE_HASH, rec.stdlibTreeHash(), c);
             assertEquals(AikenPins.joustVersion(), rec.joustVersion(), c);
             assertEquals(AikenResources.supportTreeHash(), rec.supportTreeHash(), c);
-            // #230 review round 4 (D7): both builds are `-t compact` (the require keys kept); the traced one names its checks.
-            assertEquals("compact", rec.traceLevel(), c);
+            assertEquals("compact", rec.traceLevel(), c);   // both builds (#230 review round 4, D7)
         }
         // Description consumers scan META-INF/joust/ non-recursively (F18): the records are one level down.
         try (Stream<Path> s = Files.list(AikenLegs.AIKEN_CLASSES.resolve("META-INF/joust"))) {
-            assertEquals(CONTRACTS.size() + AikenLegs.PROBES.size(), s.filter(p -> p.toString().endsWith(".json")).count(),
+            assertEquals(CONTRACTS.size() + AikenLegs.PROBES.size() + AikenLegs.LEG_PROBES.size(), s.filter(p -> p.toString().endsWith(".json")).count(),
                     "one description per contract (and probe), no record among them");
         }
     }
@@ -318,20 +415,25 @@ class AikenParityTest {
 
     // ------------------------------------------------------------------ I4
 
+    // #245 (CI, job 156529086412): over the suite's 10-minute default on the CI runner when it ran `aiken build` once per
+    // contract. Each build now runs the compiler once (`aiken build` compiles every validator of the project; each hash is
+    // read from that one checked blueprint), and the bound is explicit: 20 minutes, which fits the runner (the aiken job
+    // allows 150). A build that does not finish in it still fails the test, as any other failure does.
+    @org.junit.jupiter.api.Timeout(value = 20, unit = java.util.concurrent.TimeUnit.MINUTES)
     @Test
     @Order(6)
     void i4_twoFreshOfflineBuildsGiveTheRecordedHashes() throws Exception {
         AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
-        var level = AikenCompiler.TraceLevel.COMPACT;
+        var level = AikenCompiler.TraceLevel.COMPACT;   // both builds (#230 review round 4, D7)
         var hashes = new ArrayList<Map<String, String>>();
         for (int i = 0; i < 2; i++) {
             Path dir = Files.createTempDirectory("joust-aiken-i4-").resolve("project");
             copyProject(AikenLegs.keptProject(), dir);
             var built = new TreeMap<String, String>();
-            for (String c : CONTRACTS) {
-                var r = AikenBuild.compile(cc, dir, module(c) + "." + module(c), PKG + "." + c + "Validator", level);
-                built.put(c, r.validator().hash());
-            }
+            // One compiler run per fresh build (it compiles every validator, with the pins and the support library checked),
+            // each contract's hash read from that blueprint.
+            var r = AikenBuild.compile(cc, dir, module(CONTRACTS.get(0)) + "." + module(CONTRACTS.get(0)), PKG + "." + CONTRACTS.get(0) + "Validator", level);
+            for (String c : CONTRACTS) built.put(c, r.blueprint().validator(module(c) + "." + module(c)).hash());
             hashes.add(built);
         }
         assertEquals(hashes.get(0), hashes.get(1), "two builds of the same project");
@@ -339,7 +441,7 @@ class AikenParityTest {
             var rec = BuildRecord.parse(read(AikenLegs.AIKEN_CLASSES.resolve(BuildRecord.resourcePath(PKG, c))));
             assertEquals(rec.scriptHash(), hashes.get(0).get(c), c + ": a fresh build of the kept project");
         }
-        // The pinned hashes (the default and the traced build) are AikenHashFixtureTest's.
+        // The pinned hashes (default and traced) are AikenHashFixtureTest's.
     }
 
     /** The kept project's sources and vendored packages, without its build output. */
@@ -367,7 +469,7 @@ class AikenParityTest {
         // run of one Branches method left Walk(0)'s benchmark out). A method that ran is not run again.
         var ran = new java.util.HashSet<String>();
         for (AikenLegs.Run r : List.copyOf(AikenLegs.RUNS)) ran.add(r.source());
-        var all = new java.util.TreeSet<>(CONTRACTS);
+        var all = new java.util.TreeSet<>(SCENARIOS);
         all.addAll(AikenLegs.PROBES);
         var missing = Scenarios.methods(all).stream().filter(m -> !ran.contains(Scenarios.source(m))).toList();
         if (!missing.isEmpty()) {
@@ -385,10 +487,19 @@ class AikenParityTest {
             total += t[0];
             report.append("  %-9s %6d  (%d accepted, %d refused, %d trace classes compared)%n".formatted(e.getKey(), t[0], t[1], t[2], t[3]));
         }
-        report.append("  total     %6d, mismatches %d; %d transactions built out of ledger order were evaluated in ledger order;"
+        report.append("  total     %6d, mismatches %d; %d contexts out of ledger order were evaluated as given;"
                 .formatted(total, AikenLegs.MISMATCHES.size(), AikenLegs.REORDERED.get())
                 + " %d refusals checked against the JVM's require key".formatted(AikenLegs.EXPECTED_CHECKED.get()));
+        // #234 r10, r11 (C180, C185): the contexts the retargeting refuses, skipped, each occurrence listed (never counted as
+        // equal), and gated below: any not on the expected list (none at M1) fails, whatever the remaining coverage.
+        var skips = AikenLegs.UNTRANSLATED.all();
+        report.append("%n[aiken parity] untranslated: %d contexts skipped (retarget refuses them)".formatted(skips.size()));
+        skips.forEach(x -> report.append("%n[aiken parity]   untranslated ".formatted() + x));
         System.out.println(report);
+        assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(skips, AikenLegs.EXPECTED_UNTRANSLATED),
+                "contexts the legs could not compare (the retargeting refuses them)");
+        // #234 r13 C194: the observer's own failures (each failed its test too): none.
+        assertEquals(List.of(), AikenLegs.OBSERVER_ERRORS, "the Aiken leg's observer failed");
         if (AikenLegs.RAW) {
             // ADR-0026 D10 rule 8 on the scenarios' arms (the four-way leg reports its own: aikenLegTest).
             var perList = new TreeMap<String, int[]>();
@@ -407,13 +518,17 @@ class AikenParityTest {
                     + " accepted by Aiken alone, " + t[3] + " refused by Aiken alone"));
             perContract.forEach((c, t) -> System.out.println("[aiken parity]   raw contract " + c + ": " + t[0] + " edits, " + t[1] + " equal"));
             AikenLegs.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken parity]   raw refuse-more: " + x));
+            System.out.println("[aiken parity] raw I8 (#245 C86): " + AikenLegs.RAW_SAME_REFUSAL.get() + " edits both refuse naming the same check, "
+                    + AikenLegs.RAW_I8_EXCEPTIONS.size() + " a D12 I8 exception");
+            AikenLegs.RAW_I8_EXCEPTIONS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   raw I8 exception: " + x));
             AikenLegs.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   RAW PROBLEM: " + x));
             for (String l : org.julclang.state.testkit.RawCoverage.REQUIRED) {
                 assertTrue(perList.containsKey(l) && perList.get(l)[0] > 0, "rule 8: no edited context for " + l);
             }
             // #234 final pass D44: the arms each contract has, from its description (not from the run), each with edits, and
-            // every required list edited under every arm kind.
-            for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
+            // every required list edited under every arm kind. Here: the contracts with scenarios in this module and its probe
+            // (the M2 contracts' and probes' edits are the toolchain's four-way leg's, checked there).
+            for (String c : java.util.stream.Stream.concat(SCENARIOS.stream(), AikenLegs.PROBES.stream()).toList()) {
                 String name = "META-INF/joust/org.julclang.state.examples.dsl." + c + ".json";
                 try (var in = getClass().getClassLoader().getResourceAsStream(name)) {
                     assertNotNull(in, "no description " + name);
@@ -429,7 +544,7 @@ class AikenParityTest {
         }
         assertEquals(List.of(), AikenLegs.MISMATCHES, "verdict mismatches between the Aiken and the JuLC validator");
         // D10's counted legs: no contract of the milestone passes without its Aiken leg having run.
-        for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
+        for (String c : java.util.stream.Stream.concat(SCENARIOS.stream(), AikenLegs.PROBES.stream()).toList()) {
             int[] t = tally.get(c);
             assertNotNull(t, c + ": no transaction ran on both legs");
             assertTrue(t[1] > 0 && t[2] > 0, c + ": accepted and refused transactions on both legs");

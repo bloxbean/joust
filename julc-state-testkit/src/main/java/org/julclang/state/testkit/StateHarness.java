@@ -192,11 +192,11 @@ public final class StateHarness<S> {
         var b = ScriptContextTestBuilder.rewarding(ownCredential()).redeemer(rd);
         b.withdrawal(ownCredential(), amount);
         b.redeemerEntry(new org.julclang.ledger.ScriptPurpose.Rewarding(ownCredential()), rd);
-        results.put("WITHDRAW", run("WITHDRAW", built(b, tx)));
+        results.put("WITHDRAW", run("WITHDRAW", built(fill(b, tx))));
         if (tx.outputClaims != null || tx.depositClaims != null) {
             var v = ScriptContextTestBuilder.rewarding(outputVerifierCredential()).redeemer(outputClaimsData(tx));
             v.withdrawal(ownCredential(), amount);
-            results.put("OUTPUT VERIFIER", ValidatorTest.evaluate(outputVerifier, built(v, tx)));
+            results.put("OUTPUT VERIFIER", ValidatorTest.evaluate(outputVerifier, built(fill(v, tx))));
         }
         return new Verdict(results);
     }
@@ -209,7 +209,7 @@ public final class StateHarness<S> {
     public PlutusData certifyContext(TxModel tx, org.julclang.ledger.TxCert cert) {
         var b = ScriptContextTestBuilder.certifying(BigInteger.ZERO, cert).redeemer(PlutusData.integer(0));
         b.certificate(cert);
-        return built(b, tx);
+        return built(fill(b, tx));
     }
 
     /** Evaluates the contract's script on a script context given as data (ADR-0018 M3c: a context no ledger type can build). */
@@ -234,7 +234,7 @@ public final class StateHarness<S> {
     public Verdict evaluateVotes(TxModel tx, org.julclang.ledger.Voter voter,
                                  java.util.Map<org.julclang.ledger.Voter, java.util.Map<org.julclang.ledger.GovernanceActionId, org.julclang.ledger.Vote>> votes) {
         var b = ScriptContextTestBuilder.voting(voter).redeemer(PlutusData.integer(0));
-        PlutusData ctx = built(b, tx);
+        PlutusData ctx = built(fill(b, tx));
         // The builder has no votes: put them in TxInfo field 12 (votes: Map Voter (Map GovernanceActionId Vote)).
         var outer = new ArrayList<PlutusData.Pair>();
         votes.forEach((who, vs) -> {
@@ -257,7 +257,7 @@ public final class StateHarness<S> {
     public Verdict evaluatePropose(TxModel tx, org.julclang.ledger.ProposalProcedure procedure) {
         var b = ScriptContextTestBuilder.proposing(BigInteger.ZERO, procedure).redeemer(PlutusData.integer(0));
         var results = new LinkedHashMap<String, EvalResult>();
-        results.put("PROPOSE", run("PROPOSE", built(b, tx)));
+        results.put("PROPOSE", run("PROPOSE", built(fill(b, tx))));
         return new Verdict(results);
     }
 
@@ -444,6 +444,30 @@ public final class StateHarness<S> {
         return this;
     }
 
+    private boolean unsentNegativeSends = false;
+
+    /**
+     * Off by default, and nothing but a mutation or parity test should turn it on (ADR-0026 D10 rule 3, #234 V208: the send
+     * groups). The sends' twin of {@link #unpaidNegativePayouts}: on, a send whose value holds a negative quantity gets no
+     * output (the continuing output keeps what it would have sent), so a would-be transaction of a mutant whose
+     * {@code #send} checks are gone is no longer refused by the harness's rule on negative quantities, and the validators
+     * decide it (the settle's {@code method_value} refuses a non-positive quantity). The harness does not model balance: for a
+     * native asset the continuing output then keeps more than the input held, so the transaction is a mutation vector, not
+     * one a ledger would necessarily accept (#245 V503). Off (the default), every send gets
+     * its output and {@link #evaluate} refuses a negative one as the ledger does ({@link #ledgerProblem}).
+     */
+    public StateHarness<S> unsentNegativeSends(boolean on) {
+        this.unsentNegativeSends = on;
+        return this;
+    }
+
+    private static boolean negative(Value v) {
+        for (var p : org.julclang.state.api.Assets.read(v).values()) {
+            for (BigInteger q : p.values()) if (q.signum() < 0) return true;
+        }
+        return false;
+    }
+
     private TransitionCoverage coverage;
 
     /** Record subsequent evaluations against this validator's declared transitions. */
@@ -472,35 +496,115 @@ public final class StateHarness<S> {
         return this;
     }
 
-    private boolean ledgerOrder;
-
     /**
-     * #253 C187: build every script context in ledger order (each value's policies and names ascending), where it is built:
-     * TxModel's values keep insertion order, an artefact of the harness, not of a vector. Off by default (the contexts as
-     * built before); ADR-0026 M3c's Aiken runs turn it on so that no observer reorders an observed context.
+     * #253 C187: build every script context in ledger order (each value's policies and names ascending), where it is built.
+     * Since #234 r12 C187 (merged from m1d through m2d) every context the harness builds is in ledger order
+     * ({@link #built(ScriptContextTestBuilder)}), so this is always the case; M3c's Aiken runs still call it, as their
+     * pairing test requires, to say so where the leg attaches.
      */
     public StateHarness<S> buildInLedgerOrder() {
-        ledgerOrder = true;
         return this;
     }
 
-    private PlutusData built(ScriptContextTestBuilder b, TxModel tx) {
-        PlutusData ctx = fill(b, tx).buildPlutusData();
-        return ledgerOrder ? ScriptContexts.ledgerOrdered(ctx) : ctx;
+    private EvalResult run(String key, PlutusData scriptContext) {
+        return run(key, scriptContext, null);
     }
 
-    private EvalResult run(String key, PlutusData scriptContext) {
+    /**
+     * Evaluates this harness's validator on {@code scriptContext}. #234 r16 C202, r17 C206: every evaluation has an id (this
+     * JVM's), told to the observer while it observes, and added to {@code ids} (the verdict this result makes up; null: none)
+     * before the observer runs. The ids travel with the results, never through thread state: an observer's own (nested)
+     * evaluations, on this or another harness, never join the enclosing verdict's.
+     */
+    private EvalResult run(String key, PlutusData scriptContext, List<Long> ids) {
         EvalResult r = ValidatorTest.evaluate(program, scriptContext);
-        if (observer != null) observer.observe(key, scriptContext, r);
+        long id = OBSERVATIONS.incrementAndGet();
+        if (ids != null) ids.add(id);
+        if (observer != null) {
+            Long before = OBSERVING.get();
+            OBSERVING.set(id);
+            try {
+                observer.observe(key, scriptContext, r);
+            } finally {
+                if (before == null) OBSERVING.remove();
+                else OBSERVING.set(before);
+            }
+        }
         return r;
     }
 
+    private static final java.util.concurrent.atomic.AtomicLong OBSERVATIONS = new java.util.concurrent.atomic.AtomicLong();
+    private static final ThreadLocal<Long> OBSERVING = new ThreadLocal<>();
+
+    /** The id of the evaluation being observed on this thread (inside an {@link EvaluationObserver}), or 0 outside one. */
+    public static long observation() {
+        Long id = OBSERVING.get();
+        return id == null ? 0 : id;
+    }
+
+    /** A verdict and the ids of exactly the evaluations of this harness's validator whose results make it up (#234 r17 C206). */
+    record Judged(Verdict verdict, long[] ids) {}
+
+    /**
+     * #234 r16 C202, r17 C207: the failure of a verdict assertion ({@link #assertAccepted}, {@link #assertRejected},
+     * {@link Attacks#assertAllRejected}), created only there ({@link #verdictFailure}), carrying the ids of the evaluations
+     * whose results the assertion judged. A second backend's mutation run explains a scenario's failure by a recorded verdict
+     * difference only when the failure is exactly an instance issued during that test ({@link #issued}), unwrapped, naming
+     * an evaluation whose verdicts differed. Provenance against honest mistakes (a saved assertion rethrown by a later test, a
+     * copy): test code is trusted, so a deliberately forged or replayed marker is out of scope.
+     */
+    public static final class VerdictAssertion extends org.opentest4j.AssertionFailedError {
+        private final long[] observations;
+
+        /**
+         * The instances issued on this thread since its current test started ({@link #startTest}); null: no run tracks them.
+         * Per thread: a mutation run executes mutants' scenarios on parallel threads, each test (and its listener's events)
+         * on one thread, so one run's test boundary never forgets another's instances.
+         */
+        private static final ThreadLocal<java.util.Set<VerdictAssertion>> issuedInTest = new ThreadLocal<>();
+
+        private VerdictAssertion(String message, long[] observations) {
+            super(message);
+            this.observations = observations.clone();
+        }
+
+        /** The ids of the evaluations whose verdicts the assertion judged. */
+        public long[] observations() {
+            return observations.clone();
+        }
+
+        /** A test boundary of a run that attributes failures (on the test's thread): forgets every instance issued before it. */
+        public static void startTest() {
+            issuedInTest.set(java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
+        }
+
+        /** Whether {@code x} is exactly an instance a verdict check issued on this thread since its last {@link #startTest} (by identity). */
+        public static boolean issued(Throwable x) {
+            var s = issuedInTest.get();
+            return x instanceof VerdictAssertion && s != null && s.contains(x);
+        }
+    }
+
+    /** Creates (and registers for the running test) a verdict check's failure (#234 r17 C207); only verdict checks call it. */
+    static VerdictAssertion verdictFailure(String message, long[] judged) {
+        var a = new VerdictAssertion(message, judged);
+        var s = VerdictAssertion.issuedInTest.get();
+        if (s != null) s.add(a);
+        return a;
+    }
+
     public Verdict evaluate(TxModel tx) {
+        return judge(tx).verdict();
+    }
+
+    /** {@link #evaluate}, with the ids of the evaluations whose results make up the verdict (#234 r17 C206). */
+    Judged judge(TxModel tx) {
         var results = new LinkedHashMap<String, EvalResult>();
+        var ids = new ArrayList<Long>();
         String ledger = ledgerRules ? ledgerProblem(tx) : null;
         if (ledger != null) {
             results.put("LEDGER", new EvalResult.Failure("the ledger refuses this transaction: " + ledger, new org.julclang.vm.ExBudget(0, 0), List.of()));
-            return new Verdict(results);
+            return new Judged(new Verdict(results), new long[0]);
         }
         var spending = coverage == null ? null : new ArrayList<PlutusData>();
         for (var e : tx.spendRedeemers.entrySet()) {
@@ -514,19 +618,19 @@ public final class StateHarness<S> {
             }
             PlutusData datum = in.resolved().datum() instanceof OutputDatum.OutputDatumInline d ? d.datum() : null;
             var b = ScriptContextTestBuilder.spending(e.getKey(), datum).redeemer(e.getValue());
-            results.put(Verdict.spendKey(e.getKey()), run(Verdict.spendKey(e.getKey()), built(b, tx)));
+            results.put(Verdict.spendKey(e.getKey()), run(Verdict.spendKey(e.getKey()), built(fill(b, tx)), ids));
         }
         if (tx.mintRedeemer != null) {
             var b = ScriptContextTestBuilder.minting(new PolicyId(policy)).redeemer(tx.mintRedeemer);
-            results.put("MINT", run("MINT", built(b, tx)));
+            results.put("MINT", run("MINT", built(fill(b, tx)), ids));
         }
         if (tx.mapClaims != null) {
             var b = ScriptContextTestBuilder.rewarding(verifierCredential()).redeemer(claimsData(tx));
-            results.put("MAP VERIFIER", ValidatorTest.evaluate(verifier, built(b, tx)));
+            results.put("MAP VERIFIER", ValidatorTest.evaluate(verifier, built(fill(b, tx))));
         }
         if (tx.outputClaims != null || tx.depositClaims != null) {
             var b = ScriptContextTestBuilder.rewarding(outputVerifierCredential()).redeemer(outputClaimsData(tx));
-            results.put("OUTPUT VERIFIER", ValidatorTest.evaluate(outputVerifier, built(b, tx)));
+            results.put("OUTPUT VERIFIER", ValidatorTest.evaluate(outputVerifier, built(fill(b, tx))));
         }
         var verdict = new Verdict(results);
         if (spending != null) {
@@ -534,18 +638,20 @@ public final class StateHarness<S> {
             for (var redeemer : spending) coverage.observe("spend", redeemer, accepted);
             if (tx.mintRedeemer != null) coverage.observe("mint", tx.mintRedeemer, accepted);
         }
-        return verdict;
+        return new Judged(verdict, ids.stream().mapToLong(Long::longValue).toArray());
     }
 
     public Verdict assertAccepted(TxModel tx) {
-        Verdict v = evaluate(tx);
-        if (!v.accepted()) fail("expected the transaction to be accepted:\n" + v);
+        Judged j = judge(tx);
+        Verdict v = j.verdict();
+        if (!v.accepted()) throw verdictFailure("expected the transaction to be accepted:\n" + v, j.ids());
         return v;
     }
 
     public void assertRejected(TxModel tx, String what) {
-        Verdict v = evaluate(tx);
-        if (v.accepted()) fail("expected rejection (" + what + ") but every script accepted:\n" + v);
+        Judged j = judge(tx);
+        Verdict v = j.verdict();
+        if (v.accepted()) throw verdictFailure("expected rejection (" + what + ") but every script accepted:\n" + v, j.ids());
     }
 
     private Credential verifierCredential() {
@@ -573,6 +679,16 @@ public final class StateHarness<S> {
             for (int i = tx.depositClaims.size() - 1; i >= 0; i--) deps = deps.prepend(tx.depositClaims.get(i));
         }
         return data(new org.julclang.state.api.OutputClaims(list, deps));
+    }
+
+    /**
+     * The script context of a transaction the harness builds, as the ledger holds it (#234 r12 C187): every value in ledger
+     * order ({@link ScriptContexts#ledgerOrdered}), applied here, where the transaction is built, so a validator and an
+     * {@link EvaluationObserver} see the same ordinary context. A context a test supplies as data ({@link #evaluateContext},
+     * a malformed vector) is evaluated as given, never repaired.
+     */
+    static PlutusData built(ScriptContextTestBuilder b) {
+        return ScriptContexts.ledgerOrdered(b.buildPlutusData());
     }
 
     private ScriptContextTestBuilder fill(ScriptContextTestBuilder b, TxModel tx) {
@@ -840,6 +956,7 @@ public final class StateHarness<S> {
         if (!t.sends().isEmpty()) {
             tx.outputClaims = new ArrayList<>();
             for (var snd : t.sends()) {
+                if (unsentNegativeSends && negative(snd.value())) continue;   // opt-in only: see unsentNegativeSends(boolean)
                 tx.outputs.add(new TxOut(snd.to(), snd.value(), snd.datum(), Optional.empty()));
                 tx.sendOutputs.add(tx.outputs.size() - 1);
                 tx.outputClaims.add(new org.julclang.state.api.OutputClaim(BigInteger.valueOf(tx.outputs.size() - 1), h.ref()));

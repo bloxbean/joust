@@ -154,6 +154,29 @@ class AikenToolchainParityTest {
                     + c.packageName().replace('.', '/') + "/" + c.validatorName() + ".plutus.json"))));
             System.out.println("[" + label + "] " + c.name() + ": " + c.scriptSizeBytes() + " bytes, " + c.scriptHash());
         }
+        // #254 C140: the transition programs (the runtime runs them, D2/D3) are the JuLC build's of the same files, program
+        // for program, and no contract has an empty map; phase one warned about none.
+        var julcFiles = new LinkedHashMap<String, String>();
+        files.forEach((path, text) -> {
+            if (!path.endsWith(".abi.json")) julcFiles.put(path, text);
+        });
+        Toolchain.Result julc = Toolchain.build(julcFiles, traces ? Map.of("joust.traces", "true") : Map.of());
+        assertTrue(julc.ok(), julc.diagnostics().toString());
+        if (built.result().diagnostics().stream().anyMatch(d -> d.message().contains("not compiled"))) {
+            problems.add("phase one did not compile a transition program: " + built.result().diagnostics());
+        }
+        for (Toolchain.Contract c : attached.result().contracts()) {
+            Toolchain.Contract j = julc.contracts().stream().filter(x -> x.name().equals(c.name())).findFirst().orElse(null);
+            if (j == null) {
+                problems.add(c.name() + ": not in the JuLC build");
+                continue;
+            }
+            if (c.transitions() == null || c.transitions().isEmpty()) problems.add(c.name() + ": no transition programs");
+            if (!j.transitions().equals(c.transitions())) {
+                problems.add(c.name() + ": the transition programs differ from the JuLC build's (" + j.transitions().keySet() + " vs "
+                        + (c.transitions() == null ? null : c.transitions().keySet()) + ")");
+            }
+        }
         assertEquals(List.of(), problems);
         System.out.println("[" + label + "] " + attached.result().contracts().size() + " contracts (trace level " + levels.first() + "): "
                 + attached.resources().size() + " hand-off files and build records, and " + attached.sources().size()
@@ -166,9 +189,20 @@ class AikenToolchainParityTest {
      * description. Empty when it does.
      */
     static List<String> manifestProblems(Toolchain.Contract c) {
+        return manifestProblems(c, false);
+    }
+
+    /**
+     * As above; {@code transitionsOff}: the build ran with {@code joust.transitions=false}, the only build without
+     * transition programs (#242 r8 V412: otherwise an empty map is a problem, never a contract without a manifest).
+     */
+    static List<String> manifestProblems(Toolchain.Contract c, boolean transitionsOff) {
         String fq = c.packageName() + "." + c.name();
         var problems = new ArrayList<String>();
-        if (c.transitions() == null || c.transitions().isEmpty()) return problems;   // no transition programs, no manifest
+        if (c.transitions() == null || c.transitions().isEmpty()) {
+            if (!transitionsOff) problems.add(fq + ": no transition programs (the build did not set joust.transitions=false)");
+            return problems;
+        }
         String m = c.manifestJson();
         if (m == null || m.isBlank()) {
             problems.add(fq + ": no program manifest");

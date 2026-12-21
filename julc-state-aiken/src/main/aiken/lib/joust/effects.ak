@@ -910,3 +910,26 @@ test seq_bool_keeps_a_failing_value_evaluated() fail {
   expect seq_bool(must_int(builtin.b_data(#"01")) == 0)
   True
 }
+
+// ADR-0026 D10 rule 4 boundary vectors for is_tag. Its guards decide only a datum no send carries (a send's datum is
+// NoDatum or InlineDatum by construction: funds.no_datum, funds.inline), so in send_matches a datum where they decide
+// never equals the send's: shape is False there, and send_matches answers False whether is_tag fails or not (the
+// LEDGER exemptions). Here they are decided alone: a hash that is not bytes, and a constructor no ledger writes.
+test is_tag_reads_the_three_ledger_datums() {
+  let r = builtin.constr_data(0, [builtin.b_data(#"00"), builtin.i_data(0)])
+  and {
+    is_tag(builtin.constr_data(2, [r]), r),
+    is_tag(builtin.constr_data(2, [builtin.constr_data(0, [r])]), r),
+    !is_tag(builtin.constr_data(2, [builtin.i_data(1)]), r),
+    !is_tag(builtin.constr_data(0, []), r),
+    !is_tag(builtin.constr_data(1, [builtin.b_data(#"00")]), r),
+  }
+}
+
+test is_tag_fails_on_another_datum_constructor() fail {
+  is_tag(builtin.constr_data(3, [builtin.b_data(#"00")]), builtin.i_data(0)) || True
+}
+
+test is_tag_fails_on_a_datum_hash_that_is_not_bytes() fail {
+  is_tag(builtin.constr_data(1, [builtin.i_data(0)]), builtin.i_data(0)) || True
+}

@@ -116,7 +116,7 @@ class AikenLegM3FourWayTest {
                     + AikenLeg.MISMATCHES.stream().filter(m -> m.startsWith(c + " ")).count());
         });
         // #253 C136: every context the leg skipped, each with its test, position, purpose and reason.
-        AikenLeg.LEG_UNTRANSLATED.forEach((c, l) -> {
+        AikenLeg.M3_UNTRANSLATED.forEach((c, l) -> {
             System.out.println("[aiken leg m3]   " + c + ": " + l.size() + " contexts the leg cannot translate (compared by the native pass only):");
             synchronized (l) {
                 l.forEach(x -> System.out.println("[aiken leg m3]     UNTRANSLATED " + c + " " + x));
@@ -127,7 +127,7 @@ class AikenLegM3FourWayTest {
         AikenLeg.BROKEN.forEach(b -> System.out.println("[aiken leg m3]   BROKEN " + b));
         System.out.println("[aiken leg m3] observations: " + observed);
         // #253 C180: the skipped contexts are exactly the pinned ones (a lost comparison fails even with coverage left).
-        assertEquals(List.of(), AikenLeg.untranslatedProblems(AikenLeg.LEG_UNTRANSLATED, AikenLeg.EXPECTED_UNTRANSLATED),
+        assertEquals(List.of(), AikenLeg.untranslatedProblems(AikenLeg.M3_UNTRANSLATED, AikenLeg.M3_EXPECTED_UNTRANSLATED),
                 "the contexts the M3 leg skipped, against the pinned list");
         // #253 C133, C139: the governors the leg renames approvals for are the contracts' declared ones, each for its call:
         // Steward's params.gov for its withdraw (take) and publish (anything) handlers, Keys' Seat guard for Write only.

@@ -5,6 +5,7 @@ import org.julclang.core.PlutusData;
 import org.julclang.core.Program;
 import org.julclang.core.flat.UplcFlatDecoder;
 import org.julclang.state.runtime.ContractSpec;
+import org.julclang.state.runtime.ScriptPairing;
 import org.julclang.state.runtime.StateContractHandle;
 import org.julclang.state.testkit.RawContexts;
 import org.julclang.state.testkit.ScriptContexts;
@@ -45,6 +46,22 @@ final class AikenLeg {
 
     /** The M1 contracts examples:dsl-aiken builds. */
     static final Set<String> M1 = Set.of("Counter2", "Pledges", "Vectors", "Vault", "Escrow", "Oracle", "Guards", "Branches");
+    /** The M2 contracts examples:dsl-aiken builds (ADR-0026 §8; Shop is M4's, TwinReader M3's; Inbox and Treasury use only M2 features). */
+    static final Set<String> M2 = Set.of("Crowdfund", "StdBytes", "Coins", "Wards", "Dex", "Pot", "Council", "Ratio", "Stash",
+            "StashReader", "Tips", "Tipper", "Stall", "Kiosk", "Inbox", "Treasury");
+    /**
+     * TEST ONLY (#245): examples:dsl-aiken's M2 probes (its src/probe/jsc, JuLC build in its probe source set), whose
+     * scenarios are {@link AikenProbeFourWayTest}. Never examples, never in the size table.
+     */
+    static final Set<String> PROBES = Set.of("Settle", "Booth", "Addrs");
+    /** Every contract with an Aiken leg. */
+    static final Set<String> BUILT = union(union(M1, M2), PROBES);
+
+    private static Set<String> union(Set<String> a, Set<String> b) {
+        var u = new java.util.HashSet<>(a);
+        u.addAll(b);
+        return Set.copyOf(u);
+    }
     static final String CLASSES = System.getProperty("joust.aiken.leg.classes");
     /** ADR-0026 M3c: the M3 contracts (ADR-0026 §8) examples:dsl-aiken-m3 builds, and its classes ({@code aikenLegM3Test}). */
     static final Set<String> M3 = Set.of("Bank", "Market", "Twin", "Jar", "Pool", "Registry", "Ferry", "Vouch", "Keys", "Members",
@@ -67,25 +84,332 @@ final class AikenLeg {
 
     /** Per contract: evaluations, Aiken accepted, Aiken refused. */
     static final Map<String, int[]> TALLY = new ConcurrentHashMap<>();
-    static final List<String> MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
+    /**
+     * The contexts {@link ScriptContexts} refuses to translate (#234 r10, after #253 C132): the leg skips them (never counted
+     * as equal), records every occurrence with its test, call, run and reason (#234 r11 C185), and the summary gates them
+     * against {@link #EXPECTED_UNTRANSLATED} (C180).
+     */
+    static final org.julclang.state.testkit.Untranslated LEG_UNTRANSLATED = new org.julclang.state.testkit.Untranslated();
+    /**
+     * #242 r10 C167: where this thread's skips go instead of {@link #LEG_UNTRANSLATED} (a five-way plan's run, which gates
+     * its own skips before it ends, so a saved case replayed alone is gated too).
+     */
+    static final ThreadLocal<org.julclang.state.testkit.Untranslated> CAPTURE = new ThreadLocal<>();
+    /** A regression's edit of the observed contexts (FiveWayRegressionTest makes one malformed); none otherwise. */
+    static final ThreadLocal<java.util.function.UnaryOperator<PlutusData>> TAMPER = new ThreadLocal<>();
+    /** The untranslated contexts expected ({@link org.julclang.state.testkit.Untranslated.Skip#stable}): none at M1. */
+    static final List<String> EXPECTED_UNTRANSLATED = List.of();
+    /** The leg's evaluations, numbered (the run identity of a skipped context). */
+    static final java.util.concurrent.atomic.AtomicLong RUN = new java.util.concurrent.atomic.AtomicLong();
 
-    private record Script(Program program, byte[] policy) {}
+    /** The test method evaluating now ({@code Class#method}), from the stack: the innermost frame of a @Test method. */
+    static String testName() {
+        return StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).walk(frames -> frames
+                .filter(fr -> {
+                    for (var m : fr.getDeclaringClass().getDeclaredMethods()) {
+                        if (m.getName().equals(fr.getMethodName()) && m.isAnnotationPresent(org.junit.jupiter.api.Test.class)) return true;
+                    }
+                    return false;
+                })
+                .map(fr -> fr.getDeclaringClass().getSimpleName() + "#" + fr.getMethodName())
+                .findFirst().orElse("?"));
+    }
 
     /**
-     * ADR-0026 D10 rule 8 (r6, the raw-context differential; on unless {@code -Djoust.aiken.leg.raw=false}): each arm's first
-     * context both validators accept is edited ({@link RawContexts}: malformed elements before and after the match in every
-     * list and map a helper reads, constructor tags out of range, value keys reordered and repeated) and both evaluate every
-     * edit. The Aiken validator must never accept what the JuLC one refuses; otherwise the verdicts must be equal, but in
-     * D12's refuse-more classes.
+     * Whether both validators are traced (-Pjoust.traces: examples/dsl's JuLC builds and examples:dsl-aiken's Aiken
+     * builds): a refusal then names its check or require key on both sides, the same one (ADR-0026 I8), as
+     * examples:dsl-aiken's AikenLegs compares for the scenarios. Both untraced is a refusal no check names on either side.
+     */
+    static final boolean TRACES = Boolean.getBoolean("joust.aiken.leg.traces");
+
+    /** The call FourWay is evaluating ({@code Contract.method}), for the budgets (null: an attack or a fixture). */
+    static final ThreadLocal<String> CALL = new ThreadLocal<>();
+    /**
+     * ADR-0026 D7 for the M2 contracts: per call, its first evaluation both validators accept (each script's own spend or
+     * mint, on the same context): {JuLC CPU, Aiken CPU, JuLC mem, Aiken mem}.
+     */
+    static final Map<String, long[]> BUDGETS = new ConcurrentHashMap<>();
+    /** Per contract: {JuLC bytes, Aiken bytes} as deployed (params applied, the first params a test uses). */
+    static final Map<String, long[]> SIZES = new ConcurrentHashMap<>();
+    /** Refusals compared by trace class (both traced, the same class), per contract. */
+    static final Map<String, int[]> TRACED = new ConcurrentHashMap<>();
+    static final List<String> MISMATCHES = java.util.Collections.synchronizedList(new ArrayList<>());
+
+    record Script(Program program, byte[] policy, String cborHex) {}
+
+    /**
+     * A mutation run (examples:dsl-aiken's AikenMutationTest, through {@link AikenLegMutants}): the mutated scripts by
+     * contract, and where the run's evaluations go. Per thread, read at each evaluation (the four-way classes share their
+     * legs across tests). The verdicts of a mutation run are its own: they never reach the tally or the mismatches, and a
+     * disagreement does not throw.
+     */
+    /**
+     * A mutant on the leg: its scripts, what it saw, and (a transition require's mutant) the refusals the interpreter
+     * skips when FourWay builds a refused call's would-be transaction (the interpreter's test-only skip hook, InterpreterSkip; null: the first alone).
+     */
+    record Mutant(Map<String, String> scripts, List<String> mismatches, Map<String, int[]> evaluated, Map<String, Script> built,
+                  java.util.function.Predicate<String> skip, List<String> traces, Set<String> rawDone, Map<String, String> allBut,
+                  Map<String, String> confirmed, Set<String> sameKeys, List<Runnable> rawPending,
+                  org.julclang.state.testkit.Untranslated untranslated, List<String> translationErrors, List<String> observerErrors,
+                  java.util.concurrent.atomic.AtomicLong started, java.util.concurrent.atomic.AtomicLong completed, Set<Long> disagreements) {
+        Mutant(Map<String, String> scripts) {
+            this(scripts, null);
+        }
+
+        Mutant(Map<String, String> scripts, java.util.function.Predicate<String> skip) {
+            this(scripts, skip, Map.of());
+        }
+
+        /**
+         * {@code allBut}, for a group mutant (ADR-0026 D10 rule 3, r6): each member's "all but this member" script (CBOR hex),
+         * the group's other members removed and this one kept. A member is confirmed ({@code confirmed}: member -> the
+         * vector) on a context the group accepts and the JuLC validator refuses, and that script refuses.
+         * {@code sameKeys}: the trace classes with which this mutant and the JuLC validator both refused a context (traced
+         * runs; REDECODE's vector).
+         */
+        Mutant(Map<String, String> scripts, java.util.function.Predicate<String> skip, Map<String, String> allBut) {
+            this(scripts, java.util.Collections.synchronizedList(new ArrayList<>()), new ConcurrentHashMap<>(), new ConcurrentHashMap<>(), skip,
+                    java.util.Collections.synchronizedList(new ArrayList<>()), ConcurrentHashMap.newKeySet(), allBut, new ConcurrentHashMap<>(),
+                    ConcurrentHashMap.newKeySet(), java.util.Collections.synchronizedList(new ArrayList<>()),
+                    new org.julclang.state.testkit.Untranslated(), java.util.Collections.synchronizedList(new ArrayList<>()),
+                    java.util.Collections.synchronizedList(new ArrayList<>()), new java.util.concurrent.atomic.AtomicLong(),
+                    new java.util.concurrent.atomic.AtomicLong(), ConcurrentHashMap.newKeySet());
+        }
+
+        /**
+         * Whether every observation this run started (each evaluation the observer processed for it, each of rule 8's
+         * deferred edit sets) completed (#234 r15 C196-C198, on M2): counted completed by its very last statement, so one
+         * that failed, however, leaves started above completed, which breaks the run whatever is or is not recorded.
+         */
+        boolean complete() {
+            return started.get() == completed.get();
+        }
+
+        /**
+         * Whether this run is broken for want of a comparison (#234 r11 C185, C186, r12 C192, r13 C194): a context the
+         * retargeting refused, a failed translation or a failure of the observer itself. Never a kill, and none of its
+         * confirmations or same-key vectors counts as evidence.
+         */
+        boolean uncompared() {
+            return !complete() || untranslated.size() > 0 || !translationErrors.isEmpty() || !observerErrors.isEmpty();
+        }
+
+        /**
+         * Rule 8's edits for this mutant (one per arm, recorded during the run): evaluated after it only when the run's own
+         * vectors did not decide it (no verdict difference, or a group with an unconfirmed member), as they cost an
+         * evaluation per edit.
+         */
+        void runRaw() {
+            List<Runnable> pending;
+            synchronized (rawPending) {
+                pending = List.copyOf(rawPending);
+                rawPending.clear();
+            }
+            for (Runnable r : pending) {
+                started.incrementAndGet();
+                try {
+                    r.run();
+                    completed.incrementAndGet();   // the very last statement: the edits were all processed
+                } catch (Throwable e) {
+                    failed(observerErrors, e, () -> "rule 8's edits");   // #234 r13 C194, r14, r15: broken, never a kill
+                }
+            }
+        }
+    }
+
+    /** The description of an observer failure that could not be described (its rendering failed too). */
+    static final String UNDESCRIBED = "an observer failure that could not be described";
+
+    /**
+     * Records a failed observation's description in {@code errors}, best-effort (#234 r15 C196, on M2): the run is already
+     * broken (its observation never completed). Neither the throwable's toString nor anything else is rendered unguarded:
+     * any failure while describing or recording leaves {@link #UNDESCRIBED}. A VirtualMachineError other than a stack
+     * overflow is then rethrown, the original one.
+     */
+    static void failed(List<String> errors, Throwable e, java.util.function.Supplier<String> where) {
+        Throwable fatal = e instanceof VirtualMachineError && !(e instanceof StackOverflowError) ? e : null;
+        String x = UNDESCRIBED;
+        try {
+            x = where.get() + ": " + e.getClass().getName() + ": " + e.getMessage();
+        } catch (Throwable f) {
+            if (fatal == null && f instanceof VirtualMachineError && !(f instanceof StackOverflowError)) fatal = f;
+        }
+        try {
+            errors.add(x);
+        } catch (Throwable f) {
+            if (fatal == null && f instanceof VirtualMachineError && !(f instanceof StackOverflowError)) fatal = f;
+        }
+        if (fatal instanceof VirtualMachineError vm) throw vm;
+    }
+
+    /** Whether every quantity of every input's and output's value in {@code context} is non-negative (as the ledger requires). */
+    static boolean ledgerQuantities(PlutusData context) {
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
+        var outs = new ArrayList<PlutusData>();
+        for (PlutusData in : ((PlutusData.ListData) info.fields().get(0)).items()) outs.add(((PlutusData.ConstrData) in).fields().get(1));
+        outs.addAll(((PlutusData.ListData) info.fields().get(2)).items());
+        for (PlutusData o : outs) {
+            var value = (PlutusData.MapData) ((PlutusData.ConstrData) o).fields().get(1);
+            for (var policy : value.entries()) {
+                for (var q : ((PlutusData.MapData) policy.value()).entries()) {
+                    if (((PlutusData.IntData) q.value()).value().signum() < 0) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Group confirmation (rule 3): each unconfirmed member's "all but" script evaluated on a group kill vector. */
+    /**
+     * The cache key of a member's "all but" script (#245 r2 C102): the member and the exact encoding of the params applied
+     * to it (their Plutus data's CBOR), never a Java hash, which equal hashes of different params would share.
+     */
+    static String allButKey(String member, Object params) {
+        return "allBut " + member + "@" + (params == null ? "" : HexFormat.of().formatHex(
+                org.julclang.core.cbor.PlutusDataCborEncoder.encode(StateHarness.data(params))));
+    }
+
+    private static void confirm(Mutant mutant, ContractSpec<?> spec, Object params, java.util.function.Function<byte[], PlutusData> context,
+                                String vector) {
+        for (var e : mutant.allBut().entrySet()) {
+            if (mutant.confirmed().containsKey(e.getKey())) continue;
+            Script s = mutant.built().computeIfAbsent(allButKey(e.getKey(), params), k -> build(spec, params, e.getValue()));
+            PlutusData c;
+            try {
+                c = context.apply(s.policy());
+            } catch (IllegalArgumentException untranslatable) {
+                // #234 r11 C186 (carried to M2): a context the "all but" script cannot be given breaks the run (AikenLegMutants
+                // reads translationErrors); it is never an exception a test failure could carry into a kill.
+                mutant.translationErrors().add(vector + " (all-but " + e.getKey() + "): " + untranslatable.getMessage());
+                continue;
+            }
+            if (!ValidatorTest.evaluate(s.program(), c).isSuccess()) mutant.confirmed().putIfAbsent(e.getKey(), vector);
+        }
+    }
+
+    static final ThreadLocal<Mutant> MUTANT = new ThreadLocal<>();
+
+    /**
+     * ADR-0026 D10 rule 8, the raw-context differential (on unless {@code -Djoust.aiken.leg.raw=false}): each arm's first
+     * context both validators accept (per contract, purpose and redeemer constructor) is edited by {@link RawContexts},
+     * and both validators evaluate every edit. The Aiken validator must never accept what the JuLC one refuses, and
+     * outside D12's refuse-more classes ({@link #refuseMoreClass}) the verdicts must be equal. A mutation run evaluates
+     * the same edits for the mutated contract: a verdict difference on an edit the unmutated scripts agree on kills.
      */
     static final boolean RAW = !"false".equals(System.getProperty("joust.aiken.leg.raw", "true"));
+    /**
+     * Set by {@link FourWay} around a call the JVM refused with a require's key: each refusing Aiken evaluation's check (its
+     * last trace's class), so the call's key is checked on the Aiken validator too (I8, both builds; #245 C85).
+     */
+    static final ThreadLocal<List<String>> REFUSALS = new ThreadLocal<>();
+    /**
+     * ADR-0026 r23 (#245 C83): a named vector of a four-way test, set around its call. A mutation run records, for the
+     * mutant, {@code (untraced) <name>} when the mutant and the unmutated validator both refuse it untraced: the evidence
+     * D10 requires for a REDECODE check that cannot raise its key.
+     */
+    static final ThreadLocal<String> VECTOR = new ThreadLocal<>();
+
+    /**
+     * #245 C81: a counterfactual own script hash, set around a four-way call. Both validators (JuLC and Aiken, mutated or
+     * not) evaluate the call's contexts with this contract's own hash renamed to it, as {@link ScriptContexts} retargets a
+     * context to a build's hash; a validator reads its own hash only from the context. It reaches what no ledger can hold:
+     * a params field naming the contract's own policy (a script hash inside the parameters applied to that script), so
+     * that made_all's not_self comparisons are decided by a verdict. Test-only; rule 8 and the budgets skip such contexts.
+     */
+    static final ThreadLocal<byte[]> OWN_AS = new ThreadLocal<>();
+
+    /** The JuLC validator's verdicts on the spend contexts evaluated under {@link #OWN_AS}, in order, when set. */
+    static final ThreadLocal<List<Boolean>> OWN_AS_JULC = new ThreadLocal<>();
+    /** With {@link #REFUSALS}: each refusing evaluation's full trace lists, Aiken's then JuLC's (#245 C85). */
+    static final ThreadLocal<List<List<String>>> REFUSAL_TRACES = new ThreadLocal<>();
     static final Set<String> RAW_DONE = ConcurrentHashMap.newKeySet();
-    /** Per contract and list: edits, equal verdicts, Aiken alone accepts, Aiken alone refuses. */
+    /** Per contract and list: edits, equal verdicts, Aiken alone accepts, Aiken alone refuses (a refuse-more class). */
     static final Map<String, int[]> RAW_TALLY = new ConcurrentHashMap<>();
     /** Per arm kind (purpose): edits. */
     static final Map<String, int[]> RAW_ARMS = new ConcurrentHashMap<>();
     static final List<String> RAW_PROBLEMS = java.util.Collections.synchronizedList(new ArrayList<>());
     static final List<String> RAW_REFUSE_MORE = java.util.Collections.synchronizedList(new ArrayList<>());
+    /**
+     * One raw edit's unmutated outcome, complete and immutable (#234 final pass D43): both verdicts and the JuLC refusal's
+     * key. The baseline and the mutation runs fill it by the same operation ({@link #rawBase}).
+     */
+    record RawBase(boolean julc, boolean aiken, String julcKey, List<String> julcTraces, List<String> aikenTraces) {
+        static RawBase of(EvalResult j, EvalResult a) {
+            String last = lastTrace(j);
+            return new RawBase(j.isSuccess(), a.isSuccess(), last == null ? null : traceClass(last), traces(j), traces(a));
+        }
+
+        /** The Aiken refusal's check (its last trace's class), or null. */
+        String aikenKey() {
+            return aikenTraces.isEmpty() ? null : traceClass(aikenTraces.get(aikenTraces.size() - 1));
+        }
+
+        /**
+         * Both refuse with the same ordered trace list (each trace by its first line; both untraced included): the baseline a
+         * mutant's refusal is compared with (#245 C86; r2 C96: the whole list, never the last trace alone).
+         */
+        boolean sameRefusal() {
+            return !julc && !aiken && classes(julcTraces).equals(classes(aikenTraces));
+        }
+    }
+
+    /** A result's traces (none: empty). */
+    static List<String> traces(EvalResult r) {
+        return r.traces() == null ? List.of() : List.copyOf(r.traces());
+    }
+
+    /** Raw edits both validators refuse naming the same check, and those whose difference D12 lists (#245 C86). */
+    static final java.util.concurrent.atomic.AtomicInteger RAW_SAME_REFUSAL = new java.util.concurrent.atomic.AtomicInteger();
+    static final List<String> RAW_I8_EXCEPTIONS = java.util.Collections.synchronizedList(new ArrayList<>());
+
+    /**
+     * ADR-0026 D12's I8 exceptions a raw edit can reach (#245 C86), or null: the crossed cases of classes 1 and 2, an edit
+     * of the own state's or a read state's datum on a transaction JuLC refuses later, where the Aiken validator's entry
+     * check or typed decode refuses first (untraced, or with its {@code #params:} or {@code #read:} trace).
+     */
+    static String i8Exception(RawContexts.Variant v, PlutusData context, List<String> aiken) {
+        String c = refuseMoreClass(v, context);
+        if (c == null) return null;
+        // #245 r2 C96: the exception's shape is the Aiken validator's whole trace list: untraced, or (classes 1 and 2) one
+        // single trace, its entry decode's #params: or #read: key; never such a key among others or after another trace.
+        // Class 3's crossed case (r17): the claim's typed decode refuses first, untraced.
+        if (c.startsWith("D12 class 3")) return aiken.isEmpty() ? "a crossed case of " + c : null;
+        if (aiken.size() > 1) return null;
+        if (aiken.size() == 1 && !aiken.get(0).startsWith("#params:") && !aiken.get(0).startsWith("#read:")) return null;
+        return "a crossed case of " + c;
+    }
+
+    /** A trace list as the checks it names, in order: each trace's first line ({@link #traceClass}); null is empty. */
+    static List<String> classes(List<String> traces) {
+        return traces == null ? List.of() : traces.stream().map(AikenLeg::traceClass).toList();
+    }
+
+    /** A raw edit's full identity: the arm, the edit (index and name) and the whole JuLC context it edits (D43: no hash). */
+    /** Keyed by the context's exact byte encoding ({@link org.julclang.state.testkit.DataKey}, #234 r16 C204: stack-safe by construction). */
+    record RawKey(String arm, int index, String edit, org.julclang.state.testkit.DataKey context) {}
+
+    private static final Map<RawKey, RawBase> RAW_BASELINE = new ConcurrentHashMap<>();
+    private static final Set<RawKey> RAW_RECHECKED = ConcurrentHashMap.newKeySet();
+
+    /**
+     * The unmutated outcome of a raw edit, from the cache or evaluated. The first hit of each key in a mutation run is
+     * evaluated again from cold; a difference fails the run (a warm cache must give what a cold one gives).
+     */
+    static RawBase rawBase(RawKey key, java.util.function.Supplier<EvalResult> j, java.util.function.Supplier<EvalResult> a, boolean recheck) {
+        boolean[] fresh = {false};
+        RawBase base = RAW_BASELINE.computeIfAbsent(key, k -> {
+            fresh[0] = true;
+            return RawBase.of(j.get(), a.get());
+        });
+        if (recheck && !fresh[0] && RAW_RECHECKED.add(key)) {
+            RawBase cold = RawBase.of(j.get(), a.get());
+            if (!cold.equals(base)) {
+                throw new IllegalStateException("the raw baseline cache differs from a cold evaluation: " + key.arm() + " [" + key.edit()
+                        + "]: cached " + base + ", cold " + cold);
+            }
+        }
+        return base;
+    }
     /** Rule 8's coverage per arm and arm kind, against the contracts' arm inventory (#234 final pass D44). */
     static final org.julclang.state.testkit.RawCoverage RAW_COVERAGE = new org.julclang.state.testkit.RawCoverage();
 
@@ -102,14 +426,21 @@ final class AikenLeg {
     /** The arm of a context: contract, purpose (the key's first word) and the redeemer's constructor. */
     static String arm(String contract, String key, PlutusData context) {
         PlutusData r = ((PlutusData.ConstrData) context).fields().get(1);
+        // The full tag (#234 r13 C194): a redeemer is opaque data, of any tag; tag() refuses one outside an int.
         return contract + " " + key.replaceAll(" .*", "") + " " + (r instanceof PlutusData.ConstrData c ? "#" + c.constructorTag() : "?");
     }
 
-    /** D12's refuse-more classes an edit can reach: the own state's or a read state's datum decoded at entry. */
+    /**
+     * D12's refuse-more classes that an edit of the transaction can reach (Aiken refuses, JuLC accepts), or null. Class 1
+     * and 2: a read state (a reference input's datum) or the own state (the own input's datum) decoded at entry.
+     */
     static String refuseMoreClass(RawContexts.Variant v, PlutusData context) {
+        String claim = depositClaimBy(v, context);
+        if (claim != null) return claim;
         var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag 3|field replaced by .*)$").matcher(v.name());
         if (!m.matches()) return null;
         if (m.group(1).equals("reference inputs")) return "D12 class 1/2: a read state decoded at entry";
+        // The own input's datum: the own state's typed decode (class 2). Another input's datum is no state of this script.
         var sc = (PlutusData.ConstrData) context;
         var info = (PlutusData.ConstrData) sc.fields().get(0);
         var purpose = (PlutusData.ConstrData) sc.fields().get(2);
@@ -118,10 +449,72 @@ final class AikenLeg {
         return ((PlutusData.ConstrData) in).fields().get(0).equals(purpose.fields().get(0)) ? "D12 class 2: the own state's typed decode" : null;
     }
 
-    private static void raw(String contract, String arm, Script aiken, Program julc, PlutusData julcContext, byte[] julcPolicy) {
-        PlutusData aikenContext = ScriptContexts.retarget(julcContext, julcPolicy, aiken.policy());
+    /**
+     * D12 class 3 (#245 C87's edits): a deposit claim's {@code by} (field 1) replaced inside the output registry, the
+     * Rewarding redeemer of a script whose value is {@code OutputClaims} ({@code Constr 0 [sends, deposits]}), its
+     * deposits (list 1) holding {@code DepositClaim}s ({@code Constr 0 [I output, by, value, memo]}). Or null.
+     */
+    static String nestedCategory(RawContexts.Variant v, PlutusData context) {
+        if (!v.list().equals("redeemer values")) return null;
+        var m = java.util.regex.Pattern.compile("^redeemer (\\d+) list \\[(\\d*)[^\\]]*\\]: .*$").matcher(v.name());
+        if (!m.matches()) return null;
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
+        if (!(info.fields().get(9) instanceof PlutusData.MapData rs)) return null;
+        var entry = rs.entries().get(Integer.parseInt(m.group(1)));
+        if (!(entry.value() instanceof PlutusData.ConstrData c) || !is(c, 0)) return null;
+        // Approvals: Constr 0 [[Constr 0 [B policy, B target, I action], ...]] (ScriptContexts' runtime shape).
+        if (c.fields().size() == 1 && c.fields().get(0) instanceof PlutusData.ListData l && !l.items().isEmpty()
+                && l.items().stream().allMatch(a -> a instanceof PlutusData.ConstrData x && is(x, 0) && x.fields().size() == 3
+                && x.fields().get(0) instanceof PlutusData.BytesData && x.fields().get(1) instanceof PlutusData.BytesData
+                && x.fields().get(2) instanceof PlutusData.IntData)) {
+            return "approvals";
+        }
+        // An output registry's claims: the Rewarding redeemer (a script's) OutputClaims, Constr 0 [sends, deposits].
+        if (entry.key() instanceof PlutusData.ConstrData purpose && is(purpose, 2) && purpose.fields().get(0) instanceof PlutusData.ConstrData cred
+                && is(cred, 1) && c.fields().size() == 2 && c.fields().get(0) instanceof PlutusData.ListData
+                && c.fields().get(1) instanceof PlutusData.ListData && !m.group(2).isEmpty()) {
+            return "claims";
+        }
+        return null;
+    }
+
+    /** A malformed element inserted after the list's first element (index 1 or later). */
+    static boolean malformedAfterFirst(RawContexts.Variant v) {
+        var m = java.util.regex.Pattern.compile("^.*: malformed element .* at (\\d+)$").matcher(v.name());
+        return m.matches() && Integer.parseInt(m.group(1)) >= 1;
+    }
+
+    /**
+     * #245 r2 C97: the redeemer a "redeemer values" edit is in, for the nested-list gate: {@code approvals} (an Approvals
+     * redeemer) or {@code claims} (an output registry's OutputClaims), else null.
+     */
+    static String depositClaimBy(RawContexts.Variant v, PlutusData context) {
+        if (!v.list().equals("redeemer values")) return null;
+        var m = java.util.regex.Pattern.compile("^redeemer (\\d+) list \\[1\\]: element (\\d+) field 1 replaced by .*$").matcher(v.name());
+        if (!m.matches()) return null;
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
+        if (!(info.fields().get(9) instanceof PlutusData.MapData rs)) return null;
+        var entry = rs.entries().get(Integer.parseInt(m.group(1)));
+        if (!(entry.key() instanceof PlutusData.ConstrData purpose) || !is(purpose, 2)
+                || !(purpose.fields().get(0) instanceof PlutusData.ConstrData cred) || !is(cred, 1)) return null;
+        if (!(entry.value() instanceof PlutusData.ConstrData oc) || !is(oc, 0) || oc.fields().size() != 2
+                || !(oc.fields().get(1) instanceof PlutusData.ListData ds)) return null;
+        if (!(ds.items().get(Integer.parseInt(m.group(2))) instanceof PlutusData.ConstrData dc) || dc.fields().size() != 4
+                || !(dc.fields().get(1) instanceof PlutusData.ConstrData by) || by.fields().size() != 2) return null;
+        return "D12 class 3: a deposit claim with a malformed by";
+    }
+
+    private static void raw(String contract, String arm, Script aiken, Script built, Program julc, PlutusData julcContext,
+                            byte[] julcPolicy, Mutant mutant, ContractSpec<?> spec, Object params) {
+        PlutusData aikenContext = forBuild(julcContext, julcPolicy, aiken.policy());
+        PlutusData builtContext = aiken == built ? aikenContext
+                : forBuild(julcContext, julcPolicy, built.policy());
         var rename = RawContexts.renaming(julcPolicy, aiken.policy());
-        for (RawContexts.Variant v : RawContexts.variants(julcContext)) {
+        var renameBuilt = RawContexts.renaming(julcPolicy, built.policy());
+        var variants = RawContexts.variants(julcContext);
+        var contextKey = org.julclang.state.testkit.DataKey.of(julcContext);   // once: the context every edit of the arm edits
+        for (int i = 0; i < variants.size(); i++) {
+            RawContexts.Variant v = variants.get(i);
             PlutusData jc, ac;
             try {
                 jc = v.edit().apply(julcContext, k -> k);
@@ -129,7 +522,44 @@ final class AikenLeg {
             } catch (RuntimeException e) {
                 throw new IllegalStateException(arm + ": raw edit " + v.list() + " / " + v.name() + " failed", e);
             }
-            EvalResult j = ValidatorTest.evaluate(julc, jc), a = ValidatorTest.evaluate(aiken.program(), ac);
+            RawKey bk = new RawKey(arm, i, v.list() + ": " + v.name(), contextKey);
+            if (mutant != null) {
+                RawContexts.Variant vv = v;
+                PlutusData jcc = jc;
+                // The unmutated (built) Aiken script on the same edit: the leg the baseline evaluated.
+                RawBase base = rawBase(bk, () -> ValidatorTest.evaluate(julc, jcc),
+                        () -> ValidatorTest.evaluate(built.program(), vv.edit().apply(builtContext, renameBuilt)), true);
+                if (base.julc() != base.aiken()) continue;   // a refuse-more edit: not a vector for the mutants
+                EvalResult ar = ValidatorTest.evaluate(aiken.program(), ac);
+                boolean a = ar.isSuccess();
+                if (!a && !base.julc()) {
+                    // Both refuse: with the same key, a same-key vector (REDECODE, r6; every build keeps the keys, D7).
+                    String at = lastTrace(ar), jk = base.julcKey();
+                    if (at != null && traceClass(at).equals(jk)) mutant.sameKeys().add(jk);
+                    // I8 on an edit (#245 C86), traced runs: where both unmutated validators refuse naming the same check, a
+                    // mutant naming another (or refusing untraced where they name one) is killed by its trace.
+                    // #245 r2 C96: against the complete agreeing baseline: a mutant whose ordered trace list differs anywhere.
+                    if (TRACES && base.sameRefusal() && !classes(ar.traces()).equals(classes(base.aikenTraces()))) {
+                        mutant.traces().add(contract + " raw " + arm + " [" + v.list() + ": " + v.name() + "]: Aiken traces " + at + ", JuLC " + jk
+                                + " (Aiken's traces: " + ar.traces() + ")");
+                    }
+                }
+                int[] e = mutant.evaluated().computeIfAbsent(contract, k -> new int[1]);
+                synchronized (e) {
+                    e[0]++;
+                }
+                if (a != base.julc()) {
+                    String vector = contract + " raw " + arm + " [" + v.list() + ": " + v.name() + "]";
+                    mutant.mismatches().add(vector + ": Aiken " + (a ? "accepts" : "refuses") + ", JuLC " + (base.julc() ? "accepts" : "refuses"));
+                    if (a && !mutant.allBut().isEmpty()) {
+                        confirm(mutant, spec, params, p -> vv.edit().apply(forBuild(julcContext, julcPolicy, p), RawContexts.renaming(julcPolicy, p)), vector);
+                    }
+                }
+                continue;
+            }
+            PlutusData jcf = jc, acf = ac;
+            EvalResult j = ValidatorTest.evaluate(julc, jcf), a = ValidatorTest.evaluate(aiken.program(), acf);
+            rawBase(bk, () -> j, () -> a, false);   // the same operation as the mutation runs' (one complete entry)
             int[] t = RAW_TALLY.computeIfAbsent(contract + "\t" + v.list(), k -> new int[4]);
             int[] ak = RAW_ARMS.computeIfAbsent(arm.split(" ")[1], k -> new int[1]);
             synchronized (t) {
@@ -141,6 +571,8 @@ final class AikenLeg {
                 ak[0]++;
             }
             RAW_COVERAGE.edit(arm, v.list());
+            String nested = nestedCategory(v, julcContext);   // #245 r2 C97
+            if (nested != null) RAW_COVERAGE.nested(nested, malformedAfterFirst(v));
             String what = arm + " [" + v.list() + ": " + v.name() + "]";
             if (a.isSuccess() && !j.isSuccess()) {
                 RAW_PROBLEMS.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (JuLC traces " + j.traces() + ")");
@@ -148,11 +580,185 @@ final class AikenLeg {
                 String c = refuseMoreClass(v, julcContext);
                 if (c == null) RAW_PROBLEMS.add(what + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + a.traces() + ")");
                 else RAW_REFUSE_MORE.add(what + " (" + c + ")");
+            } else if (!a.isSuccess()) {
+                // I8 on ill-typed data (#245 C86): where both refuse, the refusals name the same check (in both builds: the
+                // keys are kept, D7), or the difference is one D12 lists.
+                // #245 r2 C96: the complete ordered trace lists; a D12 exception holds for the complete pair only.
+                String at = lastTrace(a), jt = lastTrace(j);
+                String aKey = at == null ? null : traceClass(at), jk = jt == null ? null : traceClass(jt);
+                if (classes(a.traces()).equals(classes(j.traces()))) {
+                    RAW_SAME_REFUSAL.incrementAndGet();
+                } else {
+                    String x = i8Exception(v, julcContext, classes(a.traces()));
+                    if (x == null) RAW_PROBLEMS.add(what + ": both refuse, naming different checks (I8): Aiken " + a.traces() + ", JuLC " + j.traces());
+                    else RAW_I8_EXCEPTIONS.add(what + " (" + x + "; Aiken " + aKey + ", JuLC " + jk + ")");
+                }
             }
         }
     }
 
+    /**
+     * #245 r2 C101: the typed own-script references of the current test. A four-way test names this contract's own script
+     * only by building a value from it: a script credential (an {@code Address}'s payment or stake credential, a
+     * {@code Credential} field or argument: FourWay's {@code raw} and {@code credential}) or a byte string equal to the
+     * harness's policy (a policy or hash argument or field: FourWay's {@code raw} and {@code java}). Each such encoding
+     * declares the hash here. Keyed by the test ({@link #testName}), so no other test's declarations apply.
+     */
+    record OwnRefs(String test, Set<String> hashes) {}
+
+    private static final ThreadLocal<OwnRefs> OWN_REFS = new ThreadLocal<>();
+
+    private static OwnRefs ownRefs() {
+        String t = testName();
+        OwnRefs r = OWN_REFS.get();
+        if (r == null || !r.test().equals(t)) {
+            r = new OwnRefs(t, new java.util.HashSet<>());
+            OWN_REFS.set(r);
+        }
+        return r;
+    }
+
+    /** FourWay encoded {@code c}: a script credential's hash, declared (it names this script when it is the policy). */
+    static void typedCredential(org.julclang.state.dsl.v2.Interpreter.CredV c) {
+        if (c.script()) ownRefs().hashes().add(HexFormat.of().formatHex(c.hash().bytes()));
+    }
+
+    /** FourWay encoded a byte string equal to its harness's policy: a typed own-script reference. */
+    static void typedOwnBytes(byte[] policy) {
+        ownRefs().hashes().add(HexFormat.of().formatHex(policy));
+    }
+
+    /**
+     * {@code context} (already retargeted, so {@code from} remains only in its opaque positions: {@link ScriptContexts#OPAQUE})
+     * with this test's typed own-script references renamed to {@code to}: inside the opaque payloads (the redeemers, the
+     * datum map's values, inline datums and the spending datum), each byte string equal to {@code from} when the running
+     * test encoded {@code from} as a credential or a policy value (Coins' beneficiary: "the beneficiary cannot be this
+     * contract's own script"; an argument naming the own policy), which a user of the other build would name by its hash.
+     * Nothing outside the payloads changes (a token name or a policy in a value is the retargeting's: renamed or refused).
+     * Refused (an untranslatable context, recorded in the skip record and never counted; #245 r2 C101, V506): a payload
+     * naming {@code from} when the test encoded no such reference (an undeclared mention is not translated), and a
+     * mention inside a map key (renaming it could change the key's place among its neighbours).
+     */
+    static PlutusData ownScript(PlutusData context, byte[] from, byte[] to) {
+        if (java.util.Arrays.equals(from, to)) return context;
+        boolean declared = ownRefs().hashes().contains(HexFormat.of().formatHex(from));
+        PlutusData out = mapOpaque(context, d -> ownRefs(d, from, to, declared, false));
+        if (!out.equals(context)) OWN_RENAMED.incrementAndGet();
+        return out;
+    }
+
+    /** #245 r2 V506: the translations in which {@link #ownScript} renamed a typed own-script reference (reported). */
+    static final java.util.concurrent.atomic.AtomicInteger OWN_RENAMED = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** A payload with each {@code from} renamed (declared, not in a map key), else refused. */
+    private static PlutusData ownRefs(PlutusData d, byte[] from, byte[] to, boolean declared, boolean inKey) {
+        return switch (d) {
+            case PlutusData.BytesData b when java.util.Arrays.equals(b.value(), from) -> {
+                if (!declared) throw new IllegalArgumentException("own script: " + HexFormat.of().formatHex(from)
+                        + " in a payload, no such reference encoded by this test: not translated");
+                if (inKey) throw new IllegalArgumentException("own script: a map key names the script (its order may change): not translated");
+                yield new PlutusData.BytesData(to.clone());
+            }
+            case PlutusData.ConstrData c -> {
+                var fs = new ArrayList<PlutusData>(c.fields().size());
+                boolean changed = false;
+                for (PlutusData x : c.fields()) {
+                    PlutusData y = ownRefs(x, from, to, declared, inKey);
+                    changed |= y != x;
+                    fs.add(y);
+                }
+                yield changed ? new PlutusData.ConstrData(c.constructorTag(), fs) : c;
+            }
+            case PlutusData.ListData l -> {
+                var xs = new ArrayList<PlutusData>(l.items().size());
+                boolean changed = false;
+                for (PlutusData x : l.items()) {
+                    PlutusData y = ownRefs(x, from, to, declared, inKey);
+                    changed |= y != x;
+                    xs.add(y);
+                }
+                yield changed ? new PlutusData.ListData(xs) : l;
+            }
+            case PlutusData.MapData m -> {
+                var es = new ArrayList<PlutusData.Pair>(m.entries().size());
+                boolean changed = false;
+                for (var e : m.entries()) {
+                    PlutusData k = ownRefs(e.key(), from, to, declared, true), v = ownRefs(e.value(), from, to, declared, inKey);
+                    changed |= k != e.key() || v != e.value();
+                    es.add(new PlutusData.Pair(k, v));
+                }
+                yield changed ? new PlutusData.MapData(es) : m;
+            }
+            default -> d;
+        };
+    }
+
+    /**
+     * The observer's translation of a context built for the JuLC script ({@code from}) to the script whose hash is
+     * {@code to}: {@link ScriptContexts#retargetWithRuntime} at the typed and runtime positions, then {@link #ownScript} at
+     * the typed own-script references (the one path every leg evaluation takes, tested by AikenLegOwnScriptTest).
+     */
+    static PlutusData forBuild(PlutusData context, byte[] from, byte[] to) {
+        return ownScript(ScriptContexts.retargetWithRuntime(context, from, to), from, to);
+    }
+
+    /**
+     * {@code context} with {@code f} applied to each opaque payload, exactly {@link ScriptContexts#OPAQUE}'s positions: the
+     * script's redeemer, the redeemer map's values, the datum map's values, each inline datum's payload (inputs, reference
+     * inputs, outputs) and the spending script info's datum payload. A context already validated (retargeted).
+     */
+    static PlutusData mapOpaque(PlutusData context, java.util.function.UnaryOperator<PlutusData> f) {
+        var sc = (PlutusData.ConstrData) context;
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        var t = new ArrayList<>(info.fields());
+        for (int i : new int[]{0, 1}) {
+            t.set(i, new PlutusData.ListData(((PlutusData.ListData) t.get(i)).items().stream().map(in -> {
+                var c = (PlutusData.ConstrData) in;
+                return (PlutusData) new PlutusData.ConstrData(c.constructorTag(), List.of(c.fields().get(0), inlineDatum(c.fields().get(1), f)));
+            }).toList()));
+        }
+        t.set(2, new PlutusData.ListData(((PlutusData.ListData) t.get(2)).items().stream().map(o -> inlineDatum(o, f)).toList()));
+        for (int i : new int[]{9, 10}) {
+            t.set(i, new PlutusData.MapData(((PlutusData.MapData) t.get(i)).entries().stream()
+                    .map(e -> new PlutusData.Pair(e.key(), f.apply(e.value()))).toList()));
+        }
+        PlutusData si = sc.fields().get(2);
+        if (si instanceof PlutusData.ConstrData c && c.constructorTag().intValueExact() == 1 && c.fields().size() == 2
+                && c.fields().get(1) instanceof PlutusData.ConstrData m && m.constructorTag().intValueExact() == 0 && m.fields().size() == 1) {
+            si = new PlutusData.ConstrData(c.constructorTag(), List.of(c.fields().get(0), new PlutusData.ConstrData(m.constructorTag(), List.of(f.apply(m.fields().get(0))))));
+        }
+        return new PlutusData.ConstrData(sc.constructorTag(), List.of(new PlutusData.ConstrData(info.constructorTag(), t), f.apply(sc.fields().get(1)), si));
+    }
+
+    private static PlutusData inlineDatum(PlutusData txOut, java.util.function.UnaryOperator<PlutusData> f) {
+        var o = (PlutusData.ConstrData) txOut;
+        if (!(o.fields().get(2) instanceof PlutusData.ConstrData d) || d.constructorTag().intValueExact() != 2) return txOut;
+        var fs = new ArrayList<>(o.fields());
+        fs.set(2, new PlutusData.ConstrData(d.constructorTag(), List.of(f.apply(d.fields().get(0)))));
+        return new PlutusData.ConstrData(o.constructorTag(), fs);
+    }
+
+    /** The contracts the current test attached (for {@link AikenLegMutants}' map of each contract's tests). */
+    static final ThreadLocal<Set<String>> ATTACHED = new ThreadLocal<>();
+
     private static final Map<String, Script> SCRIPTS = new ConcurrentHashMap<>();
+
+    /**
+     * #234 D65 (ADR-0026 D6): the Aiken description {@code descriptionJson} of {@code contract} paired with the unapplied
+     * script {@code cborHex} the leg loads ({@link org.julclang.state.runtime.ScriptPairing#check}): the description names
+     * the Aiken backend and the script's hash. Returns that hash; a JuLC description, a missing or malformed hash, or another
+     * script's is refused.
+     */
+    static String pairedHash(String contract, String descriptionJson, String cborHex) throws IOException {
+        var x = new ObjectMapper().readTree(descriptionJson).path("x-joust");
+        var o = org.julclang.state.runtime.ScriptPairing.onchain(contract, x.isMissingNode() ? null : x);
+        if (!ContractSpec.AIKEN.equals(o.backend())) {
+            throw new IllegalStateException(contract + ": the leg's description is not the Aiken build's (no x-joust.onchain): "
+                    + descriptionFile(contract));
+        }
+        org.julclang.state.runtime.ScriptPairing.check(contract, x, cborHex);
+        return o.scriptHash();
+    }
 
     static boolean on() {
         return CLASSES != null && !CLASSES.isBlank();
@@ -161,6 +767,11 @@ final class AikenLeg {
     /** M3c: whether the M3 legs are on ({@code aikenLegM3Test}: examples:dsl-aiken-m3's classes). */
     static boolean onM3() {
         return M3_CLASSES != null && !M3_CLASSES.isBlank();
+    }
+
+    /** Whether {@code f}'s accepted transactions meet the attack suite too: the leg is on and {@code f} has an Aiken leg. */
+    static boolean attacks(FourWay f) {
+        return on() && FourWay.PKG.equals(f.pkg) && BUILT.contains(f.name);
     }
 
     /** The contract's Aiken script ({@code .plutus.json} beside its holder in dsl-aiken's classes), or null without one. */
@@ -174,7 +785,7 @@ final class AikenLeg {
      */
     static void attach(FourWay f) {
         boolean m3 = onM3() && FourWay.PKG.equals(f.pkg) && M3.contains(f.name);
-        if (!m3 && (!on() || !FourWay.PKG.equals(f.pkg) || !M1.contains(f.name))) return;
+        if (!m3 && (!on() || !FourWay.PKG.equals(f.pkg) || !BUILT.contains(f.name))) return;
         if (!Files.exists(scriptFile(f.name))) {
             throw new IllegalStateException("ADR-0026 Aiken leg: no Aiken script for " + f.name + " at " + scriptFile(f.name)
                     + " (examples:dsl-aiken was not built)");
@@ -182,6 +793,9 @@ final class AikenLeg {
         String cborHex;
         try {
             cborHex = new ObjectMapper().readTree(Files.readString(scriptFile(f.name))).get("cborHex").asText();
+            // #234 D65: the hand-off's script paired with the Aiken description the leg's coverage reads, before any params
+            // or caching (a mutant's script, built later from its own source, is never paired with it).
+            pairedHash(f.name, Files.readString(descriptionFile(f.name)), cborHex);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -312,7 +926,7 @@ final class AikenLeg {
                 // #253 V605, V602: a context retarget refuses (a position not renamed names the script, or a value out of ledger
                 // order names it) is not guessed: the native pass alone compares it.
                 // #253 C136: each with its test, its position there (the native pass's record index), its purpose and the reason.
-                LEG_UNTRANSLATED.computeIfAbsent(contract, k -> java.util.Collections.synchronizedList(new ArrayList<>()))
+                M3_UNTRANSLATED.computeIfAbsent(contract, k -> java.util.Collections.synchronizedList(new ArrayList<>()))
                         .add(currentTest + " #" + position + " " + maskedKey(key) + " (" + purposeName(julcContext) + "): " + hashesMasked(untranslatable.getMessage()));
                 // #253 C141: the record carries it, so the native pass keeps it in parity coverage but never takes it as
                 // kill evidence.
@@ -373,11 +987,6 @@ final class AikenLeg {
         return m;
     }
 
-    /** A result's traces (none: empty). */
-    static List<String> traces(EvalResult r) {
-        return r.traces() == null ? List.of() : r.traces();
-    }
-
     /** The OutputVerifier's hash (JOUST's shared verifier of sends and deposits, ADR-0007 D5). */
     static final byte[] OUTPUT_VERIFIER = hashOf(org.julclang.state.verifier.OutputVerifier.class);
 
@@ -415,7 +1024,7 @@ final class AikenLeg {
      * translation serves the leg (the budgets, and after #245 rule 8's edits, which only a translation reaches). Its limits:
      * a target of an own purpose the transaction does not carry is a hash of a hash and cannot be recognised (it stays); a
      * context {@link ScriptContexts#retarget} refuses (a ledger position it does not rename names the script, or a value out
-     * of ledger order names it) is skipped by the leg and recorded ({@link #LEG_UNTRANSLATED}), never guessed.
+     * of ledger order names it) is skipped by the leg and recorded ({@link #M3_UNTRANSLATED}), never guessed.
      */
     static PlutusData forOther(PlutusData julcContext, byte[] from, byte[] to, PlutusData params, Authorizations auth) {
         PlutusData context = ScriptContexts.retarget(julcContext, from, to);
@@ -902,7 +1511,7 @@ final class AikenLeg {
                         : org.julclang.clientlib.PlutusDataAdapter.fromClientLib(org.julclang.clientlib.PlutusDataAdapter.convert(params));
                 s = org.julclang.clientlib.JulcScriptAdapter.fromProgram(org.julclang.clientlib.JulcScriptAdapter.toProgram(cborHex).applyParams(data));
             }
-            return new Script(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(s.getCborHex()))), s.getScriptHash());
+            return new Script(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(s.getCborHex()))), s.getScriptHash(), s.getCborHex());
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
@@ -944,57 +1553,193 @@ final class AikenLeg {
      */
     static final Map<String, Integer> ILL_TYPED = new ConcurrentHashMap<>();
 
+    /**
+     * #242 r12 C171: set only while {@link FiveWayFuzzTest}'s target runs a generated seed's program. {@link #ILL_TYPED},
+     * {@link #ILL_TYPED_BY_PLACE} and {@link #FIELDS_VARIED} count only those vectors (the five-way report's generated-seed
+     * coverage); every other vector (a saved case's replay, any other test of the JVM) counts in {@link #ILL_TYPED_OTHER},
+     * so it can never stand in for that coverage. An I2 violation is a mismatch wherever it happens.
+     */
+    static final ThreadLocal<Boolean> SEEDED = ThreadLocal.withInitial(() -> false);
+
+    /** The ill-typed vectors outside a generated seed's run ({@link #SEEDED}), by outcome. */
+    static final Map<String, Integer> ILL_TYPED_OTHER = new ConcurrentHashMap<>();
+
     /** The same vectors by place (redeemer, spent datum, output datum, params), nesting depth and outcome. */
     static final Map<String, Integer> ILL_TYPED_BY_PLACE = new ConcurrentHashMap<>();
 
     private static void observe(FourWay f, String cborHex, String contract, String program) {
         boolean illTyped = program != null;
-        Script aiken = script(f.spec, f.params == null ? null : f.java(f.params), cborHex);
+        Object params = f.rawParams != null ? f.rawParams : f.params == null ? null : f.java(f.params);
+        Script built = script(f.spec, params, cborHex);
         byte[] julcPolicy = f.harness.policy();
-        if (Arrays.equals(julcPolicy, aiken.policy())) {
+        if (Arrays.equals(julcPolicy, built.policy())) {
             throw new IllegalStateException(f.name + ": the Aiken and the JuLC script have the same hash: the leg is not the Aiken build");
         }
-        f.harness.observer((key, context, result) -> {
-            // The same transaction for both scripts (#234 review C4, C5): values in ledger order, and only the typed
-            // script-hash positions retargeted ({@link ScriptContexts}), never a redeemer or a datum.
-            PlutusData julcContext = ScriptContexts.ledgerOrdered(context);
-            boolean ordered = julcContext.equals(context);
-            EvalResult j = ordered ? result : ValidatorTest.evaluate(f.harness.program(), julcContext);
-            EvalResult a = ValidatorTest.evaluate(aiken.program(), ScriptContexts.retarget(julcContext, julcPolicy, aiken.policy()));
-            int[] t = TALLY.computeIfAbsent(contract, k -> new int[4]);
-            synchronized (t) {
-                t[0]++;
-                t[a.isSuccess() ? 1 : 2]++;
-                if (!ordered) t[3]++;
-            }
-            if (program != null) {
-                int[] p = BY_PROGRAM.computeIfAbsent(program, k -> new int[3]);
-                synchronized (p) {
-                    p[0]++;
-                    p[a.isSuccess() ? 1 : 2]++;
+        if (program == null && f.rawParams == null) SIZES.computeIfAbsent(contract, k -> new long[]{deployed(f.spec.scriptCborHex(), params, f.spec), deployed(built)});
+        f.harness.observer((key, observed, result) -> {
+            // #234 r15 C196-C198 (on M2): fail-closed by construction. In a mutation run the observation counts as started
+            // first and as completed by the very last statement of its processing: any throwable leaves it uncompleted, which
+            // breaks the run whatever is or is not recorded. The unmutated run's verdict difference is thrown outside the
+            // processing boundary (C197).
+            Mutant observing = MUTANT.get();
+            if (observing != null) observing.started().incrementAndGet();
+            String difference = null;
+            try {
+              observe:
+              {
+                var tamper = TAMPER.get();   // #242 r10 C167: a regression's edit of the observed context (or failure); none otherwise
+                PlutusData context = tamper == null ? observed : tamper.apply(observed);
+                Set<String> attached = ATTACHED.get();
+                if (attached != null) attached.add(contract);
+                Mutant mutant = observing;
+                Script aiken = mutant == null || !mutant.scripts().containsKey(contract) ? built
+                        // Keyed by the params too (the unmutated build's hash): a test makes instances under other params.
+                        : mutant.built().computeIfAbsent(contract + "@" + java.util.HexFormat.of().formatHex(built.policy()),
+                                k -> build(f.spec, params, mutant.scripts().get(contract)));
+                // The same transaction for both scripts (#234 review C4, C5): only the typed script-hash positions retargeted
+                // ({@link ScriptContexts}), never a redeemer or a datum. #234 r12 C187 (carried to M2): the context is retargeted
+                // as it was observed, never repaired: the harness orders an ordinary transaction's values where it builds it
+                // (StateHarness.built); a context a test supplies as data stays as it is, validated whole by retarget, and is
+                // evaluated as given by both validators when retarget keeps it. A context the retargeting refuses is skipped,
+                // never counted, and recorded per occurrence (C185): in a mutation run in the mutant's own record, which breaks
+                // that run.
+                long run = RUN.incrementAndGet();
+                byte[] as = OWN_AS.get();
+                PlutusData julcContext, aikenContext;
+                boolean ordered;
+                try {
+                    // #245 C81: under a counterfactual own hash, both validators see the context retargeted to it.
+                    julcContext = as == null ? context : forBuild(context, julcPolicy, as);
+                    aikenContext = as != null ? julcContext
+                            : forBuild(julcContext, julcPolicy, aiken.policy());
+                    ordered = ScriptContexts.valuesInLedgerOrder(context);   // #234 r14: the values only, never the payloads
+                } catch (IllegalArgumentException | ClassCastException | IndexOutOfBoundsException untranslatable) {
+                    String armName;
+                    try {
+                        armName = arm(contract, key, context);
+                    } catch (RuntimeException e) {
+                        armName = key + " (no arm: " + e.getMessage() + ")";
+                    }
+                    var skip = new org.julclang.state.testkit.Untranslated.Skip(contract, testName(), armName, run,
+                            String.valueOf(untranslatable.getMessage()));
+                    if (mutant != null) {
+                        mutant.untranslated().add(skip);
+                    } else {
+                        var capture = CAPTURE.get();   // #242 r10 C167: a five-way plan's own record, gated before it ends
+                        (capture != null ? capture : LEG_UNTRANSLATED).add(skip);
+                    }
+                    break observe;
                 }
+                EvalResult j = as == null ? result : ValidatorTest.evaluate(f.harness.program(), julcContext);
+                if (as != null && OWN_AS_JULC.get() != null && key.startsWith("SPEND")) OWN_AS_JULC.get().add(j.isSuccess());
+                EvalResult a = ValidatorTest.evaluate(aiken.program(), aikenContext);
+                if (mutant != null) {
+                    // A mutation run: the kill is a disagreement on the observed context (the JuLC verdict is the baseline's).
+                    int[] e = mutant.evaluated().computeIfAbsent(contract, k -> new int[1]);
+                    synchronized (e) {
+                        e[0]++;
+                    }
+                    if (a.isSuccess() != j.isSuccess()) {
+                        // #234 r16 C202: the harness's id of this evaluation, the only one a verdict assertion may be explained by.
+                        mutant.disagreements().add(StateHarness.observation());
+                        mutant.mismatches().add(contract + " " + key + ": Aiken " + (a.isSuccess() ? "accepts" : "refuses") + ", JuLC "
+                                + (j.isSuccess() ? "accepts" : "refuses") + " (" + testName() + (VECTOR.get() == null ? "" : ", vector " + VECTOR.get()) + ")");
+                        if (a.isSuccess() && !mutant.allBut().isEmpty() && mutant.scripts().containsKey(contract)) {
+                            confirm(mutant, f.spec, params, p -> as != null ? julcContext
+                                            : forBuild(julcContext, julcPolicy, p),
+                                    contract + " " + key);
+                        }
+                    } else if (!a.isSuccess()) {
+                        // Both refuse with the same key: a same-key vector (REDECODE). Every build keeps the require keys since
+                        // #230 review round 4 (D7), so it is recorded in both.
+                        String at = lastTrace(a), jt = lastTrace(j);
+                        if (at != null && jt != null && traceClass(at).equals(traceClass(jt))) mutant.sameKeys().add(traceClass(at));
+                        if (at == null && jt == null && VECTOR.get() != null) mutant.sameKeys().add("(untraced) " + VECTOR.get());
+                        // A trace kill (I8), traced runs: both refuse with different ordered trace lists (#245 r2 C96: the whole
+                        // list, so an inner check replaced under the same outer one is a difference too).
+                        if (TRACES && !classes(a.traces()).equals(classes(j.traces()))) {
+                            mutant.traces().add(contract + " " + key + ": Aiken traces " + at + ", JuLC " + jt + " (Aiken's traces: " + a.traces() + ")");
+                        }
+                    }
+                    if (RAW && as == null && j.isSuccess() && mutant.scripts().containsKey(contract) && ledgerQuantities(julcContext)) {
+                        String arm = arm(contract, key, julcContext);
+                        Program jp = f.harness.program();
+                        var spec = f.spec;
+                        if (mutant.rawDone().add(arm)) mutant.rawPending().add(() -> raw(contract, arm, aiken, built, jp, julcContext, julcPolicy, mutant, spec, params));
+                    }
+                    break observe;
+                }
+                String call = CALL.get();
+                // Rule 8's bases and the budget inputs are contexts the ledger could hold: never one whose inputs or outputs carry
+                // a negative quantity (#234 V208: a harness-only vector's burn, accepted by the policy while its spend is refused).
+                boolean ledger = as == null && ledgerQuantities(julcContext);
+                if (ledger && call != null && a.isSuccess() && j.isSuccess() && (key.startsWith("SPEND") || key.startsWith("MINT"))) {
+                    BUDGETS.putIfAbsent(call + " (" + key.replaceAll(" .*", "") + ")", new long[]{j.budgetConsumed().cpuSteps(),
+                            a.budgetConsumed().cpuSteps(), j.budgetConsumed().memoryUnits(), a.budgetConsumed().memoryUnits()});
+                }
+                if (RAW && ledger && a.isSuccess() && j.isSuccess()) {
+                    String arm = arm(contract, key, julcContext);
+                    if (RAW_DONE.add(arm)) raw(contract, arm, aiken, built, f.harness.program(), julcContext, julcPolicy, null, f.spec, params);
+                }
+                int[] t = TALLY.computeIfAbsent(contract, k -> new int[4]);
+                synchronized (t) {
+                    t[0]++;
+                    t[a.isSuccess() ? 1 : 2]++;
+                    if (!ordered) t[3]++;
+                }
+                if (program != null) {
+                    int[] p = BY_PROGRAM.computeIfAbsent(program, k -> new int[3]);
+                    synchronized (p) {
+                        p[0]++;
+                        p[a.isSuccess() ? 1 : 2]++;
+                    }
+                }
+                String problem = null;
+                if (a.isSuccess() != j.isSuccess()) {
+                    problem = contract + " " + key + ": the Aiken validator " + (a.isSuccess() ? "ACCEPTS" : "refuses")
+                            + " what the JuLC validator " + (j.isSuccess() ? "accepts" : "refuses") + " (Aiken traces " + a.traces()
+                            + ", JuLC traces " + j.traces() + ")";
+                } else if (!a.isSuccess()) {
+                    // ADR-0026 I8 in both builds (#245 C85): a refusal names the same check on both validators (the require keys
+                    // are kept in every build, D7; the check names only with -Pjoust.traces).
+                    String at = lastTrace(a), jt = lastTrace(j);
+                    List<String> refusals = REFUSALS.get();
+                    if (refusals != null) refusals.add(at == null ? "\u0000untraced" : traceClass(at));
+                    List<List<String>> pairs = REFUSAL_TRACES.get();
+                    if (pairs != null) {
+                        pairs.add(List.copyOf(a.traces()));
+                        pairs.add(List.copyOf(j.traces()));
+                    }
+                    // #245 r2 C96: the complete ordered trace lists (each trace by its first line), never the last one alone.
+                    if ((at == null) != (jt == null)) {
+                        problem = contract + " " + key + ": a one-sided refusal trace (Aiken " + a.traces() + ", JuLC " + j.traces() + ")";
+                    } else if (!classes(a.traces()).equals(classes(j.traces()))) {
+                        problem = contract + " " + key + ": both refuse, with different trace lists: Aiken " + a.traces() + ", JuLC " + j.traces();
+                    } else if (at != null) {
+                        int[] c = TRACED.computeIfAbsent(contract, k -> new int[1]);
+                        synchronized (c) {
+                            c[0]++;
+                        }
+                    }
+                }
+                if (problem != null) {
+                    MISMATCHES.add(problem);
+                    difference = problem;
+                    break observe;
+                }
+                if (illTyped && as == null && j.isSuccess()) illTyped(f, contract + " " + key, julcContext, f.harness.program(), aiken, julcPolicy, cborHex);
+              }
+                if (observing != null) observing.completed().incrementAndGet();   // the very last statement: all processing succeeded
+            } catch (Throwable e) {
+                // #234 r13 C194, r14, r15 (on M2): any throwable while the observer processes a mutant's evaluation, an Error
+                // included, leaves the observation uncompleted (the run is broken, never a kill: AikenLegMutants), its
+                // description recorded best-effort, never left to the test; a VirtualMachineError other than a stack overflow
+                // is rethrown, the original. An unmutated run fails its test with it.
+                if (observing == null) throw e;
+                failed(observing.observerErrors(), e, () -> contract + " " + key + " in " + testName());
+                return;
             }
-            String problem = null;
-            if (!ordered && j.isSuccess() != result.isSuccess()) {
-                problem = contract + " " + key + ": the vector's transaction is not in ledger order, and in ledger order the JuLC validator "
-                        + (j.isSuccess() ? "accepts" : "refuses") + " it";
-            } else if (!a.isSuccess() && j.isSuccess() && REFUSE_MORE_SCOPE.get() != null) {
-                // An explicit D12 refuse-more class around the evaluation (refuseMore): Aiken refuses, JuLC accepts.
-                REFUSE_MORE.add(contract + " " + key + ": " + REFUSE_MORE_SCOPE.get() + " (Aiken traces " + a.traces() + ")");
-            } else if (a.isSuccess() != j.isSuccess()) {
-                problem = contract + " " + key + ": the Aiken validator " + (a.isSuccess() ? "ACCEPTS" : "refuses")
-                        + " what the JuLC validator " + (j.isSuccess() ? "accepts" : "refuses") + " (Aiken traces " + a.traces()
-                        + ", JuLC traces " + j.traces() + ")";
-            }
-            if (problem == null && RAW && a.isSuccess() && j.isSuccess()) {
-                String arm = arm(contract, key, julcContext);
-                if (RAW_DONE.add(arm)) raw(contract, arm, aiken, f.harness.program(), julcContext, julcPolicy);
-            }
-            if (problem != null) {
-                MISMATCHES.add(problem);
-                throw new AssertionError("ADR-0026 verdict equality (four-way Aiken leg): " + problem);
-            }
-            if (illTyped && j.isSuccess()) illTyped(f, contract + " " + key, julcContext, f.harness.program(), aiken, julcPolicy, cborHex);
+            if (difference != null) throw new AssertionError("ADR-0026 verdict equality (four-way Aiken leg): " + difference);
         });
     }
 
@@ -1055,8 +1800,12 @@ final class AikenLeg {
         EvalResult j = julc.get();
         String outcome = a.isSuccess() ? (j.isSuccess() ? "both accept" : "Aiken accepts, JuLC refuses (I2 violated)")
                 : (j.isSuccess() ? "JuLC accepts, Aiken refuses" : "both refuse");
-        ILL_TYPED.merge(outcome, 1, Integer::sum);
-        ILL_TYPED_BY_PLACE.merge(place(label) + ": " + outcome, 1, Integer::sum);
+        if (SEEDED.get()) {
+            ILL_TYPED.merge(outcome, 1, Integer::sum);
+            ILL_TYPED_BY_PLACE.merge(place(label) + ": " + outcome, 1, Integer::sum);
+        } else {
+            ILL_TYPED_OTHER.merge(outcome, 1, Integer::sum);
+        }
         if (a.isSuccess() && !j.isSuccess()) {
             String problem = key + ": the " + label + " vector: the Aiken validator ACCEPTS what the JuLC validator refuses (I2; JuLC traces "
                     + j.traces() + ")";
@@ -1163,12 +1912,12 @@ final class AikenLeg {
 
     /**
      * Per datum arity (the spent state's number of fields), the top-level fields the ill-typed vectors varied (review C16
-     * on #242): {@link FiveWayFuzzTest} requires every field of every arity seen to be varied.
+     * on #242): {@link FiveWayFuzzTest} requires every field of every arity seen to be varied. Generated seeds only (C171).
      */
     static final Map<Integer, java.util.Set<Integer>> FIELDS_VARIED = new ConcurrentHashMap<>();
 
     private static void fieldCoverage(PlutusData datum, java.util.Set<String> labels) {
-        if (!(datum instanceof PlutusData.ConstrData c)) return;
+        if (!(datum instanceof PlutusData.ConstrData c) || !SEEDED.get()) return;   // C171: a generated seed's only
         var varied = FIELDS_VARIED.computeIfAbsent(c.fields().size(), k -> ConcurrentHashMap.newKeySet());
         var m = java.util.regex.Pattern.compile("^:\\.(\\d+)[ .\\[{]");
         for (String l : labels) {
@@ -1222,7 +1971,7 @@ final class AikenLeg {
             var s = new ContractSpec<>(spec.name(), spec.validatorClass(), spec.stateClass(), spec.minAda(), spec.maxDatumBytes(),
                     spec.maxValidityMs(), spec.stakeSelf(), cborHex, spec.mapFields(), spec.keyed());
             var applied = StateContractHandle.scriptFor(s, data);
-            return new Script(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(applied.getCborHex()))), applied.getScriptHash());
+            return new Script(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(applied.getCborHex()))), applied.getScriptHash(), applied.getCborHex());
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
@@ -1239,34 +1988,77 @@ final class AikenLeg {
         return new PlutusData.ConstrData(cc.constructorTag(), fs);
     }
 
+    /** Whether {@code c}'s constructor tag is {@code tag}, by the full tag (#234 r13 C194: tag() refuses one outside an int). */
+    static boolean is(PlutusData.ConstrData c, int tag) {
+        return c.constructorTag().equals(java.math.BigInteger.valueOf(tag));
+    }
+
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static Script script(ContractSpec spec, Object params, String cborHex) {
         String key = spec.name() + "|" + cborHex + (params == null ? "" : "|" + StateHarness.data(params));
-        return SCRIPTS.computeIfAbsent(key, k -> {
+        return SCRIPTS.computeIfAbsent(key, k -> build(spec, params, cborHex));
+    }
+
+    /** The script of {@code cborHex} (a {@code .plutus.json}'s), its params applied. */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static Script build(ContractSpec spec, Object params, String cborHex) {
+        {
             try {
                 var aikenSpec = new ContractSpec<>(spec.name(), spec.validatorClass(), spec.stateClass(), spec.minAda(), spec.maxDatumBytes(),
                         spec.maxValidityMs(), spec.stakeSelf(), cborHex, spec.mapFields(), spec.keyed());
-                var s = StateContractHandle.scriptFor(aikenSpec, params);
-                return new Script(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(s.getCborHex()))), s.getScriptHash());
+                // A traced build is applied for evaluation only (it may exceed the reference-script bound); a default build
+                // through the runtime, held to the bound.
+                var s = TRACES ? org.julclang.state.testkit.EvaluationScripts.forEvaluationOnly(aikenSpec, params)
+                        : StateContractHandle.scriptFor(aikenSpec, params);
+                return new Script(UplcFlatDecoder.decodeProgram(unwrap(HexFormat.of().parseHex(s.getCborHex()))), s.getScriptHash(), s.getCborHex());
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
-        });
+        }
+    }
+
+    /** The deployed size of a script (its flat program in one CBOR byte string, as a reference script holds it). */
+    static long deployed(Script s) {
+        byte[] flat = unwrap(HexFormat.of().parseHex(s.cborHex()));
+        return flat.length + (flat.length < 24 ? 1 : flat.length < 256 ? 2 : flat.length < 65536 ? 3 : 5);
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    static long deployed(String cborHex, Object params, ContractSpec spec) {
+        try {
+            var s = StateContractHandle.scriptFor(spec, params);
+            byte[] flat = unwrap(HexFormat.of().parseHex(s.getCborHex()));
+            return flat.length + (flat.length < 24 ? 1 : flat.length < 256 ? 2 : flat.length < 65536 ? 3 : 5);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static String lastTrace(EvalResult r) {
+        List<String> t = r.traces();
+        return t == null || t.isEmpty() ? null : t.get(t.size() - 1);
+    }
+
+    /** What a refusal trace names (its first line): a require key, or a validator check's name (AikenLegs.traceClass). */
+    static String traceClass(String trace) {
+        String t = trace.strip();
+        int nl = t.indexOf('\n');
+        return nl < 0 ? t : t.substring(0, nl);
     }
 
     /**
      * Per contract, the contexts {@link #forOther} cannot translate (#253 V605, V602: a position it does not rename names the
      * script), with the reason: the leg skips them, and the native pass ({@link AikenLegM3NativeTest}) compares them.
      */
-    static final Map<String, List<String>> LEG_UNTRANSLATED = new ConcurrentHashMap<>();
+    static final Map<String, List<String>> M3_UNTRANSLATED = new ConcurrentHashMap<>();
 
     /**
      * #253 C180 (m1d C180): the contexts the M3 leg may skip, exactly: the certificates past Conway's (tags 11, 12 and 255
      * for StakedVault; 11 and 12 for Steward) of JscV2M3cAttackTest's A37, no V3 TxCert (retarget refuses them as
-     * malformed; the native pass compares them). Each as LEG_UNTRANSLATED records it: contract, then test, position, purpose
+     * malformed; the native pass compares them). Each as M3_UNTRANSLATED records it: contract, then test, position, purpose
      * and reason, hashes masked ({@link #hashesMasked}).
      */
-    static final List<String> EXPECTED_UNTRANSLATED = expectedUntranslated();
+    static final List<String> M3_EXPECTED_UNTRANSLATED = expectedUntranslated();
 
     private static List<String> expectedUntranslated() {
         String test = "[engine:junit-jupiter]/[class:org.julclang.state.toolchain.JscV2M3cAttackTest]/[method:aCertificatePastConway_isRefused_notTakenByTheLastArm()]";
@@ -2005,31 +2797,6 @@ final class AikenLeg {
             throw new ObserverFailure(e);
         }
         if (difference != null) throw new VerdictFailure("ADR-0026 verdict and trace equality (four-way Aiken leg, M3): " + difference);
-    }
-
-    /** The description of a failure that could not be described (its rendering failed too). */
-    static final String UNDESCRIBED = "an observer failure that could not be described";
-
-    /**
-     * Records a failure's description in {@code errors}, best-effort (m1d 21f90e7d, #234 r15 C196): the ledger already
-     * counts it. Renders neither the throwable's toString nor anything unguarded: any failure while describing or
-     * recording, a stack overflow included, leaves {@link #UNDESCRIBED}. A VirtualMachineError other than a stack overflow
-     * is then rethrown, the original one.
-     */
-    static void failed(List<String> errors, Throwable e, java.util.function.Supplier<String> where) {
-        Throwable fatal = e instanceof VirtualMachineError && !(e instanceof StackOverflowError) ? e : null;
-        String x = UNDESCRIBED;
-        try {
-            x = where.get() + ": " + e.getClass().getName() + ": " + e.getMessage();
-        } catch (Throwable f) {
-            if (fatal == null && f instanceof VirtualMachineError && !(f instanceof StackOverflowError)) fatal = f;
-        }
-        try {
-            errors.add(x);
-        } catch (Throwable f) {
-            if (fatal == null && f instanceof VirtualMachineError && !(f instanceof StackOverflowError)) fatal = f;
-        }
-        if (fatal instanceof VirtualMachineError vm) throw vm;
     }
 
     /** The native pass's evaluations of the stakeSelf contracts, for {@link #pinnedMutantKills}. */

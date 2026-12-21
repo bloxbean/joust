@@ -50,8 +50,66 @@ class AikenReaderAllowListTest {
     }
 
     static {
+        // auth.ak
+        allow("lib/joust/auth.ak|approves|aiken/collection/list.foldl", VG + "1476 approves folds every approval of the governor's redeemer");
+        allow("lib/joust/auth.ak|authorized|aiken/collection/list.has", "not transaction data: verifiers is the generated list of the"
+                + " contract's verifier hashes (a constant)");
+        allow("lib/joust/auth.ak|authorized|aiken/collection/pairs.get_first", VG + "1473 tx.redeemers().containsKey(purpose) / get(purpose):"
+                + " JuLC's map get stops at the first matching key, as get_first does");
+        allow("lib/joust/auth.ak|authorized|aiken/collection/pairs.has_key", VG + "1470 tx.withdrawals().containsKey(c): the first matching key,"
+                + " as has_key");
+        allow("lib/joust/auth.ak|quorum_of|aiken/collection/list.count", VG + "1425 for (var sig : tx.signatories()): every signatory read;"
+                + " list.count reads every element too");
+        allow("lib/joust/auth.ak|quorum_of|aiken/collection/list.foldl", VG + "1425 the inner loop compares every key with each signatory");
+        allow("lib/joust/auth.ak|quorum_well_formed|aiken/collection/list.foldl", VG + "1441 quorumWellFormed's loop reads every key while"
+                + " it accumulates ok (#244 C41); not transaction data either: the quorum keys of the params or state");
         // context.ak
         allow("lib/joust/context.ak|signed_by|aiken/collection/list.foldl", "ContextsLib.java:109 (julc-stdlib) signedBy reads every signatory; a fold");
+        // effects.ak
+        allow("lib/joust/effects.ak|by_action|aiken/collection/list.foldl", VG + "1657 for (var in : tx.inputs()): every input");
+        allow("lib/joust/effects.ak|by_action|aiken/collection/list.has", "not transaction data: tags is the generated list of the"
+                + " constructors of the methods that may mint (a constant)");
+        allow("lib/joust/effects.ak|by_action|aiken/collection/pairs.get_first", VG + "1660 tx.redeemers().get(Spending(in.outRef())): the first"
+                + " matching key");
+        allow("lib/joust/effects.ak|claimed_all|aiken/collection/list.is_empty", "not transaction data: rest is the transition's sends");
+        allow("lib/joust/effects.ak|deposits_into|aiken/collection/list.map", VG + "2169 ValueAdapter.claimsFromWire(keepAt(...)) maps every kept"
+                + " claim");
+        allow("lib/joust/effects.ak|deposits_made|aiken/collection/list.foldl", VG + "2222 depositsMade counts every claim of the registry");
+        allow("lib/joust/effects.ak|deposits_made|aiken/collection/list.is_empty", "not transaction data: deposits is the transition's result");
+        // #245 C89: the scan now takes every name a tuple binds from a call as a possible empty list; these compare Ints.
+        allow("lib/joust/effects.ak|deposits_made|[]:ok && mine == made", VG + "2222 depositsMade's ok && mine == made: made is"
+                + " made_all's count (an Int, bound from its tuple), no empty-list test");
+        allow("lib/joust/effects.ak|index_with|[]:if count == 1 {", VG + "2143 indexWith's count == 1: an Int bound from the fold's"
+                + " tuple, no empty-list test");
+        allow("lib/joust/effects.ak|keep_at|[]:list.filter(ds, fn(d) { claim_output(d) == at })", VG + "2176 keepAt's claim output =="
+                + " at: at is the Int index index_with returns, no empty-list test");
+        allow("lib/joust/effects.ak|lifecycle_token_of|[]:if ok && entries == 1 {", VG + "1914 lifecycleTokenOf's entries == 1: an Int"
+                + " bound from the fold's tuple, no empty-list test");
+        allow("lib/joust/effects.ak|made_all|[]:let hit = claim_by(cl) == by && claim_output(cl) == at && value.data(", VG + "2222"
+                + " depositsMade's claim match: claim_output(cl) == at compares the Int index index_with returns, no empty-list test");
+        allow("lib/joust/effects.ak|fold_policies|aiken/collection/list.is_empty", VG + "1982 foldPolicies' Builtins.nullList(unMapData(sndPair(pair))):"
+                + " the same emptiness test of the same policy's token map, one element read, as list.is_empty; the value is a method value,"
+                + " the transition's or (made_all, #245 C88) a registry claim's claim_value, decoded by a typed expect first");
+        allow("lib/joust/effects.ak|index_with|aiken/collection/list.foldl", VG + "2143 indexWith reads every output");
+        allow("lib/joust/effects.ak|keep_at|aiken/collection/list.filter", VG + "2176 keepAt recurses over every claim");
+        allow("lib/joust/effects.ak|lifecycle_token_of|aiken/collection/list.foldl", VG + "1914 lifecycleTokenOf reads every token of the policy");
+        allow("lib/joust/effects.ak|made_all|aiken/collection/list.any", VG + "2245 depositsMade's distinct loop (for e : rest) reads every"
+                + " later deposit where list.any stops at the first duplicate (#245 C88): unobservable, since more is the rest of the"
+                + " transition's own deposits (records it built, every field typed: the comparison cannot fail on any element), so the"
+                + " Bool is the same and no later element can fail; duplicate deposits: the differential row"
+                + " AikenProbeFourWayTest.booth_aFeeThatRoundsToZero_andADepositOfAnyAmount, the probe Booth's tip2 on a leg whose pot2 is the pot (equal verdicts and traces in both builds)");
+        allow("lib/joust/effects.ak|made_all|aiken/collection/list.foldl", VG + "2222 depositsMade's loops read every input and every claim");
+        allow("lib/joust/effects.ak|mint_matches|aiken/collection/list.is_empty", "not transaction data: declared is the method's mint value");
+        allow("lib/joust/effects.ak|mint_matches|aiken/collection/pairs.get_first", VG + "2122 tx.redeemers().get(Minting(policy)): the first"
+                + " matching key");
+        allow("lib/joust/effects.ak|no_deposits_at|aiken/collection/list.is_empty", VG + "2192 keepAt(...).isEmpty(): keep_at has read every claim"
+                + " (a filter) before the test");
+        allow("lib/joust/effects.ak|only_burns_reserved|aiken/collection/list.foldl", VG + "2395 every token of the policy read");
+        allow("lib/joust/effects.ak|output_at|aiken/collection/list.at", VG + "2038 outputAt walks the outputs to the index without decoding an"
+                + " element (assigning one decodes nothing); list.at decodes none either: the element at the index is read by the caller on both");
+        allow("lib/joust/effects.ak|registry|aiken/collection/pairs.get_first", VG + "2140 tx.redeemers().get(purpose): the first matching key");
+        allow("lib/joust/effects.ak|send_matches|aiken/collection/list.foldl", VG + "2079 sendMatches reads every input (its for loop): a strict fold, an"
+                + " input after a disqualifying one still read (#238 r8, C21)");
         // instance.ak
         allow("lib/joust/instance.ak|only_burns|aiken/collection/list.foldl", VG + "2395 onlyBurns reads every token of the policy");
         allow("lib/joust/instance.ak|only_burns|[]:tokens != [] && all_burn", VG + "2395 a decoded token list tested for emptiness and folded"
@@ -75,6 +133,16 @@ class AikenReaderAllowListTest {
         // payout.ak
         allow("lib/joust/payout.ak|paid|aiken/collection/list.foldl", VG + "2555 payoutsTagged reads every payout and every output");
         allow("lib/joust/payout.ak|total|aiken/collection/list.foldl", "not transaction data: the transition's payouts");
+        // reads.ak
+        allow("lib/joust/reads.ak|foreign_state|aiken/collection/list.foldl", VG + "1210 foreignState reads every reference input (ref.resolved()"
+                + " on each, C16/V11)");
+        allow("lib/joust/reads.ak|foreign_state|aiken/collection/list.length", VG + "1219 the datum's fields counted in full");
+        // address.ak, value.ak
+        allow("lib/joust/address.ak|stake_data|[]:fields == []", "AddressAdapter.java:190 stakeData: Builtins.nullList(fields) for a"
+                + " Constr 1: the same emptiness test of the same field list, no element decoded on either");
+        allow("lib/joust/value.ak|wire_policies|[]:if ( first || builtin.less_than_bytearray(prev, p) ) && ts != [] {", "ValueAdapter.java:40"
+                + " (on-chain) wirePolicies: (first || lessThanByteString(prev, p)) && !nullList(ts), the same test in the same order;"
+                + " a policy's token list is non-empty and is folded by wire_tokens in the same branch (consumed)");
         // Private test fixtures (#234 final pass D54: the scan reads every declaration but the tests): not pub, defined
         // among the module's tests, called only by them; each builds a transaction or a value and reads none.
         allow("lib/joust/context.ak|signed|cardano/transaction.placeholder", FIXTURE + "a Transaction for the signature and interval tests");
@@ -82,12 +150,27 @@ class AikenReaderAllowListTest {
         allow("lib/joust/instance.ak|holding|cardano/assets.add", FIXTURE + "the state output's value for the lifecycle tests");
         allow("lib/joust/instance.ak|spending|cardano/transaction.placeholder", FIXTURE + "a Transaction spending the state for the lifecycle tests");
         allow("lib/joust/payout.ak|paying|cardano/assets.from_lovelace", FIXTURE + "a payout output for the paid tests");
+        allow("lib/joust/auth.ak|signed_by|cardano/transaction.placeholder", FIXTURE + "a Transaction for the quorum tests");
+        allow("lib/joust/auth.ak|withdrawing|cardano/transaction.placeholder", FIXTURE + "a Transaction for the authorization tests");
+        allow("lib/joust/reads.ak|at|aiken/collection/list.foldl", FIXTURE + "a reference input's value, folded from the test's literal tokens");
+        allow("lib/joust/reads.ak|at|cardano/assets.from_lovelace", FIXTURE + "a reference input's value for the foreign-state tests");
+        allow("lib/joust/reads.ak|at|cardano/assets.add", FIXTURE + "a reference input's value for the foreign-state tests");
+        allow("lib/joust/reads.ak|reading|cardano/transaction.placeholder", FIXTURE + "a Transaction for the foreign-state tests");
         // generated validators
         allow("validators|*|aiken/collection/list.foldl", VG + "493 ContextsLib.findOwnInput (julc-stdlib ContextsLib.java:145): every input read, the last match kept, as the fold");
+        allow("validators|*|[]:let ok__N = instance.inline_datum(output) == initial_data && instance.datum_fits(initial, max_datum_bytes)",
+                VG + "467 Builtins.equalsData(OutputLib.getInlineDatum(out), initial): no empty-list test but the init's whole datum"
+                + " compared, as JuLC compares it; the scan counts initial_data as a possible empty list only because funds, an"
+                + " argument of the init, has deposits: [] (#234 V211: a name whose right side holds an empty list is one)");
+        allow("validators|*|[]:let paid = payouts == [] || payout.paid(self.outputs, own.output_reference, payouts)", VG + "1888 payouts.isEmpty()"
+                + " || payoutsPaid(...): payouts is the transition's result, not transaction data");
         // generated transitions (.jsc bodies)
+        allow("transitions|*|aiken/collection/list.any", JSC + JE + "1816 any is `body || rec`, which stops at the first true, as list.any");
         allow("transitions|*|aiken/collection/list.all", JSC + JE + "1817 all is `body && rec`, which stops at the first false, as list.all");
         allow("transitions|*|aiken/collection/list.find", JSC + JE + "1818 find returns at the first match, as list.find");
         allow("transitions|*|aiken/collection/list.has", JSC + JE + "2172 has stops at the first equal element");
+        allow("transitions|*|aiken/collection/list.length", JSC + JE + "1722 length is size()");
+        allow("transitions|*|aiken/collection/list.is_empty", JSC + JE + "1723 isEmpty()");
         allow("transitions|*|aiken/collection/list.foldl", JSC + "a fold over a .jsc list reads every element on both");
         allow("transitions|*|aiken/collection/list.reverse", JSC + "a list built by a .jsc loop, reversed");
         allow("transitions|*|aiken/collection/list.map", JSC + "a .jsc map reads every element on both");
@@ -98,34 +181,13 @@ class AikenReaderAllowListTest {
         Path project = AikenLegs.keptProject();
         var found = new TreeMap<String, TreeSet<String>>();   // key -> where
         var problems = new java.util.ArrayList<String>();
-        var sources = new TreeMap<String, String>();
         try (Stream<Path> s = Files.walk(project)) {
             for (Path p : s.filter(x -> x.toString().endsWith(".ak") && !project.relativize(x).startsWith("build")).sorted().toList()) {
-                sources.put(project.relativize(p).toString().replace('\\', '/'), Files.readString(p));
+                String rel = project.relativize(p).toString().replace('\\', '/');
+                String file = rel.startsWith("validators/") ? "validators" : rel.startsWith("lib/joust/") ? rel : "transitions";
+                scan(file, rel, Files.readString(p), found, problems);
             }
         }
-        // The support modules the M1 contracts reach: those their validators and transitions use, and what those use, in
-        // turn (as m2c 2296c019 scopes it). m2b's support library also ships the M2 modules (address, auth, effects, reads,
-        // value); a module an M1 contract reaches stays in scope here, with its entries and citations. The readers of
-        // modules no M1 contract reaches are audited in the M2 parity branch's rule-9 list (#245).
-        var reached = new TreeSet<String>();
-        var queue = new java.util.ArrayDeque<String>();
-        sources.forEach((rel, text) -> {
-            if (!rel.startsWith("lib/joust/")) queue.addAll(uses(text));
-        });
-        while (!queue.isEmpty()) {
-            String m = queue.poll();
-            String text = sources.get("lib/joust/" + m + ".ak");
-            assertNotNull(text, "a used support module that is not in the project: joust/" + m);
-            if (reached.add(m)) queue.addAll(uses(text));
-        }
-        assertTrue(reached.containsAll(List.of("context", "instance")), "the M1 contracts reach the core modules: " + reached);
-        System.out.println("[aiken parity] rule 9: support modules in scope " + reached);
-        sources.forEach((rel, text) -> {
-            if (rel.startsWith("lib/joust/") && !reached.contains(rel.substring("lib/joust/".length(), rel.length() - ".ak".length()))) return;
-            String file = rel.startsWith("validators/") ? "validators" : rel.startsWith("lib/joust/") ? rel : "transitions";
-            scan(file, rel, text, found, problems);
-        });
         found.forEach((k, where) -> {
             String why = ALLOW.get(k);
             if (why == null) problems.add("not on the allow-list: " + k + " (" + where + ")");
@@ -141,14 +203,6 @@ class AikenReaderAllowListTest {
                 + " problems");
         problems.forEach(x -> System.out.println("[aiken parity]   RULE 9: " + x));
         assertEquals(List.of(), problems, "ADR-0026 D10 rule 9 (static reader allow-list)");
-    }
-
-    /** The support modules {@code text} uses ({@code use joust/<module>}, aliased or with an import list). */
-    static List<String> uses(String text) {
-        var out = new java.util.ArrayList<String>();
-        Matcher m = Pattern.compile("(?m)^\\s*use\\s+joust/(\\w+)").matcher(text);
-        while (m.find()) out.add(m.group(1));
-        return out;
     }
 
     /** A token of an Aiken source: an identifier, a number, a string, or an operator or punctuation. */
@@ -277,6 +331,53 @@ class AikenReaderAllowListTest {
             problems.add("rule 9: unbalanced brackets the scanner does not read: " + rel);
             return;
         }
+        // #234 D62: the names bound to the empty list (let/const name [: type] = [], or = another such name, to a fixed
+        // point), so that a comparison with one is an empty-list test too. File-wide, whatever the scope: more sites, never fewer.
+        // #234 D66, V211: a binding's right side is its whole expression (rhsEnd: across lines, through brackets, if/else and
+        // operators). A plain name whose right side holds [] or such a name anywhere else (an if value, a call) may be the
+        // empty list, so it is one too (more sites). A flat tuple of names binds element by element when its right side is a
+        // tuple literal, and binds every name otherwise (a tuple from a call or a name, as a fold's accumulator: more sites).
+        // Any other binding (a constructor, record or list pattern, a nested tuple, an expect) whose right side holds an empty
+        // list is a problem, and so is a when whose subject holds one: the scanner fails closed.
+        // Out of its reach, by construction: a when's patterns and a function's arguments (an empty list passed in).
+        var empties = new java.util.HashSet<String>();
+        var unread = new java.util.TreeSet<Integer>();
+        var unreadWhen = new java.util.TreeSet<Integer>();
+        for (boolean grew = true; grew; ) {
+            grew = false;
+            for (int i = 0; i + 1 < t.size(); i++) {
+                if (skip.get(i)) continue;
+                if (t.get(i).is("when") && t.get(i).kind() == 'i') {
+                    int d = 0, k = i + 1;
+                    for (; k < t.size() && !(d == 0 && t.get(k).is("is")); k++) {
+                        if (t.get(k).kind() == 'p' && "([{".contains(t.get(k).text())) d++;
+                        if (t.get(k).kind() == 'p' && ")]}".contains(t.get(k).text())) d--;
+                        if (d < 0) break;
+                    }
+                    if (holdsEmpty(t, i + 1, k - 1, empties)) unreadWhen.add(t.get(i).line());
+                    continue;
+                }
+                if (!(t.get(i).is("let") || t.get(i).is("const") || t.get(i).is("expect"))) continue;
+                boolean plain = !t.get(i).is("expect") && t.get(i + 1).kind() == 'i'
+                        && !(i + 2 < t.size() && (t.get(i + 2).is("(") || t.get(i + 2).is("{") || t.get(i + 2).is(".")));
+                if (!plain) {
+                    if (pattern(t, i + 1, empties, unread)) grew = true;
+                    continue;
+                }
+                int j = i + 2;
+                if (j < t.size() && t.get(j).is(":")) {
+                    int d = 0;
+                    for (j++; j < t.size() && !(d == 0 && t.get(j).is("=")); j++) {
+                        if ("([{".contains(t.get(j).text()) && t.get(j).kind() == 'p') d++;
+                        if (")]}".contains(t.get(j).text()) && t.get(j).kind() == 'p') d--;
+                    }
+                }
+                if (j + 1 >= t.size() || !t.get(j).is("=")) continue;
+                if (holdsEmpty(t, j + 1, rhsEnd(t, j + 1), empties) && empties.add(t.get(i + 1).text())) grew = true;
+            }
+        }
+        for (int line : unread) problems.add("rule 9: a binding pattern the scanner does not read, with an empty list on its right: " + rel + ":" + line);
+        for (int line : unreadWhen) problems.add("rule 9: a when the scanner does not read, with an empty list in its subject: " + rel + ":" + line);
         // Pass 2: the references in every declaration kept.
         String fn = "?";
         depth = 0;
@@ -303,15 +404,152 @@ class AikenReaderAllowListTest {
                 }
             }
             boolean cmp = k.is("==") || k.is("!=");
-            boolean emptyAfter = cmp && i + 2 < t.size() && t.get(i + 1).is("[") && t.get(i + 2).is("]");
-            boolean emptyBefore = cmp && i >= 2 && t.get(i - 2).is("[") && t.get(i - 1).is("]");
-            if (emptyAfter || emptyBefore) {
+            boolean emptyAfter = cmp && i + 2 < t.size() && t.get(i + 1).is("[") && t.get(i + 2).is("]")
+                    || cmp && i + 1 < t.size() && t.get(i + 1).kind() == 'i' && empties.contains(t.get(i + 1).text())
+                    && !(i + 2 < t.size() && (t.get(i + 2).is(".") || t.get(i + 2).is("(")));
+            boolean emptyBefore = cmp && i >= 2 && t.get(i - 2).is("[") && t.get(i - 1).is("]")
+                    || cmp && i >= 1 && t.get(i - 1).kind() == 'i' && empties.contains(t.get(i - 1).text()) && !(i >= 2 && t.get(i - 2).is("."));
+            // #245 C89: a tuple's element read by projection (t.1st, x.2nd) may be an empty list whatever the scanner bound:
+            // a comparison with one is a site (more sites, never fewer).
+            // #245 r2 C98: anywhere in either operand (t.1st, defaults().1st, (a, b).2nd), at the operand's own depth.
+            boolean projection = cmp && (operandProjects(t, i, 1) || operandProjects(t, i, -1));
+            if (emptyAfter || emptyBefore || projection) {
                 String code = k.line() - 1 < lines.length ? lines[k.line() - 1] : "";
                 int comment = commentStart(code);
-                found.computeIfAbsent(file + "|" + owner + "|[]:" + (comment < 0 ? code : code.substring(0, comment)).strip(),
+                // #245 V503: a generated check's local (ok__5) is keyed without its number, which a renumbering changes.
+                String site = (comment < 0 ? code : code.substring(0, comment)).strip().replaceAll("\\bok__\\d+\\b", "ok__N");
+                found.computeIfAbsent(file + "|" + owner + "|[]:" + site,
                         x -> new TreeSet<>()).add(where);
             }
         }
+    }
+
+    /**
+     * #234 D66, V211: the binding pattern starting at {@code p} (after let, const or expect), up to its {@code =} at depth 0.
+     * A flat tuple of names bound to a tuple of as many expressions adds each name whose expression holds {@code []} or an
+     * empty name to {@code empties}; bound to anything else that holds one (a call, a name), it adds every name (true when
+     * one was new). Any other pattern whose right side (its whole expression) holds one records its line in {@code unread}.
+     */
+    static boolean pattern(List<Tok> t, int p, java.util.Set<String> empties, java.util.Set<Integer> unread) {
+        int eq = p, d = 0;
+        for (; eq < t.size() && !(d == 0 && t.get(eq).is("=")); eq++) {
+            if (t.get(eq).kind() == 'p' && "([{".contains(t.get(eq).text())) d++;
+            if (t.get(eq).kind() == 'p' && ")]}".contains(t.get(eq).text())) d--;
+            if (d < 0 || t.get(eq).is("let") || t.get(eq).is("const") || t.get(eq).is("expect")) return false;
+        }
+        if (eq + 1 >= t.size()) return false;
+        // The right side: its whole expression (V211: across lines).
+        int r = eq + 1, end = rhsEnd(t, r);
+        // A flat tuple of names (or _) on both sides, as many elements each.
+        var names = elements(t, p, eq - 1);
+        if (names != null && names.stream().allMatch(x -> x.size() == 1 && t.get(x.get(0)).kind() == 'i')) {
+            var values = elements(t, r, end);
+            boolean grew = false;
+            for (int k = 0; k < names.size(); k++) {
+                String name = t.get(names.get(k).get(0)).text();
+                // #245 C89: a tuple from anything but a literal (a call, a name, a fold) may hold an empty list in any
+                // element, whether or not its expression shows one: every name it binds is taken as empty (more sites).
+                boolean empty = values != null && values.size() == names.size()
+                        ? holdsEmpty(t, values.get(k).get(0), values.get(k).get(values.get(k).size() - 1), empties)
+                        : true;
+                if (empty && !name.equals("_") && empties.add(name)) grew = true;
+            }
+            return grew;
+        }
+        if (holdsEmpty(t, r, end, empties)) unread.add(t.get(r).line());
+        return false;
+    }
+
+    /** Tokens that, ending a line, continue the expression on the next one; or, starting a line, continue the one before. */
+    static final java.util.Set<String> ENDS_OPEN = java.util.Set.of("=", ",", "->", "|>", "&&", "||", "==", "!=", "<", ">", "<=", ">=",
+            "+", "-", "*", "/", "%", ".", "..", "is", "if", "else", "when", "fn", "and", "or", "expect", "trace", "!", ":");
+    static final java.util.Set<String> STARTS_ON = java.util.Set.of("|>", "&&", "||", "==", "!=", "<", ">", "<=", ">=", "+", "-", "*",
+            "/", "%", ".", "..", "else", "is", "->");
+
+    /**
+     * #234 V211: the last token of the expression starting at {@code r} (a binding's right side): through balanced brackets,
+     * and onto the next line while a line ends open (an operator, a comma, if, else, ...) or the next starts with an operator
+     * or else; it ends before a closing bracket of an enclosing expression. Reading too far only adds empties or problems.
+     */
+    static int rhsEnd(List<Tok> t, int r) {
+        int d = 0;
+        for (int k = r; k < t.size(); k++) {
+            Tok x = t.get(k);
+            if (k > r && d == 0 && x.line() != t.get(k - 1).line()) {
+                Tok prev = t.get(k - 1);
+                if (!(prev.kind() != 's' && ENDS_OPEN.contains(prev.text())) && !(x.kind() != 's' && STARTS_ON.contains(x.text()))) return k - 1;
+            }
+            if (x.kind() == 'p' && "([{".contains(x.text())) d++;
+            if (x.kind() == 'p' && ")]}".contains(x.text()) && --d < 0) return k - 1;
+        }
+        return t.size() - 1;
+    }
+
+    /** The elements of a parenthesised tuple t[from..to] (token indices per element), or null if it is not one. */
+    static List<List<Integer>> elements(List<Tok> t, int from, int to) {
+        if (to <= from || !t.get(from).is("(") || !t.get(to).is(")")) return null;
+        var out = new java.util.ArrayList<List<Integer>>();
+        var cur = new java.util.ArrayList<Integer>();
+        int d = 0;
+        for (int k = from + 1; k < to; k++) {
+            Tok x = t.get(k);
+            if (x.kind() == 'p' && "([{".contains(x.text())) d++;
+            if (x.kind() == 'p' && ")]}".contains(x.text())) d--;
+            if (d < 0) return null;
+            if (d == 0 && x.is(",")) {
+                if (cur.isEmpty()) return null;
+                out.add(cur);
+                cur = new java.util.ArrayList<>();
+            } else cur.add(k);
+        }
+        if (d != 0) return null;
+        if (!cur.isEmpty()) out.add(cur);
+        return out.size() >= 2 ? out : null;
+    }
+
+    /** Tokens that end a comparison's operand at its own depth. */
+    static final java.util.Set<String> OPERAND_ENDS = java.util.Set.of("==", "!=", "&&", "||", ",", "->", "=", "{", "}", "if", "else",
+            "let", "expect", "when", "is", "and", "or", "<", ">", "<=", ">=");
+
+    /**
+     * #245 r2 C98: whether the operand of the comparison at {@code i}, on its right ({@code dir} 1) or its left (-1), holds a
+     * tuple projection ({@code .} then an ordinal) at any depth inside it: the operand runs to the first token at its own
+     * depth that ends it (an operator of lower precedence, a separator, a brace) or to a bracket closing outside it.
+     */
+    static boolean operandProjects(List<Tok> t, int i, int dir) {
+        int d = 0;
+        for (int k = i + dir; k >= 0 && k < t.size(); k += dir) {
+            Tok x = t.get(k);
+            boolean open = x.kind() == 'p' && (dir > 0 ? "([" : ")]").contains(x.text());
+            boolean close = x.kind() == 'p' && (dir > 0 ? ")]" : "([").contains(x.text());
+            if (open) d++;
+            else if (close) {
+                if (d == 0) return false;
+                d--;
+            } else if (d == 0 && OPERAND_ENDS.contains(x.text())) {
+                return false;
+            }
+            if (x.is(".") && k + 1 < t.size() && ordinal(t.get(k + 1))) return true;
+            if (d == 0 && k != i + dir && x.line() != t.get(i).line()) return false;
+        }
+        return false;
+    }
+
+    /** A tuple projection's ordinal ({@code 1st}, {@code 2nd}, {@code 3rd}, {@code 4th}, ...). */
+    static boolean ordinal(Tok x) {
+        return x.kind() == 'n' && x.text().matches("\\d+(st|nd|rd|th)");
+    }
+
+    /** Whether t[from..to] holds {@code []} or a name bound to the empty list. */
+    static boolean holdsEmpty(List<Tok> t, int from, int to, java.util.Set<String> empties) {
+        for (int k = from; k <= to && k < t.size(); k++) {
+            if (t.get(k).is("[") && k + 1 < t.size() && t.get(k + 1).is("]")) return true;
+            // #245 r2 C98: a tuple projection (of a name, a call or a grouped expression) may be an empty list whatever the
+            // tuple was bound to: a binding whose value holds one is a possibly empty name.
+            if (t.get(k).is(".") && k + 1 <= to && k + 1 < t.size() && ordinal(t.get(k + 1))) return true;
+            if (t.get(k).kind() == 'i' && empties.contains(t.get(k).text()) && !(k > 0 && t.get(k - 1).is("."))) return true;
+        }
+        return false;
     }
 
     /** The column a line comment starts at in {@code line}, outside strings, or -1. */
@@ -492,6 +730,250 @@ class AikenReaderAllowListTest {
                 """, problems);
         assertEquals(List.of(), problems);
         assertEquals(java.util.Set.of("lib/joust/instance.ak|left|[]:[] == xs", "lib/joust/instance.ak|right|[]:xs != []"), found.keySet());
+    }
+
+    @Test
+    void anEmptyListComparison_throughALocalBinding_isASite_inEitherOperandOrder() {
+        // #234 D62 (Codex): Aiken's formatter keeps these; each tests a list for emptiness as `xs == []` does.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                pub fn left(xs: List<Int>) -> Bool {
+                  let empty: List<Int> = []
+                  xs == empty
+                }
+
+                pub fn right(xs: List<Int>) -> Bool {
+                  let none = []
+                  none != xs
+                }
+
+                pub fn twice(xs: List<Int>) -> Bool {
+                  let e = []
+                  let f = e
+                  xs == f
+                }
+
+                pub fn other(xs: List<Int>, ys: List<Int>) -> Bool {
+                  let zs = [1]
+                  xs == ys && xs != zs
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|left|[]:xs == empty", "lib/joust/instance.ak|right|[]:none != xs",
+                "lib/joust/instance.ak|twice|[]:xs == f"), found.keySet());
+    }
+
+    @Test
+    void anEmptyListComparison_throughATupleBinding_isASite_inEitherOperandOrder() {
+        // #234 D66 (Codex): a tuple pattern binds element by element; Aiken's formatter keeps these.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                pub fn good(xs: List<Int>) -> Bool {
+                  let (empty, other) = ([], [1])
+                  xs == empty || other == [2]
+                }
+
+                pub fn swapped(xs: List<Int>) -> Bool {
+                  let (other, none) = ([1], [])
+                  none != xs && other != xs
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|good|[]:xs == empty || other == [2]", "lib/joust/instance.ak|swapped|[]:none != xs && other != xs"),
+                found.keySet());
+    }
+
+    @Test
+    void aBindingPatternTheScannerDoesNotRead_withAnEmptyList_isAProblem() {
+        // #234 D66: fail closed on any other pattern whose right side holds an empty list (a list pattern, a nested tuple, an
+        // expect), whatever the comparison's operand order; a pattern without one is no problem.
+        var problems = new java.util.ArrayList<String>();
+        scanned("""
+                pub fn listed(xs: List<Int>) -> Bool {
+                  let [empty, ..] = [[], [1]]
+                  xs == empty
+                }
+
+                pub fn nested(xs: List<Int>) -> Bool {
+                  let ((none, _), _) = (([], 1), 2)
+                  none != xs
+                }
+
+                pub fn expected(xs: List<Int>) -> Bool {
+                  expect [a, b] = [xs, []]
+                  a == b
+                }
+
+                pub fn fine(xs: List<Int>) -> Bool {
+                  let (a, b) = (xs, [1])
+                  a == b
+                }
+                """, problems);
+        assertEquals(3, problems.size(), problems.toString());
+        assertTrue(problems.stream().allMatch(p -> p.startsWith("rule 9: a binding pattern the scanner does not read")), problems.toString());
+        assertTrue(problems.get(0).endsWith(":2") && problems.get(1).endsWith(":7") && problems.get(2).endsWith(":12"), problems.toString());
+    }
+
+    @Test
+    void aConstructorPattern_withAnEmptyListOnItsRight_isAProblem() {
+        // #234 V211 (Fable): a pattern that starts with a name (a constructor) is a pattern, never a plain binding.
+        var problems = new java.util.ArrayList<String>();
+        scanned("""
+                pub fn f(xs: List<Int>) -> Bool {
+                  let Pair(empty, _) = Pair([], 1)
+                  xs == empty
+                }
+                """, problems);
+        assertEquals(List.of("rule 9: a binding pattern the scanner does not read, with an empty list on its right: lib/joust/instance.ak:2"),
+                problems);
+    }
+
+    @Test
+    void aMultilineRightSide_isReadWhole() {
+        // #234 V211: the right side runs past its first line (an open call), so its empty list is seen: each name of a tuple
+        // bound to a call, and a plain name bound across lines, is an empty name.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                pub fn f(xs: List<Int>) -> Bool {
+                  let (empty, _) =
+                    pair(
+                      [],
+                      1,
+                    )
+                  xs == empty
+                }
+
+                pub fn g(xs: List<Int>) -> Bool {
+                  let none =
+                    []
+                  xs == none
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:xs == none"), found.keySet());
+    }
+
+    @Test
+    void aTupleReboundFromAName_holdingAnEmptyList_bindsEveryName() {
+        // #234 V211: let t = ([], 1) makes t a name that may hold the empty list; destructuring t binds each of its names as
+        // one (the emitted transitions destructure a fold's accumulator so: let (payouts, events) = fx), so the comparison
+        // is a site, in either operand order.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                pub fn f(xs: List<Int>) -> Bool {
+                  let t = ([], 1)
+                  let (empty, _) = t
+                  xs == empty
+                }
+
+                pub fn g(xs: List<Int>) -> Bool {
+                  let fx = list.foldl(xs, ([], []), fn(x, acc) { acc })
+                  let (a, b) = fx
+                  a != xs && b == [1]
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:a != xs && b == [1]"), found.keySet());
+    }
+
+    @Test
+    void aTupleFromACall_andAProjection_areSites() {
+        // #245 C89 (Codex): a tuple from a call whose body is elsewhere binds every name as possibly empty, and a projection
+        // compared with anything is a site, whatever the tuple was bound to.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                fn defaults() -> (List<Int>, Int) {
+                  ([], 1)
+                }
+
+                pub fn f(xs: List<Int>) -> Bool {
+                  let (empty, _) = defaults()
+                  xs == empty
+                }
+
+                pub fn g(xs: List<Int>) -> Bool {
+                  let t = (xs, 1)
+                  xs == t.1st
+                }
+
+                pub fn h(xs: List<Int>, t: (List<Int>, Int)) -> Bool {
+                  t.1st != xs
+                }
+
+                pub fn i(xs: List<Int>) -> Bool {
+                  let t = defaults()
+                  let empty = t.1st
+                  xs == empty
+                }
+
+                pub fn j(xs: List<Int>) -> Bool {
+                  xs == defaults().1st
+                }
+
+                pub fn k(xs: List<Int>) -> Bool {
+                  (xs, 1).1st != xs
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        // #245 r2 C98: a name bound to a projection (i), and a projection of a call (j) or of a grouped expression (k).
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:xs == t.1st",
+                "lib/joust/instance.ak|h|[]:t.1st != xs", "lib/joust/instance.ak|i|[]:xs == empty",
+                "lib/joust/instance.ak|j|[]:xs == defaults().1st", "lib/joust/instance.ak|k|[]:(xs, 1).1st != xs"), found.keySet());
+    }
+
+    @Test
+    void aNameBoundToAnIfValue_holdingAnEmptyList_isAnEmptyName() {
+        // #234 V211: a plain name whose value holds [] anywhere (an if, across lines too) may be the empty list: its
+        // comparisons are sites, in either operand order.
+        var problems = new java.util.ArrayList<String>();
+        var found = scanned("""
+                pub fn f(xs: List<Int>, c: Bool) -> Bool {
+                  let empty = if c { [] } else { [] }
+                  xs == empty
+                }
+
+                pub fn g(xs: List<Int>, c: Bool) -> Bool {
+                  let maybe =
+                    if c {
+                      xs
+                    } else {
+                      []
+                    }
+                  maybe != xs
+                }
+                """, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(java.util.Set.of("lib/joust/instance.ak|f|[]:xs == empty", "lib/joust/instance.ak|g|[]:maybe != xs"), found.keySet());
+    }
+
+    @Test
+    void aWhenWhoseSubjectHoldsAnEmptyList_isAProblem() {
+        // #234 V211: a when's patterns are out of the scanner's reach, so a subject holding an empty list (or an empty name)
+        // fails closed; a when over other values is read as before.
+        var problems = new java.util.ArrayList<String>();
+        scanned("""
+                pub fn f(xs: List<Int>) -> Bool {
+                  when ([], 1) is {
+                    (empty, _) -> xs == empty
+                  }
+                }
+
+                pub fn g(xs: List<Int>) -> Bool {
+                  let none = []
+                  when none is {
+                    _ -> True
+                  }
+                }
+
+                pub fn h(xs: List<Int>) -> Bool {
+                  when xs is {
+                    [] -> True
+                    _ -> False
+                  }
+                }
+                """, problems);
+        assertEquals(List.of("rule 9: a when the scanner does not read, with an empty list in its subject: lib/joust/instance.ak:2",
+                "rule 9: a when the scanner does not read, with an empty list in its subject: lib/joust/instance.ak:9"), problems);
     }
 
     @Test

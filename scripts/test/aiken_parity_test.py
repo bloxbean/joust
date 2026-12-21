@@ -14,9 +14,11 @@ spec = importlib.util.spec_from_file_location('check_aiken_parity', ROOT / '.git
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 
-LEGS = '  total       4644, mismatches 0; 12 transactions built out of ledger order were evaluated in ledger order\n' \
+LEGS = '  total       4644, mismatches 0; 12 contexts out of ledger order were evaluated as given\n' \
        '  Counter2      120  (60 accepted, 60 refused, 60 trace classes compared)\n'
 MUTANTS = '[aiken mutants] 300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile, 0 broken runs\n' \
+          '[aiken mutants] baseline untranslated: 0 contexts skipped in the unmutated run (retarget refuses them)\n' \
+          '[aiken mutants] untranslated: 0 contexts skipped in the baseline and mutant runs (retarget refuses them)\n' \
           '[aiken mutants] D10: 200 killed by a verdict, 60 by a trace class alone (I8), 4 by a support-library unit test alone (F21 boundary); 3 group mutants, 3 killed by a verdict\n'
 LISTS = ('inputs', 'reference inputs', 'outputs', 'signatories', 'mint', 'withdrawals', 'certificates', 'redeemers', 'votes',
          'proposal procedures', 'datums')
@@ -27,23 +29,37 @@ def raw(who):
             ' alone in a D12 refuse-more class; 0 problems\n'
             + ''.join(f'[aiken {who}]   raw list {l}: 100 edits, 99 equal, 0 accepted by Aiken alone, 1 refused by Aiken alone\n' for l in LISTS)
             + f'[aiken {who}] raw coverage: 40 expected arms of 7 contracts (from their descriptions), 40 covered, 0 missing\n'
-            + ''.join(f'[aiken {who}]   raw arm kind {k} list {l}: 50 edits\n' for k in ('MINT', 'SPEND') for l in LISTS))
+            + ''.join(f'[aiken {who}]   raw arm kind {k} list {l}: 50 edits\n' for k in ('MINT', 'SPEND') for l in LISTS)
+            + (NESTED if who == 'leg' else ''))
+
+
+# #245 r2 C97: the leg's nested redeemer lists.
+NESTED = ('[aiken leg]   raw list redeemer values: 40 edits, 40 equal, 0 accepted by Aiken alone, 0 refused by Aiken alone\n'
+          '[aiken leg] raw nested: approvals 12 edits (3 malformed after the first), claims 20 edits (4 malformed after the first)\n')
 
 
 RULE9 = '[aiken parity] rule 9: 49 reader sites, 49 allow-list entries, 0 problems\n'
-LEGS = LEGS + raw('parity') + RULE9
+UNTRANSLATED = '[aiken parity] untranslated: 0 contexts skipped (retarget refuses them)\n'
+SKIP = ' Branches | BranchesTest#spend | spend Branches.take | not retargeted: malformed: a credential of another shape | run 7\n'
+LEGS = LEGS + raw('parity') + RULE9 + UNTRANSLATED
 SITES = '[aiken parity] I8 sites: 900 traced refusals tied to their one .jsc site through the message map; 0 keys repeat\n'
 
 
-def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None):
-    cases = ''.join(f'<testcase name="t{i}">' + ('<skipped/>' if i < skipped else '') + '</testcase>' for i in range(tests))
+def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None, cases=None):
+    if cases is None:
+        cases = ''.join(f'<testcase name="t{i}">' + ('<skipped/>' if i < skipped else '') + '</testcase>' for i in range(tests))
+    else:   # cases: name -> 'ran', 'skipped' or 'failed'
+        tests, skipped = len(cases), sum(1 for v in cases.values() if v == 'skipped')
+        failures = sum(1 for v in cases.values() if v == 'failed')
+        cases = ''.join(f'<testcase name="{escape(n)}">' + ('<skipped/>' if v == 'skipped' else '<failure/>' if v == 'failed' else '')
+                        + '</testcase>' for n, v in cases.items())
     (directory / (file or f'TEST-org.julclang.{name}.xml')).write_text(
         f'<testsuite name="org.julclang.{name}" tests="{tests}" skipped="{skipped}" failures="{failures}" errors="0">{cases}'
         f'<system-out>{escape(out)}</system-out></testsuite>')
 
 
 class ParityTest(unittest.TestCase):
-    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS + SITES):
+    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS + SITES, m2=False):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'examples/dsl-aiken/build/test-results/test'
             d.mkdir(parents=True)
@@ -52,7 +68,7 @@ class ParityTest(unittest.TestCase):
                 if kw is None:
                     continue
                 suite(d, name, out=out if name == 'AikenParityTest' else '', **kw)
-            return check.check_parity(root, traced=traced, mutants=mutants)[0]
+            return check.check_parity(root, traced=traced, mutants=mutants, m2=m2)[0]
 
     def test_aCompleteRun_passes(self):
         self.assertEqual([], self.run_with())
@@ -108,12 +124,29 @@ class ParityTest(unittest.TestCase):
             suite(d, 'ProbeAikenTest', file='TEST-again.xml')
             self.assertTrue(any('twice' in p for p in check.check_parity(root)[0]))
 
+    def test_anM2Run_needsItsScopeAndEveryM2ContractReached(self):
+        rows = '; '.join(f"{c} 1 tests/10 evaluations" for c in sorted(check.M2_CONTRACTS))
+        scope = '[aiken mutants] scope: M1+M2, 39 contracts, 16 support modules\n'
+        base = f'[aiken mutants] four-way scenarios (toolchain), unmutated: {rows}\n'
+        self.assertEqual([], self.run_with(out=LEGS + MUTANTS + SITES + scope + base, m2=True))
+        self.assertEqual([], self.run_with(out=LEGS + MUTANTS + SITES + scope + base))
+        self.assertTrue(any('did not run' in p for p in self.run_with(out=LEGS + MUTANTS + SITES + base, m2=True)))
+        self.assertTrue(any('did not run' in p for p in self.run_with(out=LEGS + MUTANTS + SITES + '[aiken mutants] scope: M1\n' + base, m2=True)))
+        self.assertTrue(any('baseline' in p for p in self.run_with(out=LEGS + MUTANTS + SITES + scope, m2=True)))
+        for bad in ('Coins 0 tests/10 evaluations', 'Coins 1 tests/0 evaluations', ''):
+            b = base.replace('Coins 1 tests/10 evaluations', bad)
+            self.assertTrue(any("['Coins']" in p for p in self.run_with(out=LEGS + MUTANTS + SITES + scope + b, m2=True)), bad)
+        # An M2 run's survivors are held to the M1 rule: every one listed as equivalent.
+        self.assertTrue(any('not listed' in p for p in self.run_with(out=LEGS + SITES + MUTANTS.replace('(40 equivalent)', '(39 equivalent)')
+                                                                    + scope + base, m2=True)))
+
     def test_bothBuilds_needComparedClassesAndSites(self):
         # #230 review round 4 (D7): the default build traces the require keys too.
         for traced in (False, True):
             self.assertEqual([], self.run_with(traced=traced, out=LEGS + MUTANTS + SITES))
             self.assertTrue(any('.jsc site' in p for p in self.run_with(traced=traced, out=LEGS + MUTANTS)))
             self.assertTrue(any('trace class' in p for p in self.run_with(traced=traced, out=LEGS.replace('60 trace', '0 trace') + MUTANTS + SITES)))
+
 
     def test_d10_needsItsLine_everyGroupKilledByAVerdict_andNoProblem(self):
         self.assertTrue(any('D10 line' in p for p in self.run_with(out=LEGS + MUTANTS.splitlines(True)[0])))
@@ -157,6 +190,30 @@ class ParityTest(unittest.TestCase):
         self.assertTrue(any('coverage problems' in p for p in problems), problems)
         self.assertEqual([], check.check_raw(LEGS, 'parity')[0])
 
+    def test_untranslated_needsItsLine_andASingleSkipFails_amongSufficientCoverage(self):
+        # #234 r11 C180: the rest of the run passes; one skipped comparison fails it, in both builds and in the mutant runs.
+        one = UNTRANSLATED.replace('0 contexts', '1 contexts') + '[aiken parity]   untranslated' + SKIP
+        for traced in (False, True):
+            self.assertTrue(any('not on the expected list' in p for p in self.run_with(out=LEGS.replace(UNTRANSLATED, one) + MUTANTS + SITES, traced=traced)))
+            self.assertTrue(any('untranslated line is missing' in p for p in self.run_with(out=LEGS.replace(UNTRANSLATED, '') + MUTANTS + SITES, traced=traced)))
+        self.assertTrue(self.run_with(out=LEGS.replace(UNTRANSLATED, UNTRANSLATED.replace('0 contexts', '1 contexts')) + MUTANTS + SITES))
+        mut = MUTANTS.replace('0 contexts skipped in the baseline and mutant', '1 contexts skipped in the baseline and mutant') + '[aiken mutants]   untranslated' + SKIP
+        self.assertTrue(any('mutants' in p for p in self.run_with(out=LEGS + mut + SITES)))
+        self.assertEqual([], self.run_with(out=LEGS + MUTANTS + SITES, mutants=True))
+        # #234 r12 C191: the mutation baseline's own skips: the line is required, and a skip there fails the run.
+        base = '[aiken mutants] baseline untranslated: 0 contexts'
+        self.assertTrue(any("baseline's untranslated line is missing" in p for p in self.run_with(out=LEGS + MUTANTS.replace(base, '[aiken mutants] (none)') + SITES)))
+        self.assertTrue(any('unmutated baseline' in p for p in self.run_with(out=LEGS + MUTANTS.replace(base, base.replace(': 0', ': 1')) + SITES)))
+        # #234 r13 C195: a second baseline summary (here one skip, with its detail) is refused, whichever comes first.
+        second = '[aiken mutants] baseline untranslated: 1 contexts skipped in the unmutated run (retarget refuses them)\n' \
+                 '[aiken mutants]   baseline untranslated' + SKIP
+        for out in (LEGS + MUTANTS + SITES + second, second + LEGS + MUTANTS + SITES):
+            found = self.run_with(out=out)
+            self.assertTrue(any('2 baseline untranslated lines, not one' in p for p in found), found)
+            self.assertTrue(any('1 contexts the unmutated baseline could not compare' in p for p in found), found)
+        twice = '[aiken mutants] baseline untranslated: 0 contexts skipped in the unmutated run (retarget refuses them)\n'
+        self.assertTrue(any('2 baseline untranslated lines, not one' in p for p in self.run_with(out=LEGS + MUTANTS + SITES + twice)))
+
     def test_rule9_needsItsLine_andNoProblem(self):
         self.assertTrue(any('rule 9' in p for p in self.run_with(out=LEGS.replace(RULE9, '') + MUTANTS)))
         self.assertTrue(any('rule 9' in p for p in self.run_with(out=LEGS.replace(RULE9, RULE9.replace('0 problems', '2 problems')) + MUTANTS)))
@@ -179,10 +236,11 @@ class MilestoneExitTest(unittest.TestCase):
 
 class LegTest(unittest.TestCase):
     OUT = '[aiken leg] 25 four-way tests passed, 0 failed, 0 aborted, 0 skipped\n' + ''.join(
-        f'[aiken leg]   {c}: 50 contexts, each on both validators (20 accepted, 30 refused; 0 built out of ledger order, evaluated'
-        f' ordered), mismatches 0\n' for c in sorted(check.LEG_CONTRACTS)) + raw('leg')
+        f'[aiken leg]   {c}: 50 contexts, each on both validators (20 accepted, 30 refused; 0 out of ledger order, evaluated'
+        f' as given), mismatches 0\n' for c in sorted(check.LEG_CONTRACTS)) + raw('leg') \
+        + '[aiken leg] untranslated: 0 contexts skipped (retarget refuses them)\n'
 
-    def leg(self, out=OUT, parity={}, **kw):
+    def leg(self, out=OUT, parity={}, spread=True, spread_kw=None, pairing=True, pairing_kw=None, **kw):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'julc-state-toolchain/build/test-results/aikenLegTest'
             d.mkdir(parents=True)
@@ -190,7 +248,23 @@ class LegTest(unittest.TestCase):
                 suite(d, 'state.toolchain.AikenLegFourWayTest', out=out, **kw)
             if parity is not None:
                 suite(d, 'state.toolchain.AikenToolchainParityTest', **parity)
+            if spread:
+                suite(d, 'state.toolchain.AikenSpreadOrderTest', out='', **(spread_kw or {}))
+            if pairing:
+                suite(d, 'state.toolchain.AikenLegPairingTest', out='', tests=3, **(pairing_kw or {}))
             return check.check_leg(root)[0]
+
+    def test_theSpreadPin_mustRunInTheLegTask_withNoSkipOrFailure(self):
+        # #234 D61: AikenSpreadOrderTest runs with the pinned compiler required, every test passing.
+        self.assertTrue(any('AikenSpreadOrderTest' in p for p in self.leg(spread=False)))
+        self.assertTrue(any('AikenSpreadOrderTest' in p for p in self.leg(spread_kw={'skipped': 1})))
+        self.assertTrue(any('AikenSpreadOrderTest' in p for p in self.leg(spread_kw={'failures': 1})))
+
+    def test_theLegsPairing_mustRunInTheLegTask_withNoSkipOrFailure(self):
+        # #234 V212: AikenLegPairingTest (D65) is required too; a skip of its built-files case fails the gate.
+        self.assertTrue(any('AikenLegPairingTest' in p for p in self.leg(pairing=False)))
+        self.assertTrue(any('AikenLegPairingTest' in p for p in self.leg(pairing_kw={'skipped': 1})))
+        self.assertTrue(any('AikenLegPairingTest' in p for p in self.leg(pairing_kw={'failures': 1})))
 
     def test_aRun_passes(self):
         self.assertEqual([], self.leg())
@@ -209,11 +283,30 @@ class LegTest(unittest.TestCase):
         self.assertTrue(self.leg(out=self.OUT.replace(vectors, vectors.replace('(20 accepted', '(0 accepted'))))
         self.assertTrue(self.leg(out=self.OUT.replace(vectors, vectors.replace('30 refused', '0 refused'))))
 
+    def test_untranslated_isGatedOnTheLeg_aSingleSkipFails(self):
+        # #234 r11 C180: every row and rule 8 pass; one skipped comparison fails the leg, and so does a missing line.
+        line = '[aiken leg] untranslated: 0 contexts skipped (retarget refuses them)\n'
+        one = line.replace('0 contexts', '1 contexts') + '[aiken leg]   untranslated' + SKIP
+        self.assertTrue(any('not on the expected list' in p for p in self.leg(out=self.OUT.replace(line, one))))
+        self.assertTrue(any('untranslated line is missing' in p for p in self.leg(out=self.OUT.replace(line, ''))))
+
     def test_rule8_isGatedOnTheLeg(self):
         self.assertTrue(any('raw-context' in p for p in self.leg(out=self.OUT.replace(raw('leg'), ''))))
         self.assertTrue(any('RAW' in p or 'problems' in p for p in self.leg(out=self.OUT + '[aiken leg]   RAW PROBLEM: Coins mint#1 [inputs: x]\n')))
         self.assertTrue(any('accepted by the Aiken' in p for p in self.leg(out=self.OUT.replace('0 accepted by the Aiken', '1 accepted by the Aiken'))))
 
+
+    def test_theNestedRedeemerLists_areGatedOnTheLeg(self):
+        # #245 r2 C97: redeemer values, approvals and registry claims, each with a malformed element after the first.
+        values = '[aiken leg]   raw list redeemer values: 40 edits'
+        nested = '[aiken leg] raw nested: approvals 12 edits (3 malformed after the first), claims 20 edits (4 malformed after the first)'
+        self.assertEqual([], self.leg())
+        self.assertTrue(any('redeemer values' in p for p in self.leg(out=self.OUT.replace(values, values.replace('40 edits', '0 edits')))))
+        self.assertTrue(any('nested-list line' in p for p in self.leg(out=self.OUT.replace(nested, ''))))
+        self.assertTrue(any('approvals' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('approvals 12', 'approvals 0')))))
+        self.assertTrue(any('approvals' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('(3 malformed', '(0 malformed')))))
+        self.assertTrue(any('claims' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('claims 20', 'claims 0')))))
+        self.assertTrue(any('claims' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('(4 malformed', '(0 malformed')))))
 
     def test_theToolchainParity_isRequired(self):
         self.assertTrue(any('AikenToolchainParityTest did not run' in p for p in self.leg(parity=None)))
@@ -228,14 +321,22 @@ class FiveWayTest(unittest.TestCase):
     CORPUS = ('[M2c toolchain corpus traces=false] 24 contracts, hand-off files, build records and descriptions byte-identical\n'
               '[M2c toolchain corpus traces=true] 24 contracts, hand-off files, build records and descriptions byte-identical\n')
 
-    def five(self, line=LINE, corpus=CORPUS, drop=(), **kw):
+    UNTR = '[five-way aiken] untranslated: 0 contexts skipped (retarget refuses them)\n'
+
+    REGRESSION = {'aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()': 'ran', 'writeAControlPlan()': 'skipped',
+                  'savedReplays_neverCountAsGeneratedSeedCoverage()': 'ran',
+                  '[1] plan=control-seed-11.plan': 'ran'}
+
+    def five(self, line=LINE, corpus=CORPUS, drop=(), untr=UNTR, regression=REGRESSION, **kw):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'julc-state-toolchain/build/test-results/test'
             d.mkdir(parents=True)
+            if regression is not None:
+                suite(d, 'state.toolchain.' + check.FIVE_WAY_REGRESSION, cases=regression)
             for name in check.FIVE_WAY_NEED:
                 if name in drop:
                     continue
-                out = line if name == 'FiveWayFuzzTest' else corpus if name == 'AikenToolchainCorpusParityTest' else ''
+                out = line + untr if name == 'FiveWayFuzzTest' else corpus if name == 'AikenToolchainCorpusParityTest' else ''
                 suite(d, 'state.toolchain.' + name, out=out, **(kw.get(name) or {}))
             return check.check_five_way(root)[0]
 
@@ -255,6 +356,12 @@ class FiveWayTest(unittest.TestCase):
         self.assertTrue(self.five(line=self.LINE.replace('360 contexts', '0 contexts')))
         self.assertTrue(self.five(line=self.LINE.replace('(123 accepted, 237', '(0 accepted, 360')))
         self.assertTrue(self.five(line=self.LINE.replace('vectors 2856', 'vectors 0')))
+
+    def test_untranslated_isGated_aSingleSkipFails(self):
+        # #234 r11 C180, carried to the five-way leg: one skipped context fails a run that otherwise passes; so does no line.
+        one = self.UNTR.replace('0 contexts', '1 contexts') + '[five-way aiken]   untranslated' + SKIP
+        self.assertTrue(any('not on the expected list' in p for p in self.five(untr=one)))
+        self.assertTrue(any('untranslated line is missing' in p for p in self.five(untr='')))
 
     def test_aMismatchAViolationOrABackendRefusal_fails(self):
         self.assertTrue(self.five(line=self.LINE.replace('mismatches 0', 'mismatches 1')))
@@ -288,6 +395,20 @@ class FiveWayTest(unittest.TestCase):
                         suite(d, 'state.toolchain.' + n, out=out)
                     suite(d, 'other.' + name, failures=1, file=f'TEST-{order}.xml')
                     self.assertTrue(any('same name' in p for p in check.check_five_way(root)[0]), (name, order))
+
+    def test_theSavedCases_withTheC167Regression_areRequired(self):
+        # #242 r11 C170: the suite must run, nothing but the control writer may skip, and the regression must have run.
+        self.assertTrue(any('FiveWayRegressionTest did not run' in p for p in self.five(regression=None)))
+        skipped = dict(self.REGRESSION, **{'aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()': 'skipped'})
+        self.assertTrue(any('did not run' in p for p in self.five(regression=skipped)))
+        missing = {k: v for k, v in self.REGRESSION.items() if not k.startswith('aSaved')}
+        self.assertTrue(any('did not run' in p for p in self.five(regression=missing)))
+        c171 = dict(self.REGRESSION, **{'savedReplays_neverCountAsGeneratedSeedCoverage()': 'skipped'})
+        self.assertTrue(any('savedReplays_neverCountAsGeneratedSeedCoverage() did not run' in p for p in self.five(regression=c171)))
+        failed = dict(self.REGRESSION, **{'[1] plan=control-seed-11.plan': 'failed'})
+        self.assertTrue(any('1 failed' in p for p in self.five(regression=failed)))
+        replay_skipped = dict(self.REGRESSION, **{'[1] plan=control-seed-11.plan': 'skipped'})
+        self.assertTrue(any('only' in p for p in self.five(regression=replay_skipped)))
 
     def test_bothCorpusTraceLevels_areRequired(self):
         self.assertTrue(any('trace levels' in p for p in self.five(corpus=self.CORPUS.splitlines(True)[0])))
