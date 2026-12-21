@@ -88,8 +88,14 @@ class AikenBackendEndToEndTest {
         assertCheckParity(b, contract, false);
     }
 
-    static void assertCheckParity(Built b, String contract, boolean traces) throws Exception {
-        ContractIR ir = AikenTestSupport.ir("t/aiken/" + contract + ".java", b.java());
+    static void assertCheckParity(Built b, String contract, boolean traces, String... others) throws Exception {
+        var sources = new java.util.ArrayList<javax.tools.JavaFileObject>(List.of(AikenTestSupport.source("t/aiken/" + contract + ".java", b.java())));
+        for (String o : others) {
+            String c = Character.toUpperCase(o.charAt(0)) + o.substring(1);
+            sources.add(AikenTestSupport.source("t/aiken/" + c + ".java",
+                    AikenTestSupport.marked(AikenTestSupport.resource("aiken/" + o + "/" + c + ".java.txt"), null)));
+        }
+        ContractIR ir = AikenTestSupport.irs(sources).get(contract);
         var binding = AikenBindingReader.parse(Files.readAllBytes(b.emitted().resolve(AikenBindingReader.path("t.aiken." + contract))));
         var gen = AikenValidatorGenerator.generate(ir, binding, traces);
         var recorded = ValidatorGenerator.checks(ir);
@@ -145,7 +151,7 @@ class AikenBackendEndToEndTest {
             String ak = Files.readString(b.project().resolve("validators/dex.ak"));
             assertTrue(ak.contains("let id = effects.lifecycle_token_of(own.output.value, policy)"), ak);
             assertTrue(ak.contains("ByAction { by } -> {"), ak);
-            assertTrue(ak.contains("effects.by_action(self, policy, by, [0, 1, 2])"), ak);
+            assertTrue(ak.contains("effects.by_action(self, policy, by, [0, 1, 2], False)"), ak);
             assertTrue(ak.contains("effects.only_burns_reserved(self.mint, policy)"), ak);
             assertTrue(ak.contains("fn j__settle("), ak);
             assertTrue(ak.contains("effects.sends_claimed(self, own.output_reference, sends, sent_each, output_verifier)"), ak);

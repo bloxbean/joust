@@ -34,7 +34,9 @@ final class AikenNames {
 
     /**
      * Module aliases generated code may name ({@code list.map}, {@code payout.add}, {@code builtin.quotient_integer}, the
-     * support library's modules, the stdlib's): a value of the same name would shadow the module.
+     * support library's modules, the stdlib's): a value of the same name would shadow the module. M3's aliases have
+     * {@code __} in them ({@code j__certs}, {@code j__ledger}, {@code j__rat}), which no name of a .jsc becomes, so they
+     * reserve nothing and an M1 or M2 contract's names stay as they were (review C5 on #243).
      */
     static final Set<String> MODULE_ALIASES = Set.of("builtin", "list", "jlist", "payout", "context", "bytes", "math", "crypto",
             "time", "debug", "instance", "checks", "types", "transitions", "option", "interval", "assets", "address", "transaction",

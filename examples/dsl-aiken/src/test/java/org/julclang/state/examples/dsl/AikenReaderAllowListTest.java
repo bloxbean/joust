@@ -64,6 +64,14 @@ class AikenReaderAllowListTest {
                 + " argument (the parameter `address` shadows the module alias; cardano/address has no such function)");
         allow("lib/joust/instance.ak|has_no_stake_credential|cardano/address.stake_credential", "not transaction data: a field of the Address"
                 + " argument (the parameter `address` shadows the module alias; cardano/address has no such function)");
+        // M3 (stakeSelf, ADR-0010 I36): the same shadowing. Not a reader: the two fields of the Address argument, then
+        // `credential_is_script && credential_hash == policy && stake == self_stake`, short-circuit in that order, as its
+        // JuLC twin ValidatorGenerator.java:2454 `isStateAddress(address, policy)` with stakeSelf (AddressLib's switch, then
+        // `Builtins.equalsData` on the stake credential).
+        allow("lib/joust/instance.ak|is_staked_state_address|cardano/address.payment_credential", "not transaction data: a field of the"
+                + " Address argument (the parameter `address` shadows the module alias; cardano/address has no such function)");
+        allow("lib/joust/instance.ak|is_staked_state_address|cardano/address.stake_credential", "not transaction data: a field of the"
+                + " Address argument (the parameter `address` shadows the module alias; cardano/address has no such function)");
         // payout.ak
         allow("lib/joust/payout.ak|paid|aiken/collection/list.foldl", VG + "2555 payoutsTagged reads every payout and every output");
         allow("lib/joust/payout.ak|total|aiken/collection/list.foldl", "not transaction data: the transition's payouts");

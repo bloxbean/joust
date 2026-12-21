@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AikenDslCorpusTest {
 
     static final Path EXAMPLES = Path.of("../examples/dsl/src/main/jsc/org/julclang/state/examples/dsl");
+    static final Path GOLDEN = Path.of("../julc-state-dsl/src/test/resources/aiken/golden");
     static final List<String> CORPUS = List.of("Counter2", "Pledges", "Vectors", "Vault", "Escrow", "Oracle", "Guards", "Branches",
             "Crowdfund", "StdBytes", "Coins", "Wards", "Dex", "Pot", "Council", "Ratio", "Stash", "StashReader", "Tips", "Tipper",
             "Stall", "Kiosk", "Inbox", "Treasury");
@@ -94,6 +96,167 @@ class AikenDslCorpusTest {
     static final int PARAMS_ROOM = 1_000;
 
     /**
+     * #243 C8/R7: every contract of examples/dsl the Aiken backend lowers (the purpose contracts included), through
+     * {@code JscMain --onchain aiken} and the processor: each binding passes the reader's structure check against the one
+     * library-type table, and each composed validator builds with I3 per arm.
+     */
+    @Test
+    void everyExample_buildsWithAiken() throws Exception {
+        Path aiken = AikenTestSupport.aiken();
+        Path dir = AikenTestSupport.tempDir("joust-aiken-all-");
+        Path src = dir.resolve("src/org/julclang/state/examples/dsl");
+        Files.createDirectories(src);
+        // The contracts the Aiken backend lowers: the dsl's golden set (one directory per contract); the others need M4
+        // (BigMap) or a Java library.
+        var all = new ArrayList<String>();
+        try (Stream<Path> s = Files.list(GOLDEN)) {
+            s.filter(Files::isDirectory).map(p -> p.getFileName().toString()).sorted().forEach(all::add);
+        }
+        assertTrue(all.size() >= 54, "golden contracts: " + all.size());
+        for (String c : all) {
+            Files.copy(EXAMPLES.resolve(c + ".jsc"), src.resolve(c + ".jsc"));
+            if (Files.exists(EXAMPLES.resolve(c + ".abi.json"))) Files.copy(EXAMPLES.resolve(c + ".abi.json"), src.resolve(c + ".abi.json"));
+        }
+        Path java = dir.resolve("java"), emitted = dir.resolve("aiken"), work = dir.resolve("work");
+        Files.createDirectories(work);
+        int rc = JscMain.run(new String[]{dir.resolve("src").toString(), java.toString(), "--onchain", "aiken", "--aiken-out", emitted.toString()});
+        assertEquals(0, rc, "jsc --onchain aiken");
+        var sources = new ArrayList<javax.tools.JavaFileObject>();
+        try (Stream<Path> s = Files.walk(java)) {
+            for (Path p : s.filter(p -> p.toString().endsWith(".java")).toList()) {
+                sources.add(AikenTestSupport.source(java.relativize(p).toString(), Files.readString(p)));
+            }
+        }
+        // -Ajulc.blueprint=false: contracts with vote and propose handlers (the CIP-57 vocabulary gap, ADR-0010).
+        var r = AikenTestSupport.compile(sources, List.of("-Ajoust.onchain=aiken", "-Ajoust.aiken.emitted=" + emitted,
+                "-Ajoust.aiken.compiler=" + aiken, "-Ajoust.aiken.work=" + work, "-Ajulc.blueprint=false"));
+        assertTrue(r.success(), String.join("\n", r.errors()));
+        var irs = AikenTestSupport.irs(sources);
+        var bindings = new ArrayList<Path>();
+        try (Stream<Path> s = Files.walk(emitted)) {
+            s.filter(p -> p.toString().endsWith(".aiken.json")).sorted().forEach(bindings::add);
+        }
+        int purposes = 0;
+        var untyped = new ArrayList<String>();
+        int[] reads = {0};
+        boolean sanity = false, priorSanity = false, arrivingSanity = false;
+        int renameSanity = 0, flippedSanity = 0, crossSanity = 0, swapSanity = 0;
+        for (Path f : bindings) {
+            var binding = AikenBindingReader.parse(Files.readAllBytes(f));
+            String c = binding.contract().substring(binding.contract().lastIndexOf('.') + 1);
+            ContractIR ir = irs.get(c);
+            assertTrue(ir != null, c);
+            assertTrue(Files.exists(r.out().resolve("META-INF/plutus/" + c + "Validator.plutus.json")), c);
+            if (!ir.purposes().isEmpty()) purposes++;
+            var gen = AikenValidatorGenerator.generate(ir, binding, false);
+            var recorded = ValidatorGenerator.checks(ir);
+            assertEquals(recorded.keySet(), gen.emitted().keySet(), c);
+            for (var e : recorded.entrySet()) {
+                assertEquals(new TreeSet<>(e.getValue()), new TreeSet<>(gen.emitted().get(e.getKey())), c + " " + e.getKey());
+            }
+            // m2b's structural gates (#238 r7) on every M3 arm: typed state reads, JuLC's spend boundary, tag-only reads.
+            statesAreBoundTypedFirst(c, binding, gen.source());
+            spendPreambleIsJulcsBoundary(c, gen.source());
+            // R6 (#243 r2): every state, purpose argument and intent a transition receives was read with a typed expect.
+            for (String problem : AikenTypedReads.check(gen.source(), binding, reads, ir.stakeSelf())) untyped.add(c + ": " + problem);
+            // The check bites: the same source with its first typed state read made an unchecked binding is refused.
+            for (String typed : List.of("expect current: State = ", "expect held: Holding = ", "expect shared: State = ")) {
+                if (gen.source().contains(typed)) {
+                    String weakened = gen.source().replaceFirst(Pattern.quote(typed),
+                            typed.replace("expect", "let").replaceAll(": \\w+ = ", ": Data = "));
+                    assertTrue(!AikenTypedReads.check(weakened, binding, new int[1]).isEmpty(), c + ": the check misses a weakened " + typed);
+                    sanity = true;
+                }
+            }
+            // Review r3 C22's negative mutations: a prior state read from other data, and a transition call renamed.
+            if (gen.source().contains("expect prior__: ")) {
+                String other = gen.source().replaceFirst("= prior_data__\n", "= own.output.datum\n");
+                assertTrue(!other.equals(gen.source()) && !AikenTypedReads.check(other, binding, new int[1]).isEmpty(),
+                        c + ": the check misses a prior state read from other data");
+                priorSanity = true;
+                // Review r4 C44: the prior output looked up among the reference inputs, and the prior read as another type.
+                String refs = gen.source().replace("purposes.spent_output(self.inputs, seed)", "purposes.spent_output(self.reference_inputs, seed)");
+                assertTrue(!refs.equals(gen.source()) && !AikenTypedReads.check(refs, binding, new int[1]).isEmpty(),
+                        c + ": the check misses a prior output looked up among the reference inputs");
+                String retyped = gen.source().replaceFirst("expect prior__: [\\w.]+ = ", "expect prior__: Data = ");
+                assertTrue(!retyped.equals(gen.source()) && !AikenTypedReads.check(retyped, binding, new int[1]).isEmpty(),
+                        c + ": the check misses a prior read as another type");
+            }
+            if (gen.source().contains("expect arriving__: ")) {
+                // Review r4 C44: the arriving object named by another identifier, and read as another type.
+                String other = gen.source().replaceFirst("objects\\.arriving_value\\(self, policy, r__\\w+,", "objects.arriving_value(self, policy, id,");
+                assertTrue(!other.equals(gen.source()) && !AikenTypedReads.check(other, binding, new int[1]).isEmpty(),
+                        c + ": the check misses an arriving object of another identifier");
+                String retyped = gen.source().replaceFirst("expect arriving__: [\\w.]+ = ", "expect arriving__: Data = ");
+                assertTrue(!retyped.equals(gen.source()) && !AikenTypedReads.check(retyped, binding, new int[1]).isEmpty(),
+                        c + ": the check misses an arriving object read as another type");
+                arrivingSanity = true;
+                // Review r5 C49: the address-selection Boolean flipped, and the arriving object taken from another arm's
+                // redeemer field (in both arrives_here and arriving_value of its own arm, so only the arm's scope tells).
+                String flipped = gen.source().replaceFirst("(objects\\.arriving_value\\(self, policy, r__\\w+, )(True|False)\\)",
+                        "$1" + (ir.stakeSelf() ? "False" : "True") + ")");
+                assertTrue(!flipped.equals(gen.source()) && !AikenTypedReads.check(flipped, binding, new int[1], ir.stakeSelf()).isEmpty(),
+                        c + ": the check misses an arriving read at the other state address");
+                flippedSanity++;
+                String crossed = crossArm(gen.source());
+                if (crossed != null) {
+                    assertTrue(AikenTypedReads.check(gen.source(), binding, new int[1], ir.stakeSelf()).isEmpty(), c);
+                    assertTrue(!AikenTypedReads.check(crossed, binding, new int[1], ir.stakeSelf()).isEmpty(),
+                            c + ": the check misses an arriving object taken from another arm's redeemer field");
+                    crossSanity++;
+                }
+                // #244 r6 C71: the arriving object's field binding swapped with another field's in the same arm head
+                // (id: r__other, other: r__id): every helper still reads r__id, now bound from the other field.
+                // The corpus's admitting actions take one argument: a second field (other: r__other) is added first; the
+                // head with it unswapped passes, so only the swap is refused.
+                String[] pair = swapFields(gen.source());
+                if (pair != null) {
+                    assertEquals(List.of(), AikenTypedReads.check(pair[0], binding, new int[1], ir.stakeSelf()),
+                            c + ": a second field in the arm head, unswapped");
+                    assertTrue(!AikenTypedReads.check(pair[1], binding, new int[1], ir.stakeSelf()).isEmpty(),
+                            c + ": the check misses an arriving object bound from another field of its own arm");
+                    swapSanity++;
+                }
+            }
+            var call = AikenTypedReads.CALL.matcher(gen.source());
+            if (call.find()) {
+                String renamed = gen.source().substring(0, call.start(1)) + call.group(1) + "_renamed" + gen.source().substring(call.end(1));
+                assertTrue(!AikenTypedReads.check(renamed, binding, new int[1]).isEmpty(), c + ": the check misses a renamed call");
+                renameSanity++;
+            }
+        }
+        assertEquals(List.of(), untyped);
+        assertTrue(sanity && reads[0] > 100, "typed reads checked: " + reads[0]);
+        assertTrue(priorSanity && arrivingSanity && renameSanity > 40, "negative mutations: prior " + priorSanity + ", arriving "
+                + arrivingSanity + ", renamed calls " + renameSanity);
+        assertTrue(flippedSanity > 0 && crossSanity > 0, "r5 C49 negative mutations: flipped stakeSelf " + flippedSanity + ", cross-arm "
+                + crossSanity);
+        System.out.println("[C49] negative mutations: flipped stakeSelf " + flippedSanity + ", cross-arm arriving object " + crossSanity);
+        assertTrue(swapSanity > 0, "r6 C71 negative mutations: swapped field bindings " + swapSanity);
+        System.out.println("[C71] negative mutations: the arriving object's field binding swapped " + swapSanity);
+        System.out.println("[aiken] typed reads: " + reads[0] + " transition arguments, each bound by its typed read");
+        System.out.println("[aiken] every example: " + bindings.size() + " bindings, " + purposes + " with purpose handlers");
+        assertEquals(all.size(), bindings.size(), "a binding per contract");
+        assertTrue(purposes >= 11, purposes + " with purposes");
+        // Review r3 C23: the size bound of theCorpus_buildsWithAiken on every contract of this (default) build, each loaded
+        // through its spec and scriptFor with the pin; a contract without a measurement fails.
+        var sizes = AikenCorpusSizeReport.aikenSizes(r, all);
+        assertEquals(new TreeSet<>(all), new TreeSet<>(sizes.keySet()), "a size per contract");
+        var over = new ArrayList<String>();
+        int largest = 0;
+        for (String c : all) {
+            boolean params = irs.get(c).paramsType() != null;
+            int bound = MAX_SCRIPT_BYTES - (params ? PARAMS_ROOM : 0);
+            Integer size = sizes.get(c);
+            assertTrue(size != null && size > 0, c + ": no measurement");
+            largest = Math.max(largest, size);
+            if (size > bound) over.add(c + " " + size + " (bound " + bound + ")");
+        }
+        System.out.println("[aiken] every example: sizes " + sizes + "; largest " + largest);
+        assertTrue(over.isEmpty(), "default builds over their bound: " + over);
+    }
+
+    /**
      * Review R2 on #243, tightened by review r7 on #238 (C22): the transitions take the plain state with no entry decode
      * of their own (AikenStateEvidencePlainTest measures that), so the composed validator must bind every state it hands
      * to a transition by a typed decode first. The state argument of each {@code transitions.<fn>(..)} call (a method or an
@@ -107,6 +270,77 @@ class AikenDslCorpusTest {
      * </ul>
      * A contract with spend methods (an action or destroy taking the state) must have a spend handler.
      */
+    /**
+     * Review r5 C49: {@code ak} with its first arriving read's object replaced, in its own arm's arrives_here and
+     * arriving_value, by a redeemer field another arm binds and this arm does not (null: no such field).
+     */
+    /**
+     * #244 r6 C71: {unswapped, swapped}: the arm head of the first arriving read with a second field bound beside the
+     * arriving object's (its own when it has one; else {@code other: r__other} added before ctx), then the two fields'
+     * locals swapped ({@code id: r__other, other: r__id}). Null when no arm reads an arriving object.
+     */
+    static String[] swapFields(String ak) {
+        String[] lines = ak.split("\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            var bm = java.util.regex.Pattern.compile("objects\\.arriving_value\\(self, policy, (r__\\w+),").matcher(lines[i]);
+            if (!bm.find()) continue;
+            int[] arm = AikenTypedReads.arm(lines, i);
+            if (arm == null) return null;
+            String pattern = AikenTypedReads.head(lines[arm[0]]).group(3);
+            if (pattern == null) return null;
+            String x = bm.group(1), label = x.substring("r__".length());
+            String own = label + ": " + x;
+            if (!java.util.Arrays.asList(pattern.split(", ")).contains(own)) return null;
+            String other = null;
+            for (String f : pattern.split(", ")) if (f.matches("\\w+: r__\\w+") && !f.equals(own)) { other = f; break; }
+            String widened = pattern;
+            if (other == null) {
+                other = "other: r__other";
+                widened = pattern.replace(own, own + ", " + other);
+            }
+            String[] kv = other.split(": ");
+            String swapped = widened.replace(own, "\u0000").replace(other, kv[0] + ": " + x).replace("\u0000", label + ": " + kv[1]);
+            String head = lines[arm[0]];
+            var unswappedLines = lines.clone();
+            unswappedLines[arm[0]] = head.replace("{ " + pattern + " }", "{ " + widened + " }");
+            var swappedLines = lines.clone();
+            swappedLines[arm[0]] = head.replace("{ " + pattern + " }", "{ " + swapped + " }");
+            if (swappedLines[arm[0]].equals(head)) return null;
+            return new String[]{String.join("\n", unswappedLines), String.join("\n", swappedLines)};
+        }
+        return null;
+    }
+
+    static String crossArm(String ak) {
+        String[] lines = ak.split("\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            var bm = java.util.regex.Pattern.compile("objects\\.arriving_value\\(self, policy, (r__\\w+),").matcher(lines[i]);
+            if (!bm.find()) continue;
+            int[] arm = AikenTypedReads.arm(lines, i);
+            if (arm == null) return null;
+            String own = AikenTypedReads.head(lines[arm[0]]).group(3);
+            String x = bm.group(1);
+            for (int h = 0; h < lines.length; h++) {
+                if (h == arm[0]) continue;
+                var hm = AikenTypedReads.head(lines[h]);
+                if (hm == null || hm.group(3) == null) continue;
+                var fm = java.util.regex.Pattern.compile("\\w+: (r__\\w+)").matcher(hm.group(3));
+                while (fm.find()) {
+                    String other = fm.group(1);
+                    if (own != null && own.matches(".*\\b" + other + "\\b.*")) continue;
+                    var out = lines.clone();
+                    for (int k = arm[0]; k <= arm[1]; k++) {
+                        out[k] = out[k].replace("objects.arrives_here(self, policy, " + x + ",", "objects.arrives_here(self, policy, " + other + ",")
+                                .replace("objects.arriving_value(self, policy, " + x + ",", "objects.arriving_value(self, policy, " + other + ",");
+                    }
+                    return String.join("\n", out);
+                }
+            }
+            return null;
+        }
+        return null;
+    }
+
     static void statesAreBoundTypedFirst(String contract, AikenBindingReader.Binding b, String ak) {
         var withState = new java.util.LinkedHashMap<String, Integer>();
         boolean spends = false;
@@ -172,7 +406,16 @@ class AikenDslCorpusTest {
             while (m.find()) {
                 List<String> args = arguments(code, m.end());
                 String where = contract + " " + e.getKey() + "(" + String.join(", ", args) + ")";
-                assertEquals("current", args.get(e.getValue()), where + ": a spend transition takes the own state");
+                String arg = args.get(e.getValue());
+                // M3: a batch step's state is j__step's `s: State`, the fold's state from j__batch's `batch_state: State`,
+                // which the Batch arm passes from OWN_STATE (AikenTypedReads checks the j__batch call).
+                int step = code.lastIndexOf("\nfn j__step(", m.start());
+                if (arg.equals("s") && step >= 0 && code.indexOf("\n}\n", step) > m.start() && code.startsWith("\nfn j__step(s: State,", step)) {
+                    continue;
+                }
+                assertEquals("current", arg, where + ": a spend transition takes the own state");
+                // M3: an owned object's or a keyed node's own state is the value of its typed Holding (m3StateBinding).
+                if (m3StateBinding(code, block, parent, "current", m.start())) continue;
                 assertEquals(OWN_STATE, visibleBinding(code, block, parent, "current", m.start()),
                         where + ": the own state is its typed extraction");
             }
@@ -195,10 +438,15 @@ class AikenDslCorpusTest {
             for (String name : PROTECTED) {
                 if (!b.binders().contains(name)) continue;
                 String where = contract + ": `" + b.text() + "`";
+                // M3: an owned object's or a keyed node's state, destructured from the arm's typed Holding (`held`, whose
+                // binding m3StateBinding checks at each transition call): the one pattern that may bind `current`.
+                if (name.equals("current") && b.text().matches(heldState("current"))) continue;
                 assertTrue(b.pattern().equals(name) || b.pattern().matches(name + ": \\S.*"), where + " binds " + name + " by a pattern");
                 boolean ok = switch (name) {
                     case "current" -> b.text().equals(OWN_STATE);
-                    case "next", "initial" -> b.text().matches("let " + name + ": State = (transitions\\.\\w+\\(.*|result\\.state)");
+                    // M3: an owned object's next state has its own type.
+                    case "next" -> b.text().matches("let next: (State|[A-Z]\\w*) = (transitions\\.\\w+\\(.*|result\\.state)");
+                    case "initial" -> b.text().matches("let " + name + ": State = (transitions\\.\\w+\\(.*|result\\.state)");
                     default -> b.text().matches("let result(: [A-Za-z_][\\w.]*)? = transitions\\.\\w+\\(.*");
                 };
                 assertTrue(ok, where + " binds " + name + " only in its typed form");
@@ -355,9 +603,35 @@ class AikenDslCorpusTest {
         for (Binding b : bindings(code)) {
             for (String name : List.of("current", "next", "initial")) {
                 if (!b.binders().contains(name)) continue;
+                // M3: an owned object's or a keyed node's own state, the value of the arm's Holding read by its typed expect
+                // (heldState, as m3StateBinding accepts it at each transition call).
+                if (name.equals("current") && b.text().matches(heldState(name))
+                        && "expect held: Holding = instance.inline_datum(own.output)".equals(visibleBinding(code, block, parent, "held", b.start()))) {
+                    continue;
+                }
                 assertTrue(acceptedStateBinding(code, block, parent, b.text(), name, b.start()),
                         contract + ": `" + b.text() + "` binds a state by its typed decode or a transition");
             }
+        }
+        // ADR-0004: the batch folds from the arm's own state, read by its typed expect (j__batch's batch_state parameter).
+        var batches = java.util.regex.Pattern.compile("\\bj__batch\\(").matcher(code);
+        while (batches.find()) {
+            List<String> args = arguments(code, batches.end());
+            if (args.get(0).equals("self: Transaction")) continue;   // j__batch's definition
+            String where = contract + " j__batch(" + String.join(", ", args) + ")";
+            assertEquals("current", args.get(4), where + ": the batch folds the arm's own state");
+            assertEquals(OWN_STATE, visibleBinding(code, block, parent, "current", batches.start()), where + ": the own state is its typed extraction");
+        }
+        // ADR-0016: a keyed node continues with the arm's next, bound by a transition (j__keyed_continues's next_value).
+        var keyed = java.util.regex.Pattern.compile("\\bj__keyed_continues\\(").matcher(code);
+        while (keyed.find()) {
+            List<String> args = arguments(code, keyed.end());
+            if (args.get(0).equals("self: Transaction")) continue;   // the definition
+            String where = contract + " j__keyed_continues(" + String.join(", ", args) + ")";
+            assertEquals("next", args.get(7), where + ": the node continues with the arm's next");
+            String binding = visibleBinding(code, block, parent, "next", keyed.start());
+            assertTrue(binding != null && acceptedStateBinding(code, block, parent, binding, "next", keyed.start()),
+                    where + ": next is bound by a transition, not `" + binding + "`");
         }
         var handed = java.util.regex.Pattern.compile("\\b(instance\\.continues|j__settle)\\(").matcher(code);
         while (handed.find()) {
@@ -366,6 +640,15 @@ class AikenDslCorpusTest {
             String arg = args.get(handed.group(1).equals("j__settle") ? 5 : 4);
             if (handed.group(1).equals("j__settle") && arg.equals("0")) continue;   // a destroy: no next state
             String where = contract + " " + handed.group(1) + "(" + String.join(", ", args) + ")";
+            // M3: an object continues as its Holding built from the arm's next (the instance kept, or a move's destination).
+            var holding = java.util.regex.Pattern.compile("[A-Z]\\w* \\{ instance: [a-z_]+, value: (\\w+) \\}").matcher(arg);
+            if (holding.matches()) arg = holding.group(1);
+            // ADR-0004: a batch continues with its fold's state, typed by the fold (j__batch's `batch_state: State`, each step's
+            // State result); the arm hands j__batch the state read by `expect current: State` (AikenTypedReads).
+            int batch = code.lastIndexOf("\nfn j__batch(", handed.start());
+            if (arg.equals("state") && batch >= 0 && code.indexOf("\n}\n", batch) > handed.start()
+                    && code.substring(batch, handed.start()).contains("  batch_state: State,\n")
+                    && code.substring(batch, handed.start()).contains("let (state, balance, applied, ok) =\n")) continue;
             assertEquals("next", arg, where + ": the state handed on is the arm's next");
             String binding = visibleBinding(code, block, parent, arg, handed.start());
             assertTrue(binding != null && acceptedStateBinding(code, block, parent, binding, arg, handed.start()),
@@ -386,6 +669,11 @@ class AikenDslCorpusTest {
                 String arg = args.get(e.getValue());
                 String where = contract + " " + e.getKey() + "(" + String.join(", ", args) + ")";
                 assertTrue(arg.matches("[a-z_][a-z0-9_]*"), where + ": the state argument is a name");
+                // M3: an object's value destructured from its typed Holding, or a batch step's typed parameter.
+                if (m3StateBinding(code, block, parent, arg, m.start())) {
+                    calls++;
+                    continue;
+                }
                 String binding = visibleBinding(code, block, parent, arg, m.start());
                 assertTrue(binding != null, where + ": " + arg + " is bound before the call");
                 assertTrue(acceptedStateBinding(code, block, parent, binding, arg, m.start()),
@@ -399,12 +687,39 @@ class AikenDslCorpusTest {
     static boolean acceptedStateBinding(String code, int[] block, int[] parent, String binding, String arg, int at) {
         if (binding.equals("expect " + arg + ": State = instance.inline_datum(own.output)")) return true;
         if (binding.matches("let " + arg + "(: [A-Za-z_][\\w.]*)? = transitions\\.\\w+\\(.*")) return true;
-        var record = java.util.regex.Pattern.compile("let " + arg + ": State = ([a-z_][a-z0-9_]*)\\.state").matcher(binding);
+        // The state of a transition's result record: the contract's State, or (M3) an owned object's own type.
+        var record = java.util.regex.Pattern.compile("let " + arg + ": [A-Z]\\w* = ([a-z_][a-z0-9_]*)\\.state").matcher(binding);
         if (record.matches()) {
             String r = visibleBinding(code, block, parent, record.group(1), at);
             return r != null && r.matches("let " + record.group(1) + "(: [A-Za-z_][\\w.]*)? = transitions\\.\\w+\\(.*");
         }
         return false;
+    }
+
+    /**
+     * M3 (ADR-0003/0012/0016, ADR-0004): {@code name}'s most recent visible binding before {@code at} ({@link
+     * #visibleBinding}, scanned whole) is a destructuring of the arm's Holding ({@link #heldState}), where {@code held}'s
+     * own most recent visible binding is {@code expect held: Holding = instance.inline_datum(own.output)}; or {@code name}
+     * is the {@code State} parameter of the batch step {@code j__step} the call is in (AikenTypedReads checks that every
+     * j__step call passes a state read by {@code expect current: State} and an intent by {@code expect it: Intent}).
+     */
+    static boolean m3StateBinding(String code, int[] block, int[] parent, String name, int at) {
+        int step = code.lastIndexOf("\nfn j__step(", at);
+        if (step >= 0 && code.indexOf("\n}\n", step) > at && code.startsWith("\nfn j__step(" + name + ": State,", step)) return true;
+        var visible = new java.util.HashSet<Integer>();
+        for (int k = block[at]; k >= 0; k = parent[k]) visible.add(k);
+        Binding last = null;
+        for (Binding b : bindings(code)) {
+            if (b.start() < at && b.binders().contains(name) && visible.contains(block[b.start()])) last = b;
+        }
+        if (last == null || !last.text().matches(heldState(name))) return false;
+        return "expect held: Holding = instance.inline_datum(own.output)".equals(visibleBinding(code, block, parent, "held", last.start()));
+    }
+
+    /** M3: {@code name} destructured as the value of the arm's Holding (a Holding, a sealed Holding_T or a keyed node). */
+    static String heldState(String name) {
+        return "(let|expect) (Holding(_[A-Z]\\w*)?|Keyed_[A-Z]\\w*) \\{ instance: (held_instance|_), (next: _, linked_at: _, )?value: "
+                + name + " \\} = held";
     }
 
     /**

@@ -1,0 +1,509 @@
+{
+ "schema": "joust.aiken.binding/3",
+ "contract": "t.aiken.Guild",
+ "source": "Guild.jsc",
+ "module": "t/aiken/guild",
+ "modules": {
+  "types": "t/aiken/guild/types",
+  "transitions": "t/aiken/guild/transitions"
+ },
+ "files": {
+  "types.ak": "@TYPES@",
+  "transitions.ak": "@TRANSITIONS@"
+ },
+ "types": {
+  "BigInteger": "Int",
+  "boolean": "Bool",
+  "byte[]": "ByteArray",
+  "Guild.State": "State",
+  "Guild.Hero": "Hero",
+  "Guild.Item": "Item",
+  "Ctx": "Ctx",
+  "JulcList<Payout>": "List<Payout>"
+ },
+ "variants": [],
+ "fields": {
+  "State": [
+   {
+    "name": "master",
+    "aiken": "master",
+    "type": "ByteArray"
+   },
+   {
+    "name": "open",
+    "aiken": "open",
+    "type": "Bool"
+   },
+   {
+    "name": "arrivals",
+    "aiken": "arrivals",
+    "type": "Int"
+   },
+   {
+    "name": "minLevel",
+    "aiken": "min_level",
+    "type": "Int"
+   }
+  ],
+  "Hero": [
+   {
+    "name": "owner",
+    "aiken": "owner",
+    "type": "ByteArray"
+   },
+   {
+    "name": "level",
+    "aiken": "level",
+    "type": "Int"
+   }
+  ],
+  "Item": [
+   {
+    "name": "owner",
+    "aiken": "owner",
+    "type": "ByteArray"
+   },
+   {
+    "name": "power",
+    "aiken": "power",
+    "type": "Int"
+   }
+  ]
+ },
+ "typeModules": {
+  "Ctx": "joust/context",
+  "Payout": "joust/payout"
+ },
+ "params": null,
+ "events": null,
+ "results": {},
+ "invariants": [
+  {
+   "name": "heroLevel",
+   "function": "invariant__hero_level",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Guild.Hero",
+     "aiken": "s__",
+     "type": "Hero",
+     "role": "state"
+    }
+   ],
+   "owned": "Hero"
+  },
+  {
+   "name": "itemPower",
+   "function": "invariant__item_power",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Guild.Item",
+     "aiken": "s__",
+     "type": "Item",
+     "role": "state"
+    }
+   ],
+   "owned": "Item"
+  }
+ ],
+ "foreign": [],
+ "owned": [
+  {
+   "java": "Guild.Hero",
+   "type": "Hero"
+  },
+  {
+   "java": "Guild.Item",
+   "type": "Item"
+  }
+ ],
+ "methods": [
+  {
+   "method": "init",
+   "kind": "init",
+   "function": "init",
+   "params": [
+    {
+     "java": "minLevel",
+     "javaType": "BigInteger",
+     "aiken": "min_level",
+     "type": "Int",
+     "role": "arg"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "state",
+    "javaType": "Guild.State",
+    "type": "State"
+   }
+  },
+  {
+   "method": "setOpen",
+   "kind": "action",
+   "function": "set_open",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Guild.State",
+     "aiken": "s__",
+     "type": "State",
+     "role": "state"
+    },
+    {
+     "java": "open",
+     "javaType": "boolean",
+     "aiken": "open",
+     "type": "Bool",
+     "role": "arg"
+    }
+   ],
+   "hasCtx": false,
+   "returns": {
+    "kind": "state",
+    "javaType": "Guild.State",
+    "type": "State"
+   }
+  },
+  {
+   "method": "admit",
+   "kind": "action",
+   "function": "admit",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Guild.State",
+     "aiken": "s__",
+     "type": "State",
+     "role": "state"
+    },
+    {
+     "java": "heroId",
+     "javaType": "byte[]",
+     "aiken": "_hero_id",
+     "type": "ByteArray",
+     "role": "arg"
+    },
+    {
+     "java": "hero",
+     "javaType": "Guild.Hero",
+     "aiken": "hero",
+     "type": "Hero",
+     "role": "arriving"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "_ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "state",
+    "javaType": "Guild.State",
+    "type": "State"
+   }
+  },
+  {
+   "method": "admitItem",
+   "kind": "action",
+   "function": "admit_item",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Guild.State",
+     "aiken": "s__",
+     "type": "State",
+     "role": "state"
+    },
+    {
+     "java": "item",
+     "javaType": "byte[]",
+     "aiken": "_item",
+     "type": "ByteArray",
+     "role": "arg"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "_ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "state",
+    "javaType": "Guild.State",
+    "type": "State"
+   }
+  },
+  {
+   "method": "recruit",
+   "kind": "ownedInit",
+   "function": "recruit",
+   "params": [
+    {
+     "java": "guild",
+     "javaType": "Guild.State",
+     "aiken": "guild",
+     "type": "State",
+     "role": "shared"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "state",
+    "javaType": "Guild.Hero",
+    "type": "Hero"
+   }
+  },
+  {
+   "method": "levelUp",
+   "kind": "ownedAction",
+   "function": "level_up",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Guild.Hero",
+     "aiken": "s__",
+     "type": "Hero",
+     "role": "state"
+    }
+   ],
+   "hasCtx": false,
+   "returns": {
+    "kind": "state",
+    "javaType": "Guild.Hero",
+    "type": "Hero"
+   }
+  },
+  {
+   "method": "transfer",
+   "kind": "ownedAction",
+   "function": "transfer",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Guild.Hero",
+     "aiken": "s__",
+     "type": "Hero",
+     "role": "state"
+    },
+    {
+     "java": "source",
+     "javaType": "Guild.State",
+     "aiken": "source",
+     "type": "State",
+     "role": "shared"
+    },
+    {
+     "java": "destination",
+     "javaType": "Guild.State",
+     "aiken": "_destination",
+     "type": "State",
+     "role": "into"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "_ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "state",
+    "javaType": "Guild.Hero",
+    "type": "Hero"
+   }
+  },
+  {
+   "method": "retire",
+   "kind": "ownedDestroy",
+   "function": "retire",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Guild.Hero",
+     "aiken": "s__",
+     "type": "Hero",
+     "role": "state"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "payouts",
+    "javaType": "JulcList<Payout>",
+    "type": "List<Payout>"
+   }
+  },
+  {
+   "method": "forge",
+   "kind": "ownedInit",
+   "function": "forge",
+   "params": [
+    {
+     "java": "guild",
+     "javaType": "Guild.State",
+     "aiken": "guild",
+     "type": "State",
+     "role": "shared"
+    },
+    {
+     "java": "power",
+     "javaType": "BigInteger",
+     "aiken": "power",
+     "type": "Int",
+     "role": "arg"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "state",
+    "javaType": "Guild.Item",
+    "type": "Item"
+   }
+  },
+  {
+   "method": "enchant",
+   "kind": "ownedAction",
+   "function": "enchant",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Guild.Item",
+     "aiken": "s__",
+     "type": "Item",
+     "role": "state"
+    },
+    {
+     "java": "by",
+     "javaType": "BigInteger",
+     "aiken": "by",
+     "type": "Int",
+     "role": "arg"
+    }
+   ],
+   "hasCtx": false,
+   "returns": {
+    "kind": "state",
+    "javaType": "Guild.Item",
+    "type": "Item"
+   }
+  },
+  {
+   "method": "carry",
+   "kind": "ownedAction",
+   "function": "carry",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Guild.Item",
+     "aiken": "s__",
+     "type": "Item",
+     "role": "state"
+    },
+    {
+     "java": "destination",
+     "javaType": "Guild.State",
+     "aiken": "_destination",
+     "type": "State",
+     "role": "into"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "_ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "state",
+    "javaType": "Guild.Item",
+    "type": "Item"
+   }
+  },
+  {
+   "method": "scrap",
+   "kind": "ownedDestroy",
+   "function": "scrap",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Guild.Item",
+     "aiken": "s__",
+     "type": "Item",
+     "role": "state"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "payouts",
+    "javaType": "JulcList<Payout>",
+    "type": "List<Payout>"
+   }
+  },
+  {
+   "method": "open",
+   "kind": "view",
+   "function": "open",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Guild.State",
+     "aiken": "s__",
+     "type": "State",
+     "role": "state"
+    }
+   ],
+   "hasCtx": false,
+   "returns": {
+    "kind": "value",
+    "javaType": "boolean",
+    "type": "Bool"
+   }
+  }
+ ]
+}

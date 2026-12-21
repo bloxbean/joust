@@ -1,0 +1,47 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.core.types.JulcList;
+import org.julclang.stdlib.lib.ByteStringLib;
+import org.julclang.state.api.Action;
+import org.julclang.state.api.Ctx;
+import org.julclang.state.api.Destroy;
+import org.julclang.state.api.Init;
+import org.julclang.state.api.MigrateTo;
+import org.julclang.state.api.Payable;
+import org.julclang.state.api.Payout;
+import org.julclang.state.api.Payouts;
+import org.julclang.state.api.Require;
+import org.julclang.state.api.SignedBy;
+import org.julclang.state.api.StateContract;
+
+/**
+ * Test fixture (ADR-0026 M3, migration, ADR-0011 D4): examples/upgrade's CounterV1. Its admin names a successor, and its
+ * migrating destroy moves the instance into it (I41): the successor mints blake2b_256(own input) and holds the rest.
+ * @MARKER@
+ */
+@StateContract
+public class Elder {
+    public record State(byte[] admin, byte[] successor, BigInteger count) {}
+
+    @Init @Payable
+    public static State open(Ctx ctx) {
+        return new State(ctx.caller(), new byte[]{}, BigInteger.ZERO);
+    }
+
+    @Action
+    public static State increment(State s__) {
+        return new State(s__.admin(), s__.successor(), s__.count().add(BigInteger.ONE));
+    }
+
+    @Action @SignedBy("admin")
+    public static State setSuccessor(State s__, byte[] successor) {
+        Require.that(ByteStringLib.length(successor) == 28, "a successor is a script hash");
+        return new State(s__.admin(), successor, s__.count());
+    }
+
+    @Destroy @SignedBy("admin") @MigrateTo("successor")
+    public static JulcList<Payout> upgrade(State s__, Ctx ctx) {
+        return Payouts.none();
+    }
+}

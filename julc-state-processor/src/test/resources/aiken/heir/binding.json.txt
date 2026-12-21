@@ -1,0 +1,56 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "t.aiken.Heir",
+  "source": "Heir.jsc",
+  "module": "t/aiken/heir",
+  "modules": {"types": "t/aiken/heir/types", "transitions": "t/aiken/heir/transitions"},
+  "files": {"types.ak": "@TYPES@", "transitions.ak": "@TRANSITIONS@"},
+  "types": {
+    "BigInteger": "Int",
+    "Heir.State": "State",
+    "Heir.Config": "Config",
+    "Elder.State": "Elder_State",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "JulcList<byte[]>": "List<ByteArray>",
+    "byte[]": "ByteArray"
+  },
+  "variants": [],
+  "fields": {
+    "State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "count", "aiken": "count", "type": "Int"},
+              {"name": "bonus", "aiken": "bonus", "type": "Int"}],
+    "Config": [{"name": "previous", "aiken": "previous", "type": "ByteArray"}, {"name": "council", "aiken": "council", "type": "List<ByteArray>"},
+               {"name": "needed", "aiken": "needed", "type": "Int"}],
+    "Elder_State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "successor", "aiken": "successor", "type": "ByteArray"},
+                    {"name": "count", "aiken": "count", "type": "Int"}]
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
+  "params": {"java": "Heir.Config", "type": "Config"},
+  "events": null,
+  "results": {},
+  "invariants": [
+    {"name": "sane", "function": "invariant__sane", "owned": null, "params": [
+      {"java": "s__", "javaType": "Heir.State", "aiken": "s__", "type": "State", "role": "state"}]}
+  ],
+  "foreign": [{"contract": "Elder", "fqcn": "t.aiken.Elder", "state": "Elder_State"}],
+  "owned": [],
+  "methods": [
+    {"method": "open", "kind": "init", "function": "open",
+     "params": [{"java": "params__", "javaType": "Heir.Config", "aiken": "_params", "type": "Config", "role": "params"},
+                {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Heir.State", "type": "State"}},
+    {"method": "adopt", "kind": "migrate", "function": "adopt",
+     "params": [{"java": "params__", "javaType": "Heir.Config", "aiken": "_params", "type": "Config", "role": "params"},
+                {"java": "old", "javaType": "Elder.State", "aiken": "old", "type": "Elder_State", "role": "prior", "reads": "previous", "contract": "Elder"},
+                {"java": "bonus", "javaType": "BigInteger", "aiken": "bonus", "type": "Int", "role": "arg"},
+                {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Heir.State", "type": "State"}},
+    {"method": "bump", "kind": "action", "function": "bump",
+     "params": [{"java": "s__", "javaType": "Heir.State", "aiken": "s__", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Heir.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Heir.State", "aiken": "s__", "type": "State", "role": "state"},
+                {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ]
+}

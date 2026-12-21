@@ -1,0 +1,115 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.core.types.JulcList;
+import org.julclang.ledger.Credential;
+import org.julclang.state.api.Action;
+import org.julclang.state.api.AuthorizedBy;
+import org.julclang.state.api.Ctx;
+import org.julclang.state.api.Init;
+import org.julclang.state.api.Owned;
+import org.julclang.state.api.OwnedAction;
+import org.julclang.state.api.OwnedDestroy;
+import org.julclang.state.api.OwnedInit;
+import org.julclang.state.api.Payout;
+import org.julclang.state.api.Payouts;
+import org.julclang.state.api.Require;
+import org.julclang.state.api.Shared;
+import org.julclang.state.api.SignedBy;
+import org.julclang.state.api.StateContract;
+
+/**
+ * Test fixture (ADR-0026 M3, keyed objects, the second shape after Registry): a keyed type whose key is not its first
+ * field (keyIndex 1), relinked without a cooldown, beside a plain owned type (a sealed Holding of both); an event in a
+ * keyed action, an owned @AuthorizedBy on the keyed type (its keeper's script), and an action that changes the key,
+ * which the keyed continuation always refuses (key_kept).
+ * @MARKER@
+ */
+@StateContract(maxDatumBytes = 384)
+public class Keys {
+
+    public record State(byte[] admin, boolean open) {}
+
+    public sealed interface Event permits Used, Renamed {}
+    public record Used(byte[] handle, BigInteger uses) implements Event {}
+    public record Renamed(byte[] from, byte[] to) implements Event {}
+
+    /** A handle, keyed by its second field, relinked without a cooldown. */
+    @Owned(key = "handle", maxKeyBytes = 16, linkCooldownMs = 0)
+    public record Handle(byte[] owner, byte[] handle, Credential keeper, BigInteger uses) {}
+
+    /** A plain owned note beside the keyed type. */
+    @Owned
+    public record Note(byte[] owner, BigInteger n) {}
+
+    public record Touched(Handle state, JulcList<Event> events) {}
+
+    @Init
+    public static State init(Ctx ctx) {
+        return new State(ctx.caller(), true);
+    }
+
+    @Action
+    @SignedBy("admin")
+    public static State setOpen(State s, boolean open) {
+        return new State(s.admin(), open);
+    }
+
+    // ---- handles (keyed)
+
+    @OwnedInit
+    public static Handle register(@Shared State s, byte[] handle, Credential keeper, Ctx ctx) {
+        Require.that(s.open(), "registration is closed");
+        return new Handle(ctx.caller(), handle, keeper, BigInteger.ZERO);
+    }
+
+    /** Counts a use and says so (an event in a keyed action). */
+    @OwnedAction
+    @SignedBy("owner")
+    public static Touched touch(Handle h) {
+        BigInteger u = h.uses().add(BigInteger.ONE);
+        JulcList<Event> none = JulcList.empty();
+        return new Touched(new Handle(h.owner(), h.handle(), h.keeper(), u), none.prepend(new Used(h.handle(), u)));
+    }
+
+    /** The keeper's script resets the count (an owned @AuthorizedBy on a keyed type). */
+    @OwnedAction
+    @AuthorizedBy("keeper")
+    public static Handle reset(Handle h) {
+        return new Handle(h.owner(), h.handle(), h.keeper(), BigInteger.ZERO);
+    }
+
+    /** Changes the key: the keyed continuation keeps the key, so this never passes on-chain (key_kept). */
+    @OwnedAction
+    @SignedBy("owner")
+    public static Touched rename(Handle h, byte[] to) {
+        JulcList<Event> none = JulcList.empty();
+        return new Touched(new Handle(h.owner(), to, h.keeper(), h.uses()), none.prepend(new Renamed(h.handle(), to)));
+    }
+
+    @OwnedDestroy(retire = true)
+    @SignedBy("owner")
+    public static JulcList<Payout> retire(Handle h, Ctx ctx) {
+        return ctx.balance().signum() > 0 ? Payouts.of(h.owner(), ctx.balance()) : Payouts.none();
+    }
+
+    // ---- notes (plain owned)
+
+    @OwnedInit
+    public static Note jot(@Shared State s, BigInteger n, Ctx ctx) {
+        Require.that(s.open(), "registration is closed");
+        return new Note(ctx.caller(), n);
+    }
+
+    @OwnedAction
+    @SignedBy("owner")
+    public static Note bump(Note x) {
+        return new Note(x.owner(), x.n().add(BigInteger.ONE));
+    }
+
+    @OwnedDestroy
+    @SignedBy("owner")
+    public static JulcList<Payout> tear(Note x, Ctx ctx) {
+        return Payouts.of(x.owner(), ctx.balance());
+    }
+}

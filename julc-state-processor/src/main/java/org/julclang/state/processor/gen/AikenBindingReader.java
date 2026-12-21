@@ -53,6 +53,8 @@ public final class AikenBindingReader {
 
     /** The binding schema this reader takes. */
     public static final String SCHEMA = "joust.aiken.binding/2";
+    /** ADR-0026 M3: /2 plus purposes, owned objects, batched intents and keyed objects (the M3 interface note). */
+    public static final String SCHEMA3 = "joust.aiken.binding/3";
 
     /** The Java parameter name a binding gives the state ({@code s__}) and the transaction facts ({@code ctx}). */
     public static final String STATE_PARAM = "s__";
@@ -61,7 +63,13 @@ public final class AikenBindingReader {
     public static final String FUNDS_PARAM = "funds";
 
     /** The roles of a transition's parameters, and the components a result record may have. */
-    public static final Set<String> ROLES = Set.of("state", "params", "reads", "arg", "ctx", "funds");
+    public static final Set<String> ROLES = Set.of("state", "params", "reads", "arg", "ctx", "funds",
+            // M3 (/3): the purpose handlers' arguments (ADR-0010); an owned method's instance state (ADR-0003).
+            "amount", "cert", "voter", "action", "vote", "proposal", "shared",
+            // M3 (/3): a move's destination state (@Into) and an admit's arriving object (ADR-0012).
+            "into", "arriving",
+            // M3 (/3): a migrate's previous state (ADR-0011 D4), the spent seed's datum; carries reads and contract like a read.
+            "prior");
     public static final Set<String> RESULT_COMPONENTS = Set.of("state", "payouts", "sends", "mint", "accepted", "deposits", "events");
 
     /** The module files whose hashes a binding records. */
@@ -83,7 +91,7 @@ public final class AikenBindingReader {
     public record Component(String name, String type) {}
 
     /** An invariant: its {@code .jsc} name, its Aiken function, its parameters (the state, then the params if it reads them). */
-    public record Invariant(String name, String function, List<Param> params) {}
+    public record Invariant(String name, String function, List<Param> params, String owned) {}
 
     /** An imported contract: its name, its class, and the Aiken type of its state in this contract's types module. */
     public record Foreign(String contract, String fqcn, String state) {}
@@ -101,7 +109,8 @@ public final class AikenBindingReader {
     public record Binding(String contract, String source, String module, String typesModule, String transitionsModule,
                           Map<String, String> files, Map<String, String> types, List<Variant> variants, List<Method> methods,
                           Map<String, List<Field>> fields, Map<String, String> typeModules, TypeRef params, TypeRef events,
-                          Map<String, List<Component>> results, List<Invariant> invariants, List<Foreign> foreign) {
+                          Map<String, List<Component>> results, List<Invariant> invariants, List<Foreign> foreign,
+                          List<TypeRef> owned) {
 
         /** The method {@code name}, or null. */
         public Method method(String name) {
@@ -159,9 +168,13 @@ public final class AikenBindingReader {
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("not JSON: " + e.getMessage(), e);
         }
-        if (!SCHEMA.equals(m.get("schema"))) {
-            throw new IllegalArgumentException("schema " + m.get("schema") + ", not " + SCHEMA + " (rebuild with the same JOUST version)");
+        // /2 (M1, M2) and /3 (M3) are both read; a /3 feature in a /2 binding is refused where the IR is compared (purposes
+        // are /3 only).
+        if (!SCHEMA.equals(m.get("schema")) && !SCHEMA3.equals(m.get("schema"))) {
+            throw new IllegalArgumentException("schema " + m.get("schema") + ", not " + SCHEMA + " or " + SCHEMA3
+                    + " (rebuild with the same JOUST version)");
         }
+        boolean v3 = SCHEMA3.equals(m.get("schema"));
         var modules = obj(m, "modules");
         var files = new LinkedHashMap<String, String>();
         obj(m, "files").forEach((k, v) -> files.put(k, string(v, "files." + k)));
@@ -196,7 +209,7 @@ public final class AikenBindingReader {
             Object hasCtx = mm.get("hasCtx");
             if (!(hasCtx instanceof Boolean hc)) throw new IllegalArgumentException("hasCtx of " + mm.get("method") + " is not a boolean");
             String kind = str(r, "kind");
-            if (!Set.of("state", "payouts", "value", "record").contains(kind)) {
+            if (!Set.of("state", "payouts", "value", "record").contains(kind) && !(v3 && Set.of("sends", "bool").contains(kind))) {
                 throw new IllegalArgumentException("the result kind " + kind + " of " + mm.get("method"));
             }
             String record = kind.equals("record") ? str(r, "record") : null;
@@ -271,7 +284,10 @@ public final class AikenBindingReader {
             if (!roles.equals(List.of("state")) && !roles.equals(List.of("state", "params"))) {
                 throw new IllegalArgumentException("invariant " + im.get("name") + " takes " + roles + ", not [state] or [state, params]");
             }
-            invariants.add(new Invariant(str(im, "name"), str(im, "function"), ps));
+            // /3: "owned" names the owned record's Aiken type of an owned invariant (null: the state's).
+            Object ow = im.get("owned");
+            if (ow != null && !(v3 && ow instanceof String)) throw new IllegalArgumentException("invariant " + im.get("name") + ": owned " + ow);
+            invariants.add(new Invariant(str(im, "name"), str(im, "function"), ps, (String) ow));
         }
         var foreign = new ArrayList<Foreign>();
         var foreignNames = new java.util.HashSet<String>();
@@ -283,10 +299,23 @@ public final class AikenBindingReader {
             if (!fields.containsKey(f.state())) throw new IllegalArgumentException("fields has no " + f.state() + " (the state of " + f.contract() + ")");
             foreign.add(f);
         }
+        // /3: the owned records (ADR-0003), in @Owned declaration order (the Holding tags); /2 has none.
+        var owned = new ArrayList<TypeRef>();
+        if (v3) {
+            for (Object o : list(m, "owned")) {
+                var om = obj(o, "an owned record");
+                var t = new TypeRef(str(om, "java"), str(om, "type"));
+                if (!fields.containsKey(t.type())) throw new IllegalArgumentException("fields has no " + t.type() + " (the owned record " + t.java() + ")");
+                owned.add(t);
+            }
+        } else if (m.containsKey("owned")) {
+            throw new IllegalArgumentException("owned records in a " + SCHEMA + " binding");
+        }
         return new Binding(str(m, "contract"), str(m, "source"), module, str(modules, "types"), str(modules, "transitions"),
                 Collections.unmodifiableMap(files), Collections.unmodifiableMap(types), List.copyOf(variants), List.copyOf(methods),
                 Collections.unmodifiableMap(fields), Collections.unmodifiableMap(typeModules), typeRef(m, "params"),
-                typeRef(m, "events"), Collections.unmodifiableMap(results), List.copyOf(invariants), List.copyOf(foreign));
+                typeRef(m, "events"), Collections.unmodifiableMap(results), List.copyOf(invariants), List.copyOf(foreign),
+                List.copyOf(owned));
     }
 
     private static List<Param> params(List<?> raw, String what) {
@@ -295,9 +324,9 @@ public final class AikenBindingReader {
             var pm = obj(p, "a parameter in " + what);
             String role = str(pm, "role");
             if (!ROLES.contains(role)) throw new IllegalArgumentException(what + ": the role " + role);
-            boolean reads = role.equals("reads");
+            boolean reads = role.equals("reads") || role.equals("prior");
             if (reads != pm.containsKey("reads") || reads != pm.containsKey("contract")) {
-                throw new IllegalArgumentException(what + ": reads and contract go with the role reads exactly (" + pm.get("java") + ")");
+                throw new IllegalArgumentException(what + ": reads and contract go with the roles reads and prior exactly (" + pm.get("java") + ")");
             }
             out.add(new Param(str(pm, "java"), str(pm, "javaType"), str(pm, "aiken"), str(pm, "type"), role,
                     reads ? str(pm, "reads") : null, reads ? str(pm, "contract") : null));
@@ -370,7 +399,7 @@ public final class AikenBindingReader {
                 || (events != null && (!b.events().java().equals(events) || !b.events().type().equals(b.aikenType(events))))) {
             fail(b, "gives the events " + b.events() + ", not " + events);
         }
-        var invariants = c.invariants().stream().filter(i -> i.ownedType() == null).toList();
+        var invariants = c.invariants();
         if (invariants.size() != b.invariants().size()) fail(b, "has " + b.invariants().size() + " invariants, not " + invariants.size());
         for (int i = 0; i < invariants.size(); i++) {
             var inv = invariants.get(i);
@@ -383,13 +412,35 @@ public final class AikenBindingReader {
             if (!symbols("invariant__", inv.method()).contains(bi.function())) {
                 fail(b, "gives invariant " + inv.method() + " the function " + bi.function() + ", not " + symbols("invariant__", inv.method()));
             }
-            stateType(b, c, bi.params().get(0), "invariant " + inv.method());
+            if (inv.ownedType() == null) {
+                if (bi.owned() != null) fail(b, "gives the invariant " + inv.method() + " of the state the owned record " + bi.owned());
+                stateType(b, c, bi.params().get(0), "invariant " + inv.method());
+            } else {
+                if (!b.aikenType(inv.ownedType()).equals(bi.owned())) {
+                    fail(b, "gives the invariant " + inv.method() + " of " + inv.ownedType() + " the owned record " + bi.owned());
+                }
+                argType(b, bi.params().get(0), inv.ownedType(), "invariant " + inv.method());
+            }
             if (inv.takesParams()) paramsType(b, c, bi.params().get(1), "invariant " + inv.method());
+        }
+        // The owned records (ADR-0003): the IR's, in its order (which fixes the Holding tags), each mapped by the types map.
+        if (b.owned().size() != c.owned().size()) fail(b, "has the owned records " + b.owned() + ", not " + c.owned().stream().map(o -> o.type()).toList());
+        for (int i = 0; i < c.owned().size(); i++) {
+            var o = c.owned().get(i);
+            var bo = b.owned().get(i);
+            if (!bo.java().equals(o.type()) || !bo.type().equals(b.aikenType(o.type())) || bo.type().equals("State")) {
+                fail(b, "gives the owned record " + i + " as " + bo.java() + " -> " + bo.type() + ", not " + o.type() + " -> " + b.aikenType(o.type()));
+            }
         }
         var seen = new java.util.HashSet<String>();
         check(b, c, c.init(), "init", false, seen);
         for (TransitionIR t : c.actions()) check(b, c, t, "action", true, seen);
         for (TransitionIR t : c.destroys()) check(b, c, t, "destroy", true, seen);
+        for (TransitionIR t : c.ownedInits()) check(b, c, t, "ownedInit", false, seen);
+        for (TransitionIR t : c.ownedActions()) check(b, c, t, "ownedAction", true, seen);
+        for (TransitionIR t : c.ownedDestroys()) check(b, c, t, "ownedDestroy", true, seen);
+        for (ContractIR.PurposeIR pr : c.purposes()) checkPurpose(b, c, pr, seen);
+        if (c.migrate() != null) check(b, c, c.migrate(), "migrate", false, seen);
         for (ViewIR v : c.views()) {
             Method m = b.method(v.method());
             if (m == null || !m.kind().equals("view")) fail(b, "has no view " + v.method());
@@ -427,6 +478,60 @@ public final class AikenBindingReader {
     }
 
     /**
+     * A purpose handler (ADR-0010, ADR-0026 M3): its kind, function, roles and result. {@code withdraw}: params, amount,
+     * the arguments, then ctx when it has one, returning sends; {@code certify}: params, cert; {@code vote}: params, voter,
+     * action, vote; {@code propose}: params, proposal; each of the last three returning a Bool.
+     */
+    private static void checkPurpose(Binding b, ContractIR c, ContractIR.PurposeIR pr, Set<String> seen) {
+        String kind = pr.kind().toLowerCase(java.util.Locale.ROOT);
+        Method m = b.method(pr.method());
+        if (m == null || !m.kind().equals(kind)) fail(b, "has no " + kind + " handler " + pr.method());
+        var roles = new ArrayList<String>(List.of("params"));
+        switch (kind) {
+            case "withdraw" -> {
+                roles.add("amount");
+                for (int i = 0; i < pr.args().size(); i++) roles.add("arg");
+                if (pr.hasCtx()) roles.add("ctx");
+            }
+            case "certify" -> roles.add("cert");
+            case "vote" -> roles.addAll(List.of("voter", "action", "vote"));
+            case "propose" -> roles.add("proposal");
+            default -> fail(b, "has the purpose " + pr.kind() + ", which the Aiken backend does not know");
+        }
+        if (!roles(m).equals(roles)) fail(b, "gives the " + kind + " handler " + pr.method() + " the roles " + roles(m) + ", not " + roles);
+        if (m.hasCtx() != pr.hasCtx()) fail(b, "gives " + pr.method() + " hasCtx " + m.hasCtx() + ", not " + pr.hasCtx());
+        String returns = kind.equals("withdraw") ? "sends" : "bool";
+        String type = kind.equals("withdraw") ? "List<Send>" : "Bool";
+        if (!m.returns().kind().equals(returns) || !m.returns().type().equals(type)) {
+            fail(b, "gives " + pr.method() + " the result " + m.returns().kind() + " " + m.returns().type() + ", not " + returns + " " + type);
+        }
+        int a = 0;
+        for (Param p : m.params()) {
+            switch (p.role()) {
+                case "params" -> {
+                    if (!p.java().equals(PARAMS_PARAM)) fail(b, "names the params of " + pr.method() + " " + p.java() + ", not " + PARAMS_PARAM);
+                    paramsType(b, c, p, kind + " " + pr.method());
+                }
+                case "arg" -> {
+                    ParamIR want = pr.args().get(a++);
+                    if (!p.java().equals(want.name())) fail(b, "names an argument of " + pr.method() + " " + p.java() + ", not " + want.name());
+                    argType(b, p, want.type(), kind + " " + pr.method());
+                }
+                case "ctx" -> fixedType(b, p, "Ctx", "Ctx", kind + " " + pr.method());
+                case "amount" -> fixedType(b, p, "BigInteger", "Int", kind + " " + pr.method());
+                case "cert" -> fixedType(b, p, "TxCert", "TxCert", kind + " " + pr.method());
+                case "voter" -> fixedType(b, p, "Voter", "Voter", kind + " " + pr.method());
+                case "action" -> fixedType(b, p, "GovernanceActionId", "GovernanceActionId", kind + " " + pr.method());
+                case "vote" -> fixedType(b, p, "Vote", "Vote", kind + " " + pr.method());
+                case "proposal" -> fixedType(b, p, "ProposalProcedure", "ProposalProcedure", kind + " " + pr.method());
+                default -> fail(b, "gives " + pr.method() + " a parameter of role " + p.role());
+            }
+        }
+        function(b, m);
+        if (!seen.add(pr.method())) fail(b, "names " + pr.method() + " twice");
+    }
+
+    /**
      * A Java record component: its name, its type as ContractReader renders type text ({@code JulcList<byte[]>}) and the
      * Aiken type derived from javac's resolved type ({@code List<ByteArray>}; null: not derived).
      */
@@ -443,17 +548,18 @@ public final class AikenBindingReader {
      */
     public record LibraryType(String aiken, String module) {}
 
-    public static final Map<String, LibraryType> LIBRARY_TYPES = Map.of(
-            "org.julclang.ledger.Value", new LibraryType("Value", "joust/value"),
-            "org.julclang.ledger.Address", new LibraryType("Address", "cardano/address"),
-            "org.julclang.ledger.Credential", new LibraryType("Credential", "cardano/address"),
-            "org.julclang.state.api.Funds", new LibraryType("Funds", "joust/funds"),
-            "org.julclang.state.api.Send", new LibraryType("Send", "joust/funds"),
-            "org.julclang.state.api.Deposit", new LibraryType("Deposit", "joust/funds"),
-            "org.julclang.state.api.DepositClaim", new LibraryType("DepositClaim", "joust/funds"),
-            "org.julclang.state.api.ForeignInstance", new LibraryType("ForeignInstance", "joust/funds"),
-            "org.julclang.state.api.Ctx", new LibraryType("Ctx", "joust/context"),
-            "org.julclang.state.api.Payout", new LibraryType("Payout", "joust/payout"));
+    public static final Map<String, LibraryType> LIBRARY_TYPES = libraryTypes();
+
+    /**
+     * The one library-type table (#243 C8/R7): julc-state-aiken's {@code LibraryTypes}, which the dsl writes from its emitter's
+     * tables (AikenEmitter.LIB_TYPES and AikenGov.TYPES) and checks against them. The ledger types of the purposes include
+     * JOUST's own certificate and proposal ({@code joust/ledger}, review F19 on #226 and C3 on #243).
+     */
+    private static Map<String, LibraryType> libraryTypes() {
+        var out = new java.util.LinkedHashMap<String, LibraryType>();
+        for (var t : org.julclang.state.aiken.LibraryTypes.all()) out.put(t.java(), new LibraryType(t.aiken(), t.module()));
+        return java.util.Collections.unmodifiableMap(out);
+    }
 
     /**
      * The Aiken name the dsl gives a type, enum or variant {@code simple} declared in the contract itself (AikenNames: its
@@ -739,24 +845,41 @@ public final class AikenBindingReader {
         Method m = b.method(t.method());
         if (m == null) fail(b, "has no " + kind + " " + t.method());
         if (!m.kind().equals(kind)) fail(b, "gives " + t.method() + " the kind " + m.kind() + ", not " + kind);
-        // The Java method's order: state, params, reads, args, ctx, funds.
+        // The Java method's order: state, shared (an owned method's @Shared instance state), params, reads, args, ctx, funds.
         var names = new ArrayList<String>();
         var roles = new ArrayList<String>();
         if (takesState) {
             names.add(STATE_PARAM);
             roles.add("state");
         }
+        if (t.shared()) {
+            // Its Java name is the declared one, which the IR does not keep: the binding's, at this position.
+            int at = names.size();
+            names.add(at < m.params().size() ? m.params().get(at).java() : "?");
+            roles.add("shared");
+        }
+        if (t.moves()) {
+            names.add(t.into());
+            roles.add("into");
+        }
         if (t.takesParams()) {
             names.add(PARAMS_PARAM);
             roles.add("params");
         }
+        // A migrate's read is its previous state (role prior, ADR-0011 D4): params, prior, args, ctx.
+        String readRole = t.kind() == TransitionIR.Kind.MIGRATE ? "prior" : "reads";
         for (var rd : t.reads()) {
             names.add(rd.name());
-            roles.add("reads");
+            roles.add(readRole);
         }
         for (ParamIR p : t.params()) {
             names.add(p.name());
             roles.add("arg");
+            // An @Admits action's arriving object comes right after its first argument, the object id (ADR-0012 r4).
+            if (t.arriving() != null && names.size() > 0 && p == t.params().get(0)) {
+                names.add(t.arriving());
+                roles.add("arriving");
+            }
         }
         if (t.hasCtx()) {
             names.add(CTX_PARAM);
@@ -771,7 +894,7 @@ public final class AikenBindingReader {
         }
         int r = 0;
         for (Param p : m.params()) {
-            if (!p.role().equals("reads")) continue;
+            if (!p.role().equals(readRole)) continue;
             var rd = t.reads().get(r++);
             // The binding names the params field (the interface note: "reads": "<params field>"); the IR's path is params.<field>.
             String field = rd.path().startsWith("params.") ? rd.path().substring("params.".length()) : null;
@@ -800,9 +923,17 @@ public final class AikenBindingReader {
         int a = 0;
         for (Param p : m.params()) {
             switch (p.role()) {
-                case "state" -> stateType(b, c, p, t.method());
+                case "state" -> {
+                    if (t.owned()) {
+                        argType(b, p, t.ownedType(), t.method());
+                    } else {
+                        stateType(b, c, p, t.method());
+                    }
+                }
+                case "shared", "into" -> stateType(b, c, p, t.method());
+                case "arriving" -> argType(b, p, t.admitsType(), t.method());
                 case "params" -> paramsType(b, c, p, t.method());
-                case "reads" -> { }
+                case "reads", "prior" -> { }
                 case "arg" -> argType(b, p, t.params().get(a++).type(), t.method());
                 case "ctx" -> fixedType(b, p, "Ctx", "Ctx", t.method());
                 case "funds" -> fixedType(b, p, "Funds", "Funds", t.method());
@@ -816,7 +947,7 @@ public final class AikenBindingReader {
             case PAYOUTS -> "payouts";
         };
         returnsType(b, m, switch (t.returns()) {
-            case STATE -> c.stateType();
+            case STATE -> t.owned() ? t.ownedType() : c.stateType();
             case RESULT, SETTLE -> t.resultType();
             case PAYOUTS -> "JulcList<Payout>";
         }, t.method());

@@ -573,6 +573,11 @@ final class ContractReader {
         if (migrateMethods.size() > 1) error(type, "at most one @Migrate per contract");
         if (!migrateMethods.isEmpty()) {
             migrateIR = readTransition(migrateMethods.get(0), TransitionIR.Kind.MIGRATE, ctx);
+            // The adoption's own parameter (ClientGenerator: <m>(runtime, params, callerAccount, prior, args...)).
+            if (migrateIR != null && migrateIR.params().stream().anyMatch(p -> p.name().equals("prior"))) {
+                error(migrateMethods.get(0), "parameter name \"prior\" is used by the generated client's "
+                        + migrateMethods.get(0).getSimpleName() + "(..., prior, ...); rename it");
+            }
             if (anyMap || ownedCtx != null || assetAware) {
                 error(type, "@Migrate is not supported yet with MerkleMaps, owned objects or native assets (ADR-0011 r2)");
             }
@@ -1183,6 +1188,13 @@ final class ContractReader {
             if (kind != TransitionIR.Kind.ACTION) {
                 error(m, "@Batched is for @Action methods (ADR-0004 D1)");
             } else {
+                // The intent method's own parameter (ClientGenerator: <m>Intent(callerAccount, args..., deadline)).
+                for (ParamIR p : params) {
+                    if (p.name().equals("deadline")) {
+                        error(m, "parameter name \"deadline\" is used by the generated client's " + m.getSimpleName()
+                                + "Intent(..., deadline); rename it");
+                    }
+                }
                 if (!hasCtx) {
                     error(m, "@Batched needs a Ctx parameter: in a batch, ctx.caller() is the intent's owner");
                 }

@@ -1,0 +1,64 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.core.types.JulcList;
+import org.julclang.ledger.TxCert;
+import org.julclang.stdlib.lib.ByteStringLib;
+import org.julclang.state.api.Action;
+import org.julclang.state.api.Certify;
+import org.julclang.state.api.Certs;
+import org.julclang.state.api.Ctx;
+import org.julclang.state.api.Destroy;
+import org.julclang.state.api.Init;
+import org.julclang.state.api.Migrate;
+import org.julclang.state.api.MigrateTo;
+import org.julclang.state.api.Params;
+import org.julclang.state.api.Payable;
+import org.julclang.state.api.Payout;
+import org.julclang.state.api.Payouts;
+import org.julclang.state.api.Quorum;
+import org.julclang.state.api.Require;
+import org.julclang.state.api.Send;
+import org.julclang.state.api.Sends;
+import org.julclang.state.api.SignedBy;
+import org.julclang.state.api.StateContract;
+import org.julclang.state.api.Withdraw;
+
+/**
+ * Test fixture (ADR-0026 M3, migration in an asset-aware contract, ADR-0018 MD2): examples/dsl's StakedCounterV2. It
+ * adopts Drifter's instances (params.previous) at its own staked address; its creation is the asset-aware one, which
+ * never spends a Drifter (I41).
+ * @MARKER@
+ */
+@StateContract(stakeSelf = true)
+public class Settler {
+    @Params
+    public record Config(byte[] previous, JulcList<byte[]> council, BigInteger needed) {}
+
+    public record State(byte[] admin, BigInteger count) {}
+
+    @Init
+    public static State open(Config params__, Ctx ctx) {
+        return new State(ctx.caller(), BigInteger.ZERO);
+    }
+
+    @Migrate(from = "params.previous")
+    public static State adopt(Config params__, Drifter.State old) {
+        return new State(old.admin(), old.count());
+    }
+
+    @Action
+    public static State increment(State s__) {
+        return new State(s__.admin(), s__.count().add(BigInteger.ONE));
+    }
+
+    @Withdraw @Quorum(keys = "params.council", threshold = "params.needed")
+    public static JulcList<Send> collect(Config params__, BigInteger amount) {
+        return Sends.none();
+    }
+
+    @Certify @Quorum(keys = "params.council", threshold = "params.needed")
+    public static boolean certificate(Config params__, TxCert cert) {
+        return Certs.isRegistration(cert);
+    }
+}
