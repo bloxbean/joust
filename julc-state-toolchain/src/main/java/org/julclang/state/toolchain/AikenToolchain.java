@@ -537,6 +537,8 @@ public final class AikenToolchain {
         final Map<String, JscV2.AikenLowered> lowered = new HashMap<>();
         final Map<String, String> files = new HashMap<>();
         final Map<String, AikenContracts.Prepared> prepared = new LinkedHashMap<>();
+        /** By contract fqcn: the SHA-256 its @OnchainBinding carries, recorded once the binding is verified against it. */
+        final Map<String, String> verifiedMarks = new HashMap<>();
         final Map<String, BiFunction<String, String, String>> manifests = new HashMap<>();
         final Map<String, String> validatorNames = new HashMap<>();
         final List<Toolchain.Diagnostic> diagnostics = new ArrayList<>();
@@ -586,6 +588,7 @@ public final class AikenToolchain {
                     return Optional.empty();
                 }
                 prepared.put(fqcn, p.get());
+                verifiedMarks.put(fqcn, verified.sha256());
                 return Optional.of(p.get().generated());
             } catch (AikenException e) {
                 diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.ERROR, e.getMessage(), files.get(fqcn), 1, 1, "aiken", e.code()));
@@ -606,6 +609,25 @@ public final class AikenToolchain {
         @Override
         public boolean buildsMarked() {
             return true;   // its generate refuses a marked contract that is not verified (AikenContracts.verifyBinding)
+        }
+
+        /**
+         * #254 C140: JuLC admits no annotation of JOUST's but {@code @StateContract} (JULC0085), so a contract's transition
+         * programs, which JuLC compiles from its generated Java, would not compile with the mark on it. For that compile only,
+         * a contract whose binding this build verified (above) is given with its mark, exactly the line the lowering wrote
+         * ({@code JscV2.marked}) with the verified SHA-256, replaced by an empty line (line numbers kept). Anything else is
+         * left as it is, and a verified contract whose source does not hold that line exactly once is refused.
+         */
+        @Override
+        public String transitionSource(String fqcn, String text) {
+            String sha = verifiedMarks.get(fqcn);
+            if (sha == null) return text;
+            String mark = "@" + JscV2.ONCHAIN_BINDING + "(backend = \"aiken\", sha256 = \"" + sha + "\")\n";
+            int at = text.indexOf(mark);
+            if (at < 0 || text.indexOf(mark, at + 1) >= 0) {
+                throw new IllegalStateException("the generated Java of " + fqcn + " does not carry its verified @OnchainBinding exactly once");
+            }
+            return text.substring(0, at) + "\n" + text.substring(at + mark.length());
         }
     }
 }
