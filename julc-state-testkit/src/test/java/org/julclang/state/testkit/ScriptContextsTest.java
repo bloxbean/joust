@@ -696,6 +696,11 @@ class ScriptContextsTest {
         refused(withInfo.apply(new PlutusData.ConstrData(java.math.BigInteger.ONE.shiftLeft(80), List.of(b(A)))), "a tag past an int");
     }
 
+    /** {@code d} (a constructor) with the tag {@code tag}, its fields kept. */
+    static PlutusData retag(PlutusData d, int tag) {
+        return new PlutusData.ConstrData(tag, ((PlutusData.ConstrData) d).fields());
+    }
+
     /** {@code n} constructors nested in one another around {@code leaf}, built without recursion. */
     static PlutusData nested(int n, PlutusData leaf) {
         PlutusData d = leaf;
@@ -750,6 +755,25 @@ class ScriptContextsTest {
         var bad = assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(set(base, List.of(new Step('f', 0, false),
                 new Step('f', 2, false), new Step('i', 2, false)), badOutput), A, B));
         assertTrue(bad.getMessage().startsWith("not retargeted: too deep"), bad.getMessage());
+        // #234 r16 C205: so is one whose enclosing constructor has the right arity but another tag (each wrapper of an opaque
+        // position: an output, an input, the TxInfo, the ScriptContext, the spending info and its Some).
+        PlutusData wrongTagOutput = c(99, c(0, script(OTHER), NONE), map(b(new byte[0]), map(b(new byte[0]), i(5))), c(2, deep), NONE);
+        List<Step> output2 = List.of(new Step('f', 0, false), new Step('f', 2, false), new Step('i', 2, false));
+        List<Step> input0 = List.of(new Step('f', 0, false), new Step('f', 0, false), new Step('i', 0, false));
+        var wrongTags = new java.util.LinkedHashMap<String, PlutusData>();
+        wrongTags.put("an output of tag 99", set(deepCtx, output2, wrongTagOutput));
+        PlutusData deepOut = c(0, c(0, script(OTHER), NONE), map(b(new byte[0]), map(b(new byte[0]), i(5))), c(2, deep), NONE);
+        assertDoesNotThrow(() -> ScriptContexts.retarget(set(deepCtx, input0, c(0, ref(1), deepOut)), A, B), "an input of tag 0: cut");
+        wrongTags.put("an input of tag 7", set(deepCtx, input0, c(7, ref(1), deepOut)));
+        wrongTags.put("a TxInfo of tag 3", set(deepCtx, List.of(new Step('f', 0, false)), retag(get(deepCtx, List.of(new Step('f', 0, false))), 3)));
+        wrongTags.put("a ScriptContext of tag 5", retag(deepCtx, 5));
+        PlutusData spendingDeep = kitchenSink(c(1, ref(1), some(deep)));
+        wrongTags.put("a spending info of tag 4", set(spendingDeep, List.of(new Step('f', 2, false)), c(4, ref(1), some(deep))));
+        wrongTags.put("a Some of tag 1", set(spendingDeep, List.of(new Step('f', 2, false)), c(1, ref(1), c(1, deep))));
+        wrongTags.forEach((what, ctx2) -> {
+            var e = assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(ctx2, A, B), what);
+            assertTrue(e.getMessage().startsWith("not retargeted: too deep"), what + ": " + e.getMessage());
+        });
         // #234 r15 C200: the residual search is iterative.
         assertEquals("" + ".0".repeat(100_000), ScriptContexts.where(deep, A, ""));
         assertTrue(ScriptContexts.mentions(deep, A));

@@ -89,7 +89,9 @@ public final class AikenLegs {
     public record Run(String contract, String key, String call, boolean aiken, boolean julc, String aikenTrace, String julcTrace,
                       long aikenCpu, long aikenMem, long julcCpu, long julcMem,
                       /* the evaluated context (the Aiken leg's), the test method that built it, its place in this JVM's order */
-                      PlutusData context, String source, long seq) {
+                      PlutusData context, String source, long seq,
+                      /* the harness's id of the evaluation (StateHarness.observation, #234 r16 C202); -1 for a raw edit */
+                      long observation) {
         boolean agree() {
             return aiken == julc;
         }
@@ -263,22 +265,12 @@ public final class AikenLegs {
         }
     }
 
-    /** A raw edit's full identity: the arm, the edit (index and name) and the whole JuLC context it edits (D43: no hash). */
-    record RawKey(String arm, int index, String edit, PlutusData context) {}
-
     /**
-     * #234 r15 C199: the deepest context the raw cache keys by its whole value. The key's hashing and equality walk the
-     * context (opaque payloads included) recursively, so a deeper context is never cached ({@link #rawKey} gives null): its
-     * outcome is evaluated in every run, never shared. A cached key is the whole context compared exactly, so distinct
-     * transactions never share a result.
+     * A raw edit's full identity: the arm, the edit (index and name) and the whole JuLC context it edits (D43: no hash),
+     * keyed by its exact byte encoding ({@link DataKey}, #234 r16 C204: stack-safe by construction, equal exactly when the
+     * contexts are, whatever their depth or shape).
      */
-    static final int RAW_KEY_DEPTH = 1_000;
-    /** Raw edits evaluated uncached for their context's depth. */
-    static final java.util.concurrent.atomic.AtomicLong RAW_UNCACHED = new java.util.concurrent.atomic.AtomicLong();
-
-    static RawKey rawKey(String arm, int index, String edit, PlutusData context) {
-        return ScriptContexts.depth(context, RAW_KEY_DEPTH) > RAW_KEY_DEPTH ? null : new RawKey(arm, index, edit, context);
-    }
+    record RawKey(String arm, int index, String edit, org.julclang.state.testkit.DataKey context) {}
 
     private static final Map<RawKey, RawBase> RAW_BASELINE = new ConcurrentHashMap<>();
     /** Keys whose cached outcome was evaluated again from cold in a mutation run, and the outcomes that differed (D43). */
@@ -291,10 +283,6 @@ public final class AikenLegs {
      * records any difference: a warm cache must give what a cold one gives.
      */
     static RawBase rawBase(RawKey key, java.util.function.Supplier<EvalResult> j, java.util.function.Supplier<EvalResult> a, boolean recheck) {
-        if (key == null) {   // a context too deep to key (C199): evaluated, never cached
-            RAW_UNCACHED.incrementAndGet();
-            return RawBase.of(j.get(), a.get());
-        }
         boolean[] fresh = {false};
         RawBase base = RAW_BASELINE.computeIfAbsent(key, k -> {
             fresh[0] = true;
@@ -354,10 +342,11 @@ public final class AikenLegs {
         var variants = RawContexts.variants(julcContext);
         var rename = RawContexts.renaming(julc.policy(), aikenPolicy);
         Leg unmutated = sink == null ? null : leg(spec, params);
+        var contextKey = org.julclang.state.testkit.DataKey.of(julcContext);   // once: the context every edit of the arm edits
         for (int i = 0; i < variants.size(); i++) {
             var v = variants.get(i);
             PlutusData jc = v.edit().apply(julcContext, k -> k), ac = v.edit().apply(aikenContext, rename);
-            RawKey key = rawKey(arm, i, v.list() + ": " + v.name(), julcContext);
+            RawKey key = new RawKey(arm, i, v.list() + ": " + v.name(), contextKey);
             String vector = "raw " + arm + " [" + v.list() + ": " + v.name() + "]";
             if (sink != null) {
                 // The unmutated Aiken script on the same edit: the leg the baseline evaluated (same script, same policy).
@@ -378,7 +367,7 @@ public final class AikenLegs {
                     String at = lastTrace(ar);
                     if (at != null && traceClass(at).equals(base.julcKey())) sink.sameKeys().add(base.julcKey());
                 }
-                sink.runs().add(new Run(contract, vector, call, a, base.julc(), null, null, 0, 0, 0, 0, null, null, -1));
+                sink.runs().add(new Run(contract, vector, call, a, base.julc(), null, null, 0, 0, 0, 0, null, null, -1, -1));
                 // I8 on an edit (#230 review round 5, D15): where both unmutated validators refuse with the same traces, a
                 // mutant refusing with other traces is killed by its trace.
                 List<String> same = base.sameTraces();
@@ -511,7 +500,7 @@ public final class AikenLegs {
                 String expected = EXPECTED.get();
                 Run run = new Run(contract, key, call(spec.validatorClass(), key, context), a.isSuccess(), j.isSuccess(), lastTrace(a), lastTrace(j),
                         a.budgetConsumed().cpuSteps(), a.budgetConsumed().memoryUnits(), j.budgetConsumed().cpuSteps(), j.budgetConsumed().memoryUnits(),
-                        aikenContext, testSource(), SEQ.incrementAndGet());
+                        aikenContext, testSource(), SEQ.incrementAndGet(), StateHarness.observation());
                 if (sink == null) RUNS.add(run);
                 else sink.runs().add(run);
                 // Rule 8's base is an arm's first accepted context the ledger could hold: never one whose inputs or outputs carry a

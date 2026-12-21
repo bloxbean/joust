@@ -194,7 +194,7 @@ class AikenObserverOrderTest {
                 AikenLegs.Run base = sink.runs().get(0);
                 // An earlier disagreement of this run (the Aiken leg accepting what JuLC refuses).
                 sink.runs().add(new AikenLegs.Run(base.contract(), base.key(), base.call(), true, false, null, null, 0, 0, 0, 0,
-                        base.context(), base.source(), base.seq() + 1));
+                        base.context(), base.source(), base.seq() + 1, base.observation()));
                 AikenLegs.FAULT.set(() -> { throw injected; });
                 try {
                     assertDoesNotThrow(() -> h.evaluateContext(base.key(), base.context()), injected + " escaped the observer");
@@ -210,58 +210,133 @@ class AikenObserverOrderTest {
         }
     }
 
-    /** Armed only by the regression below (unarmed, as Gradle runs it, it passes): a scenario that overflows its stack. */
-    static class OverflowingScenario {
-        static volatile boolean armed;
-        static final java.util.concurrent.atomic.AtomicInteger DIFFERENCES = new java.util.concurrent.atomic.AtomicInteger();
+    /** Armed only by the regression below (unarmed, as Gradle runs it, it passes): a scenario that throws what it is given. */
+    static class AttributionScenario {
+        static volatile java.util.function.Supplier<Throwable> armed;
 
         @Test
-        void overflows() {
-            if (!armed) return;
-            DIFFERENCES.incrementAndGet();   // a verdict difference of its own, then the overflow
-            throw new StackOverflowError("injected");
+        void fails() throws Throwable {
+            var t = armed;
+            if (t != null) throw t.get();
         }
     }
 
-    /** Armed only by the regression below (unarmed it passes): a scenario whose failure cannot be described. */
-    static class UndescribableScenario {
-        static volatile boolean armed;
+    /** A real verdict assertion: Counter2's valid increment, asserted rejected (on its plain harness). */
+    static StateHarness.VerdictAssertion aVerdictAssertion() {
+        StateHarness<Counter2.State> h = StateHarness.of(Counter2Client.SPEC);
+        var s = new Counter2.State(BigInteger.valueOf(4), OWNER);
+        var live = h.live(s, BigInteger.valueOf(3_000_000));
+        var tx = h.act(live, new Counter2Validator.Increment(BigInteger.valueOf(5)), Counter2.increment(s, BigInteger.valueOf(5)), null, null);
+        return assertThrows(StateHarness.VerdictAssertion.class, () -> h.assertRejected(tx, "a valid increment"));
+    }
+
+    /**
+     * #234 r16 (Codex r15 C202): explicit attribution. With a recorded verdict difference in the run, only the harness's
+     * verdict assertion, unwrapped and naming that evaluation, explains its test's failure; a verdict assertion naming
+     * another evaluation, an unrelated IllegalStateException or AssertionError, a StackOverflowError wrapped by
+     * assertDoesNotThrow or thrown directly, a verdict assertion wrapped or with something suppressed: each is a failure.
+     */
+    @Test
+    void onlyAnUnwrappedVerdictAssertion_namingARecordedDifference_isExplained() throws Exception {
+        var va = aVerdictAssertion();
+        assertTrue(va.observations().length > 0, "the assertion names the evaluations it judged");
+        var recorded = new java.util.HashSet<Long>();
+        for (long id : va.observations()) recorded.add(id);
+        java.util.function.LongPredicate disagreed = recorded::contains;
+        var cases = new java.util.LinkedHashMap<String, java.util.function.Supplier<Throwable>>();
+        cases.put("a verdict assertion naming another evaluation", AikenObserverOrderTest::aVerdictAssertion);
+        cases.put("an unrelated IllegalStateException", () -> new IllegalStateException("unrelated"));
+        cases.put("an unrelated AssertionError", () -> new AssertionError("unrelated"));
+        cases.put("a StackOverflowError wrapped by assertDoesNotThrow", () -> {
+            try {
+                assertDoesNotThrow(() -> { throw new StackOverflowError("wrapped"); });
+                return new IllegalStateException("not wrapped");
+            } catch (org.opentest4j.AssertionFailedError e) {
+                return e;
+            }
+        });
+        cases.put("a StackOverflowError", () -> new StackOverflowError("direct"));
+        cases.put("the verdict assertion wrapped", () -> new RuntimeException(va));
+        cases.put("the verdict assertion with a suppressed StackOverflowError", () -> {
+            var v = aVerdictAssertion();
+            for (long id : v.observations()) recorded.add(id);
+            v.addSuppressed(new StackOverflowError("suppressed"));
+            return v;
+        });
+        try {
+            AttributionScenario.armed = () -> va;
+            var r = Scenarios.runMethods(List.of(AttributionScenario.class.getDeclaredMethod("fails")), true, disagreed);
+            assertEquals(1, r.explained().size(), "the verdict assertion naming the recorded difference: " + r);
+            assertEquals(List.of(), r.failures());
+            for (var c : cases.entrySet()) {
+                AttributionScenario.armed = c.getValue();
+                r = Scenarios.runMethods(List.of(AttributionScenario.class.getDeclaredMethod("fails")), true, disagreed);
+                assertEquals(List.of(), r.explained(), c.getKey());
+                assertEquals(1, r.failures().size(), c.getKey() + ": " + r.failures());
+            }
+        } finally {
+            AttributionScenario.armed = null;
+        }
+    }
+
+    /** Armed only by the regression below (unarmed it passes, and so does its cleanup): a test whose class cleanup aborts. */
+    static class AbortingCleanupScenario {
+        static volatile String armed;
 
         @Test
-        void failsUndescribably() {
-            if (armed) throw new Undescribable(null, new StackOverflowError("while describing"));
+        void observes() {
+            String mode = armed;
+            if (mode == null) return;
+            StateHarness<Counter2.State> h = AikenLegs.of(Counter2Client.SPEC);   // in the caller's mutation sink
+            var s = new Counter2.State(BigInteger.valueOf(4), OWNER);
+            var live = h.live(s, BigInteger.valueOf(3_000_000));
+            if (mode.equals("verdict")) {
+                h.evaluate(h.act(live, new Counter2Validator.Increment(BigInteger.valueOf(5)), Counter2.increment(s, BigInteger.valueOf(5)), null, null));
+            } else {
+                // Both refuse a wrong next state with the same key: a same-key observation.
+                h.evaluate(h.act(live, new Counter2Validator.Increment(BigInteger.valueOf(5)), Counter2.increment(s, BigInteger.valueOf(6)), null, null));
+            }
+        }
+
+        @org.junit.jupiter.api.AfterAll
+        static void cleanup() {
+            org.junit.jupiter.api.Assumptions.assumeTrue(armed == null, "the cleanup aborts");
         }
     }
 
     /**
-     * #234 r15 (C196): a scenario failure whose description fails (a stack overflow in its getMessage), with no verdict
-     * difference, is a failure of the run, recorded with a constant description, never lost.
+     * #234 r16 (Codex r15 C203): a class cleanup that aborts (an aborted container) after a verdict observation and after a
+     * same-key observation makes the run a failure, so it is not evidence: no kill, no confirmation, no same-key vector.
      */
     @Test
-    void aScenarioFailureThatCannotBeDescribed_isAFailure() throws Exception {
-        UndescribableScenario.armed = true;
-        try {
-            var r = Scenarios.runMethods(List.of(UndescribableScenario.class.getDeclaredMethod("failsUndescribably")), true, () -> 0);
-            assertEquals(List.of(), r.explained());
-            assertEquals(1, r.failures().size(), r.failures().toString());
-            assertTrue(r.failures().get(0).contains(Scenarios.UNDESCRIBED), r.failures().get(0));
-        } finally {
-            UndescribableScenario.armed = false;
-        }
-    }
-
-    /** #234 r14: a scenario failing with a VirtualMachineError after its own verdict difference is a failure, never explained. */
-    @Test
-    void aStackOverflowAfterAVerdictDifference_isNeverExplained() throws Exception {
-        OverflowingScenario.armed = true;
-        try {
-            var r = Scenarios.runMethods(List.of(OverflowingScenario.class.getDeclaredMethod("overflows")), true,
-                    OverflowingScenario.DIFFERENCES::get);
-            assertEquals(List.of(), r.explained());
-            assertEquals(1, r.failures().size(), r.failures().toString());
-            assertTrue(r.failures().get(0).contains("StackOverflowError"), r.failures().get(0));
-        } finally {
-            OverflowingScenario.armed = false;
+    void aCleanupThatAborts_afterAVerdictOrASameKeyObservation_isNeverEvidence() throws Exception {
+        for (String mode : List.of("verdict", "sameKey")) {
+            var sink = new AikenLegs.Sink();
+            AikenLegs.MUTANT.set(new AikenLegs.Mutant("(no mutant: the cleanup regression)", null, sink));
+            AbortingCleanupScenario.armed = mode;
+            Scenarios.Result r;
+            try {
+                r = Scenarios.runMethods(List.of(AbortingCleanupScenario.class.getDeclaredMethod("observes")), true,
+                        id -> sink.runs().stream().anyMatch(x -> !x.agree() && x.observation() == id));
+            } finally {
+                AbortingCleanupScenario.armed = null;
+                AikenLegs.MUTANT.remove();
+            }
+            assertEquals(1, sink.runs().size(), mode + ": observed");
+            if (mode.equals("verdict")) {
+                AikenLegs.Run base = sink.runs().get(0);
+                sink.runs().add(new AikenLegs.Run(base.contract(), base.key(), base.call(), true, false, null, null, 0, 0, 0, 0,
+                        base.context(), base.source(), base.seq() + 1, base.observation()));
+            } else {
+                AikenLegs.Run run = sink.runs().get(0);
+                assertTrue(!run.aiken() && !run.julc(), "both refuse: " + run);
+                // Traced builds record the shared key from the scenario itself; untraced ones name no key there.
+                if (AikenLegs.TRACES) assertFalse(sink.sameKeys().isEmpty(), "a same-key observation: " + run);
+                else sink.sameKeys().add("(untraced) both refuse");
+            }
+            assertTrue(sink.complete() && !sink.uncompared(), mode + ": the observations themselves are complete");
+            assertTrue(r.failures().stream().anyMatch(f -> f.contains("container(s) aborted")), mode + ": " + r.failures());
+            assertFalse(AikenMutationTest.evidence(sink, r), mode + ": never evidence");
         }
     }
 
@@ -315,7 +390,7 @@ class AikenObserverOrderTest {
             AikenLegs.Run base = sink.runs().get(0);
             assertTrue(sink.complete() && !sink.uncompared(), "the run so far is evidence");
             sink.runs().add(new AikenLegs.Run(base.contract(), base.key(), base.call(), true, false, null, null, 0, 0, 0, 0,
-                    base.context(), base.source(), base.seq() + 1));
+                    base.context(), base.source(), base.seq() + 1, base.observation()));
             AikenLegs.FAULT.set(() -> {
                 if (injected instanceof Error e) throw e;
                 throw (RuntimeException) injected;
@@ -390,8 +465,8 @@ class AikenObserverOrderTest {
 
     /**
      * #234 r15 (Codex r14 C199): a 100,000-level opaque inline datum through rule 8 in a mutation run (the mutant: the
-     * unmutated Aiken script) is compared, edit by edit, without a stack overflow: the raw cache never keys a context that
-     * deep (evaluated uncached), and the run stays complete with no disagreement: neither a kill nor a broken run.
+     * unmutated Aiken script) is compared, edit by edit, without a stack overflow: the raw cache keys it by its byte
+     * encoding (r16 C204, stack-safe by construction), and the run stays complete with no disagreement: neither a kill nor a broken run.
      */
     @Test
     void aDeepOpaqueDatum_throughRule8_isCompared_neverAKill() {
@@ -413,7 +488,6 @@ class AikenObserverOrderTest {
 
         var sink = new AikenLegs.Sink();
         AikenLegs.MUTANT.set(new AikenLegs.Mutant("Counter2", Counter2Client.SPEC.scriptCborHex(), sink));
-        long uncached = AikenLegs.RAW_UNCACHED.get();
         try {
             StateHarness<Counter2.State> h = AikenLegs.of(Counter2Client.SPEC);
             h.evaluateContext(base.key(), ctx);
@@ -431,6 +505,5 @@ class AikenObserverOrderTest {
         assertTrue(raw > 10, raw + " edits compared");
         assertTrue(sink.runs().stream().allMatch(AikenLegs.Run::agree), "no disagreement: never a kill");
         assertTrue(sink.verdicts().isEmpty(), sink.verdicts().toString());
-        assertTrue(AikenLegs.RAW_UNCACHED.get() - uncached >= raw, "every edit evaluated uncached");
     }
 }
