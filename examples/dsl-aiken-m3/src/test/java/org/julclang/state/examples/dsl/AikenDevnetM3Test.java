@@ -68,6 +68,11 @@ class AikenDevnetM3Test {
     @BeforeAll
     static void devkit() {
         assertNotNull(System.getProperty("joust.m3.backend"), "joust.m3.backend (aiken or julc)");
+        // #253 C127: in CI's required DevKit run (-PdevnetOnly, or -Pjoust.devnet.required), an unreachable DevKit fails;
+        // a local run without DevKit skips.
+        if (Boolean.getBoolean("joust.devnet.required")) {
+            assertTrue(DevKit.isReachable(), "Yaci DevKit not reachable, and this DevKit run is required (joust.devnet.required)");
+        }
         assumeTrue(DevKit.isReachable(), "Yaci DevKit not reachable");
     }
 

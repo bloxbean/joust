@@ -66,7 +66,7 @@ class AikenWireCheckTest {
 
     private static void check(Probe p, String bindingText) {
         AikenWireCheck.check(Blueprint.parse(Json.write(p.bp())), output.blueprintName(), Json.write(p.desc()),
-                AikenBindingReader.parse(bindingText.getBytes(StandardCharsets.UTF_8)), output.lifecycle(), output.calls());
+                AikenBindingReader.parse(bindingText.getBytes(StandardCharsets.UTF_8)), output.lifecycle(), output.calls(), output.types());
     }
 
     private static void passes(Probe p, String bindingText) {

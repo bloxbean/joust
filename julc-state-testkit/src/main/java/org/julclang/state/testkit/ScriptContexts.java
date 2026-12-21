@@ -169,7 +169,8 @@ public final class ScriptContexts {
 
     /**
      * A proposal procedure (deposit, return credential, governance action): the return credential, and the action's
-     * guardrail script hash (a parameter change, 0, or a treasury withdrawal, 2, whose withdrawal credentials too).
+     * guardrail script hash (a parameter change, 0, or a treasury withdrawal, 2, whose withdrawal credentials too), and a
+     * committee update's (4) removed and added members' credentials.
      */
     private static PlutusData proposal(PlutusData d, byte[] from, byte[] to) {
         ConstrData p = constr(d, 0, 3, "ProposalProcedure");
@@ -179,6 +180,12 @@ public final class ScriptContexts {
         if (a.tag() == 2) {
             af.set(0, renamedKeys(af.get(0), k -> credential(k, from, to), "a treasury withdrawal"));
             af.set(1, maybe(af.get(1), h -> hash(h, from, to)));
+        }
+        // An UpdateCommittee (4, #253 C123): the committee members removed (field 1, a list of cold credentials) and added
+        // (field 2, a map from cold credential to its term's epoch); the quorum (3) and the terms stay.
+        if (a.tag() == 4) {
+            af.set(1, renamedItems(af.get(1), k -> credential(k, from, to), "a committee update's removed members"));
+            af.set(2, renamedKeys(af.get(2), k -> credential(k, from, to), "a committee update's added members"));
         }
         // A new constitution's script (5) is the next guardrail, not the proposing script: user data, as a datum is.
         return new ConstrData(0, List.of(p.fields().get(0), credential(p.fields().get(1), from, to), new ConstrData(a.tag(), af)));
@@ -287,6 +294,25 @@ public final class ScriptContexts {
             if (unchanged.contains(r)) throw new IllegalArgumentException("not retargeted: " + what + " would hold a renamed key twice");
         }
         return new MapData(entries);
+    }
+
+    /**
+     * A list with its items renamed by {@code f}: refused when a renamed item equals an item that was not renamed (the set it
+     * encodes would hold it twice where the original held two members); items the list already repeats are carried.
+     */
+    private static PlutusData renamedItems(PlutusData d, java.util.function.UnaryOperator<PlutusData> f, String what) {
+        var items = new ArrayList<PlutusData>();
+        var unchanged = new java.util.HashSet<String>();
+        var renamed = new java.util.HashSet<String>();
+        for (PlutusData x : ((ListData) d).items()) {
+            PlutusData y = f.apply(x);
+            (y.equals(x) ? unchanged : renamed).add(java.util.HexFormat.of().formatHex(org.julclang.core.cbor.PlutusDataCborEncoder.encode(y)));
+            items.add(y);
+        }
+        for (String r : renamed) {
+            if (unchanged.contains(r)) throw new IllegalArgumentException("not retargeted: " + what + " would hold a renamed member twice");
+        }
+        return new ListData(items);
     }
 
     /** Refuses a map holding both {@code from} and {@code to} as keys: renamed, it would hold {@code to} twice. */

@@ -1293,6 +1293,27 @@ jobs:
           if [ "$TASKS" = ":julc-state-host:test" ]; then extra+=(-PjoustHostE2e); fi
           ./gradlew $TASKS -PdevnetOnly ${AIKEN_ARGS:-} "${extra[@]}" --continue --stacktrace
 
+      # ADR-0026 M3c (#253 C127): examples:dsl-aiken-m3's DevKit runs on the Aiken scripts (test) and on the JuLC twin
+      # (julcTwinTest) both ran in full: the same tests in both, none failed or skipped.
+      - name: Check that both M3 DevKit suites ran
+        if: always() && contains(matrix.shard.tasks, ':examples:dsl-aiken-m3:test')
+        run: |
+          python3 - <<'EOF'
+          import glob, sys, xml.etree.ElementTree as ET
+          names, problems = {}, []
+          for suite in ('test', 'julcTwinTest'):
+              fs = glob.glob(f'examples/dsl-aiken-m3/build/test-results/{suite}/*.xml')
+              cases = [c for f in fs for c in ET.parse(f).getroot().iter('testcase')]
+              bad = [c.get('name') for c in cases if c.find('skipped') is not None or c.find('failure') is not None or c.find('error') is not None]
+              names[suite] = sorted(c.get('name') for c in cases)
+              print(f"examples:dsl-aiken-m3 {suite}: {len(cases)} tests, {len(bad)} failed or skipped")
+              if not cases: problems.append(f"{suite}: no test ran")
+              if bad: problems.append(f"{suite}: failed or skipped {bad}")
+          if names['test'] != names['julcTwinTest']: problems.append(f"the suites ran different tests: {names}")
+          for p in problems: print(f"::error::{p}")
+          sys.exit(1 if problems else 0)
+          EOF
+
       - name: Capture chain and indexer heights on failure
         if: failure()
         run: .github/ci/devkit.sh snapshot

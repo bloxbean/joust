@@ -1,0 +1,191 @@
+package org.julclang.state.toolchain;
+
+import com.bloxbean.cardano.client.crypto.Blake2bUtil;
+import org.julclang.core.PlutusData;
+import org.julclang.core.cbor.PlutusDataCborEncoder;
+import org.julclang.ledger.PolicyId;
+import org.julclang.state.testkit.StateHarness;
+import org.julclang.testkit.ScriptContextTestBuilder;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * #253 C120, C124: {@link AikenLeg#forOther}'s runtime substitutions, scoped by the redeemer's runtime role: the
+ * OutputVerifier's claims' {@code by} and a governor's approvals (policy and own-purpose target, independently), and
+ * nothing else that merely looks like them.
+ */
+class AikenLegForOtherTest {
+
+    static final byte[] A = StateHarness.fill(28, 0xA0), B = StateHarness.fill(28, 0xB0);
+    static final byte[] GOV = StateHarness.fill(28, 0x60), NOT_GOV = StateHarness.fill(28, 0x61), WRONG = StateHarness.fill(28, 0x0B);
+    static final PlutusData PARAMS = PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(GOV)), PlutusData.integer(7));
+
+    static PlutusData scriptCred(byte[] h) {
+        return PlutusData.constr(1, PlutusData.bytes(h));
+    }
+
+    /** {@code Rewarding(Script(h))}: the purpose, and the script info, of a withdrawal by {@code h} (both constructor 2). */
+    static PlutusData rewarding(byte[] h) {
+        return PlutusData.constr(2, scriptCred(h));
+    }
+
+    static byte[] target(byte[] h) {
+        return Blake2bUtil.blake2bHash224(PlutusDataCborEncoder.encode(rewarding(h)));
+    }
+
+    static PlutusData approval(int tag, byte[] policy, byte[] target, long action, PlutusData... extra) {
+        var f = new ArrayList<PlutusData>(List.of(PlutusData.bytes(policy), PlutusData.bytes(target), PlutusData.integer(action)));
+        f.addAll(List.of(extra));
+        return new PlutusData.ConstrData(tag, f);
+    }
+
+    static PlutusData approvals(PlutusData... as) {
+        return PlutusData.constr(0, new PlutusData.ListData(List.of(as)));
+    }
+
+    /** A withdrawal context of the script {@code own} with {@code redeemers} (purpose to redeemer) and its own redeemer. */
+    static PlutusData context(byte[] own, PlutusData ownRedeemer, List<PlutusData.Pair> redeemers) {
+        var sc = (PlutusData.ConstrData) ScriptContextTestBuilder.minting(new PolicyId(StateHarness.fill(28, 0x33)))
+                .redeemer(PlutusData.integer(0)).buildPlutusData();
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        var f = new ArrayList<>(info.fields());
+        var all = new ArrayList<PlutusData.Pair>(List.of(new PlutusData.Pair(rewarding(own), ownRedeemer)));
+        all.addAll(redeemers);
+        f.set(9, new PlutusData.MapData(all));
+        return PlutusData.constr(0, new PlutusData.ConstrData(0, f), ownRedeemer, rewarding(own));
+    }
+
+    static PlutusData redeemerOf(PlutusData context, byte[] script) {
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
+        for (var p : ((PlutusData.MapData) info.fields().get(9)).entries()) if (p.key().equals(rewarding(script))) return p.value();
+        throw new AssertionError("no redeemer of " + java.util.HexFormat.of().formatHex(script));
+    }
+
+    /** How many of an approval's policy and target differ from {@code policy} and {@code target}. */
+    static int wrong(PlutusData approval, byte[] policy, byte[] target) {
+        var f = ((PlutusData.ConstrData) approval).fields();
+        return (f.get(0).equals(PlutusData.bytes(policy)) ? 0 : 1) + (f.get(1).equals(PlutusData.bytes(target)) ? 0 : 1);
+    }
+
+    static PlutusData firstApproval(PlutusData approvals) {
+        return ((PlutusData.ListData) ((PlutusData.ConstrData) approvals).fields().get(0)).items().get(0);
+    }
+
+    /**
+     * C120: JscV2M3cFourWayTest's approval mutant with another policy and the honest target (K46) keeps exactly one wrong
+     * component on both scripts' contexts: the target follows the own purpose whatever the policy.
+     */
+    @Test
+    void aWrongPolicyApproval_keepsExactlyOneWrongComponent_onBothBackends() {
+        PlutusData julc = context(A, PlutusData.integer(0), List.of(new PlutusData.Pair(rewarding(GOV),
+                approvals(approval(0, WRONG, target(A), 1002)))));
+        PlutusData aiken = AikenLeg.forOther(julc, A, B, PARAMS);
+        PlutusData j = firstApproval(redeemerOf(julc, GOV)), a = firstApproval(redeemerOf(aiken, GOV));
+        assertEquals(1, wrong(j, A, target(A)), "JuLC's context: only the policy is wrong");
+        assertEquals(1, wrong(a, B, target(B)), "Aiken's context: only the policy is wrong");
+        assertEquals(approval(0, WRONG, target(B), 1002), a);
+        // The honest approval: both renamed; another purpose's target (not the script's) and another policy stay.
+        PlutusData honest = context(A, PlutusData.integer(0), List.of(new PlutusData.Pair(rewarding(GOV),
+                approvals(approval(0, A, target(A), 1002), approval(0, A, target(NOT_GOV), 1002)))));
+        var items = ((PlutusData.ListData) ((PlutusData.ConstrData) redeemerOf(AikenLeg.forOther(honest, A, B, PARAMS), GOV)).fields().get(0)).items();
+        assertEquals(approval(0, B, target(B), 1002), items.get(0));
+        assertEquals(approval(0, B, target(NOT_GOV), 1002), items.get(1));
+    }
+
+    /** C124: a governor's approval read lazily (another constructor, an extra field) is renamed at its read positions only. */
+    @Test
+    void aGovernorsApproval_withAnotherConstructorAndAnExtraField_isRenamedAtItsReadPositions() {
+        PlutusData julc = context(A, PlutusData.integer(0), List.of(new PlutusData.Pair(rewarding(GOV),
+                new PlutusData.ConstrData(3, List.of(new PlutusData.ListData(List.of(approval(5, A, target(A), 1002, PlutusData.integer(9)))),
+                        PlutusData.bytes(A))))));
+        PlutusData moved = redeemerOf(AikenLeg.forOther(julc, A, B, PARAMS), GOV);
+        assertEquals(new PlutusData.ConstrData(3, List.of(new PlutusData.ListData(List.of(approval(5, B, target(B), 1002, PlutusData.integer(9)))),
+                PlutusData.bytes(A))), moved, "policy and target renamed; the constructor, the action, the extra fields kept");
+    }
+
+    /** C124: look-alikes stay: an Approvals-shaped redeemer of a script the contract does not read, and the own redeemer. */
+    @Test
+    void approvalsShapedRedeemers_ofNoGovernor_stay() {
+        PlutusData lookalike = approvals(approval(0, A, target(A), 1002));
+        PlutusData julc = context(A, lookalike, List.of(new PlutusData.Pair(rewarding(NOT_GOV), lookalike)));
+        PlutusData aiken = AikenLeg.forOther(julc, A, B, PARAMS);
+        assertEquals(lookalike, redeemerOf(aiken, NOT_GOV), "a script not in the params or a datum is no governor");
+        assertEquals(lookalike, ((PlutusData.ConstrData) aiken).fields().get(1), "the own redeemer is no governor's");
+        assertEquals(lookalike, redeemerOf(aiken, B), "the own redeemer in the map, under the renamed purpose");
+    }
+
+    /** C124: only the OutputVerifier's claims' {@code by} is renamed: a memo, another field or another script's data stays. */
+    @Test
+    void rewardRefs_areRenamedOnlyAsTheOutputVerifiersClaimsBy() {
+        PlutusData ref = AikenLeg.rewardRef(A), other = PlutusData.constr(0, PlutusData.bytes(new byte[32]), PlutusData.integer(0));
+        PlutusData value = new PlutusData.MapData(List.of());
+        PlutusData claims = PlutusData.constr(0,
+                new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.integer(1), ref))),
+                new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.integer(2), other, value, ref),
+                        PlutusData.constr(0, PlutusData.integer(3), ref, value, PlutusData.bytes(new byte[0])))));
+        PlutusData memo = PlutusData.constr(0, ref);
+        PlutusData julc = context(A, memo, List.of(new PlutusData.Pair(rewarding(AikenLeg.OUTPUT_VERIFIER), claims),
+                new PlutusData.Pair(rewarding(NOT_GOV), memo)));
+        PlutusData aiken = AikenLeg.forOther(julc, A, B, PARAMS);
+        PlutusData to = AikenLeg.rewardRef(B);
+        assertEquals(PlutusData.constr(0,
+                new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.integer(1), to))),
+                new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.integer(2), other, value, ref),
+                        PlutusData.constr(0, PlutusData.integer(3), to, value, PlutusData.bytes(new byte[0]))))),
+                redeemerOf(aiken, AikenLeg.OUTPUT_VERIFIER), "each claim's by renamed; a deposit's memo that looks like a reward ref kept");
+        assertEquals(memo, redeemerOf(aiken, NOT_GOV), "another script's redeemer holding a reward ref");
+        assertEquals(memo, ((PlutusData.ConstrData) aiken).fields().get(1), "the own redeemer holding a reward ref");
+    }
+
+    /** A governor read from a spent datum (an owned object's {@code authorized guard}), not the params. */
+    @Test
+    void aGovernorInASpentDatum_isAGovernor() {
+        PlutusData julc = context(A, PlutusData.integer(0), List.of(new PlutusData.Pair(rewarding(NOT_GOV),
+                approvals(approval(0, A, target(A), 1)))));
+        var sc = (PlutusData.ConstrData) julc;
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        var f = new ArrayList<>(info.fields());
+        PlutusData address = PlutusData.constr(0, scriptCred(A), PlutusData.constr(1));
+        PlutusData txOut = PlutusData.constr(0, address, new PlutusData.MapData(List.of()),
+                PlutusData.constr(2, PlutusData.constr(0, PlutusData.bytes(new byte[29]), scriptCred(NOT_GOV))), PlutusData.constr(1));
+        f.set(0, new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(new byte[32]), PlutusData.integer(0)), txOut))));
+        PlutusData withDatum = PlutusData.constr(0, new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2));
+        assertEquals(approvals(approval(0, B, target(B), 1)), redeemerOf(AikenLeg.forOther(withDatum, A, B, null), NOT_GOV));
+        assertEquals(approvals(approval(0, A, target(A), 1)), redeemerOf(AikenLeg.forOther(julc, A, B, null), NOT_GOV),
+                "without the datum (and no params) it is no governor");
+    }
+
+    static PlutusData stateInput(byte[] script, PlutusData state) {
+        PlutusData address = PlutusData.constr(0, scriptCred(script), PlutusData.constr(1));
+        PlutusData out = PlutusData.constr(0, address, new PlutusData.MapData(List.of()), PlutusData.constr(2, state), PlutusData.constr(1));
+        return PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(new byte[32]), PlutusData.integer(0)), out);
+    }
+
+    /**
+     * #253 r1: a migrating contract's successor pin (its state's {@code migrates to} field) naming the script is renamed in
+     * the states at that contract's address only; another field, another value or another address with the same shape stays.
+     */
+    @Test
+    void successorPins_areRenamedOnlyInTheMigratingContractsStates() {
+        byte[] v1 = StateHarness.fill(28, 0x71), elsewhere = StateHarness.fill(28, 0x72);
+        PlutusData pinned = PlutusData.constr(0, PlutusData.bytes(GOV), PlutusData.bytes(A), PlutusData.integer(41));
+        PlutusData other = PlutusData.constr(0, PlutusData.bytes(A), PlutusData.bytes(NOT_GOV), PlutusData.integer(41));
+        var inputs = new PlutusData.ListData(List.of(stateInput(v1, pinned), stateInput(v1, other), stateInput(elsewhere, pinned)));
+        List<PlutusData> julc = new ArrayList<>(List.of(inputs, new PlutusData.ListData(List.of()), new PlutusData.ListData(List.of())));
+        List<PlutusData> moved = new ArrayList<>(julc);
+        AikenLeg.successorPins(julc, moved, A, B, java.util.Map.of(java.util.HexFormat.of().formatHex(v1), 1));
+        var items = ((PlutusData.ListData) moved.get(0)).items();
+        assertEquals(stateInput(v1, PlutusData.constr(0, PlutusData.bytes(GOV), PlutusData.bytes(B), PlutusData.integer(41))), items.get(0));
+        assertEquals(stateInput(v1, other), items.get(1), "the pin names another script; the admin field holding A is no pin");
+        assertEquals(stateInput(elsewhere, pinned), items.get(2), "not the migrating contract's address");
+    }
+
+    @Test
+    void eachBudgetFigure_isItsOwnMaximum() {
+        assertArrayEquals(new long[]{5, 9, 7, 8}, AikenLeg.eachMax(new long[]{5, 1, 7, 2}, new long[]{4, 9, 3, 8}));
+    }
+}

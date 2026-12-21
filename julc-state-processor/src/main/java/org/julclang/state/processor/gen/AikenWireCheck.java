@@ -123,14 +123,10 @@ public final class AikenWireCheck {
     /**
      * Checks the validator {@code validator} ({@code <module>.<name>}) of {@code blueprint} against the description
      * {@code descriptionJson} (validators titled {@code <Name>Validator.mint} and {@code .spend}), the binding, and the
-     * validator-owned constructors the generator declared ({@link AikenValidatorGenerator.Output}).
+     * validator-owned constructors the generator declared ({@link AikenValidatorGenerator.Output}): {@code Lifecycle},
+     * {@code Calls} and the other own types ({@code types}: ADR-0004's {@code Intent}, {@code IntentCall}). Every caller
+     * passes all three (#253 C128: no overload that would default {@code types} to none).
      */
-    public static void check(Blueprint blueprint, String validator, String descriptionJson, AikenBindingReader.Binding binding,
-                             List<OwnedCtor> lifecycle, List<OwnedCtor> calls) {
-        check(blueprint, validator, descriptionJson, binding, lifecycle, calls, Map.of());
-    }
-
-    /** As above, with the validator's other own types ({@code types}: ADR-0004's {@code Intent}, {@code IntentCall}). */
     @SuppressWarnings("unchecked")
     public static void check(Blueprint blueprint, String validator, String descriptionJson, AikenBindingReader.Binding binding,
                              List<OwnedCtor> lifecycle, List<OwnedCtor> calls, Map<String, List<OwnedCtor>> types) {

@@ -192,7 +192,7 @@ final class FourWay {
         this.transitions = transitions;
         var spec = (org.julclang.state.runtime.ContractSpec) load(pkg + "." + name + "Client").getField("SPEC").get(null);
         this.spec = spec;
-        this.harness = (StateHarness<Object>) (params == null ? StateHarness.of(spec) : StateHarness.of(spec, java(params)));
+        this.harness = (StateHarness<Object>) harnessFor(name, spec, params == null ? null : java(params));
         this.events = interp.methods().keySet().stream().anyMatch(interp::carriesEvents);
         this.bigMaps = interp.bigMaps();
         contents.put(HEX.formatHex(Mpf.emptyRoot()), Map.of());
@@ -237,6 +237,30 @@ final class FourWay {
         var mutant = (org.julclang.state.runtime.ContractSpec) org.julclang.state.runtime.ContractSpec.class.getDeclaredConstructor(types).newInstance(vals);
         harness = (StateHarness<Object>) (params == null ? StateHarness.of(mutant) : StateHarness.of(mutant, java(params)));
     }
+
+    /**
+     * #253 C126: in aikenLegM3Test's traced run only ({@link AikenLeg#M3_TRACES}), a traced JuLC script over the
+     * reference-script bound is applied for evaluation only, so that its contexts still reach the Aiken leg; the deploy
+     * path's refusal is recorded in {@link #OVER_BOUND} (contract: the exact message), which the leg's test checks. In every
+     * other run, {@code StateHarness.of} applies it as before (bounded).
+     */
+    static StateHarness<?> harnessFor(String name, org.julclang.state.runtime.ContractSpec<?> spec, Object javaParams) {
+        if (!(AikenLeg.M3_TRACES && AikenLeg.onM3())) return javaParams == null ? StateHarness.of(spec) : StateHarness.of(spec, javaParams);
+        try {
+            org.julclang.state.runtime.StateContractHandle.scriptFor(spec, javaParams);
+        } catch (org.julclang.state.runtime.JoustException e) {
+            int size = org.julclang.state.testkit.EvaluationScripts.forEvaluationOnly(spec, javaParams).getCborHex().length() / 2;
+            String expected = spec.name() + ": the applied script is " + size + " bytes; a reference script must fit a 16 KB transaction (ADR-0009 r2)";
+            OVER_BOUND.put(name, new String[]{e.getMessage(), expected});
+        }
+        return StateHarness.forEvaluationOnly(spec, javaParams);
+    }
+
+    /**
+     * #253 C126: the traced scripts the deploy path refuses, in aikenLegM3Test's traced run: contract name to {its refusal,
+     * the exact refusal expected for the evaluation-only script's size}.
+     */
+    static final Map<String, String[]> OVER_BOUND = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** The deploy-time params (M2b), or null. */
     final Rec params;

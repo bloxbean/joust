@@ -75,9 +75,14 @@ public final class StateHarness<S> {
     }
 
     private StateHarness(ContractSpec<S> spec, Object params) {
+        this(spec, params, false);
+    }
+
+    private StateHarness(ContractSpec<S> spec, Object params, boolean evaluationOnly) {
         this.spec = spec;
         org.julclang.stdlib.Builtins.setCryptoProvider(new org.julclang.state.runtime.CclCryptoProvider());   // contracts may hash
-        var script = org.julclang.state.runtime.StateContractHandle.scriptFor(spec, params);
+        var script = evaluationOnly ? EvaluationScripts.forEvaluationOnly(spec, params)
+                : org.julclang.state.runtime.StateContractHandle.scriptFor(spec, params);
         this.program = UplcFlatDecoder.decodeProgram(unwrapCbor(HexFormat.of().parseHex(script.getCborHex())));
         try {
             this.policy = script.getScriptHash();
@@ -114,6 +119,16 @@ public final class StateHarness<S> {
     /** A harness for a contract with deploy-time parameters (ADR-0009 D1): the validator with {@code params} applied. */
     public static <S> StateHarness<S> of(ContractSpec<S> spec, Object params) {
         return new StateHarness<>(spec, params);
+    }
+
+    /**
+     * Test-only, <b>for evaluation only</b>: as {@link #of(ContractSpec, Object)} ({@code params} null: none), but the script
+     * applied through {@link EvaluationScripts#forEvaluationOnly}, with no size bound, so that a traced (debug) build over
+     * the reference-script bound can still be evaluated by a parity harness (ADR-0026 D10; #253 C126). Never a deployment's
+     * script: {@link #of} keeps the bound.
+     */
+    public static <S> StateHarness<S> forEvaluationOnly(ContractSpec<S> spec, Object params) {
+        return new StateHarness<>(spec, params, true);
     }
 
     public ContractSpec<S> spec() { return spec; }

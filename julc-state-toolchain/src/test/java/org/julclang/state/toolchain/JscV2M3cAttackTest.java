@@ -109,8 +109,8 @@ class JscV2M3cAttackTest {
 
     @Test
     void aPurposeTheContractDoesNotHandle_failsClosed() {
-        var guard = StateHarness.of(GuardrailClient.SPEC, new Guardrail.Config(PAYEE, ADA.multiply(BigInteger.valueOf(1000))));
-        var counter = StateHarness.of(CounterV1Client.SPEC);
+        var guard = AikenLeg.of(GuardrailClient.SPEC, new Guardrail.Config(PAYEE, ADA.multiply(BigInteger.valueOf(1000))));
+        var counter = AikenLeg.of(CounterV1Client.SPEC);
         var ret = new Credential.PubKeyCredential(new PubKeyHash(A));
         int n = 0;
         // Guardrail handles propose only: its honest proposal is accepted, every other purpose refused.
@@ -136,7 +136,7 @@ class JscV2M3cAttackTest {
 
     @Test
     void anApprovalsListUnderTheWithdrawPurpose_isNoRewards() {
-        var h = StateHarness.of(StakedVaultClient.SPEC, vaultParams());
+        var h = AikenLeg.of(StakedVaultClient.SPEC, vaultParams());
         BigInteger amount = ADA.multiply(BigInteger.valueOf(5));
         var sends = new ArrayList<Send>();
         StakedVault.collect(vaultParams(), amount).forEach(sends::add);
@@ -190,7 +190,7 @@ class JscV2M3cAttackTest {
     @Test
     void aCertificatePastConway_isRefused_notTakenByTheLastArm() {
         // StakedVault (quorum): its registration accepted; the same certificate under tags 11 and 255 refused.
-        var h = StateHarness.of(StakedVaultClient.SPEC, vaultParams());
+        var h = AikenLeg.of(StakedVaultClient.SPEC, vaultParams());
         var own = h.ownCredential();
         var tx = h.withdrawTx(List.of(), A, B);
         var reg = new TxCert.RegStaking(own, Optional.empty());
@@ -204,7 +204,7 @@ class JscV2M3cAttackTest {
         // ResignColdCommittee, the last arm, is true. A tag past it, approved by the governor for that very purpose, is refused.
         var gov = new Credential.ScriptCredential(new ScriptHash(GOVERNOR));
         var cfg = new Steward.Config(gov, keys(A, B, C), BigInteger.TWO, POOL, PAYEE, StateHarness.T0.add(BigInteger.valueOf(600_000)), new byte[]{1});
-        var s = StateHarness.of(StewardClient.SPEC, cfg);
+        var s = AikenLeg.of(StewardClient.SPEC, cfg);
         var sOwn = s.ownCredential();
         var upd = new TxCert.UpdateDRep(sOwn);
         var stx = s.withdrawTx(List.of(), A);
@@ -269,9 +269,9 @@ class JscV2M3cAttackTest {
     @Test
     @SuppressWarnings("unchecked")
     void theAdoptedState_isCheckedAsData() {
-        var h1 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(TallyV1Client.SPEC);
+        var h1 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(TallyV1Client.SPEC);
         var cfg = new TallyV2.Config(h1.policy(), keys(A, B), BigInteger.TWO, StateHarness.T0.add(BigInteger.valueOf(600_000)));
-        var h2 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(TallyV2Client.SPEC, cfg);
+        var h2 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(TallyV2Client.SPEC, cfg);
         JulcMap<byte[], BigInteger> tags = JulcMap.<byte[], BigInteger>empty().insert(new byte[]{'b'}, BigInteger.valueOf(4)).insert(new byte[]{'a'}, BigInteger.valueOf(3));
         var old = new TallyV1.State(ADMIN, h2.policy(), keys(A, B, C), BigInteger.TWO, tags, Optional.of(new byte[]{'b'}), true,
                 new TallyV1.Weighted(BigInteger.valueOf(3)));
@@ -302,7 +302,10 @@ class JscV2M3cAttackTest {
         more.add(PlutusData.integer(0));
         bad.put("a field more", new PlutusData.ConstrData(0, more));
         bad.put("constructor 1", new PlutusData.ConstrData(1, fs));
-        for (var e : bad.entrySet()) refused(h2.evaluate(tallyAdoption(h1, h2, old, e.getValue())), "TallyV2 adopts an old state with " + e.getKey());
+        // ADR-0026 D12's I8 exception (crossed cases of class 2, a migrate's prior state): JuLC refuses with an adopt key in
+        // the traced build, Aiken's typed decode first, untraced (M3c leg).
+        for (var e : bad.entrySet()) refused(AikenLeg.untracedRefusal("D12 I8 crossed class 2: a migrate's prior state (TallyV1, " + e.getKey() + ")",
+                () -> h2.evaluate(tallyAdoption(h1, h2, old, e.getValue()))), "TallyV2 adopts an old state with " + e.getKey());
         // Stated (review F3, semantics §4): the sum types' other malformations are taken as the previous version wrote them,
         // as a read state's are. The previous version is a .jsc contract (init migrate imports one), whose validator checks
         // every output datum against its typed state, so an instance holding its token never has one of these. The outcomes,
@@ -313,13 +316,17 @@ class JscV2M3cAttackTest {
         stated.put("mode an enum of tag 2", field(honest, 7, d -> new PlutusData.ConstrData(2, List.of())));
         stated.put("mode Weighted without its field", field(honest, 7, d -> new PlutusData.ConstrData(1, List.of())));
         stated.put("mode Plain with a field", field(honest, 7, d -> new PlutusData.ConstrData(0, List.of(PlutusData.integer(1)))));
-        for (var e : stated.entrySet()) accepted(h2.evaluate(tallyAdoption(h1, h2, old, e.getValue())), "stated: " + e.getKey());
+        // ADR-0026 D12 class 2 (a migrate's prior state, M3 provisional): Aiken's typed decode may refuse these (M3c leg).
+        String priorState = "D12 class 2: a migrate's prior state of the wrong shape (TallyV1, ";
+        for (var e : stated.entrySet()) accepted(AikenLeg.refuseMore(priorState + e.getKey() + ")",
+                () -> h2.evaluate(tallyAdoption(h1, h2, old, e.getValue()))), "stated: " + e.getKey());
         // Stated (D5): the check is the checked-input rule (key and hash lengths, map order and keys), as for a read state;
         // a value's kind is its writer's type, so an Int that is bytes in a field the adoption never reads (a tag's value)
         // is not looked at: read, it would fail. No build of TallyV1 can write one (its outputs are its typed states).
         var unread = field(honest, 4, d -> new PlutusData.MapData(List.of(a, new PlutusData.Pair(PlutusData.bytes(new byte[]{'b'}),
                 PlutusData.bytes(new byte[]{4})))));
-        accepted(h2.evaluate(tallyAdoption(h1, h2, old, unread)), "stated: a tag value of the wrong kind, never read");
+        accepted(AikenLeg.refuseMore(priorState + "a tag value of the wrong kind, never read)",
+                () -> h2.evaluate(tallyAdoption(h1, h2, old, unread))), "stated: a tag value of the wrong kind, never read");
         System.out.println("[M3c attacks] A44/K48: " + bad.size() + " malformed old states refused by the adopting mint: " + bad.keySet());
     }
 
@@ -348,8 +355,8 @@ class JscV2M3cAttackTest {
     @Test
     @SuppressWarnings("unchecked")
     void anOrdinaryInitSeededByThePreviousInstance_isNoAdoption() {
-        var h1 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(CounterV1Client.SPEC);
-        var h2 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
+        var h1 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(CounterV1Client.SPEC);
+        var h2 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
         assertTrue(h2.minAda() >= h1.minAda(), "the successor's deposit covers the old one's");
         // The state the attacker makes up (EVE the admin), in place of the adoption's (the old admin's, the old count).
         var made = new CounterV2.State(EVE, BigInteger.ZERO, BigInteger.ONE);
@@ -376,8 +383,8 @@ class JscV2M3cAttackTest {
     @Test
     @SuppressWarnings("unchecked")
     void twoOldInstancesIntoOneNew_isRefused() {
-        var h1 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(CounterV1Client.SPEC);
-        var h2 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
+        var h1 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(CounterV1Client.SPEC);
+        var h2 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
         var adopted = new CounterV2.State(ADMIN, BigInteger.valueOf(41), BigInteger.ONE);
         var tx = counterMigration(h1, h2, adopted);
         accepted(h1.evaluate(tx), "the control: one instance into one");
@@ -403,8 +410,8 @@ class JscV2M3cAttackTest {
     @SuppressWarnings("unchecked")
     void aStakedContractMigrates_andItsMigrationIsChecked() {
         var cfg = new StakedCounterV1.Config(keys(A, B, C), BigInteger.TWO, POOL, PAYEE);
-        var h1 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(StakedCounterV1Client.SPEC, cfg);
-        var h2 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
+        var h1 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(StakedCounterV1Client.SPEC, cfg);
+        var h2 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
         assertTrue(h1.stateAddress().stakingCredential().isPresent(), "stakeSelf: the state is staked to its own script");
         var adopted = new CounterV2.State(ADMIN, BigInteger.valueOf(41), BigInteger.ONE);
         java.util.function.BiFunction<org.julclang.ledger.Address, Long, TxModel> migration = (to, delta) -> {
@@ -476,8 +483,8 @@ class JscV2M3cAttackTest {
     @Test
     @SuppressWarnings("unchecked")
     void aSuccessorThatIsTheOldPolicy_isNoMigration() {
-        var h1 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(CounterV1Client.SPEC);
-        var h2 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
+        var h1 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(CounterV1Client.SPEC);
+        var h2 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
         BigInteger funds = ADA.multiply(BigInteger.TEN);
         for (byte[] to : List.of(h2.policy(), h1.policy())) {
             boolean own = java.util.Arrays.equals(to, h1.policy());

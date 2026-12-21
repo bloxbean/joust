@@ -40,7 +40,7 @@ class JscV2M3a3AttackTest {
         org.julclang.stdlib.Builtins.setCryptoProvider(new org.julclang.state.runtime.CclCryptoProvider());
     }
 
-    final StateHarness<Guild.State> h = StateHarness.of(GuildClient.SPEC);
+    final StateHarness<Guild.State> h = AikenLeg.of(GuildClient.SPEC);
     final Guild.State open = new Guild.State(MASTER, true, BigInteger.ZERO, BigInteger.ONE);
     final Guild.State admitted = new Guild.State(MASTER, true, BigInteger.ONE, BigInteger.ONE);
     final Ctx ctx = h.ctx(ANN, BigInteger.ZERO, BigInteger.ZERO);

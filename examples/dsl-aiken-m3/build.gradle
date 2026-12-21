@@ -106,6 +106,8 @@ tasks.withType(Test).configureEach { t ->
     t.systemProperty 'joust.aiken.classes', layout.buildDirectory.dir('classes/java/main').get().asFile.absolutePath
     t.systemProperty 'joust.aiken.contracts', m3.join(',')
     t.testLogging { showStandardStreams = true }
+    // #253 C127: CI's DevKit job (-PdevnetOnly) requires DevKit: an unreachable one fails the run instead of skipping it.
+    t.systemProperty 'joust.devnet.required', (rootProject.hasProperty('devnetOnly') || rootProject.hasProperty('joust.devnet.required')).toString()
 }
 tasks.named('test', Test) {
     systemProperty 'joust.m3.backend', 'aiken'

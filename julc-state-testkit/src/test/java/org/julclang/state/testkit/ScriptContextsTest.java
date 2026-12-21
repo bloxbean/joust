@@ -188,6 +188,46 @@ class ScriptContextsTest {
         assertEquals(datums, info.fields().get(10));
     }
 
+    /**
+     * #253 C123: a committee update (governance action 4: prev action, removed members, added members with their terms,
+     * quorum) naming the script as a removed or an added member's credential is retargeted, the key credentials, the terms
+     * and the quorum kept; a renamed member meeting an unrenamed one is refused, in either list.
+     */
+    @Test
+    void retarget_committeeUpdate_removedAndAddedMembers() {
+        PlutusData quorum = PlutusData.constr(0, PlutusData.integer(2), PlutusData.integer(3));
+        PlutusData update = PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(4, PlutusData.constr(1),
+                        new PlutusData.ListData(List.of(PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.constr(0, PlutusData.bytes(A)))),
+                        new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.integer(90)),
+                                new PlutusData.Pair(PlutusData.constr(0, PlutusData.bytes(A)), PlutusData.integer(91)),
+                                new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(OTHER)), PlutusData.integer(92)))),
+                        quorum));
+        PlutusData updates = new PlutusData.ListData(List.of(update));
+        PlutusData moved = ScriptContexts.retarget(withInfoField(13, updates), A, B);
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) moved).fields().get(0);
+        var action = (PlutusData.ConstrData) ((PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(13)).items().get(0)).fields().get(2);
+        assertEquals(new PlutusData.ListData(List.of(PlutusData.constr(1, PlutusData.bytes(B)), PlutusData.constr(0, PlutusData.bytes(A)))),
+                action.fields().get(1), "the removed script member renamed, the key credential kept");
+        assertEquals(new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(B)), PlutusData.integer(90)),
+                new PlutusData.Pair(PlutusData.constr(0, PlutusData.bytes(A)), PlutusData.integer(91)),
+                new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(OTHER)), PlutusData.integer(92)))),
+                action.fields().get(2), "the added script member renamed, its term kept, the others kept");
+        assertEquals(quorum, action.fields().get(3));
+        assertEquals(withInfoField(13, updates), ScriptContexts.retarget(moved, B, A), "a round trip");
+        // Collisions: the removed list or the added map already holding the other script's credential.
+        PlutusData removedBoth = PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(4, PlutusData.constr(1),
+                        new PlutusData.ListData(List.of(PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.constr(1, PlutusData.bytes(B)))),
+                        new PlutusData.MapData(List.of()), quorum));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withInfoField(13, new PlutusData.ListData(List.of(removedBoth))), A, B));
+        PlutusData addedBoth = PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(4, PlutusData.constr(1), new PlutusData.ListData(List.of()),
+                        new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.integer(90)),
+                                new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(B)), PlutusData.integer(91)))), quorum));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withInfoField(13, new PlutusData.ListData(List.of(addedBoth))), A, B));
+    }
+
     /** #234 review C24: retargeting to the same hash is the identity (no collision with itself). */
     @Test
     void retarget_toItself_isTheIdentity() {
