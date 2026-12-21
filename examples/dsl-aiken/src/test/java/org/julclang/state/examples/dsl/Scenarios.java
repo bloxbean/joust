@@ -42,6 +42,18 @@ final class Scenarios {
      */
     record Result(long tests, List<String> failures, List<String> explained) {}
 
+    /**
+     * Whether {@code x} is a verdict assertion attributable to a recorded verdict difference (#234 r16 C202): exactly a
+     * {@link org.julclang.state.testkit.StateHarness.VerdictAssertion}, unwrapped (no cause, nothing suppressed), naming an
+     * evaluation {@code disagreed} accepts.
+     */
+    static boolean attributed(Throwable x, java.util.function.LongPredicate disagreed) {
+        if (x == null || x.getClass() != org.julclang.state.testkit.StateHarness.VerdictAssertion.class) return false;
+        if (x.getCause() != null || x.getSuppressed().length > 0) return false;
+        for (long id : ((org.julclang.state.testkit.StateHarness.VerdictAssertion) x).observations()) if (disagreed.test(id)) return true;
+        return false;
+    }
+
     /** A scenario failure that could not be described (#234 r15 C196). */
     static final String UNDESCRIBED = "a scenario failure that could not be described";
 
@@ -79,9 +91,12 @@ final class Scenarios {
         return runMethods(methods(contracts), quiet, null);
     }
 
-    /** {@link #run}, with {@code verdicts} counting the verdict differences recorded so far (a mutation run's sink). */
-    static Result run(Collection<String> contracts, boolean quiet, java.util.function.IntSupplier verdicts) {
-        return runMethods(methods(contracts), quiet, verdicts);
+    /**
+     * {@link #run}, with {@code disagreed} telling whether the harness evaluation of an id is a verdict difference recorded
+     * in this run (a mutation run's sink): only a verdict assertion naming one explains its test's failure (#234 r16 C202).
+     */
+    static Result run(Collection<String> contracts, boolean quiet, java.util.function.LongPredicate disagreed) {
+        return runMethods(methods(contracts), quiet, disagreed);
     }
 
     static Result runMethods(List<Method> methods, boolean quiet) {
@@ -89,7 +104,7 @@ final class Scenarios {
     }
 
     /** Runs {@code methods} through the launcher; {@code quiet} drops their standard output. */
-    static Result runMethods(List<Method> methods, boolean quiet, java.util.function.IntSupplier verdicts) {
+    static Result runMethods(List<Method> methods, boolean quiet, java.util.function.LongPredicate disagreed) {
         var selectors = new ArrayList<org.junit.platform.engine.DiscoverySelector>();
         for (Method m : methods) selectors.add(DiscoverySelectors.selectMethod(m.getDeclaringClass(), m));
         if (selectors.isEmpty()) throw new IllegalStateException("no scenario methods");
@@ -104,21 +119,15 @@ final class Scenarios {
         var explainedCount = new java.util.concurrent.atomic.AtomicLong();
         // #245 C90: each failure attributed to its own test: explained only when that test recorded a verdict difference.
         var listener = new org.junit.platform.launcher.TestExecutionListener() {
-            int before;
-
-            @Override
-            public void executionStarted(org.junit.platform.launcher.TestIdentifier t) {
-                if (t.isTest() && verdicts != null) before = verdicts.getAsInt();
-            }
-
             @Override
             public void executionFinished(org.junit.platform.launcher.TestIdentifier t, org.junit.platform.engine.TestExecutionResult r) {
                 if (r.getStatus() != org.junit.platform.engine.TestExecutionResult.Status.FAILED) return;
-                // #234 r14: a VirtualMachineError (a stack overflow, out of memory) is never explained by a verdict difference:
-                // the run did not complete. r15 (C196): classified first, then described best-effort (never the throwable's
-                // toString, which may itself fail), and every failure is counted (fail-closed: see run's end).
-                boolean vm = r.getThrowable().filter(x -> x instanceof VirtualMachineError).isPresent();
-                boolean isExplained = t.isTest() && verdicts != null && verdicts.getAsInt() > before && !vm;
+                // #234 r16 C202: explicit attribution. The only explainable failure is the harness's verdict assertion
+                // (StateHarness.VerdictAssertion, thrown only by its verdict checks), the test's own throwable as it is
+                // (unwrapped: no cause, nothing suppressed), naming an evaluation whose verdict difference this run recorded.
+                // Anything else (another assertion, any other exception, a wrapped or chained VirtualMachineError) is a failure
+                // of the run. r15 (C196): classified first, then described best-effort, every failure counted.
+                boolean isExplained = t.isTest() && disagreed != null && r.getThrowable().filter(x -> attributed(x, disagreed)).isPresent();
                 (isExplained ? explainedCount : failedCount).incrementAndGet();
                 String what = UNDESCRIBED;
                 try {
@@ -138,6 +147,13 @@ final class Scenarios {
             if (quiet) System.setOut(out);
         }
         var s = summary.getSummary();
+        // #234 r16 C203: an aborted, skipped or unfinished container (a class whose @BeforeAll or @AfterAll aborts, say) is a
+        // failure of the run too, as a test is.
+        if (s.getContainersAbortedCount() > 0) failures.add(s.getContainersAbortedCount() + " container(s) aborted");
+        if (s.getContainersSkippedCount() > 0) failures.add(s.getContainersSkippedCount() + " container(s) skipped");
+        long containersUnfinished = s.getContainersFoundCount() - s.getContainersSucceededCount() - s.getContainersFailedCount()
+                - s.getContainersAbortedCount() - s.getContainersSkippedCount();
+        if (containersUnfinished > 0) failures.add(containersUnfinished + " container(s) found but never finished");
         // r15: a failure whose record did not complete (the listener itself failed while recording it) is a failure of the
         // run, never lost: the summary's failed tests and containers against the failures counted and recorded.
         long counted = failedCount.get() + explainedCount.get(), recorded = failures.size() + explained.size();
