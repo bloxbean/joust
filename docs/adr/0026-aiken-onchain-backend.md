@@ -569,6 +569,32 @@ redeemer (reachable, F23; fixed).
   case is withdrawn: the quorum check reads every key JuLC reads, and `AikenQuorumParamsDifferentialTest` requires
   equal traces.)*
 
+**BigMap claims are read lazily (M4, r26).** `joust/bigmap` is the Aiken twin of `MerkleMaps` and the contract side
+of `MapWitnesses`. JuLC reads a map's claims lazily: `get` fails on a miss, `claim_for` decodes a claim's
+policy, owner and field only until it finds one, and `open` takes field 0 of each read proof undecoded. A typed
+`List<MapEntry>` on the Aiken side would decode every claim eagerly and so refuse more than JuLC outside this section's
+classes. So the Aiken library type `MerkleMap` is `{root, reads: List<Data>, writes: List<Data>}`, and each read
+follows JuLC's order and laziness. The datum is `Constr 0 [B root, List reads, List writes]` on both sides, so the
+bytes are identical. **I1 exception, the only one:** in `AikenWireCheck`, the items of the library type
+`org.julclang.state.api.MerkleMap`'s `reads` and `writes` fields may be `Data` in the blueprint where the description
+gives the library `MapEntry`. The description item must be exactly the library `MapEntry`: one constructor, index 0,
+the fields `key` (bytes), `present` (inline Bool) and `value` (bytes), in that order. Anything else stays refused as
+an internal error: any other `Data`-typed field, the same pairing outside `MerkleMap`, `root` typed `Data`, a whole
+map field typed `Data`, or a `MapEntry` of another shape. Pinned by `AikenWireCheckMerkleMapTest`
+(`anyOtherDataTypedField_isRefused`, `merkleMapItems_otherThanTheLibraryMapEntry_areRefused`,
+`aMapEntryOfAnotherShape_isRefused`, `theBuiltTally_passes_itsMerkleMapItemsDataInAikenAndMapEntriesInTheDescription`).
+
+**`.jsc` libraries are inlined, not emitted as modules (M4, r26).** M4's scope said "library files as Aiken modules".
+Instead, an importer's `types.ak` takes the library's records and enums under their own names (as imported contracts'
+types already are, M2), and its `transitions.ak` takes the library's functions, marked with the library's source
+positions. A library file lowers to its Java class only, and stays an `@OnchainLibrary` for JuLC. Identity follows the
+transition-source rule (#242 C160): the importer's binding lists `libraries[{fqcn, source, sha256}]`, with the SHA-256
+of the `.jsc` file as written, and the build record gains an optional `libraries` map. So a library edit changes the
+importer's `@OnchainBinding` mark and the manifest's source hash. A refusal inside a library is reported at the
+importer's `import`, quoting the library's own position. Why inline: each importer is compiled as its own Aiken
+project, so a shared module would be copied into each anyway; inlining needs no new module path rule and keeps one
+audit unit per contract.
+
 **Value without builtins** (F29). `joust/value` is a hand-written `Pairs<ByteArray, Pairs<ByteArray, Int>>` that
 reproduces JuLC's `NativeValueSemantics`, including the `UnValueData` validity rule, on every public entry; it is pinned
 by more than 9,000 vectors against JuLC's VM. The `*_unchecked` helpers skip only the validity walk of their canonical
@@ -709,7 +735,7 @@ feature that forces it named in the PR, and every `examples/dsl` contract is ass
   StakedCounterV1, StakedCounterV2, StakedDesk, StakedQueue, StakedVault, Steward, Guild, Studio (r4: both use only
   M3 features).
 - **M4. Maps, libraries, npm and docs.** *Entry:* M3. *Scope:* `BigMap` (the map verifier by hash), `.jsc` libraries
-  (`library` files as Aiken modules), the npm path (D11) and `create-joust --onchain aiken`, the
+  (`library` files, inlined into each importer: *r26*, D12), the npm path (D11) and `create-joust --onchain aiken`, the
   CLI, a reference page (`docs/reference/aiken-backend.md`: what is generated, how to audit it, the pins), the
   playground's refusal (Q5). *Contracts:* every remaining `examples/dsl` contract. *Exit, in addition:* refusals only
   for JSC1402 (Guarded, which imports a `java:` library), for `expMod` (StdMath; refused for its budget, D4)
@@ -849,3 +875,7 @@ original, check by check, in the PR that ports it.
 - **r24** (2026-12-21; M4a design): D11's npm path runs a Node-only Aiken toolchain image in an optional package; the
   browser image stays Aiken-free; the compiler runs in the CLI between the phases; the playground refuses `aiken`.
 - **r25** (2026-12-21; from #253 Fable r1, V603): the DevKit gate's exception for M3's VOTE and PROPOSE handlers (#255).
+- **r26** (2026-12-22; from the M4b branch): D12 gains two M4 entries. BigMap claims are read lazily, as JuLC reads
+  them, with the one narrow I1 exception for `MerkleMap`'s reads and writes items and its tests. `.jsc` libraries are
+  inlined into each importer rather than emitted as modules, with library hashes in the binding and the build record.
+  M4's scope line is updated to match.
