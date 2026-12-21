@@ -159,6 +159,15 @@ public final class Toolchain {
         default boolean buildsMarked() {
             return false;
         }
+
+        /**
+         * The source of the project's library {@code fqcn} given to JuLC's transition-program compile, and to it only (#254
+         * C140): the Aiken backend gives a contract it verified without its {@code @OnchainBinding}, which JuLC does not
+         * admit. Throws when it cannot.
+         */
+        default String transitionSource(String fqcn, String text) {
+            return text;
+        }
     }
 
     /**
@@ -826,6 +835,20 @@ public final class Toolchain {
             if (l != null) libraryPool.put(l.fqcn(), l);
         }
         libraryPool.putAll(project);
+        // #254 C140: the transition programs' pool, with each project source as the backend gives it to that compile (the
+        // Aiken backend: a verified contract without its mark). The validators and plain validators keep libraryPool.
+        Map<String, LibrarySource> transitionPool = new LinkedHashMap<>(libraryPool);
+        for (var e : project.entrySet()) {
+            String text;
+            try {
+                text = onchain.transitionSource(e.getKey(), e.getValue().source());
+            } catch (RuntimeException ex) {
+                diagnostics.add(new Diagnostic(Severity.ERROR, "JOUST could not prepare the transition programs of " + e.getKey() + ": "
+                        + ex.getMessage(), e.getKey(), -1, "joust"));
+                return new Result(false, List.of(), diagnostics);
+            }
+            if (!text.equals(e.getValue().source())) transitionPool.put(e.getKey(), LibrarySourceResolver.librarySource(text));
+        }
         var compilerOptions = OptimizationConfiguration.apply(new CompilerOptions().setTarget(CompilerTarget.PLUTUS_V3_PV11),
                 OptimizationLevel.DEFAULT_PROFILE_ID, null);
         compilerOptions.setJarLibrarySources(LibrarySourceResolver.jarSourceTexts(libraryPool, classpathLibraries));
@@ -843,7 +866,7 @@ public final class Toolchain {
             var substituted = new ArrayList<String>();
             if (g.transitions() != null) {
                 transitionsSource = g.transitions().source();
-                libs = discovery(LibrarySourceResolver.resolveLibrarySources(transitionsSource, libraryPool), substituted);
+                libs = discovery(LibrarySourceResolver.resolveLibrarySources(transitionsSource, transitionPool), substituted);
                 var offList = substituted.stream().filter(f -> !Manifests.SUBSTITUTABLE.contains(f)).toList();
                 if (!offList.isEmpty()) {
                     // ADR-0020 D8: only the allowlisted variants may replace a library in the programs.
@@ -852,17 +875,20 @@ public final class Toolchain {
                             + " may be substituted", g.contractName(), -1, "joust"));
                     continue;
                 }
+                // #254 C140: under the Aiken backend a transition that does not compile is an error (the runtime runs the
+                // programs, D2/D3: an empty map would only fail later, at the first call); JuLC's builds keep their warning.
+                Severity missing = julc ? Severity.WARNING : Severity.ERROR;
                 for (String m : g.transitions().methods()) {
                     try {
                         var tr = compiler.compileMethod(transitionsSource, m, sources(libs));
                         if (tr.hasErrors()) {
-                            tr.diagnostics().forEach(d -> diagnostics.add(new Diagnostic(Severity.WARNING,
+                            tr.diagnostics().forEach(d -> diagnostics.add(new Diagnostic(missing,
                                     "transition " + m + " not compiled: " + d, g.contractName(), -1, "julc")));
                         } else {
                             transitions.put(m, JulcScriptAdapter.fromProgram(tr.program()).getCborHex());
                         }
                     } catch (RuntimeException e) {
-                        diagnostics.add(new Diagnostic(Severity.WARNING, "transition " + m + " not compiled: " + e.getMessage(),
+                        diagnostics.add(new Diagnostic(missing, "transition " + m + " not compiled: " + e.getMessage(),
                                 g.contractName(), -1, "julc"));
                     }
                 }

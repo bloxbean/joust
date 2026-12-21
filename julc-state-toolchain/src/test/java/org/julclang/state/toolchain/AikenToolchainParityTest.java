@@ -143,6 +143,29 @@ class AikenToolchainParityTest {
             problems.addAll(manifestProblems(c));
             System.out.println("[M2c toolchain] " + c.name() + ": " + c.scriptSizeBytes() + " bytes, " + c.scriptHash());
         }
+        // #254 C140: the transition programs (the runtime runs them, D2/D3) are the JuLC build's of the same files, program
+        // for program, and no contract has an empty map; phase one warned about none.
+        var julcFiles = new LinkedHashMap<String, String>();
+        files.forEach((path, text) -> {
+            if (!path.endsWith(".abi.json")) julcFiles.put(path, text);
+        });
+        Toolchain.Result julc = Toolchain.build(julcFiles, traces ? Map.of("joust.traces", "true") : Map.of());
+        assertTrue(julc.ok(), julc.diagnostics().toString());
+        if (built.result().diagnostics().stream().anyMatch(d -> d.message().contains("not compiled"))) {
+            problems.add("phase one did not compile a transition program: " + built.result().diagnostics());
+        }
+        for (Toolchain.Contract c : attached.result().contracts()) {
+            Toolchain.Contract j = julc.contracts().stream().filter(x -> x.name().equals(c.name())).findFirst().orElse(null);
+            if (j == null) {
+                problems.add(c.name() + ": not in the JuLC build");
+                continue;
+            }
+            if (c.transitions() == null || c.transitions().isEmpty()) problems.add(c.name() + ": no transition programs");
+            if (!j.transitions().equals(c.transitions())) {
+                problems.add(c.name() + ": the transition programs differ from the JuLC build's (" + j.transitions().keySet() + " vs "
+                        + (c.transitions() == null ? null : c.transitions().keySet()) + ")");
+            }
+        }
         assertEquals(List.of(), problems);
         System.out.println("[M2c toolchain] " + attached.result().contracts().size() + " contracts (trace level " + levels.first() + "): "
                 + attached.resources().size() + " hand-off files and build records, and " + attached.sources().size()
