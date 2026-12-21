@@ -9,6 +9,7 @@ import { onchainOf, checkScriptPairing, deploymentProblems, verifyPrepared, veri
 import { fixtureInputs, recorded, deploymentOf, walletOf, chainOf as sendsChainOf } from './sends-world.js';
 import { verifyIntent, verifyCancel, verifyBatch } from '../src/intents.js';
 import { verifyPurpose } from '../src/purposes.js';
+import { publicationExpectation } from '../src/publication.js';
 
 const H = 'ab'.repeat(28);
 const titled = (x) => ({ preamble: { title: 't.C' }, 'x-joust': x });
@@ -134,4 +135,28 @@ test('verifyIntent, verifyCancel, verifyBatch and verifyPurpose check the descri
     assert.equal(missing.length, 1, `${k.file}: ${missing}`);
     assert.match(missing[0], /gives no script hash/);
   }
+});
+
+// #230 V210: deploymentProblems never throws. A description without x-joust, or no description, has no Aiken entry and
+// nothing to pair; publicationExpectation keeps tolerating anchors without a description (its other checks decide), and
+// still refuses an Aiken anchor without a hash.
+test('deploymentProblems and publicationExpectation tolerate a description without x-joust (#230 V210)', () => {
+  for (const d of [undefined, null, {}, { preamble: { title: 't.C' } }, { 'x-joust': null }]) {
+    assert.deepEqual(deploymentProblems(d, { policy: H }), [], JSON.stringify(d));
+    assert.deepEqual(deploymentProblems(d, undefined), [], JSON.stringify(d));
+  }
+  const prerequisite = `referenceScript:${H}`;
+  for (const anchors of [{ policy: H, address: 'addr_test1', language: 'PlutusScriptV3' },
+    { description: {}, policy: H, address: 'addr_test1', language: 'PlutusScriptV3' },
+    { description: { preamble: { title: 't.C' } }, policy: H, address: 'addr_test1', language: 'PlutusScriptV3' }]) {
+    const e = publicationExpectation({ prerequisite, anchors, networkId: 0 });
+    assert.ok(!e.problems.some((p) => p.startsWith('notVerifiable/onchain')), JSON.stringify(e.problems));
+    assert.equal(e.expected.scriptHash, H);
+  }
+  const aiken = publicationExpectation({ prerequisite, networkId: 0,
+    anchors: { description: { preamble: { title: 't.C' }, 'x-joust': { onchain: { backend: 'aiken' } } }, policy: H, address: 'addr_test1', language: 'PlutusScriptV3' } });
+  assert.ok(aiken.problems.some((p) => /^notVerifiable\/onchain: .*gives no script hash/.test(p)), JSON.stringify(aiken.problems));
+  const genuine = publicationExpectation({ prerequisite, networkId: 0,
+    anchors: { description: { preamble: { title: 't.C' }, 'x-joust': { onchain: { backend: 'aiken', scriptHash: H } } }, policy: H, address: 'addr_test1', language: 'PlutusScriptV3' } });
+  assert.ok(!genuine.problems.some((p) => p.startsWith('notVerifiable/onchain')), JSON.stringify(genuine.problems));
 });
