@@ -21,6 +21,7 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -1077,10 +1078,14 @@ final class AikenLeg {
             throw new IllegalStateException(contract + ": the native pass's harness is not the Aiken build (" + HexFormat.of().formatHex(harness.policy())
                     + ", the Aiken script's hash " + HexFormat.of().formatHex(aiken.policy()) + ")");
         }
+        PlutusData paramsData = javaParams == null ? null : javaParams instanceof PlutusData d ? d
+                : org.julclang.clientlib.PlutusDataAdapter.fromClientLib(org.julclang.clientlib.PlutusDataAdapter.convert(javaParams));
+        boolean staked = spec.stakeSelf();
         harness.observer((key, context, result) -> {
             PlutusData ordered = ScriptContexts.ledgerOrdered(context);
             EvalResult r = ordered.equals(context) ? result : ValidatorTest.evaluate(harness.program(), ordered);
             record(contract, key, harness.program(), harness.policy(), ordered, r);
+            if (staked) STAKED.add(new StakedEvaluation(contract, maskedKey(key), paramsData, ordered, r.isSuccess(), traces(r)));
         });
     }
 
@@ -1177,6 +1182,154 @@ final class AikenLeg {
         inputs.set(input, new PlutusData.ConstrData(0, List.of(in.fields().get(0), new PlutusData.ConstrData(0, rf))));
         tf.set(0, new PlutusData.ListData(inputs));
         return new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, tf), sc.fields().get(1), sc.fields().get(2)));
+    }
+
+    // ------------------------------------------------------------------ the pinned M3-only support mutants
+
+    /** One native evaluation of a stakeSelf contract (ADR-0010 I36): its applied params, its context and its outcome. */
+    record StakedEvaluation(String contract, String key, PlutusData params, PlutusData context, boolean accepted, List<String> traces) {}
+
+    /** The native pass's evaluations of the stakeSelf contracts, for {@link #pinnedMutantKills}. */
+    static final List<StakedEvaluation> STAKED = java.util.Collections.synchronizedList(new ArrayList<>());
+
+    /**
+     * The support-library mutants that examples:dsl-aiken's AikenMutationTest exempts by name, because only M3 stakeSelf
+     * contracts reach them ("reached only by M3 stakeSelf contracts"): the id there, then the text replaced in
+     * {@code lib/joust/instance.ak} and its replacement, as that test mutates (an {@code &&} operand as True; a one-expression
+     * body as True). The exemption ends when the M3 mutation runs land with #245.
+     */
+    static final Map<String, String[]> PINNED_M3_MUTANTS = pinned();
+
+    private static Map<String, String[]> pinned() {
+        var m = new java.util.LinkedHashMap<String, String[]>();
+        String chain = "ledger.credential_is_script(credential) && ledger.credential_hash(credential) == policy && stake == self_stake";
+        m.put("instance.is_staked_state_address: ledger.credential_is_script(credential)",
+                new String[]{chain, "True && ledger.credential_hash(credential) == policy && stake == self_stake"});
+        m.put("instance.is_staked_state_address: ledger.credential_hash(credential) == policy",
+                new String[]{chain, "ledger.credential_is_script(credential) && True && stake == self_stake"});
+        m.put("instance.is_staked_state_address: stake == self_stake",
+                new String[]{chain, "ledger.credential_is_script(credential) && ledger.credential_hash(credential) == policy && True"});
+        m.put("instance.is_state_address_of: if staked { is_staked_state_address(address, policy) } else { is_state_address(address, policy) }",
+                new String[]{"  if staked {\n    is_staked_state_address(address, policy)\n  } else {\n    is_state_address(address, policy)\n  }\n", "  True\n"});
+        return java.util.Collections.unmodifiableMap(m);
+    }
+
+    /**
+     * #253 (the coordinator's condition on the pinned exemption): each {@link #PINNED_M3_MUTANTS} mutant built into a copy of
+     * examples:dsl-aiken-m3's Aiken project (the build being compared; only the stakeSelf contracts' validators kept) and
+     * evaluated on {@link #STAKED}: the stakeSelf contracts' native contexts. A kill is an evaluation whose verdict, or (both
+     * refusing) whole trace list, differs from the recorded one, which the native pass found equal to the JuLC run's. The
+     * unmutated copy must rebuild exactly the scripts the pass ran. Returns, per mutant, its killing evaluations (empty: it
+     * survived); a mutant that does not build fails here.
+     */
+    static Map<String, List<String>> pinnedMutantKills() throws IOException {
+        Path work = Path.of(Objects.requireNonNull(System.getProperty("joust.aiken.m3work"), "joust.aiken.m3work"));
+        Path kept;
+        try (var s = Files.list(work)) {
+            var dirs = s.filter(p -> Files.isDirectory(p) && p.getFileName().toString().startsWith("project-")).toList();
+            if (dirs.size() != 1) throw new IllegalStateException("expected one kept project in " + work + ", found " + dirs);
+            kept = dirs.get(0);
+        }
+        var compiler = AikenTestCompiler.find();
+        if (compiler == null) throw new IllegalStateException("no Aiken compiler: " + AikenTestCompiler.missing());
+        var contracts = new java.util.TreeSet<String>();
+        synchronized (STAKED) {
+            for (var e : STAKED) contracts.add(e.contract());
+        }
+        if (contracts.isEmpty()) throw new IllegalStateException("no stakeSelf contract was evaluated natively");
+        Map<String, String> baseline = buildStaked(compiler, kept, contracts, null, null);
+        for (String c : contracts) {
+            String expected = cborOf(c);
+            if (!expected.equals(baseline.get(c))) {
+                throw new IllegalStateException(c + ": the kept project's rebuild is not the script the native pass ran");
+            }
+        }
+        var kills = new java.util.LinkedHashMap<String, List<String>>();
+        for (var m : PINNED_M3_MUTANTS.entrySet()) {
+            Map<String, String> mutant = buildStaked(compiler, kept, contracts, m.getValue()[0], m.getValue()[1]);
+            var killing = new ArrayList<String>();
+            var programs = new java.util.HashMap<String, Program>();
+            synchronized (STAKED) {
+                for (var e : STAKED) {
+                    String cbor = mutant.get(e.contract());
+                    if (cbor.equals(baseline.get(e.contract()))) continue;   // this contract's script is unchanged by the mutant
+                    Program prog = programs.computeIfAbsent(e.contract() + "|" + (e.params() == null ? "" : e.params().toString()),
+                            k -> evaluationOnly(null, e.params(), cbor).program());
+                    EvalResult r = ValidatorTest.evaluate(prog, e.context());
+                    if (r.isSuccess() != e.accepted()) {
+                        killing.add(e.contract() + " " + e.key() + ": by a verdict (mutant " + (r.isSuccess() ? "accepts" : "refuses") + ")");
+                    } else if (!r.isSuccess() && !traces(r).equals(e.traces())) {
+                        killing.add(e.contract() + " " + e.key() + ": by a trace (mutant " + traces(r) + ", recorded " + e.traces() + ")");
+                    }
+                }
+            }
+            kills.put(m.getKey(), killing);
+        }
+        return kills;
+    }
+
+    /**
+     * The kept project copied, {@code find} replaced by {@code with} in {@code lib/joust/instance.ak} (null: unmutated), only
+     * {@code contracts}' validators kept, built with the compact trace level (no {@code -D}: a mutant may leave a parameter
+     * unused); returns each contract's script as its .plutus.json gives it (the compiled code in one CBOR byte string).
+     */
+    private static Map<String, String> buildStaked(org.julclang.state.aiken.AikenCompiler compiler, Path kept, Set<String> contracts,
+                                                   String find, String with) throws IOException {
+        Path dir = Files.createTempDirectory("joust-m3-pinned-");
+        try {
+            try (var s = Files.walk(kept)) {
+                for (Path p : (Iterable<Path>) s::iterator) {
+                    Path rel = kept.relativize(p);
+                    if (rel.toString().equals("plutus.json")) continue;
+                    Path to = dir.resolve(rel.toString());
+                    if (Files.isDirectory(p)) Files.createDirectories(to);
+                    else Files.copy(p, to, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+            var modules = new java.util.HashMap<String, String>();
+            for (String c : contracts) modules.put(snake(c), c);
+            try (var s = Files.list(dir.resolve("validators"))) {
+                for (Path v : s.toList()) {
+                    String n = v.getFileName().toString();
+                    if (!modules.containsKey(n.substring(0, n.length() - ".ak".length()))) Files.delete(v);
+                }
+            }
+            if (find != null) {
+                Path lib = dir.resolve("lib/joust/instance.ak");
+                String text = Files.readString(lib);
+                int at = text.indexOf(find);
+                if (at < 0 || text.indexOf(find, at + 1) >= 0) throw new IllegalStateException("the pinned mutant's text is not once in instance.ak: " + find);
+                Files.writeString(lib, text.replace(find, with));
+            }
+            var run = compiler.run(dir, List.of("build", "-t", "compact"));
+            if (run.exitCode() != 0) throw new IllegalStateException("aiken build failed in " + dir + ": " + run.stderr() + run.stdout());
+            var blueprint = org.julclang.state.aiken.Blueprint.parse(Files.readString(dir.resolve("plutus.json")));
+            var out = new java.util.HashMap<String, String>();
+            for (var v : blueprint.validators().entrySet()) {
+                String module = v.getKey().substring(0, v.getKey().indexOf('.'));
+                String c = modules.get(module);
+                if (c != null) out.put(c, cborBytes(v.getValue().compiledCode()));
+            }
+            for (String c : contracts) if (!out.containsKey(c)) throw new IllegalStateException(c + ": no validator " + snake(c) + " in the build");
+            return out;
+        } finally {
+            try (var s = Files.walk(dir)) {
+                s.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
+    }
+
+    /** A contract's Aiken module name (StakedCounterV1: staked_counter_v1). */
+    static String snake(String contract) {
+        return contract.replaceAll("([a-z0-9])([A-Z])", "$1_$2").replaceAll("([a-z])([0-9])", "$1_$2").toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** {@code hex} (bytes) as one CBOR byte string, in hex. */
+    static String cborBytes(String hex) {
+        int n = hex.length() / 2;
+        String head = n < 24 ? String.format("%02x", 0x40 + n) : n < 256 ? String.format("58%02x", n)
+                : n < 65536 ? String.format("59%04x", n) : String.format("5a%08x", n);
+        return head + hex;
     }
 
     /** Writes this run's records to {@code <RECORDS>/<file>} (one JSON object a line). */

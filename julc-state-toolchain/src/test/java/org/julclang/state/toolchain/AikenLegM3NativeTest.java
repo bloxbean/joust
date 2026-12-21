@@ -179,5 +179,14 @@ class AikenLegM3NativeTest {
             assertEquals(t[2], t[3] + t[4] + t[5], c + ": every refusal compared by its whole trace list (or in a stated D12 class)");
         }
         assertTrue(total[6] > 0, "no malformed-value evaluation (#253 V602)");
+
+        // The pinned M3-only support mutants (examples:dsl-aiken's AikenMutationTest exempts them by name, as no M1 contract
+        // reaches them): each must be killed here, by a verdict or a trace, on the stakeSelf contracts' native contexts.
+        var kills = AikenLeg.pinnedMutantKills();
+        kills.forEach((id, k) -> System.out.println("[aiken native m3] pinned M3-only mutant " + id + ": "
+                + (k.isEmpty() ? "SURVIVED" : "killed on " + k.size() + " evaluations (" + k.stream().filter(x -> x.contains("by a verdict")).count()
+                + " by a verdict), e.g. " + k.get(0))));
+        assertEquals(AikenLeg.PINNED_M3_MUTANTS.keySet(), kills.keySet());
+        kills.forEach((id, k) -> assertFalse(k.isEmpty(), "the pinned M3-only mutant survives the stakeSelf contracts' native contexts: " + id));
     }
 }

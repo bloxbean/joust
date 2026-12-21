@@ -70,6 +70,17 @@ public final class Attacks {
                     new TxOut(new Address(o.address().credential(), Optional.of(new StakingCredential.StakingHash(
                             new Credential.PubKeyCredential(new PubKeyHash(StateHarness.fill(28, 0x5A)))))),
                             o.value(), o.datum(), o.referenceScript()))));
+            // #253: a stakeSelf contract's state address (ADR-0010 I36) with its stake credential kept and its payment
+            // credential wrong: another script's, and the script's own hash under a key credential. The stake check alone
+            // cannot refuse these; the payment credential's (kind, then hash) must.
+            if (h.spec().stakeSelf()) {
+                out.add(new Attack("payment credential another script's, the self stake kept (stakeSelf)", "I12/I36", t -> mapState(t, o ->
+                        new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(StateHarness.fill(28, 0x5D))), o.address().stakingCredential()),
+                                o.value(), o.datum(), o.referenceScript()))));
+                out.add(new Attack("the script's hash under a key payment credential, the self stake kept (stakeSelf)", "I12/I36", t -> mapState(t, o ->
+                        new TxOut(new Address(new Credential.PubKeyCredential(new PubKeyHash(h.policy())), o.address().stakingCredential()),
+                                o.value(), o.datum(), o.referenceScript()))));
+            }
             out.add(new Attack("reference script on the state output", "I12", t -> mapState(t, o ->
                     new TxOut(o.address(), o.value(), o.datum(), Optional.of(new ScriptHash(StateHarness.fill(28, 0x5C)))))));
             out.add(new Attack("datum hash instead of inline datum", "I4", t -> mapState(t, o ->
