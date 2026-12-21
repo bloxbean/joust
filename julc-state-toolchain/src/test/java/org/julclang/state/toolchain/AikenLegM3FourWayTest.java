@@ -120,19 +120,25 @@ class AikenLegM3FourWayTest {
                 l.forEach(x -> System.out.println("[aiken leg m3]     UNTRANSLATED " + c + " " + x));
             }
         });
+        failures.forEach(f -> System.out.println("[aiken leg m3]   FAILED " + (f.length() > 1500 ? f.substring(0, 1500) + "..." : f)));
+        AikenLeg.MISMATCHES.forEach(m -> System.out.println("[aiken leg m3]   MISMATCH " + m));
+        AikenLeg.BROKEN.forEach(b -> System.out.println("[aiken leg m3]   BROKEN " + b));
         // #253 C180: the skipped contexts are exactly the pinned ones (a lost comparison fails even with coverage left).
         assertEquals(List.of(), AikenLeg.untranslatedProblems(AikenLeg.LEG_UNTRANSLATED, AikenLeg.EXPECTED_UNTRANSLATED),
                 "the contexts the M3 leg skipped, against the pinned list");
-        // #253 C133: the governors the leg renames approvals for are the contracts' declared ones.
-        assertEquals(Set.of(0), AikenLeg.authorizations("Steward").paramsFields(), "Steward: authorized params.gov");
+        // #253 C133, C139: the governors the leg renames approvals for are the contracts' declared ones, each for its call:
+        // Steward's params.gov for its withdraw (take) and publish (anything) handlers, Keys' Seat guard for Write only.
+        assertEquals(List.of(new AikenLeg.ParamsField(new AikenLeg.Selector(2, 0, true), 0), new AikenLeg.ParamsField(new AikenLeg.Selector(3, 0, true), 0)),
+                AikenLeg.authorizations("Steward").params(), "Steward: authorized params.gov");
         assertEquals(List.of(), AikenLeg.authorizations("Steward").datumFields());
-        assertFalse(AikenLeg.authorizations("Keys").datumFields().isEmpty(), "Keys: an owned Seat's authorized guard");
-        assertTrue(AikenLeg.authorizations("Keys").datumFields().stream().allMatch(f -> f.field() == 3), "Keys: the Seat's guard, field 3");
+        assertEquals(List.of(new AikenLeg.DatumField(new AikenLeg.Selector(1, 1, false), 2, 4, 3, 0, 4, 3)), AikenLeg.authorizations("Keys").datumFields(),
+                "Keys: Seat.write's guard, field 3 of the Seat (constructor 0, 4 fields) in Keyed_Seat (constructor 2, 4 fields)");
+        assertEquals(List.of(), AikenLeg.authorizations("Keys").params());
+        // #253 (C143/C194): no observer failed while processing an evaluation.
+        assertEquals(List.of(), AikenLeg.BROKEN, "observer processing failures (broken runs)");
         for (String c : AikenLeg.M3) {
             if (!Set.of("Steward", "Keys").contains(c)) assertEquals(AikenLeg.Authorizations.NONE, AikenLeg.authorizations(c), c + " declares no authorization");
         }
-        failures.forEach(f -> System.out.println("[aiken leg m3]   FAILED " + (f.length() > 1500 ? f.substring(0, 1500) + "..." : f)));
-        AikenLeg.MISMATCHES.forEach(m -> System.out.println("[aiken leg m3]   MISMATCH " + m));
         AikenLeg.REFUSE_MORE.forEach(m -> System.out.println("[aiken leg m3]   REFUSE-MORE (D12, stated by the test) " + m));
         AikenLeg.UNTRACED.forEach(m -> System.out.println("[aiken leg m3]   I8 EXCEPTION (D12, stated by the test) " + m));
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");

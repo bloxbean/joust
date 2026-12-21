@@ -585,6 +585,12 @@ class JscV2M3cAttackTest {
         PlutusData forged = new PlutusData.ConstrData(1, List.of(ref, PlutusData.constr(0,
                 StateHarness.data(new CounterV1.State(ADMIN, p, BigInteger.valueOf(42))))));
         assertThrows(IllegalArgumentException.class, () -> AikenLeg.spendingDatumPins(julcInfo.fields().get(0), fs.get(0), forged, p, pins));
-        System.out.println("[M3c attacks] C134: A43's pin renamed in the spent input and the script info alike; a forged copy refused");
+        // #253 C140 (Codex's case): the resolved datum (admin, from, 41), the argument (admin, to, 41): different before the
+        // translation, equal after it. Refused, not made consistent.
+        PlutusData converging = new PlutusData.ConstrData(1, List.of(ref, PlutusData.constr(0, renamed)));
+        var e = assertThrows(IllegalArgumentException.class, () -> AikenLeg.spendingDatumPins(julcInfo.fields().get(0), fs.get(0), converging, p, pins));
+        assertTrue(e.getMessage().contains("would equal it after the translation"), e.getMessage());
+        System.out.println("[M3c attacks] C134, C140: A43's pin renamed in the spent input and the script info alike; a forged copy refused,"
+                + " and so is one the translation would make equal");
     }
 }

@@ -147,7 +147,18 @@ class AikenLegM3NativeTest {
 
         // The pinned M3-only support mutants (examples:dsl-aiken's AikenMutationTest exempts them by name, as no M1 contract
         // reaches them): each must be killed here, by a verdict or a trace, on the stakeSelf contracts' native contexts.
-        var kills = AikenLeg.pinnedMutantKills();
+        // #253 C141: the evaluations the JuLC run's leg did not translate: compared here (parity), never kill evidence.
+        var untranslated = new TreeSet<String>();
+        julc.forEach((t, l) -> l.forEach(m -> { if (Boolean.TRUE.equals(m.get("untranslated"))) untranslated.add(t + " #" + m.get("index")); }));
+        assertEquals(AikenLeg.EXPECTED_UNTRANSLATED.size(), untranslated.size(), "the JuLC run's untranslated records, the pinned skips: " + untranslated);
+        // #253 C138: Codex's substitutions on the real records are disagreements (params and independent constants count).
+        assertRealSubstitutionsDisagree(julc, aiken);
+        AikenLeg.BROKEN.forEach(b -> System.out.println("[aiken native m3]   BROKEN " + b));
+        assertEquals(List.of(), AikenLeg.BROKEN, "observer processing failures (broken runs)");
+        var pinned = AikenLeg.pinnedMutantKills(untranslated);
+        var kills = pinned.kills();
+        System.out.println("[aiken native m3] pinned M3-only mutants replayed on " + pinned.replayed() + " stakeSelf evaluations (every record, "
+                + pinned.valueEdits() + " of them value edits; " + pinned.untranslatedExcluded() + " untranslated, never kill evidence)");
         kills.forEach((id, k) -> System.out.println("[aiken native m3] pinned M3-only mutant " + id + ": "
                 + (k.isEmpty() ? "SURVIVED" : "killed on " + k.size() + " evaluations (" + k.stream().filter(x -> x.contains("by a verdict")).count()
                 + " by a verdict) of " + new TreeSet<>(k.stream().map(x -> x.substring(0, x.indexOf(' '))).toList()) + ", e.g. " + k.get(0))));
@@ -155,6 +166,45 @@ class AikenLegM3NativeTest {
         kills.forEach((id, k) -> assertFalse(k.isEmpty(), "the pinned M3-only mutant survives the stakeSelf contracts' native contexts: " + id));
         // #253 V609: each killed by more than one evaluation (the stakeSelf creations' attack suites, on several contracts).
         kills.forEach((id, k) -> assertTrue(k.size() > 1, "the pinned M3-only mutant is killed by one evaluation only: " + id + " " + k));
+    }
+
+    /**
+     * #253 C138 (Codex's cases, on this run's real records): Vouch's three initialisations under thresholds 1, 0 and 2
+     * (JscV2M3a1FourWayTest), and StakedVault's staking() CERTIFY delegating to the configured pool and to a wrong one. A
+     * JuLC record replaced by another of them, keeping its index, is a disagreement.
+     */
+    static void assertRealSubstitutionsDisagree(Map<String, List<Map<String, Object>>> julc, Map<String, List<Map<String, Object>>> aiken) {
+        var cases = List.of(new String[]{"[method:paramsQuorumsOfOwnedMethods_areTheInstancesInits()]", "Vouch", "MINT"},
+                new String[]{"[method:staking()]", "StakedVault", "CERTIFY"});
+        for (String[] c : cases) {
+            String test = julc.keySet().stream().filter(t -> t.endsWith(c[0])).findFirst().orElseThrow(() -> new AssertionError("no test " + c[0]));
+            var same = julc.get(test).stream().filter(m -> c[1].equals(m.get("contract")) && c[2].equals(m.get("key"))).toList();
+            assertTrue(same.size() >= 2, test + ": the " + c[1] + " " + c[2] + " records " + same.size());
+            int substitutions = 0;
+            for (var victim : same) {
+                for (var donor : same) {
+                    if (victim == donor || Objects.equals(victim.get("accepted"), donor.get("accepted")) && Objects.equals(victim.get("traces"), donor.get("traces"))
+                            && Objects.equals(victim.get("vector"), donor.get("vector"))) continue;
+                    if (Objects.equals(victim.get("vector"), donor.get("vector"))) {
+                        throw new AssertionError(test + ": records #" + victim.get("index") + " and #" + donor.get("index") + " share vector " + victim.get("vector"));
+                    }
+                    var forged = new LinkedHashMap<String, List<Map<String, Object>>>();
+                    forged.put(test, new ArrayList<>(julc.get(test)));
+                    var copy = new LinkedHashMap<>(donor);
+                    copy.put("index", victim.get("index"));
+                    forged.get(test).set(julc.get(test).indexOf(victim), copy);
+                    var only = new LinkedHashMap<String, List<Map<String, Object>>>();
+                    only.put(test, aiken.get(test));
+                    assertFalse(pair(forged, only, new TreeMap<>()).isEmpty(), test + ": #" + donor.get("index") + " in place of #" + victim.get("index"));
+                    substitutions++;
+                }
+            }
+            // Distinct evaluations have distinct ids: every pair of the case's records is a disagreement when swapped.
+            long ids = same.stream().map(m -> m.get("vector")).distinct().count();
+            assertEquals(same.size(), ids, test + ": " + c[1] + " " + c[2] + " ids " + same.stream().map(m -> m.get("index") + "=" + m.get("vector")).toList());
+            System.out.println("[aiken native m3] C138: " + c[1] + " " + c[2] + " in " + c[0] + ": " + same.size() + " records, " + ids
+                    + " ids, " + substitutions + " substitutions refused");
+        }
     }
 
     /**
@@ -186,6 +236,10 @@ class AikenLegM3NativeTest {
                         || j.get("vector") == null || !Objects.equals(j.get("vector"), a.get("vector"))) {
                     mismatches.add(where + " [" + a.get("vector") + "]: not the same evaluation (JuLC run: " + j.get("contract") + " " + j.get("key")
                             + " [" + j.get("vector") + "])");
+                    continue;
+                }
+                if (!(j.get("untranslated") instanceof Boolean)) {
+                    mismatches.add(where + ": the JuLC record has no translation disposition (#253 C141)");
                     continue;
                 }
                 int[] t = tally.computeIfAbsent((String) a.get("contract"), k -> new int[7]);

@@ -220,18 +220,22 @@ class JscV2M3cFourWayTest {
                 new org.julclang.ledger.ScriptInfo.RewardingScript(p.f.harness.ownCredential()).toPlutusData()));
         variants.add(new org.julclang.state.api.Approval(fill(0x0B), honest, n(1000 + tag)));
         for (int other : List.of(2, 3, 4, 0)) if (other != tag) variants.add(new org.julclang.state.api.Approval(policy, honest, n(1000 + other)));
-        for (var info : others) {
-            byte[] target = com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash224(org.julclang.core.cbor.PlutusDataCborEncoder.encode(info.toPlutusData()));
+        for (int i = 0; i < others.size(); i++) {
+            byte[] target = com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash224(org.julclang.core.cbor.PlutusDataCborEncoder.encode(others.get(i).toPlutusData()));
+            // #253 C138: derived from the own script, so the vector ids mask it by a name both builds give it.
+            AikenLeg.derived(target, p.f.name + "." + method + ": another script info's target #" + i);
             variants.add(new org.julclang.state.api.Approval(policy, target, n(1000 + tag)));
         }
+        int mutantNo = 0;
         for (var a : variants) {
+            String label = "approval mutant #" + mutantNo++;
             var data = StateHarness.data(new org.julclang.state.api.Approvals(JulcList.<org.julclang.state.api.Approval>empty().prepend(a)));
             p.mutate = tx -> {
                 var c = tx.copy();
                 c.withdrawals.replaceAll((k, v) -> data);
                 return c;
             };
-            var v = p.mutantVerdict(method, args, t);
+            var v = AikenLeg.scenario(label, () -> p.mutantVerdict(method, args, t));
             assertFalse(v.accepted(), p.f.name + "." + method + ": a replayed approval " + a + " is accepted\n" + v);
             n++;
         }
@@ -951,11 +955,12 @@ class JscV2M3cFourWayTest {
             if (a.name().equals("seed not consumed")) continue;
             var m = a.mutate().apply(honest);
             if (m == null) continue;
-            var oldSide = v1.harness.evaluate(m);
+            String label = "attack " + a.name();   // #253 C138: the scenario
+            var oldSide = AikenLeg.within(label, () -> v1.harness.evaluate(m));
             var newView = m.copy();
             newView.spendRedeemers.clear();
             newView.mintRedeemer = mine.mintRedeemer;
-            var newSide = v2.harness.evaluate(newView);
+            var newSide = AikenLeg.within(label, () -> v2.harness.evaluate(newView));
             v1.validatorRuns++;
             v2.validatorRuns++;
             assertFalse(oldSide.accepted() && newSide.accepted(), "the migration accepts the attack \"" + a.name() + "\"\n" + oldSide + newSide);

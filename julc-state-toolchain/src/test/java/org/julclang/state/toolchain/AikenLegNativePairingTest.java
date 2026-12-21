@@ -1,5 +1,7 @@
 package org.julclang.state.toolchain;
 
+import org.julclang.core.PlutusData;
+import org.julclang.state.testkit.StateHarness;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -26,6 +28,7 @@ class AikenLegNativePairingTest {
         m.put("contract", "StakedVault");
         m.put("key", "CERTIFY 0");
         m.put("vector", vector);
+        m.put("untranslated", false);
         m.put("accepted", false);
         m.put("traces", List.of());
         m.put("refuseMore", null);
@@ -122,6 +125,98 @@ class AikenLegNativePairingTest {
     void aSkipsReason_masksScriptHashes() {
         String h28 = "0a".repeat(28), h32 = "0b".repeat(32), h33 = "0c".repeat(33);
         assertEquals("x BytesData[<hash>] <hash> " + h33, AikenLeg.hashesMasked("x BytesData[" + h28 + "] " + h32 + " " + h33));
+    }
+
+    // ------------------------------------------------------------------ #253 r3
+
+    static final byte[] OWN = StateHarness.fill(28, 0xA0);
+
+    /** A minting context of {@code OWN} paying {@code pool} in an output (a test's constant) with redeemer {@code r}. */
+    static PlutusData mintingContext(byte[] pool, PlutusData redeemer) {
+        return org.julclang.testkit.ScriptContextTestBuilder.minting(new org.julclang.ledger.PolicyId(OWN)).redeemer(redeemer)
+                .signer(pool).buildPlutusData();
+    }
+
+    /**
+     * #253 C138: the vector id keeps what separates two evaluations that are not build-dependent: the applied params (Vouch's
+     * thresholds), an independent test constant (a configured pool against a wrong one), and the scenario; the own hash
+     * still masks (another build of the same evaluation has the same id).
+     */
+    @Test
+    void theVectorId_keepsParamsConstantsAndScenario_andMasksTheOwnHash() throws Exception {
+        PlutusData ctx = mintingContext(StateHarness.fill(28, 0x90), PlutusData.integer(0));
+        var ids = new java.util.HashSet<String>();
+        for (int threshold : new int[]{1, 0, 2}) ids.add(AikenLeg.vectorId(ctx, OWN, PlutusData.constr(0, PlutusData.integer(threshold))));
+        assertEquals(3, ids.size(), "thresholds 1, 0, 2");
+        assertNotEquals(AikenLeg.vectorId(ctx, OWN, null), AikenLeg.vectorId(mintingContext(StateHarness.fill(28, 0x91), PlutusData.integer(0)), OWN, null),
+                "the configured pool against a wrong one");
+        String plain = AikenLeg.vectorId(ctx, OWN, null);
+        assertNotEquals(plain, AikenLeg.scenario("attack: one lovelace added", () -> AikenLeg.vectorId(ctx, OWN, null)), "the scenario");
+        byte[] other = StateHarness.fill(28, 0xB0);
+        PlutusData moved = org.julclang.state.testkit.ScriptContexts.retarget(ctx, OWN, other);
+        assertEquals(plain, AikenLeg.vectorId(moved, other, null), "the same evaluation for another build");
+    }
+
+    /** #253 C143: a constructor tag past an int (opaque data: a redeemer tagged 2^40) is masked and named, never narrowed. */
+    @Test
+    void aWideOpaqueTag_isMaskedAndNamed_neverNarrowed() {
+        var wide = java.math.BigInteger.TWO.pow(40);
+        PlutusData ctx = mintingContext(StateHarness.fill(28, 0x90), new PlutusData.ConstrData(wide, List.of(PlutusData.bytes(OWN))));
+        String id = AikenLeg.vectorId(ctx, OWN, new PlutusData.ConstrData(wide.negate(), List.of()));
+        assertEquals(24, id.length());
+        assertNotEquals(id, AikenLeg.vectorId(mintingContext(StateHarness.fill(28, 0x90), new PlutusData.ConstrData(wide.add(java.math.BigInteger.ONE),
+                List.of(PlutusData.bytes(OWN)))), OWN, null), "the full tag is part of the identity");
+        assertTrue(AikenLeg.arm("C", "MINT", ctx).endsWith("#" + wide), AikenLeg.arm("C", "MINT", ctx));
+        var sc = (PlutusData.ConstrData) ctx;
+        PlutusData wideInfo = new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1), new PlutusData.ConstrData(wide, List.of())));
+        assertEquals("purpose " + wide, AikenLeg.purposeName(wideInfo));
+    }
+
+    /** #253 (C143/C194): an observer's processing failure is a broken run, recorded, never thrown into the test. */
+    @Test
+    void anObserverFailure_isABrokenRun() {
+        int before = AikenLeg.BROKEN.size();
+        AikenLeg.broken("C", "MINT", () -> { throw new ArithmeticException("BigInteger out of int range"); });
+        assertEquals(before + 1, AikenLeg.BROKEN.size());
+        assertTrue(AikenLeg.BROKEN.get(before).contains("ArithmeticException"));
+        AikenLeg.BROKEN.remove(before);
+    }
+
+    static AikenLeg.StakedEvaluation staked(int index, boolean accepted, List<String> traces) {
+        return new AikenLeg.StakedEvaluation(TEST, index, "StakedVault", "CERTIFY 0", null, PlutusData.integer(index), accepted, traces);
+    }
+
+    /**
+     * #253 C141: a mutant whose only difference is on a pinned skip (an evaluation the JuLC run's leg did not translate) is
+     * not killed; the same difference on a translated evaluation is a kill. #253 C142: an accepted evaluation's trace list
+     * counts too.
+     */
+    @Test
+    void aDifferenceOnlyOnAPinnedSkip_isNoKill_andAcceptedTracesCount() {
+        var evals = List.of(staked(0, false, List.of("a")), staked(1, false, List.of("b")), staked(2, true, List.of()));
+        java.util.function.Function<AikenLeg.StakedEvaluation, AikenLeg.Outcome> onlyOne = e -> e.index() == 1
+                ? new AikenLeg.Outcome(true, List.of()) : new AikenLeg.Outcome(e.accepted(), e.traces());
+        assertEquals(List.of(), AikenLeg.killsOf(evals, onlyOne, java.util.Set.of(TEST + " #1")), "the difference only on the pinned skip");
+        assertEquals(1, AikenLeg.killsOf(evals, onlyOne, java.util.Set.of()).size(), "the same difference, translated");
+        java.util.function.Function<AikenLeg.StakedEvaluation, AikenLeg.Outcome> tracedSuccess = e -> e.index() == 2
+                ? new AikenLeg.Outcome(true, List.of("extra")) : new AikenLeg.Outcome(e.accepted(), e.traces());
+        assertEquals(1, AikenLeg.killsOf(evals, tracedSuccess, java.util.Set.of()).size(), "an accepted evaluation's extra trace");
+        assertEquals(List.of(), AikenLeg.killsOf(evals, e -> null, java.util.Set.of()), "the mutant leaves the script unchanged");
+    }
+
+    /** #253 C142: the replay must cover every record of the stakeSelf contracts, each once, value edits included. */
+    @Test
+    void theReplayCoverage_isEveryStakeSelfRecord_once() {
+        var recorded = new ArrayList<Map<String, Object>>(List.of(rec(0, "x"), rec(1, "y"), rec(2, "z")));
+        var other = rec(3, "w");
+        other.put("contract", "Steward");
+        recorded.add(other);
+        var all = List.of(staked(0, false, List.of()), staked(1, false, List.of()), staked(2, false, List.of()));
+        assertEquals(List.of(), AikenLeg.replayCoverage(all, recorded, java.util.Set.of("StakedVault")));
+        assertEquals(1, AikenLeg.replayCoverage(all.subList(0, 2), recorded, java.util.Set.of("StakedVault")).size(), "a value edit not replayed");
+        var twice = new ArrayList<>(all);
+        twice.add(staked(1, false, List.of()));
+        assertEquals(1, AikenLeg.replayCoverage(twice, recorded, java.util.Set.of("StakedVault")).size(), "one replayed twice");
     }
 
     @Test

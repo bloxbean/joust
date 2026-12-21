@@ -23,10 +23,19 @@ class AikenLegForOtherTest {
     static final byte[] A = StateHarness.fill(28, 0xA0), B = StateHarness.fill(28, 0xB0);
     static final byte[] GOV = StateHarness.fill(28, 0x60), NOT_GOV = StateHarness.fill(28, 0x61), WRONG = StateHarness.fill(28, 0x0B);
     static final PlutusData PARAMS = PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(GOV)), PlutusData.integer(7));
+    /** The test contexts' own call: a withdrawal (rewarding, the purpose's only call). */
+    static final AikenLeg.Selector REWARDING = new AikenLeg.Selector(2, 0, true);
     /** #253 C133: the contract reads its governor at the params' field 0 ({@code authorized params.gov}). */
-    static final AikenLeg.Authorizations AUTH = new AikenLeg.Authorizations(java.util.Set.of(0), List.of());
-    /** An owned object's {@code authorized guard}: field 1 of a datum {@code Constr 0 [instance, guard]}. */
-    static final AikenLeg.Authorizations GUARD = new AikenLeg.Authorizations(java.util.Set.of(), List.of(new AikenLeg.DatumField(0, 2, -1, 1)));
+    static final AikenLeg.Authorizations AUTH = new AikenLeg.Authorizations(List.of(new AikenLeg.ParamsField(REWARDING, 0)), List.of());
+    /** A state's {@code authorized guard}: field 1 of a state {@code Constr 0 [instance, guard]} at the own address. */
+    static final AikenLeg.Authorizations GUARD = new AikenLeg.Authorizations(List.of(),
+            List.of(new AikenLeg.DatumField(REWARDING, 0, 2, -1, 0, 2, 1)));
+    /**
+     * #253 C139: Keys' {@code Seat.write} ({@code authorized guard}, spend constructor 1): the guard at field 3 of the Seat
+     * (constructor 0, four fields) at field 3 of the Keyed_Seat datum (constructor 2, four fields).
+     */
+    static final AikenLeg.Authorizations KEYS = new AikenLeg.Authorizations(List.of(),
+            List.of(new AikenLeg.DatumField(new AikenLeg.Selector(1, 1, false), 2, 4, 3, 0, 4, 3)));
 
     static PlutusData scriptCred(byte[] h) {
         return PlutusData.constr(1, PlutusData.bytes(h));
@@ -143,8 +152,9 @@ class AikenLegForOtherTest {
         String pkg = "org.julclang.state.examples.dsl.";
         String json = """
             {"x-joust": {"params": {"$ref": "#/definitions/P.Config"}, "state": {"$ref": "#/definitions/P.State"},
-              "purposes": [{"policies": {"authorizedBy": ["params.gov"]}}],
-              "actions": [{"owned": "P.Seat", "policies": {"authorizedBy": ["guard"]}}, {"policies": {"authorizedBy": []}}]},
+              "purposes": [{"redeemer": {"purpose": "withdraw", "index": 0}, "policies": {"authorizedBy": ["params.gov"]}}],
+              "actions": [{"redeemer": {"purpose": "spend", "index": 1}, "owned": "P.Seat", "policies": {"authorizedBy": ["guard"]}},
+                {"redeemer": {"purpose": "spend", "index": 4}, "owned": "P.Seat", "policies": {"authorizedBy": []}}]},
              "definitions": {
               "P.Config": {"anyOf": [{"index": 0, "fields": [{"title": "pool"}, {"title": "gov"}]}]},
               "P.State": {"anyOf": [{"index": 0, "fields": [{"title": "n"}]}]},
@@ -153,8 +163,43 @@ class AikenLegForOtherTest {
                 {"title": "value", "$ref": "#/definitions/P.Seat"}]}]}}}
             """;
         var auth = AikenLeg.authorizations(new com.fasterxml.jackson.databind.ObjectMapper().readTree(json), pkg + "P");
-        assertEquals(java.util.Set.of(1), auth.paramsFields());
-        assertEquals(List.of(new AikenLeg.DatumField(2, 4, 3, 3)), auth.datumFields());
+        assertEquals(List.of(new AikenLeg.ParamsField(new AikenLeg.Selector(2, 0, true), 1)), auth.params());
+        // #253 C139: the guard belongs to the spend constructor 1 (Write) only, of a Seat (constructor 0, four fields).
+        assertEquals(List.of(new AikenLeg.DatumField(new AikenLeg.Selector(1, 1, false), 2, 4, 3, 0, 4, 3)), auth.datumFields());
+    }
+
+    /**
+     * #253 C139 (Codex's case): Keys' Seat authorizes {@code write} by its guard, {@code free} by the holder's signature. A
+     * withdrawal under the guard is a governor's approval only when the spent Seat's redeemer is Write; with Free, or with
+     * the Seat's record of another constructor (99) or arity, the same withdrawal is no governor's and stays.
+     */
+    @Test
+    void anOwnedGuard_governsOnlyTheCallItAuthorizes_onAWellFormedRecord() {
+        PlutusData seat = PlutusData.constr(0, PlutusData.bytes(new byte[]{1}), PlutusData.bytes(new byte[]{2}), PlutusData.bytes(new byte[0]),
+                scriptCred(NOT_GOV));
+        PlutusData write = PlutusData.constr(1, PlutusData.bytes(new byte[]{7}), new PlutusData.ListData(List.of()));
+        PlutusData free = PlutusData.constr(4, PlutusData.integer(0));
+        PlutusData approved = approvals(approval(0, A, StateHarness.fill(28, 0x77), 1));
+        java.util.function.BiFunction<PlutusData, PlutusData, PlutusData> spending = (redeemer, record) -> {
+            PlutusData keyed = PlutusData.constr(2, PlutusData.bytes(new byte[32]), PlutusData.bytes(new byte[0]), PlutusData.integer(0), record);
+            PlutusData in = stateInput(A, keyed);
+            PlutusData ref = ((PlutusData.ConstrData) in).fields().get(0);
+            var sc = (PlutusData.ConstrData) context(A, PlutusData.integer(0), List.of());
+            var f = new ArrayList<>(((PlutusData.ConstrData) sc.fields().get(0)).fields());
+            f.set(0, new PlutusData.ListData(List.of(in)));
+            f.set(9, new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(1, ref), redeemer),
+                    new PlutusData.Pair(rewarding(NOT_GOV), approved))));
+            return PlutusData.constr(0, new PlutusData.ConstrData(0, f), redeemer, PlutusData.constr(1, ref, PlutusData.constr(1)));
+        };
+        PlutusData renamed = approvals(approval(0, B, StateHarness.fill(28, 0x77), 1));
+        assertEquals(renamed, redeemerOf(AikenLeg.forOther(spending.apply(write, seat), A, B, null, KEYS), NOT_GOV), "Write: the guard's approval");
+        assertEquals(approved, redeemerOf(AikenLeg.forOther(spending.apply(free, seat), A, B, null, KEYS), NOT_GOV), "Free: no governor");
+        var fs = ((PlutusData.ConstrData) seat).fields();
+        for (PlutusData malformed : List.of(new PlutusData.ConstrData(99, fs), new PlutusData.ConstrData(0, fs.subList(0, 3)),
+                PlutusData.constr(0, fs.get(0), fs.get(1), fs.get(2), fs.get(3), PlutusData.integer(5)))) {
+            assertEquals(approved, redeemerOf(AikenLeg.forOther(spending.apply(write, malformed), A, B, null, KEYS), NOT_GOV),
+                    "Write on a malformed Seat " + malformed + ": no governor");
+        }
     }
 
     /** {@code context} with {@code inputs} and {@code refs} as its inputs and reference inputs. */

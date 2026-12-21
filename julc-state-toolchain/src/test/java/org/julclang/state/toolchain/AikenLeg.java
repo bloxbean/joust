@@ -13,6 +13,7 @@ import org.julclang.testkit.ValidatorTest;
 import org.julclang.vm.EvalResult;
 
 import java.io.IOException;
+import java.math.BigInteger;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -101,7 +102,7 @@ final class AikenLeg {
     /** The arm of a context: contract, purpose (the key's first word) and the redeemer's constructor. */
     static String arm(String contract, String key, PlutusData context) {
         PlutusData r = ((PlutusData.ConstrData) context).fields().get(1);
-        return contract + " " + key.replaceAll(" .*", "") + " " + (r instanceof PlutusData.ConstrData c ? "#" + c.tag() : "?");
+        return contract + " " + key.replaceAll(" .*", "") + " " + (r instanceof PlutusData.ConstrData c ? "#" + c.constructorTag() : "?");
     }
 
     /** D12's refuse-more classes an edit can reach: the own state's or a read state's datum decoded at entry. */
@@ -112,7 +113,7 @@ final class AikenLeg {
         var sc = (PlutusData.ConstrData) context;
         var info = (PlutusData.ConstrData) sc.fields().get(0);
         var purpose = (PlutusData.ConstrData) sc.fields().get(2);
-        if (purpose.tag() != 1) return null;
+        if (!tagIs(purpose, 1)) return null;
         PlutusData in = ((PlutusData.ListData) info.fields().get(0)).items().get(Integer.parseInt(m.group(2)));
         return ((PlutusData.ConstrData) in).fields().get(0).equals(purpose.fields().get(0)) ? "D12 class 2: the own state's typed decode" : null;
     }
@@ -294,14 +295,15 @@ final class AikenLeg {
         SCRIPT_NAMES.put(HexFormat.of().formatHex(julcPolicy), contract);
         PlutusData paramsData = javaParams == null ? null : javaParams instanceof PlutusData d ? d
                 : org.julclang.clientlib.PlutusDataAdapter.fromClientLib(org.julclang.clientlib.PlutusDataAdapter.convert(javaParams));
-        harness.observer((key, context, result) -> {
+        harness.observer((key, context, result) -> broken(contract, key, () -> {
             // #253 C187: the context as observed (the harness builds it in ledger order, buildInLedgerOrder): never reordered or
             // repaired here, before or after the translation.
             PlutusData julcContext = context;
             boolean ordered = builtInLedgerOrder(context);
             EvalResult j = result;
             // #253 V601: the JuLC run's record, which the native pass compares with the Aiken build's on its own transaction.
-            int position = record(contract, key, harness.program(), julcPolicy, julcContext, j);
+            var julcRecord = record(contract, key, harness.program(), julcPolicy, julcContext, j, paramsData, false);
+            int position = (Integer) julcRecord.get("index");
             PlutusData aikenContext;
             try {
                 aikenContext = forOther(julcContext, julcPolicy, aiken.policy(), paramsData, authorizations(contract));
@@ -312,6 +314,9 @@ final class AikenLeg {
                 // #253 C136: each with its test, its position there (the native pass's record index), its purpose and the reason.
                 LEG_UNTRANSLATED.computeIfAbsent(contract, k -> java.util.Collections.synchronizedList(new ArrayList<>()))
                         .add(currentTest + " #" + position + " " + maskedKey(key) + " (" + purposeName(julcContext) + "): " + hashesMasked(untranslatable.getMessage()));
+                // #253 C141: the record carries it, so the native pass keeps it in parity coverage but never takes it as
+                // kill evidence.
+                julcRecord.put("untranslated", true);
                 return;
             }
             EvalResult a = ValidatorTest.evaluate(aiken.program(), aikenContext);
@@ -358,7 +363,7 @@ final class AikenLeg {
                 MISMATCHES.add(problem);
                 throw new AssertionError("ADR-0026 verdict and trace equality (four-way Aiken leg, M3): " + problem);
             }
-        });
+        }));
     }
 
     /** #253 C129: each figure's own maximum. */
@@ -425,11 +430,11 @@ final class AikenLeg {
         var otherKeys = ((PlutusData.MapData) otherInfo.fields().get(9)).entries();
         for (int i = 0; i < julcKeys.size(); i++) {
             var k = (PlutusData.ConstrData) julcKeys.get(i).key();
-            if (k.tag() >= 2 && !k.equals(otherKeys.get(i).key())) targets.put(HexFormat.of().formatHex(purposeTarget(k)), purposeTarget(otherKeys.get(i).key()));
+            if (k.constructorTag().compareTo(BigInteger.TWO) >= 0 && !k.equals(otherKeys.get(i).key())) targets.put(HexFormat.of().formatHex(purposeTarget(k)), purposeTarget(otherKeys.get(i).key()));
         }
         PlutusData julcSi = julcSc.fields().get(2), otherSi = sc.fields().get(2);
-        if (((PlutusData.ConstrData) julcSi).tag() >= 2 && !julcSi.equals(otherSi)) targets.put(HexFormat.of().formatHex(purposeTarget(julcSi)), purposeTarget(otherSi));
-        Set<String> governors = governors(julcInfo, params, from, auth);
+        if (((PlutusData.ConstrData) julcSi).constructorTag().compareTo(BigInteger.TWO) >= 0 && !julcSi.equals(otherSi)) targets.put(HexFormat.of().formatHex(purposeTarget(julcSi)), purposeTarget(otherSi));
+        Set<String> governors = governors(julcInfo, julcSc.fields().get(2), julcSc.fields().get(1), params, from, auth);
         governors.remove(HexFormat.of().formatHex(from));
         governors.remove(HexFormat.of().formatHex(OUTPUT_VERIFIER));
         String ov = HexFormat.of().formatHex(OUTPUT_VERIFIER);
@@ -471,15 +476,15 @@ final class AikenLeg {
                 if (k == null) continue;
                 var o = (PlutusData.ConstrData) os.get(n);
                 var oOut = (PlutusData.ConstrData) (i == 2 ? o : o.fields().get(1));
-                if (!(oOut.fields().get(2) instanceof PlutusData.ConstrData od && od.tag() == 2
+                if (!(oOut.fields().get(2) instanceof PlutusData.ConstrData od && tagIs(od, 2)
                         && od.fields().get(0) instanceof PlutusData.ConstrData state && state.fields().size() > k
                         && state.fields().get(k) instanceof PlutusData.BytesData b && Arrays.equals(b.value(), from))) continue;
                 var sf = new ArrayList<>(state.fields());
                 sf.set(k, PlutusData.bytes(to));
                 var of = new ArrayList<>(oOut.fields());
-                of.set(2, new PlutusData.ConstrData(2, List.of(new PlutusData.ConstrData(state.tag(), sf))));
-                PlutusData edited = new PlutusData.ConstrData(oOut.tag(), of);
-                os.set(n, i == 2 ? edited : new PlutusData.ConstrData(o.tag(), List.of(o.fields().get(0), edited)));
+                of.set(2, new PlutusData.ConstrData(2, List.of(new PlutusData.ConstrData(state.constructorTag(), sf))));
+                PlutusData edited = new PlutusData.ConstrData(oOut.constructorTag(), of);
+                os.set(n, i == 2 ? edited : new PlutusData.ConstrData(o.constructorTag(), List.of(o.fields().get(0), edited)));
             }
             other.set(i, new PlutusData.ListData(os));
         }
@@ -493,18 +498,26 @@ final class AikenLeg {
      * another datum) is not translated faithfully: refused ({@link IllegalArgumentException}, recorded by the leg).
      */
     static PlutusData spendingDatumPins(PlutusData julcInputs, PlutusData otherInputs, PlutusData scriptInfo, byte[] from, Map<String, Integer> fields) {
-        if (fields.isEmpty() || !(scriptInfo instanceof PlutusData.ConstrData si && si.tag() == 1 && si.fields().size() == 2
-                && si.fields().get(1) instanceof PlutusData.ConstrData some && some.tag() == 0 && some.fields().size() == 1)) return scriptInfo;
+        if (fields.isEmpty() || !(scriptInfo instanceof PlutusData.ConstrData si && tagIs(si, 1) && si.fields().size() == 2
+                && si.fields().get(1) instanceof PlutusData.ConstrData some && tagIs(some, 0) && some.fields().size() == 1)) return scriptInfo;
         PlutusData datum = some.fields().get(0);
         var js = ((PlutusData.ListData) julcInputs).items();
         for (int n = 0; n < js.size(); n++) {
             var in = (PlutusData.ConstrData) js.get(n);
             if (!in.fields().get(0).equals(si.fields().get(0))) continue;
             var jOut = (PlutusData.ConstrData) in.fields().get(1);
-            if (jOut.fields().get(2) instanceof PlutusData.ConstrData jd && jd.tag() == 2 && jd.fields().get(0).equals(datum)) {
+            if (jOut.fields().get(2) instanceof PlutusData.ConstrData jd && tagIs(jd, 2)) {
                 var oOut = (PlutusData.ConstrData) ((PlutusData.ConstrData) ((PlutusData.ListData) otherInputs).items().get(n)).fields().get(1);
                 PlutusData renamed = ((PlutusData.ConstrData) oOut.fields().get(2)).fields().get(0);
-                return renamed.equals(datum) ? scriptInfo : new PlutusData.ConstrData(1, List.of(si.fields().get(0), PlutusData.constr(0, renamed)));
+                if (jd.fields().get(0).equals(datum)) {
+                    return renamed.equals(datum) ? scriptInfo : new PlutusData.ConstrData(1, List.of(si.fields().get(0), PlutusData.constr(0, renamed)));
+                }
+                // #253 C140: a supplied datum that differs from the resolved one must still differ after the translation
+                // (the resolved datum's pin renamed to the supplied value would make a forged argument consistent).
+                if (renamed.equals(datum)) {
+                    throw new IllegalArgumentException("not translated: the spending script info's datum differs from the spent input's"
+                            + " and would equal it after the translation");
+                }
             }
             break;
         }
@@ -520,7 +533,7 @@ final class AikenLeg {
 
     /** The hash (hex) of an address's script payment credential, else null. */
     static String scriptAddress(PlutusData address) {
-        if (address instanceof PlutusData.ConstrData a && a.fields().get(0) instanceof PlutusData.ConstrData c && c.tag() == 1
+        if (address instanceof PlutusData.ConstrData a && a.fields().get(0) instanceof PlutusData.ConstrData c && tagIs(c, 1)
                 && c.fields().get(0) instanceof PlutusData.BytesData b) return HexFormat.of().formatHex(b.value());
         return null;
     }
@@ -562,27 +575,50 @@ final class AikenLeg {
 
     /** The hash (hex) of the script a purpose withdraws for ({@code Rewarding(Script(h))}), else null. */
     static String withdrawingScript(PlutusData purpose) {
-        if (purpose instanceof PlutusData.ConstrData p && p.tag() == 2 && p.fields().size() == 1
-                && p.fields().get(0) instanceof PlutusData.ConstrData c && c.tag() == 1 && c.fields().size() == 1
+        if (purpose instanceof PlutusData.ConstrData p && tagIs(p, 2) && p.fields().size() == 1
+                && p.fields().get(0) instanceof PlutusData.ConstrData c && tagIs(c, 1) && c.fields().size() == 1
                 && c.fields().get(0) instanceof PlutusData.BytesData b) return HexFormat.of().formatHex(b.value());
         return null;
     }
 
     /**
-     * #253 C133: where a contract reads a governor, from its description's {@code authorizedBy} declarations (every action's,
-     * purpose's and creation's {@code policies}): {@code params.x} is the params' field {@code x}; a bare {@code x} is the
-     * field {@code x} of the call's owned type ({@code owned}), else of the state. Each datum field is matched by the datum's
-     * shape: the state's constructor, or a validator datum (Holding, Keyed_T, ...) carrying the owned type as a field.
+     * #253 C133, C139: where a contract reads a governor, from its description's {@code authorizedBy} declarations, each with
+     * the call it belongs to ({@link Selector}: the call's purpose and redeemer constructor). {@code params.x} is the params'
+     * field {@code x}; a bare {@code x} is the field {@code x} of the call's owned type ({@code owned}), else of the state,
+     * read from the datum of the input the call spends, matched by the datum's shape (a validator datum carrying the owned
+     * record, or the state) and the record's own constructor and arity.
      */
-    record Authorizations(Set<Integer> paramsFields, List<DatumField> datumFields) {
-        static final Authorizations NONE = new Authorizations(Set.of(), List.of());
+    record Authorizations(List<ParamsField> params, List<DatumField> datumFields) {
+        static final Authorizations NONE = new Authorizations(List.of(), List.of());
+
+        /** The params fields any call reads a governor from (for reports). */
+        Set<Integer> paramsFields() {
+            var out = new java.util.TreeSet<Integer>();
+            params.forEach(p -> out.add(p.field()));
+            return out;
+        }
     }
 
     /**
-     * A credential field of a datum: in a datum of constructor {@code tag} with {@code size} fields, the record at
-     * {@code valueAt} (-1: the datum itself), its field {@code field}.
+     * #253 C139: the call an authorization belongs to: a V3 ScriptPurpose kind ({@code purpose}: 0 minting, 1 spending,
+     * 2 rewarding, 3 certifying, 4 voting, 5 proposing) and its redeemer's constructor ({@code index}); {@code only}: the
+     * call is its purpose's only one (the handler does not dispatch on the redeemer).
      */
-    record DatumField(int tag, int size, int valueAt, int field) { }
+    record Selector(int purpose, int index, boolean only) {
+        boolean selects(int kind, PlutusData redeemer) {
+            return purpose == kind && (only || redeemer instanceof PlutusData.ConstrData r && tagIs(r, index));
+        }
+    }
+
+    /** A governor at the params' field {@code field}, read by the call {@code sel}. */
+    record ParamsField(Selector sel, int field) { }
+
+    /**
+     * A governor at field {@code field} of a datum of constructor {@code tag} with {@code size} fields, read by the call
+     * {@code sel}: of its field {@code valueAt} (the owned record, of constructor {@code innerTag} with {@code innerSize}
+     * fields), or of the datum itself ({@code valueAt} -1: the state).
+     */
+    record DatumField(Selector sel, int tag, int size, int valueAt, int innerTag, int innerSize, int field) { }
 
     private static final Map<String, Authorizations> AUTHORIZATIONS = new ConcurrentHashMap<>();
 
@@ -599,15 +635,19 @@ final class AikenLeg {
 
     static Authorizations authorizations(com.fasterxml.jackson.databind.JsonNode d, String contract) {
         var defs = d.path("definitions");
-        var params = new java.util.TreeSet<Integer>();
+        var params = new ArrayList<ParamsField>();
         var datum = new ArrayList<DatumField>();
         var calls = new ArrayList<com.fasterxml.jackson.databind.JsonNode>();
         for (String k : List.of("actions", "purposes", "creations")) d.path("x-joust").path(k).forEach(calls::add);
+        var perPurpose = new java.util.HashMap<Integer, Integer>();
+        for (var call : calls) perPurpose.merge(purposeKind(call, contract), 1, Integer::sum);
         for (var call : calls) {
+            int kind = purposeKind(call, contract);
+            var sel = new Selector(kind, call.path("redeemer").path("index").asInt(), perPurpose.get(kind) == 1);
             for (var by : call.path("policies").path("authorizedBy")) {
                 String name = by.asText();
                 if (name.startsWith("params.")) {
-                    params.add(fieldIndex(defs, ref(d.path("x-joust").path("params")), name.substring(7), contract));
+                    params.add(new ParamsField(sel, fieldIndex(defs, ref(d.path("x-joust").path("params")), name.substring(7), contract)));
                     continue;
                 }
                 if (name.contains(".")) throw new IllegalStateException(contract + ": an authorizedBy of an unknown form: " + name);
@@ -615,9 +655,11 @@ final class AikenLeg {
                 if (owned == null) {
                     String state = ref(d.path("x-joust").path("state"));
                     var ctor = single(defs, state, contract);
-                    datum.add(new DatumField(ctor.path("index").asInt(), ctor.path("fields").size(), -1, fieldIndex(defs, state, name, contract)));
+                    int tag = ctor.path("index").asInt(), size = ctor.path("fields").size();
+                    datum.add(new DatumField(sel, tag, size, -1, tag, size, fieldIndex(defs, state, name, contract)));
                     continue;
                 }
+                var record = single(defs, owned, contract);
                 int field = fieldIndex(defs, owned, name, contract);
                 int found = 0;
                 for (var it = defs.fields(); it.hasNext(); ) {
@@ -626,7 +668,8 @@ final class AikenLeg {
                         var fs = ctor.path("fields");
                         for (int i = 0; i < fs.size(); i++) {
                             if (("#/definitions/" + owned).equals(fs.get(i).path("$ref").asText())) {
-                                datum.add(new DatumField(ctor.path("index").asInt(), fs.size(), i, field));
+                                datum.add(new DatumField(sel, ctor.path("index").asInt(), fs.size(), i, record.path("index").asInt(),
+                                        record.path("fields").size(), field));
                                 found++;
                             }
                         }
@@ -635,7 +678,21 @@ final class AikenLeg {
                 if (found == 0) throw new IllegalStateException(contract + ": no datum carries the owned type " + owned);
             }
         }
-        return new Authorizations(Set.copyOf(params), List.copyOf(datum));
+        return new Authorizations(List.copyOf(params), List.copyOf(datum));
+    }
+
+    /** A call's V3 ScriptPurpose kind, from its description's redeemer purpose. */
+    private static int purposeKind(com.fasterxml.jackson.databind.JsonNode call, String contract) {
+        String p = call.path("redeemer").path("purpose").asText();
+        return switch (p) {
+            case "mint" -> 0;
+            case "spend" -> 1;
+            case "withdraw" -> 2;
+            case "publish" -> 3;
+            case "vote" -> 4;
+            case "propose" -> 5;
+            default -> throw new IllegalStateException(contract + ": a call of an unknown purpose: " + p);
+        };
     }
 
     private static String ref(com.fasterxml.jackson.databind.JsonNode n) {
@@ -657,32 +714,87 @@ final class AikenLeg {
     }
 
     /**
-     * #253 C133: the script credentials the contract reads as a governor ({@code auth}): a script credential at a declared
-     * params field, or at a declared field of a datum of the declared shape in an input at the contract's address
-     * ({@code from}). A script credential anywhere else (another datum, a reference input, another address) is no governor.
+     * #253 C133, C139: the script credentials the contract reads as a governor ({@code auth}) in this transaction: for each
+     * purpose of the own script in the redeemer map (minting under its policy, spending an input at its address, rewarding
+     * its script credential, a certificate, voter or proposal naming it) whose redeemer selects an authorized call
+     * ({@link Selector}), the declared params field, or the declared field of the datum of the input that call spends
+     * (matched by the datum's and the owned record's constructor and arity). A script credential anywhere else (another
+     * call's guard, another datum, a reference input, another address, a malformed record) is no governor.
      */
-    static Set<String> governors(PlutusData.ConstrData info, PlutusData params, byte[] from, Authorizations auth) {
+    static Set<String> governors(PlutusData.ConstrData info, PlutusData scriptInfo, PlutusData ownRedeemer, PlutusData params, byte[] from,
+                                 Authorizations auth) {
         var out = new java.util.HashSet<String>();
-        for (int i : auth.paramsFields()) scriptCredentialAt(params, i, out);
-        if (auth.datumFields().isEmpty()) return out;
+        if (auth.params().isEmpty() && auth.datumFields().isEmpty()) return out;
         String own = HexFormat.of().formatHex(from);
-        for (PlutusData in : ((PlutusData.ListData) info.fields().get(0)).items()) {
-            var txOut = (PlutusData.ConstrData) ((PlutusData.ConstrData) in).fields().get(1);
-            if (!own.equals(scriptAddress(txOut.fields().get(0)))) continue;
-            if (!(txOut.fields().get(2) instanceof PlutusData.ConstrData od && od.tag() == 2
-                    && od.fields().get(0) instanceof PlutusData.ConstrData d)) continue;
+        var inputs = ((PlutusData.ListData) info.fields().get(0)).items();
+        // The redeemer map's purposes, and the context's own (its script info with its redeemer: the harness's map may omit
+        // it); a spending script info names its input at field 0 (its datum at field 1 is not part of the purpose).
+        var purposes = new ArrayList<>(((PlutusData.MapData) info.fields().get(9)).entries());
+        if (scriptInfo instanceof PlutusData.ConstrData si) {
+            PlutusData asPurpose = tagIs(si, 1) && si.fields().size() == 2 ? new PlutusData.ConstrData(1, List.of(si.fields().get(0))) : si;
+            purposes.add(new PlutusData.Pair(asPurpose, ownRedeemer));
+        }
+        for (var e : purposes) {
+            if (!(e.key() instanceof PlutusData.ConstrData p)) continue;
+            BigInteger wide = p.constructorTag();
+            int kind = wide.signum() >= 0 && wide.bitLength() < 8 ? wide.intValueExact() : -1;
+            PlutusData.ConstrData spent = null;
+            boolean ours = switch (kind) {
+                case 0 -> p.fields().size() == 1 && p.fields().get(0) instanceof PlutusData.BytesData b && Arrays.equals(b.value(), from);
+                case 1 -> {
+                    for (PlutusData in : inputs) {
+                        var txIn = (PlutusData.ConstrData) in;
+                        if (p.fields().size() == 1 && txIn.fields().get(0).equals(p.fields().get(0))
+                                && own.equals(scriptAddress(((PlutusData.ConstrData) txIn.fields().get(1)).fields().get(0)))) {
+                            spent = (PlutusData.ConstrData) txIn.fields().get(1);
+                        }
+                    }
+                    yield spent != null;
+                }
+                case 2 -> p.fields().size() == 1 && own.equals(scriptCredential(p.fields().get(0)));
+                case 3, 5 -> p.fields().size() == 2 && mentions(p.fields().get(1), from);
+                case 4 -> p.fields().size() == 1 && mentions(p.fields().get(0), from);
+                default -> false;
+            };
+            if (!ours) continue;
+            PlutusData redeemer = e.value();
+            for (ParamsField f : auth.params()) if (f.sel().selects(kind, redeemer)) scriptCredentialAt(params, f.field(), out);
             for (DatumField f : auth.datumFields()) {
-                if (d.tag() != f.tag() || d.fields().size() != f.size()) continue;
-                scriptCredentialAt(f.valueAt() < 0 ? d : d.fields().get(f.valueAt()), f.field(), out);
+                if (!f.sel().selects(kind, redeemer)) continue;
+                if (kind == 1) {
+                    datumGovernor(spent, f, out);
+                } else {
+                    // A non-spending call reads the state of an input at the own address.
+                    for (PlutusData in : inputs) {
+                        var txOut = (PlutusData.ConstrData) ((PlutusData.ConstrData) in).fields().get(1);
+                        if (own.equals(scriptAddress(txOut.fields().get(0)))) datumGovernor(txOut, f, out);
+                    }
+                }
             }
         }
         return out;
     }
 
+    /** {@code txOut}'s inline datum's governor at {@code f}, when the datum and its record have {@code f}'s shapes. */
+    private static void datumGovernor(PlutusData.ConstrData txOut, DatumField f, Set<String> out) {
+        if (!(txOut.fields().get(2) instanceof PlutusData.ConstrData od && tagIs(od, 2) && od.fields().size() == 1
+                && od.fields().get(0) instanceof PlutusData.ConstrData d)) return;
+        if (!tagIs(d, f.tag()) || d.fields().size() != f.size()) return;
+        PlutusData inner = f.valueAt() < 0 ? d : d.fields().get(f.valueAt());
+        if (!(inner instanceof PlutusData.ConstrData r) || !tagIs(r, f.innerTag()) || r.fields().size() != f.innerSize()) return;
+        scriptCredentialAt(r, f.field(), out);
+    }
+
+    /** The hash (hex) of a script credential ({@code Constr 1 [B h]}), else null. */
+    static String scriptCredential(PlutusData d) {
+        return d instanceof PlutusData.ConstrData c && tagIs(c, 1) && c.fields().size() == 1 && c.fields().get(0) instanceof PlutusData.BytesData b
+                ? HexFormat.of().formatHex(b.value()) : null;
+    }
+
     /** Adds the hash of {@code d}'s field {@code i} when it is a script credential ({@code Constr 1 [B h]}, 28 bytes). */
     private static void scriptCredentialAt(PlutusData d, int i, Set<String> out) {
         if (d instanceof PlutusData.ConstrData c && c.fields().size() > i && c.fields().get(i) instanceof PlutusData.ConstrData cred
-                && cred.tag() == 1 && cred.fields().size() == 1 && cred.fields().get(0) instanceof PlutusData.BytesData b
+                && tagIs(cred, 1) && cred.fields().size() == 1 && cred.fields().get(0) instanceof PlutusData.BytesData b
                 && b.value().length == 28) out.add(HexFormat.of().formatHex(b.value()));
     }
 
@@ -705,14 +817,14 @@ final class AikenLeg {
                 if (x instanceof PlutusData.ConstrData claim && claim.fields().size() >= 2 && claim.fields().get(1).equals(f)) {
                     var cf = new ArrayList<>(claim.fields());
                     cf.set(1, t);
-                    items.add(new PlutusData.ConstrData(claim.tag(), cf));
+                    items.add(new PlutusData.ConstrData(claim.constructorTag(), cf));
                 } else {
                     items.add(x);
                 }
             }
             fields.set(i, new PlutusData.ListData(items));
         }
-        return new PlutusData.ConstrData(c.tag(), fields);
+        return new PlutusData.ConstrData(c.constructorTag(), fields);
     }
 
     /**
@@ -734,11 +846,11 @@ final class AikenLeg {
                 byte[] other = targets.get(HexFormat.of().formatHex(t.value()));
                 if (other != null) xf.set(1, PlutusData.bytes(other));
             }
-            out.add(new PlutusData.ConstrData(x.tag(), xf));
+            out.add(new PlutusData.ConstrData(x.constructorTag(), xf));
         }
         var cf = new ArrayList<>(c.fields());
         cf.set(0, new PlutusData.ListData(out));
-        return new PlutusData.ConstrData(c.tag(), cf);
+        return new PlutusData.ConstrData(c.constructorTag(), cf);
     }
 
     static PlutusData rewardRef(byte[] h) {
@@ -906,8 +1018,8 @@ final class AikenLeg {
         // The redeemer (field 1).
         for (var w : variants(fs.get(1), DEPTH).entrySet()) vectors.put("redeemer" + w.getKey(), with(context, 1, w.getValue()));
         // The spent datum: the script info Spending (Constr 1 [ref, Some(datum)]) and the spending input's own datum.
-        if (fs.get(2) instanceof PlutusData.ConstrData si && si.tag() == 1 && si.fields().get(1) instanceof PlutusData.ConstrData some
-                && some.tag() == 0 && !some.fields().isEmpty()) {
+        if (fs.get(2) instanceof PlutusData.ConstrData si && tagIs(si, 1) && si.fields().get(1) instanceof PlutusData.ConstrData some
+                && tagIs(some, 0) && !some.fields().isEmpty()) {
             PlutusData ref = si.fields().get(0), datum = some.fields().get(0);
             var ws = variants(datum, DEPTH);
             for (var w : ws.entrySet()) vectors.put("spent datum" + w.getKey(), spent(context, ref, datum, w.getValue()));
@@ -917,7 +1029,7 @@ final class AikenLeg {
         var info = (PlutusData.ConstrData) fs.get(0);
         var outs = ((PlutusData.ListData) info.fields().get(2)).items();
         for (int i = 0; i < outs.size(); i++) {
-            if (!(outs.get(i) instanceof PlutusData.ConstrData o && o.fields().get(2) instanceof PlutusData.ConstrData od && od.tag() == 2)) continue;
+            if (!(outs.get(i) instanceof PlutusData.ConstrData o && o.fields().get(2) instanceof PlutusData.ConstrData od && tagIs(od, 2))) continue;
             for (var w : variants(od.fields().get(0), DEPTH).entrySet()) {
                 var newOuts = new ArrayList<>(outs);
                 newOuts.set(i, with(o, 2, new PlutusData.ConstrData(2, List.of(w.getValue()))));
@@ -978,7 +1090,7 @@ final class AikenLeg {
         for (int i = 0; i < inputs.size(); i++) {
             if (!(inputs.get(i) instanceof PlutusData.ConstrData in) || !in.fields().get(0).equals(ref)) continue;
             var out = (PlutusData.ConstrData) in.fields().get(1);
-            if (!(out.fields().get(2) instanceof PlutusData.ConstrData od && od.tag() == 2 && od.fields().get(0).equals(from))) {
+            if (!(out.fields().get(2) instanceof PlutusData.ConstrData od && tagIs(od, 2) && od.fields().get(0).equals(from))) {
                 throw new IllegalStateException("ADR-0026 ill-typed vectors: the spending input " + ref + " does not hold the spent datum inline");
             }
             newInputs.set(i, with(in, 1, with(out, 2, new PlutusData.ConstrData(2, List.of(to)))));
@@ -1008,9 +1120,9 @@ final class AikenLeg {
         if (x instanceof PlutusData.ConstrData c) {
             var trailing = new ArrayList<>(c.fields());
             trailing.add(PlutusData.integer(java.math.BigInteger.ZERO));
-            out.accept(path + " with a trailing field", new PlutusData.ConstrData(c.tag(), trailing));
-            out.accept(path + " of an unknown constructor", new PlutusData.ConstrData(c.tag() + 17, c.fields()));
-            if (!c.fields().isEmpty()) out.accept(path + " short of its last field", new PlutusData.ConstrData(c.tag(), c.fields().subList(0, c.fields().size() - 1)));
+            out.accept(path + " with a trailing field", new PlutusData.ConstrData(c.constructorTag(), trailing));
+            out.accept(path + " of an unknown constructor", new PlutusData.ConstrData(c.constructorTag().add(BigInteger.valueOf(17)), c.fields()));
+            if (!c.fields().isEmpty()) out.accept(path + " short of its last field", new PlutusData.ConstrData(c.constructorTag(), c.fields().subList(0, c.fields().size() - 1)));
             if (depth > 0) {
                 for (int i = 0; i < c.fields().size(); i++) {
                     int at = i;
@@ -1124,7 +1236,7 @@ final class AikenLeg {
         var cc = (PlutusData.ConstrData) c;
         var fs = new ArrayList<>(cc.fields());
         fs.set(i, x);
-        return new PlutusData.ConstrData(cc.tag(), fs);
+        return new PlutusData.ConstrData(cc.constructorTag(), fs);
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
@@ -1258,12 +1370,11 @@ final class AikenLeg {
                 : org.julclang.clientlib.PlutusDataAdapter.fromClientLib(org.julclang.clientlib.PlutusDataAdapter.convert(javaParams));
         boolean staked = spec.stakeSelf();
         SCRIPT_NAMES.put(HexFormat.of().formatHex(aiken.policy()), contract);
-        harness.observer((key, context, result) -> {
-            PlutusData ordered = context;   // #253 C187: as observed (built in ledger order), never reordered here
-            EvalResult r = result;
-            record(contract, key, harness.program(), harness.policy(), ordered, r);
-            if (staked) STAKED.add(new StakedEvaluation(contract, maskedKey(key), paramsData, ordered, r.isSuccess(), traces(r)));
-        });
+        if (staked) STAKED_CONTRACTS.add(contract);
+        harness.observer((key, context, result) -> broken(contract, key, () -> {
+            // #253 C187: as observed (built in ledger order), never reordered here
+            record(contract, key, harness.program(), harness.policy(), context, result, paramsData, staked);
+        }));
     }
 
     /**
@@ -1271,20 +1382,27 @@ final class AikenLeg {
      * under three order-relative malformations ({@link #valueEdits}): the same malformation on both backends, whatever
      * either script's hash (#253 V602).
      */
-    static int record(String contract, String key, Program program, byte[] policy, PlutusData ordered, EvalResult result) {
+    static Map<String, Object> record(String contract, String key, Program program, byte[] policy, PlutusData ordered, EvalResult result,
+                                      PlutusData params, boolean staked) {
         String k = maskedKey(key);
-        int position = add(contract, k, vectorId(ordered, policy), result);
+        var main = add(contract, k, vectorId(ordered, policy, params), result);
+        if (staked) STAKED.add(StakedEvaluation.of(main, contract, params, ordered, result));
         if (k.startsWith("SPEND")) {
             for (var e : valueEdits(ordered, policy).entrySet()) {
-                add(contract, k + " / " + e.getKey(), vectorId(e.getValue(), policy), ValidatorTest.evaluate(program, e.getValue()));
+                EvalResult r = ValidatorTest.evaluate(program, e.getValue());
+                var edit = add(contract, k + " / " + e.getKey(), vectorId(e.getValue(), policy, params), r);
+                // #253 C142: the value edits too (every recorded evaluation of a stakeSelf contract is replayed).
+                if (staked) STAKED.add(StakedEvaluation.of(edit, contract, params, e.getValue(), r));
             }
         }
-        return position;
+        return main;
     }
 
     /** The script info's purpose, by name (V3 ScriptInfo: minting, spending, rewarding, certifying, voting, proposing). */
     static String purposeName(PlutusData context) {
-        int tag = ((PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(2)).tag();
+        BigInteger wide = ((PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(2)).constructorTag();
+        // #253 C143: by the full tag (a context the native pass records unvalidated may carry any).
+        int tag = wide.signum() >= 0 && wide.bitLength() < 8 ? wide.intValueExact() : -1;
         return switch (tag) {
             case 0 -> "minting";
             case 1 -> "spending";
@@ -1292,7 +1410,7 @@ final class AikenLeg {
             case 3 -> "certifying";
             case 4 -> "voting";
             case 5 -> "proposing";
-            default -> "purpose " + tag;
+            default -> "purpose " + wide;
         };
     }
 
@@ -1302,10 +1420,12 @@ final class AikenLeg {
      * native run's contexts of one vector have one id, and two vectors with the same outcome have two. Masked: the
      * script's hash, its reward ref ({@code blake2b_256}), the transaction id (field 11, a digest of the body), and each
      * purpose's target ({@code blake2b_224} of the script info, by its position in the redeemer map; the context's own),
-     * the other M3 contracts' scripts by name, a hash one byte from any of these as near it; a map keyed by them in one
-     * order; then every other hash by its order of appearance (V610: hash-free).
+     * the other M3 contracts' scripts by name, the purpose targets the own script can have ({@link #derivedTargets}) and the
+     * hashes a test derives from it ({@link #DERIVED}), a hash one byte from any of these as near it; a map keyed by them in
+     * one order. Every other byte string is kept (#253 C138: V610's ordinal renaming merged independent constants), and the
+     * applied params and the scenario ({@link #scenario}) are part of the identity.
      */
-    static String vectorId(PlutusData ordered, byte[] policy) {
+    static String vectorId(PlutusData ordered, byte[] policy, PlutusData params) {
         var hex = HexFormat.of();
         var sc = (PlutusData.ConstrData) ordered;
         var subst = new java.util.HashMap<String, String>();
@@ -1324,7 +1444,18 @@ final class AikenLeg {
             }
         }
         subst.putIfAbsent(hex.formatHex(purposeTarget(sc.fields().get(2))), "own target");
-        PlutusData m = hashFree(masked(ordered, subst), new java.util.HashMap<>());
+        // #253 C138: the targets of the purposes the own script can have in this transaction (an approval may name one the
+        // redeemer map does not hold: a governor approving another index or kind), each depending on the own hash.
+        derivedTargets(sc, policy).forEach((h, name) -> subst.putIfAbsent(h, name));
+        // #253 C138: hashes a test derives from the own script outside the transaction (an approval's target for another
+        // script info), registered by the test under a name that is the same in both builds.
+        DERIVED.forEach((h, name) -> subst.putIfAbsent(h, name));
+        // #253 C138: only the build-dependent hashes above are masked; every other byte string (a test's constant: a pool, a
+        // key, a datum) stays as it is, so independent constants keep their evaluations apart. The applied params (masked
+        // alike) and the scenario (the test's label for the call or attack, as both builds run it) are part of the identity.
+        PlutusData m = new PlutusData.ListData(List.of(masked(ordered, subst),
+                params == null ? new PlutusData.ConstrData(1, List.of()) : new PlutusData.ConstrData(0, List.of(masked(params, subst))),
+                PlutusData.bytes(scenario().getBytes(java.nio.charset.StandardCharsets.UTF_8))));
         byte[] d = com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash224(org.julclang.core.cbor.PlutusDataCborEncoder.encode(m));
         String id = hex.formatHex(d).substring(0, 24);
         if (VECTOR_DUMP != null) {
@@ -1337,6 +1468,61 @@ final class AikenLeg {
             }
         }
         return id;
+    }
+
+    /**
+     * #253 C138: the purpose targets ({@link #purposeTarget}) the own script's purposes in {@code sc}'s transaction can have,
+     * by name: minting under its policy, rewarding under its script credential, voting as a committee member or DRep under
+     * it, certifying each of the transaction's certificates and the script info's at each index up to their count, and
+     * proposing each proposal procedure likewise. Each depends on the own hash, so the two builds' have different bytes.
+     */
+    static Map<String, String> derivedTargets(PlutusData.ConstrData sc, byte[] policy) {
+        var hex = HexFormat.of();
+        var out = new java.util.LinkedHashMap<String, String>();
+        PlutusData own = PlutusData.bytes(policy.clone());
+        PlutusData cred = new PlutusData.ConstrData(1, List.of(own));
+        out.putIfAbsent(hex.formatHex(purposeTarget(new PlutusData.ConstrData(0, List.of(own)))), "minting target");
+        out.putIfAbsent(hex.formatHex(purposeTarget(new PlutusData.ConstrData(2, List.of(cred)))), "rewarding target");
+        for (int v : new int[]{0, 1}) {
+            out.putIfAbsent(hex.formatHex(purposeTarget(new PlutusData.ConstrData(4, List.of(new PlutusData.ConstrData(v, List.of(cred)))))), "voting target " + v);
+        }
+        var certs = new ArrayList<PlutusData>();
+        var proposals = new ArrayList<PlutusData>();
+        if (sc.fields().get(0) instanceof PlutusData.ConstrData info && info.fields().size() > 13) {
+            if (info.fields().get(5) instanceof PlutusData.ListData l) certs.addAll(l.items());
+            if (info.fields().get(13) instanceof PlutusData.ListData l) proposals.addAll(l.items());
+        }
+        if (sc.fields().get(2) instanceof PlutusData.ConstrData si && si.fields().size() == 2) {
+            if (BigInteger.valueOf(3).equals(si.constructorTag())) certs.add(si.fields().get(1));
+            if (BigInteger.valueOf(5).equals(si.constructorTag())) proposals.add(si.fields().get(1));
+        }
+        for (int kind : new int[]{3, 5}) {
+            var items = kind == 3 ? certs : proposals;
+            for (int c = 0; c < items.size(); c++) {
+                if (!mentions(items.get(c), policy)) continue;
+                for (int i = 0; i <= items.size(); i++) {
+                    out.putIfAbsent(hex.formatHex(purposeTarget(new PlutusData.ConstrData(kind, List.of(PlutusData.integer(i), items.get(c))))),
+                            (kind == 3 ? "certifying" : "proposing") + " target " + c + "@" + i);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** #253 C143: whether {@code c}'s constructor tag is {@code tag}, by the full tag (never narrowed to an int). */
+    static boolean tagIs(PlutusData.ConstrData c, int tag) {
+        return c.constructorTag().equals(BigInteger.valueOf(tag));
+    }
+
+    /** Whether {@code d} holds the bytes {@code h} anywhere. */
+    static boolean mentions(PlutusData d, byte[] h) {
+        return switch (d) {
+            case PlutusData.BytesData b -> Arrays.equals(b.value(), h);
+            case PlutusData.ConstrData c -> c.fields().stream().anyMatch(x -> mentions(x, h));
+            case PlutusData.ListData l -> l.items().stream().anyMatch(x -> mentions(x, h));
+            case PlutusData.MapData m -> m.entries().stream().anyMatch(e -> mentions(e.key(), h) || mentions(e.value(), h));
+            default -> false;
+        };
     }
 
     /**
@@ -1363,6 +1549,48 @@ final class AikenLeg {
 
     /** The scripts of the M3 contracts attached in this run (either build), hash hex to contract (#253 C130). */
     static final Map<String, String> SCRIPT_NAMES = new ConcurrentHashMap<>();
+
+    /**
+     * #253 C138: hashes a test derives from an M3 script outside its transactions (hex to a name both builds give them:
+     * JscV2M3cFourWayTest's approval targets of other script infos), masked by that name in vector ids.
+     */
+    static final Map<String, String> DERIVED = new ConcurrentHashMap<>();
+
+    /** Registers {@code hash}, derived from a script of this run, as {@code name} ({@link #DERIVED}); returns {@code hash}. */
+    static byte[] derived(byte[] hash, String name) {
+        DERIVED.put(HexFormat.of().formatHex(hash), name);
+        return hash;
+    }
+
+    private static final ThreadLocal<java.util.ArrayDeque<String>> SCENARIO = ThreadLocal.withInitial(java.util.ArrayDeque::new);
+
+    /**
+     * #253 C138: runs {@code body} under the scenario {@code label} (nested labels join, outermost first): the test's name for
+     * the call, attack or mutant it evaluates, recorded with each evaluation and part of its vector id.
+     */
+    static <T> T scenario(String label, java.util.concurrent.Callable<T> body) throws Exception {
+        SCENARIO.get().addLast(label);
+        try {
+            return body.call();
+        } finally {
+            SCENARIO.get().removeLast();
+        }
+    }
+
+    /** {@link #scenario(String, java.util.concurrent.Callable)} for a body that throws no checked exception. */
+    static <T> T within(String label, java.util.function.Supplier<T> body) {
+        SCENARIO.get().addLast(label);
+        try {
+            return body.get();
+        } finally {
+            SCENARIO.get().removeLast();
+        }
+    }
+
+    /** The current scenario ({@link #scenario(String, java.util.concurrent.Callable)}), or "" outside one. */
+    static String scenario() {
+        return String.join(" > ", SCENARIO.get());
+    }
     /** Debugging #253 C130: {@code -Djoust.aiken.leg.vectorDump=<dir>} writes each masked context by its vector id. */
     static final String VECTOR_DUMP = System.getProperty("joust.aiken.leg.vectorDump");
 
@@ -1373,7 +1601,7 @@ final class AikenLeg {
                 if (m == null) m = near(b.value(), subst);
                 yield m == null ? b : PlutusData.bytes(("<" + m + ">").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
-            case PlutusData.ConstrData c -> new PlutusData.ConstrData(c.tag(), c.fields().stream().map(x -> masked(x, subst)).toList());
+            case PlutusData.ConstrData c -> new PlutusData.ConstrData(c.constructorTag(), c.fields().stream().map(x -> masked(x, subst)).toList());
             case PlutusData.ListData l -> new PlutusData.ListData(l.items().stream().map(x -> masked(x, subst)).toList());
             case PlutusData.MapData m -> {
                 var entries = new ArrayList<PlutusData.Pair>();
@@ -1408,28 +1636,6 @@ final class AikenLeg {
         return null;
     }
 
-    /**
-     * #253 V610: every hash-length byte string left (28 or 32 bytes: a test's constant, or a hash derived from the script's,
-     * such as a mutant approval's target) named by its order of first appearance: the id is hash-free, and keeps which
-     * positions hold equal hashes.
-     */
-    private static PlutusData hashFree(PlutusData d, Map<String, Integer> seen) {
-        return switch (d) {
-            case PlutusData.BytesData b -> {
-                byte[] v = b.value();
-                boolean marker = v.length > 1 && v[0] == '<' && v[v.length - 1] == '>';
-                if (marker || (v.length != 28 && v.length != 32)) yield b;
-                int n = seen.computeIfAbsent(HexFormat.of().formatHex(v), k -> seen.size());
-                yield PlutusData.bytes(("<hash " + v.length + "#" + n + ">").getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            }
-            case PlutusData.ConstrData c -> new PlutusData.ConstrData(c.tag(), c.fields().stream().map(x -> hashFree(x, seen)).toList());
-            case PlutusData.ListData l -> new PlutusData.ListData(l.items().stream().map(x -> hashFree(x, seen)).toList());
-            case PlutusData.MapData m -> new PlutusData.MapData(m.entries().stream()
-                    .map(e -> new PlutusData.Pair(hashFree(e.key(), seen), hashFree(e.value(), seen))).toList());
-            default -> d;
-        };
-    }
-
     /** Whether {@code d} holds a masked hash anywhere. */
     private static boolean touched(PlutusData d, Map<String, String> subst) {
         return switch (d) {
@@ -1441,7 +1647,7 @@ final class AikenLeg {
         };
     }
 
-    private static synchronized int add(String contract, String key, String vector, EvalResult r) {
+    private static synchronized Map<String, Object> add(String contract, String key, String vector, EvalResult r) {
         int i = NEXT_INDEX.merge(currentTest, 1, Integer::sum) - 1;
         var m = new java.util.LinkedHashMap<String, Object>();
         m.put("test", currentTest);
@@ -1449,13 +1655,16 @@ final class AikenLeg {
         m.put("contract", contract);
         m.put("key", key);
         m.put("vector", vector);
+        m.put("scenario", scenario());
+        // #253 C141: false until the JuLC run's leg refuses to translate this evaluation (markUntranslated).
+        m.put("untranslated", false);
         m.put("accepted", r.isSuccess());
         m.put("traces", traces(r));
         m.put("refuseMore", REFUSE_MORE_SCOPE.get());
         m.put("untraced", UNTRACED_SCOPE.get());
         m.put("untracedJulc", UNTRACED_JULC.get());
         RECORDED.add(m);
-        return i;
+        return m;
     }
 
     /** A harness key without the spent input's transaction id ({@code SPEND <index>}): the two runs' ids may differ. */
@@ -1474,7 +1683,7 @@ final class AikenLeg {
     static Map<String, PlutusData> valueEdits(PlutusData context, byte[] policy) {
         var out = new java.util.LinkedHashMap<String, PlutusData>();
         var sc = (PlutusData.ConstrData) context;
-        if (!(sc.fields().get(2) instanceof PlutusData.ConstrData info) || info.tag() != 1) return out;
+        if (!(sc.fields().get(2) instanceof PlutusData.ConstrData info) || !tagIs(info, 1)) return out;
         PlutusData ref = info.fields().get(0);
         var tx = (PlutusData.ConstrData) sc.fields().get(0);
         var inputs = ((PlutusData.ListData) tx.fields().get(0)).items();
@@ -1529,7 +1738,36 @@ final class AikenLeg {
     // ------------------------------------------------------------------ the pinned M3-only support mutants
 
     /** One native evaluation of a stakeSelf contract (ADR-0010 I36): its applied params, its context and its outcome. */
-    record StakedEvaluation(String contract, String key, PlutusData params, PlutusData context, boolean accepted, List<String> traces) {}
+    record StakedEvaluation(String test, int index, String contract, String key, PlutusData params, PlutusData context, boolean accepted,
+                            List<String> traces) {
+        static StakedEvaluation of(Map<String, Object> record, String contract, PlutusData params, PlutusData context, EvalResult r) {
+            return new StakedEvaluation((String) record.get("test"), (Integer) record.get("index"), contract, (String) record.get("key"), params,
+                    context, r.isSuccess(), AikenLeg.traces(r));
+        }
+
+        /** The record's identity in both runs: test and index. */
+        String at() {
+            return test + " #" + index;
+        }
+    }
+
+    /** The stakeSelf contracts the native pass attached (#253 C142: their every record must be replayed). */
+    static final Set<String> STAKED_CONTRACTS = ConcurrentHashMap.newKeySet();
+
+    /**
+     * #253 (the coordinator's C143/C194 note): an exception while an observer processes an evaluation (recording,
+     * translating, masking) is a broken run, recorded here, never thrown into the test (which could take it for an expected
+     * refusal); the summary tests require none.
+     */
+    static final List<String> BROKEN = java.util.Collections.synchronizedList(new ArrayList<>());
+
+    static void broken(String contract, String key, Runnable body) {
+        try {
+            body.run();
+        } catch (RuntimeException | StackOverflowError e) {
+            BROKEN.add(currentTest + " " + contract + " " + key + ": " + e);
+        }
+    }
 
     /** The native pass's evaluations of the stakeSelf contracts, for {@link #pinnedMutantKills}. */
     static final List<StakedEvaluation> STAKED = java.util.Collections.synchronizedList(new ArrayList<>());
@@ -1557,15 +1795,62 @@ final class AikenLeg {
         return java.util.Collections.unmodifiableMap(m);
     }
 
+    /** An evaluation's outcome: its verdict and whole trace list. */
+    record Outcome(boolean accepted, List<String> traces) {
+        static Outcome of(EvalResult r) {
+            return new Outcome(r.isSuccess(), AikenLeg.traces(r));
+        }
+    }
+
+    /** {@link #pinnedMutantKills}'s result: per mutant its killing evaluations, and the replay's coverage. */
+    record PinnedKills(Map<String, List<String>> kills, int replayed, int valueEdits, int untranslatedExcluded) { }
+
+    /**
+     * #253 C141, C142: the evaluations of {@code evals} that {@code mutant} kills: its outcome (null: the mutant leaves that
+     * contract's script unchanged) differs from the recorded one in verdict or in whole trace list, accepted or refused. An
+     * evaluation the JuLC run's leg did not translate ({@code untranslated}, by {@link StakedEvaluation#at}) stays in the
+     * native parity coverage but is never kill evidence.
+     */
+    static List<String> killsOf(List<StakedEvaluation> evals, java.util.function.Function<StakedEvaluation, Outcome> mutant, Set<String> untranslated) {
+        var killing = new ArrayList<String>();
+        for (var e : evals) {
+            if (untranslated.contains(e.at())) continue;
+            Outcome o = mutant.apply(e);
+            if (o == null) continue;
+            if (o.accepted() != e.accepted()) {
+                killing.add(e.contract() + " " + e.key() + ": by a verdict (mutant " + (o.accepted() ? "accepts" : "refuses") + ")");
+            } else if (!o.traces().equals(e.traces())) {
+                killing.add(e.contract() + " " + e.key() + ": by a trace (mutant " + o.traces() + ", recorded " + e.traces() + ")");
+            }
+        }
+        return killing;
+    }
+
+    /**
+     * #253 C142: the replay's coverage: {@code staked}'s evaluations are exactly {@code recorded}'s records of the stakeSelf
+     * contracts ({@code contracts}), each once (by test and index); returns the problems (empty: complete).
+     */
+    static List<String> replayCoverage(List<StakedEvaluation> staked, List<Map<String, Object>> recorded, Set<String> contracts) {
+        var inventory = new java.util.TreeSet<String>();
+        for (var m : recorded) if (contracts.contains((String) m.get("contract"))) inventory.add(m.get("test") + " #" + m.get("index"));
+        var seen = new java.util.TreeSet<String>();
+        var problems = new ArrayList<String>();
+        for (var e : staked) if (!seen.add(e.at())) problems.add("replayed twice: " + e.at());
+        for (String r : inventory) if (!seen.contains(r)) problems.add("recorded, not replayed: " + r);
+        for (String r : seen) if (!inventory.contains(r)) problems.add("replayed, not recorded: " + r);
+        return problems;
+    }
+
     /**
      * #253 (the coordinator's condition on the pinned exemption): each {@link #PINNED_M3_MUTANTS} mutant built into a copy of
      * examples:dsl-aiken-m3's Aiken project (the build being compared; only the stakeSelf contracts' validators kept) and
-     * evaluated on {@link #STAKED}: the stakeSelf contracts' native contexts. A kill is an evaluation whose verdict, or (both
-     * refusing) whole trace list, differs from the recorded one, which the native pass found equal to the JuLC run's. The
-     * unmutated copy must rebuild exactly the scripts the pass ran. Returns, per mutant, its killing evaluations (empty: it
-     * survived); a mutant that does not build fails here.
+     * replayed on {@link #STAKED}: every recorded native evaluation of the stakeSelf contracts, value edits included (C142:
+     * the coverage is checked against the records first). The unmutated copy must rebuild exactly the scripts the pass ran
+     * and reproduce every evaluation exactly (verdict and whole trace list, accepted or refused). A kill is
+     * {@link #killsOf}'s, never on an evaluation the JuLC run's leg did not translate ({@code untranslated}, C141). Returns,
+     * per mutant, its killing evaluations (empty: it survived); a mutant that does not build fails here.
      */
-    static Map<String, List<String>> pinnedMutantKills() throws IOException {
+    static PinnedKills pinnedMutantKills(Set<String> untranslated) throws IOException {
         // #253 V608: the ids are examples:dsl-aiken's one list (AikenMutationTest exempts exactly these).
         Path pins = Path.of(Objects.requireNonNull(System.getProperty("joust.aiken.m3pins"), "joust.aiken.m3pins"));
         var listed = new java.util.LinkedHashSet<String>();
@@ -1582,11 +1867,18 @@ final class AikenLeg {
         }
         var compiler = AikenTestCompiler.find();
         if (compiler == null) throw new IllegalStateException("no Aiken compiler: " + AikenTestCompiler.missing());
-        var contracts = new java.util.TreeSet<String>();
+        List<StakedEvaluation> evals;
         synchronized (STAKED) {
-            for (var e : STAKED) contracts.add(e.contract());
+            evals = List.copyOf(STAKED);
         }
-        if (contracts.isEmpty()) throw new IllegalStateException("no stakeSelf contract was evaluated natively");
+        List<Map<String, Object>> recorded;
+        synchronized (RECORDED) {
+            recorded = List.copyOf(RECORDED);
+        }
+        var coverage = replayCoverage(evals, recorded, STAKED_CONTRACTS);
+        if (!coverage.isEmpty()) throw new IllegalStateException("the pinned mutants' replay does not cover the stakeSelf records: " + coverage);
+        var contracts = new java.util.TreeSet<>(STAKED_CONTRACTS);
+        if (contracts.isEmpty() || evals.isEmpty()) throw new IllegalStateException("no stakeSelf contract was evaluated natively");
         Map<String, String> baseline = buildStaked(compiler, kept, contracts, null, null);
         for (String c : contracts) {
             String expected = cborOf(c);
@@ -1594,42 +1886,32 @@ final class AikenLeg {
                 throw new IllegalStateException(c + ": the kept project's rebuild is not the script the native pass ran");
             }
         }
-        // #253 C192: a kill counts only on an evaluation the unmutated rebuild reproduces exactly (verdict and traces): the
-        // evidence is the native contexts as evaluated, with no translation, so a kill is the mutant's difference alone.
-        var basePrograms = new java.util.HashMap<String, Program>();
-        synchronized (STAKED) {
-            for (var e : STAKED) {
-                String cbor = baseline.get(e.contract());
-                Program prog = basePrograms.computeIfAbsent(e.contract() + "|" + (e.params() == null ? "" : e.params().toString()),
-                        k -> evaluationOnly(null, e.params(), cbor).program());
-                EvalResult r = ValidatorTest.evaluate(prog, e.context());
-                if (r.isSuccess() != e.accepted() || (!r.isSuccess() && !traces(r).equals(e.traces()))) {
-                    throw new IllegalStateException(e.contract() + " " + e.key() + ": the unmutated rebuild does not reproduce the native evaluation");
-                }
+        // #253 C192, C142: the unmutated rebuild reproduces every evaluation exactly, accepted ones' traces included.
+        var base = programs(baseline);
+        for (var e : evals) {
+            Outcome o = Outcome.of(ValidatorTest.evaluate(base.apply(e), e.context()));
+            if (o.accepted() != e.accepted() || !o.traces().equals(e.traces())) {
+                throw new IllegalStateException(e.at() + " " + e.contract() + " " + e.key() + ": the unmutated rebuild does not reproduce the native"
+                        + " evaluation (" + o + ", recorded " + e.accepted() + " " + e.traces() + ")");
             }
         }
         var kills = new java.util.LinkedHashMap<String, List<String>>();
         for (var m : PINNED_M3_MUTANTS.entrySet()) {
             Map<String, String> mutant = buildStaked(compiler, kept, contracts, m.getValue()[0], m.getValue()[1]);
-            var killing = new ArrayList<String>();
-            var programs = new java.util.HashMap<String, Program>();
-            synchronized (STAKED) {
-                for (var e : STAKED) {
-                    String cbor = mutant.get(e.contract());
-                    if (cbor.equals(baseline.get(e.contract()))) continue;   // this contract's script is unchanged by the mutant
-                    Program prog = programs.computeIfAbsent(e.contract() + "|" + (e.params() == null ? "" : e.params().toString()),
-                            k -> evaluationOnly(null, e.params(), cbor).program());
-                    EvalResult r = ValidatorTest.evaluate(prog, e.context());
-                    if (r.isSuccess() != e.accepted()) {
-                        killing.add(e.contract() + " " + e.key() + ": by a verdict (mutant " + (r.isSuccess() ? "accepts" : "refuses") + ")");
-                    } else if (!r.isSuccess() && !traces(r).equals(e.traces())) {
-                        killing.add(e.contract() + " " + e.key() + ": by a trace (mutant " + traces(r) + ", recorded " + e.traces() + ")");
-                    }
-                }
-            }
-            kills.put(m.getKey(), killing);
+            var programs = programs(mutant);
+            kills.put(m.getKey(), killsOf(evals, e -> mutant.get(e.contract()).equals(baseline.get(e.contract())) ? null
+                    : Outcome.of(ValidatorTest.evaluate(programs.apply(e), e.context())), untranslated));
         }
-        return kills;
+        int edits = (int) evals.stream().filter(e -> e.key().contains(" / ")).count();
+        int excluded = (int) evals.stream().filter(e -> untranslated.contains(e.at())).count();
+        return new PinnedKills(kills, evals.size(), edits, excluded);
+    }
+
+    /** Per evaluation, {@code scripts}' program for its contract with its params applied (cached). */
+    private static java.util.function.Function<StakedEvaluation, Program> programs(Map<String, String> scripts) {
+        var cache = new ConcurrentHashMap<String, Program>();
+        return e -> cache.computeIfAbsent(e.contract() + "|" + (e.params() == null ? "" : e.params().toString()),
+                k -> evaluationOnly(null, e.params(), scripts.get(e.contract())).program());
     }
 
     /**

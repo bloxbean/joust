@@ -736,7 +736,7 @@ final class FourWay {
         int attacks = 0;
         for (var a : org.julclang.state.testkit.Attacks.applicable(harness, accepted)) {
             if (retire && a.name().equals("one lovelace added to the state output")) continue;
-            var v = harness.evaluate(a.mutate().apply(accepted));
+            var v = AikenLeg.within("attack " + a.name(), () -> harness.evaluate(a.mutate().apply(accepted)));
             assertFalse(v.accepted(), name + "." + method + ": attack '" + a.name() + "' accepted\n" + v);
             attacks++;
         }
@@ -851,7 +851,8 @@ final class FourWay {
      * approves). Then evaluated.
      */
     StateHarness.Verdict evaluate(String method, org.julclang.state.testkit.TxModel tx) {
-        return harness.evaluate(signedAndApproved(method, tx));
+        // #253 C138: the call's name is the evaluation's scenario in the Aiken legs' vector ids.
+        return AikenLeg.within(name + "." + method, () -> harness.evaluate(signedAndApproved(method, tx)));
     }
 
     /** {@code tx} with {@link #evaluate(String, org.julclang.state.testkit.TxModel)}'s signers and approvers. */
@@ -2986,7 +2987,7 @@ final class FourWay {
             tx.signers.add(ti.caller().bytes());
         }
         if (txTweak != null) txTweak.accept(tx);
-        return harness.evaluate(tx);
+        return AikenLeg.within(name + "." + method, () -> harness.evaluate(tx));   // #253 C138: the scenario
     }
 
     /**
