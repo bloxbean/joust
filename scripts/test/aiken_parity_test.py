@@ -14,10 +14,11 @@ spec = importlib.util.spec_from_file_location('check_aiken_parity', ROOT / '.git
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 
-LEGS = '  total       4644, mismatches 0; 12 transactions built out of ledger order were evaluated in ledger order\n' \
+LEGS = '  total       4644, mismatches 0; 12 contexts out of ledger order were evaluated as given\n' \
        '  Counter2      120  (60 accepted, 60 refused, 60 trace classes compared)\n'
 MUTANTS = '[aiken mutants] 300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile, 0 broken runs\n' \
-          '[aiken mutants] untranslated: 0 contexts skipped in mutant runs (retarget refuses them)\n' \
+          '[aiken mutants] baseline untranslated: 0 contexts skipped in the unmutated run (retarget refuses them)\n' \
+          '[aiken mutants] untranslated: 0 contexts skipped in the baseline and mutant runs (retarget refuses them)\n' \
           '[aiken mutants] D10: 200 killed by a verdict, 60 by a trace class alone (I8), 4 by a support-library unit test alone (F21 boundary); 3 group mutants, 3 killed by a verdict\n'
 LISTS = ('inputs', 'reference inputs', 'outputs', 'signatories', 'mint', 'withdrawals', 'certificates', 'redeemers', 'votes',
          'proposal procedures', 'datums')
@@ -184,9 +185,13 @@ class ParityTest(unittest.TestCase):
             self.assertTrue(any('not on the expected list' in p for p in self.run_with(out=LEGS.replace(UNTRANSLATED, one) + MUTANTS + SITES, traced=traced)))
             self.assertTrue(any('untranslated line is missing' in p for p in self.run_with(out=LEGS.replace(UNTRANSLATED, '') + MUTANTS + SITES, traced=traced)))
         self.assertTrue(self.run_with(out=LEGS.replace(UNTRANSLATED, UNTRANSLATED.replace('0 contexts', '1 contexts')) + MUTANTS + SITES))
-        mut = MUTANTS.replace('0 contexts skipped in mutant', '1 contexts skipped in mutant') + '[aiken mutants]   untranslated' + SKIP
+        mut = MUTANTS.replace('0 contexts skipped in the baseline and mutant', '1 contexts skipped in the baseline and mutant') + '[aiken mutants]   untranslated' + SKIP
         self.assertTrue(any('mutants' in p for p in self.run_with(out=LEGS + mut + SITES)))
         self.assertEqual([], self.run_with(out=LEGS + MUTANTS + SITES, mutants=True))
+        # #234 r12 C191: the mutation baseline's own skips: the line is required, and a skip there fails the run.
+        base = '[aiken mutants] baseline untranslated: 0 contexts'
+        self.assertTrue(any("baseline's untranslated line is missing" in p for p in self.run_with(out=LEGS + MUTANTS.replace(base, '[aiken mutants] (none)') + SITES)))
+        self.assertTrue(any('unmutated baseline' in p for p in self.run_with(out=LEGS + MUTANTS.replace(base, base.replace(': 0', ': 1')) + SITES)))
 
     def test_rule9_needsItsLine_andNoProblem(self):
         self.assertTrue(any('rule 9' in p for p in self.run_with(out=LEGS.replace(RULE9, '') + MUTANTS)))
@@ -210,8 +215,8 @@ class MilestoneExitTest(unittest.TestCase):
 
 class LegTest(unittest.TestCase):
     OUT = '[aiken leg] 25 four-way tests passed, 0 failed, 0 aborted, 0 skipped\n' + ''.join(
-        f'[aiken leg]   {c}: 50 contexts, each on both validators (20 accepted, 30 refused; 0 built out of ledger order, evaluated'
-        f' ordered), mismatches 0\n' for c in sorted(check.LEG_CONTRACTS)) + raw('leg') \
+        f'[aiken leg]   {c}: 50 contexts, each on both validators (20 accepted, 30 refused; 0 out of ledger order, evaluated'
+        f' as given), mismatches 0\n' for c in sorted(check.LEG_CONTRACTS)) + raw('leg') \
         + '[aiken leg] untranslated: 0 contexts skipped (retarget refuses them)\n'
 
     def leg(self, out=OUT, parity={}, spread=True, spread_kw=None, pairing=True, pairing_kw=None, **kw):

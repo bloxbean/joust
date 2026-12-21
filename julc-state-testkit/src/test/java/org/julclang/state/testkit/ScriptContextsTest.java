@@ -88,7 +88,7 @@ class ScriptContextsTest {
         // A certifying script info, and a certificate in the TxInfo, naming the script.
         PlutusData base = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(userData).buildPlutusData();
         var sc = (PlutusData.ConstrData) base;
-        PlutusData cert = PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(A)));
+        PlutusData cert = PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.constr(1));   // RegStaking(Script A, None)
         PlutusData certifying = new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1),
                 PlutusData.constr(3, PlutusData.integer(0), cert)));
         assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(certifying, A, B));
@@ -98,7 +98,7 @@ class ScriptContextsTest {
         PlutusData withCert = new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
         assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withCert, A, B));
         // A certificate of another script is carried unchanged.
-        f.set(5, new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(OTHER))))));
+        f.set(5, new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(OTHER)), PlutusData.constr(1)))));
         PlutusData otherCert = new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
         assertEquals(1, count(ScriptContexts.retarget(otherCert, A, B), OTHER));
     }
@@ -207,65 +207,52 @@ class ScriptContextsTest {
     }
 
     /**
-     * #253 C132: a credential is rewritten at its field 0 only, every other field kept (never rebuilt from field 0), and the
-     * script's hash left at a position not retargeted (a credential of another constructor, a trailing field, a staking
-     * pointer, a withdrawal or rewarding credential of an unknown kind) refuses; the opaque datum and redeemer keep their bytes.
+     * #253 C132, as #234 r12 settles it: a credential is rewritten at its field 0 only, under its constructor; a credential,
+     * staking part, withdrawal or rewarding purpose of another arity or constructor is malformed, refused (a trailing field
+     * is no longer kept: V3 has none), and the script's hash at a position not renamed (a staking pointer) refuses; the
+     * opaque datum and redeemer keep their bytes.
      */
     @Test
-    void retarget_malformedCredentials_keepTheirFields_orRefuse() {
+    void retarget_credentialsOfAnotherShape_areRefused_theOpaqueDataKept() {
         PlutusData opaque = PlutusData.constr(0, PlutusData.bytes(A), PlutusData.constr(2, PlutusData.bytes(A)));
         PlutusData none = PlutusData.constr(1);
         java.util.function.BiFunction<PlutusData, PlutusData, PlutusData> output = (cred, stake) -> PlutusData.constr(0,
                 PlutusData.constr(0, cred, stake), new PlutusData.MapData(List.of()), PlutusData.constr(2, opaque), none);
         java.util.function.Function<PlutusData, PlutusData> withOutput = o -> withRedeemer(withInfoField(2, new PlutusData.ListData(List.of(o))), opaque);
         PlutusData scriptA = PlutusData.constr(1, PlutusData.bytes(A));
-        // Payment credentials: another constructor naming the script refuses; a trailing field is kept, not dropped.
-        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withOutput.apply(output.apply(PlutusData.constr(2, PlutusData.bytes(A)), none)), A, B));
-        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withOutput.apply(output.apply(
-                PlutusData.constr(1, PlutusData.integer(1), PlutusData.bytes(A)), none)), A, B), "the hash past field 0 refuses");
-        PlutusData trailing = PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(7));
-        PlutusData kept = ScriptContexts.retarget(withOutput.apply(output.apply(trailing, none)), A, B);
-        assertEquals(info(withOutput.apply(output.apply(PlutusData.constr(1, PlutusData.bytes(B), PlutusData.integer(7)), none))),
-                info(kept), "the trailing field is kept");
-        assertEquals(2 * count(opaque, A), count(kept, A), "the output's datum and the redeemer keep the script's bytes");
-        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withOutput.apply(output.apply(
-                PlutusData.constr(1, PlutusData.bytes(A), PlutusData.bytes(A)), none)), A, B), "the hash in a trailing field refuses");
-        // Staking credentials: a StakingHash keeps its trailing field; a pointer, or another constructor, naming the script refuses.
-        PlutusData keyed = PlutusData.constr(0, PlutusData.bytes(OTHER));
-        PlutusData stakedKept = ScriptContexts.retarget(withOutput.apply(output.apply(keyed,
-                PlutusData.constr(0, PlutusData.constr(0, scriptA, PlutusData.integer(9))))), A, B);
-        assertEquals(info(withOutput.apply(output.apply(keyed, PlutusData.constr(0, PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(B)),
-                PlutusData.integer(9)))))), info(stakedKept));
-        for (PlutusData stake : List.of(PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(0), PlutusData.integer(0)),
-                PlutusData.constr(2, scriptA), PlutusData.constr(0, PlutusData.constr(2, PlutusData.bytes(A))))) {
-            assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withOutput.apply(output.apply(keyed,
-                    PlutusData.constr(0, stake))), A, B), stake.toString());
+        PlutusData moved = ScriptContexts.retarget(withOutput.apply(output.apply(scriptA, none)), A, B);
+        assertEquals(info(withOutput.apply(output.apply(PlutusData.constr(1, PlutusData.bytes(B)), none))), info(moved));
+        assertEquals(2 * count(opaque, A), count(moved, A), "the output's datum and the redeemer keep the script's bytes");
+        for (PlutusData cred : List.of(PlutusData.constr(2, PlutusData.bytes(A)), PlutusData.constr(1, PlutusData.integer(1), PlutusData.bytes(A)),
+                PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(7)), PlutusData.constr(1, PlutusData.bytes(A), PlutusData.bytes(A)))) {
+            var e = assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withOutput.apply(output.apply(cred, none)), A, B), cred.toString());
+            assertTrue(e.getMessage().startsWith("not retargeted: malformed"), e.getMessage());
         }
-        // Withdrawals: a credential of another constructor, or with the hash in a trailing field, refuses; a trailing field is kept.
-        for (PlutusData k : List.of(PlutusData.constr(2, PlutusData.bytes(A)), PlutusData.constr(1, PlutusData.bytes(OTHER), PlutusData.bytes(A)))) {
+        PlutusData keyed = PlutusData.constr(0, PlutusData.bytes(OTHER));
+        assertEquals(count(opaque, A), count(info(ScriptContexts.retarget(withOutput.apply(output.apply(keyed, PlutusData.constr(0, PlutusData.constr(0, scriptA)))), A, B)), A),
+                "the staking hash renamed; A only in the output's datum");
+        for (PlutusData stake : List.of(PlutusData.constr(0, scriptA, PlutusData.integer(9)), PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(0), PlutusData.integer(0)),
+                PlutusData.constr(2, scriptA), PlutusData.constr(0, PlutusData.constr(2, PlutusData.bytes(A))))) {
+            assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withOutput.apply(output.apply(keyed, PlutusData.constr(0, stake))), A, B), stake.toString());
+        }
+        for (PlutusData k : List.of(PlutusData.constr(2, PlutusData.bytes(A)), PlutusData.constr(1, PlutusData.bytes(OTHER), PlutusData.bytes(A)),
+                PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(3)))) {
             PlutusData w = withRedeemer(withInfoField(6, new PlutusData.MapData(List.of(new PlutusData.Pair(k, PlutusData.integer(0))))), opaque);
             assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(w, A, B), k.toString());
         }
-        PlutusData wKept = ScriptContexts.retarget(withInfoField(6, new PlutusData.MapData(List.of(new PlutusData.Pair(
-                PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(3)), PlutusData.integer(0))))), A, B);
-        assertEquals(new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(B), PlutusData.integer(3)),
-                PlutusData.integer(0)))), ((PlutusData.ConstrData) ((PlutusData.ConstrData) wKept).fields().get(0)).fields().get(6));
-        // Rewarding: as the script info and as a redeemer key, a credential of another kind refuses; a trailing field is kept.
-        PlutusData base = withRedeemer(withInfoField(6, new PlutusData.MapData(List.of())), opaque);
-        var sc = (PlutusData.ConstrData) base;
+        var sc = (PlutusData.ConstrData) withRedeemer(withInfoField(6, new PlutusData.MapData(List.of())), opaque);
         for (PlutusData purpose : List.of(PlutusData.constr(2, PlutusData.constr(2, PlutusData.bytes(A))),
-                PlutusData.constr(2, PlutusData.constr(0, PlutusData.bytes(OTHER)), PlutusData.bytes(A)))) {
+                PlutusData.constr(2, PlutusData.constr(0, PlutusData.bytes(OTHER)), PlutusData.bytes(A)),
+                PlutusData.constr(2, PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(5)), PlutusData.integer(6)))) {
             PlutusData rewarding = new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1), purpose));
             assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(rewarding, A, B), "script info " + purpose);
             PlutusData keyedRedeemer = withInfoField(9, new PlutusData.MapData(List.of(new PlutusData.Pair(purpose, opaque))));
             assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(keyedRedeemer, A, B), "redeemer key " + purpose);
         }
-        PlutusData rewardingKept = new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1),
-                PlutusData.constr(2, PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(5)), PlutusData.integer(6))));
-        PlutusData moved = ScriptContexts.retarget(rewardingKept, A, B);
-        assertEquals(PlutusData.constr(2, PlutusData.constr(1, PlutusData.bytes(B), PlutusData.integer(5)), PlutusData.integer(6)),
-                ((PlutusData.ConstrData) moved).fields().get(2), "a purpose's and its credential's trailing fields are kept");
-        assertEquals(opaque, ((PlutusData.ConstrData) moved).fields().get(1), "the redeemer keeps its bytes");
+        PlutusData rewardingA = new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1), PlutusData.constr(2, scriptA)));
+        var r = (PlutusData.ConstrData) ScriptContexts.retarget(rewardingA, A, B);
+        assertEquals(PlutusData.constr(2, PlutusData.constr(1, PlutusData.bytes(B))), r.fields().get(2));
+        assertEquals(opaque, r.fields().get(1), "the redeemer keeps its bytes");
     }
 
     /** {@code context}'s TxInfo. */
@@ -379,5 +366,305 @@ class ScriptContextsTest {
         PlutusData ordered = ScriptContexts.ledgerOrdered(ctx);
         assertEquals(ordered, ScriptContexts.ledgerOrdered(ordered), "idempotent");
         assertEquals(count(ctx, A), count(ordered, A));
+    }
+
+    // ------------------------------------------------------------------ #234 r12: the whole PlutusV3 structure
+
+    static PlutusData c(int tag, PlutusData... fields) { return PlutusData.constr(tag, fields); }
+    static PlutusData b(byte[] x) { return PlutusData.bytes(x); }
+    static PlutusData i(long n) { return PlutusData.integer(n); }
+    static PlutusData list(PlutusData... xs) { return new PlutusData.ListData(List.of(xs)); }
+    static PlutusData map(PlutusData... kv) {
+        var entries = new java.util.ArrayList<PlutusData.Pair>();
+        for (int k = 0; k < kv.length; k += 2) entries.add(new PlutusData.Pair(kv[k], kv[k + 1]));
+        return new PlutusData.MapData(entries);
+    }
+
+    /** An opaque payload (user data holding the script's bytes): never validated, never renamed, never residual-checked. */
+    static final PlutusData OPQ = c(7, b(A), i(-1), list(b(A)));
+    /** A ParameterChange's changed parameters (BuiltinData, of any shape; residual-checked as part of a proposal). */
+    static final PlutusData ANY = map(i(0), i(1));
+    static final byte[] K = StateHarness.fill(28, 0x11), P = StateHarness.fill(28, 0x22), H32 = StateHarness.fill(32, 0x33), ID = StateHarness.fill(32, 0x44);
+
+    static PlutusData cred(byte[] x) { return c(0, b(x)); }
+    static PlutusData script(byte[] x) { return c(1, b(x)); }
+    static PlutusData some(PlutusData x) { return c(0, x); }
+    static final PlutusData NONE = c(1);
+
+    static PlutusData ref(int n) { return c(0, b(StateHarness.fill(32, n)), i(n)); }
+    static PlutusData gaid() { return c(0, b(ID), i(1)); }
+
+    /** Every certificate constructor (V3 TxCert 0-10), with every Delegatee and DRep constructor. */
+    static List<PlutusData> certs() {
+        return List.of(c(0, cred(K), NONE), c(1, script(OTHER), some(i(2_000_000))), c(2, cred(K), c(0, b(P))),
+                c(2, cred(K), c(2, b(P), c(2))), c(3, cred(K), c(1, c(0, cred(K))), i(2_000_000)), c(3, cred(K), c(1, c(1)), i(1)),
+                c(4, cred(K), i(500)), c(5, cred(K)), c(6, cred(K), i(500)), c(7, b(P), b(H32)), c(8, b(P), i(300)),
+                c(9, cred(K), script(OTHER)), c(10, cred(K)));
+    }
+
+    /** Every governance action constructor (V3 GovernanceAction 0-6), each in a proposal procedure. */
+    static List<PlutusData> proposals() {
+        return java.util.stream.Stream.of(c(0, some(gaid()), ANY, some(b(OTHER))), c(1, NONE, c(0, i(10), i(0))),
+                c(2, map(script(OTHER), i(5)), NONE), c(3, some(gaid())), c(4, NONE, list(cred(K)), map(script(OTHER), i(9)), c(0, i(2), i(3))),
+                c(5, some(gaid()), c(0, some(b(OTHER)))), c(6)).map(a -> c(0, i(100_000), cred(K), a)).toList();
+    }
+
+    /**
+     * A context with every PlutusV3 constructor outside the script info: the script's hash A at each position renamed (a
+     * script credential and a staking hash, a key credential, value policies, the mint, a reference script, a withdrawal,
+     * the minting and rewarding redeemer keys), and A only there and in the opaque positions.
+     */
+    static PlutusData kitchenSink(PlutusData scriptInfo) {
+        PlutusData value = map(b(new byte[0]), map(b(new byte[0]), i(2_000_000)), b(OTHER), map(b(new byte[]{2}), i(3)), b(A), map(b(new byte[]{1}), i(1)));
+        PlutusData out1 = c(0, c(0, script(A), some(c(0, script(A)))), value, c(0), some(b(A)));
+        PlutusData out2 = c(0, c(0, cred(A), some(c(1, i(1), i(2), i(3)))), value, c(1, b(H32)), NONE);
+        PlutusData out3 = c(0, c(0, script(OTHER), NONE), map(b(new byte[0]), map(b(new byte[0]), i(5))), c(2, OPQ), NONE);
+        PlutusData range = c(0, c(0, c(1, i(1_000)), c(1)), c(0, c(2), c(0)));
+        PlutusData votes = map(c(0, script(OTHER)), map(gaid(), c(0)), c(1, cred(K)), map(gaid(), c(1)), c(2, b(P)), map(gaid(), c(2)));
+        PlutusData redeemers = map(c(0, b(A)), OPQ, c(1, ref(1)), OPQ, c(2, script(A)), OPQ, c(3, i(0), certs().get(7)), OPQ,
+                c(4, c(0, script(OTHER))), OPQ, c(5, i(0), proposals().get(6)), OPQ);
+        PlutusData info = c(0, list(c(0, ref(1), out1), c(0, ref(2), out3)), list(c(0, ref(3), out2)), list(out1, out2, out3), i(200_000),
+                map(b(A), map(b(new byte[]{1}), i(1))), new PlutusData.ListData(certs()), map(script(A), i(0), cred(K), i(5)), range,
+                list(b(K)), redeemers, map(b(H32), OPQ), b(ID), votes, new PlutusData.ListData(proposals()), some(i(100)), NONE);
+        return c(0, info, OPQ, scriptInfo);
+    }
+
+    /** Every script info constructor (V3 ScriptInfo 0-5), the spending one with and without its datum. */
+    static List<PlutusData> scriptInfos() {
+        return List.of(c(0, b(A)), c(1, ref(1), some(OPQ)), c(1, ref(1), NONE), c(2, script(A)), c(3, i(0), certs().get(0)),
+                c(4, c(1, cred(K))), c(5, i(0), proposals().get(0)));
+    }
+
+    /** A path step: a constructor's field, a list's item, or a map entry's key (true) or value (false). */
+    record Step(char kind, int index, boolean key) {}
+
+    static PlutusData get(PlutusData d, List<Step> path) {
+        for (Step s : path) {
+            d = switch (s.kind()) {
+                case 'f' -> ((PlutusData.ConstrData) d).fields().get(s.index());
+                case 'i' -> ((PlutusData.ListData) d).items().get(s.index());
+                default -> s.key() ? ((PlutusData.MapData) d).entries().get(s.index()).key() : ((PlutusData.MapData) d).entries().get(s.index()).value();
+            };
+        }
+        return d;
+    }
+
+    static PlutusData set(PlutusData d, List<Step> path, PlutusData x) {
+        if (path.isEmpty()) return x;
+        Step s = path.get(0);
+        var rest = path.subList(1, path.size());
+        return switch (s.kind()) {
+            case 'f' -> {
+                var c = (PlutusData.ConstrData) d;
+                var fs = new java.util.ArrayList<>(c.fields());
+                fs.set(s.index(), set(fs.get(s.index()), rest, x));
+                yield new PlutusData.ConstrData(c.tag(), fs);
+            }
+            case 'i' -> {
+                var items = new java.util.ArrayList<>(((PlutusData.ListData) d).items());
+                items.set(s.index(), set(items.get(s.index()), rest, x));
+                yield new PlutusData.ListData(items);
+            }
+            default -> {
+                var entries = new java.util.ArrayList<>(((PlutusData.MapData) d).entries());
+                var e = entries.get(s.index());
+                entries.set(s.index(), s.key() ? new PlutusData.Pair(set(e.key(), rest, x), e.value()) : new PlutusData.Pair(e.key(), set(e.value(), rest, x)));
+                yield new PlutusData.MapData(entries);
+            }
+        };
+    }
+
+    /** Every position of {@code d} outside the opaque payloads and the changed parameters, with its path. */
+    static void positions(PlutusData d, List<Step> path, List<List<Step>> out) {
+        if (d.equals(OPQ) || d.equals(ANY)) return;
+        out.add(path);
+        switch (d) {
+            case PlutusData.ConstrData c -> { for (int k = 0; k < c.fields().size(); k++) positions(c.fields().get(k), append(path, new Step('f', k, false)), out); }
+            case PlutusData.ListData l -> { for (int k = 0; k < l.items().size(); k++) positions(l.items().get(k), append(path, new Step('i', k, false)), out); }
+            case PlutusData.MapData m -> {
+                for (int k = 0; k < m.entries().size(); k++) {
+                    positions(m.entries().get(k).key(), append(path, new Step('m', k, true)), out);
+                    positions(m.entries().get(k).value(), append(path, new Step('m', k, false)), out);
+                }
+            }
+            default -> { }
+        }
+    }
+
+    static List<Step> append(List<Step> path, Step s) {
+        var p = new java.util.ArrayList<>(path);
+        p.add(s);
+        return List.copyOf(p);
+    }
+
+    /** A datum of another kind than {@code d}. */
+    static PlutusData otherKind(PlutusData d) {
+        return d instanceof PlutusData.IntData ? b(new byte[]{1}) : i(1);
+    }
+
+    static void refused(PlutusData ctx, String what) {
+        var e = assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(ctx, A, B), what);
+        assertTrue(e.getMessage().startsWith("not retargeted: "), what + ": " + e.getMessage());
+    }
+
+    /** The kitchen sink with each script info is accepted, renamed everywhere A is typed, and keeps A in the opaque data. */
+    @Test
+    void validate_everyV3Constructor_isAccepted_andRenamedAtItsTypedPositions() {
+        for (PlutusData si : scriptInfos()) {
+            PlutusData ctx = kitchenSink(si);
+            PlutusData moved = ScriptContexts.retarget(ctx, A, B);
+            assertNull(ScriptContexts.where(ScriptContexts.opaqueOut(moved), A, ""), "renamed at every typed position: " + si);
+            assertEquals(count(ScriptContexts.opaqueOut(ctx), A), count(ScriptContexts.opaqueOut(moved), B), si.toString());
+            assertEquals(count(ctx, A) - count(ScriptContexts.opaqueOut(ctx), A), count(moved, A), "the opaque payloads keep A: " + si);
+            assertEquals(ctx, ScriptContexts.retarget(moved, B, A), "and back: " + si);
+        }
+    }
+
+    /**
+     * #234 r12 (C182, C183, C188-C190), table-driven over every constructor, list and map of the kitchen sink (each script
+     * info): a field appended (an integer, or the script's hash), a field dropped, a field of another kind, an unknown tag,
+     * a list item or a map key (or a non-opaque map value) of another kind; each is refused.
+     */
+    @Test
+    void validate_everyConstructor_refusesAWrongArityAWrongFieldTypeAndAStrayHash() {
+        int cases = 0;
+        var kinds = new java.util.TreeSet<String>();
+        for (PlutusData si : scriptInfos()) {
+            PlutusData ctx = kitchenSink(si);
+            var all = new java.util.ArrayList<List<Step>>();
+            positions(ctx, List.of(), all);
+            for (List<Step> path : all) {
+                PlutusData node = get(ctx, path);
+                switch (node) {
+                    case PlutusData.ConstrData con -> {
+                        kinds.add(path.size() + ":" + con.tag() + "/" + con.fields().size());
+                        var fs = con.fields();
+                        for (PlutusData extra : List.of(i(0), b(A))) {
+                            var more = new java.util.ArrayList<>(fs);
+                            more.add(extra);
+                            refused(set(ctx, path, new PlutusData.ConstrData(con.tag(), more)), "a field appended at " + path);
+                            cases++;
+                        }
+                        if (!fs.isEmpty()) {
+                            refused(set(ctx, path, new PlutusData.ConstrData(con.tag(), fs.subList(0, fs.size() - 1))), "a field dropped at " + path);
+                            cases++;
+                        }
+                        for (int k = 0; k < fs.size(); k++) {
+                            if (fs.get(k).equals(OPQ) || fs.get(k).equals(ANY)) continue;
+                            var other = new java.util.ArrayList<>(fs);
+                            other.set(k, otherKind(fs.get(k)));
+                            refused(set(ctx, path, new PlutusData.ConstrData(con.tag(), other)), "field " + k + " of another kind at " + path);
+                            cases++;
+                        }
+                        refused(set(ctx, path, new PlutusData.ConstrData(99, fs)), "an unknown tag at " + path);
+                        cases++;
+                    }
+                    case PlutusData.ListData l when !l.items().isEmpty() -> {
+                        var items = new java.util.ArrayList<>(l.items());
+                        items.add(otherKind(items.get(0)));
+                        refused(set(ctx, path, new PlutusData.ListData(items)), "a list item of another kind at " + path);
+                        cases++;
+                    }
+                    case PlutusData.MapData m when !m.entries().isEmpty() -> {
+                        var first = m.entries().get(0);
+                        var keyed = new java.util.ArrayList<>(m.entries());
+                        keyed.add(new PlutusData.Pair(otherKind(first.key()), first.value()));
+                        refused(set(ctx, path, new PlutusData.MapData(keyed)), "a map key of another kind at " + path);
+                        cases++;
+                        if (!first.value().equals(OPQ)) {
+                            var valued = new java.util.ArrayList<>(m.entries());
+                            valued.set(0, new PlutusData.Pair(first.key(), otherKind(first.value())));
+                            refused(set(ctx, path, new PlutusData.MapData(valued)), "a map value of another kind at " + path);
+                            cases++;
+                        }
+                    }
+                    default -> { }
+                }
+            }
+        }
+        System.out.println("[ScriptContexts] " + cases + " malformed contexts refused, over " + kinds.size() + " constructor positions");
+        assertTrue(cases > 2_000, "the table covers every constructor: " + cases);
+    }
+
+    /**
+     * #234 r12: the script's hash at any byte string outside the opaque payloads either is renamed (a typed position) or
+     * refuses the context; no retargeted context names it outside the opaque payloads. The positions not renamed refuse.
+     */
+    @Test
+    void retarget_theScriptsHashAtAnyPosition_isRenamedOrRefused_neverLeftOver() {
+        int renamed = 0, refusedN = 0;
+        for (PlutusData si : scriptInfos()) {
+            PlutusData ctx = kitchenSink(si);
+            var all = new java.util.ArrayList<List<Step>>();
+            positions(ctx, List.of(), all);
+            for (List<Step> path : all) {
+                if (!(get(ctx, path) instanceof PlutusData.BytesData leaf) || Arrays.equals(leaf.value(), A)) continue;
+                PlutusData withA = set(ctx, path, b(A));
+                PlutusData moved;
+                try {
+                    moved = ScriptContexts.retarget(withA, A, B);
+                } catch (IllegalArgumentException e) {
+                    assertTrue(e.getMessage().startsWith("not retargeted: "), e.getMessage());
+                    refusedN++;
+                    continue;
+                }
+                assertNull(ScriptContexts.where(ScriptContexts.opaqueOut(moved), A, ""), "A left over at " + path);
+                renamed++;
+            }
+        }
+        System.out.println("[ScriptContexts] the script's hash put at each byte string: " + renamed + " renamed, " + refusedN + " refused");
+        assertTrue(renamed > 0 && refusedN > 0);
+        // A signatory, a staking pointer's place, a token name, a datum hash, the transaction id, a certificate, a vote and a
+        // proposal are not renamed: each refuses.
+        PlutusData base = kitchenSink(scriptInfos().get(0));
+        for (int field : new int[]{5, 8, 10, 11, 12, 13}) {
+            var paths = new java.util.ArrayList<List<Step>>();
+            positions(get(base, List.of(new Step('f', 0, false), new Step('f', field, false))), List.of(), paths);
+            List<Step> leaf = paths.stream().filter(p -> get(get(base, List.of(new Step('f', 0, false), new Step('f', field, false))), p) instanceof PlutusData.BytesData)
+                    .findFirst().orElseThrow();
+            var full = new java.util.ArrayList<>(List.of(new Step('f', 0, false), new Step('f', field, false)));
+            full.addAll(leaf);
+            refused(set(base, full, b(A)), "TxInfo field " + field);
+        }
+        refused(withTokenName(base, A), "a token name");
+        // The changed parameters (BuiltinData) of a proposal are residual-checked too.
+        PlutusData changed = c(0, i(100_000), cred(K), c(0, NONE, map(i(0), b(A)), NONE));
+        refused(set(base, List.of(new Step('f', 0, false), new Step('f', 13, false), new Step('i', 0, false)), changed), "a proposal's changed parameters");
+    }
+
+    static PlutusData withTokenName(PlutusData ctx, byte[] name) {
+        PlutusData mint = map(b(A), map(b(name), i(1)));
+        return set(ctx, List.of(new Step('f', 0, false), new Step('f', 4, false)), mint);
+    }
+
+    /** Codex's r11 cases, each by name (C188-C190): refused, and Some(A) as a spending datum kept. */
+    @Test
+    void retarget_codexR11Cases() {
+        PlutusData base = kitchenSink(c(0, b(A)));
+        var sc = (PlutusData.ConstrData) base;
+        java.util.function.Function<PlutusData, PlutusData> withInfo = si -> new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1), si));
+        // C188: the spending datum's wrapper is checked; only its payload is opaque.
+        for (PlutusData datum : List.of(c(1, b(A)), c(0, i(9), b(A)), c(0))) refused(withInfo.apply(c(1, ref(1), datum)), "Spending datum " + datum);
+        PlutusData kept = withInfo.apply(c(1, ref(1), some(b(A))));
+        assertEquals(c(1, ref(1), some(b(A))), ((PlutusData.ConstrData) ScriptContexts.retarget(kept, A, B)).fields().get(2));
+        // C189: a certifying, voting or proposing purpose without its payload, as a redeemer key and as the script info.
+        for (PlutusData p : List.of(c(3, i(0)), c(4, i(0)), c(5, i(0)))) {
+            refused(withInfo.apply(p), "script info " + p);
+            refused(set(base, List.of(new Step('f', 0, false), new Step('f', 9, false)), map(p, OPQ)), "redeemer key " + p);
+        }
+        // C190: a TxInfo of ten fields, or seventeen with A in the last; an input reference with a trailing A (an input and a
+        // reference input); a withdrawal whose amount is A's bytes.
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        refused(new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, info.fields().subList(0, 10)), sc.fields().get(1), sc.fields().get(2))), "ten fields");
+        var seventeen = new java.util.ArrayList<>(info.fields());
+        seventeen.add(b(A));
+        refused(new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, seventeen), sc.fields().get(1), sc.fields().get(2))), "seventeen fields");
+        for (int field : new int[]{0, 1}) {
+            refused(set(base, List.of(new Step('f', 0, false), new Step('f', field, false), new Step('i', 0, false), new Step('f', 0, false)),
+                    c(0, b(StateHarness.fill(32, 1)), i(1), b(A))), "an input reference with a trailing A (TxInfo field " + field + ")");
+        }
+        refused(set(base, List.of(new Step('f', 0, false), new Step('f', 6, false)), map(script(OTHER), b(A))), "a withdrawal amount of A's bytes");
+        // A tag past an int is refused as malformed, not an ArithmeticException.
+        refused(withInfo.apply(new PlutusData.ConstrData(java.math.BigInteger.ONE.shiftLeft(80), List.of(b(A)))), "a tag past an int");
     }
 }

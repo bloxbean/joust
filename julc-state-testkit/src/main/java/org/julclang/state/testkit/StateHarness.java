@@ -177,11 +177,11 @@ public final class StateHarness<S> {
         var b = ScriptContextTestBuilder.rewarding(ownCredential()).redeemer(rd);
         b.withdrawal(ownCredential(), amount);
         b.redeemerEntry(new org.julclang.ledger.ScriptPurpose.Rewarding(ownCredential()), rd);
-        results.put("WITHDRAW", run("WITHDRAW", fill(b, tx).buildPlutusData()));
+        results.put("WITHDRAW", run("WITHDRAW", built(fill(b, tx))));
         if (tx.outputClaims != null || tx.depositClaims != null) {
             var v = ScriptContextTestBuilder.rewarding(outputVerifierCredential()).redeemer(outputClaimsData(tx));
             v.withdrawal(ownCredential(), amount);
-            results.put("OUTPUT VERIFIER", ValidatorTest.evaluate(outputVerifier, fill(v, tx).buildPlutusData()));
+            results.put("OUTPUT VERIFIER", ValidatorTest.evaluate(outputVerifier, built(fill(v, tx))));
         }
         return new Verdict(results);
     }
@@ -194,7 +194,7 @@ public final class StateHarness<S> {
     public PlutusData certifyContext(TxModel tx, org.julclang.ledger.TxCert cert) {
         var b = ScriptContextTestBuilder.certifying(BigInteger.ZERO, cert).redeemer(PlutusData.integer(0));
         b.certificate(cert);
-        return fill(b, tx).buildPlutusData();
+        return built(fill(b, tx));
     }
 
     /** Evaluates the contract's script on a script context given as data (ADR-0018 M3c: a context no ledger type can build). */
@@ -219,7 +219,7 @@ public final class StateHarness<S> {
     public Verdict evaluateVotes(TxModel tx, org.julclang.ledger.Voter voter,
                                  java.util.Map<org.julclang.ledger.Voter, java.util.Map<org.julclang.ledger.GovernanceActionId, org.julclang.ledger.Vote>> votes) {
         var b = ScriptContextTestBuilder.voting(voter).redeemer(PlutusData.integer(0));
-        PlutusData ctx = fill(b, tx).buildPlutusData();
+        PlutusData ctx = built(fill(b, tx));
         // The builder has no votes: put them in TxInfo field 12 (votes: Map Voter (Map GovernanceActionId Vote)).
         var outer = new ArrayList<PlutusData.Pair>();
         votes.forEach((who, vs) -> {
@@ -242,7 +242,7 @@ public final class StateHarness<S> {
     public Verdict evaluatePropose(TxModel tx, org.julclang.ledger.ProposalProcedure procedure) {
         var b = ScriptContextTestBuilder.proposing(BigInteger.ZERO, procedure).redeemer(PlutusData.integer(0));
         var results = new LinkedHashMap<String, EvalResult>();
-        results.put("PROPOSE", run("PROPOSE", fill(b, tx).buildPlutusData()));
+        results.put("PROPOSE", run("PROPOSE", built(fill(b, tx))));
         return new Verdict(results);
     }
 
@@ -506,19 +506,19 @@ public final class StateHarness<S> {
             }
             PlutusData datum = in.resolved().datum() instanceof OutputDatum.OutputDatumInline d ? d.datum() : null;
             var b = ScriptContextTestBuilder.spending(e.getKey(), datum).redeemer(e.getValue());
-            results.put(Verdict.spendKey(e.getKey()), run(Verdict.spendKey(e.getKey()), fill(b, tx).buildPlutusData()));
+            results.put(Verdict.spendKey(e.getKey()), run(Verdict.spendKey(e.getKey()), built(fill(b, tx))));
         }
         if (tx.mintRedeemer != null) {
             var b = ScriptContextTestBuilder.minting(new PolicyId(policy)).redeemer(tx.mintRedeemer);
-            results.put("MINT", run("MINT", fill(b, tx).buildPlutusData()));
+            results.put("MINT", run("MINT", built(fill(b, tx))));
         }
         if (tx.mapClaims != null) {
             var b = ScriptContextTestBuilder.rewarding(verifierCredential()).redeemer(claimsData(tx));
-            results.put("MAP VERIFIER", ValidatorTest.evaluate(verifier, fill(b, tx).buildPlutusData()));
+            results.put("MAP VERIFIER", ValidatorTest.evaluate(verifier, built(fill(b, tx))));
         }
         if (tx.outputClaims != null || tx.depositClaims != null) {
             var b = ScriptContextTestBuilder.rewarding(outputVerifierCredential()).redeemer(outputClaimsData(tx));
-            results.put("OUTPUT VERIFIER", ValidatorTest.evaluate(outputVerifier, fill(b, tx).buildPlutusData()));
+            results.put("OUTPUT VERIFIER", ValidatorTest.evaluate(outputVerifier, built(fill(b, tx))));
         }
         var verdict = new Verdict(results);
         if (spending != null) {
@@ -565,6 +565,16 @@ public final class StateHarness<S> {
             for (int i = tx.depositClaims.size() - 1; i >= 0; i--) deps = deps.prepend(tx.depositClaims.get(i));
         }
         return data(new org.julclang.state.api.OutputClaims(list, deps));
+    }
+
+    /**
+     * The script context of a transaction the harness builds, as the ledger holds it (#234 r12 C187): every value in ledger
+     * order ({@link ScriptContexts#ledgerOrdered}), applied here, where the transaction is built, so a validator and an
+     * {@link EvaluationObserver} see the same ordinary context. A context a test supplies as data ({@link #evaluateContext},
+     * a malformed vector) is evaluated as given, never repaired.
+     */
+    static PlutusData built(ScriptContextTestBuilder b) {
+        return ScriptContexts.ledgerOrdered(b.buildPlutusData());
     }
 
     private ScriptContextTestBuilder fill(ScriptContextTestBuilder b, TxModel tx) {

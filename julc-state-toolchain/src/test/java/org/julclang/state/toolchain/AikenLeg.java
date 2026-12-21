@@ -579,22 +579,23 @@ final class AikenLeg {
                     // Keyed by the params too (the unmutated build's hash): a test makes instances under other params.
                     : mutant.built().computeIfAbsent(contract + "@" + java.util.HexFormat.of().formatHex(built.policy()),
                             k -> build(f.spec, params, mutant.scripts().get(contract)));
-            // The same transaction for both scripts (#234 review C4, C5): values in ledger order, and only the typed
-            // script-hash positions retargeted ({@link ScriptContexts}), never a redeemer or a datum.
-            // #234 r11 C184 (carried to M2): the structural checks come first, inside the skip-and-report boundary:
-            // ledgerOrdered refuses a malformed value (never repairing it), and only a well-formed value merely out of order is
-            // put in ledger order (the ledger holds no other; such a vector is re-evaluated in order and its difference
-            // reported). A context the retargeting refuses is skipped, never counted, and recorded per occurrence (C185): in a
-            // mutation run in the mutant's own record, which breaks that run.
+            // The same transaction for both scripts (#234 review C4, C5): only the typed script-hash positions retargeted
+            // ({@link ScriptContexts}), never a redeemer or a datum. #234 r12 C187 (carried to M2): the context is retargeted
+            // as it was observed, never repaired: the harness orders an ordinary transaction's values where it builds it
+            // (StateHarness.built); a context a test supplies as data stays as it is, validated whole by retarget, and is
+            // evaluated as given by both validators when retarget keeps it. A context the retargeting refuses is skipped,
+            // never counted, and recorded per occurrence (C185): in a mutation run in the mutant's own record, which breaks
+            // that run.
             long run = RUN.incrementAndGet();
             byte[] as = OWN_AS.get();
-            PlutusData ledgerContext, julcContext, aikenContext;
+            PlutusData julcContext, aikenContext;
+            boolean ordered;
             try {
-                ledgerContext = ScriptContexts.ledgerOrdered(context);
                 // #245 C81: under a counterfactual own hash, both validators see the context retargeted to it.
-                julcContext = as == null ? ledgerContext : ownScript(ScriptContexts.retargetWithRuntime(ledgerContext, julcPolicy, as), julcPolicy, as);
+                julcContext = as == null ? context : ownScript(ScriptContexts.retargetWithRuntime(context, julcPolicy, as), julcPolicy, as);
                 aikenContext = as != null ? julcContext
                         : ownScript(ScriptContexts.retargetWithRuntime(julcContext, julcPolicy, aiken.policy()), julcPolicy, aiken.policy());
+                ordered = ScriptContexts.ledgerOrdered(context).equals(context);
             } catch (IllegalArgumentException | ClassCastException | IndexOutOfBoundsException untranslatable) {
                 String armName;
                 try {
@@ -608,12 +609,11 @@ final class AikenLeg {
                 else LEG_UNTRANSLATED.add(skip);
                 return;
             }
-            boolean ordered = ledgerContext.equals(context);
-            EvalResult j = as == null && ordered ? result : ValidatorTest.evaluate(f.harness.program(), julcContext);
+            EvalResult j = as == null ? result : ValidatorTest.evaluate(f.harness.program(), julcContext);
             if (as != null && OWN_AS_JULC.get() != null && key.startsWith("SPEND")) OWN_AS_JULC.get().add(j.isSuccess());
             EvalResult a = ValidatorTest.evaluate(aiken.program(), aikenContext);
             if (mutant != null) {
-                // A mutation run: the kill is a disagreement on the ledger-ordered context (the JuLC verdict is the baseline's).
+                // A mutation run: the kill is a disagreement on the observed context (the JuLC verdict is the baseline's).
                 int[] e = mutant.evaluated().computeIfAbsent(contract, k -> new int[1]);
                 synchronized (e) {
                     e[0]++;
@@ -671,10 +671,7 @@ final class AikenLeg {
                 }
             }
             String problem = null;
-            if (as == null && !ordered && j.isSuccess() != result.isSuccess()) {
-                problem = contract + " " + key + ": the vector's transaction is not in ledger order, and in ledger order the JuLC validator "
-                        + (j.isSuccess() ? "accepts" : "refuses") + " it";
-            } else if (a.isSuccess() != j.isSuccess()) {
+            if (a.isSuccess() != j.isSuccess()) {
                 problem = contract + " " + key + ": the Aiken validator " + (a.isSuccess() ? "ACCEPTS" : "refuses")
                         + " what the JuLC validator " + (j.isSuccess() ? "accepts" : "refuses") + " (Aiken traces " + a.traces()
                         + ", JuLC traces " + j.traces() + ")";

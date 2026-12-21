@@ -399,7 +399,7 @@ class AikenParityTest {
             total += t[0];
             report.append("  %-9s %6d  (%d accepted, %d refused, %d trace classes compared)%n".formatted(e.getKey(), t[0], t[1], t[2], t[3]));
         }
-        report.append("  total     %6d, mismatches %d; %d transactions built out of ledger order were evaluated in ledger order;"
+        report.append("  total     %6d, mismatches %d; %d contexts out of ledger order were evaluated as given;"
                 .formatted(total, AikenLegs.MISMATCHES.size(), AikenLegs.REORDERED.get())
                 + " %d refusals checked against the JVM's require key".formatted(AikenLegs.EXPECTED_CHECKED.get()));
         // #234 r10, r11 (C180, C185): the contexts the retargeting refuses, skipped, each occurrence listed (never counted as
