@@ -60,16 +60,24 @@ class AikenToolchainParityTest {
 
     @Test
     void theTwoPhasesYieldTheGradleBuildsArtefacts(@TempDir Path work) throws Exception {
-        Path gradle = classes();
+        compare(classes(), SYNCED, 9, "M2c toolchain", work);
+    }
+
+    /**
+     * The comparison, for a module that builds {@code .jsc} contracts with the Aiken backend: {@code gradle} its classes,
+     * {@code synced} its synced {@code .jsc} files (at least {@code least}), {@code label} the report's prefix (M3c:
+     * examples:dsl-aiken-m3 too, {@link AikenToolchainM3ParityTest}).
+     */
+    static void compare(Path gradle, Path synced, int least, String label, Path work) throws Exception {
         var files = new LinkedHashMap<String, String>();
-        try (Stream<Path> s = Files.list(SYNCED)) {
+        try (Stream<Path> s = Files.list(synced)) {
             // Each .jsc file with its committed ABI manifest (review C14 on #242: the JVM build checks them as generateJsc does).
             for (Path p : s.filter(f -> f.toString().endsWith(".jsc") || f.toString().endsWith(".abi.json")).sorted().toList()) {
                 files.put(PKG + p.getFileName(), Files.readString(p));
             }
         }
         long jsc = files.keySet().stream().filter(f -> f.endsWith(".jsc")).count();
-        assertTrue(jsc >= 9, files.keySet().toString());
+        assertTrue(jsc >= least, files.keySet().toString());
 
         // The producer's build (review C6 on #242; #230 round 4, D7): every build record of examples:dsl-aiken names compact,
         // the level of every JOUST build; traced or not is the flag aikenLegTest forwards (-Pjoust.traces), which phase one
@@ -95,7 +103,7 @@ class AikenToolchainParityTest {
         }
 
         // The caller's step, then phase two.
-        AikenToolchain.Attached attached = AikenToolchain.compileAndAttach(built, compiler, work.resolve("aiken"));
+        AikenToolchain.Attached attached = AikenToolchain.compileAndAttach(built, compiler != null ? compiler : compiler(), work.resolve("aiken"));
         assertTrue(attached.result().ok(), attached.result().diagnostics().toString());
 
         var problems = new ArrayList<String>();
@@ -141,10 +149,13 @@ class AikenToolchainParityTest {
             if (!description.equals(c.descriptionJson())) problems.add(fq + ": the description differs");
             if (!r.traceLevel().equals(built.traceLevel().flag())) problems.add(fq + ": the record's trace level " + r.traceLevel());
             problems.addAll(manifestProblems(c));
-            System.out.println("[M2c toolchain] " + c.name() + ": " + c.scriptSizeBytes() + " bytes, " + c.scriptHash());
+            // M3c: one unapplied hash (the hand-off's, the record's, the description's, the pin's).
+            problems.addAll(AikenToolchainCorpusParityTest.oneHash(c, r, attached.sources(), Files.readString(gradle.resolve("META-INF/plutus/"
+                    + c.packageName().replace('.', '/') + "/" + c.validatorName() + ".plutus.json"))));
+            System.out.println("[" + label + "] " + c.name() + ": " + c.scriptSizeBytes() + " bytes, " + c.scriptHash());
         }
         assertEquals(List.of(), problems);
-        System.out.println("[M2c toolchain] " + attached.result().contracts().size() + " contracts (trace level " + levels.first() + "): "
+        System.out.println("[" + label + "] " + attached.result().contracts().size() + " contracts (trace level " + levels.first() + "): "
                 + attached.resources().size() + " hand-off files and build records, and " + attached.sources().size()
                 + " pins, byte-identical to examples:dsl-aiken's");
     }

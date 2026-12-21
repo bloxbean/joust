@@ -223,6 +223,15 @@ jobs:
           ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*FiveWayFuzzTest' --tests '*AikenToolchainCorpusParityTest' --tests '*AikenToolchainPhasesTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
           python3 .github/ci/check-aiken-parity.py --five-way
 
+      # ADR-0026 M3c: the M3 contracts' four-way tests with the Aiken validator as a further leg (verdicts; refusals' keys,
+      # whole trace lists in the traced build; budgets), their size table on both backends, and the toolchain's two phases
+      # against examples:dsl-aiken-m3's Gradle build, untraced and traced, with the compiler required.
+      - name: M3 four-way vectors on the Aiken validators, and the toolchain's M3 parity
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM3Test -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          mkdir -p "$RUNNER_TEMP/aiken-leg-m3" && cp -r julc-state-toolchain/build/test-results/aikenLegM3Test "$RUNNER_TEMP/aiken-leg-m3/untraced"
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM3Test -Pjoust.traces -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
       - name: Upload the test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -234,6 +243,8 @@ jobs:
             ${{ runner.temp }}/dsl-aiken/untraced/*.xml
             examples/dsl-aiken/build/test-results/test/*.xml
             julc-state-toolchain/build/test-results/aikenLegTest/*.xml
+            ${{ runner.temp }}/aiken-leg-m3/untraced/*.xml
+            julc-state-toolchain/build/test-results/aikenLegM3Test/*.xml
             julc-state-toolchain/build/test-results/test/*.xml
             julc-state-toolchain/build/fuzz/*.txt
           if-no-files-found: warn
@@ -1247,10 +1258,10 @@ jobs:
           (cd examples/dapp/frontend && npm ci --ignore-scripts)
           npm install --no-save --no-package-lock --ignore-scripts --prefix js vite-plugin-node-polyfills@0.28.0 @rollup/plugin-inject@5.0.5
 
-      # examples:dsl-aiken deploys its Aiken validators (ADR-0026 D10): its shard installs the pinned compiler and
-      # requires it (#234 review D3).
+      # examples:dsl-aiken and examples:dsl-aiken-m3 (ADR-0026 M3c) deploy their Aiken validators (ADR-0026 D10): their
+      # shard installs the pinned compiler and requires it (#234 review D3).
       - name: Install Aiken v1.1.23
-        if: contains(matrix.shard.tasks, ':examples:dsl-aiken:test')
+        if: contains(matrix.shard.tasks, ':examples:dsl-aiken')
         run: |
           .github/ci/install-aiken.sh
           echo "AIKEN_ARGS=-Pjoust.aiken.required=true -Pjoust.aiken=$(grep '^AIKEN_BIN=' "$GITHUB_ENV" | tail -1 | cut -d= -f2-)" >> "$GITHUB_ENV"
