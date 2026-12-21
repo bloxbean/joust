@@ -559,7 +559,10 @@ class AikenMutationTest {
             AikenLegs.MUTANT.set(new AikenLegs.Mutant(c, scripts.get(c), sink, allBut));
             Scenarios.Result r;
             try {
-                r = Scenarios.run(List.of(c), false, () -> (int) sink.runs().stream().filter(x -> x.contract().equals(c) && !x.agree()).count());
+                // #234 r16 C202: a scenario's failure is explained only by a verdict assertion naming an evaluation of this
+                // contract whose verdicts differed in this run.
+                r = Scenarios.run(List.of(c), false, id -> id > 0 && sink.runs().stream()
+                        .anyMatch(x -> x.contract().equals(c) && !x.agree() && x.observation() == id));
             } finally {
                 AikenLegs.MUTANT.remove();
             }
