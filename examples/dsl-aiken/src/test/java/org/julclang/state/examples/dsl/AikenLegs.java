@@ -151,8 +151,9 @@ public final class AikenLegs {
             for (Runnable r : pending) {
                 try {
                     r.run();
-                } catch (RuntimeException e) {
-                    observerErrors.add("rule 8's edits: " + e);   // #234 r13 C194: the run is broken, never a kill
+                } catch (Throwable e) {
+                    observerErrors.add("rule 8's edits: " + e);   // #234 r13 C194, r14: the run is broken, never a kill
+                    if (e instanceof VirtualMachineError vm && !(e instanceof StackOverflowError)) throw vm;
                 }
             }
         }
@@ -422,7 +423,7 @@ public final class AikenLegs {
                 boolean ordered;
                 try {
                     julcContext = ScriptContexts.retargetWithRuntime(context, aikenPolicy, julc.policy());
-                    ordered = ScriptContexts.ledgerOrdered(context).equals(context);
+                    ordered = ScriptContexts.valuesInLedgerOrder(context);   // #234 r14: the values only, never the payloads
                 } catch (IllegalArgumentException | ClassCastException | IndexOutOfBoundsException untranslatable) {
                     // #234 r10, r11 (C185): a context retarget refuses (the script's hash at a position it does not rename, a
                     // malformed position, a value out of ledger order naming it) is not guessed: skipped, never counted, and each
@@ -515,19 +516,20 @@ public final class AikenLegs {
                 }
                 if (problem != null) MISMATCHES.add(problem);
                 String first = order != null ? order : verdict != null ? verdict : problem;
-                if (first != null) throw new AssertionError("ADR-0026 verdict equality: " + first);
-            } catch (RuntimeException e) {
-                // #234 r13 C194: a failure while the observer processes an evaluation (retargeting, naming the call, comparing,
-                // recording) is never left to the scenario, where a mutation run would count it as explained after a verdict
-                // difference of the same test: a mutation run records it in its own sink (the run is broken, never a kill); an
-                // unmutated run records it and fails the test.
+                if (first != null) throw new VerdictFailure("ADR-0026 verdict equality: " + first);
+            } catch (VerdictFailure unmutatedDifference) {
+                throw unmutatedDifference;   // an unmutated run's own verdict or trace difference: the test fails with it
+            } catch (Throwable e) {
+                // #234 r13 C194, r14: any failure while the observer processes an evaluation (retargeting, naming the call,
+                // comparing, confirming, recording), an Error included (a StackOverflowError, an AssertionError), is never left
+                // to the scenario, where a mutation run would count it as explained after a verdict difference of the same
+                // test: a mutation run records it in its own sink (the run is broken, never a kill); an unmutated run records
+                // it and fails the test. A VirtualMachineError other than a stack overflow is rethrown once recorded.
                 String x = contract + " " + key + " in " + testSource() + ": " + e;
-                if (sink != null) {
-                    sink.observerErrors().add(x);
-                    return;
-                }
-                OBSERVER_ERRORS.add(x);
-                throw new AssertionError("ADR-0026: the Aiken leg's observer failed: " + x, e);
+                if (sink != null) sink.observerErrors().add(x);
+                else OBSERVER_ERRORS.add(x);
+                if (e instanceof VirtualMachineError vm && !(e instanceof StackOverflowError)) throw vm;
+                if (sink == null) throw new AssertionError("ADR-0026: the Aiken leg's observer failed: " + x, e);
             }
         });
         return h;
@@ -558,6 +560,13 @@ public final class AikenLegs {
      * sink ({@link Sink#observerErrors}). Gated empty by AikenParityTest's summary and by the mutation baseline.
      */
     static final List<String> OBSERVER_ERRORS = java.util.Collections.synchronizedList(new ArrayList<>());
+    /** An unmutated run's verdict or trace difference, thrown by the observer to fail the test (never recorded as its failure). */
+    static final class VerdictFailure extends AssertionError {
+        VerdictFailure(String message) {
+            super(message);
+        }
+    }
+
     /** A regression's injected observer failure (AikenObserverOrderTest); a no-op otherwise. */
     static final ThreadLocal<Runnable> FAULT = ThreadLocal.withInitial(() -> () -> { });
     /** Contexts a test built out of ledger order whose as-built Aiken verdict differs from the ordered one (C11). */

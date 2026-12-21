@@ -70,6 +70,13 @@ final class AikenLeg {
      * against {@link #EXPECTED_UNTRANSLATED} (C180).
      */
     static final org.julclang.state.testkit.Untranslated LEG_UNTRANSLATED = new org.julclang.state.testkit.Untranslated();
+    /**
+     * #242 r10 C167: where this thread's skips go instead of {@link #LEG_UNTRANSLATED} (a five-way plan's run, which gates
+     * its own skips before it ends, so a saved case replayed alone is gated too).
+     */
+    static final ThreadLocal<org.julclang.state.testkit.Untranslated> CAPTURE = new ThreadLocal<>();
+    /** A regression's edit of the observed contexts (FiveWayRegressionTest makes one malformed); none otherwise. */
+    static final ThreadLocal<java.util.function.UnaryOperator<PlutusData>> TAMPER = new ThreadLocal<>();
     /** The untranslated contexts expected ({@link org.julclang.state.testkit.Untranslated.Skip#stable}): none at M1. */
     static final List<String> EXPECTED_UNTRANSLATED = List.of();
     /** The leg's evaluations, numbered (the run identity of a skipped context). */
@@ -170,8 +177,9 @@ final class AikenLeg {
             for (Runnable r : pending) {
                 try {
                     r.run();
-                } catch (RuntimeException e) {
-                    observerErrors.add("rule 8's edits: " + e);   // #234 r13 C194: the run is broken, never a kill
+                } catch (Throwable e) {
+                    observerErrors.add("rule 8's edits: " + e);   // #234 r13 C194, r14: the run is broken, never a kill
+                    if (e instanceof VirtualMachineError vm && !(e instanceof StackOverflowError)) throw vm;
                 }
             }
         }
@@ -588,7 +596,9 @@ final class AikenLeg {
             throw new IllegalStateException(f.name + ": the Aiken and the JuLC script have the same hash: the leg is not the Aiken build");
         }
         if (program == null && f.rawParams == null) SIZES.computeIfAbsent(contract, k -> new long[]{deployed(f.spec.scriptCborHex(), params, f.spec), deployed(built)});
-        f.harness.observer((key, context, result) -> {
+        f.harness.observer((key, observed, result) -> {
+            var tamper = TAMPER.get();   // #242 r10 C167: a regression's edit of the observed context; none otherwise
+            PlutusData context = tamper == null ? observed : tamper.apply(observed);
             try {
                 Set<String> attached = ATTACHED.get();
                 if (attached != null) attached.add(contract);
@@ -613,7 +623,7 @@ final class AikenLeg {
                     julcContext = as == null ? context : ownScript(ScriptContexts.retargetWithRuntime(context, julcPolicy, as), julcPolicy, as);
                     aikenContext = as != null ? julcContext
                             : ownScript(ScriptContexts.retargetWithRuntime(julcContext, julcPolicy, aiken.policy()), julcPolicy, aiken.policy());
-                    ordered = ScriptContexts.ledgerOrdered(context).equals(context);
+                    ordered = ScriptContexts.valuesInLedgerOrder(context);   // #234 r14: the values only, never the payloads
                 } catch (IllegalArgumentException | ClassCastException | IndexOutOfBoundsException untranslatable) {
                     String armName;
                     try {
@@ -623,8 +633,12 @@ final class AikenLeg {
                     }
                     var skip = new org.julclang.state.testkit.Untranslated.Skip(contract, testName(), armName, run,
                             String.valueOf(untranslatable.getMessage()));
-                    if (mutant != null) mutant.untranslated().add(skip);
-                    else LEG_UNTRANSLATED.add(skip);
+                    if (mutant != null) {
+                        mutant.untranslated().add(skip);
+                    } else {
+                        var capture = CAPTURE.get();   // #242 r10 C167: a five-way plan's own record, gated before it ends
+                        (capture != null ? capture : LEG_UNTRANSLATED).add(skip);
+                    }
                     return;
                 }
                 EvalResult j = as == null ? result : ValidatorTest.evaluate(f.harness.program(), julcContext);
@@ -720,13 +734,15 @@ final class AikenLeg {
                     throw new AssertionError("ADR-0026 verdict equality (four-way Aiken leg): " + problem);
                 }
                 if (illTyped && as == null && j.isSuccess()) illTyped(f, contract + " " + key, julcContext, f.harness.program(), aiken, julcPolicy, cborHex);
-            } catch (RuntimeException e) {
-                // #234 r13 C194 (on M2): a failure while the observer processes a mutant's evaluation is recorded in the
-                // mutant's own record (the run is broken, never a kill: AikenLegMutants), never left to the test; an unmutated
-                // run fails its test with it.
+            } catch (Throwable e) {
+                // #234 r13 C194, r14 (on M2): any failure while the observer processes a mutant's evaluation, an Error included
+                // (a StackOverflowError, an AssertionError), is recorded in the mutant's own record (the run is broken, never a
+                // kill: AikenLegMutants), never left to the test; a VirtualMachineError other than a stack overflow is rethrown
+                // once recorded. An unmutated run fails its test with it.
                 Mutant m = MUTANT.get();
                 if (m == null) throw e;
                 m.observerErrors().add(contract + " " + key + " in " + testName() + ": " + e);
+                if (e instanceof VirtualMachineError vm && !(e instanceof StackOverflowError)) throw vm;
             }
         });
     }
