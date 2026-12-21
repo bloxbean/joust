@@ -177,6 +177,11 @@ class AikenEngineTest {
                 (UnaryOperator<AikenEngine.Run>) x -> new AikenEngine.Run(x.where(), x.before(), x.after(),
                         new String(x.blueprint(), StandardCharsets.UTF_8).replace("v1.1.23", "v1.1.22").getBytes(StandardCharsets.UTF_8),
                         x.versionExit(), x.versionOutput(), x.binary(), x.compilerSha256())});
+        // #254 C161: the blueprint's project name (preamble.title, aiken.toml's name) is this project's.
+        cases.add(new Object[]{"a blueprint of another project name", AikenException.BUILD, "names the project other/project",
+                (UnaryOperator<AikenEngine.Run>) x -> new AikenEngine.Run(x.where(), x.before(), x.after(),
+                        new String(x.blueprint(), StandardCharsets.UTF_8).replace("\"title\": \"joust/contracts\"", "\"title\": \"other/project\"")
+                                .getBytes(StandardCharsets.UTF_8), x.versionExit(), x.versionOutput(), x.binary(), x.compilerSha256())});
         for (Object[] c : cases) {
             AikenEngine.PhaseOne one = engine.phaseOne(sources(), Map.of(), Map.of(), Map.of());
             @SuppressWarnings("unchecked")

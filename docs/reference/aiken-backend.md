@@ -53,9 +53,26 @@ description's.
    - on the JVM, `ScriptPairing` (julc-state-runtime): `DescribedContract`, the prepare service's `ServedContract`, the
      dev host's `Contracts`, and the Wasm engine's `EngineSession`;
    - in JavaScript, `checkScriptPairing` (`@julclang/state-client`, `onchain.js`): the playground's snapshot and
-     anchors (`playground/check.js`), `joust dev` (`js/joust/src/pairing.js` `checkOutputs`, before every deploy and
-     on the snapshot it serves), and the Vite plugin's `vite build` (`checkBundle` on the inlined `contracts.json`).
+     anchors (`playground/check.js`), and `joust dev` and the Vite plugin (`js/joust/src/pairing.js` `checkOutputs`).
      Issue #248.
+
+   `checkOutputs` checks one snapshot of the output directory's top-level files. It runs before every deploy and on the
+   snapshot `joust dev` activates and serves, and once per `vite build`. It requires the following (#254 C144, C158–C160,
+   C163):
+   - each contract's `<Name>.json`, `<Name>.plutus`, `<Name>.js` and `<Name>.d.ts` are the bundle's description,
+     script and generated client (the client is regenerated and compared byte for byte);
+   - every validator has its `.plutus`, and there are no orphans;
+   - a program manifest names the entry's script;
+   - `joust.lock.json` names the same contracts, script hashes and build records, and each flat output's bytes;
+   - the active `deployments.<network>.json` was deployed from these scripts. Otherwise the check refuses and says to
+     redeploy; superseded records are kept as history.
+
+   A page reaches the build's outputs only through that snapshot:
+   - `joust dev` serves `/joust/` from the snapshot, plus canonical `generated/` paths with no link in them and other
+     networks' deployment records;
+   - its page route never serves the output directory;
+   - the Vite plugin turns each import of an output into a module from the snapshot;
+   - Vite's `server.fs.deny` covers the output directory.
 6. **The build record.** It names the compiler binary's SHA-256, the stdlib's and the support library's tree hashes,
    the trace level and the script hash. The compiler's SHA-256 is recorded, not pinned: the binary differs per
    platform. The version is pinned.
@@ -80,9 +97,16 @@ The JVM build (`AikenBuild.compile`) and the npm build (`AikenEngine.attach`) ru
 On npm the compiler runs in Node (`aiken.js` `compileProject`), and the engine never runs a process. The run is
 offline: every proxy variable points at a closed port, and `NO_COLOR` is set. It runs in an owner-only directory
 whose sources (`lib/`, `validators/`) are read-only during the compile. The engine checks what the run reports, and each phase-one handle
-is used once (`AikenEngine`; handles are random, and a report that cannot be decoded spends its handle). `joust build`
-owns the compiler's processes: each runs in a process group of its own, and the build's time limit
-(`JOUST_ENGINE_TIMEOUT_S`) kills them along with the engine's worker. `AikenEngineTest` and `aiken-in-node.mjs` (`toolchainAikenWasmTest`) show that each
+is used once (`AikenEngine`). Handles are random. `joust.aikenAttach` takes the report as JSON text and reads and spends the
+handle before it decodes anything else, so a report that cannot be decoded spends its handle (#254 C149, C162).
+
+`joust build` owns the compiler's processes (#254 C154, C155):
+- the engine host leads a process group, and every process a build starts (the version check, the compiler, and
+  anything those start) stays in it;
+- when the build's time limit (`JOUST_ENGINE_TIMEOUT_S`) expires, or `joust` exits or is interrupted, the whole group
+  is killed. Nothing depends on a process being reported first;
+- a failed compile is not run again under a pseudo-terminal. The error shows what the compiler printed, without
+  escapes, and gives the command that shows its full diagnostics in a terminal. `AikenEngineTest` and `aiken-in-node.mjs` (`toolchainAikenWasmTest`) show that each
 tampered report is refused with these codes.
 
 ## Refusals

@@ -24,7 +24,7 @@ async function run({ id, files, options, dir, javaLibraries, packages, aiken }) 
   parentPort.postMessage({ id, started: true });
   try {
     if (aiken) {
-      parentPort.postMessage({ id, result: plain(await aikenBuild({ id, files, options, javaLibraries, packages, aiken })) });
+      parentPort.postMessage({ id, result: plain(await aikenBuild({ files, options, javaLibraries, packages, aiken })) });
       return;
     }
     const engine = await loadToolchain({ dir });
@@ -55,16 +55,16 @@ function bare(d) {
   return { ...d, message: m };
 }
 
-async function aikenBuild({ id, files, options, javaLibraries, packages, aiken }) {
+async function aikenBuild({ files, options, javaLibraries, packages, aiken }) {
   const engine = await loadAikenToolchain({ dir: aiken.engineDir });
   const one = engine.joust.aikenPhaseOne({ files, options, javaLibraries: javaLibraries ?? {}, packages: packages ?? {} });
   if (!one.handle) return { ...one.result, diagnostics: one.result.diagnostics.map(bare), aiken: null };
   let run;
   try {
-    // #254 C147: each compiler process (the version, the build, the diagnostic rerun) is reported to the build supervisor
-    // (toolchain.js), which kills it when the build expires.
+    // #254 C154: the compiler runs in the engine host's process group, which the build supervisor (toolchain.js) stops
+    // whole when the build expires.
     run = await compileProject({ projectFiles: fromBase64(one.projectFiles), binary: aiken.binary, traceLevel: one.traceLevel,
-      parent: aiken.parent, onProcess: (pid, alive) => parentPort.postMessage({ id, compiler: pid, alive }) });
+      parent: aiken.parent });
   } catch (e) {
     engine.joust.aikenDiscard({ handle: one.handle });
     const code = e instanceof AikenError ? e.code : 'JSC1404';
@@ -72,9 +72,10 @@ async function aikenBuild({ id, files, options, javaLibraries, packages, aiken }
       diagnostics: [...one.result.diagnostics.map(bare), { severity: 'error', message: String(e?.message ?? e), file: null, line: -1,
         col: -1, source: 'aiken', code }] };
   }
-  const two = engine.joust.aikenAttach({ handle: one.handle, where: run.dir, before: toBase64(run.before), after: toBase64(run.after),
+  // The report as JSON text (#254 C162: the engine reads and spends the handle before it decodes anything else).
+  const two = engine.joust.aikenAttach(JSON.stringify({ handle: one.handle, where: run.dir, before: toBase64(run.before), after: toBase64(run.after),
     blueprint: Buffer.from(run.blueprint).toString('base64'), versionExit: run.versionExit, versionOutput: run.versionOutput,
-    binary: run.binary, compilerSha256: run.compilerSha256 });
+    binary: run.binary, compilerSha256: run.compilerSha256 }));
   if (two.result.ok) pruneProjects(aiken.parent, run.dir);
   two.result.diagnostics = two.result.diagnostics.map(bare);
   return { ...two.result, aiken: two.result.ok ? { project: run.dir, resources: two.resources } : { project: run.dir } };

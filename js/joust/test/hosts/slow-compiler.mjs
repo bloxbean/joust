@@ -1,7 +1,9 @@
-// A test engine host whose "onchain": "aiken" build hangs in its compiler (#254 C147): it reports ready, takes the
-// build, starts a compiler that never finishes (its own process group, as aiken.js starts one) and reports it, as the
-// worker does, then never answers. The supervisor's time limit must stop the compiler, not only this host. The host's pid
-// and each build's engine directory go to stdout (C148: one host per engine directory).
+// A test engine host whose "onchain": "aiken" build hangs in its compiler (#254 C147, C154, C155): it reports ready, takes
+// the build and starts a compiler that never finishes, as the worker does (in the host's process group, reporting
+// nothing), and the compiler starts a process of its own. The supervisor's time limit must stop them all, not only this
+// host. The engine directory chooses when the compiler starts: ".../slow" at once; ".../late" after aiken.startMs (a
+// process starting as the build expires). The host's pid, each build's engine directory and every pid started go to
+// stdout (C148: one host per engine directory).
 import { spawn } from 'node:child_process';
 
 const send = (m) => process.connected && process.send(m);
@@ -13,10 +15,23 @@ process.on('message', (m) => {
     send({ id: m.id, result: { ok: true, contracts: [], diagnostics: [] } });
     return;
   }
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
-  child.unref();
-  console.log(`compiler ${child.pid}`);
-  send({ id: m.id, compiler: child.pid, alive: true });
+  const start = () => {
+    // The "compiler" starts a child of its own (as a launcher does), prints both pids, and neither ends nor minds a hangup.
+    const child = spawn(process.execPath, ['-e', `
+      const { spawn } = require('node:child_process');
+      const g = spawn(process.execPath, ['-e', 'process.on("SIGHUP", () => {}); setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      console.log('compiler ' + process.pid + ' child ' + g.pid);
+      process.on('SIGHUP', () => {});
+      setInterval(() => {}, 1000);`], { stdio: ['ignore', 'pipe', 'ignore'] });
+    child.unref();
+    // Relayed, then let go: a process left behind must not hold the test's stdout open.
+    child.stdout.once('data', (d) => {
+      process.stdout.write(d);
+      child.stdout.destroy();
+    });
+  };
+  if (m.aiken.engineDir.endsWith('late')) setTimeout(start, Math.max(0, m.aiken.startMs ?? 0));
+  else start();
 });
 process.on('disconnect', () => process.exit(0));
 setInterval(() => {}, 1000);

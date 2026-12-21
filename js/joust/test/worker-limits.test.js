@@ -204,28 +204,71 @@ const alive = (pid) => {
   }
 };
 
-test('#254 C147: a build that expires in its compiler stops the compiler too, not only the engine host',
-  { skip: process.platform === 'win32' ? 'POSIX process groups' : false, timeout: 60_000 }, async () => {
-    let pid;
-    try {
-      // The host writes to the inherited stdout: run the build in a child process and read its lines.
+// #254 C154, C155: the engine host leads a process group, which every process of its builds inherits; an expired build
+// stops the whole group, whether its compiler started long before the limit or just as it expires, and with whatever the
+// compiler started. The building process exits without stopping its hosts, so only the expiry can have stopped them.
+for (const [what, engineDir, startMs] of [['long before the limit', '/e/slow', 0], ['as the limit expires', '/e/late', 1900]]) {
+  test(`#254 C154: a build that expires stops its compiler and what it started, the compiler started ${what}`,
+    { skip: process.platform === 'win32' ? 'POSIX process groups' : false, timeout: 60_000 }, async () => {
       const { execFileSync } = await import('node:child_process');
       const script = `
         import { buildInWorker, setEngineHostForTests } from ${JSON.stringify(new URL('../src/toolchain.js', import.meta.url).href)};
         setEngineHostForTests(new URL(${JSON.stringify(new URL('./hosts/slow-compiler.mjs', import.meta.url).href)}));
+        const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
         try {
-          await buildInWorker({ files: {}, limits: { timeoutS: 2 }, aiken: { engineDir: '/e/slow', binary: '/bin/false', parent: '/tmp' } });
+          await buildInWorker({ files: {}, limits: { timeoutS: 2 },
+            aiken: { engineDir: ${JSON.stringify(engineDir)}, startMs: ${startMs}, binary: '/bin/false', parent: '/tmp' } });
           console.log('resolved');
         } catch (e) {
           console.log('rejected ' + e.message);
-        }`;
+        }
+        await new Promise((r) => setTimeout(r, 1500));
+        // Only the expiry may have stopped them: not the stop of every host at this process's exit.
+        process.removeAllListeners('exit');
+        process.stdout.write('', () => process.exit(0));`;
       const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 50_000 });
-      assert.match(out, /rejected the toolchain engine did not finish within 2 s/, out);
-      pid = Number(out.match(/compiler (\d+)/)[1]);
-      for (let i = 0; i < 50 && alive(pid); i++) await new Promise((r) => setTimeout(r, 100));
-      assert.equal(alive(pid), false, `the compiler ${pid} was stopped`);
+      const pids = [];
+      try {
+        assert.match(out, /rejected the toolchain engine did not finish within 2 s/, out);
+        const host = Number(out.match(/host (\d+)/)[1]);
+        for (const m of out.matchAll(/compiler (\d+) child (\d+)/g)) pids.push(Number(m[1]), Number(m[2]));
+        if (startMs === 0) assert.equal(pids.length, 2, out);
+        // The whole group (host, compiler, its child, and any process starting as the build expired) is gone.
+        let group = true;
+        try {
+          process.kill(-host, 0);
+        } catch {
+          group = false;
+        }
+        assert.equal(group, false, `the engine host's process group ${host} is gone: ${out}`);
+        for (const pid of pids) assert.equal(alive(pid), false, `${pid} was stopped`);
+      } finally {
+        for (const pid of pids) if (alive(pid)) process.kill(pid, 'SIGKILL');
+      }
+    });
+}
+
+test('#254 C154: Ctrl-C during a build stops the engine host\'s group, and the process still ends by the signal',
+  { skip: process.platform === 'win32' ? 'POSIX process groups' : false, timeout: 60_000 }, async () => {
+    const { spawnSync } = await import('node:child_process');
+    const script = `
+      import { buildInWorker, setEngineHostForTests } from ${JSON.stringify(new URL('../src/toolchain.js', import.meta.url).href)};
+      setEngineHostForTests(new URL(${JSON.stringify(new URL('./hosts/slow-compiler.mjs', import.meta.url).href)}));
+      buildInWorker({ files: {}, limits: { timeoutS: 30 }, aiken: { engineDir: '/e/slow', binary: '/bin/false', parent: '/tmp' } })
+        .catch(() => {});
+      setTimeout(() => process.kill(process.pid, 'SIGINT'), 3000);`;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 50_000 });
+    const pids = [];
+    try {
+      assert.equal(r.signal, 'SIGINT', `${r.status} ${r.stdout} ${r.stderr}`);
+      const host = Number(r.stdout.match(/host (\d+)/)[1]);
+      for (const m of r.stdout.matchAll(/compiler (\d+) child (\d+)/g)) pids.push(Number(m[1]), Number(m[2]));
+      assert.equal(pids.length, 2, r.stdout);
+      for (let i = 0; i < 20 && pids.some(alive); i++) await new Promise((res) => setTimeout(res, 100));
+      for (const pid of pids) assert.equal(alive(pid), false, `${pid} was stopped`);
+      assert.equal(alive(host), false, 'the host was stopped');
     } finally {
-      if (pid && alive(pid)) process.kill(pid, 'SIGKILL');
+      for (const pid of pids) if (alive(pid)) process.kill(pid, 'SIGKILL');
     }
   });
 

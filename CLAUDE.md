@@ -306,8 +306,15 @@ annotation catalogue is `docs/research/annotation-catalog.md`.
   check each Aiken description against its script (`pairing.js`, #248). Contract keys: `ContractKey.of` (empty package).
   Reference: `docs/reference/aiken-backend.md`. Tests: `AikenEngineTest`, `toolchainAikenWasmTest`, `js/joust/test/aiken*.test.js`.
   The project's `aiken.toml` version is `0.0.0+<tree hash>` (`AikenProject.version`): the blueprint's `preamble.version`
-  binds it to its project (#254 C141). The compiler runs async in its own process group; `toolchain.js` kills it on expiry
-  (C147). The dev snapshot needs both flat artifacts of every contract and validator, and no orphans (`checkOutputs`, C144).
+  binds it to its project (#254 C141, C161). The engine host leads a process group that every compiler process inherits;
+  `toolchain.js` kills the whole group on expiry, exit or a signal (C154). There is no pty rerun (C155).
+  `checkOutputs` (`pairing.js`) checks the output snapshot:
+  - flat artifacts including the regenerated clients, with no orphans;
+  - the manifest's script;
+  - the lock;
+  - the active deployment record (C144, C158–C160).
+  Pages read outputs only from that snapshot. Vite resolves imports of `out/` to `\0joust:out/` modules, and
+  `fs.deny` covers `out/` (C156). `aikenAttach` takes JSON text (C162). Flat-name rule: `artifacts.js` `FLAT_NAME` (C163).
 - **Never use `byte[].equals` or `==` in shared code.** On-chain it compares bytes; on the JVM it compares references.
   Use `ByteStringLib.equals`. The processor should lint for this.
 - Decode Plutus data CBOR with `org.julclang.state.runtime.PlutusBytes` (iterative, reads the original bytes, keeps

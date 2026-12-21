@@ -1,12 +1,46 @@
 import { test } from 'node:test';
 import { request as httpRequest } from 'node:http';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dev } from '../src/dev.js';
 import { stageDevelopment } from '../src/dev-stage.js';
 import { artifactWriter } from '../src/artifacts.js';
+import { generate } from '@julclang/state-client/codegen';
+
+// A real description (the market example's) under another title: the snapshot regenerates each client from it (#254 C158).
+const MARKET = JSON.parse(readFileSync(new URL('../../state-client/test/fixtures/market.description.json', import.meta.url), 'utf8'));
+function described(title, onchain) {
+  const d = structuredClone(MARKET);
+  d.preamble.title = title;
+  d['x-joust'].contract = title.split('.').pop();
+  d['x-joust'].package = title.slice(0, title.lastIndexOf('.'));
+  if (onchain) d['x-joust'].onchain = onchain;
+  return JSON.stringify(d);
+}
+
+/**
+ * Writes a build into {@code dir} as build.js does: each contract's flat artifacts (its description, script and client,
+ * or {@code flat}'s replacements), the bundle, the validator list and the lock (its outputs and contracts).
+ */
+function writeBuild(dir, contracts, validators = [], flat = {}) {
+  const files = artifactWriter(dir, assert.fail);
+  for (const c of contracts) {
+    const d = JSON.parse(c.description);
+    const name = d['x-joust'].contract;
+    const { js, dts } = generate(d);
+    files.write(name + '.plutus', flat.script ?? c.script);
+    files.write(name + '.json', flat.description ?? c.description);
+    files.write(name + '.js', js);
+    files.write(name + '.d.ts', dts);
+  }
+  for (const v of validators) files.write(v.name + '.plutus', v.script);
+  writeFileSync(join(dir, 'contracts.json'), JSON.stringify(contracts));
+  writeFileSync(join(dir, 'validators.json'), JSON.stringify(validators));
+  writeFileSync(join(dir, 'joust.lock.json'), JSON.stringify({ outputs: files.finish(), contracts: Object.fromEntries(contracts.map((c) =>
+    [JSON.parse(c.description).preamble.title, { scriptHash: '', ...(c.built?.onchain ? { onchain: c.built.onchain } : {}) }])) }));
+}
 
 test('failed deploy, runtime creation or publication leaves the last good generation serving', async t => {
   const root = mkdtempSync(join(tmpdir(), 'joust-stage-'));
@@ -112,16 +146,8 @@ test('dev serves the same scripts, deployment and clock to Vite and prepare acro
     compile: ({ out, sourceOut }) => {
       if (failure === 'build') throw new Error('bad source');
       assert.equal(sourceOut, config.out);
-      const dir = join(root, out);
-      const description = JSON.stringify({ preamble: { title: 'app.Counter' }, 'x-joust': {} });
-      const files = artifactWriter(dir, assert.fail);
-      files.write('Counter.plutus', script);
-      // Every flat artifact the bundle and the validator list name (#254 C144: the snapshot requires them).
-      files.write('Counter.json', description);
-      files.write('Guardian.plutus', script);
-      writeFileSync(join(dir, 'contracts.json'), JSON.stringify([{ description, script }]));
-      writeFileSync(join(dir, 'validators.json'), JSON.stringify([{ name: 'Guardian', script }]));
-      writeFileSync(join(dir, 'joust.lock.json'), JSON.stringify({ outputs: files.finish() }));
+      // Every flat artifact the bundle and the validator list name (#254 C144, C158: the snapshot requires them).
+      writeBuild(join(root, out), [{ description: described('app.Counter'), script }], [{ name: 'Guardian', script }]);
       return { ok: true };
     },
     runtime: ({ deployments, contracts, validators, clock }) => {
@@ -219,7 +245,7 @@ test('dev serves only a build whose Aiken descriptions pair with their scripts, 
   const scriptOf = (inner) => (0x40 + inner.length / 2).toString(16) + inner;
   const good = scriptOf('01020304'), other = scriptOf('05060708');
   const hashOf = (script) => plutusScriptHash(script.slice(2), 3);
-  const describe = (hash) => JSON.stringify({ preamble: { title: 'app.Counter' }, 'x-joust': { onchain: { backend: 'aiken', scriptHash: hash } } });
+  const describe = (hash) => described('app.Counter', { backend: 'aiken', scriptHash: hash });
   let build = { description: describe(hashOf(good)), script: good, flat: null };
   // The entry's build record (#254 C146): the backend and hash its description names.
   const built = (b) => ({ onchain: JSON.parse(b.description)['x-joust'].onchain });
@@ -228,13 +254,7 @@ test('dev serves only a build whose Aiken descriptions pair with their scripts, 
     getEngineFiles: () => ({ script: {}, wasm: {} }),
     wallet: {},
     compile: ({ out }) => {
-      const dir = join(root, out);
-      const files = artifactWriter(dir, assert.fail);
-      files.write('Counter.plutus', build.flat?.script ?? build.script);
-      files.write('Counter.json', build.flat?.description ?? build.description);
-      writeFileSync(join(dir, 'contracts.json'), JSON.stringify([{ description: build.description, script: build.script, built: built(build) }]));
-      writeFileSync(join(dir, 'validators.json'), '[]');
-      writeFileSync(join(dir, 'joust.lock.json'), JSON.stringify({ outputs: files.finish() }));
+      writeBuild(join(root, out), [{ description: build.description, script: build.script, built: built(build) }], [], build.flat ?? {});
       return { ok: true };
     },
     runtime: ({ deployments, contracts }) => {
@@ -314,4 +334,24 @@ test('dev serves only a build whose Aiken descriptions pair with their scripts, 
   assert.equal(await raw('/joust/generated/app/Counter.java'), 200);
   // (The URL parser itself resolves '.' and '..' segments: /joust/generated/./app/Counter.java is the canonical path.)
   assert.equal(await raw('/joust/deployments.preview.json'), 200);
+
+  // #254 C157: no link on the way (a linked file or directory under generated/, even to a file the snapshot holds), and
+  // the active network's record by no other case.
+  symlinkSync(join(root, config.out, 'Counter.plutus'), join(root, config.out, 'generated', 'app', 'Link.plutus'));
+  symlinkSync(join(root, config.out), join(root, config.out, 'generated', 'out'), 'dir');
+  symlinkSync(join(root, config.out, 'generated', 'app'), join(root, config.out, 'generated', 'alias'), 'dir');
+  for (const alias of ['/joust/generated/app/Link.plutus', '/joust/generated/out/Counter.plutus', '/joust/generated/out/Stale.plutus',
+    '/joust/generated/alias/Counter.java', '/joust/deployments.DevKit.json', '/joust/deployments.DEVKIT.json']) {
+    assert.equal(await raw(alias), 404, alias);
+  }
+
+  // #254 C156: the page route (the project root here: no page/ directory) never reads the output directory, by any
+  // spelling or link; the activated snapshot at /joust/ is the only way to it.
+  writeFileSync(join(root, 'index.html'), '<p>page</p>');
+  symlinkSync(join(root, config.out), join(root, 'linked'), 'dir');
+  assert.equal(await raw('/'), 200);
+  for (const alias of ['/custom/Counter.plutus', '/custom/contracts.json', '/custom/Stale.plutus', '/custom/generated/app/Counter.java',
+    '/linked/Counter.plutus', '/x/../custom/Counter.plutus', ...(['darwin', 'win32'].includes(process.platform) ? ['/CUSTOM/Counter.plutus'] : [])]) {
+    assert.equal(await raw(alias), 404, alias);
+  }
 });

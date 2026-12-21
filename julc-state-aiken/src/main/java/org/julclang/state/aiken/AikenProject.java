@@ -96,6 +96,9 @@ public final class AikenProject {
         return dir;
     }
 
+    /** The version {@code aiken.toml} holds while the project's version is computed (#254 C161). */
+    static final String VERSION_PLACEHOLDER = "0.0.0+" + "0".repeat(64);
+
     /** The {@code aiken.toml} JOUST writes for {@code name}: the pinned compiler, Plutus v3, the vendored stdlib. */
     public static String aikenToml(String name) {
         return aikenToml(name, "0.0.0");
@@ -218,8 +221,11 @@ public final class AikenProject {
             std.forEach((p, b) -> files.put(STDLIB_DIR + p, b));
             files.putAll(AikenResources.supportLibrary());
             caller.forEach(files::put);
-            // #254 C141: the version names every other file, so the blueprint names the project it came from.
-            String version = "0.0.0+" + AikenResources.treeHash(files);
+            // #254 C141, C161: the version names the whole project, every other file and aiken.toml itself (its name
+            // included) with a placeholder for the version, so the blueprint names the project it came from.
+            var hashed = new TreeMap<String, byte[]>(files);
+            hashed.put("aiken.toml", aikenToml(name, VERSION_PLACEHOLDER).getBytes(StandardCharsets.UTF_8));
+            String version = "0.0.0+" + AikenResources.treeHash(hashed);
             String toml = aikenToml(name, version);
             checkCompilerField(toml);
             files.put("aiken.toml", toml.getBytes(StandardCharsets.UTF_8));

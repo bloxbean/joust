@@ -234,17 +234,14 @@ export function clean(s) {
 
 /**
  * Runs {@code binary args} in {@code cwd} with {@code env}, its output collected (at most 64 MiB): { status, signal, stdout,
- * stderr, error }. #254 C147: the process is the build supervisor's to stop. On POSIX it leads a process group of its own
- * (detached), so the whole group can be killed; {@code onProcess(pid, true)} reports it when it starts and
- * {@code onProcess(pid, false)} when it is gone, so the supervisor (toolchain.js) kills it, with anything it started,
- * when the build expires. It is also killed after {@code timeoutMs}.
+ * stderr, error }. Killed after {@code timeoutMs}. #254 C154: it stays in this process's group (the engine host's, which
+ * the build supervisor stops whole when the build expires: toolchain.js), never a group of its own.
  */
-function runProcess(binary, args, { cwd, env, timeoutMs, onProcess = () => {} }) {
+function runProcess(binary, args, { cwd, env, timeoutMs }) {
   return new Promise((resolvePromise) => {
-    const posix = process.platform !== 'win32';
     let child;
     try {
-      child = spawn(binary, args, { cwd, env, detached: posix, stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(binary, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     } catch (e) {
       resolvePromise({ status: null, signal: null, stdout: '', stderr: '', error: e });
       return;
@@ -255,8 +252,7 @@ function runProcess(binary, args, { cwd, env, timeoutMs, onProcess = () => {} })
     let error = null;
     const kill = () => {
       try {
-        if (posix && child.pid) process.kill(-child.pid, 'SIGKILL');
-        else child.kill('SIGKILL');
+        child.kill('SIGKILL');
       } catch {
         // Already gone.
       }
@@ -270,7 +266,6 @@ function runProcess(binary, args, { cwd, env, timeoutMs, onProcess = () => {} })
     };
     child.stdout.on('data', take(out));
     child.stderr.on('data', take(err));
-    if (child.pid) onProcess(child.pid, true);
     const timer = setTimeout(() => {
       error ??= new Error(`timed out after ${timeoutMs / 1000} s`);
       kill();
@@ -278,39 +273,14 @@ function runProcess(binary, args, { cwd, env, timeoutMs, onProcess = () => {} })
     child.once('error', (e) => { error ??= e; });
     child.once('close', (status, signal) => {
       clearTimeout(timer);
-      // The group's other processes (a launcher's children) go with it.
-      if (posix && child.pid) {
-        try {
-          process.kill(-child.pid, 'SIGKILL');
-        } catch {
-          // None left.
-        }
-      }
-      if (child.pid) onProcess(child.pid, false);
       resolvePromise({ status, signal, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), error });
     });
   });
 }
 
-/** The compiler's diagnostics: it prints them only to a terminal, so the failed command again under `script`, where there is one. */
-async function underTerminal(dir, command, env, onProcess) {
-  const script = '/usr/bin/script';
-  if (!existsSync(script)) return null;
-  let r;
-  if (process.platform === 'darwin') {
-    r = await runProcess(script, ['-q', '/dev/null', ...command], { cwd: dir, env, timeoutMs: BUILD_TIMEOUT_MS, onProcess });
-  } else if (process.platform === 'linux') {
-    const quoted = command.map((c) => `'${c.replace(/'/g, "'\\''")}'`).join(' ');
-    r = await runProcess(script, ['-qec', quoted, '/dev/null'], { cwd: dir, env, timeoutMs: BUILD_TIMEOUT_MS, onProcess });
-  } else {
-    return null;
-  }
-  return r.error ? null : clean((r.stdout ?? '') + (r.stderr ?? ''));
-}
-
 /** {@code binary --version}: { exit, output }; a failure to run is exit -1 with the reason as output. */
-export async function compilerVersion(binary, env = process.env, onProcess) {
-  const r = await runProcess(binary, ['--version'], { cwd: dirname(binary), env: offlineEnv(env), timeoutMs: VERSION_TIMEOUT_MS, onProcess });
+export async function compilerVersion(binary, env = process.env) {
+  const r = await runProcess(binary, ['--version'], { cwd: dirname(binary), env: offlineEnv(env), timeoutMs: VERSION_TIMEOUT_MS });
   if (r.error) return { exit: -1, output: `cannot run ${binary}: ${r.error.message}` };
   return { exit: r.status ?? -1, output: (r.stdout ?? '') + (r.stderr ?? '') };
 }
@@ -336,9 +306,9 @@ export function checkVersion(binary, { exit, output }) {
  * files, reads them back, makes lib/ and validators/ read-only, runs `aiken build -D -t <traceLevel>` offline, and reads
  * the blueprint once and the files again. Returns what the engine's attach checks: { dir, before, after, blueprint,
  * versionExit, versionOutput, binary, compilerSha256 }. A failed build throws AikenError (JSC1404) naming the kept
- * directory and the compiler's diagnostics. {@code onProcess} (runProcess) hears of every subprocess it starts.
+ * directory and what the compiler printed.
  */
-export async function compileProject({ projectFiles, binary, traceLevel, parent, env = process.env, onProcess }) {
+export async function compileProject({ projectFiles, binary, traceLevel, parent, env = process.env }) {
   if (!['silent', 'compact', 'verbose'].includes(traceLevel)) throw new AikenError(`no trace level ${traceLevel}`, 'JSC1404');
   // #254 C143: one file, named absolutely, is inspected, hashed and run.
   if (typeof binary !== 'string' || !isAbsolute(binary)) throw new AikenError(`the compiler is not an absolute path: ${binary}`);
@@ -346,7 +316,7 @@ export async function compileProject({ projectFiles, binary, traceLevel, parent,
   for (const rel of Object.keys(projectFiles)) {
     if (normalize(rel) === 'plutus.json') throw new AikenError('the Aiken engine gave a project with a plutus.json: only the compiler writes one', 'JSC1404');
   }
-  const version = await compilerVersion(binary, env, onProcess);
+  const version = await compilerVersion(binary, env);
   checkVersion(binary, version);
   const compilerSha256 = createHash('sha256').update(readFileSync(binary)).digest('hex');
   mkdirSync(parent, { recursive: true, mode: 0o700 });
@@ -364,17 +334,16 @@ export async function compileProject({ projectFiles, binary, traceLevel, parent,
   rmSync(blueprintPath, { force: true });
   setReadOnly(dir, true);
   try {
-    const r = await runProcess(binary, args, { cwd: dir, env: offline, timeoutMs: BUILD_TIMEOUT_MS, onProcess });
+    const r = await runProcess(binary, args, { cwd: dir, env: offline, timeoutMs: BUILD_TIMEOUT_MS });
     if (r.error || r.status !== 0) {
       const shown = `aiken ${args.join(' ')}`;
       let msg = `\`${shown}\` failed (${r.error ? r.error.message : r.signal ? `signal ${r.signal}` : `exit ${r.status}`}) in ${dir}. A compile`
         + ' error or warning in generated Aiken is a JOUST bug: please report it with the project directory, which is kept.';
-      const diagnostics = r.error ? null : await underTerminal(dir, [binary, ...args], offline, onProcess);
-      if (diagnostics?.trim()) msg += '\n' + diagnostics.trim();
-      else {
-        if (r.stderr?.trim()) msg += '\n' + r.stderr.trim();
-        msg += `\nThe compiler prints its diagnostics only to a terminal: run \`cd ${dir} && ${binary} ${args.join(' ')}\` in one to see them.`;
-      }
+      // #254 C155: what the compiler printed, plainly; no second run under a pseudo-terminal (a process outside the build's
+      // control). It prints its full diagnostics only to a terminal: the command to see them there.
+      const printed = clean(`${r.stdout ?? ''}${r.stderr ?? ''}`).trim();
+      if (printed) msg += '\n' + printed;
+      msg += `\nThe compiler prints its full diagnostics only to a terminal: run \`cd ${dir} && ${binary} ${args.join(' ')}\` in one to see them.`;
       throw new AikenError(msg, 'JSC1404');
     }
     const st = lstatSync(blueprintPath, { throwIfNoEntry: false });

@@ -861,6 +861,12 @@ public final class AikenContracts {
             throw new AikenException(AikenException.BUILD, "the blueprint in " + where + " was compiled from the project version " + version
                     + ", not this build's " + project.aikenProject().version() + ": it is another project's");
         }
+        // #254 C161: and by its name (aiken.toml's name, the blueprint's preamble.title).
+        String title = snapshot.blueprint().projectTitle();
+        if (!project.aikenProject().name().equals(title)) {
+            throw new AikenException(AikenException.BUILD, "the blueprint in " + where + " names the project " + title + ", not this build's "
+                    + project.aikenProject().name() + ": it is another project's");
+        }
         return new Compilation(project, tree, level, snapshot, record);
     }
 

@@ -83,6 +83,19 @@ test('joust build with "onchain": "aiken": the Aiken engine and the pinned compi
     assert.ok(existsSync(join(dir, '.joust', 'aiken', projects()[0], 'plutus.json')));
     assert.ok(logs.some((l) => l.startsWith('the Aiken project: .joust/aiken/project-')), logs.join('\n'));
 
+    // #254 C158, C159: the build's outputs pass the snapshot check (clients regenerated, the lock and its script hashes),
+    // and so do a JuLC build's of the same template.
+    const { checkOutputs, snapshotOutputs } = await import('../src/pairing.js');
+    checkOutputs(snapshotOutputs(join(dir, 'build', 'joust')));
+    const { scaffold } = await import(SCAFFOLD);
+    const plain = join(dir, '..', 'plain');
+    scaffold({ dir: plain, template: 'node', lang: 'jsc' });
+    const pr = await build({ root: plain, log: () => {} });
+    assert.ok(pr.ok, JSON.stringify(pr.diagnostics));
+    const plainOut = snapshotOutputs(join(plain, 'build', 'joust'));
+    assert.ok(JSON.parse(plainOut.get('joust.lock.json')).contracts['app.Counter'].scriptHash, 'a JuLC lock names its script hash');
+    checkOutputs(plainOut);
+
     // Again: the same script (a reproducible build), and one kept project.
     const again = await build({ root: dir, log: () => {} });
     assert.ok(again.ok);

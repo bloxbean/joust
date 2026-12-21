@@ -1,7 +1,7 @@
 // The toolchain engine (ADR-0015 D1, D2): JOUST's processor and JuLC's compiler in Wasm (GraalVM Web Image). It
 // compiles .java and .jsc contracts exactly as the Gradle build does (I1), with no JVM.
 import { fileURLToPath } from 'node:url';
-import { fork } from 'node:child_process';
+import { fork, spawnSync } from 'node:child_process';
 import { heapProblem } from './toolchain-heap.js';
 
 let loading;
@@ -209,13 +209,16 @@ export function liveWorkers() {
  */
 function spawn(limits) {
   const pending = new Map();
+  // #254 C154, C155: on POSIX the host leads a process group of its own (detached), and every process the build starts (the
+  // compiler's version check, the compiler, anything those start) inherits it. Stopping the host stops the whole group,
+  // so nothing depends on a process being reported first, and nothing outlives an expired build.
   const child = fork(HOST, [JSON.stringify(limits)], { execArgv: [], env: hostEnv(), serialization: 'advanced', stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
-    ...(HOST_EXEC ? { execPath: HOST_EXEC } : {}) });
+    detached: process.platform !== 'win32', ...(HOST_EXEC ? { execPath: HOST_EXEC } : {}) });
   const worker = {
     postMessage: (m) => child.send(m),
     ref: () => { child.ref(); child.channel?.ref(); },
     unref: () => { child.unref(); child.channel?.unref(); },
-    terminate: () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); },
+    terminate: () => stopHost(child),
   };
   const w = { worker, pending, key: `${limits.stackMb}/${limits.memoryMb}`, dead: false, retiring: false };
   live.add(child);
@@ -231,7 +234,6 @@ function spawn(limits) {
     ready.reject(e);
     for (const p of pending.values()) {
       clearTimeout(p.timer);
-      killCompilers(p);
       p.reject(e);
     }
     pending.clear();
@@ -272,12 +274,6 @@ function spawn(limits) {
     }
     const p = pending.get(m.id);
     if (!p) return;
-    if (m.compiler !== undefined) {
-      // #254 C147: a compiler process of this build (its own process group), which this supervisor stops if the build expires.
-      if (m.alive) p.compilers.add(m.compiler);
-      else p.compilers.delete(m.compiler);
-      return;
-    }
     if (m.started) {
       // The time limit counts this build's run, from when the worker takes it, not its wait behind another (F3).
       p.timer = setTimeout(() => failAll(new Error(`the toolchain engine did not finish within ${p.timeoutS} s`
@@ -296,20 +292,50 @@ function spawn(limits) {
 }
 
 /**
- * #254 C147: kills the compiler processes a build reported and has not seen end (each the leader of its own process group
- * on POSIX: the group goes, with anything the compiler started). The engine host's own timers die with the host, so the
- * supervisor, not the host, owns them.
+ * #254 C154, C155: stops an engine host with every process its builds started. On POSIX the host leads their process
+ * group, which is killed whole, also after the host itself has exited (a group's id is not reused while any member
+ * lives); on Windows the process tree is killed (taskkill /T).
  */
-function killCompilers(p) {
-  for (const pid of p.compilers ?? []) {
+function stopHost(child) {
+  if (child.pid === undefined) return;
+  if (process.platform === 'win32') {
+    if (child.exitCode !== null || child.signalCode !== null) return;
     try {
-      if (process.platform === 'win32') process.kill(pid, 'SIGKILL');
-      else process.kill(-pid, 'SIGKILL');
+      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    } catch {
+      // Gone, or no taskkill: the host at least.
+    }
+    try {
+      child.kill('SIGKILL');
     } catch {
       // Already gone.
     }
+    return;
   }
-  p.compilers?.clear();
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // The group is gone.
+  }
+}
+
+// A host leads its own process group, so the terminal's Ctrl-C does not reach it: whatever ends this process stops them,
+// its exit and the signals that end it by default (each raised again when nothing else here handles it).
+process.once('exit', () => {
+  for (const child of live) stopHost(child);
+});
+// Watched from the start (a signal handle needs a descriptor, which a build may find exhausted).
+if (process.platform !== 'win32') {
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    const onSignal = () => {
+      for (const child of live) stopHost(child);
+      if (process.listenerCount(sig) === 1) {
+        process.removeListener(sig, onSignal);
+        process.kill(process.pid, sig);
+      }
+    };
+    process.on(sig, onSignal);
+  }
 }
 
 /** A build of `w` is over: forget it; an idle worker no longer holds the process, and a replaced one is stopped. */
@@ -355,7 +381,7 @@ export function buildInWorker({ files, options = {}, dir, limits, javaLibraries 
   if (aiken) w.aikenDir = aiken.engineDir;
   const id = ++seq;
   return new Promise((resolve, reject) => {
-    w.pending.set(id, { resolve, reject, timer: null, timeoutS: l.timeoutS, compilers: new Set() });
+    w.pending.set(id, { resolve, reject, timer: null, timeoutS: l.timeoutS });
     w.worker.ref();
     w.ready.then(() => {
       if (!w.pending.has(id)) return;

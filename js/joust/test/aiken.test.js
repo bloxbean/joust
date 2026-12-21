@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AIKEN_NPM, AIKEN_VERSION, AikenError, ENGINE_PACKAGE, clean, compileProject, locateAiken, locateEngine, readProject } from '../src/aiken.js';
@@ -208,31 +209,25 @@ test('#254 C151: the blueprint is the one this run writes: none in the input, an
     /succeeded in .* but wrote no plutus\.json/, 'JSC1404');
 });
 
-test('#254 C147: every compiler process is reported (the version, the build, the diagnostic rerun), each leading its own group',
+test('#254 C155: a failed build runs the compiler once, in this process group, and prints what it printed, plainly',
   { skip: process.platform === 'win32' ? 'POSIX process groups' : false }, async (t) => {
     const parent = tmp(t);
-    const fake = binary(join(tmp(t), 'aiken'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "aiken v1.1.23"; exit 0; fi\nexit 3\n');
-    const seen = [];
-    const groups = [];
-    await rejected(compileProject({ projectFiles: { 'aiken.toml': Buffer.from('x') }, binary: fake, traceLevel: 'compact', parent,
-      onProcess: (pid, alive) => {
-        seen.push([pid, alive]);
-        if (alive) {
-          // A group leader: its process group id is its pid (signal 0 to the group checks it exists).
-          try {
-            process.kill(-pid, 0);
-            groups.push(pid);
-          } catch {
-            // Already gone (a fast process): the start and end are still reported.
-          }
-        }
-      } }), /failed \(exit 3\)/, 'JSC1404');
-    const started = seen.filter(([, a]) => a).map(([p]) => p);
-    const ended = seen.filter(([, a]) => !a).map(([p]) => p);
-    const rerun = existsSync('/usr/bin/script') && ['darwin', 'linux'].includes(process.platform);
-    assert.equal(started.length, rerun ? 3 : 2, JSON.stringify(seen));
-    assert.deepEqual([...ended].sort(), [...started].sort(), 'each reported gone');
-    assert.ok(groups.length >= 1, 'a process group of its own');
+    const log = join(tmp(t), 'runs.log');
+    // Each run records its argv and whether it leads a process group of its own (ps: pgid == pid).
+    const fake = binary(join(tmp(t), 'aiken'), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "aiken v1.1.23"; exit 0; fi\n`
+      + `echo "$* $(ps -o pgid= -p $$ | tr -d ' ') $$" >> '${log}'\nprintf '\\033[31mError\\033[0m bad thing\\n' >&2\nexit 3\n`);
+    const e = await compileProject({ projectFiles: { 'aiken.toml': Buffer.from('x') }, binary: fake, traceLevel: 'compact', parent })
+      .then(() => null, (x) => x);
+    assert.ok(e instanceof AikenError && e.code === 'JSC1404' && /failed \(exit 3\)/.test(e.message), String(e?.message));
+    const runs = readFileSync(log, 'utf8').trim().split('\n');
+    assert.equal(runs.length, 1, 'no second run (under a pseudo-terminal or otherwise)');
+    const [, pgid, pid] = /^build -D -t compact (\d+) (\d+)$/.exec(runs[0]) ?? [];
+    assert.ok(pid, runs[0]);
+    assert.notEqual(pgid, pid, 'the compiler leads no process group of its own');
+    assert.equal(Number(pgid), Number(execFileSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], { encoding: 'utf8' }).trim()),
+      'it is in this process\'s group');
+    assert.match(e.message, /\nError bad thing\n/, 'what it printed, without colour escapes');
+    assert.match(e.message, /full diagnostics only to a terminal: run `cd /);
   });
 
 test('#254 V707: "onchain": null is refused, not read as julc; OSC 8 links are stripped from the compiler\'s diagnostics', () => {

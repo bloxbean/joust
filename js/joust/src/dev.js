@@ -19,7 +19,7 @@
 
 import { servePrepare } from './http-prepare.js';
 import { createServer } from 'node:http';
-import { readFileSync, existsSync, statSync, watch, createReadStream, readdirSync, lstatSync } from 'node:fs';
+import { readFileSync, existsSync, statSync, watch, createReadStream, lstatSync, realpathSync } from 'node:fs';
 import { join, resolve, relative, extname, normalize } from 'node:path';
 import { spawn } from 'node:child_process';
 import { stageDevelopment } from './dev-stage.js';
@@ -30,15 +30,15 @@ import { network, playgroundRefusal } from './config.js';
 import { TYPES, chainRoutes, staticFile as file, notFound } from './routes.js';
 import { engineFiles, pageTtlMs } from './engine-files.js';
 
-/** The top-level regular files of a build's output directory, name -> bytes (a snapshot: issue #248). */
-export function snapshotOutputs(dir) {
-  const files = new Map();
-  for (const name of readdirSync(dir).sort()) {
-    const st = lstatSync(join(dir, name));
-    if (st.isFile()) files.set(name, readFileSync(join(dir, name)));
-  }
-  return files;
-}
+export { snapshotOutputs } from './snapshot.js';
+import { snapshotOutputs } from './snapshot.js';
+
+/**
+ * #254 C156: the dev servers' activated snapshots by output directory, for the Vite plugin in this process
+ * (vite.js devSnapshot): a page's imports of the build's outputs are served from the snapshot, never the directory.
+ */
+export const DEV_SNAPSHOTS = Symbol.for('@julclang/joust.dev-snapshots');
+const devSnapshots = (globalThis[DEV_SNAPSHOTS] ??= new Map());
 
 /** Whether the chain API answers (its latest block). */
 async function chainUp(net) {
@@ -137,7 +137,8 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
                 networkName: name, log, reportFile, fetchImpl: upstream, runtime, wallet });
               const makeRuntime = runtime ?? (await import('@julclang/joust-runtime')).joustRuntime;
               const files = snapshotOutputs(dir);
-              checkOutputs(files);
+              // #254 C160: and the deployment just recorded is of this build.
+              checkOutputs(files, { network: name });
               const read = f => {
                 if (!files.has(f)) throw new Error(`the build wrote no ${f}`);
                 return JSON.parse(files.get(f).toString('utf8'));
@@ -222,16 +223,59 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
       res.writeHead(200, { 'content-type': TYPES[extname(rel)] ?? 'application/octet-stream' });
       return res.end(served);
     }
-    return fromDirectory(rel) ? file(res, out, rel) : notFound(res);
+    const p = fromDirectory(rel);
+    if (!p) return notFound(res);
+    res.writeHead(200, { 'content-type': TYPES[extname(p)] ?? 'application/octet-stream' });
+    return res.end(readFileSync(p));
   }
 
-  /** What the output directory serves outside the snapshot: other networks' deployment records and generated/ files. */
+  /**
+   * What the output directory serves outside the snapshot, as the real path to read, or null: other networks' deployment
+   * records and generated/ files. #254 C157: the active network's record never (compared case-insensitively, as a
+   * file system may), and no path with a link in it: each component is a real directory, the last a regular file, and
+   * the real path stays inside the output directory.
+   */
   function fromDirectory(rel) {
     const segment = /^[A-Za-z0-9_$@+-][A-Za-z0-9._$@+-]*$/;
     const deployment = /^deployments\.([A-Za-z0-9_-]+)\.json$/.exec(rel);
-    if (deployment) return deployment[1] !== name;   // this network's comes from the snapshot only
     const parts = rel.split('/');
-    return parts.length > 1 && parts[0] === 'generated' && parts.slice(1).every((p) => segment.test(p) && p !== '.' && p !== '..');
+    if (deployment) {
+      if (deployment[1].toLowerCase() === String(name).toLowerCase()) return null;   // this network's: the snapshot's only
+    } else if (!(parts.length > 1 && parts[0] === 'generated' && parts.slice(1).every((p) => segment.test(p) && p !== '.' && p !== '..'))) {
+      return null;
+    }
+    let at = out;
+    for (let i = 0; i < parts.length; i++) {
+      at = join(at, parts[i]);
+      const st = lstatSync(at, { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink()) return null;
+      if (i < parts.length - 1 ? !st.isDirectory() : !st.isFile()) return null;
+    }
+    try {
+      return inside(realpathSync.native(at), realpathSync.native(out)) ? at : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * #254 C156: the page directory's file {@code rel}, never one in the output directory (by its path or its real path):
+   * the build's outputs reach a page only through /joust/, from the checked snapshot.
+   */
+  function pageFile(res, rel) {
+    const p = normalize(join(pageDir, rel));
+    const real = (x) => {
+      try {
+        return realpathSync.native(x);
+      } catch {
+        return x;   // missing: staticFile answers 404
+      }
+    };
+    // A file system that ignores case (macOS, Windows) finds the output directory by any spelling.
+    const fold = process.platform === 'darwin' || process.platform === 'win32' ? (x) => x.toLowerCase() : (x) => x;
+    const within = (a, b) => inside(fold(a), fold(b));
+    if (within(p, out) || within(real(p), real(out))) return notFound(res);
+    return file(res, pageDir, rel);
   }
 
   const server = createServer(async (req, res) => {
@@ -271,7 +315,7 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
       if (url.pathname.startsWith('/joust/engine/')) return engineFile(req, res, url.pathname.slice('/joust/engine/'.length));
       if (url.pathname.startsWith('/joust/')) return outputFile(res, url.pathname.slice('/joust/'.length));
       if (vite) return vite.middlewares(req, res, () => notFound(res));
-      return file(res, pageDir, url.pathname === '/' ? 'index.html' : url.pathname.slice(1));
+      return pageFile(res, url.pathname === '/' ? 'index.html' : url.pathname.slice(1));
     } catch (e) {
       res.writeHead(502, { 'content-type': 'text/plain' });
       res.end(String(e.message ?? e));
@@ -319,7 +363,9 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
     refresh.unref?.();
   }
 
+  devSnapshots.set(out, () => live?.files ?? null);
   const close = async () => {
+    if (devSnapshots.get(out)) devSnapshots.delete(out);
     clearInterval(refresh);
     launcher?.remove();
     await playground?.close();

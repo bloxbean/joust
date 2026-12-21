@@ -6,6 +6,8 @@ import org.julclang.tools.service.ServiceResult;
 import org.julclang.wasm.ApiRegistry;
 import org.julclang.wasm.EngineInfo;
 import org.julclang.wasm.JsApi;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.Base64;
 import java.util.List;
@@ -19,7 +21,9 @@ import java.util.TreeMap;
  * <ul>
  *   <li>{@code joust.aikenPhaseOne}: phase one; the result, a single-use handle and the Aiken project's files (base64);</li>
  *   <li>{@code joust.aikenAttach}: phase two for a handle, from the caller's report of its compiler run (the project's
- *   files before and after, the blueprint, {@code aiken --version}'s output and exit code, the binary's SHA-256);</li>
+ *   files before and after, the blueprint, {@code aiken --version}'s output and exit code, the binary's SHA-256), given as
+ *   its JSON text ({@link AttachRequest}'s members): the handle is read and spent before anything else of it is decoded
+ *   (#254 C162);</li>
  *   <li>{@code joust.aikenDiscard}: forgets a handle whose compile failed.</li>
  * </ul>
  * No process runs in this image ({@code java.lang.ProcessBuilder} and the JVM runner are unreachable: the image does not
@@ -31,6 +35,7 @@ public final class JoustToolchainAikenWasm {
     }
 
     private static final AikenEngine ENGINE = new AikenEngine();
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     /** Phase one's request: as {@code joust.build}'s. */
     public record PhaseOneRequest(Map<String, String> files, Map<String, String> options, Map<String, String> javaLibraries,
@@ -42,7 +47,7 @@ public final class JoustToolchainAikenWasm {
      */
     public record PhaseOneResult(JoustToolchainWasm.BuildResult result, String handle, String traceLevel, Map<String, String> projectFiles) {}
 
-    /** The caller's report of its compiler run; every file and the blueprint base64. */
+    /** The caller's report of its compiler run, as JSON text (joust.aikenAttach's argument); every file and the blueprint base64. */
     public record AttachRequest(String handle, String where, Map<String, String> before, Map<String, String> after, String blueprint,
                                 int versionExit, String versionOutput, String binary, String compilerSha256) {}
 
@@ -60,7 +65,7 @@ public final class JoustToolchainAikenWasm {
         var api = new ApiRegistry();
         JoustToolchainWasm.register(api);
         api.add("joust.aikenPhaseOne", PhaseOneRequest.class, JoustToolchainAikenWasm::phaseOne);
-        api.add("joust.aikenAttach", AttachRequest.class, JoustToolchainAikenWasm::attach);
+        api.add("joust.aikenAttach", String.class, JoustToolchainAikenWasm::attach);
         api.add("joust.aikenDiscard", DiscardRequest.class, JoustToolchainAikenWasm::discard);
         JsApi.install(api, new EngineInfo("joustToolchainAiken", "joust-toolchain-aiken", JoustToolchainWasm.VERSION,
                 List.of("vm", "debug", "joust", "lang")));
@@ -76,12 +81,35 @@ public final class JoustToolchainAikenWasm {
         return ServiceResult.ok(new PhaseOneResult(JoustToolchainWasm.result(p.result()), p.handle(), p.traceLevel(), files));
     }
 
-    static ServiceResult<AttachResult> attach(AttachRequest request) {
-        // #254 C149: the handle is consumed before the report is decoded; a report that does not decode is JSC1404.
-        AikenToolchain.Attached a = ENGINE.attach(request.handle(), () -> new AikenEngine.Run(request.where(), decode(request.before()),
-                decode(request.after()), request.blueprint() == null ? new byte[0] : Base64.getDecoder().decode(request.blueprint()),
-                request.versionExit(), request.versionOutput(), request.binary() == null ? "aiken" : request.binary(), request.compilerSha256()));
+    static ServiceResult<AttachResult> attach(String report) {
+        // #254 C149, C162: the handle is read from the report's JSON and consumed before anything else of it is decoded
+        // (its members' types, the base64): a report that does not decode is JSC1404, and its handle is spent. A report
+        // with no readable handle names none, so there is nothing to spend.
+        JsonNode node;
+        try {
+            node = MAPPER.readTree(report == null ? "" : report);
+        } catch (Exception e) {
+            node = null;
+        }
+        JsonNode h = node == null ? null : node.get("handle");
+        String handle = h != null && h.isTextual() ? h.asText() : null;
+        JsonNode body = node;
+        AikenToolchain.Attached a = ENGINE.attach(handle, () -> run(body));
         return ServiceResult.ok(new AttachResult(JoustToolchainWasm.result(a.result()), a.resources(), a.sources()));
+    }
+
+    /** The compiler run a report describes; throws when it does not decode. */
+    private static AikenEngine.Run run(JsonNode report) {
+        AttachRequest request;
+        try {
+            request = MAPPER.treeToValue(report, AttachRequest.class);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("not an attach report: " + e.getMessage(), e);
+        }
+        if (request == null) throw new IllegalArgumentException("not an attach report");
+        return new AikenEngine.Run(request.where(), decode(request.before()), decode(request.after()),
+                request.blueprint() == null ? new byte[0] : Base64.getDecoder().decode(request.blueprint()),
+                request.versionExit(), request.versionOutput(), request.binary() == null ? "aiken" : request.binary(), request.compilerSha256());
     }
 
     static ServiceResult<DiscardResult> discard(DiscardRequest request) {

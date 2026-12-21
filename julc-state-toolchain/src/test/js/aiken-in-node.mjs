@@ -34,9 +34,11 @@ const parent = realpathSync(mkdtempSync(join(tmpdir(), 'aiken-in-node-')));
 process.on('exit', () => rmSync(parent, { recursive: true, force: true }));
 
 const phaseOne = (f = files) => engine.joust.aikenPhaseOne({ files: f, options: { 'joust.onchain': 'aiken' }, javaLibraries: {}, packages: {} });
-const attach = (one, run, over = {}) => engine.joust.aikenAttach({ handle: one.handle, where: run.dir, before: toBase64(run.before),
+// The report goes as JSON text (#254 C162).
+const report = (one, run, over = {}) => ({ handle: one.handle, where: run.dir, before: toBase64(run.before),
   after: toBase64(run.after), blueprint: Buffer.from(run.blueprint).toString('base64'), versionExit: run.versionExit,
   versionOutput: run.versionOutput, binary: run.binary, compilerSha256: run.compilerSha256, ...over });
+const attach = (one, run, over = {}) => engine.joust.aikenAttach(JSON.stringify(report(one, run, over)));
 
 // The npm path, end to end.
 let t = Date.now();
@@ -200,6 +202,12 @@ for (const [label, over, code, fragment] of cases) {
   if (!/^aiken-[0-9a-f]{32}$/.test(o.handle)) fail(`the handle is not opaque: ${o.handle}`);
   refused('an undecodable blueprint', attach(o, run, { blueprint: '!' }), 'JSC1404', 'cannot be read');
   refused('the handle after an undecodable report', attach(o, run), 'JSC1404', 'no phase one is waiting');
+  // #254 C162: a member of the wrong type (an object for the blueprint, a string for the exit code) spends it too.
+  for (const over of [{ blueprint: {} }, { versionExit: 'zero' }, { before: [] }]) {
+    const p = phaseOne();
+    refused(`a report with ${JSON.stringify(over)}`, attach(p, run, over), 'JSC1404', 'cannot be read');
+    refused(`the handle after ${JSON.stringify(over)}`, attach(p, run), 'JSC1404', 'no phase one is waiting');
+  }
 }
 // #254 C141: another project's blueprint (the same validators and wire types, another transition body) beside this
 // build's own files is refused: the blueprint names its project (preamble.version).
