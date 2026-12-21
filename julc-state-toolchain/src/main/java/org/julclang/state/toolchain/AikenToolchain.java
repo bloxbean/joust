@@ -619,15 +619,24 @@ public final class AikenToolchain {
          * left as it is, and a verified contract whose source does not hold that line exactly once is refused.
          */
         @Override
+        public boolean requiresPrograms() {
+            return true;   // #242 r8 C161: every contract of an Aiken build, Java ones included
+        }
+
+        @Override
         public String transitionSource(String fqcn, String text) {
             String sha = verifiedMarks.get(fqcn);
             if (sha == null) return text;
-            String mark = "@" + JscV2.ONCHAIN_BINDING + "(backend = \"aiken\", sha256 = \"" + sha + "\")\n";
+            // #242 r8 C162: one complete line: the annotation exactly once in the text, starting a line and ending it.
+            String mark = "@" + JscV2.ONCHAIN_BINDING + "(backend = \"aiken\", sha256 = \"" + sha + "\")";
             int at = text.indexOf(mark);
-            if (at < 0 || text.indexOf(mark, at + 1) >= 0) {
-                throw new IllegalStateException("the generated Java of " + fqcn + " does not carry its verified @OnchainBinding exactly once");
+            int end = at + mark.length();
+            if (at < 0 || text.indexOf(mark, at + 1) >= 0 || (at > 0 && text.charAt(at - 1) != '\n')
+                    || end >= text.length() || text.charAt(end) != '\n') {
+                throw new IllegalStateException("the generated Java of " + fqcn + " does not carry its verified @OnchainBinding exactly once,"
+                        + " as a line of its own");
             }
-            return text.substring(0, at) + "\n" + text.substring(at + mark.length());
+            return text.substring(0, at) + text.substring(end);
         }
     }
 }

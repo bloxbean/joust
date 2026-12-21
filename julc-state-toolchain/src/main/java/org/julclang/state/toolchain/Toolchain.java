@@ -168,6 +168,14 @@ public final class Toolchain {
         default String transitionSource(String fqcn, String text) {
             return text;
         }
+
+        /**
+         * Whether a transition program that does not compile fails the build (#254 C140, #242 r8 C161): under the Aiken
+         * backend, for every contract of the build (its runtime runs them, D2/D3); JuLC builds warn.
+         */
+        default boolean requiresPrograms() {
+            return false;
+        }
     }
 
     /**
@@ -838,6 +846,8 @@ public final class Toolchain {
         // #254 C140: the transition programs' pool, with each project source as the backend gives it to that compile (the
         // Aiken backend: a verified contract without its mark). The validators and plain validators keep libraryPool.
         Map<String, LibrarySource> transitionPool = new LinkedHashMap<>(libraryPool);
+        // #242 r8 C160: the sources given to JuLC in another form; the manifests hash them as written.
+        Map<String, LibrarySource> asWritten = new LinkedHashMap<>();
         for (var e : project.entrySet()) {
             String text;
             try {
@@ -847,7 +857,10 @@ public final class Toolchain {
                         + ex.getMessage(), e.getKey(), -1, "joust"));
                 return new Result(false, List.of(), diagnostics);
             }
-            if (!text.equals(e.getValue().source())) transitionPool.put(e.getKey(), LibrarySourceResolver.librarySource(text));
+            if (!text.equals(e.getValue().source())) {
+                transitionPool.put(e.getKey(), LibrarySourceResolver.librarySource(text));
+                asWritten.put(e.getKey(), e.getValue());
+            }
         }
         var compilerOptions = OptimizationConfiguration.apply(new CompilerOptions().setTarget(CompilerTarget.PLUTUS_V3_PV11),
                 OptimizationLevel.DEFAULT_PROFILE_ID, null);
@@ -875,9 +888,10 @@ public final class Toolchain {
                             + " may be substituted", g.contractName(), -1, "joust"));
                     continue;
                 }
-                // #254 C140: under the Aiken backend a transition that does not compile is an error (the runtime runs the
-                // programs, D2/D3: an empty map would only fail later, at the first call); JuLC's builds keep their warning.
-                Severity missing = julc ? Severity.WARNING : Severity.ERROR;
+                // #254 C140, #242 r8 C161: under the Aiken backend a transition that does not compile is an error, for
+                // every contract of the build, hand-written Java included (the runtime runs the programs, D2/D3: an empty
+                // map would only fail later, at the first call); JuLC's builds keep their warning.
+                Severity missing = onchain.requiresPrograms() ? Severity.ERROR : Severity.WARNING;
                 for (String m : g.transitions().methods()) {
                     try {
                         var tr = compiler.compileMethod(transitionsSource, m, sources(libs));
@@ -893,10 +907,14 @@ public final class Toolchain {
                     }
                 }
             }
+            // #242 r8 C160: the manifest names each library as written (a verified contract with its mark), never the form
+            // only JuLC's compile was given; a discovery variant stays as substituted.
+            List<LibrarySource> manifestLibs = libs.stream()
+                    .map(l -> substituted.contains(l.fqcn()) ? l : asWritten.getOrDefault(l.fqcn(), l)).toList();
             if (!julc) {
                 // ADR-0026 D6, phase one: everything but the script, which AikenToolchain.attachScripts attaches, writing the
                 // manifest over it then.
-                var programLibs = libs;
+                var programLibs = manifestLibs;
                 var programTransitions = Map.copyOf(transitions);
                 onchain.pending(g, (script, description) -> g.transitions() == null ? null : Manifests.write(g.packageName() + "."
                         + g.contractName(), script, description, programLibs, substituted, programTransitions, g.transitions().args(),
@@ -908,7 +926,7 @@ public final class Toolchain {
             var program = result.program();
             String scriptCborHex = JulcScriptAdapter.fromProgram(program).getCborHex();
             String manifest = g.transitions() == null ? null : Manifests.write(g.packageName() + "." + g.contractName(),
-                    scriptCborHex, g.descriptionJson(), libs, substituted, transitions, g.transitions().args(), compilerOptions);
+                    scriptCborHex, g.descriptionJson(), manifestLibs, substituted, transitions, g.transitions().args(), compilerOptions);
             contracts.add(new Contract(g.contractName(), g.packageName(), g.validatorName(), g.validatorSource(),
                     scriptCborHex, result.isParameterized() ? "" : JulcScriptAdapter.scriptHash(program),
                     result.scriptSizeBytes(), g.descriptionJson(), transitionsSource, transitions, manifest));

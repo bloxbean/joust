@@ -148,6 +148,11 @@ class AikenToolchainPhasesTest {
             public boolean buildsMarked() {
                 return true;
             }
+
+            @Override
+            public boolean requiresPrograms() {
+                return aiken.requiresPrograms();
+            }
         };
         var sources = new java.util.HashMap<String, String>();
         counter2().forEach((p, t) -> {
@@ -167,12 +172,65 @@ class AikenToolchainPhasesTest {
         String marked = "class C {}\n@" + org.julclang.state.dsl.v2.JscV2.ONCHAIN_BINDING + "(backend = \"aiken\", sha256 = \"" + "0".repeat(64)
                 + "\")\n@StateContract\nrecord C() {}\n";
         String stripped = onchain.transitionSource("a.C", marked);
-        assertFalse(stripped.contains("OnchainBinding"), stripped);
+        // #242 r8 C162: exactly the line, emptied: the whole source.
+        assertEquals("class C {}\n\n@StateContract\nrecord C() {}\n", stripped);
         assertEquals(marked.lines().count(), stripped.lines().count(), "line numbers kept");
         assertEquals("x", onchain.transitionSource("a.Other", "x"), "an unverified source is left as it is");
         // Another SHA, or the mark twice: refused, never stripped loosely.
         assertThrows(IllegalStateException.class, () -> onchain.transitionSource("a.C", marked.replace("0".repeat(64), "1".repeat(64))));
         assertThrows(IllegalStateException.class, () -> onchain.transitionSource("a.C", marked + marked));
+        // #242 r8 C162: only a complete line: anything before it on its line, or after it, is refused.
+        String line = "@" + org.julclang.state.dsl.v2.JscV2.ONCHAIN_BINDING + "(backend = \"aiken\", sha256 = \"" + "0".repeat(64) + "\")";
+        for (String prefix : List.of(" ", "\t", "// ", "@Deprecated ", "/* */")) {
+            assertThrows(IllegalStateException.class, () -> onchain.transitionSource("a.C", marked.replace("\n" + line, "\n" + prefix + line)), prefix);
+        }
+        assertThrows(IllegalStateException.class, () -> onchain.transitionSource("a.C", marked.replace(line + "\n", line + " // x\n")));
+        assertThrows(IllegalStateException.class, () -> onchain.transitionSource("a.C", "class C {}\n" + line));   // no line end
+        assertEquals("\n@StateContract\nrecord C() {}\n", onchain.transitionSource("a.C", line + "\n@StateContract\nrecord C() {}\n"),
+                "a line at the start of the file");
+    }
+
+    /**
+     * #242 r8 C160: the program manifest names the contract's generated Java as written, with its mark (ProgramManifest:
+     * a library's source as written), never the form only JuLC's transition compile was given.
+     */
+    @Test
+    void theManifest_hashesTheMarkedJava(@TempDir Path work) throws Exception {
+        AikenToolchain.Built built = AikenToolchain.build(counter2(), Map.of());
+        assertTrue(built.ok(), built.result().diagnostics().toString());
+        AikenToolchain.Attached a = AikenToolchain.compileAndAttach(built, compiler(), work.resolve("p"));
+        assertTrue(a.result().ok(), a.result().diagnostics().toString());
+        Toolchain.Generated g = built.result().generated().stream().filter(x -> x.javaFile().endsWith("Counter2.java")).findFirst().orElseThrow();
+        assertTrue(g.java().contains(MARK));
+        Toolchain.Contract c = a.result().contracts().get(0);
+        String fqcn = c.packageName() + "." + c.name();
+        com.fasterxml.jackson.databind.JsonNode m = new com.fasterxml.jackson.databind.ObjectMapper().readTree(c.manifestJson());
+        assertEquals(Manifests.hash(g.java()), m.path("libraries").path(fqcn).asText(), "the marked Java's hash");
+        assertFalse(m.path("substituted").toString().contains(fqcn));
+    }
+
+    /**
+     * #242 r8 C161: under aiken a transition that does not compile fails the build for every contract, hand-written Java
+     * included (here Step1, whose generated nested record shadows it, beside the .jsc Counter2); a JuLC build of the same
+     * Java keeps its warning.
+     */
+    @Test
+    void aJavaContractsTransitionFailure_isAnErrorInAnAikenBuild_aWarningInJulcs() throws Exception {
+        String step1 = bareJava().replace("Counter2", "Step1");
+        String file = PKG + "Step1.java";
+        Toolchain.Result julc = Toolchain.build(Map.of(file, step1), Map.of());
+        var warned = julc.diagnostics().stream().filter(d -> d.message().contains("not compiled")).toList();
+        assumeTrue(!warned.isEmpty(), "Step1's transitions compile (the case needs one that does not): " + julc.diagnostics());
+        assertTrue(julc.ok(), julc.diagnostics().toString());
+        assertTrue(warned.stream().allMatch(d -> d.severity() == Toolchain.Severity.WARNING), warned.toString());
+
+        var mixed = new java.util.HashMap<>(counter2());
+        mixed.put(file, step1);
+        Toolchain.Result aiken = AikenToolchain.build(mixed, Map.of()).result();
+        assertFalse(aiken.ok(), aiken.diagnostics().toString());
+        var failed = aiken.diagnostics().stream().filter(d -> d.message().contains("not compiled")).toList();
+        assertFalse(failed.isEmpty(), aiken.diagnostics().toString());
+        assertTrue(failed.stream().allMatch(d -> d.severity() == Toolchain.Severity.ERROR), failed.toString());
     }
 
     // ------------------------------------------------------------------ the mark (C1/R3, C11/R14, C15; r9: @OnchainBinding)
