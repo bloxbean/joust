@@ -803,12 +803,16 @@ class AikenMutationTest {
                     "auth.authorized: expect tag == 0 || tag == 1", "effects.lifecycle_token_of: builtin.un_i_data(builtin.snd_pair(t)) == 1",
                     "effects.lifecycle_token_of: guard ok", "effects.lifecycle_token_of: guard entries == 1",
                     // #245 r3 C103: Boolean results inside a branch.
-                    "address.same_credential_data: ta == tb", "address.same_stake: tb == 1")) {
+                    "address.same_credential_data: ta == tb", "address.same_stake: tb == 1",
+                    // #245 r4 C114: qualified Boolean branch results, and Bool names (a parameter, a fold's accumulator).
+                    "effects.mint_matches: list.is_empty(declared)", "bits.read_bit: builtin.read_bit(b, i)", "address.decoded: r",
+                    "effects.by_action: found", "effects.only_burns_reserved: ok", "effects.send_matches: acc")) {
                 assertTrue(ids.contains(id), "no support mutant " + id);
             }
             System.out.println("[aiken mutants] branch results (#245 r3 C103): " + new java.util.TreeSet<>(BRANCH_RESULTS));
-            System.out.println("[aiken mutants] branch results not made (no check: a bare name, arithmetic, another module's call): "
-                    + new java.util.TreeSet<>(BRANCH_NOT_MADE));
+            System.out.println("[aiken mutants] branch results not made (none a Bool; #245 r4 C114): " + new java.util.TreeSet<>(BRANCH_NOT_MADE));
+            assertEquals(new java.util.TreeSet<>(BRANCH_NOT_MADE_WHY.keySet()), new java.util.TreeSet<>(BRANCH_NOT_MADE),
+                    "#245 r4 C114: every branch result not made has a disposition (and every disposition names one)");
             System.out.println("[aiken mutants] identical rewrites, run once (#245 r3): " + new java.util.TreeMap<>(SAME_SOURCE));
             assertEquals(java.util.Set.of(), EXPECT_AND_UNREWRITTEN, "expect and entries not rewritten");
         }
@@ -2242,7 +2246,7 @@ class AikenMutationTest {
                 // branch's `{`, the line before its `}`), other than the body's last line: as True, each its own mutant
                 // (same_credential_data's `ta == tb`, same_stake's `tb == 1`).
                 if (!M1_MODULES.contains(module) && before > 0 && k != body.get(body.size() - 1) && branchResult(lines, k, close)
-                        && !boolResult(text, st)) {
+                        && !boolResult(text, lines, open, k, st)) {
                     BRANCH_NOT_MADE.add(label + st);
                 } else if (!M1_MODULES.contains(module) && before > 0 && k != body.get(body.size() - 1) && branchResult(lines, k, close)) {
                     // In addition to the line's other mutants (each && operand, below), never instead of them.
@@ -2319,21 +2323,79 @@ class AikenMutationTest {
      * ({@code if <c> {}, {@code } else if <c> {}, {@code } else {}; not a {@code let x = if}), the nearest below closes it,
      * and the line is one balanced expression that is no literal, fail, binding or block.
      */
-    /** #245 r3 C103: branch results not made: a bare name, an arithmetic or another module's call (none of them a check). */
+    /**
+     * #245 r3 C103, r4 C114: branch results not made (not a Bool: each has a disposition in {@link #BRANCH_NOT_MADE_WHY}).
+     */
     static final java.util.Set<String> BRANCH_NOT_MADE = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /**
-     * #245 r3 C103: whether a branch result is a Boolean check: a comparison at its top level, or a call of a function of
-     * the same module declared {@code -> Bool}.
+     * #245 r4 C114: every branch result not made, with why: none is a Bool, so none decides a check (a True there would not
+     * compile). The generation's test requires this map to equal {@link #BRANCH_NOT_MADE}: a new result not made (an
+     * unknown call, a name not typed here) fails until it is made or given a disposition.
      */
-    static boolean boolResult(String module, String st) {
+    static final Map<String, String> BRANCH_NOT_MADE_WHY = Map.of(
+            "effects.mint_matches: declared", "a Value (joust/value), the else branch of `let expected = if destroy`: the expected mint, not a check",
+            "effects.deposits_made: n", "an Int, the fold counting the claims by `by` (its else branch): compared afterwards by `mine == made`, a mutant of its own",
+            "effects.deposits_made: n + 1", "an Int, the same fold's count of a claim by `by`: compared afterwards by `mine == made`, a mutant of its own");
+
+    /**
+     * #245 r4 C114: the Aiken standard library's functions (by their import alias) that return a Bool. A qualified call of
+     * another of its functions is no Bool result here (it is recorded as not made, and needs a disposition).
+     */
+    static final java.util.Set<String> STDLIB_BOOL = java.util.Set.of("list.is_empty", "list.any", "list.all", "list.has",
+            "pairs.has_key", "dict.has_key", "bytearray.is_empty", "option.is_some", "option.is_none", "interval.contains",
+            "interval.is_entirely_after", "interval.is_entirely_before", "interval.is_empty", "builtin.null_list",
+            "builtin.read_bit", "builtin.equals_integer", "builtin.equals_bytearray", "builtin.equals_data",
+            "builtin.equals_string", "builtin.less_than_integer", "builtin.less_than_equals_integer", "builtin.less_than_bytearray",
+            "builtin.less_than_equals_bytearray", "builtin.verify_ed25519_signature", "builtin.verify_ecdsa_secp256k1_signature",
+            "builtin.verify_schnorr_secp256k1_signature");
+
+    /**
+     * #245 r3 C103, r4 C114: whether a branch result is a Bool (so it decides a check): a comparison at its top level; one
+     * call (negated or not) of a function declared {@code -> Bool}, of this module, of another support module by its
+     * import alias ({@code use joust/instance}, {@code as x}), or of the standard library ({@link #STDLIB_BOOL}); or a name
+     * typed Bool in its function (a parameter {@code name: Bool}, or a fold's accumulator whose initial value is True or
+     * False: {@code True, fn(i, acc)}). {@code lines[open]} opens the function, {@code k} is the result's line.
+     */
+    static boolean boolResult(String module, String[] lines, int open, int k, String st) {
         for (String op : List.of(" == ", " != ", " <= ", " >= ", " < ", " > ")) {
             int at = st.indexOf(op);
             if (at > 0 && unmatched(st.substring(0, at)).isEmpty()) return true;
         }
-        Matcher call = Pattern.compile("^!?(\\w+)\\(.*\\)$").matcher(st);
-        if (!call.matches()) return false;
-        return Pattern.compile("(?m)^(?:pub )?fn " + call.group(1) + "\\([^{]*\\)\\s*->\\s*Bool\\s*\\{").matcher(module).find();
+        String core = st.startsWith("!") ? st.substring(1) : st;
+        Matcher call = Pattern.compile("^(?:(\\w+)\\.)?(\\w+)(\\(.*\\))$").matcher(core);
+        if (call.matches() && oneGroup(call.group(3))) {
+            if (call.group(1) == null) {
+                return Pattern.compile("(?m)^(?:pub )?fn " + call.group(2) + "\\([^{]*\\)\\s*->\\s*Bool\\s*\\{").matcher(module).find();
+            }
+            String alias = call.group(1), fn = call.group(2);
+            Matcher use = Pattern.compile("(?m)^use joust/(\\w+)(?:\\.\\{[^}]*\\})?(?: as (\\w+))?\\s*$").matcher(module);
+            while (use.find()) {
+                String as = use.group(2) == null ? use.group(1) : use.group(2);
+                if (!as.equals(alias)) continue;
+                String other = supportModuleTexts().get(use.group(1));
+                return other != null && Pattern.compile("(?m)^pub fn " + fn + "\\([^{]*\\)\\s*->\\s*Bool\\s*\\{").matcher(other).find();
+            }
+            return STDLIB_BOOL.contains(alias + "." + fn);
+        }
+        if (core.matches("\\w+")) {
+            String scope = String.join("\n", java.util.Arrays.asList(lines).subList(open, k));
+            return Pattern.compile("[(,]\\s*" + core + ": Bool\\b").matcher(scope).find()
+                    || Pattern.compile("\\b(?:True|False),\\s*fn\\(\\w+, " + core + "\\)").matcher(scope).find();
+        }
+        return false;
+    }
+
+    /** Whether {@code s} (starting with an open parenthesis) is one balanced group, closed at its last character. */
+    static boolean oneGroup(String s) {
+        int d = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '(' || c == '[' || c == '{') d++;
+            else if (c == ')' || c == ']' || c == '}') d--;
+            if (d == 0 && i < s.length() - 1) return false;
+        }
+        return d == 0;
     }
 
     static boolean branchResult(String[] lines, int k, int close) {

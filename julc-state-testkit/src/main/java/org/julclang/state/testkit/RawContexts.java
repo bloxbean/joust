@@ -145,22 +145,24 @@ public final class RawContexts {
             byte[] id = new byte[32];
             java.util.Arrays.fill(id, (byte) 0xEE);
             PlutusData otherRef = new ConstrData(0, List.of(new BytesData(id), new IntData(BigInteger.ZERO)));
-            PlutusData resolved = field(first, 1);
-            var fronts = new java.util.LinkedHashMap<String, PlutusData>();
-            fronts.put("no resolved output", new ConstrData(0, List.of(otherRef)));
-            fronts.put("a resolved output " + describe(J_INT), new ConstrData(0, List.of(otherRef, J_INT)));
-            fronts.put("a resolved output " + describe(J_TAG), new ConstrData(0, List.of(otherRef, J_TAG)));
-            if (resolved instanceof ConstrData r && r.fields().size() == 4) {
-                fronts.put("a resolved output short of its reference script", new ConstrData(0, List.of(otherRef,
-                        new ConstrData(0, r.fields().subList(0, 3)))));
-                fronts.put("a resolved output with payment credential tag 2", new ConstrData(0, List.of(otherRef,
-                        withField(r, 0, withField(field(r, 0), 0, retag(field(field(r, 0), 0), 2))))));
-                fronts.put("a resolved output with datum Constr 3 [32 bytes]", new ConstrData(0, List.of(otherRef,
-                        withField(r, 2, new ConstrData(3, List.of(new BytesData(new byte[32])))))));
+            // #245 r4 (the m3b finding): each front is built from the context the edit edits (its own first input), never
+            // from the context the variants were computed from: a constant captured here would carry the first build's
+            // script address and policy into the other build's context.
+            var fronts = new java.util.LinkedHashMap<String, UnaryOperator<PlutusData>>();
+            fronts.put("no resolved output", resolved -> new ConstrData(0, List.of(otherRef)));
+            fronts.put("a resolved output " + describe(J_INT), resolved -> new ConstrData(0, List.of(otherRef, J_INT)));
+            fronts.put("a resolved output " + describe(J_TAG), resolved -> new ConstrData(0, List.of(otherRef, J_TAG)));
+            if (field(first, 1) instanceof ConstrData r0 && r0.fields().size() == 4) {
+                fronts.put("a resolved output short of its reference script", resolved -> new ConstrData(0, List.of(otherRef,
+                        new ConstrData(0, ((ConstrData) resolved).fields().subList(0, 3)))));
+                fronts.put("a resolved output with payment credential tag 2", resolved -> new ConstrData(0, List.of(otherRef,
+                        withField(resolved, 0, withField(field(resolved, 0), 0, retag(field(field(resolved, 0), 0), 2))))));
+                fronts.put("a resolved output with datum Constr 3 [32 bytes]", resolved -> new ConstrData(0, List.of(otherRef,
+                        withField(resolved, 2, new ConstrData(3, List.of(new BytesData(new byte[32])))))));
             }
-            fronts.put("an extra field", new ConstrData(0, List.of(otherRef, resolved, J_INT)));
+            fronts.put("an extra field", resolved -> new ConstrData(0, List.of(otherRef, resolved, J_INT)));
             fronts.forEach((what, x) -> out.add(new Variant("inputs", "a first input with " + what, (c, k) -> editList(c, 0, xs -> {
-                xs.add(0, x);
+                xs.add(0, x.apply(field(xs.get(0), 1)));   // the edited context's own first input's resolved output
                 return xs;
             }))));
         }

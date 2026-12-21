@@ -13,7 +13,9 @@ import org.julclang.ledger.TxInInfo;
 import org.julclang.ledger.TxOut;
 import org.julclang.ledger.TxOutRef;
 import org.julclang.ledger.Value;
+import org.julclang.state.testkit.RawArm;
 import org.julclang.state.testkit.RawContexts;
+import org.julclang.state.testkit.RawI8;
 import org.julclang.state.testkit.StateHarness;
 import org.julclang.testkit.ScriptContextTestBuilder;
 import org.junit.jupiter.api.Test;
@@ -30,6 +32,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * {@code #read:} key) and a later JuLC refusal. Unrelated prefixes and an edit at no refuse-more position never classify.
  * #245 r3 C109: nested coverage only for the governor's (or registry's) list naming the evaluated call, and an insertion
  * strictly after the matched element.
+ * #245 r4 C118-C120: both decided on the evaluated arm ({@link RawArm}): its read inputs, its governors, its output registry
+ * and the lists it reads (outgoing claims by the claim's by, incoming deposits by the continuing output's index).
  */
 class AikenLegRawI8Test {
     static final byte[] OWN = StateHarness.fill(28, 0xD0), READ = StateHarness.fill(28, 0xBB), OTHER_POLICY = StateHarness.fill(28, 0x33);
@@ -68,8 +72,26 @@ class AikenLegRawI8Test {
                 .output(own)).buildPlutusData();
     }
 
+    static final PlutusData READ_REF = PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(32, 0x01)), PlutusData.integer(1));
+    static final PlutusData GOV_CRED = PlutusData.constr(1, PlutusData.bytes(GOV)), REG_CRED = PlutusData.constr(1, PlutusData.bytes(REG));
+
+    /** The arm of {@link #context()}: a spend under constructor 0 reading the reference input as read 1. */
+    static RawArm reader() {
+        return new RawArm("spend0", List.of(READ_REF), List.of(), null, false, false, false, null, -1);
+    }
+
+    /** An arm of {@link #spend}: constructor 2, governed by GOV, its registry REG (sends, makes deposits, or receives). */
+    static RawArm arm(boolean sends, boolean depositsOut, boolean receives) {
+        return new RawArm("spend2", List.of(), List.of(GOV_CRED), REG_CRED, sends, depositsOut, receives,
+                PlutusData.constr(0, PlutusData.bytes(new byte[32]), PlutusData.integer(0)), 0);
+    }
+
     static List<AikenLeg.Nested> nested(PlutusData ctx) {
-        return RawContexts.variants(ctx).stream().map(v -> AikenLeg.nestedCategory(v, ctx)).filter(java.util.Objects::nonNull).toList();
+        return nested(ctx, arm(true, true, false));
+    }
+
+    static List<AikenLeg.Nested> nested(PlutusData ctx, RawArm arm) {
+        return RawContexts.variants(ctx).stream().map(v -> AikenLeg.nestedCategory(v, ctx, arm)).filter(java.util.Objects::nonNull).toList();
     }
 
     @Test
@@ -82,6 +104,69 @@ class AikenLegRawI8Test {
         assertTrue(ns.stream().allMatch(n -> n.category().equals("approvals")));
         // The match is element 1: malformed insertions at 2 (two kinds) only are after it; at 0 and 1 they land before it.
         assertEquals(2, ns.stream().filter(AikenLeg.Nested::afterMatch).count());
+        // An arm another script governs reads no such list.
+        assertEquals(List.of(), nested(ctx, new RawArm("spend2", List.of(), List.of(PlutusData.constr(1, PlutusData.bytes(REG))), null,
+                false, false, false, null, 0)));
+    }
+
+    @Test
+    void aDecoyWithdrawal_carryingTheSameRedeemers_changesNoCount() {
+        // #245 r4 C119 (Codex's case): a second withdrawn script with identical matching redeemers; the counts stay.
+        var gov = new Credential.ScriptCredential(new ScriptHash(GOV));
+        var reg = new Credential.ScriptCredential(new ScriptHash(REG));
+        var decoy = new Credential.ScriptCredential(new ScriptHash(StateHarness.fill(28, 0x5D)));
+        PlutusData approvals = PlutusData.constr(0, PlutusData.list(approval(OTHER_POLICY, ID, 2), approval(OWN, ID, 2)));
+        PlutusData ownRef = PlutusData.constr(0, PlutusData.bytes(new byte[32]), PlutusData.integer(0));
+        PlutusData claims = PlutusData.constr(0, PlutusData.list(PlutusData.constr(0, PlutusData.integer(1), ownRef)), PlutusData.list());
+        PlutusData one = spend(b -> b.withdrawal(gov, BigInteger.ZERO).redeemerEntry(new ScriptPurpose.Rewarding(gov), approvals)
+                .withdrawal(reg, BigInteger.ZERO).redeemerEntry(new ScriptPurpose.Rewarding(reg), claims));
+        PlutusData two = spend(b -> b.withdrawal(gov, BigInteger.ZERO).redeemerEntry(new ScriptPurpose.Rewarding(gov), approvals)
+                .withdrawal(reg, BigInteger.ZERO).redeemerEntry(new ScriptPurpose.Rewarding(reg), claims)
+                .withdrawal(decoy, BigInteger.ZERO).redeemerEntry(new ScriptPurpose.Rewarding(decoy), approvals));
+        PlutusData twoClaims = spend(b -> b.withdrawal(gov, BigInteger.ZERO).redeemerEntry(new ScriptPurpose.Rewarding(gov), approvals)
+                .withdrawal(reg, BigInteger.ZERO).redeemerEntry(new ScriptPurpose.Rewarding(reg), claims)
+                .withdrawal(decoy, BigInteger.ZERO).redeemerEntry(new ScriptPurpose.Rewarding(decoy), claims));
+        var base = counts(nested(one));
+        assertTrue(base.get("approvals")[0] > 0 && base.get("approvals")[1] > 0, "the legitimate approvals count");
+        assertTrue(base.get("sends")[0] > 0, "the legitimate claims count");
+        assertEquals(show(base), show(counts(nested(two))));
+        assertEquals(show(base), show(counts(nested(twoClaims))));
+    }
+
+    static java.util.Map<String, int[]> counts(List<AikenLeg.Nested> ns) {
+        var m = new java.util.TreeMap<String, int[]>();
+        for (var n : ns) {
+            int[] c = m.computeIfAbsent(n.category(), k -> new int[2]);
+            c[0]++;
+            if (n.afterMatch()) c[1]++;
+        }
+        return m;
+    }
+
+    static String show(java.util.Map<String, int[]> m) {
+        var sb = new StringBuilder();
+        m.forEach((k, v) -> sb.append(k).append('=').append(v[0]).append('/').append(v[1]).append(' '));
+        return sb.toString();
+    }
+
+    @Test
+    void anIncomingDeposit_matchesByTheContinuingOutput_notByItsDepositor() {
+        // #245 r4 C120 (Codex's Tips.credit case): a receiving arm reads the deposit into its continuing output (field 0),
+        // made by another input (field 1). The outgoing rule (by == own input) attributed none of its edits.
+        var reg = new Credential.ScriptCredential(new ScriptHash(REG));
+        PlutusData depositor = PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(32, 0x02)), PlutusData.integer(0));
+        PlutusData deposit = PlutusData.constr(0, PlutusData.integer(0), depositor, PlutusData.map(), PlutusData.bytes(new byte[0]));
+        PlutusData elsewhere = PlutusData.constr(0, PlutusData.integer(3), depositor, PlutusData.map(), PlutusData.bytes(new byte[0]));
+        PlutusData claims = PlutusData.constr(0, PlutusData.list(), PlutusData.list(elsewhere, deposit));
+        PlutusData ctx = spend(b -> b.withdrawal(reg, BigInteger.ZERO).redeemerEntry(new ScriptPurpose.Rewarding(reg), claims));
+        var in = nested(ctx, arm(false, false, true));
+        assertFalse(in.isEmpty());
+        assertTrue(in.stream().allMatch(n -> n.category().equals("deposits in")));
+        assertEquals(2, in.stream().filter(AikenLeg.Nested::afterMatch).count(), "the match is element 1: insertions at 2 only");
+        // The outgoing rule on the same list: no deposit by the own input, none attributed.
+        assertEquals(List.of(), nested(ctx, arm(false, true, false)));
+        // A receiving arm whose continuing output is another index: none.
+        assertEquals(List.of(), nested(ctx, new RawArm("spend2", List.of(), List.of(), REG_CRED, false, false, true, null, 5)));
     }
 
     @Test
@@ -109,7 +194,7 @@ class AikenLegRawI8Test {
                 PlutusData.constr(0, PlutusData.integer(1), ownRef)), PlutusData.list());
         PlutusData ctx = spend(b -> b.withdrawal(reg, BigInteger.ZERO).redeemerEntry(new ScriptPurpose.Rewarding(reg), claims));
         var ns = nested(ctx);
-        assertTrue(ns.stream().allMatch(n -> n.category().equals("claims")));
+        assertTrue(ns.stream().allMatch(n -> n.category().equals("sends")));
         assertFalse(ns.isEmpty());
         // Claims list [0]: the match is element 1, so only the insertions at 2 are after it (the one at 1, between the
         // non-matching element and the match, is not). The empty deposits list [1] has no match: no coverage from it.
@@ -119,28 +204,81 @@ class AikenLegRawI8Test {
     @Test
     void ownStateDatumEdit_classifiesOnlyAnUntracedEntryFailure() {
         var v = variant("inputs", "datum field replaced by its fields under constructor 1");
-        assertEquals("D12 class 2: the own state's typed decode", AikenLeg.refuseMoreClass(v, context()));
-        assertNotNull(AikenLeg.i8Exception(v, context(), List.of(), List.of("Stamp: continues")));
+        assertEquals("D12 class 2: the own state's typed decode", String.valueOf(AikenLeg.refuseMoreClass(v, context(), reader())));
+        assertNotNull(AikenLeg.i8Exception(v, context(), reader(), List.of(), List.of("Stamp: continues")));
         // Codex's case: the singleton Aiken trace #params:mint0.0 is another check, unrelated to the spending datum.
-        assertNull(AikenLeg.i8Exception(v, context(), List.of("#params:mint0.0"), List.of("Stamp: continues")));
-        assertNull(AikenLeg.i8Exception(v, context(), List.of("#read:spend0.1"), List.of("Stamp: continues")));
-        assertNull(AikenLeg.i8Exception(v, context(), List.of(), List.of()), "JuLC names no later refusal");
+        assertNull(AikenLeg.i8Exception(v, context(), reader(), List.of("#params:mint0.0"), List.of("Stamp: continues")));
+        assertNull(AikenLeg.i8Exception(v, context(), reader(), List.of("#read:spend0.1"), List.of("Stamp: continues")));
+        assertNull(AikenLeg.i8Exception(v, context(), reader(), List.of(), List.of()), "JuLC names no later refusal");
+        // #245 r4 C118: JuLC's later refusal must be this arm's: another arm's key is not.
+        assertNull(AikenLeg.i8Exception(v, context(), reader(), List.of(), List.of("#params:mint0.0")));
+        assertNotNull(AikenLeg.i8Exception(v, context(), reader(), List.of(), List.of("#arg:spend0.0")));
+        assertNull(AikenLeg.refuseMoreClass(v, context(), RawArm.NONE), "no arm, no position");
     }
 
     @Test
     void readStateDatumEdit_classifiesUntracedOrItsOneReadKey() {
         var v = variant("reference inputs", "datum field replaced by its fields under constructor 1");
-        assertEquals("D12 class 1/2: a read state decoded at entry", AikenLeg.refuseMoreClass(v, context()));
-        assertNotNull(AikenLeg.i8Exception(v, context(), List.of("#read:spend0.1"), List.of("Buy: fresh")));
-        assertNotNull(AikenLeg.i8Exception(v, context(), List.of(), List.of("Buy: fresh")));
-        assertNull(AikenLeg.i8Exception(v, context(), List.of("#params:mint0.0"), List.of("Buy: fresh")));
-        assertNull(AikenLeg.i8Exception(v, context(), List.of("#read:spend0.1", "Buy: fresh"), List.of("Buy: fresh")));
+        assertEquals("D12 class 1/2: a read state decoded at entry", String.valueOf(AikenLeg.refuseMoreClass(v, context(), reader())));
+        assertNotNull(AikenLeg.i8Exception(v, context(), reader(), List.of("#read:spend0.1"), List.of("Buy: fresh")));
+        assertNotNull(AikenLeg.i8Exception(v, context(), reader(), List.of(), List.of("Buy: fresh")));
+        assertNull(AikenLeg.i8Exception(v, context(), reader(), List.of("#params:mint0.0"), List.of("Buy: fresh")));
+        assertNull(AikenLeg.i8Exception(v, context(), reader(), List.of("#read:spend0.1", "Buy: fresh"), List.of("Buy: fresh")));
+        // #245 r4 C118, Codex's table rows 1 and 2: a read key of another arm (mint99, read 9), and JuLC refusing by another
+        // arm's key, are no exception.
+        assertNull(AikenLeg.i8Exception(v, context(), reader(), List.of("#read:mint99.9"), List.of("Buy: fresh")));
+        assertNull(AikenLeg.i8Exception(v, context(), reader(), List.of(), List.of("#params:mint0.0")));
+        // The arm's read 2 key is not read 1's entry; JuLC's later read (2) of this arm is a later check.
+        assertNull(AikenLeg.i8Exception(v, context(), reader(), List.of("#read:spend0.2"), List.of("Buy: fresh")));
+        assertNull(AikenLeg.i8Exception(v, context(), reader(), List.of(), List.of("#read:spend0.1")));
+    }
+
+    @Test
+    void aReferenceInputNoReadResolvesTo_isNoPosition() {
+        // #245 r4 C118: the reference input is not the one any read of the arm resolves to (an arm reading another out-ref,
+        // or none): no refuse-more class and no I8 exception, whatever the traces.
+        var v = variant("reference inputs", "datum field replaced by its fields under constructor 1");
+        var other = new RawArm("spend0", List.of(PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(32, 0x09)), PlutusData.integer(0))),
+                List.of(), null, false, false, false, null, -1);
+        assertNull(AikenLeg.refuseMoreClass(v, context(), other));
+        assertNull(AikenLeg.refuseMoreClass(v, context(), new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, -1)));
+        assertNull(AikenLeg.i8Exception(v, context(), other, List.of(), List.of("Buy: fresh")));
+    }
+
+    @Test
+    void aDepositShapedRedeemer_ofAnUnrelatedRewardingPurpose_isNoClass3() {
+        // #245 r4 C118, Codex's table row 3: OutputClaims-shaped, a deposit at output 15 with a malformed by, under a
+        // Rewarding purpose the transaction does not withdraw from (and that is not the arm's registry): no class 3.
+        var unrelated = new Credential.ScriptCredential(new ScriptHash(StateHarness.fill(28, 0x44)));
+        PlutusData ownRef = PlutusData.constr(0, PlutusData.bytes(new byte[32]), PlutusData.integer(0));
+        PlutusData claims = PlutusData.constr(0, PlutusData.list(), PlutusData.list(PlutusData.constr(0, PlutusData.integer(15), ownRef,
+                PlutusData.map(), PlutusData.bytes(new byte[0]))));
+        PlutusData ctx = spend(b -> b.redeemerEntry(new ScriptPurpose.Rewarding(unrelated), claims));
+        var bys = RawContexts.variants(ctx).stream().filter(x -> x.name().matches("^redeemer \\d+ list \\[1\\]: element 0 field 1 replaced by .*$")).toList();
+        assertFalse(bys.isEmpty());
+        for (var v : bys) {
+            assertNull(AikenLeg.refuseMoreClass(v, ctx, arm(false, true, false)));
+            assertNull(AikenLeg.i8Exception(v, ctx, arm(false, true, false), List.of(), List.of("#params:mint0.0")));
+        }
+        // Withdrawn from, but not the arm's registry: none either. The arm's registry, withdrawn from: class 3.
+        PlutusData ctx2 = spend(b -> b.withdrawal(unrelated, BigInteger.ZERO).redeemerEntry(new ScriptPurpose.Rewarding(unrelated), claims));
+        for (var v : RawContexts.variants(ctx2)) if (v.list().equals("redeemer values")) assertNull(AikenLeg.refuseMoreClass(v, ctx2, arm(false, true, false)), v.name());
+        var reg = new Credential.ScriptCredential(new ScriptHash(REG));
+        PlutusData ctx3 = spend(b -> b.withdrawal(reg, BigInteger.ZERO).redeemerEntry(new ScriptPurpose.Rewarding(reg), claims));
+        var classified = RawContexts.variants(ctx3).stream().filter(v -> v.list().equals("redeemer values"))
+                .map(v -> AikenLeg.refuseMoreClass(v, ctx3, arm(false, true, false)))
+                .filter(java.util.Objects::nonNull).toList();
+        assertFalse(classified.isEmpty());
+        assertTrue(classified.stream().allMatch(c -> c.klass().equals("3")));
+        // An arm that reads no registry list: none.
+        assertTrue(RawContexts.variants(ctx3).stream().filter(v -> v.list().equals("redeemer values"))
+                .allMatch(v -> AikenLeg.refuseMoreClass(v, ctx3, arm(false, false, false)) == null));
     }
 
     @Test
     void anEditAtNoRefuseMorePosition_neverClassifies() {
         var v = variant("outputs", "datum tag 3");
-        assertNull(AikenLeg.refuseMoreClass(v, context()));
-        assertNull(AikenLeg.i8Exception(v, context(), List.of(), List.of("Stamp: continues")));
+        assertNull(AikenLeg.refuseMoreClass(v, context(), reader()));
+        assertNull(AikenLeg.i8Exception(v, context(), reader(), List.of(), List.of("Stamp: continues")));
     }
 }

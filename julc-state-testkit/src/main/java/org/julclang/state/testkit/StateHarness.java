@@ -135,6 +135,9 @@ public final class StateHarness<S> {
     /** The applied validator, as evaluated (for {@link Ledger#register}). */
     public Program program() { return program; }
     public byte[] policy() { return policy.clone(); }
+
+    /** #245 r4 C118/C119: the output registry's script hash (its OutputVerifier), or null without one. */
+    public byte[] outputVerifierHash() { return outputVerifierHash == null ? null : outputVerifierHash.clone(); }
     public long minAda() { return spec.minAda(); }
 
     /** The seed UTxO every harness deploy consumes. */

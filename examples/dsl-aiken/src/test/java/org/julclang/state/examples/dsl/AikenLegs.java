@@ -237,8 +237,28 @@ public final class AikenLegs {
      * ({@link org.julclang.state.testkit.RawI8#exception}, #245 r3 C108) over the edit's refuse-more position and both
      * complete ordered trace lists.
      */
-    static String i8Exception(RawContexts.Variant v, PlutusData context, List<String> aikenTraces, List<String> julcTraces) {
-        return org.julclang.state.testkit.RawI8.exception(refuseMoreClass(v, context), aikenTraces, julcTraces);
+    static String i8Exception(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm, List<String> aikenTraces,
+                              List<String> julcTraces) {
+        return org.julclang.state.testkit.RawI8.exception(refuseMoreClass(v, context, arm), aikenTraces, julcTraces);
+    }
+
+    private static final Map<String, com.fasterxml.jackson.databind.JsonNode> DESCRIPTIONS = new ConcurrentHashMap<>();
+
+    /**
+     * #245 r4 C118: the evaluated arm of {@code julcContext} ({@link org.julclang.state.testkit.RawArm}) from the contract's
+     * description and its params (no output registry: M1's contracts have none).
+     */
+    static org.julclang.state.testkit.RawArm rawArm(String contract, Object params, PlutusData julcContext) {
+        var d = DESCRIPTIONS.computeIfAbsent(contract, c -> {
+            try {
+                return new com.fasterxml.jackson.databind.ObjectMapper().readTree(java.nio.file.Files.readString(
+                        AIKEN_CLASSES.resolve("META-INF/joust/org.julclang.state.examples.dsl." + c + ".json")));
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+        PlutusData p = params == null ? null : params instanceof PlutusData pd ? pd : org.julclang.state.testkit.StateHarness.data(params);
+        return org.julclang.state.testkit.RawArm.of(d, p, julcContext, null);
     }
 
     /** Rule 8's coverage per arm and arm kind, against the contracts' arm inventory (#234 final pass D44). */
@@ -316,17 +336,30 @@ public final class AikenLegs {
         return true;
     }
 
-    /** D12's refuse-more classes an edit can reach: the own state's or a read state's datum decoded at entry. */
-    static String refuseMoreClass(RawContexts.Variant v, PlutusData context) {
+    /**
+     * D12's refuse-more classes an edit can reach, established on the evaluated arm (#245 r4 C118): the own input's datum
+     * (class 2), or the datum of the reference input a read state of the arm resolves to (class 1/2, its entry key
+     * {@code #read:<word>.<n>}). Any other datum is no position.
+     */
+    static org.julclang.state.testkit.RawI8.Position refuseMoreClass(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm) {
+        if (arm == null || arm.word() == null) return null;
         var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag 3|field replaced by .*)$").matcher(v.name());
         if (!m.matches()) return null;
-        if (m.group(1).equals("reference inputs")) return "D12 class 1/2: a read state decoded at entry";
         var sc = (PlutusData.ConstrData) context;
         var info = (PlutusData.ConstrData) sc.fields().get(0);
+        int at = Integer.parseInt(m.group(2));
+        if (m.group(1).equals("reference inputs")) {
+            PlutusData ref = ((PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(1)).items().get(at)).fields().get(0);
+            int n = arm.reads().indexOf(ref) + 1;
+            if (n == 0) return null;
+            return new org.julclang.state.testkit.RawI8.Position("1/2", "D12 class 1/2: a read state decoded at entry", arm.word(),
+                    "#read:" + arm.word() + "." + n, n);
+        }
         var purpose = (PlutusData.ConstrData) sc.fields().get(2);
         if (!purpose.constructorTag().equals(java.math.BigInteger.ONE)) return null;
-        PlutusData in = ((PlutusData.ListData) info.fields().get(0)).items().get(Integer.parseInt(m.group(2)));
-        return ((PlutusData.ConstrData) in).fields().get(0).equals(purpose.fields().get(0)) ? "D12 class 2: the own state's typed decode" : null;
+        PlutusData in = ((PlutusData.ListData) info.fields().get(0)).items().get(at);
+        return ((PlutusData.ConstrData) in).fields().get(0).equals(purpose.fields().get(0))
+                ? new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: the own state's typed decode", arm.word(), null, 0) : null;
     }
 
     /**
@@ -334,6 +367,43 @@ public final class AikenLegs {
      * the Aiken script {@code aiken} ({@code aikenPolicy}). Baseline: tallied and gated; a mutation run ({@code sink}):
      * a difference on an edit the unmutated scripts agree on is a run that disagrees.
      */
+    /** #245 r4 (fail closed): the baseline's raw edits whose edited context still names the other build's script. */
+    static final List<String> RAW_UNTRANSLATED = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+
+    /**
+     * #245 r4 (fail closed): why {@code context} is untranslated (a byte string equal to {@code other}, the other build's
+     * script hash and policy, remains in it), or null. Iterative.
+     */
+    static String leak(PlutusData context, byte[] other, String what) {
+        var stack = new java.util.ArrayDeque<PlutusData>();
+        stack.push(context);
+        while (!stack.isEmpty()) {
+            PlutusData d = stack.pop();
+            switch (d) {
+                case PlutusData.BytesData b -> {
+                    if (java.util.Arrays.equals(b.value(), other)) {
+                        return "untranslated: " + what + " still names the other build's script " + java.util.HexFormat.of().formatHex(other);
+                    }
+                }
+                case PlutusData.ConstrData c -> c.fields().forEach(stack::push);
+                case PlutusData.ListData l -> l.items().forEach(stack::push);
+                case PlutusData.MapData m -> m.entries().forEach(e -> {
+                    stack.push(e.key());
+                    stack.push(e.value());
+                });
+                default -> { }
+            }
+        }
+        return null;
+    }
+
+    /** {@link #leak} for a confirmation's context: a leak breaks the run. */
+    static PlutusData noLeak(PlutusData context, byte[] other) {
+        String l = leak(context, other, "a confirmation's edited context");
+        if (l != null) throw new IllegalStateException(l);
+        return context;
+    }
+
     private static void raw(String contract, String arm, String call, Leg julc, PlutusData julcContext, Program aiken, byte[] aikenPolicy,
                             PlutusData aikenContext, ContractSpec<?> spec, Object params, Sink sink, Mutant mutant) {
         var variants = RawContexts.variants(julcContext);
@@ -345,12 +415,23 @@ public final class AikenLegs {
             PlutusData jc = v.edit().apply(julcContext, k -> k), ac = v.edit().apply(aikenContext, rename);
             RawKey key = new RawKey(arm, i, v.list() + ": " + v.name(), contextKey);
             String vector = "raw " + arm + " [" + v.list() + ": " + v.name() + "]";
+            // #245 r4 (the m3b finding; fail closed): an edit must not carry one build's script hash into the other's context
+            // (a constant captured from the context the variants came from): untranslated, never a verdict.
+            String leak = leak(ac, julc.policy(), "the edited Aiken context");
+            if (leak == null) leak = leak(jc, aikenPolicy, "the edited JuLC context");
+            if (leak != null) {
+                if (sink != null) sink.translationErrors().add(contract + " " + vector + ": " + leak);
+                else RAW_UNTRANSLATED.add(contract + " " + vector + ": " + leak);
+                continue;
+            }
             if (sink != null) {
                 // The unmutated Aiken script on the same edit: the leg the baseline evaluated (same script, same policy).
                 PlutusData uc;
                 try {
                     uc = v.edit().apply(ScriptContexts.retargetWithRuntime(julcContext, julc.policy(), unmutated.policy()),
                             RawContexts.renaming(julc.policy(), unmutated.policy()));
+                    String l = leak(uc, julc.policy(), "the edited unmutated context");
+                    if (l != null) throw new IllegalArgumentException(l);
                 } catch (IllegalArgumentException untranslatable) {
                     // #234 r11 C186: a translation failure breaks the mutant's run; it is never a kill.
                     sink.translationErrors().add(contract + " " + vector + ": " + untranslatable.getMessage());
@@ -374,8 +455,8 @@ public final class AikenLegs {
                 if (a != base.julc()) {
                     sink.verdicts().add(vector + ": Aiken " + (a ? "accepts" : "refuses") + ", JuLC " + (base.julc() ? "accepts" : "refuses"));
                     if (a && !mutant.allBut().isEmpty()) {
-                        confirm(mutant, spec, params, p -> v.edit().apply(ScriptContexts.retargetWithRuntime(julcContext, julc.policy(), p),
-                                RawContexts.renaming(julc.policy(), p)), vector);
+                        confirm(mutant, spec, params, p -> noLeak(v.edit().apply(ScriptContexts.retargetWithRuntime(julcContext, julc.policy(), p),
+                                RawContexts.renaming(julc.policy(), p)), julc.policy()), vector);
                     }
                 }
                 continue;
@@ -391,7 +472,7 @@ public final class AikenLegs {
             if (b.aiken() && !b.julc()) {
                 RAW_PROBLEMS.add(vector + ": the Aiken validator ACCEPTS what the JuLC validator refuses (JuLC traces " + b.julcTraces() + ")");
             } else if (!b.aiken() && b.julc()) {
-                String c = refuseMoreClass(v, julcContext);
+                var c = refuseMoreClass(v, julcContext, rawArm(contract, params, julcContext));
                 if (c == null) RAW_PROBLEMS.add(vector + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + b.aikenTraces() + ")");
                 else RAW_REFUSE_MORE.add(vector + " (" + c + ")");
             } else if (!b.aiken()) {
@@ -402,7 +483,7 @@ public final class AikenLegs {
                 if (org.julclang.state.testkit.RawI8.same(b.aikenTraces(), b.julcTraces())) {
                     RAW_SAME_REFUSAL.incrementAndGet();
                 } else {
-                    String x = i8Exception(v, julcContext, b.aikenTraces(), b.julcTraces());
+                    String x = i8Exception(v, julcContext, rawArm(contract, params, julcContext), b.aikenTraces(), b.julcTraces());
                     if (x == null) RAW_PROBLEMS.add(vector + ": both refuse, naming different checks (I8): Aiken " + b.aikenTraces() + ", JuLC "
                             + b.julcTraces());
                     else RAW_I8_EXCEPTIONS.add(vector + " (" + x + "; Aiken " + ak + ", JuLC " + jk + ")");
@@ -479,6 +560,9 @@ public final class AikenLegs {
                 try {
                     julcContext = ScriptContexts.retargetWithRuntime(context, aikenPolicy, julc.policy());
                     ordered = ScriptContexts.valuesInLedgerOrder(context);   // #234 r14: the values only, never the payloads
+                    // #245 r4 (fail closed): no byte string naming the Aiken script may remain in the JuLC leg's context.
+                    String l = leak(julcContext, aikenPolicy, "the JuLC context");
+                    if (l != null) throw new IllegalArgumentException(l);
                 } catch (IllegalArgumentException | ClassCastException | IndexOutOfBoundsException untranslatable) {
                     // #234 r10, r11 (C185): a context retarget refuses (the script's hash at a position it does not rename, a
                     // malformed position, a value out of ledger order naming it) is not guessed: skipped, never counted, and each

@@ -193,7 +193,7 @@ class AikenProbeFourWayTest {
         // (method_value mode 1); #funds holds (accepted == offered).
         byte[] ownPolicy = f.harness.policy();
         Bytes reserved = Bytes.of(prefixed(29, 0x4F));
-        refused(f, "take1", s, List.of(Bytes.of(ownPolicy), reserved, n(1)), with(f, CALLER, 0, 0, vv(ownPolicy, reserved, n(1)), none),
+        refused(f, "take1", s, List.of(f.ownPolicy(), reserved, n(1)), with(f, CALLER, 0, 0, vv(ownPolicy, reserved, n(1)), none),
                 CALLER, "domain:accept");
 
         // One send of the own policy's token: a reserved name, a negative quantity (groups settle-give and sendable-give).
@@ -224,7 +224,7 @@ class AikenProbeFourWayTest {
         // value.tokens_ok's reserved check and method_value's (group accept-reserved-take): take accepting, as a computed
         // value, a reserved name of the own policy, offered.
         Bytes res29 = Bytes.of(prefixed(29, 0x4F));
-        refused(f, "take", s, List.of(Bytes.of(own), q, res29, B, n(0)), with(f, CALLER, 0, 0, vv(own, res29.value(), n(1), Q, res29.value(), n(1)), none),
+        refused(f, "take", s, List.of(f.ownPolicy(), q, res29, B, n(0)), with(f, CALLER, 0, 0, vv(own, res29.value(), n(1), Q, res29.value(), n(1)), none),
                 CALLER, "domain:accept");
         // value.acceptable_asset's q > 0 and method_value's (group accept-negative-take1): take1 accepting -1, offered -1,
         // the instance holding 1 (a withdrawal by a negative accept).

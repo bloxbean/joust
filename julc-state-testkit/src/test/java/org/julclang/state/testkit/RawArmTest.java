@@ -1,0 +1,89 @@
+package org.julclang.state.testkit;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.julclang.core.PlutusData;
+import org.julclang.ledger.Address;
+import org.julclang.ledger.Credential;
+import org.julclang.ledger.OutputDatum;
+import org.julclang.ledger.PolicyId;
+import org.julclang.ledger.ScriptHash;
+import org.julclang.ledger.TokenName;
+import org.julclang.ledger.TxId;
+import org.julclang.ledger.TxInInfo;
+import org.julclang.ledger.TxOut;
+import org.julclang.ledger.TxOutRef;
+import org.julclang.ledger.Value;
+import org.julclang.testkit.ScriptContextTestBuilder;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigInteger;
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * #245 r4 C118-C120: the evaluated arm from a description, its params and the context: the reference input each read
+ * resolves to (the read instance's address and token, never another reference input), the governors of authorizedBy (a
+ * params field or a state field), the lists the arm reads, and the continuing output.
+ */
+class RawArmTest {
+    static final byte[] OWN = StateHarness.fill(28, 0xD0), ORACLE = StateHarness.fill(28, 0xBB), GOV = StateHarness.fill(28, 0x6A);
+    static final byte[] ID = StateHarness.fill(32, 0x11), ORACLE_ID = StateHarness.fill(32, 0x22), OV = StateHarness.fill(28, 0x7E);
+
+    static final String DESCRIPTION = """
+            {"definitions": {
+               "C.Config": {"anyOf": [{"dataType": "constructor", "index": 0, "fields": [{"title": "oracle"}, {"title": "auditor"}]}]},
+               "C.State": {"anyOf": [{"dataType": "constructor", "index": 0, "fields": [{"title": "owner"}, {"title": "keeper"}]}]}},
+             "x-joust": {"params": {"$ref": "#/definitions/C.Config"}, "state": {"$ref": "#/definitions/C.State"},
+               "creations": [], "views": [],
+               "actions": [
+                 {"name": "buy", "redeemer": {"purpose": "spend", "index": 0}, "policies": {"authorizedBy": ["params.auditor", "keeper"], "receives": true},
+                  "returns": {"sends": false, "deposits": true}, "recipe": {"reads": [{"name": "price", "params": "oracle", "index": 0}]}}]}}
+            """;
+
+    static TxOut at(byte[] script, byte[] policy, byte[] token, PlutusData datum) {
+        Value v = Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(policy), new TokenName(token), BigInteger.ONE));
+        return new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(script)), Optional.empty()), v,
+                new OutputDatum.OutputDatumInline(datum), Optional.empty());
+    }
+
+    @Test
+    void theArm_readsItsInstance_andItsGovernors() throws Exception {
+        var d = new ObjectMapper().readTree(DESCRIPTION);
+        PlutusData keeper = PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(28, 0x01)));
+        PlutusData auditor = PlutusData.constr(1, PlutusData.bytes(GOV));
+        PlutusData state = PlutusData.constr(0, PlutusData.bytes(new byte[28]), keeper);
+        PlutusData params = PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(ORACLE), PlutusData.bytes(ORACLE_ID)), auditor);
+        var ownRef = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);
+        var decoyRef = new TxOutRef(new TxId(StateHarness.fill(32, 0x03)), BigInteger.ZERO);
+        var readRef = new TxOutRef(new TxId(StateHarness.fill(32, 0x01)), BigInteger.ONE);
+        PlutusData oracleState = PlutusData.constr(0, PlutusData.integer(5));
+        PlutusData ctx = ScriptContextTestBuilder.spending(ownRef, state).redeemer(PlutusData.constr(0))
+                .input(new TxInInfo(ownRef, at(OWN, OWN, ID, state)))
+                // A decoy first: at the oracle's address, another token; then the instance's.
+                .referenceInput(new TxInInfo(decoyRef, at(ORACLE, ORACLE, StateHarness.fill(32, 0x99), oracleState)))
+                .referenceInput(new TxInInfo(readRef, at(ORACLE, ORACLE, ORACLE_ID, oracleState)))
+                .output(at(GOV, GOV, ID, state)).output(at(OWN, OWN, ID, state)).buildPlutusData();
+        var arm = RawArm.of(d, params, ctx, OV);
+        assertEquals("spend0", arm.word());
+        assertEquals(List.of(PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(32, 0x01)), PlutusData.integer(1))), arm.reads());
+        assertEquals(List.of(auditor, keeper), arm.governors());
+        assertEquals(PlutusData.constr(1, PlutusData.bytes(OV)), arm.outputVerifier());
+        assertTrue(arm.receives() && arm.depositsOut() && !arm.sends() && arm.readsRegistry());
+        assertEquals(1, arm.continuing(), "the output at the own address holding the instance");
+        // Another redeemer constructor: an arm the description does not list reads nothing.
+        PlutusData other = ScriptContextTestBuilder.spending(ownRef, state).redeemer(PlutusData.constr(4))
+                .input(new TxInInfo(ownRef, at(OWN, OWN, ID, state))).buildPlutusData();
+        var none = RawArm.of(d, params, other, null);
+        assertEquals("spend4", none.word());
+        assertEquals(List.of(), none.reads());
+        assertEquals(List.of(), none.governors());
+        assertFalse(none.readsRegistry());
+        // No reference input holds the instance: the read resolves to nothing (null), never to the decoy.
+        PlutusData missing = ScriptContextTestBuilder.spending(ownRef, state).redeemer(PlutusData.constr(0))
+                .input(new TxInInfo(ownRef, at(OWN, OWN, ID, state)))
+                .referenceInput(new TxInInfo(decoyRef, at(ORACLE, ORACLE, StateHarness.fill(32, 0x99), oracleState))).buildPlutusData();
+        assertEquals(java.util.Collections.singletonList(null), RawArm.of(d, params, missing, null).reads());
+    }
+}

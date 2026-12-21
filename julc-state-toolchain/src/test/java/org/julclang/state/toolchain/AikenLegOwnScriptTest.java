@@ -27,8 +27,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * #245 r2 C101: the leg's translation of a context to another build ({@link AikenLeg#forBuild}, the one path every leg
  * evaluation takes) renames the script's hash at the ledger's typed positions and the runtime's (retargetWithRuntime), and
  * in the opaque payloads only at the occurrences the evaluation's typed encoder declared (a script credential's hash, a
- * value built from the harness's policy: each at its position in the value it encoded; #245 r3 C106). Any other mention,
- * or one in a map key, is refused, never translated; payloads of any depth are walked iteratively (C107).
+ * value built as the harness's policy: each at its position in the value it encoded; #245 r3 C106), each bound to the
+ * place in the transaction where that value sits (#245 r4 C115). Any other mention (an equal value or subtree elsewhere,
+ * another payload), or one in a map key, is refused, never translated; payloads of any depth are walked iteratively (C107).
  */
 class AikenLegOwnScriptTest {
     static final byte[] A = StateHarness.fill(28, 0xD0), B = StateHarness.fill(28, 0x99), OTHER = StateHarness.fill(28, 0x55);
@@ -56,6 +57,16 @@ class AikenLegOwnScriptTest {
         return ScriptContextTestBuilder.spending(ref, datum()).redeemer(redeemer).input(new TxInInfo(ref, own)).output(own).buildPlutusData();
     }
 
+    /** {@link #context} with the spend's redeemer in the redeemer map too (as the ledger builds it). */
+    static PlutusData contextWithEntry(PlutusData redeemer) {
+        Value foreign = Value.lovelace(BigInteger.valueOf(2_000_000));
+        var ref = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);
+        var own = new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(A)), Optional.empty()), foreign,
+                new OutputDatum.OutputDatumInline(datum()), Optional.empty());
+        return ScriptContextTestBuilder.spending(ref, datum()).redeemer(redeemer).redeemerEntry(new org.julclang.ledger.ScriptPurpose.Spending(ref), redeemer)
+                .input(new TxInInfo(ref, own)).output(own).buildPlutusData();
+    }
+
     static List<PlutusData> payloads(PlutusData ctx) {
         var out = new java.util.ArrayList<PlutusData>();
         AikenLeg.mapOpaque(ctx, d -> {
@@ -75,9 +86,29 @@ class AikenLegOwnScriptTest {
         };
     }
 
-    /** One reference: {@code value}'s occurrences at {@code paths}. */
-    static AikenLeg.OwnRefs refs(PlutusData value, int[]... paths) {
-        return new AikenLeg.OwnRefs(List.of(new AikenLeg.OwnRef(value, List.of(paths))));
+    /** The spent input's out-ref (as {@link #context} builds it), as data. */
+    static final PlutusData REF = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO).toPlutusData();
+
+    static AikenLeg.Site spend(int... root) {
+        return new AikenLeg.Site(AikenLeg.Site.SPEND, REF, root);
+    }
+
+    /** The datum's references, in the spent input (and so the spending datum) and in output 0. */
+    static AikenLeg.OwnRef[] datumRefs() {
+        List<int[]> ps = List.of(new int[]{0}, new int[]{1, 0, 0});
+        return new AikenLeg.OwnRef[]{new AikenLeg.OwnRef(datum(), ps, new AikenLeg.Site(AikenLeg.Site.INPUT, REF, new int[0])),
+                new AikenLeg.OwnRef(datum(), ps, new AikenLeg.Site(AikenLeg.Site.OUTPUT, PlutusData.integer(0), new int[0]))};
+    }
+
+    static AikenLeg.OwnRefs withDatum(AikenLeg.OwnRef... rs) {
+        var all = new java.util.ArrayList<>(List.of(datumRefs()));
+        all.addAll(List.of(rs));
+        return new AikenLeg.OwnRefs(all);
+    }
+
+    /** One reference: {@code value}'s occurrences at {@code paths}, its root at {@code site}. */
+    static AikenLeg.OwnRefs refs(PlutusData value, AikenLeg.Site site, int[]... paths) {
+        return new AikenLeg.OwnRefs(List.of(new AikenLeg.OwnRef(value, List.of(paths), site)));
     }
 
     static AikenLeg.OwnRefs refs(AikenLeg.OwnRef... rs) {
@@ -88,7 +119,7 @@ class AikenLegOwnScriptTest {
     void declaredOccurrences_areRenamedInThePayloads_andNothingElse() {
         PlutusData redeemer = PlutusData.constr(0, PlutusData.bytes(A));
         // The typed encoder's references: the redeemer's bytes argument, and the datum's bytes field and credential.
-        var refs = refs(new AikenLeg.OwnRef(redeemer, List.of(new int[]{0})), new AikenLeg.OwnRef(datum(), List.of(new int[]{0}, new int[]{1, 0, 0})));
+        var refs = withDatum(new AikenLeg.OwnRef(redeemer, List.of(new int[]{0}), spend()));
         PlutusData moved = AikenLeg.forBuild(context(redeemer), A, B, refs);
         var payloads = payloads(moved);
         assertFalse(payloads.isEmpty());
@@ -114,11 +145,12 @@ class AikenLegOwnScriptTest {
     @Test
     void aDeclaredCredential_authorizesItsOccurrenceOnly() {
         PlutusData redeemer = PlutusData.constr(0, PlutusData.bytes(A));
-        var onlyTheCredential = refs(datum(), new int[]{1, 0, 0});
+        var onlyTheCredential = new AikenLeg.OwnRefs(java.util.Arrays.stream(datumRefs())
+                .map(r -> new AikenLeg.OwnRef(r.value(), List.of(new int[]{1, 0, 0}), r.site())).toList());
         var e = assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(context(redeemer), A, B, onlyTheCredential));
         assertTrue(e.getMessage().contains("no such reference encoded"), e.getMessage());
         // The datum fully declared, the redeemer's argument not: still refused (the argument).
-        var theDatum = refs(datum(), new int[]{0}, new int[]{1, 0, 0});
+        var theDatum = withDatum();
         e = assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(context(redeemer), A, B, theDatum));
         assertTrue(e.getMessage().contains("[0]"), "the redeemer's argument is the undeclared one: " + e.getMessage());
     }
@@ -133,44 +165,97 @@ class AikenLegOwnScriptTest {
         PlutusData redeemer = PlutusData.constr(0, credential(A), PlutusData.bytes(A));
         PlutusData plain = PlutusData.constr(0, PlutusData.integer(0));
         // The datum's references declared, so only the redeemer decides.
-        var datumRef = new AikenLeg.OwnRef(datum(), List.of(new int[]{0}, new int[]{1, 0, 0}));
-        var credentialOnly = refs(datumRef, new AikenLeg.OwnRef(credential(A), List.of(new int[]{0})));
+        var credentialOnly = withDatum(new AikenLeg.OwnRef(credential(A), List.of(new int[]{0}), spend(0)));
         var e = assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(context(redeemer), A, B, credentialOnly));
         assertTrue(e.getMessage().contains("[1]"), "the opaque argument (field 1) is refused: " + e.getMessage());
-        var both = refs(datumRef, new AikenLeg.OwnRef(redeemer, List.of(new int[]{0, 0}, new int[]{1})));
+        var both = withDatum(new AikenLeg.OwnRef(redeemer, List.of(new int[]{0, 0}, new int[]{1}), spend()));
         PlutusData moved = AikenLeg.forBuild(context(redeemer), A, B, both);
         assertTrue(payloads(moved).contains(PlutusData.constr(0, credential(B), PlutusData.bytes(B))), "both occurrences renamed");
-        var elsewhere = refs(datumRef, new AikenLeg.OwnRef(PlutusData.constr(7, credential(A)), List.of(new int[]{0, 0})));
+        var elsewhere = withDatum(new AikenLeg.OwnRef(PlutusData.constr(7, credential(A)), List.of(new int[]{0, 0}), spend()));
         assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(context(redeemer), A, B, elsewhere));
-        assertEquals(0, count(((PlutusData.ConstrData) AikenLeg.forBuild(context(plain), A, B, refs(datumRef))).fields().get(1), A),
+        assertEquals(0, count(((PlutusData.ConstrData) AikenLeg.forBuild(context(plain), A, B, withDatum())).fields().get(1), A),
                 "a redeemer with no mention needs no declaration");
     }
 
     /**
-     * #245 r3 C106: consecutive calls. The references of one evaluation are not inherited by the next: the scope a FourWay
-     * holds is captured by the observer and cleared when the evaluation ends, so the next call's payload with the same
-     * value, in an opaque position, is refused.
+     * #245 r4 C115: two equal credentials in one redeemer, built separately; one bound to field 0 authorizes field 0 only
+     * (field 1 is refused). A byte string bound at an empty path authorizes its own position only: every other equal leaf
+     * of the payloads is refused.
      */
     @Test
-    void consecutiveCalls_doNotInheritReferences() {
+    void anEqualSubtree_orAnEqualLeaf_isNotAuthorizedByAnotherOccurrence() {
+        PlutusData redeemer = PlutusData.constr(0, credential(A), credential(A));
+        var first = withDatum(new AikenLeg.OwnRef(credential(A), List.of(new int[]{0}), spend(0)));
+        var e = assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(context(redeemer), A, B, first));
+        assertTrue(e.getMessage().contains("[1, 0]"), "the second credential is refused: " + e.getMessage());
+        var bothBound = withDatum(new AikenLeg.OwnRef(credential(A), List.of(new int[]{0}), spend(0)),
+                new AikenLeg.OwnRef(credential(A), List.of(new int[]{0}), spend(1)));
+        assertTrue(payloads(AikenLeg.forBuild(context(redeemer), A, B, bothBound)).contains(PlutusData.constr(0, credential(B), credential(B))));
+
+        PlutusData leaves = PlutusData.constr(0, PlutusData.bytes(A), PlutusData.bytes(A));
+        var leaf = withDatum(new AikenLeg.OwnRef(PlutusData.bytes(A), List.of(new int[0]), spend(0)));
+        e = assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(context(leaves), A, B, leaf));
+        assertTrue(e.getMessage().contains("[1]"), "the other equal leaf is refused: " + e.getMessage());
+        // A leaf bound at the payload's root names no leaf at all (the root is no byte string): everything refused.
+        var atRoot = withDatum(new AikenLeg.OwnRef(PlutusData.bytes(A), List.of(new int[0]), spend()));
+        assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(context(leaves), A, B, atRoot));
+    }
+
+    /**
+     * #245 r4 C115: the ledger's duplicates of one slot: a spend redeemer is the script's redeemer and the redeemer map's
+     * entry (one binding renames both); the spent input's datum is also the spending datum (one binding renames both), but
+     * an output's datum is its own slot (refused until bound). A binding to another input's slot authorizes nothing here.
+     */
+    @Test
+    void aSlotsLedgerDuplicates_areRenamedTogether_andNoOtherSlot() {
+        PlutusData redeemer = PlutusData.constr(0, PlutusData.bytes(A));
+        var all = withDatum(new AikenLeg.OwnRef(redeemer, List.of(new int[]{0}), spend()));
+        var moved = (PlutusData.ConstrData) AikenLeg.forBuild(contextWithEntry(redeemer), A, B, all);
+        assertEquals(PlutusData.constr(0, PlutusData.bytes(B)), moved.fields().get(1), "the script's redeemer");
+        var rs = (PlutusData.MapData) ((PlutusData.ConstrData) moved.fields().get(0)).fields().get(9);
+        assertFalse(rs.entries().isEmpty(), "the redeemer map holds the spend's entry");
+        for (var en : rs.entries()) assertEquals(0, count(en.value(), A), "the map's entry renamed with it");
+        // Only the input's datum bound: output 0's datum is refused.
+        var inputOnly = new AikenLeg.OwnRefs(List.of(datumRefs()[0], new AikenLeg.OwnRef(redeemer, List.of(new int[]{0}), spend())));
+        var e = assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(contextWithEntry(redeemer), A, B, inputOnly));
+        assertTrue(e.getMessage().contains("no such reference"), e.getMessage());
+        // The redeemer bound to another input's spend: refused.
+        var otherRef = new TxOutRef(new TxId(StateHarness.fill(32, 0x11)), BigInteger.ZERO).toPlutusData();
+        var other = withDatum(new AikenLeg.OwnRef(redeemer, List.of(new int[]{0}), new AikenLeg.Site(AikenLeg.Site.SPEND, otherRef, new int[0])));
+        assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(contextWithEntry(redeemer), A, B, other));
+    }
+
+    /**
+     * #245 r4 C115/C116: the scope binds an encoding where its data object sits in the transaction (by identity): an equal
+     * value built otherwise is not bound; a state only in an own-address datum; nothing is active outside an evaluation,
+     * and a cleared scope binds nothing.
+     */
+    @Test
+    void theScope_bindsEncodingsByIdentity_inTheirTransactionOnly() {
         var scope = new AikenLeg.OwnScope();
-        PlutusData first = PlutusData.constr(0, credential(A));
-        var datumRef = new AikenLeg.OwnRef(datum(), List.of(new int[]{0}, new int[]{1, 0, 0}));
-        scope.declare(datum(), List.of(new int[]{0}, new int[]{1, 0, 0}));
-        scope.declare(first, List.of(new int[]{0, 0}));
-        var call1 = scope.captured();
-        assertEquals(2, call1.refs().size());
-        AikenLeg.forBuild(context(first), A, B, call1);   // renamed
-        scope.clear();                                  // the evaluation ended
-        assertEquals(List.of(), scope.captured().refs());
-        scope.declare(datum(), List.of(new int[]{0}, new int[]{1, 0, 0}));   // the second call's own state
-        var call2 = scope.captured();
-        var e = assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(context(first), A, B, call2));
-        assertTrue(e.getMessage().contains("no such reference encoded"), e.getMessage());
-        // The captured references are a snapshot: a later declaration does not reach an earlier capture.
-        scope.declare(first, List.of(new int[]{0, 0}));
-        assertEquals(1, call2.refs().size());
-        assertEquals(refs(datumRef).refs().size(), call2.refs().size());
+        PlutusData encodedArg = PlutusData.constr(0, credential(A));
+        scope.encoded(encodedArg, List.of(new int[]{0, 0}));
+        var ref = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);
+        var tx = new org.julclang.state.testkit.TxModel(org.julclang.state.testkit.TxModel.Kind.ACTION);
+        tx.spendRedeemers.put(ref, PlutusData.constr(0, encodedArg, PlutusData.constr(0, credential(A))));
+        var placed = scope.place(tx, List.of(), A);
+        assertEquals(1, placed.refs().size(), "the encoded object only, not its equal twin");
+        assertEquals("[0]", java.util.Arrays.toString(placed.refs().get(0).site().root()));
+        assertEquals(AikenLeg.OwnRefs.NONE, scope.active(), "nothing active outside an evaluation");
+        assertEquals(1, (int) scope.within(placed, () -> scope.active().refs().size()));
+        assertEquals(AikenLeg.OwnRefs.NONE, scope.active(), "restored after it");
+        // A state: bound in an own-address output's datum, not in another address's.
+        scope.state(datum(), List.of(new int[]{0}, new int[]{1, 0, 0}), List.of());
+        var t2 = new org.julclang.state.testkit.TxModel(org.julclang.state.testkit.TxModel.Kind.ACTION);
+        t2.outputs.add(new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(A)), Optional.empty()), Value.lovelace(BigInteger.TWO),
+                new OutputDatum.OutputDatumInline(datum()), Optional.empty()));
+        t2.outputs.add(new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(OTHER)), Optional.empty()), Value.lovelace(BigInteger.TWO),
+                new OutputDatum.OutputDatumInline(datum()), Optional.empty()));
+        var states = scope.place(t2, List.of(), A).refs();
+        assertEquals(List.of(PlutusData.integer(0)), states.stream().map(r -> r.site().key()).toList(), "output 0 only");
+        scope.clear();
+        assertEquals(0, scope.pending());
+        assertEquals(AikenLeg.OwnRefs.NONE, scope.place(tx, List.of(), A));
     }
 
     /**
@@ -184,21 +269,143 @@ class AikenLegOwnScriptTest {
         var f = JscV2M2FourWayTest.LEGS.get("Wards");
         byte[] own = f.harness.policy();
         f.own.clear();
-        f.raw(List.of(new org.julclang.state.dsl.v2.Interpreter.AddrV(JscV2M2FourWayTest.scriptCred(own), org.julclang.state.dsl.v2.Interpreter.Opt.NONE),
-                Bytes.of(own), JscV2M2FourWayTest.keyCred(own), JscV2M2FourWayTest.scriptCred(OTHER)));
-        var r = f.own.captured().refs();
+        var tx = new org.julclang.state.testkit.TxModel(org.julclang.state.testkit.TxModel.Kind.ACTION);
+        PlutusData arg = f.raw(List.of(new org.julclang.state.dsl.v2.Interpreter.AddrV(JscV2M2FourWayTest.scriptCred(own), org.julclang.state.dsl.v2.Interpreter.Opt.NONE),
+                f.ownPolicy(), Bytes.of(own), JscV2M2FourWayTest.keyCred(own), JscV2M2FourWayTest.scriptCred(OTHER)));
+        tx.mintRedeemer = PlutusData.constr(0, arg);
+        var r = f.own.place(tx, List.of(), own).refs();
         assertEquals(1, r.size(), "one top-level value");
+        // #245 r4 C115: the provenance-marked byte string is a reference; an equal one built with Bytes.of is not.
         assertEquals(List.of("[0, 0, 0]", "[1]"), r.get(0).paths().stream().map(java.util.Arrays::toString).toList());
-        f.java(Bytes.of(own));   // a top-level Java value declares by its D5 encoding
-        assertEquals(2, f.own.captured().refs().size());
+        assertEquals("[0]", java.util.Arrays.toString(r.get(0).site().root()));
+        f.java(Bytes.of(own));   // not a record: declares nothing
+        f.java(f.ownPolicy());
+        assertEquals(1, f.own.pending());
         Object ben = JscV2M2FourWayTest.wallet(JscV2M1aFourWayTest.BEN);
-        // init(ben, a script guard of the own hash): its argument declares the hash; the call ends with no reference left.
+        // init(ben, a script guard of the own hash): its argument declares the hash; the call ends with no encoding left.
         f.check("init", null, List.of(ben, JscV2M2FourWayTest.scriptCred(own)), JscV2M1aFourWayTest.at(JscV2M1aFourWayTest.OWNER, 0, 0),
                 JscV2M1aFourWayTest.OWNER);
-        assertEquals(List.of(), f.own.captured().refs(), "a call leaves no reference behind");
+        assertEquals(0, f.own.pending(), "a call leaves no encoding behind");
+    }
+
+    /**
+     * #245 r4 C116 (Codex's consecutive validatorRaw case): each raw call is a scope of its own. The control: a check whose
+     * argument is the provenance-marked policy is translated (renamed). Then a validatorRaw whose honest argument is that
+     * policy, and one whose honest argument is ordinary with the policy's bytes only in the raw replacement: the second is
+     * untranslated (the first's encodings are gone, and a raw replacement is never an encoding).
+     */
+    @Test
+    void consecutiveRawCalls_doNotInheritEncodings() throws Exception {
+        JscV2M2FourWayTest.build();
+        var f = JscV2M2FourWayTest.LEGS.get("Coins");
+        byte[] own = f.harness.policy();
+        var outcomes = new java.util.ArrayList<String>();
+        var observerField = org.julclang.state.testkit.StateHarness.class.getDeclaredField("observer");
+        observerField.setAccessible(true);
+        Object before = observerField.get(f.harness);
+        f.harness.observer((key, ctx, res) -> {
+            try {
+                AikenLeg.forBuild(ctx, own, B, f.own.active());
+                outcomes.add("translated");
+            } catch (IllegalArgumentException e) {
+                outcomes.add("untranslated");
+            }
+        });
+        try {
+            var test = new JscV2M2FourWayTest();
+            var s0 = test.coins(f, JscV2M2FourWayTest.wallet(JscV2M1aFourWayTest.BEN), 0);
+            var none = org.julclang.state.dsl.v2.Interpreter.ValueV.NONE;
+            var t = test.with(f, JscV2M1aFourWayTest.ANN, 0, 0, none, none);
+            Bytes coin = Bytes.of("coin".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var n5 = JscV2M1aFourWayTest.n(5);
+            var n2 = JscV2M1aFourWayTest.n(2);
+            byte[] ann = JscV2M1aFourWayTest.ANN;
+            // The control: lodge's policy argument is the marked policy, through the typed encoder: translated, renamed.
+            int renamedBefore = AikenLeg.OWN_RENAMED.get();
+            f.check("lodge", s0, List.of(f.ownPolicy(), Bytes.of(JscV2M2FourWayTest.bytes(32, 3)), n2),
+                    test.with(f, ann, 0, 0, JscV2M2FourWayTest.vv(own, JscV2M2FourWayTest.bytes(32, 3), n2), none), ann);
+            assertFalse(outcomes.isEmpty());
+            assertFalse(outcomes.contains("untranslated"), "the control: " + outcomes);
+            assertTrue(AikenLeg.OWN_RENAMED.get() > renamedBefore, "the control renamed the marked policy");
+            assertEquals(0, f.own.pending());
+            // validatorRaw with nothing moved (the next state given), so only the redeemer can mention the policy.
+            // First raw call: the honest argument is the marked policy; its raw replacement mentions nothing.
+            outcomes.clear();
+            f.validatorRaw("forge", s0, List.of(f.ownPolicy(), n5, n2), List.of(PlutusData.integer(0), PlutusData.integer(5), PlutusData.integer(2)),
+                    t, ann, f.raw(s0));
+            assertEquals(List.of("translated"), List.copyOf(new java.util.LinkedHashSet<>(outcomes)), "first call");
+            assertEquals(0, f.own.pending(), "the first raw call leaves no encoding");
+            // Second raw call: an ordinary honest argument; the policy's bytes only in the raw replacement: untranslated.
+            outcomes.clear();
+            f.validatorRaw("forge", s0, List.of(coin, n5, n2), List.of(PlutusData.bytes(own), PlutusData.integer(5), PlutusData.integer(2)), t, ann, f.raw(s0));
+            assertTrue(outcomes.contains("untranslated"), "the raw replacement is not renamed: " + outcomes);
+            assertEquals(0, f.own.pending());
+            // Its control: the same call with an ordinary replacement is translated.
+            outcomes.clear();
+            f.validatorRaw("forge", s0, List.of(coin, n5, n2), List.of(PlutusData.bytes(coin.bytes()), PlutusData.integer(5), PlutusData.integer(2)), t, ann, f.raw(s0));
+            assertEquals(List.of("translated"), List.copyOf(new java.util.LinkedHashSet<>(outcomes)), "the second call's control");
+            // In one call too: a replacement equal to the honest encoding is not that encoding (it is the test's data).
+            outcomes.clear();
+            f.validatorRaw("forge", s0, List.of(f.ownPolicy(), n5, n2), List.of(PlutusData.bytes(own), PlutusData.integer(5), PlutusData.integer(2)), t, ann, f.raw(s0));
+            assertTrue(outcomes.contains("untranslated"), "an equal replacement: " + outcomes);
+            assertEquals(0, f.own.pending());
+        } finally {
+            observerField.set(f.harness, before);
+        }
     }
 
     /** #245 r2 C101 (kept): with no declaration, a payload mention is refused. */
+    /**
+     * #245 r4 C117: the runtime's positions are declared too, never inferred from a shape: an Approvals' policy renamed only at
+     * the governor's withdrawal redeemer it is bound to (a Minting look-alike carrying it, declared or not, is refused); a
+     * wire value renamed whole (its policy, then ledger order) only where declared, and a token name naming the script inside
+     * it refused.
+     */
+    @Test
+    void approvalsAndWireValues_areRenamedOnlyAtTheirDeclaredRole() {
+        PlutusData approvals = PlutusData.constr(0, new PlutusData.ListData(List.of(
+                PlutusData.constr(0, PlutusData.bytes(A), PlutusData.bytes(new byte[32]), PlutusData.integer(3)))));
+        var gov = new Credential.ScriptCredential(new ScriptHash(OTHER));
+        var ref = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);
+        var own = new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(A)), Optional.empty()),
+                Value.lovelace(BigInteger.valueOf(2_000_000)), new OutputDatum.OutputDatumInline(datum()), Optional.empty());
+        java.util.function.UnaryOperator<ScriptContextTestBuilder> base = b -> b.redeemer(PlutusData.constr(0)).input(new TxInInfo(ref, own)).output(own);
+        PlutusData approving = base.apply(ScriptContextTestBuilder.spending(ref, datum())).withdrawal(gov, BigInteger.ZERO)
+                .redeemerEntry(new org.julclang.ledger.ScriptPurpose.Rewarding(gov), approvals).buildPlutusData();
+        var atGovernor = refs(new AikenLeg.OwnRef(approvals, List.of(new int[]{0, 0, 0}),
+                new AikenLeg.Site(AikenLeg.Site.WITHDRAWAL, credential(OTHER), new int[0])));
+        var all = new java.util.ArrayList<>(List.of(datumRefs()));
+        all.addAll(atGovernor.refs());
+        PlutusData moved = AikenLeg.forBuild(approving, A, B, new AikenLeg.OwnRefs(all));
+        assertEquals(0, count(moved, A));
+        // Codex's case: the same Approvals under a Minting purpose (no governor withdrawn from): refused, declared or not.
+        PlutusData lookAlike = base.apply(ScriptContextTestBuilder.spending(ref, datum()))
+                .redeemerEntry(new org.julclang.ledger.ScriptPurpose.Minting(new PolicyId(OTHER)), approvals).buildPlutusData();
+        assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(lookAlike, A, B, new AikenLeg.OwnRefs(all)));
+        var mintSite = new java.util.ArrayList<>(List.of(datumRefs()));
+        mintSite.add(new AikenLeg.OwnRef(approvals, List.of(new int[]{0, 0, 0}), new AikenLeg.Site(AikenLeg.Site.MINT, null, new int[0])));
+        assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(lookAlike, A, B, new AikenLeg.OwnRefs(mintSite)),
+                "bound to another minting policy's redeemer than the evaluated one: no such site");
+        assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(approving, A, B, withDatum()), "undeclared");
+
+        // A wire value (assetsIn) at the redeemer's field 0: renamed whole where declared, refused where not.
+        PlutusData one = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(3))));
+        PlutusData low = PlutusData.bytes(StateHarness.fill(28, 0x01));
+        PlutusData wire = new PlutusData.MapData(List.of(new PlutusData.Pair(low, one), new PlutusData.Pair(PlutusData.bytes(A), one)));
+        PlutusData call = PlutusData.constr(0, wire);
+        var wired = withDatum(new AikenLeg.OwnRef(call, List.of(), List.of(new int[]{0}), spend()));
+        PlutusData m = AikenLeg.forBuild(context(call), A, B, wired);
+        var r = (PlutusData.ConstrData) ((PlutusData.ConstrData) m).fields().get(1);
+        assertEquals(new PlutusData.MapData(List.of(new PlutusData.Pair(low, one), new PlutusData.Pair(PlutusData.bytes(B), one))), r.fields().get(0),
+                "the policy renamed, in ledger order");
+        assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(context(call), A, B, withDatum()), "an undeclared wire value");
+        PlutusData named = new PlutusData.MapData(List.of(new PlutusData.Pair(low, new PlutusData.MapData(List.of(
+                new PlutusData.Pair(PlutusData.bytes(A), PlutusData.integer(1)))))));
+        PlutusData nameCall = PlutusData.constr(0, named);
+        assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(context(nameCall), A, B,
+                withDatum(new AikenLeg.OwnRef(nameCall, List.of(), List.of(new int[]{0}), spend()))), "a token name naming the script");
+    }
+
     @Test
     void anUndeclaredMention_isRefused_neverRenamed() {
         var e = assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(context(PlutusData.constr(0, PlutusData.integer(0))), A, B,
@@ -211,7 +418,7 @@ class AikenLegOwnScriptTest {
     void aMentionInAMapKey_isRefused() {
         PlutusData keyed = new PlutusData.MapData(List.of(new PlutusData.Pair(credential(A), PlutusData.integer(1))));
         var e = assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(context(PlutusData.constr(0, keyed)), A, B,
-                refs(new AikenLeg.OwnRef(datum(), List.of(new int[]{0}, new int[]{1, 0, 0})), new AikenLeg.OwnRef(keyed, List.of(new int[]{0, 0})))));
+                withDatum(new AikenLeg.OwnRef(keyed, List.of(new int[]{0, 0}), spend(0)))));
         assertTrue(e.getMessage().contains("map key"), e.getMessage());
     }
 
@@ -231,7 +438,8 @@ class AikenLegOwnScriptTest {
         PlutusData spend = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(deepHash).buildPlutusData();
         var e = assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(spend, A, B, AikenLeg.OwnRefs.NONE));
         assertTrue(e.getMessage().contains("no such reference encoded"), e.getMessage().substring(0, 200));
-        var leafParent = refs(PlutusData.constr(0, PlutusData.bytes(A)), new int[]{0});
+        int[] parent = new int[99_999];   // the leaf's parent: 99,999 first fields down the minting redeemer
+        var leafParent = refs(PlutusData.constr(0, PlutusData.bytes(A)), new AikenLeg.Site(AikenLeg.Site.MINT, null, parent), new int[]{0});
         PlutusData renamed = assertDoesNotThrow(() -> AikenLeg.forBuild(spend, A, B, leafParent));
         PlutusData d = ((PlutusData.ConstrData) renamed).fields().get(1);
         int depth = 0;
@@ -255,16 +463,19 @@ class AikenLegOwnScriptTest {
     }
 
     /**
-     * ScriptContextsTest's runtime vectors through the observer's path: the runtime's wire value is renamed (the
-     * retargeting's); a bytes argument or a token name equal to the hash, which this test did not encode as a reference, is
-     * refused (never renamed).
+     * ScriptContextsTest's runtime vectors through the observer's path: the runtime's wire value is renamed where the encoder
+     * declared it (#245 r4 C117: never inferred from its shape, so undeclared it is refused); a bytes argument or a token name
+     * equal to the hash, which this test did not encode as a reference, is refused (never renamed).
      */
     @Test
     void scriptContextsVectors_throughTheObserverPath() {
         PlutusData wire = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(A),
                 new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(3)))))));
-        PlutusData plain = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(PlutusData.constr(1, PlutusData.integer(3), wire)).buildPlutusData();
-        var r = (PlutusData.ConstrData) ((PlutusData.ConstrData) AikenLeg.forBuild(plain, A, B, AikenLeg.OwnRefs.NONE)).fields().get(1);
+        PlutusData plainCall = PlutusData.constr(1, PlutusData.integer(3), wire);
+        PlutusData plain = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(plainCall).buildPlutusData();
+        assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(plain, A, B, AikenLeg.OwnRefs.NONE), "an undeclared wire value");
+        var declared = refs(new AikenLeg.OwnRef(plainCall, List.of(), List.of(new int[]{1}), new AikenLeg.Site(AikenLeg.Site.MINT, null, new int[0])));
+        var r = (PlutusData.ConstrData) ((PlutusData.ConstrData) AikenLeg.forBuild(plain, A, B, declared)).fields().get(1);
         assertEquals(0, count(r, A));
         assertEquals(1, count(r, B));
         PlutusData call = PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(3), wire);

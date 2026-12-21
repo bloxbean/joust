@@ -17,7 +17,8 @@ import java.util.List;
  *       untraced, and JuLC refuses later, naming a check.</li>
  * </ul>
  * Anything else (an unrelated prefix, a trace among others, JuLC untraced, an edit at no refuse-more position) is no
- * exception: an I8 problem.
+ * exception: an I8 problem. #245 r4 C118: the position is established on the evaluated arm ({@link Position}, from
+ * {@link RawArm}), and JuLC's later refusal must be attributable to that arm.
  */
 public final class RawI8 {
     private RawI8() {
@@ -41,22 +42,51 @@ public final class RawI8 {
     }
 
     /**
-     * The crossed case of D12 the difference between the two refusals is, or null. {@code refuseMoreClass} is the edit's
-     * refuse-more position as each leg's {@code refuseMoreClass} names it ({@code "D12 class 2: ..."}, {@code "D12 class
-     * 1/2: ..."}, {@code "D12 class 3: ..."}), null when the edit is at none.
+     * #245 r4 C118: an edit's refuse-more position, established on the evaluated arm ({@link RawArm}): {@code klass}
+     * ({@code "2"}: the own state's datum in the own input; {@code "1/2"}: the datum of the reference input read n of the arm
+     * resolves to; {@code "3"}: a deposit claim's {@code by} in the output registry the arm reads), its {@code description}
+     * (as reported), the arm's key {@code word} ({@code spend0}), and for a read its {@code readNo} (n) and the one key its
+     * entry failure may name, {@code entryKey} ({@code #read:spend0.n}).
      */
-    public static String exception(String refuseMoreClass, List<String> aikenTraces, List<String> julcTraces) {
-        if (refuseMoreClass == null) return null;
+    public record Position(String klass, String description, String word, String entryKey, int readNo) {
+        public Position {
+            if (word == null) throw new IllegalArgumentException("a refuse-more position needs the evaluated arm");
+        }
+
+        @Override
+        public String toString() {
+            return description;
+        }
+    }
+
+    private static final java.util.regex.Pattern KEY = java.util.regex.Pattern.compile("^#(\\w+):(\\w+)\\.(\\d+)$");
+
+    /**
+     * The crossed case of D12 the difference between the two refusals is, or null (#245 r3 C108, r4 C118). The Aiken
+     * validator fails at the position's entry: untraced (classes 2 and 3), or untraced or with the read's own entry key
+     * alone (class 1/2); and JuLC refuses later, by a check attributable to that arm: its last trace is a check's message
+     * (no {@code #} key), or a key of the same arm ({@code #<kind>:<word>.<n>}; for a read, only a later read's,
+     * {@code n > readNo}). A key of another arm (a {@code #params:mint0.0} on a spend), an unrelated prefix, JuLC untraced, or
+     * no position is no exception.
+     */
+    public static String exception(Position p, List<String> aikenTraces, List<String> julcTraces) {
+        if (p == null) return null;
         List<String> a = classes(aikenTraces), j = classes(julcTraces);
         if (a.equals(j) || j.isEmpty()) return null;   // no difference; or JuLC names no later check
-        boolean entry;
-        if (refuseMoreClass.startsWith("D12 class 2:") || refuseMoreClass.startsWith("D12 class 3:")) {
-            entry = a.isEmpty();
-        } else if (refuseMoreClass.startsWith("D12 class 1/2:")) {
-            entry = a.isEmpty() || a.size() == 1 && a.get(0).startsWith("#read:") && !j.contains(a.get(0));
-        } else {
-            entry = false;
-        }
-        return entry ? "a crossed case of " + refuseMoreClass : null;
+        boolean entry = switch (p.klass()) {
+            case "2", "3" -> a.isEmpty();
+            case "1/2" -> (a.isEmpty() || a.equals(List.of(p.entryKey()))) && !j.contains(p.entryKey());   // JuLC passed that read
+            default -> false;
+        };
+        return entry && laterOnArm(p, j.get(j.size() - 1)) ? "a crossed case of " + p.description() : null;
+    }
+
+    /** Whether JuLC's last refusal {@code key} is a check of {@code p}'s arm after the position's entry. */
+    static boolean laterOnArm(Position p, String key) {
+        var m = KEY.matcher(key);
+        if (!m.matches()) return !key.startsWith("#");   // a check's message (a require of the arm's code)
+        if (!m.group(2).equals(p.word())) return false;   // another arm's key
+        if (p.klass().equals("1/2")) return m.group(1).equals("read") && Integer.parseInt(m.group(3)) > p.readNo();
+        return true;
     }
 }

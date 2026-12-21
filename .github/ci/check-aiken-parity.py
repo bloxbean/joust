@@ -75,8 +75,9 @@ RAW_COVERAGE = re.compile(r'\[aiken (parity|leg)\] raw coverage: (\d+) expected 
 RAW_KIND = re.compile(r'\[aiken (parity|leg)\]\s+raw arm kind ([A-Z]+) list ([a-z ]+): (\d+) edits')
 RAW_KINDS = ('MINT', 'SPEND')
 # #245 r2 C97: the leg's nested redeemer lists (approvals and registry claims), each with malformed elements after the first.
-RAW_NESTED = re.compile(r'\[aiken leg\] raw nested: approvals (\d+) edits \((\d+) malformed after the first\), claims (\d+) edits'
-                        r' \((\d+) malformed after the first\)')
+# #245 r4 C120: outgoing claims (sends, deposits made) and incoming deposits (a receiving call's) counted apart.
+RAW_NESTED = re.compile(r'\[aiken leg\] raw nested: approvals (\d+) edits \((\d+) malformed after the match\), sends (\d+) \((\d+)\),'
+                        r' deposits out (\d+) \((\d+)\), deposits in (\d+) \((\d+)\)')
 RAW_COVERAGE_PROBLEM = re.compile(r'\[aiken (parity|leg)\]\s+RAW COVERAGE: (.*)')
 RULE9 = re.compile(r'\[aiken parity\] rule 9: (\d+) reader sites, (\d+) allow-list entries, (\d+) problems')
 LEG_ROW = re.compile(r'\[aiken leg\]\s+(\w+): (\d+) contexts, each on both validators \((\d+) accepted, (\d+) refused;[^)]*\), mismatches (\d+)')
@@ -117,18 +118,20 @@ def check_raw(out, who):
     if unreached:
         problems.append(f"rule 8: no edited context for {unreached}")
     if who == 'leg':
-        # #245 r2 C97: the M2 arms' nested redeemer lists, approvals and registry claims counted apart.
+        # #245 r2 C97, r4 C120: the M2 arms' nested redeemer lists: approvals, outgoing claims and incoming deposits apart.
         if lists.get('redeemer values', 0) == 0:
             problems.append("rule 8: no edited context for ['redeemer values']")
         nested = RAW_NESTED.search(out)
         if not nested:
             problems.append("rule 8: the nested-list line is missing ([aiken leg] raw nested:)")
         else:
-            approvals, approvals_after, claims, claims_after = (int(nested.group(i)) for i in range(1, 5))
+            approvals, approvals_after, sends, sends_after, made, made_after, into, into_after = (int(nested.group(i)) for i in range(1, 9))
             if approvals == 0 or approvals_after == 0:
-                problems.append(f"rule 8: approvals {approvals} edits, {approvals_after} malformed after the first")
-            if claims == 0 or claims_after == 0:
-                problems.append(f"rule 8: registry claims {claims} edits, {claims_after} malformed after the first")
+                problems.append(f"rule 8: approvals {approvals} edits, {approvals_after} malformed after the match")
+            if sends + made == 0 or sends_after + made_after == 0:
+                problems.append(f"rule 8: outgoing registry claims {sends + made} edits, {sends_after + made_after} malformed after the match")
+            if into == 0 or into_after == 0:
+                problems.append(f"rule 8: incoming deposits {into} edits, {into_after} malformed after the match")
     cov = next((x for x in RAW_COVERAGE.finditer(out) if x.group(1) == who), None)
     if not cov:
         problems.append(f"rule 8: the coverage line is missing ([aiken {who}] raw coverage:)")

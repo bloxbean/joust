@@ -310,11 +310,21 @@ final class PurposeLegs {
         byte[] target = Blake2bUtil.blake2bHash224(org.julclang.core.cbor.PlutusDataCborEncoder.encode(info.toPlutusData()));
         var a = new Approval(f.harness.policy(), target, BigInteger.valueOf(1000 + tag));
         var data = StateHarness.data(new Approvals(JulcList.<Approval>empty().prepend(a)));
+        f.own.encoded(data, f.approvalPaths(data));   // #245 r4 C117: bound at each governor's withdrawal only
         for (byte[] h : approvers) tx.withdrawals.put(new Credential.ScriptCredential(new ScriptHash(h)), data);
     }
 
     @SuppressWarnings("unchecked")
     StateHarness.Verdict validator(String kind, String method, List<Object> args, Tx t, Interpreter.Outcome body) throws Exception {
+        f.own.clear();   // #245 r4 C116: each evaluation's encodings are its own, bound to its transaction and cleared after it
+        try {
+            return validatorScoped(kind, method, args, t, body);
+        } finally {
+            f.own.clear();
+        }
+    }
+
+    private StateHarness.Verdict validatorScoped(String kind, String method, List<Object> args, Tx t, Interpreter.Outcome body) throws Exception {
         Credential own = f.harness.ownCredential();
         switch (kind) {
             case "withdraw" -> {
@@ -340,7 +350,11 @@ final class PurposeLegs {
                 if (mutate != null) tx = mutate.apply(tx);
                 if (redeemerMutant != null) redeemer = redeemerMutant.apply((org.julclang.core.PlutusData) redeemer);
                 redeemerMutant = null;
-                return f.harness.evaluateWithdraw(tx, redeemer, withdrawn != null ? withdrawn : (BigInteger) args.get(0));
+                var wtx = tx;
+                var wr = redeemer;
+                BigInteger amount = withdrawn != null ? withdrawn : (BigInteger) args.get(0);
+                // #245 r4 C115: the withdrawal's redeemer is the evaluated purpose's (the harness takes it apart from the tx).
+                return f.scoped(wtx, List.of((org.julclang.core.PlutusData) wr), () -> f.harness.evaluateWithdraw(wtx, wr, amount));
             }
             case "certify" -> {
                 var tx = f.harness.withdrawTx(List.of(), signers.toArray(new byte[0][]));
@@ -349,7 +363,8 @@ final class PurposeLegs {
                         : (org.julclang.ledger.TxCert) ledger(approvedCert, org.julclang.ledger.TxCert.class)), TAG.get("certify"));
                 approvedCert = null;
                 if (mutate != null) tx = mutate.apply(tx);
-                return f.harness.evaluateCertify(tx, cert);
+                var ctx = tx;
+                return f.scoped(ctx, List.of(), () -> f.harness.evaluateCertify(ctx, cert));
             }
             case "vote" -> {
                 var tx = f.harness.withdrawTx(List.of(), signers.toArray(new byte[0][]));
@@ -376,12 +391,15 @@ final class PurposeLegs {
                 otherVotes = List.of();
                 dropOwnVotes = false;
                 if (mutate != null) tx = mutate.apply(tx);
-                return f.harness.evaluateVotes(tx, voter, votes);
+                var vtx = tx;
+                return f.scoped(vtx, List.of(), () -> f.harness.evaluateVotes(vtx, voter, votes));
             }
             case "propose" -> {
                 var tx = f.harness.withdrawTx(List.of(), signers.toArray(new byte[0][]));
                 if (mutate != null) tx = mutate.apply(tx);
-                return f.harness.evaluatePropose(tx, (org.julclang.ledger.ProposalProcedure) ledger(args.get(0), org.julclang.ledger.ProposalProcedure.class));
+                var ptx = tx;
+                var proposal = (org.julclang.ledger.ProposalProcedure) ledger(args.get(0), org.julclang.ledger.ProposalProcedure.class);
+                return f.scoped(ptx, List.of(), () -> f.harness.evaluatePropose(ptx, proposal));
             }
             default -> throw new IllegalArgumentException(kind);
         }

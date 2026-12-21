@@ -6,11 +6,14 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** #245 r3 C108: the shared raw I8 gate, each crossed position with its negative cases. */
+/**
+ * #245 r3 C108: the shared raw I8 gate, each crossed position with its negative cases. #245 r4 C118: positions on the
+ * evaluated arm (its key word, the read's number and entry key), and JuLC's later refusal attributable to that arm.
+ */
 class RawI8Test {
-    static final String OWN = "D12 class 2: the own state's typed decode";
-    static final String READ = "D12 class 1/2: a read state decoded at entry";
-    static final String CLAIM = "D12 class 3: a deposit claim with a malformed by";
+    static final RawI8.Position OWN = new RawI8.Position("2", "D12 class 2: the own state's typed decode", "spend0", null, 0);
+    static final RawI8.Position READ = new RawI8.Position("1/2", "D12 class 1/2: a read state decoded at entry", "spend0", "#read:spend0.1", 1);
+    static final RawI8.Position CLAIM = new RawI8.Position("3", "D12 class 3: a deposit claim with a malformed by", "spend1", null, 0);
 
     @Test
     void theCompleteOrderedLists_areCompared_neverTheLastTraceAlone() {
@@ -52,6 +55,22 @@ class RawI8Test {
     @Test
     void noRefuseMorePosition_noException() {
         assertNull(RawI8.exception(null, List.of(), List.of("Stamp: continues")));
-        assertNull(RawI8.exception("D12 class 9: none", List.of(), List.of("Stamp: continues")));
+        assertNull(RawI8.exception(new RawI8.Position("9", "D12 class 9: none", "spend0", null, 0), List.of(), List.of("Stamp: continues")));
+        assertThrows(IllegalArgumentException.class, () -> new RawI8.Position("2", "x", null, null, 0), "a position needs its arm");
+    }
+
+    @Test
+    void julcsLaterRefusal_isAttributableToTheArm() {
+        // #245 r4 C118, Codex's rows: another arm's keys (a Minting read 9, a Minting params check) are no exception.
+        assertNull(RawI8.exception(READ, List.of("#read:mint99.9"), List.of("Buy: fresh")));
+        assertNull(RawI8.exception(READ, List.of(), List.of("#params:mint0.0")));
+        assertNull(RawI8.exception(OWN, List.of(), List.of("#params:mint0.0")));
+        assertNull(RawI8.exception(CLAIM, List.of(), List.of("#deposit:spend0.0")), "another spend arm's key");
+        // The arm's own later checks: a check's message, a key of the same arm; for a read, only a later read's key.
+        assertNotNull(RawI8.exception(OWN, List.of(), List.of("#arg:spend0.0")));
+        assertNotNull(RawI8.exception(READ, List.of(), List.of("#read:spend0.2")));
+        assertNull(RawI8.exception(READ, List.of(), List.of("#read:spend0.1")), "the same read is not later");
+        assertNull(RawI8.exception(READ, List.of(), List.of("#params:spend0.0")), "a params check precedes the reads");
+        assertNull(RawI8.exception(READ, List.of("#read:spend0.2"), List.of("Buy: fresh")), "another read's entry key");
     }
 }
