@@ -98,7 +98,7 @@ public final class RawContexts {
         // A spend's datum argument as None (the own input still holding its inline datum): no ledger passes it, and a
         // validator that reads the state from its own input must answer it as JuLC's boundary check does.
         if (scriptContext instanceof ConstrData sc && sc.fields().size() == 3 && sc.fields().get(2) instanceof ConstrData si
-                && si.tag() == 1 && si.fields().size() == 2 && si.fields().get(1) instanceof ConstrData d && d.tag() == 0) {
+                && is(si, 1) && si.fields().size() == 2 && si.fields().get(1) instanceof ConstrData d && is(d, 0)) {
             out.add(new Variant("script info", "the datum argument None", (c, k) -> {
                 var cs = (ConstrData) c;
                 var info2 = (ConstrData) cs.fields().get(2);
@@ -130,7 +130,7 @@ public final class RawContexts {
      */
     private static void keyOutputCopies(List<Variant> out, int at, PlutusData o) {
         if (!(o instanceof ConstrData t) || t.fields().size() != 4) return;
-        if (!(field(field(t, 0), 0) instanceof ConstrData pc) || pc.tag() != 0) return;
+        if (!(field(field(t, 0), 0) instanceof ConstrData pc) || !is(pc, 0)) return;
         PlutusData none = new ConstrData(0, List.of());
         PlutusData hash = new ConstrData(1, List.of(new BytesData(new byte[32])));
         PlutusData unknown = new ConstrData(3, List.of(new BytesData(new byte[32])));
@@ -159,14 +159,14 @@ public final class RawContexts {
         if (!(range instanceof ConstrData r) || r.fields().size() != 2) return;
         for (int b = 0; b < 2; b++) {
             if (!(field(r, b) instanceof ConstrData bound) || bound.fields().size() != 2) continue;
-            if (!(field(bound, 0) instanceof ConstrData type) || type.tag() != 1 || type.fields().size() != 1) continue;
+            if (!(field(bound, 0) instanceof ConstrData type) || !is(type, 1) || type.fields().size() != 1) continue;
             PlutusData time = type.fields().get(0);
             String which = b == 0 ? "lower" : "upper";
             int bb = b;
             for (PlutusData t : List.of(new ConstrData(0, List.of(time)), new ConstrData(2, List.of(time)), new ConstrData(9, List.of(time)),
                     new ConstrData(9, List.of()))) {
                 var ct = (ConstrData) t;
-                out.add(new Variant("validity range", which + " bound type replaced by Constr " + ct.tag() + (ct.fields().isEmpty() ? " []" : " [its time]"),
+                out.add(new Variant("validity range", which + " bound type replaced by Constr " + ct.constructorTag() + (ct.fields().isEmpty() ? " []" : " [its time]"),
                         (c, k) -> editField(c, 7, x -> withField(x, bb, withField(field(x, bb), 0, t)))));
             }
             // A Finite bound with a field after its time (ADR-0026 D10 rule 4): both readers take the first field and
@@ -222,20 +222,21 @@ public final class RawContexts {
                 (c, k) -> at.apply(c, x -> withField(x, 0, withField(field(x, 0), 0, withField(field(field(x, 0), 0), 0, J_SHORT))))));
         out.add(new Variant(list, where + " stake credential tag 2", (c, k) -> at.apply(c, x -> withField(x, 0, withField(field(x, 0), 1, retag(field(field(x, 0), 1), 2))))));
         PlutusData stake = field(field(t, 0), 1);
-        if (stake instanceof ConstrData s && s.tag() == 0 && !s.fields().isEmpty()) {
+        if (stake instanceof ConstrData s && is(s, 0) && !s.fields().isEmpty()) {
             out.add(new Variant(list, where + " staking part tag 2", (c, k) -> at.apply(c, x -> withField(x, 0, withField(field(x, 0), 1,
                     withField(field(field(x, 0), 1), 0, retag(field(field(field(x, 0), 1), 0), 2)))))));
         }
         out.add(new Variant(list, where + " datum tag 3", (c, k) -> at.apply(c, x -> withField(x, 2, retag(field(x, 2), 3)))));
         if (field(t, 2) instanceof ConstrData d && !d.fields().isEmpty()) {
             for (PlutusData j : List.of(J_INT, J_TAG)) {
-                if (d.tag() == 2 && j == J_INT) continue;   // an inline datum may be any data: J_INT is a well-formed datum
+                if (is(d, 2) && j == J_INT) continue;   // an inline datum may be any data: J_INT is a well-formed datum
                 out.add(new Variant(list, where + " datum field replaced by " + describe(j), (c, k) -> at.apply(c, x -> withField(x, 2, withField(field(x, 2), 0, j)))));
             }
             // An inline datum's own constructor retagged, its fields kept (ADR-0026 D10, REDECODE): a reader that checks the
             // fields by position and decodes the constructor later refuses it at the decode, with the decode's key.
-            if (d.tag() == 2 && d.fields().get(0) instanceof ConstrData inner) {
-                int tag = inner.tag() + 1;
+            if (is(d, 2) && d.fields().get(0) instanceof ConstrData inner) {
+                // The datum's own constructor is opaque data: any tag, kept whole (#234 r13 C194: never narrowed to an int).
+                BigInteger tag = inner.constructorTag().add(BigInteger.ONE);
                 out.add(new Variant(list, where + " datum field replaced by its fields under constructor " + tag,
                         (c, k) -> at.apply(c, x -> withField(x, 2, withField(field(x, 2), 0, retag(field(field(x, 2), 0), tag))))));
             }
@@ -486,8 +487,8 @@ public final class RawContexts {
         var fs = new ArrayList<>(info.fields());
         fs.set(field, f.apply(fs.get(field)));
         var top = new ArrayList<>(sc.fields());
-        top.set(0, new ConstrData(info.tag(), fs));
-        return new ConstrData(sc.tag(), top);
+        top.set(0, new ConstrData(info.constructorTag(), fs));
+        return new ConstrData(sc.constructorTag(), top);
     }
 
     static PlutusData editList(PlutusData scriptContext, int field, UnaryOperator<List<PlutusData>> f) {
@@ -507,11 +508,23 @@ public final class RawContexts {
         if (!(d instanceof ConstrData c) || i >= c.fields().size()) return d;
         var fs = new ArrayList<>(c.fields());
         fs.set(i, x);
-        return new ConstrData(c.tag(), fs);
+        return new ConstrData(c.constructorTag(), fs);
     }
 
     static PlutusData retag(PlutusData d, int tag) {
+        return retag(d, BigInteger.valueOf(tag));
+    }
+
+    static PlutusData retag(PlutusData d, BigInteger tag) {
         return d instanceof ConstrData c ? new ConstrData(tag, c.fields()) : d;
+    }
+
+    /**
+     * Whether {@code c}'s constructor tag is {@code tag}, by the full tag (#234 r13 C194: a context's data may carry any tag,
+     * and {@code tag()} refuses one outside an int with an ArithmeticException).
+     */
+    static boolean is(ConstrData c, int tag) {
+        return c.constructorTag().equals(BigInteger.valueOf(tag));
     }
 
     static int indexOf(List<Pair> es, PlutusData key) {
