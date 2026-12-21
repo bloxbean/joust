@@ -149,7 +149,7 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
 
     /** The name of the instance token (32 bytes) of {@code policy} that a TxOut holds, or null. */
     public static byte[] instanceName(ConstrData txOut, byte[] policy) {
-        if (!(txOut.fields().get(1) instanceof MapData v)) return false;
+        if (!(txOut.fields().get(1) instanceof MapData v)) return null;
         for (var p : v.entries()) {
             if (p.key() instanceof BytesData k && Arrays.equals(k.value(), policy) && p.value() instanceof MapData ts) {
                 for (var t : ts.entries()) if (t.key() instanceof BytesData n && n.value().length == 32) return n.value();
