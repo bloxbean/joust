@@ -535,7 +535,7 @@ redeemer (reachable, F23; fixed).
   typed differentials assert zero entry-check refusals on well-typed inputs);
 - *(r7, widened in r8)* crossed cases of classes 1 and 2: an ill-typed own state, foreign read state or params
   field, or *(r15, M3, provisional)* a migrate's prior state, on a transaction that JuLC refuses with a key (for the
-  prior state, JuLC's key, `#old:` or *(r18)* `adopt: shapeOk`, against Aiken untraced). The entry check or typed decode refuses first, with its
+  prior state, *(r20)* whichever key JuLC raises: `#old:`, an adopt check such as `adopt: shapeOk`, or a `require` message; Aiken untraced). The entry check or typed decode refuses first, with its
   prefix or untraced (Codex D12 on #230; C25, C26 on #238). Each position is pinned by a crossed regression with a
   well-typed control that traces the same key on both;
 - *(r13)* **spread lists, against the JVM only** (#231): for a list literal with a spread whose items can fail,
@@ -829,3 +829,5 @@ original, check by check, in the PR that ports it.
 - **r18** (2026-12-21; from #244 r5): the crossed prior-state case names JuLC's key generally (`#old:` or `adopt: shapeOk`).
 - **r19** (2026-12-21; from #238's Fable final pass, V300): the crossed class-3 entry names any later JuLC key, an arm
   check such as `<Action>: ctxOk` as well as transition keys.
+- **r20** (2026-12-21; from #244 Fable r5, V114): the crossed prior-state case names whichever key JuLC raises
+  (`#old:`, any adopt check, a `require` message), not two named keys.
