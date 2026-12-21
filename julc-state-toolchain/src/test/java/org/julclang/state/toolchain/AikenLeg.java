@@ -125,23 +125,34 @@ final class AikenLeg {
         return contract + " " + key.replaceAll(" .*", "") + " " + (r instanceof PlutusData.ConstrData c ? "#" + c.constructorTag() : "?");
     }
 
-    /** D12's refuse-more classes an edit can reach: the own state's or a read state's datum decoded at entry. */
+    /** D12's refuse-more classes: the testkit's one definition ({@link org.julclang.state.testkit.RawContextsD12}). */
     static String refuseMoreClass(RawContexts.Variant v, PlutusData context) {
-        var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag 3|field replaced by .*)$").matcher(v.name());
-        if (!m.matches()) return null;
-        if (m.group(1).equals("reference inputs")) return "D12 class 1/2: a read state decoded at entry";
-        var sc = (PlutusData.ConstrData) context;
-        var info = (PlutusData.ConstrData) sc.fields().get(0);
-        var purpose = (PlutusData.ConstrData) sc.fields().get(2);
-        if (!tagIs(purpose, 1)) return null;
-        PlutusData in = ((PlutusData.ListData) info.fields().get(0)).items().get(Integer.parseInt(m.group(2)));
-        return ((PlutusData.ConstrData) in).fields().get(0).equals(purpose.fields().get(0)) ? "D12 class 2: the own state's typed decode" : null;
+        return org.julclang.state.testkit.RawContextsD12.refuseMoreClass(v, context);
     }
 
     private static void raw(String contract, String arm, Script aiken, Program julc, PlutusData julcContext, byte[] julcPolicy) {
-        PlutusData aikenContext = ScriptContexts.retarget(julcContext, julcPolicy, aiken.policy());
+        raw(contract, arm, aiken, julc, julcContext, ScriptContexts.retarget(julcContext, julcPolicy, aiken.policy()), julcPolicy,
+                RawContexts.variants(julcContext));
+    }
+
+    /**
+     * M4 (F42 on ADR r26): rule 8 over an M4 contract's arm, on the leg's own translation of the context ({@link #forOther}:
+     * the script's hash, and the map verifier's claims renamed). The edits are RawContexts', RawContextsExtra's and
+     * RawContextsMaps' (inside the map verifier's {@code MapClaims}: the claims, the read and write proofs and their entries,
+     * before and after the match), each applied alike to both contexts by position.
+     */
+    private static void rawM4(String contract, String arm, Script aiken, Program julc, PlutusData julcContext, PlutusData aikenContext,
+                              byte[] julcPolicy) {
+        var variants = new ArrayList<RawContexts.Variant>(RawContexts.variants(julcContext));
+        variants.addAll(org.julclang.state.testkit.RawContextsExtra.variants(julcContext));
+        variants.addAll(org.julclang.state.testkit.RawContextsMaps.variants(julcContext));
+        raw(contract, arm, aiken, julc, julcContext, aikenContext, julcPolicy, variants);
+    }
+
+    private static void raw(String contract, String arm, Script aiken, Program julc, PlutusData julcContext, PlutusData aikenContext,
+                            byte[] julcPolicy, List<RawContexts.Variant> variants) {
         var rename = RawContexts.renaming(julcPolicy, aiken.policy());
-        for (RawContexts.Variant v : RawContexts.variants(julcContext)) {
+        for (RawContexts.Variant v : variants) {
             PlutusData jc, ac;
             try {
                 jc = v.edit().apply(julcContext, k -> k);
@@ -300,8 +311,9 @@ final class AikenLeg {
     /**
      * M3c: an M3 contract's Aiken leg. As {@link #observe} (the same context, values in ledger order, the script's own hash
      * retargeted as {@link #forOther}, verdicts equal), and on a refusal by both the trace lists' equality ({@link #M3_TRACED}); on an acceptance by
-     * both, the budgets ({@link #M3_BUDGETS}). Rule 8's raw edits and the mutation runs over M3 are not run here: they
-     * join examples:dsl-aiken's harness after #245 (ADR-0026 M3, deferred).
+     * both, the budgets ({@link #M3_BUDGETS}). Rule 8's raw edits over M3 run in the processor's suites
+     * (AikenRawContextGate); over M4 they run here, on each arm's first context both accept ({@link #rawM4}). The mutation
+     * runs join examples:dsl-aiken's harness after #245 (ADR-0026 M3, deferred).
      */
     @SuppressWarnings({"rawtypes"})
     private static void observeM3(String contract, StateHarness<?> harness, ContractSpec spec, Object javaParams, String cborHex) {
@@ -378,6 +390,10 @@ final class AikenLeg {
                 var ju = consumed(j);
                 var au = consumed(a);
                 M3_BUDGETS.merge(arm, new long[]{ju.cpuSteps(), au.cpuSteps(), ju.memoryUnits(), au.memoryUnits()}, AikenLeg::eachMax);
+                // M4 (F42 on ADR r26): rule 8 over each M4 arm's first context both accept (M3's runs in the processor's suites).
+                if (RAW && onM4() && M4.contains(contract) && RAW_DONE.add(arm)) {
+                    rawM4(contract, arm, aiken, harness.program(), julcContext, aikenContext, julcPolicy);
+                }
             }
             // A disagreement is recorded (the summary fails on it) and thrown outside the processing boundary (m1d
             // 21f90e7d, C197): nothing inside it is exempt.
@@ -993,9 +1009,30 @@ final class AikenLeg {
     /** The same vectors by place (redeemer, spent datum, output datum, params), nesting depth and outcome. */
     static final Map<String, Integer> ILL_TYPED_BY_PLACE = new ConcurrentHashMap<>();
 
+    /**
+     * M4 (the coordinator's decision 2 on M4b): the Aiken script attached to each generated program's legs, and, for the
+     * legs {@link #record} names, every context the observer evaluated (JuLC's, in ledger order), so that a test can edit
+     * an accepted one and evaluate both validators on it ({@link #both}).
+     */
+    private static final Map<FourWay, Script> ATTACHED = new ConcurrentHashMap<>();
+    static final Map<FourWay, List<PlutusData>> SEEN = new ConcurrentHashMap<>();
+
+    static void record(FourWay f) {
+        SEEN.put(f, java.util.Collections.synchronizedList(new ArrayList<>()));
+    }
+
+    /** The JuLC and the Aiken validator of {@code f} on {@code julcContext} (the Aiken one retargeted), in that order. */
+    static EvalResult[] both(FourWay f, PlutusData julcContext) {
+        Script aiken = ATTACHED.get(f);
+        if (aiken == null) throw new IllegalStateException(f.name + ": no Aiken leg attached");
+        return new EvalResult[]{ValidatorTest.evaluate(f.harness.program(), julcContext),
+                ValidatorTest.evaluate(aiken.program(), ScriptContexts.retarget(julcContext, f.harness.policy(), aiken.policy()))};
+    }
+
     private static void observe(FourWay f, String cborHex, String contract, String program) {
         boolean illTyped = program != null;
         Script aiken = script(f.spec, f.params == null ? null : f.java(f.params), cborHex);
+        ATTACHED.put(f, aiken);
         byte[] julcPolicy = f.harness.policy();
         if (Arrays.equals(julcPolicy, aiken.policy())) {
             throw new IllegalStateException(f.name + ": the Aiken and the JuLC script have the same hash: the leg is not the Aiken build");
@@ -1007,6 +1044,8 @@ final class AikenLeg {
             boolean ordered = julcContext.equals(context);
             EvalResult j = ordered ? result : ValidatorTest.evaluate(f.harness.program(), julcContext);
             EvalResult a = ValidatorTest.evaluate(aiken.program(), ScriptContexts.retarget(julcContext, julcPolicy, aiken.policy()));
+            List<PlutusData> seen = SEEN.get(f);
+            if (seen != null) seen.add(julcContext);
             int[] t = TALLY.computeIfAbsent(contract, k -> new int[4]);
             synchronized (t) {
                 t[0]++;

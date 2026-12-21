@@ -205,17 +205,9 @@ public final class AikenLegs {
         return contract + " " + key.replaceAll(" .*", "") + " " + (r instanceof PlutusData.ConstrData c ? "#" + c.tag() : "?");
     }
 
-    /** D12's refuse-more classes an edit can reach: the own state's or a read state's datum decoded at entry. */
+    /** D12's refuse-more classes: the testkit's one definition ({@link org.julclang.state.testkit.RawContextsD12}). */
     static String refuseMoreClass(RawContexts.Variant v, PlutusData context) {
-        var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag 3|field replaced by .*)$").matcher(v.name());
-        if (!m.matches()) return null;
-        if (m.group(1).equals("reference inputs")) return "D12 class 1/2: a read state decoded at entry";
-        var sc = (PlutusData.ConstrData) context;
-        var info = (PlutusData.ConstrData) sc.fields().get(0);
-        var purpose = (PlutusData.ConstrData) sc.fields().get(2);
-        if (purpose.tag() != 1) return null;
-        PlutusData in = ((PlutusData.ListData) info.fields().get(0)).items().get(Integer.parseInt(m.group(2)));
-        return ((PlutusData.ConstrData) in).fields().get(0).equals(purpose.fields().get(0)) ? "D12 class 2: the own state's typed decode" : null;
+        return org.julclang.state.testkit.RawContextsD12.refuseMoreClass(v, context);
     }
 
     /**

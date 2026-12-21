@@ -1,7 +1,10 @@
 package org.julclang.state.toolchain;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.support.descriptor.MethodSource;
 import org.junit.platform.launcher.TestExecutionListener;
@@ -30,6 +33,7 @@ import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass
  * MapVerifier's claims renamed to the Aiken policy, {@link AikenLeg#mapClaims}): equal verdicts, and on every refusal by
  * both equal whole trace lists, with no D12 or I8 exception. The task then runs {@link AikenLegM4NativeTest}.
  */
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class AikenLegM4FourWayTest {
 
     /** The test classes that build the M4 contracts of examples/dsl, with the attack suites of those that have one. */
@@ -37,7 +41,11 @@ class AikenLegM4FourWayTest {
             JscV2M3a2FourWayTest.class, JscV2M3a3FourWayTest.class, JscV2M3MatrixTest.class, JscV2LibraryFiveWayTest.class,
             JscV2M2cFourWayTest.class, JscV2M3a2AttackTest.class, JscV2M3a3AttackTest.class);
 
+    /** Whether the four-way run below ran (rule 8's results are its by-products). */
+    static volatile boolean ran;
+
     @Test
+    @Order(1)
     void theFourWayVectorsOfTheM4ContractsAgreeWithTheAikenValidators() {
         if (Boolean.getBoolean("joust.aiken.required")) assertTrue(AikenLeg.onM4() && AikenLeg.onM3(), "-Pjoust.aiken.required: the M4 Aiken leg must run");
         assumeTrue(AikenLeg.onM4() && AikenLeg.onM3(), "the M4 Aiken leg runs in aikenLegM4Test (joust.aiken.leg.m4classes)");
@@ -69,6 +77,7 @@ class AikenLegM4FourWayTest {
         };
         AikenLeg.clearRecords("julc.jsonl");
         LauncherFactory.create().execute(request.build(), summary, counts);
+        ran = true;
         var observed = AikenLeg.OBSERVED.snapshot();
         var s = summary.getSummary();
         var failures = new ArrayList<String>();
@@ -143,6 +152,44 @@ class AikenLegM4FourWayTest {
     }
 
     /**
+     * ADR-0026 D10 rule 8 over M4 (F42 on ADR r26), the raw-context differential: each M4 arm's first context both validators
+     * accept is edited (RawContexts, RawContextsExtra, and RawContextsMaps inside the map verifier's {@code MapClaims}: the
+     * claims, the read and write proofs and their entries, before and after the match), and both validators evaluate every
+     * edit ({@link AikenLeg#rawM4}). The Aiken validator never accepts what the JuLC one refuses; otherwise the verdicts are
+     * equal, but in D12's refuse-more classes (reported). Every M4 contract is edited, and every one with a BigMap inside its
+     * claims.
+     */
+    @Test
+    @Order(2)
+    void rule8_rawEdits_includingInsideTheMapClaimsRedeemer_agreeOnEveryM4Arm() {
+        assumeTrue(ran && AikenLeg.onM4(), "after the four-way run of aikenLegM4Test");
+        assertTrue(AikenLeg.RAW, "rule 8 is on (joust.aiken.leg.raw)");
+        var perContract = new TreeMap<String, int[]>();
+        AikenLeg.RAW_TALLY.forEach((k, t) -> {
+            String c = k.substring(0, k.indexOf('\t'));
+            if (!AikenLeg.M4.contains(c)) return;
+            System.out.println("[aiken leg m4] rule 8: " + c + " / " + k.substring(k.indexOf('\t') + 1) + ": " + t[0] + " edits, " + t[1]
+                    + " equal verdicts, " + t[2] + " Aiken alone accepts, " + t[3] + " Aiken alone refuses");
+            int[] p = perContract.computeIfAbsent(c, x -> new int[3]);
+            p[0] += t[0];
+            if (k.endsWith("\t" + org.julclang.state.testkit.RawContextsMaps.LIST)) p[1] += t[0];
+            p[2] += t[3];
+        });
+        AikenLeg.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken leg m4]   RAW REFUSE-MORE (D12): " + x));
+        AikenLeg.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken leg m4]   RAW PROBLEM: " + x));
+        int edits = perContract.values().stream().mapToInt(t -> t[0]).sum(), claims = perContract.values().stream().mapToInt(t -> t[1]).sum();
+        System.out.println("[aiken leg m4] rule 8: " + edits + " edited contexts over " + AikenLeg.RAW_DONE.size() + " arms, " + claims
+                + " of them inside MapClaims; " + AikenLeg.RAW_REFUSE_MORE.size() + " in a D12 refuse-more class; " + AikenLeg.RAW_PROBLEMS.size()
+                + " problems");
+        assertEquals(List.of(), AikenLeg.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential) over M4");
+        for (String c : new TreeSet<>(AikenLeg.M4)) {
+            int[] t = perContract.get(c);
+            assertNotNull(t, c + ": no arm edited by rule 8");
+            if (!c.equals("Shop")) assertTrue(t[1] > 0, c + " has a BigMap: rule 8 edits inside its MapClaims");
+        }
+    }
+
+    /**
      * ADR-0026 D7, I9 (and the coordinator's M4 rule): both backends' script sizes for the M4 contracts, as deployed in a
      * reference script (the flat program in one CBOR byte string, {@link AikenLegM3FourWayTest#deployed}), unapplied, from
      * the two builds' hand-off files. A default build's Aiken script must fit the runtime's 15,000-byte reference-script
@@ -150,6 +197,7 @@ class AikenLegM4FourWayTest {
      * contract has params; JuLC's is reported beside it. A traced build is reported, not bounded.
      */
     @Test
+    @Order(3)
     void sizesOnBothBackends() throws Exception {
         assumeTrue(AikenLeg.onM4(), "run by aikenLegM4Test (joust.aiken.leg.m4classes)");
         boolean traces = Boolean.getBoolean("joust.aiken.leg.traces");

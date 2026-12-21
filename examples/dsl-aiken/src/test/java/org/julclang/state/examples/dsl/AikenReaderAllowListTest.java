@@ -53,11 +53,11 @@ class AikenReaderAllowListTest {
         // context.ak
         allow("lib/joust/context.ak|signed_by|aiken/collection/list.foldl", "ContextsLib.java:109 (julc-stdlib) signedBy reads every signatory; a fold");
         // instance.ak
-        allow("lib/joust/instance.ak|only_burns|aiken/collection/list.foldl", VG + "2395 onlyBurns reads every token of the policy");
-        allow("lib/joust/instance.ak|only_burns|[]:tokens != [] && all_burn", VG + "2395 a decoded token list tested for emptiness and folded"
+        allow("lib/joust/instance.ak|only_burns|aiken/collection/list.foldl", VG + "2403 onlyBurns reads every token of the policy");
+        allow("lib/joust/instance.ak|only_burns|[]:tokens != [] && all_burn", VG + "2403 a decoded token list tested for emptiness and folded"
                 + " (all_burn) by the same code: its decode cannot be dropped (D12)");
-        allow("lib/joust/instance.ak|seed_consumed|aiken/collection/list.foldl", VG + "2368 seedConsumed reads every input");
-        allow("lib/joust/instance.ak|unique_output_with|aiken/collection/list.filter", VG + "2437 uniqueOutputWith reads every output's value");
+        allow("lib/joust/instance.ak|seed_consumed|aiken/collection/list.foldl", VG + "2376 seedConsumed reads every input");
+        allow("lib/joust/instance.ak|unique_output_with|aiken/collection/list.filter", VG + "2445 uniqueOutputWith reads every output's value");
         // The scanner resolves `address.x` to the module alias `address` (cardano/address) and fails closed: here the
         // parameter `address` shadows it, and the reference is a field of the Address argument, not a module function.
         allow("lib/joust/instance.ak|is_script_address|cardano/address.payment_credential", "not transaction data: a field of the Address"
@@ -66,14 +66,18 @@ class AikenReaderAllowListTest {
                 + " argument (the parameter `address` shadows the module alias; cardano/address has no such function)");
         // M3 (stakeSelf, ADR-0010 I36): the same shadowing. Not a reader: the two fields of the Address argument, then
         // `credential_is_script && credential_hash == policy && stake == self_stake`, short-circuit in that order, as its
-        // JuLC twin ValidatorGenerator.java:2454 `isStateAddress(address, policy)` with stakeSelf (AddressLib's switch, then
+        // JuLC twin ValidatorGenerator.java:2462 `isStateAddress(address, policy)` with stakeSelf (AddressLib's switch, then
         // `Builtins.equalsData` on the stake credential).
         allow("lib/joust/instance.ak|is_staked_state_address|cardano/address.payment_credential", "not transaction data: a field of the"
                 + " Address argument (the parameter `address` shadows the module alias; cardano/address has no such function)");
         allow("lib/joust/instance.ak|is_staked_state_address|cardano/address.stake_credential", "not transaction data: a field of the"
                 + " Address argument (the parameter `address` shadows the module alias; cardano/address has no such function)");
+        // bigmap.ak (M4, F42 on ADR r26): the one transaction reader, the map verifier's redeemer by its purpose.
+        allow("lib/joust/bigmap.ak|claims|aiken/collection/pairs.get_first", VG + "2366 claims: `tx.redeemers().get(purpose)` with the"
+                + " purpose Rewarding(the map verifier's script credential), MapType.get, which returns the first entry with an equal key,"
+                + " as pairs.get_first; the redeemers map has one entry per purpose (ledger), so first and only agree on chain");
         // payout.ak
-        allow("lib/joust/payout.ak|paid|aiken/collection/list.foldl", VG + "2555 payoutsTagged reads every payout and every output");
+        allow("lib/joust/payout.ak|paid|aiken/collection/list.foldl", VG + "2563 payoutsTagged reads every payout and every output");
         allow("lib/joust/payout.ak|total|aiken/collection/list.foldl", "not transaction data: the transition's payouts");
         // Private test fixtures (#234 final pass D54: the scan reads every declaration but the tests): not pub, defined
         // among the module's tests, called only by them; each builds a transaction or a value and reads none.
@@ -113,13 +117,16 @@ class AikenReaderAllowListTest {
         sources.forEach((rel, text) -> {
             if (!rel.startsWith("lib/joust/")) queue.addAll(uses(text));
         });
+        // M4 (F42 on ADR r26): joust/bigmap is in scope too, although no M1 contract reaches it (the M4 contracts do, built
+        // in examples:dsl-aiken-m4 with this support library), with what it uses.
+        queue.add("bigmap");
         while (!queue.isEmpty()) {
             String m = queue.poll();
             String text = sources.get("lib/joust/" + m + ".ak");
             assertNotNull(text, "a used support module that is not in the project: joust/" + m);
             if (reached.add(m)) queue.addAll(uses(text));
         }
-        assertTrue(reached.containsAll(List.of("context", "instance")), "the M1 contracts reach the core modules: " + reached);
+        assertTrue(reached.containsAll(List.of("context", "instance", "bigmap")), "the M1 contracts reach the core modules: " + reached);
         System.out.println("[aiken parity] rule 9: support modules in scope " + reached);
         sources.forEach((rel, text) -> {
             if (rel.startsWith("lib/joust/") && !reached.contains(rel.substring("lib/joust/".length(), rel.length() - ".ak".length()))) return;
