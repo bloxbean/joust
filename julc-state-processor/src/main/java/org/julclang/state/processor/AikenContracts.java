@@ -886,12 +886,27 @@ public final class AikenContracts {
     }
 
     /**
+     * {@code description} with {@code hash} (56 lowercase hex digits) in place of its one pending script hash (#230 final
+     * pass D38). Private (review C65 on #242): only {@link #attachRaw} substitutes a hash, the verified hand-off's, into
+     * the description of the very contract it attached; no public method takes a pending description and a hash.
+     */
+    private static String withScriptHash(String description, String hash) {
+        if (hash == null || !hash.matches("[0-9a-f]{56}")) throw new IllegalArgumentException("not a script hash: " + hash);
+        // The pending token as the description writes it: a JSON string (the constant holds nothing JSON escapes).
+        String pending = "\"" + org.julclang.state.processor.gen.DescriptionWriter.SCRIPT_HASH_PENDING + "\"";
+        int at = description.indexOf(pending);
+        if (at < 0 || description.indexOf(pending, at + 1) >= 0) {
+            throw new IllegalStateException("the description does not hold exactly one pending script hash");
+        }
+        return description.substring(0, at) + "\"" + hash + "\"" + description.substring(at + pending.length());
+    }
+
+    /**
      * The hand-off file and the build record of {@code p} from {@code blueprint}, after the static wire check (I1,
      * JSC1404); {@code build} is the build's record (compiler, stdlib, support library, trace level), whose script hash is
-     * replaced by the contract's. No check of where the blueprint came from: package-private, behind {@link #attach}
-     * (and tests).
+     * replaced by the contract's. No check of where the blueprint came from: private, behind {@link #attach} only.
      */
-    static Attached attachRaw(Prepared p, Blueprint blueprint, BuildRecord build) {
+    private static Attached attachRaw(Prepared p, Blueprint blueprint, BuildRecord build) {
         String name = p.validator().blueprintName();
         Blueprint.Validator v;
         try {
@@ -907,7 +922,7 @@ public final class AikenContracts {
         try {
             // The final description (#230 final pass D38, D51; review C53): this contract's, with this verified script's
             // unapplied hash (the pin's), made here, in the one step that pairs the two.
-            description = org.julclang.state.processor.gen.DescriptionWriter.withScriptHash(p.generated().descriptionJson(), handOff.scriptHash());
+            description = withScriptHash(p.generated().descriptionJson(), handOff.scriptHash());
         } catch (RuntimeException e) {
             throw new AikenException(AikenException.BUILD, "the description of " + p.fqcn() + " cannot take its script hash: " + e.getMessage(), e);
         }
