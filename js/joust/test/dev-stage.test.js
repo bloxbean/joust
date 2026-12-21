@@ -8,6 +8,11 @@ import { dev } from '../src/dev.js';
 import { stageDevelopment } from '../src/dev-stage.js';
 import { artifactWriter } from '../src/artifacts.js';
 import { generate } from '@julclang/state-client/codegen';
+import { unappliedHash } from '../src/pairing.js';
+
+// Scripts as contracts.json holds them (the CBOR byte string of a program's CBOR).
+const scriptOf = (inner) => (0x40 + inner.length / 2).toString(16) + inner;
+const AA = scriptOf('01020304'), BB = scriptOf('05060708');
 
 // A real description (the market example's) under another title: the snapshot regenerates each client from it (#254 C158).
 const MARKET = JSON.parse(readFileSync(new URL('../../state-client/test/fixtures/market.description.json', import.meta.url), 'utf8'));
@@ -39,7 +44,10 @@ function writeBuild(dir, contracts, validators = [], flat = {}) {
   writeFileSync(join(dir, 'contracts.json'), JSON.stringify(contracts));
   writeFileSync(join(dir, 'validators.json'), JSON.stringify(validators));
   writeFileSync(join(dir, 'joust.lock.json'), JSON.stringify({ outputs: files.finish(), contracts: Object.fromEntries(contracts.map((c) =>
-    [JSON.parse(c.description).preamble.title, { scriptHash: '', ...(c.built?.onchain ? { onchain: c.built.onchain } : {}) }])) }));
+    [JSON.parse(c.description).preamble.title, { scriptHash: JSON.parse(c.description)['x-joust'].params ? '' : unappliedHash(c.script),
+      ...(c.built?.onchain ? { onchain: c.built.onchain } : {}) }])),
+    ...(validators.length ? { validators: Object.fromEntries(validators.map((v) => [`${v.package}.${v.name}`,
+      { purpose: v.purpose, scriptHash: v.scriptHash }])) } : {}) }));
 }
 
 test('failed deploy, runtime creation or publication leaves the last good generation serving', async t => {
@@ -138,7 +146,7 @@ test('dev serves the same scripts, deployment and clock to Vite and prepare acro
     assert.equal(url, net.chain + '/blocks/latest');
     return new Response('{}');
   });
-  let script = 'aa', failure = 'build';
+  let script = AA, failure = 'build';
   const logs = [];
   const server = await dev({ root, config, log: line => logs.push(line), port: 0 }, {
     getEngineFiles: () => ({ script: {}, wasm: {} }),
@@ -151,7 +159,7 @@ test('dev serves the same scripts, deployment and clock to Vite and prepare acro
       return { ok: true };
     },
     runtime: ({ deployments, contracts, validators, clock }) => {
-      const policy = contracts[0].script;
+      const policy = unappliedHash(contracts[0].script);
       if (!deployments) return { ensureDeployment: () => ({ policy, address: policy, referenceScripts: [policy] }) };
       if (failure === 'runtime') throw new Error('service unavailable');
       return { service: { prepare: () => ({ deployments, contracts, validators, clock }) } };
@@ -168,7 +176,7 @@ test('dev serves the same scripts, deployment and clock to Vite and prepare acro
     assert.equal(legacy.clock.zeroTimeMs, zeroTimeMs);
     assert.deepEqual(legacy.clock, saved.clock);
     assert.deepEqual(legacy.deployments, saved.contracts);
-    assert.equal(legacy.deployments['app.Counter'].policy, expected);
+    assert.equal(legacy.deployments['app.Counter'].policy, unappliedHash(expected));
     assert.equal(bundle.contracts[0].script, expected);
     assert.equal(bundle.validators[0].script, expected);
     assert.equal(await (await get('Counter.plutus')).text(), expected);
@@ -182,22 +190,68 @@ test('dev serves the same scripts, deployment and clock to Vite and prepare acro
   assert.equal((await get('network.json?bundle')).status, 503);
   failure = null;
   await server.rebuild();
-  await verify('aa', 1000);
+  await verify(AA, 1000);
   const recovery = logs.find(line => line.includes('kept as ')).split('kept as ')[1];
   assert.equal(readFileSync(recovery, 'utf8'), 'unreadable');
   assert.ok(logs.includes('wrote ' + record));
-  script = 'bb';
+  script = BB;
   net.clock = { ...net.clock, zeroTimeMs: 2000 };
   failure = 'runtime';
   logs.length = 0;
   await server.rebuild();
   assert.ok(logs.includes('deploy failed: service unavailable'));
   assert.ok(!logs.some(line => line.startsWith('wrote ')));
-  await verify('aa', 1000);
+  await verify(AA, 1000);
   failure = null;
   await server.rebuild();
-  const saved = await verify('bb', 2000);
-  assert.deepEqual(saved.superseded.map(d => d.policy), ['aa']);
+  const saved = await verify(BB, 2000);
+  assert.deepEqual(saved.superseded.map(d => d.policy), [unappliedHash(AA)]);
+  // #254 C167: a page's network module asks for its clients' generation (the second activation here); another is refused.
+  assert.equal((await get('network.json?bundle&generation=2')).status, 200);
+  const stale = await get('network.json?bundle&generation=1');
+  assert.equal(stale.status, 409);
+  assert.match(await stale.text(), /the build changed while the page loaded \(generation 1, now 2\): reload the page/);
+});
+
+test('#254 C168: joust dev refuses a project Vite config without the JOUST plugin; with it, Vite serves the page', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'joust-vitecfg-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const net = { chain: 'http://chain.invalid', networkId: 0, clock: { zeroSlot: 0, zeroTimeMs: 1000, slotLengthMs: 1000 } };
+  const config = { contracts: 'contracts', out: 'build/joust', network: 'devkit', networks: { devkit: net } };
+  writeFileSync(join(root, 'joust.config.json'), JSON.stringify(config));
+  mkdirSync(join(root, config.contracts));
+  mkdirSync(join(root, config.out), { recursive: true });
+  mkdirSync(join(root, 'page'));
+  writeFileSync(join(root, 'page', 'index.html'), '<p>page</p>');
+  const JS = new URL('../../', import.meta.url).pathname;
+  mkdirSync(join(root, 'node_modules', '@julclang'), { recursive: true });
+  symlinkSync(join(JS, 'node_modules', 'vite'), join(root, 'node_modules', 'vite'), 'dir');
+  symlinkSync(join(JS, 'joust'), join(root, 'node_modules', '@julclang', 'joust'), 'dir');
+  t.mock.method(globalThis, 'fetch', async () => new Response('{}'));
+  const fakes = {
+    getEngineFiles: () => ({ script: {}, wasm: {} }),
+    wallet: {},
+    compile: ({ out }) => {
+      writeBuild(join(root, out), [{ description: described('app.Counter'), script: AA }]);
+      return { ok: true };
+    },
+    runtime: ({ deployments, contracts }) => {
+      const policy = unappliedHash(contracts[0].script);
+      if (!deployments) return { ensureDeployment: () => ({ policy, address: policy, referenceScripts: [policy] }) };
+      return { service: { prepare: () => ({}) } };
+    },
+  };
+  writeFileSync(join(root, 'vite.config.js'), 'export default {};\n');
+  await assert.rejects(dev({ root, config, log: () => {}, port: 0 }, fakes),
+    /vite\.config\.js does not use the JOUST Vite plugin: add joust\(\) from '@julclang\/joust\/vite' to its plugins/);
+  assert.equal([...(globalThis[Symbol.for('@julclang/joust.dev-snapshots')]?.keys() ?? [])].some((k) => k.endsWith(join('joust-vitecfg-' + root.split('joust-vitecfg-')[1], config.out))), false,
+    'nothing left registered');
+  writeFileSync(join(root, 'vite.config.js'), "import { joust } from '@julclang/joust/vite';\n"
+    + `export default { plugins: [joust({ root: ${JSON.stringify(root)} })] };\n`);
+  const logs = [];
+  const server = await dev({ root, config, log: (l) => logs.push(l), port: 0 }, fakes);
+  t.after(() => server.close());
+  assert.ok(logs.includes('serving the page with Vite'), logs.join('\n'));
 });
 
 test('a save during the initial compile queues another build', async t => {
@@ -341,8 +395,17 @@ test('dev serves only a build whose Aiken descriptions pair with their scripts, 
   symlinkSync(join(root, config.out), join(root, config.out, 'generated', 'out'), 'dir');
   symlinkSync(join(root, config.out, 'generated', 'app'), join(root, config.out, 'generated', 'alias'), 'dir');
   for (const alias of ['/joust/generated/app/Link.plutus', '/joust/generated/out/Counter.plutus', '/joust/generated/out/Stale.plutus',
-    '/joust/generated/alias/Counter.java', '/joust/deployments.DevKit.json', '/joust/deployments.DEVKIT.json']) {
+    '/joust/generated/alias/Counter.java']) {
     assert.equal(await raw(alias), 404, alias);
+  }
+  // #254 C157, C172: the active network's record by another case is the snapshot's (the one name checkOutputs resolved),
+  // never the file on disk.
+  const record = await (await get('deployments.devkit.json')).text();
+  writeFileSync(join(root, config.out, 'deployments.devkit.json'), '{"changed": true}');
+  for (const alias of ['deployments.devkit.json', 'deployments.DevKit.json', 'deployments.DEVKIT.json']) {
+    const r = await get(alias);
+    assert.equal(r.status, 200, alias);
+    assert.equal(await r.text(), record, alias);
   }
 
   // #254 C156: the page route (the project root here: no page/ directory) never reads the output directory, by any

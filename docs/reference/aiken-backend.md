@@ -56,23 +56,50 @@ description's.
      anchors (`playground/check.js`), and `joust dev` and the Vite plugin (`js/joust/src/pairing.js` `checkOutputs`).
      Issue #248.
 
-   `checkOutputs` checks one snapshot of the output directory's top-level files. It runs before every deploy and on the
-   snapshot `joust dev` activates and serves, and once per `vite build`. It requires the following (#254 C144, C158–C160,
-   C163):
+   `checkOutputs` checks one snapshot of the output directory's top-level files. `joust dev` runs it on each build
+   before deploying it and again on the snapshot it activates and serves; `vite build` runs it once per build; Vite on
+   its own (without `joust dev`) runs it on the snapshot it serves until the output directory changes. Standalone
+   `joust deploy` does not run it: it deploys `contracts.json` as it finds it, and the pages that use the deployment
+   check the deployment then. `checkOutputs` requires the following (#254 C144, C158–C160, C163, C172–C175):
+   - no two files are one name as the artifact writer sees them (case, Unicode normalisation), and each output is read
+     by the one name the check resolved;
    - each contract's `<Name>.json`, `<Name>.plutus`, `<Name>.js` and `<Name>.d.ts` are the bundle's description,
      script and generated client (the client is regenerated and compared byte for byte);
    - every validator has its `.plutus`, and there are no orphans;
-   - a program manifest names the entry's script;
-   - `joust.lock.json` names the same contracts, script hashes and build records, and each flat output's bytes;
-   - the active `deployments.<network>.json` was deployed from these scripts. Otherwise the check refuses and says to
-     redeploy; superseded records are kept as history.
+   - an entry with transition programs has a program manifest, and the manifest passes the runtime's own check
+     (`ProgramManifest`, mirrored in `js/joust/src/manifest.js`): its form, contract, compiler, script, description
+     (canonical JSON), substitutions, and each program's hash and argument layout. The JuLC version is checked only by
+     the engine that evaluates the programs, since a build cannot know which engine that will be;
+   - `joust.lock.json` names the same contracts, each contract's script hash (none for one with `@Params`), the same
+     build records and validators, and exactly the flat outputs, each with its bytes;
+   - the active `deployments.<network>.json` is the selected network's, and each of its records is of a contract of
+     this build: by its script digest whenever the record names one (required with `@Params`), and by its policy for a
+     contract without `@Params`, each checked on its own. Otherwise the check refuses and says to redeploy; superseded
+     records are kept as history.
 
    A page reaches the build's outputs only through that snapshot:
    - `joust dev` serves `/joust/` from the snapshot, plus canonical `generated/` paths with no link in them and other
      networks' deployment records;
    - its page route never serves the output directory;
-   - the Vite plugin turns each import of an output into a module from the snapshot;
-   - Vite's `server.fs.deny` covers the output directory.
+   - the Vite plugin turns each import of an output into a module from the snapshot. Under the dev server each
+     activation is a new generation: the modules of the last one are dropped and the page reloads. The clients and the
+     network module carry their generation, so a page that loaded across an activation stops with a reload message
+     instead of pairing them;
+   - Vite's `server.fs.deny` covers the output directory, a `publicDir` that overlaps it is refused, and `joust dev`
+     refuses a project's Vite config that does not use the JOUST plugin.
+
+   What the dev snapshot does not defend against. The project's own files are trusted (ADR-0026), so these are
+   limitations, not checks:
+   - a link the developer makes inside the project to the output directory, under another name: Vite serves it as a
+     page file (#254 C168);
+   - a page's own asset URL into the output directory (`new URL('../build/joust/Counter.plutus', import.meta.url)`):
+     Vite's asset pipeline reads the file as it is, outside the snapshot, and worker builds have no JOUST plugin. Pages
+     import outputs as modules (#254 C169);
+   - a regular file put under `generated/` by hand after activation, and a change to another network's deployment record:
+     `joust dev` serves both from the directory as they are. Only the build writes `generated/` (#254 C170);
+   - on Windows, processes the compiler started after the engine host has exited: they are no longer in its process
+     tree, so `taskkill /T` cannot find them, and nothing ties them to the build (a Job Object would; #254 C165). A
+     `taskkill` that fails is reported.
 6. **The build record.** It names the compiler binary's SHA-256, the stdlib's and the support library's tree hashes,
    the trace level and the script hash. The compiler's SHA-256 is recorded, not pinned: the binary differs per
    platform. The version is pinned.
@@ -90,7 +117,7 @@ The JVM build (`AikenBuild.compile`) and the npm build (`AikenEngine.attach`) ru
 | The support library `lib/joust/` did not change during the compile | JSC1404 |
 | The blueprint parses (`BlueprintSnapshot.of`) and was written by the pinned compiler | JSC1404 "is malformed", JSC1401 "was written by Aiken …" |
 | The blueprint is for Plutus v3 (`preamble.plutusVersion`) | JSC1404 "is for Plutus …" |
-| The blueprint was compiled from this project: its `preamble.version` is the project's version, `0.0.0+<tree hash of the project's other files>`, which JOUST writes into `aiken.toml` (`AikenProject.version`) | JSC1404 "it is another project's" |
+| The blueprint was compiled from this project: its `preamble.version` is the project's version, `0.0.0+<tree hash>`, which JOUST writes into `aiken.toml` (`AikenProject.version`). The tree hash covers the project's files and its `aiken.toml`, rendered with a placeholder version (so the project's name is included); and the blueprint's `preamble.title` must be the project's name | JSC1404 "it is another project's", "names the project …" |
 | The build record's trace level is the one phase one asked for (`finish`, `attachScripts`). This is all that is checked: neither the blueprint nor any other compiler output records the level a project was compiled at, so a caller that compiles at another level than it reports cannot be caught. The build commands the level (`aiken build -D -t <level>`) and records it; an audit that recompiles the kept project at the recorded level and gets other script hashes shows the difference | JSC1404 |
 | The compiler's SHA-256, which goes into the build record, is 64 lower-case hex digits | JSC1404 |
 
@@ -100,11 +127,13 @@ whose sources (`lib/`, `validators/`) are read-only during the compile. The engi
 is used once (`AikenEngine`). Handles are random. `joust.aikenAttach` takes the report as JSON text and reads and spends the
 handle before it decodes anything else, so a report that cannot be decoded spends its handle (#254 C149, C162).
 
-`joust build` owns the compiler's processes (#254 C154, C155):
-- the engine host leads a process group, and every process a build starts (the version check, the compiler, and
-  anything those start) stays in it;
-- when the build's time limit (`JOUST_ENGINE_TIMEOUT_S`) expires, or `joust` exits or is interrupted, the whole group
-  is killed. Nothing depends on a process being reported first;
+`joust build` owns the compiler's processes (#254 C154, C155, C164):
+- each Aiken build runs in an engine host of its own, which leads a process group; every process the build starts (the
+  version check, the compiler, and anything those start) stays in it;
+- when the build settles (it succeeded, failed or expired: `JOUST_ENGINE_TIMEOUT_S`), or `joust` exits or is
+  interrupted, the whole group is killed, so nothing the compiler started outlives its build, also a process left by a
+  compiler that exited first. Nothing depends on a process being reported first. On Windows the host's process tree is
+  killed (`taskkill /T`; see the limitations above);
 - a failed compile is not run again under a pseudo-terminal. The error shows what the compiler printed, without
   escapes, and gives the command that shows its full diagnostics in a terminal. `AikenEngineTest` and `aiken-in-node.mjs` (`toolchainAikenWasmTest`) show that each
 tampered report is refused with these codes.

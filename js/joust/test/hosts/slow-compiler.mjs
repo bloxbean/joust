@@ -3,7 +3,8 @@
 // nothing), and the compiler starts a process of its own. The supervisor's time limit must stop them all, not only this
 // host. The engine directory chooses when the compiler starts: ".../slow" at once; ".../late" after aiken.startMs (a
 // process starting as the build expires). The host's pid, each build's engine directory and every pid started go to
-// stdout (C148: one host per engine directory).
+// stdout. ".../orphan" (C164): the compiler starts a long-lived process with streams of its own and exits at once, and
+// the build answers (failed) as soon as the compiler has exited; the supervisor must stop what it left behind.
 import { spawn } from 'node:child_process';
 
 const send = (m) => process.connected && process.send(m);
@@ -30,6 +31,20 @@ process.on('message', (m) => {
       child.stdout.destroy();
     });
   };
+  if (m.aiken.engineDir.endsWith('orphan')) {
+    const compiler = spawn(process.execPath, ['-e', `
+      const { spawn } = require('node:child_process');
+      const g = spawn(process.execPath, ['-e', 'process.on("SIGHUP", () => {}); setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+      g.unref();
+      console.log('compiler ' + process.pid + ' child ' + g.pid);`], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let said = '';
+    compiler.stdout.on('data', (d) => { said += d; });
+    compiler.once('close', () => {
+      process.stdout.write(said);
+      send({ id: m.id, result: { ok: false, contracts: [], diagnostics: [{ severity: 'error', message: 'aiken: no version' }] } });
+    });
+    return;
+  }
   if (m.aiken.engineDir.endsWith('late')) setTimeout(start, Math.max(0, m.aiken.startMs ?? 0));
   else start();
 });

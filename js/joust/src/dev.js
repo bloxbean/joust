@@ -32,10 +32,13 @@ import { engineFiles, pageTtlMs } from './engine-files.js';
 
 export { snapshotOutputs } from './snapshot.js';
 import { snapshotOutputs } from './snapshot.js';
+import { outputName as outputNameOf, outputKey } from './snapshot.js';
 
 /**
- * #254 C156: the dev servers' activated snapshots by output directory, for the Vite plugin in this process
- * (vite.js devSnapshot): a page's imports of the build's outputs are served from the snapshot, never the directory.
+ * #254 C156, C167: the dev servers' activated snapshots by output directory, for the Vite plugin in this process: a
+ * page's imports of the build's outputs are served from the snapshot, never the directory. Each entry is
+ * { current: () => { files, generation } | null, listeners }: every activation is a new generation, and each listener
+ * (the plugin's) is told, so the modules made from the last one are dropped and the page reloads.
  */
 export const DEV_SNAPSHOTS = Symbol.for('@julclang/joust.dev-snapshots');
 const devSnapshots = (globalThis[DEV_SNAPSHOTS] ??= new Map());
@@ -109,6 +112,8 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
   let running = null;
   let again = false;
   let live = null;   // the service and the bundle used to construct it, activated together
+  let generation = 0;   // #254 C167: of the activated snapshot
+  const listeners = new Set();
   async function cycle() {
     if (running) {
       again = true;
@@ -129,7 +134,7 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
               phase = 'deploy';
               // Issue #248 (ADR-0026 D6): the build's outputs are checked (each description against its script) before
               // anything is deployed, and served afterwards from the one snapshot checked again below.
-              const { checkOutputs } = await import('./pairing.js');
+              const { checkOutputs, outputName } = await import('./pairing.js');
               checkOutputs(snapshotOutputs(dir));
               // A recovery copy or deployment record only becomes visible if publication succeeds.
               const reportFile = message => reports.push(message.replaceAll(dir, () => out));
@@ -140,8 +145,9 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
               // #254 C160: and the deployment just recorded is of this build.
               checkOutputs(files, { network: name });
               const read = f => {
-                if (!files.has(f)) throw new Error(`the build wrote no ${f}`);
-                return JSON.parse(files.get(f).toString('utf8'));
+                const at = outputName(files, f);
+                if (at === undefined) throw new Error(`the build wrote no ${f}`);
+                return JSON.parse(files.get(at).toString('utf8'));
               };
               // DevKit can restart between saves. Use this deployment's clock for both the service and the page.
               const { clock, contracts: deployments } = read(`deployments.${name}.json`);
@@ -150,7 +156,16 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
                 ...bundle, networkId: net.networkId, ttlMs: pageTtlMs(config, net) });
               return { service, bundle, files };
             },
-            activate: next => { live = next; },
+            activate: next => {
+              live = { ...next, generation: ++generation };
+              for (const listener of listeners) {
+                try {
+                  listener();
+                } catch (e) {
+                  log(`the page could not be told of the new build: ${e.message}`);
+                }
+              }
+            },
           });
           if (!ok) log('build failed: fix the contract and save again');
           else for (const message of reports) log(message);
@@ -218,7 +233,8 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
   // #254 C145: nothing else reaches the directory, and only by its canonical spelling (no empty, '.' or '..' segment, no
   // escape or backslash), so no alias (`/joust//Counter.plutus`) reads a top-level file the snapshot does not hold.
   function outputFile(res, rel) {
-    const served = live?.files?.get(rel);
+    const at = live && !rel.includes('/') ? outputNameOf(live.files, rel) : undefined;
+    const served = at === undefined ? undefined : live.files.get(at);
     if (served) {
       res.writeHead(200, { 'content-type': TYPES[extname(rel)] ?? 'application/octet-stream' });
       return res.end(served);
@@ -301,6 +317,12 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
           res.writeHead(503, { 'content-type': 'text/plain' });
           return res.end('no deployment yet (see the dev server log)');
         }
+        // #254 C167: the page's network module asks for the generation its clients came from.
+        const asked = url.searchParams.get('generation');
+        if (inline && asked !== null && asked !== String(live.generation)) {
+          res.writeHead(409, { 'content-type': 'text/plain' });
+          return res.end(`the build changed while the page loaded (generation ${asked}, now ${live.generation}): reload the page`);
+        }
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ network: name, networkId: net.networkId, chain: '/chain',
           engine: { url: '/joust/engine/joust-runtime.js', integrity: { script: engine.script.integrity, wasm: engine.wasm.integrity } },
@@ -322,21 +344,48 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
     }
   });
 
+  // The Vite plugin reads the activated snapshot through this registry (set before Vite starts: its configureServer
+  // subscribes).
+  const key = outputKey(out);
+  devSnapshots.set(key, { current: () => (live ? { files: live.files, generation: live.generation } : null), listeners });
+  const unregister = () => {
+    if (devSnapshots.get(key)?.listeners === listeners) devSnapshots.delete(key);
+  };
+
   // Vite (middleware mode) when the project has it and a page: modules bundled on the fly, this server in front.
   let vite = null;
   if (existsSync(join(pageDir, 'index.html'))) {
+    let viteServer = null;
     try {
-      const { createServer: viteServer } = await import(resolveFrom(root, 'vite'));
-      // The project's vite.config.js (beside the page, or at the root) when it has one, which should use
-      // @julclang/joust/vite; else that plugin alone (browser polyfills, es2022, the build's clients readable).
-      const configFile = [join(pageDir, 'vite.config.js'), join(root, 'vite.config.js')].find(existsSync) ?? false;
-      const { joust } = await import('./vite.js');
-      vite = await viteServer({ root: pageDir, configFile, appType: 'spa', logLevel: process.env.JOUST_VITE_LOG ?? 'warn',
-        // Live reload over this server's own port (Vite's default is a fixed port: two dev servers would collide).
-        server: { middlewareMode: true, hmr: { server } }, plugins: configFile ? [] : joust({ root }) });
-      log('serving the page with Vite');
+      viteServer = (await import(resolveFrom(root, 'vite'))).createServer;
     } catch {
       log('serving the page directory as is (add vite to the project to bundle modules)');
+    }
+    if (viteServer) {
+      // The project's vite.config.js (beside the page, or at the root) when it has one, which must use
+      // @julclang/joust/vite; else that plugin alone (browser polyfills, es2022, the build's clients readable).
+      const configFile = [join(pageDir, 'vite.config.js'), join(root, 'vite.config.js')].find(existsSync) ?? false;
+      try {
+        const { joust } = await import('./vite.js');
+        vite = await viteServer({ root: pageDir, configFile, appType: 'spa', logLevel: process.env.JOUST_VITE_LOG ?? 'warn',
+          // Live reload over this server's own port (Vite's default is a fixed port: two dev servers would collide).
+          server: { middlewareMode: true, hmr: { server } }, plugins: configFile ? [] : joust({ root }) });
+      } catch (e) {
+        stopWatching();
+        unregister();
+        await playground?.close();
+        throw new Error(`Vite could not start for the page: ${e.message}`);
+      }
+      // #254 C168: without the JOUST plugin, Vite would serve the output directory as it is: refused.
+      if (!vite.config.plugins.some((p) => p?.name === 'joust')) {
+        await vite.close();
+        stopWatching();
+        unregister();
+        await playground?.close();
+        throw new Error(`${relative(root, configFile)} does not use the JOUST Vite plugin: add joust() from '@julclang/joust/vite' to`
+          + ' its plugins (it serves the build only from the checked snapshot)');
+      }
+      log('serving the page with Vite');
     }
   }
 
@@ -344,6 +393,7 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
     await new Promise((ok, fail) => server.listen(port, '127.0.0.1', ok).on('error', fail));
   } catch (error) {
     stopWatching();
+    unregister();
     await vite?.close();
     await playground?.close();
     throw error;
@@ -363,9 +413,8 @@ export async function dev({ root = process.cwd(), config, networkName, port = co
     refresh.unref?.();
   }
 
-  devSnapshots.set(out, () => live?.files ?? null);
   const close = async () => {
-    if (devSnapshots.get(out)) devSnapshots.delete(out);
+    unregister();
     clearInterval(refresh);
     launcher?.remove();
     await playground?.close();

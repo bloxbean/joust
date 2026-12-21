@@ -299,12 +299,12 @@ function spawn(limits) {
 function stopHost(child) {
   if (child.pid === undefined) return;
   if (process.platform === 'win32') {
+    // A host that has exited took its tree's links with it: what it started cannot be found from here (a limitation,
+    // docs/reference/aiken-backend.md).
     if (child.exitCode !== null || child.signalCode !== null) return;
-    try {
-      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    } catch {
-      // Gone, or no taskkill: the host at least.
-    }
+    const problem = killTree(child.pid);
+    // #254 C165: never silently: the host's processes may survive.
+    if (problem) console.error(`warning: the toolchain engine's host ${child.pid} and the processes it started could not be stopped (${problem}): stop them by hand`);
     try {
       child.kill('SIGKILL');
     } catch {
@@ -317,6 +317,22 @@ function stopHost(child) {
   } catch {
     // The group is gone.
   }
+}
+
+/**
+ * #254 C165: kills a Windows process tree (taskkill /T /F), with what went wrong, or null: taskkill that cannot be run,
+ * or exits other than 0, is a problem ({@code run} is spawnSync; a test passes its own).
+ */
+export function killTree(pid, run = spawnSync) {
+  let r;
+  try {
+    r = run('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, encoding: 'utf8' });
+  } catch (e) {
+    return `taskkill could not run: ${e.message}`;
+  }
+  if (r.error) return `taskkill could not run: ${r.error.message}`;
+  if (r.status !== 0) return `taskkill ${r.signal ? `ended by ${r.signal}` : `exited ${r.status}`}${r.stderr ? `: ${String(r.stderr).trim()}` : ''}`;
+  return null;
 }
 
 // A host leads its own process group, so the terminal's Ctrl-C does not reach it: whatever ends this process stops them,
@@ -363,10 +379,16 @@ function settle(w, id) {
 export function buildInWorker({ files, options = {}, dir, limits, javaLibraries = {}, packages = {}, aiken } = {}) {
   const l = engineLimits(process.env, limits);
   const key = `${l.stackMb}/${l.memoryMb}`;
-  // #254 C148: a worker loads one Aiken engine; a build with another engine directory gets a new worker, and the old one
-  // is retired as for other limits.
-  const otherEngine = aiken && current?.aikenDir !== undefined && current.aikenDir !== aiken.engineDir;
-  if (!current || current.dead || current.key !== key || otherEngine) {
+  if (aiken) {
+    // #254 C148, C164: an Aiken build runs in a host of its own, stopped with its whole process group when the build
+    // settles (succeeded, failed or expired), so nothing the compiler started outlives the build; JuLC builds keep the
+    // shared host.
+    const own = spawn(l);
+    own.retiring = true;
+    own.aikenDir = aiken.engineDir;
+    return run(own, l, { files, options, dir, javaLibraries, packages, aiken });
+  }
+  if (!current || current.dead || current.key !== key) {
     if (current && !current.dead) {
       // Replaced while it may still run a build (#80 review S4): stopped once that build settles, never left behind.
       current.retiring = true;
@@ -377,8 +399,11 @@ export function buildInWorker({ files, options = {}, dir, limits, javaLibraries 
     }
     current = spawn(l);
   }
-  const w = current;
-  if (aiken) w.aikenDir = aiken.engineDir;
+  return run(current, l, { files, options, dir, javaLibraries, packages });
+}
+
+/** Runs one build on worker {@code w}. */
+function run(w, l, message) {
   const id = ++seq;
   return new Promise((resolve, reject) => {
     w.pending.set(id, { resolve, reject, timer: null, timeoutS: l.timeoutS });
@@ -386,7 +411,7 @@ export function buildInWorker({ files, options = {}, dir, limits, javaLibraries 
     w.ready.then(() => {
       if (!w.pending.has(id)) return;
       try {
-        w.worker.postMessage({ id, files, options, dir, javaLibraries, packages, ...(aiken ? { aiken } : {}) });
+        w.worker.postMessage({ id, ...message });
       } catch (e) {
         // Not sent (files that cannot be cloned, say): the build fails, and a worker left with nothing to do is stopped
         // rather than kept alive by its reference until a timer (#80 review S4).

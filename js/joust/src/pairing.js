@@ -10,6 +10,7 @@ import { unwrapScript } from '../playground/check.js';
 import { FLAT_NAME, portableName } from './artifacts.js';
 import { sha256 } from './abi.js';
 import { scriptDigest } from './deploy.js';
+import { manifestProblems } from './manifest.js';
 
 const title = (d, fallback) => d?.preamble?.title ?? fallback;
 
@@ -53,17 +54,15 @@ function checkBackend(description, entry, where) {
 }
 
 /**
- * #254 C159: a program manifest (ADR-0020 D8), when the entry has one, names this contract and this script (blake2b-256 of
- * the unapplied script's CBOR bytes): a script swapped in beside another build's manifest is refused here, before a page
- * gets it, whichever backend built either. Throws.
+ * #254 C159, C174: the entry's program manifest (ADR-0020 D8) is the one of its programs, its script and its description,
+ * by the runtime's rules (manifest.js manifestProblems: the engine checks them again before it runs a program). A
+ * manifest is required whenever the entry has transition programs. Throws with every mismatch.
  */
-function checkManifest(manifest, t, script, where) {
-  if (manifest === undefined || manifest === null) return;
-  if (typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error(`${where}: its program manifest is not an object`);
-  if (manifest.contract !== t) throw new Error(`${where}: its program manifest is ${JSON.stringify(manifest.contract)}'s: a crossed bundle`);
-  if (typeof script !== 'string' || !/^(?:[0-9a-f]{2})+$/i.test(script)) throw new Error(`${where}: not a script (CBOR hex)`);
-  if (manifest.script !== blake2b256Hex(script.toLowerCase())) {
-    throw new Error(`${where}: its program manifest was made for another script (${manifest.script}): a crossed bundle`);
+function checkManifest(e, where) {
+  const problems = manifestProblems(e.manifest, e.description, e.script, e.transitions ?? {});
+  if (problems.length) {
+    throw new Error(`${where}: the transition programs do not match their manifest (ADR-0020 D8): ${problems.join('; ')}: a stale or`
+      + ' crossed bundle');
   }
 }
 
@@ -86,13 +85,13 @@ export function checkBundle(entries, where = 'contracts.json') {
     if (byTitle.has(t)) throw new Error(`${where}: two entries for ${t}`);
     checkPair(description, e.script, `${where}: ${t}`);
     checkBackend(description, e, `${where}: ${t}`);
-    checkManifest(e.manifest, t, e.script, `${where}: ${t}`);
+    checkManifest(e, `${where}: ${t}`);
     byTitle.set(t, { description, script: e.script, built: e.built });
   });
   return byTitle;
 }
 
-export { snapshotOutputs } from './snapshot.js';
+export { snapshotOutputs, outputName } from './snapshot.js';
 
 /** The flat artifacts' base name of a contract (build.js writes <Name>.js, .d.ts, .json, .plutus): its simple name. */
 function flatName(description, t) {
@@ -115,8 +114,18 @@ const FLAT = /\.(?:js|d\.ts|json|plutus)$/;
  * (deploymentProblems). Names compare as the artifact writer compares them (portableName). Throws.
  */
 export function checkOutputs(files, { network } = {}) {
-  const byName = new Map([...files.keys()].map((n) => [portableName(n), n]));
-  const get = (name) => files.get(name) ?? files.get(byName.get(portableName(name)));
+  // #254 C172: no two files that are one name (as the writer and a file system that ignores case or normalisation see
+  // them): the second would be checked under the first's name and could be served under its own.
+  const byName = new Map();
+  for (const n of files.keys()) {
+    const k = portableName(n);
+    if (byName.has(k)) {
+      throw new Error(`${byName.get(k)} and ${n} are one output name (as a file system that ignores case or Unicode`
+        + ' normalisation sees them): a stale or crossed output');
+    }
+    byName.set(k, n);
+  }
+  const get = (name) => files.get(byName.get(portableName(name)));
   const bundle = get('contracts.json');
   if (!bundle) throw new Error('the build wrote no contracts.json');
   let parsed;
@@ -191,11 +200,11 @@ export function checkOutputs(files, { network } = {}) {
       throw new Error(`${name} is not an output of this build (neither contracts.json nor validators.json names it): a stale or crossed output`);
     }
   }
-  checkLock(json('joust.lock.json', 'the build\'s lock'), byTitle, claimed, get);
+  checkLock(json('joust.lock.json', 'the build\'s lock'), byTitle, validators, claimed, get);
   if (network !== undefined) {
-    const record = [...files.keys()].find((n) => n.toLowerCase() === `deployments.${network}.json`.toLowerCase());
+    const record = byName.get(portableName(`deployments.${network}.json`));
     if (record) {
-      const problems = deploymentProblems(json(record, 'the active deployment record'), byTitle);
+      const problems = deploymentProblems(json(record, 'the active deployment record'), byTitle, network);
       if (problems.length) {
         throw new Error(`${record} is not a deployment of this build: ${problems.join('; ')}. Redeploy (joust deploy --network`
           + ` ${network}); the earlier records stay under "superseded"`);
@@ -205,11 +214,12 @@ export function checkOutputs(files, { network } = {}) {
 }
 
 /**
- * #254 C159: the build's lock (joust.lock.json, written last by the same build) agrees with its outputs: the same contracts,
- * each with the script hash of its script (when it names one: a parameterised contract has none) and the same on-chain
- * build record (none for JuLC), and each flat output's sha256. Throws.
+ * #254 C159, C175: the build's lock (joust.lock.json, written last by the same build) agrees with its outputs: the same
+ * contracts, each with the script hash of its script (a contract without @Params) or none (a parameterised one) and the
+ * same on-chain build record (none for JuLC); the same plain validators (validators.json), each with its purpose and
+ * script hash; and exactly the flat outputs claimed above, each with its bytes' sha256. Throws.
  */
-function checkLock(lock, byTitle, claimed, get) {
+function checkLock(lock, byTitle, validators, claimed, get) {
   const isObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
   if (!isObject(lock) || !isObject(lock.contracts) || !isObject(lock.outputs)) {
     throw new Error('joust.lock.json names no contracts or outputs: rebuild with joust build');
@@ -223,45 +233,76 @@ function checkLock(lock, byTitle, claimed, get) {
   for (const [t, entry] of byTitle) {
     const l = lock.contracts[t];
     if (!isObject(l)) throw new Error(`joust.lock.json: ${t}'s record is not an object`);
-    if (l.scriptHash && l.scriptHash !== unappliedHash(entry.script)) {
-      throw new Error(`joust.lock.json names ${t}'s script ${l.scriptHash}, contracts.json holds another: not one build`);
+    if (entry.description?.['x-joust']?.params !== undefined) {
+      if (l.scriptHash !== '' && l.scriptHash !== undefined && l.scriptHash !== null) {
+        throw new Error(`joust.lock.json names a script hash for ${t}, which takes @Params (its hash is its deployment's): not one build`);
+      }
+    } else if (l.scriptHash !== unappliedHash(entry.script)) {
+      throw new Error(`joust.lock.json names ${t}'s script ${JSON.stringify(l.scriptHash ?? null)}, contracts.json holds another: not`
+        + ' one build');
     }
     const record = isObject(entry.built) ? entry.built.onchain : undefined;
     if (JSON.stringify(l.onchain ?? null) !== JSON.stringify(record ?? null)) {
       throw new Error(`joust.lock.json and contracts.json name different on-chain builds of ${t}: not one build`);
     }
   }
-  for (const name of claimed.values()) {
-    if (!FLAT.test(name) || /^(contracts|validators)\.json$|^joust\.lock\.json$/.test(name)) continue;
+  // The plain validators, as build.js records them.
+  const want = Object.fromEntries(validators.map((v) => [`${v.package}.${v.name}`, { purpose: v.purpose, scriptHash: v.scriptHash }]));
+  // As JSON (the lock is JSON text): each name with its members, in order.
+  const sortedJson = (o) => {
+    const j = JSON.parse(JSON.stringify(o));
+    return JSON.stringify(Object.keys(j).sort().map((k) => [k, Object.entries(j[k] ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]));
+  };
+  if (lock.validators !== undefined && !isObject(lock.validators)) throw new Error('joust.lock.json: its validators are not an object');
+  if (sortedJson(lock.validators ?? {}) !== sortedJson(want)) {
+    throw new Error('joust.lock.json and validators.json name different validators: not one build');
+  }
+  // Exactly the claimed flat outputs, each with its bytes.
+  const flat = [...claimed.values()].filter((name) => FLAT.test(name) && !/^(contracts|validators)\.json$|^joust\.lock\.json$/.test(name));
+  const recorded = new Map(Object.keys(lock.outputs).map((n) => [portableName(n), n]));
+  const expected = new Set(flat.map(portableName));
+  for (const [k, n] of recorded) {
+    if (!expected.has(k)) throw new Error(`joust.lock.json records the output ${n}, which this build does not write: not one build`);
+  }
+  for (const name of flat) {
+    const at = recorded.get(portableName(name));
     const bytes = get(name);
-    if (bytes && lock.outputs[name] !== sha256(bytes)) {
+    if (at === undefined || !bytes || lock.outputs[at] !== sha256(bytes)) {
       throw new Error(`${name} is not the file joust.lock.json records for this build: a stale or crossed output`);
     }
   }
 }
 
 /**
- * #254 C160: why a deployment record (deployments.<network>.json, parsed) is not of the checked bundle {@code byTitle}: each
- * active record must be of a contract the bundle holds, deployed from its script (by the digest of the script before
- * parameters, or, in a record without one, by the policy of a contract without @Params). Superseded records are history
- * and are not checked. Returns the problems (none: an empty list).
+ * #254 C160, C173: why a deployment record (deployments.<network>.json, parsed) is not of the checked bundle
+ * {@code byTitle}: it must be the selected network's (its "network"), and each active record must be of a contract the
+ * bundle holds, deployed from its script: by the digest of the script before parameters, whenever the record names one
+ * (required for a contract with @Params), and, for a contract without @Params, by its policy (its unapplied script's
+ * hash, as JoustContract checks it), each checked on its own. Superseded records are history and are not checked.
+ * Returns the problems (none: an empty list).
  */
-export function deploymentProblems(recorded, byTitle) {
+export function deploymentProblems(recorded, byTitle, network) {
   const problems = [];
   const records = recorded && typeof recorded === 'object' ? recorded.contracts ?? {} : null;
   if (!records || typeof records !== 'object' || Array.isArray(records)) return ['it has no "contracts" object'];
+  if (network !== undefined && recorded.network !== network) {
+    problems.push(`it records a deployment on ${JSON.stringify(recorded.network ?? null)}, not ${network}`);
+  }
   for (const [t, d] of Object.entries(records)) {
     const entry = byTitle.get(t);
     if (!entry) {
       problems.push(`${t} is not a contract of this build`);
       continue;
     }
-    if (d?.scriptDigest) {
+    const params = entry.description?.['x-joust']?.params !== undefined;
+    if (d?.scriptDigest !== undefined && d?.scriptDigest !== null) {
       if (d.scriptDigest !== scriptDigest(entry.script)) problems.push(`${t} was deployed from another script`);
-    } else if (d?.policy && !entry.description?.['x-joust']?.params) {
-      if (d.policy !== unappliedHash(entry.script)) problems.push(`${t} was deployed at another script (${d.policy})`);
-    } else {
-      problems.push(`${t}'s record names neither a script digest nor a policy to check`);
+    } else if (params) {
+      problems.push(`${t}'s record names no script digest to check`);
+    }
+    if (!params) {
+      if (typeof d?.policy !== 'string') problems.push(`${t}'s record names no policy to check`);
+      else if (d.policy !== unappliedHash(entry.script)) problems.push(`${t} was deployed at another script (${d.policy})`);
     }
   }
   return problems;

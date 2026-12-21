@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { blake2b256Hex, plutusScriptHash } from '@julclang/state-client';
 import { generate } from '@julclang/state-client/codegen';
 import { checkBundle, checkOutputs, checkPair, deploymentProblems, unappliedHash } from '../src/pairing.js';
+import { descriptionHash, layouts } from '../src/manifest.js';
 import { sha256 } from '../src/abi.js';
 import { scriptDigest } from '../src/deploy.js';
 
@@ -32,6 +33,19 @@ const aikenOf = (d) => d?.['x-joust']?.onchain;
 // A bundle entry as build.js writes it: an Aiken contract's build record names its backend and script hash.
 const entry = (d, script, built = aikenOf(d) ? { onchain: { backend: 'aiken', scriptHash: aikenOf(d).scriptHash } } : { joust: '0' }) =>
   ({ description: JSON.stringify(d), script, built });
+// A program manifest as the toolchain writes it (ADR-0020 D8) for a description (its JSON text), a script and programs.
+const manifestOf = (description, script, programs = {}) => {
+  const want = layouts(JSON.parse(description));
+  return { manifest: 2, contract: JSON.parse(description).preamble.title, julc: '0.1.0-test',
+    compiler: { target: 'plutus-v3-pv11-uplc-1.1.0', profile: 'pv11-safe', costProfile: null, sourceMaps: false, disabledRules: [] },
+    hash: 'blake2b-256', script: blake2b256Hex(script), description: descriptionHash(description), inputs: ['target', 'shared', 'args', 'ctx'],
+    libraries: {}, substituted: [],
+    programs: Object.fromEntries(Object.entries(programs).map(([k, hex]) => [k, { hash: blake2b256Hex(hex), args: want.get(k) }])) };
+};
+// The market description's transitions, each with a program.
+const PROGRAMS = { open: 'a1', offer: 'a2', setPaused: 'a3', enlist: 'a4', relist: 'a5', buy: 'a6', cancel: 'a7' };
+/** A JuLC entry with its programs and their manifest, as build.js writes it. */
+const withPrograms = (e, programs = PROGRAMS) => ({ ...e, transitions: programs, manifest: manifestOf(e.description, e.script, programs) });
 
 /**
  * A build's top-level outputs as build.js writes them for {@code entries} (and plain {@code validators}): each contract's
@@ -60,7 +74,8 @@ function outputs(entries, { validators = [], over = {}, drop = [], lock = (l) =>
   files['joust.lock.json'] = JSON.stringify(lock({ outputs: recorded, contracts: Object.fromEntries(entries.map((e) => {
     const d = JSON.parse(e.description);
     return [d.preamble.title, { scriptHash: d['x-joust'].params ? '' : hashOf(e.script), ...(e.built?.onchain ? { onchain: e.built.onchain } : {}) }];
-  })) }));
+  })), ...(validators.length ? { validators: Object.fromEntries(validators.map((v) => [`${v.package}.${v.name}`,
+    { purpose: v.purpose, scriptHash: v.scriptHash }])) } : {}) }));
   Object.assign(files, over);
   const m = new Map(Object.entries(files).map(([k, v]) => [k, Buffer.from(v)]));
   for (const d of drop) m.delete(d);
@@ -162,15 +177,15 @@ test('#254 C158: a generated client must be the one its checked description give
 });
 
 test('#254 C159: a manifest and the lock name the script; a JuLC entry with another build\'s script is refused', () => {
-  const manifest = (title, script) => ({ manifest: 2, contract: title, script: blake2b256Hex(script) });
-  const julcEntry = { ...entry(julc(), A), manifest: manifest('app.Counter', A) };
+  const julcEntry = withPrograms(entry(julc(), A));
   checkBundle([julcEntry]);
   checkOutputs(outputs([julcEntry]));
   // The inverse crossing: the JuLC description, manifest and build record kept, the Aiken build's script swapped in.
-  assert.throws(() => checkBundle([{ ...julcEntry, script: B }]), /program manifest was made for another script: a crossed bundle|program manifest was made for another script/);
-  assert.throws(() => checkBundle([{ ...julcEntry, manifest: manifest('app.Other', A) }]), /program manifest is "app\.Other"'s/);
-  assert.throws(() => checkBundle([{ ...julcEntry, manifest: [] }]), /not an object/);
-  // Without a manifest (joust.transitions=false), the lock still names the script: the swapped script is refused there.
+  assert.throws(() => checkBundle([{ ...julcEntry, script: B }]), /the programs were compiled for another validator script: a stale or crossed bundle/);
+  assert.throws(() => checkBundle([{ ...julcEntry, manifest: { ...julcEntry.manifest, contract: 'app.Other' } }]),
+    /the manifest is app\.Other's, not app\.Counter's/);
+  assert.throws(() => checkBundle([{ ...julcEntry, manifest: [] }]), /manifest version none/);
+  // Without programs or a manifest (joust.transitions=false), the lock still names the script: the swapped script is refused there.
   const bare = entry(julc(), A);
   checkOutputs(outputs([bare]));
   const swapped = outputs([{ ...bare, script: B }], { lock: (l) => ({ ...l, contracts: { 'app.Counter': { scriptHash: hashOf(A) } } }) });
@@ -184,33 +199,127 @@ test('#254 C159: a manifest and the lock name the script; a JuLC entry with anot
   assert.throws(() => checkOutputs(outputs([bare], { drop: ['joust.lock.json'] })), /no joust\.lock\.json/);
   assert.throws(() => checkOutputs(outputs([bare], { lock: () => ({ outputs: {} }) })), /names no contracts or outputs/);
   // Genuine JuLC, Aiken and mixed projects pass.
-  checkOutputs(outputs([entry(aiken(hashOf(A)), A), julcEntry].map((e, i) => (i ? { ...e, description: JSON.stringify(julc('app.J')),
-    manifest: manifest('app.J', A) } : e))));
+  checkOutputs(outputs([entry(aiken(hashOf(A)), A), withPrograms(entry(julc('app.J'), B))]));
 });
 
-test('#254 C160: the active deployment record must be of the checked bundle; superseded records are history', () => {
+test('#254 C174: the manifest binds the description and every program, by the runtime\'s rules; programs need one', () => {
+  const e = withPrograms(entry(julc(), A));
+  checkOutputs(outputs([e]));
+  // The description changed (and its flat files, clients and lock with it), the original manifest kept: refused.
+  const changed = julc();
+  changed.preamble.description = 'changed';
+  const edited = { ...e, description: JSON.stringify(changed) };
+  assert.throws(() => checkOutputs(outputs([edited])), /the programs were compiled with another description/);
+  // The same description as other text (reordered, reindented): the canonical form is hashed, so it is the same.
+  const reordered = JSON.stringify(Object.fromEntries(Object.entries(julc()).reverse()), null, 1);
+  checkBundle([{ ...e, description: reordered }]);
+  // A program changed, removed, added; another layout; programs without a manifest.
+  assert.throws(() => checkBundle([{ ...e, transitions: { ...PROGRAMS, buy: 'b6' } }]), /program buy is not the manifest's/);
+  const { cancel, ...fewer } = PROGRAMS;
+  assert.throws(() => checkBundle([{ ...e, transitions: fewer }]), /programs \[buy, enlist, offer, open, relist, setPaused\] given, \[buy, cancel, enlist, offer, open, relist, setPaused\] in the manifest/);
+  assert.throws(() => checkBundle([{ ...e, transitions: { ...PROGRAMS, extra: 'b0' } }]), /in the manifest/);
+  const layout = structuredClone(e.manifest);
+  layout.programs.buy.args = ['$funds', 'more'];
+  assert.throws(() => checkBundle([{ ...e, manifest: layout }]), /program buy takes \["\$funds","more"\], the description says \["\$funds"\]/);
+  assert.throws(() => checkBundle([{ ...e, manifest: null }]), /no program manifest/);
+  // Its form and its compiler, as the engine reads them.
+  assert.throws(() => checkBundle([{ ...e, manifest: { ...e.manifest, extra: 1 } }]), /manifest members \[.*extra.*\]/);
+  assert.throws(() => checkBundle([{ ...e, manifest: { ...e.manifest, manifest: 1 } }]), /manifest version 1 \(this engine reads version 2\)/);
+  assert.throws(() => checkBundle([{ ...e, manifest: { ...e.manifest, compiler: { ...e.manifest.compiler, profile: 'fast' } } }]),
+    /optimisation profile fast, not pv11-safe/);
+  assert.throws(() => checkBundle([{ ...e, manifest: { ...e.manifest, libraries: { 'org.julclang.state.api.Require': 'ab'.repeat(32) } } }]),
+    /org\.julclang\.state\.api\.Require compiled from its on-chain source/);
+  // A description with no canonical form (a fraction, a duplicate member).
+  const frac = e.description.replace('"version":', '"fraction":1.5,"version":');
+  assert.throws(() => checkBundle([{ ...e, description: frac }]), /the description has no canonical form: a number that is not an integer: 1\.5/);
+  const dup = e.description.replace('{', '{"openapi":"x","openapi":"y",');
+  assert.throws(() => checkBundle([{ ...e, description: dup }]), /no canonical form: not JSON: duplicate JSON key/);
+});
+
+test('#254 C175: the lock names exactly the build: script hashes by @Params, the validators, every output both ways', () => {
+  const e = entry(julc(), A);
+  const gov = { name: 'Gov', package: 'app', purpose: 'withdraw', script: B, scriptHash: hashOf(B) };
+  const lockOf = (l) => ({ ...l, validators: { 'app.Gov': { purpose: 'withdraw', scriptHash: hashOf(B) } } });
+  checkOutputs(outputs([e], { validators: [gov] }));
+  checkOutputs(outputs([e], { validators: [gov], lock: lockOf }));
+  // A contract without @Params must name its script hash.
+  assert.throws(() => checkOutputs(outputs([e], { lock: (l) => ({ ...l, contracts: { 'app.Counter': {} } }) })), /names app\.Counter's script null/);
+  assert.throws(() => checkOutputs(outputs([e], { lock: (l) => ({ ...l, contracts: { 'app.Counter': { scriptHash: '' } } }) })), /names app\.Counter's script ""/);
+  // A contract with @Params names none.
+  const p = julc();
+  p['x-joust'].params = { type: 'object' };
+  const pe = entry(p, A);
+  checkOutputs(outputs([pe]));
+  assert.throws(() => checkOutputs(outputs([pe], { lock: (l) => ({ ...l, contracts: { 'app.Counter': { scriptHash: hashOf(A) } } }) })),
+    /names a script hash for app\.Counter, which takes @Params/);
+  // The validators: missing, another, one too many.
+  assert.throws(() => checkOutputs(outputs([e], { validators: [gov], lock: ({ validators, ...l }) => l })),
+    /joust\.lock\.json and validators\.json name different validators/);
+  assert.throws(() => checkOutputs(outputs([e], { validators: [gov], lock: (l) => ({ ...lockOf(l),
+    validators: { 'app.Gov': { purpose: 'spend', scriptHash: hashOf(B) } } }) })), /different validators/);
+  assert.throws(() => checkOutputs(outputs([e], { lock: lockOf })), /different validators/);
+  // An output the lock records that this build does not write (a removed validator's leftover digest).
+  assert.throws(() => checkOutputs(outputs([e], { lock: (l) => ({ ...l, outputs: { ...l.outputs, 'Gov.plutus': sha256(B + '\n') } }) })),
+    /joust\.lock\.json records the output Gov\.plutus, which this build does not write/);
+  // An output it does not record.
+  assert.throws(() => checkOutputs(outputs([e], { lock: (l) => {
+    const { ['Counter.d.ts']: _, ...rest } = l.outputs;
+    return { ...l, outputs: rest };
+  } })), /Counter\.d\.ts is not the file joust\.lock\.json records/);
+});
+
+test('#254 C172: two files that are one output name are refused, whichever is stale', () => {
+  const e = entry(julc(), A);
+  const older = generate(julc('app.Older'));
+  assert.throws(() => checkOutputs(outputs([e], { over: { 'counter.js': older.js } })), /Counter\.js and counter\.js are one output name/);
+  const record = (digest) => JSON.stringify({ network: 'devkit', contracts: { 'app.Counter': { policy: hashOf(A), scriptDigest: digest } } });
+  assert.throws(() => checkOutputs(outputs([e], { over: { 'deployments.DevKit.json': record(scriptDigest(A)),
+    'deployments.devkit.json': record(scriptDigest(B)) } }), { network: 'devkit' }), /deployments\.DevKit\.json and deployments\.devkit\.json are one output name/);
+  // One decomposed spelling alone is still that output (C163).
+  const nfd = outputs([entry(julc('app.Café'), A)]);
+  nfd.set('Cafe\u0301.js', nfd.get('Café.js'));
+  assert.throws(() => checkOutputs(nfd), /Café\.js and Café\.js are one output name|are one output name/);
+  nfd.delete('Café.js');
+  checkOutputs(nfd);
+});
+
+test('#254 C160, C173: the active deployment record must be of the checked bundle and network; superseded records are history', () => {
   const e = entry(aiken(hashOf(A)), A);
-  const record = (contracts, extra = {}) => ({ 'deployments.devkit.json': JSON.stringify({ contracts, ...extra }) });
+  const record = (contracts, extra = {}) => ({ 'deployments.devkit.json': JSON.stringify({ network: 'devkit', contracts, ...extra }) });
   const ok = record({ 'app.Counter': { policy: hashOf(A), scriptDigest: scriptDigest(A) } },
     { superseded: [{ title: 'app.Counter', policy: hashOf(B), scriptDigest: scriptDigest(B) }] });
   checkOutputs(outputs([e], { over: ok }), { network: 'devkit' });
   // An earlier build's deployment beside the current bundle: refused, with the redeploy instruction.
   const earlier = record({ 'app.Counter': { policy: hashOf(B), scriptDigest: scriptDigest(B) } });
   assert.throws(() => checkOutputs(outputs([e], { over: earlier }), { network: 'devkit' }),
-    /deployments\.devkit\.json is not a deployment of this build: app\.Counter was deployed from another script\. Redeploy \(joust deploy --network devkit\)/);
+    /deployments\.devkit\.json is not a deployment of this build: app\.Counter was deployed from another script; app\.Counter was deployed at another script .*\. Redeploy \(joust deploy --network devkit\)/);
+  // C173: a current digest does not excuse another script's policy (JoustContract refuses that record too).
+  const crossed = record({ 'app.Counter': { policy: hashOf(B), scriptDigest: scriptDigest(A) } });
+  assert.throws(() => checkOutputs(outputs([e], { over: crossed }), { network: 'devkit' }), /app\.Counter was deployed at another script/);
+  // C173: a record of another network under this network's name.
+  const elsewhere = { 'deployments.devkit.json': JSON.stringify({ network: 'preview', contracts: { 'app.Counter': { policy: hashOf(A),
+    scriptDigest: scriptDigest(A) } } }) };
+  assert.throws(() => checkOutputs(outputs([e], { over: elsewhere }), { network: 'devkit' }), /it records a deployment on "preview", not devkit/);
   // Without the network (before a deploy), it is not checked; another network's record never is.
   checkOutputs(outputs([e], { over: earlier }));
   checkOutputs(outputs([e], { over: { 'deployments.preview.json': JSON.stringify({ contracts: { 'app.Counter': { scriptDigest: 'x' } } }) } }),
     { network: 'devkit' });
   // The record found whatever its case (a file system that ignores case reads it for this network).
-  assert.throws(() => checkOutputs(outputs([e], { over: { 'deployments.DevKit.json': JSON.stringify({ contracts: { 'app.Counter': {
-    scriptDigest: scriptDigest(B) } } }) } }), { network: 'devkit' }), /is not a deployment of this build/);
-  // A record by policy (an earlier JOUST, no digest); a contract no longer built; nothing to check.
+  assert.throws(() => checkOutputs(outputs([e], { over: { 'deployments.DevKit.json': JSON.stringify({ network: 'devkit', contracts: { 'app.Counter': {
+    policy: hashOf(A), scriptDigest: scriptDigest(B) } } }) } }), { network: 'devkit' }), /is not a deployment of this build/);
+  // Each identity on its own: by policy alone (an earlier JOUST, no digest); a contract no longer built; nothing to check;
+  // a parameterised contract by its digest only.
   const byTitle = checkBundle([e]);
-  assert.deepEqual(deploymentProblems({ contracts: { 'app.Counter': { policy: hashOf(A) } } }, byTitle), []);
+  assert.deepEqual(deploymentProblems({ network: 'devkit', contracts: { 'app.Counter': { policy: hashOf(A) } } }, byTitle, 'devkit'), []);
   assert.match(deploymentProblems({ contracts: { 'app.Counter': { policy: hashOf(B) } } }, byTitle)[0], /at another script/);
   assert.match(deploymentProblems({ contracts: { 'app.Gone': { scriptDigest: scriptDigest(A) } } }, byTitle)[0], /not a contract of this build/);
-  assert.match(deploymentProblems({ contracts: { 'app.Counter': {} } }, byTitle)[0], /neither a script digest nor a policy/);
+  assert.match(deploymentProblems({ contracts: { 'app.Counter': { scriptDigest: scriptDigest(A) } } }, byTitle)[0], /names no policy to check/);
+  const p = julc('app.P');
+  p['x-joust'].params = { type: 'object' };
+  const pTitle = checkBundle([entry(p, A)]);
+  assert.deepEqual(deploymentProblems({ contracts: { 'app.P': { policy: hashOf(B), scriptDigest: scriptDigest(A) } } }, pTitle), [],
+    'an applied script\'s policy is not the unapplied hash');
+  assert.match(deploymentProblems({ contracts: { 'app.P': { policy: hashOf(B) } } }, pTitle)[0], /names no script digest to check/);
 });
 
 test('#254 C163: a contract or validator named outside ASCII is checked by the writer\'s rule', () => {
@@ -247,8 +356,8 @@ function viteProject(t, files) {
 test('#254 C156, C158: vite build takes the outputs a page imports from one checked snapshot', async (t) => {
   const { joust } = await import('../src/vite.js');
   const e = entry(aiken(hashOf(A)), A);
-  const files = outputs([e], { over: { 'deployments.devkit.json': JSON.stringify({ contracts: { 'app.Counter': { policy: hashOf(A),
-    scriptDigest: scriptDigest(A) } } }) } });
+  const files = outputs([e], { over: { 'deployments.devkit.json': JSON.stringify({ network: 'devkit', contracts: { 'app.Counter': {
+    policy: hashOf(A), scriptDigest: scriptDigest(A) } } }) } });
   const root = viteProject(t, files);
   const plugin = joust({ root }).find((p) => p.name === 'joust');
   assert.equal(plugin.enforce, 'pre', 'before Vite\'s resolver');
@@ -275,8 +384,8 @@ test('#254 C156, C158: vite build takes the outputs a page imports from one chec
   await assert.rejects(plugin.load.call(ctx, id), /Counter\.js or Counter\.d\.ts is not the client .*rebuild with joust build/);
   // A current bundle with an earlier deployment: refused, with the redeploy instruction (C160).
   writeFileSync(join(root, 'build', 'joust', 'Counter.js'), files.get('Counter.js'));
-  writeFileSync(join(root, 'build', 'joust', 'deployments.devkit.json'), JSON.stringify({ contracts: { 'app.Counter': {
-    scriptDigest: scriptDigest(B) } } }));
+  writeFileSync(join(root, 'build', 'joust', 'deployments.devkit.json'), JSON.stringify({ network: 'devkit', contracts: { 'app.Counter': {
+    policy: hashOf(A), scriptDigest: scriptDigest(B) } } }));
   plugin.buildStart();
   await assert.rejects(plugin.load.call(ctx, '\0joust:network'), /is not a deployment of this build: .*Redeploy \(joust deploy --network devkit\)/);
 });
@@ -289,8 +398,9 @@ test('#254 C156: under joust dev, Vite serves outputs from the activated snapsho
   // The dev server's registry (dev.js): this output directory's activated snapshot.
   const snapshots = (globalThis[Symbol.for('@julclang/joust.dev-snapshots')] ??= new Map());
   const out = join(root, 'build', 'joust');
-  snapshots.set(out, () => files);
-  t.after(() => snapshots.delete(out));
+  const key = realpathSync.native(out);
+  snapshots.set(key, { current: () => ({ files, generation: 1 }), listeners: new Set() });
+  t.after(() => snapshots.delete(key));
   // Changed after activation.
   writeFileSync(join(out, 'Counter.js'), 'export const description = "changed";\n');
   writeFileSync(join(out, 'Counter.plutus'), B);
@@ -325,4 +435,149 @@ test('#254 C156: under joust dev, Vite serves outputs from the activated snapsho
     const m = await get('/@fs' + join(dir, 'Counter.js') + '?raw');
     assert.ok(m.status !== 200 || !m.text.includes('changed'), m.text.slice(0, 120));
   }
+});
+
+test('#254 C166: concurrent loads of one build share one checked snapshot', async (t) => {
+  const fs = (await import('node:fs')).default;
+  const { syncBuiltinESMExports } = await import('node:module');
+  const { joust } = await import('../src/vite.js');
+  const e = entry(aiken(hashOf(A)), A);
+  const files = outputs([e], { over: { 'deployments.devkit.json': JSON.stringify({ network: 'devkit', contracts: { 'app.Counter': {
+    policy: hashOf(A), scriptDigest: scriptDigest(A) } } }) } });
+  const root = viteProject(t, files);
+  const out = join(root, 'build', 'joust');
+  const plugin = joust({ root }).find((p) => p.name === 'joust');
+  plugin.config({ root: join(root, 'page') }, { command: 'build', mode: 'production' });
+  plugin.configResolved({ base: '/', root: join(root, 'page') });
+  plugin.buildStart();
+  const ctx = { error: (m) => { throw new Error(m); }, emitFile: () => {} };
+  // Every read of the output directory, counted.
+  let reads = 0;
+  const readdir = fs.readdirSync;
+  fs.readdirSync = function (p, ...rest) {
+    if (String(p) === out) reads++;
+    return readdir.call(this, p, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    const [client, types, network] = await Promise.all([plugin.load.call(ctx, '\0joust:out/Counter.js'),
+      plugin.load.call(ctx, '\0joust:out/Counter.d.ts'), plugin.load.call(ctx, '\0joust:network')]);
+    assert.equal(client, files.get('Counter.js').toString('utf8'));
+    assert.equal(types, files.get('Counter.d.ts').toString('utf8'));
+    assert.ok(network.includes(scriptDigest(A)));
+  } finally {
+    fs.readdirSync = readdir;
+    syncBuiltinESMExports();
+  }
+  assert.equal(reads, 1, 'one snapshot for the whole build');
+});
+
+test('#254 C167: the generation module refuses modules of two generations in one page', async () => {
+  const { joust } = await import('../src/vite.js');
+  const plugin = joust({ root: tmpdir() }).find((p) => p.name === 'joust');
+  assert.equal(plugin.resolveId('virtual:joust/generation'), '\0joust:generation');
+  const code = await plugin.load.call({}, '\0joust:generation');
+  const { generation } = await import('data:text/javascript,' + encodeURIComponent(code));
+  generation(3);
+  generation(3);
+  assert.throws(() => generation(4), /the build changed while the page loaded \(generation 3, then 4\): reload the page/);
+});
+
+test('#254 C168: a publicDir that overlaps the output directory is refused', async (t) => {
+  const { joust } = await import('../src/vite.js');
+  const root = viteProject(t, outputs([entry(julc(), A)]));
+  const plugin = joust({ root }).find((p) => p.name === 'joust');
+  plugin.config({ root: join(root, 'page') }, { command: 'serve', mode: 'development' });
+  for (const pub of [join(root, 'build', 'joust'), join(root, 'build'), join(root, 'build', 'joust', 'generated')]) {
+    assert.throws(() => plugin.configResolved({ base: '/', root: join(root, 'page'), publicDir: pub }), /publicDir .* overlaps JOUST's output directory/, pub);
+  }
+  plugin.configResolved({ base: '/', root: join(root, 'page'), publicDir: join(root, 'page', 'public') });
+  plugin.configResolved({ base: '/', root: join(root, 'page'), publicDir: '' });
+});
+
+/** A Vite dev server (middleware mode) for {@code root}'s page behind node:http, with a fetch for it. */
+async function viteServer(t, root, { watch = null } = {}) {
+  const { createServer } = await import('vite');
+  const { joust } = await import('../src/vite.js');
+  const vite = await createServer({ root: join(root, 'page'), configFile: false, logLevel: 'silent', appType: 'spa',
+    optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false, ws: false, watch },
+    plugins: joust({ root }) });
+  t.after(() => vite.close());
+  const { createServer: http } = await import('node:http');
+  const server = http((req, res) => vite.middlewares(req, res, (err) => {
+    res.statusCode = err ? 500 : 404;
+    res.end(err ? String(err.message ?? err) : 'next');
+  }));
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const get = async (url) => {
+    const r = await fetch(base + url);
+    return { status: r.status, text: await r.text() };
+  };
+  return { vite, get };
+}
+
+const CLIENT = '/@id/__x00__joust:out/Counter.js';
+const NETWORK = '/@id/__x00__joust:network';
+
+test('#254 C167: under joust dev, an activation drops the modules of the last generation; each carries its generation', async (t) => {
+  const genA = outputs([entry(aiken(hashOf(A)), A)]);
+  const genB = outputs([entry(aiken(hashOf(B)), B)]);
+  const root = viteProject(t, genA);
+  const snapshots = (globalThis[Symbol.for('@julclang/joust.dev-snapshots')] ??= new Map());
+  // The dev server registers its output directory by its real path; the plugin's root here is not one (on macOS,
+  // /var is /private/var), as a project's vite.config.js may name it.
+  const out = realpathSync.native(join(root, 'build', 'joust'));
+  let current = { files: genA, generation: 1 };
+  const listeners = new Set();
+  snapshots.set(out, { current: () => current, listeners });
+  t.after(() => snapshots.delete(out));
+  const { get } = await viteServer(t, root);
+  assert.equal(listeners.size, 1, 'the plugin listens for activations');
+  const first = await get(CLIENT);
+  assert.equal(first.status, 200);
+  assert.ok(first.text.includes(hashOf(A)) && !first.text.includes(hashOf(B)));
+  assert.match(first.text, /__joustGeneration\(1\)/);
+  assert.match((await get(NETWORK)).text, /generation=1/);
+  // The dev server activates generation 2 and tells the plugin.
+  current = { files: genB, generation: 2 };
+  for (const l of listeners) l();
+  const second = await get(CLIENT);
+  assert.ok(second.text.includes(hashOf(B)) && !second.text.includes(hashOf(A)), 'the new generation\'s client');
+  assert.match(second.text, /__joustGeneration\(2\)/);
+  const network = (await get(NETWORK)).text;
+  assert.match(network, /__joustGeneration\(2\)/);
+  assert.match(network, /generation=2/);
+});
+
+test('#254 C171: Vite on its own checks the selected network\'s deployment and keeps one snapshot until the directory changes', async (t) => {
+  const record = (s) => JSON.stringify({ network: 'devkit', contracts: { 'app.Counter': { policy: hashOf(s), scriptDigest: scriptDigest(s) } } });
+  const genA = outputs([entry(aiken(hashOf(A)), A)], { over: { 'deployments.devkit.json': record(B) } });
+  const root = viteProject(t, genA);
+  const out = join(root, 'build', 'joust');
+  const { vite, get } = await viteServer(t, root, { watch: {} });
+  // Generation A's client beside a deployment of B: refused, with the redeploy instruction.
+  assert.notEqual((await get(CLIENT)).status, 200);
+  await assert.rejects(vite.transformRequest('\0joust:out/Counter.js'), /is not a deployment of this build: .*Redeploy/);
+  // Redeployed: the refusal was not kept; the snapshot is checked again.
+  writeFileSync(join(out, 'deployments.devkit.json'), record(A));
+  const ok = await get(CLIENT);
+  assert.equal(ok.status, 200, ok.text.slice(0, 200));
+  assert.ok(ok.text.includes(hashOf(A)));
+  assert.match(ok.text, /__joustGeneration\((\d+)\)/);
+  const g = Number(/__joustGeneration\((\d+)\)/.exec(ok.text)[1]);
+  // A rebuild (generation B, deployed): the directory changed, so a new generation is checked and served.
+  const genB = outputs([entry(aiken(hashOf(B)), B)], { over: { 'deployments.devkit.json': record(B) } });
+  for (const [name, bytes] of genB) writeFileSync(join(out, name), bytes);
+  let next = ok;
+  for (let i = 0; i < 50 && !next.text.includes(hashOf(B)); i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    next = await get(CLIENT);
+  }
+  assert.ok(next.text.includes(hashOf(B)), next.text.slice(0, 200));
+  assert.ok(Number(/__joustGeneration\((\d+)\)/.exec(next.text)[1]) > g, 'a later generation');
 });
