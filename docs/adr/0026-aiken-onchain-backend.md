@@ -1,6 +1,6 @@
 # ADR-0026: An optional Aiken on-chain backend for `.jsc` contracts
 
-**Status:** Proposed (r6: responds to review round 5, F38–F40).
+**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r27, see the revision history).
 **Date:** 2026-12-20
 **Requested by:** the maintainer (2026-12-20): "an adapter for Aiken, so instead of the JuLC validator, the Aiken
 validator will be generated", as an **optional** adapter, for `.jsc` contracts (option (b) of the discussion: `.jsc`
@@ -305,7 +305,8 @@ ignore the field (I6).
   refusing a parameterized validator without its parameters (F5).
 - **The build record** is `META-INF/joust/onchain/<pkg>.<Name>.json`, outside the description namespace (F18:
   consumers scan `META-INF/joust/` non-recursively): `{backend: "aiken", compiler: {version, sha256}, stdlib: {version,
-  treeHash}, supportLibrary: {joustVersion, treeHash}, traceLevel, scriptHash}`.
+  treeHash}, supportLibrary: {joustVersion, treeHash}, traceLevel, scriptHash}`, and *(r27)* an optional
+  `libraries: {<fqcn>: {source, sha256}}` for an importer of `.jsc` libraries (D12).
 
 The runtime, the test kit, the dev host, the prepare service and the JS client need no change for the script itself
 (F5, F6); a test checks that description consumers ignore the build record.
@@ -426,7 +427,7 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
      list and arm kind, reported per milestone. The mutation run (rules 1–4) includes rule 8's contexts among its
      vectors (r6).
   9. **Static allow-list** (r5 as a deny-list; r6 inverted; F34). A test over every function of the support library's ledger-facing modules
-     (`instance`, `payout`, `value`, `ledger`, `auth`, `address`) and of the generated modules allows a stdlib call
+     (`instance`, `payout`, `value`, `ledger`, `auth`, `address`, and *r27* `bigmap`) and of the generated modules allows a stdlib call
      only through an **allow-list** (r6: inverted from a deny-list), each entry
      citing the JuLC line that reads in the same way. Known early-exit or ordered readers (`list.any`/`all`/`find`/
      `has`/`count`/`at`/`is_empty`, `pairs.get_first`/`has_key`, `transaction.find_input`,
@@ -437,6 +438,7 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
 - **Check-list set equality** (I3) over every example and fuzzed contract (D3a).
 - **Static wire check** (I1). For every type of every Aiken-built contract, Aiken's `plutus.json` blueprint and the
   JOUST description agree on constructor indices, field order and data types (titles ignored); no vector is needed.
+  *(r27)* One narrow exception, for `MerkleMap`'s reads and writes items: D12, "BigMap claims are read lazily".
 - **Adapters against the semantics.** Each support-library adapter runs the written semantics' vectors (hand-written,
   independent of the code under test) through `aiken export` and compares with the interpreters and the JVM adapters.
 - **Aiken's own tests.** The generated project carries `aiken check` tests for its transitions; they help an Aiken
@@ -583,17 +585,34 @@ an internal error: any other `Data`-typed field, the same pairing outside `Merkl
 map field typed `Data`, or a `MapEntry` of another shape. Pinned by `AikenWireCheckMerkleMapTest`
 (`anyOtherDataTypedField_isRefused`, `merkleMapItems_otherThanTheLibraryMapEntry_areRefused`,
 `aMapEntryOfAnotherShape_isRefused`, `theBuiltTally_passes_itsMerkleMapItemsDataInAikenAndMapEntriesInTheDescription`).
+*(r27, F42, F43)* The order and laziness are gated, not only claimed: rule 8's raw edits reach inside the map
+verifier's `MapClaims` redeemer (the claims, each claim's fields, the read and write proofs and each entry, before and
+after the match; `AikenLegM4FourWayTest.rule8_rawEdits_includingInsideTheMapClaimsRedeemer_agreeOnEveryM4Arm`), and
+rule 9 covers `bigmap` (its one reader, `pairs.get_first` in `claims`, cites the JuLC redeemer lookup). Since the
+Aiken `MapEntry` no longer appears in the blueprint, the entry shape Aiken writes is pinned separately: `bigmap.ak`'s
+`entry_is_the_jvm_map_entrys_encoding` against raw data and CBOR, and `BigMapEntryEncodingTest` against the JVM's
+encoding of `MapEntry`.
 
 **`.jsc` libraries are inlined, not emitted as modules (M4, r26).** M4's scope said "library files as Aiken modules".
-Instead, an importer's `types.ak` takes the library's records and enums under their own names (as imported contracts'
-types already are, M2), and its `transitions.ak` takes the library's functions, marked with the library's source
-positions. A library file lowers to its Java class only, and stays an `@OnchainLibrary` for JuLC. Identity follows the
+Instead, an importer's `types.ak` takes the library's records and enums, and its `transitions.ak` takes the
+library's functions, marked with the library's source positions. *(r27, F44)* Unlike an imported contract's types,
+which M2 writes as `C_T`, library items get a deterministic Aiken name derived from the library's fqcn, independent
+of the importer, so a library name never clashes with the importer's own names and a build JuLC accepts is never
+refused for a clash. A library file lowers to its Java class only, and stays an `@OnchainLibrary` for JuLC. Identity follows the
 transition-source rule (#242 C160): the importer's binding lists `libraries[{fqcn, source, sha256}]`, with the SHA-256
-of the `.jsc` file as written, and the build record gains an optional `libraries` map. So a library edit changes the
+of the `.jsc` file as written (*r27, F46*: every library the importer imports, directly or through other libraries,
+dependency first: exactly the libraries whose text is written into its modules; a library used only inside an
+`import contract`'s methods is not listed, since none of its text is written, and a library type in an imported
+contract's state is refused on both backends, JSC0746), and the build record gains an optional `libraries` map. So a library edit changes the
 importer's `@OnchainBinding` mark and the manifest's source hash. A refusal inside a library is reported at the
-importer's `import`, quoting the library's own position. Why inline: each importer is compiled as its own Aiken
+importer's `import` *of that library* (or, for one reached transitively, the first import that brings it in),
+quoting the library's own position (*r27*, F45). Why inline: each importer is compiled as its own Aiken
 project, so a shared module would be copied into each anyway; inlining needs no new module path rule and keeps one
-audit unit per contract.
+audit unit per contract. *(r27, F47)* What inlining gives up: the record holds the hash of the `.jsc` file, not of
+the emitted text. To keep the twin auditable, each library is one contiguous block in `types.ak` and one in
+`transitions.ak`, opened by `// ---- begin .jsc library <fqcn> (<file>, sha256 <hex>) …` and closed by an end line,
+with temporaries numbered from the block's start, so the blocks are byte-equal across importers (pinned by a test);
+the reference's audit section says how to extract and compare them.
 
 **Value without builtins** (F29). `joust/value` is a hand-written `Pairs<ByteArray, Pairs<ByteArray, Int>>` that
 reproduces JuLC's `NativeValueSemantics`, including the `UnValueData` validity rule, on every public entry; it is pinned
@@ -630,7 +649,7 @@ the interpreter and both validators refuse).
 
 | # | Invariant | Decisions | Checked by |
 |---|---|---|---|
-| I1 | **Wire identity.** For every type of a contract, the Aiken validator decodes and produces exactly the Plutus data the Java lowering, the runtime and the JS codec use (ADR-0018 D5, the ABI manifest) | D2, D3 | the static blueprint-vs-description check over every type; every leg runs the generated client's data |
+| I1 | **Wire identity.** For every type of a contract, the Aiken validator decodes and produces exactly the Plutus data the Java lowering, the runtime and the JS codec use (ADR-0018 D5, the ABI manifest) | D2, D3 | the static blueprint-vs-description check over every type; every leg runs the generated client's data; *r27*: `MerkleMap`'s items by D12's BigMap entry and its encoding pin |
 | I2 | **Acceptance parity.** On well-typed data (every scenario, attack, differential and fuzz vector), the Aiken validator's verdict equals the JuLC validator's and the interpreters'. On arbitrary data, the Aiken validator accepts only what the JuLC validator accepts | D3, D10, D12 | verdict equality in `examples:dsl-aiken`, the Aiken leg of `FourWay`/`FiveWayFuzzTest`; ill-typed fuzz vectors; the raw-context differential and the static allow-list (D10 rules 8, 9; r5) |
 | I3 | **Check-list parity.** The checks the Aiken validator emits per arm equal, as a set, the checks `ValidatorGenerator` records for that arm; an identifier with no Aiken twin fails the build (no silent drop) | D3a, D9 | set equality over every example and fuzzed contract; the component-classification test; no unexplained surviving mutant (D10) |
 | I4 | **Pinned and reproducible.** The build makes no network access; it runs only the pinned compiler with the vendored stdlib (tree-hash-checked), with `--deny` and the trace level recorded; equal inputs give equal script hashes on any machine | D5 | a clean-directory build twice compared; an offline build test; recorded fixture hashes |
@@ -879,3 +898,8 @@ original, check by check, in the PR that ports it.
   them, with the one narrow I1 exception for `MerkleMap`'s reads and writes items and its tests. `.jsc` libraries are
   inlined into each importer rather than emitted as modules, with library hashes in the binding and the build record.
   M4's scope line is updated to match.
+- **r27** (2026-12-22; Fable's r26 review, F42–F47, all P3): the BigMap entry names its gates (rule 8 inside
+  `MapClaims`, rule 9 over `bigmap`) and the entry-encoding pin; the library entry states which libraries are listed
+  (transitive, dependency first), where a refusal is placed, the fqcn-derived names (no Aiken-only clash refusal), and
+  the contiguous, hash-headed blocks; cross-references from I1, D10's wire check, rule 9 and the build record; the
+  status line.
