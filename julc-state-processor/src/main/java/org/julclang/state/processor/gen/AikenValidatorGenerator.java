@@ -840,6 +840,17 @@ public final class AikenValidatorGenerator {
         return "Init" + t.variant();
     }
 
+    /**
+     * The Aiken constructor of a batched action's intent: {@code Intent_<Variant>} (JuLC's record is {@code <Variant>Intent}).
+     * #262 C304: the generated constructors come from mutually disjoint namespaces, {@code Call<V>}, {@code Init<V>} and
+     * {@code Intent_<V>} (a variant is capitalised and has no underscore), none of them a fixed name (CreateIntent,
+     * IntentCall, Head_T, …) nor a declared one (no declared name has an underscore, JSC0206). {@code <V>Intent} was not:
+     * an action {@code fooIntent} (CallFooIntent) beside a batched {@code callFoo} (CallFooIntent).
+     */
+    private static String intentCtor(TransitionIR t) {
+        return "Intent_" + t.variant();
+    }
+
     /** The Aiken type of an owned record (the binding's owned entry). */
     private String ownedType(ContractIR.OwnedIR o) {
         for (var bo : b.owned()) if (bo.java().equals(o.type())) return bo.type();
@@ -894,7 +905,6 @@ public final class AikenValidatorGenerator {
         }
         if (c.hasBatched()) {
             var names = new ArrayList<String>(List.of("CreateIntent", "Intent", "IntentCall", "Batch", "InBatch", "CancelIntent"));
-            for (TransitionIR t : c.batched()) names.add(t.intentVariant());
             for (String n : names) {
                 if (taken.contains(n)) {
                     throw new AikenException(UNSUPPORTED, "the Aiken intent type or constructor " + n + " collides with a type of " + c.name()
@@ -1167,7 +1177,7 @@ public final class AikenValidatorGenerator {
                     var bp = param(t, p.name());
                     fs.add(new AikenWireCheck.OwnedField(p.name(), label(bp), bp.type()));
                 }
-                ic.add(new AikenWireCheck.OwnedCtor(t.intentVariant(), t.intentVariant(), List.copyOf(fs)));
+                ic.add(new AikenWireCheck.OwnedCtor(t.intentVariant(), intentCtor(t), List.copyOf(fs)));
             }
             extra.put("IntentCall", List.copyOf(ic));
         }
@@ -1742,13 +1752,26 @@ public final class AikenValidatorGenerator {
      * ValidatorGenerator's {@code openAll(current, mc, policy, own.outRef())}: {@code current} with each MerkleMap opened with
      * the claim for it (map {@code i}) and its proven reads, failing on a missing claim or another old root.
      */
-    private String openAll(String type, List<String> maps) {
+    private String openAll(String type, List<String> maps, int fields) {
         var fs = new ArrayList<String>();
         for (int i = 0; i < maps.size(); i++) {
             String f = b.field(type, maps.get(i));
             fs.add(f + ": bigmap.open(current." + f + ".root, bigmap.claim_for(mc__, policy, own_ref, " + i + "))");
         }
-        return type + " { ..current, " + String.join(", ", fs) + " }";
+        return record(type, "current", fs, maps.size() == fields);
+    }
+
+    /**
+     * {@code type { ..from, fs }}, or {@code type { fs }} when {@code fs} replaces every field (#262 C300: Aiken v1.1.23 refuses a
+     * record update that keeps no field, under -D). Every field is then a map, so {@code fs} is in declaration order.
+     */
+    private static String record(String type, String from, List<String> fs, boolean whole) {
+        return type + " { " + (whole ? "" : ".." + from + ", ") + String.join(", ", fs) + " }";
+    }
+
+    /** The number of fields of what {@code t} acts on (its owned record, or the state). */
+    private int subjectFields(TransitionIR t) {
+        return (t.owned() ? c.ownedOf(t).components() : c.stateComponents()).size();
     }
 
     /**
@@ -1756,7 +1779,7 @@ public final class AikenValidatorGenerator {
      * {@code stored(MapWitnesses.commit(Mpf.emptyRoot(), …, claimFor(mc, policy, seed, -1 - i)))} ({@code from} = null): {@code raw}
      * with each MerkleMap committed to the claim's new root, the root only (I16, I17).
      */
-    private String commitAll(String type, List<String> maps, String raw, String from, String owner) {
+    private String commitAll(String type, List<String> maps, int fields, String raw, String from, String owner) {
         var fs = new ArrayList<String>();
         for (int i = 0; i < maps.size(); i++) {
             String f = b.field(type, maps.get(i));
@@ -1765,7 +1788,7 @@ public final class AikenValidatorGenerator {
             fs.add(f + ": bigmap.stored(bigmap.commit(" + root + ", " + raw + "." + f + ", bigmap.claim_for(mc__, policy, " + owner + ", "
                     + index + ")))");
         }
-        return type + " { .." + raw + ", " + String.join(", ", fs) + " }";
+        return record(type, raw, fs, maps.size() == fields);
     }
 
     private String createArm(TransitionIR init) {
@@ -1898,7 +1921,7 @@ public final class AikenValidatorGenerator {
                         // M4: `MapClaims mc = claims(tx); initial = <made, each map committed from the empty root>` (I16, I17).
                         if (!c.hasMaps()) throw noTwin(CREATE, id);
                         bindClaims(a);
-                        a.bind("initial", "State", commitAll("State", mapComponents(c.stateComponents()), "made__", null, "seed"));
+                        a.bind("initial", "State", commitAll("State", mapComponents(c.stateComponents()), c.stateComponents().size(), "made__", null, "seed"));
                         a.stmt(id, "let initial_data: Data = initial");
                     } else if (id.startsWith("ctxValid:0:")) {
                         twin = ctxValid(id, init.hasCtx());
@@ -1990,7 +2013,7 @@ public final class AikenValidatorGenerator {
                 // M4: `R made = <call>; MapClaims mc = claims(tx); R value = <made, each map committed from the empty root,
                 // claimed for the seed>` (ValidatorGenerator's createObject, ADR-0012 D2), recorded as mapsCommitted.
                 bindClaims(a);
-                a.bind("made", type(type), commitAll(type, maps, "made__", null, "seed"));
+                a.bind("made", type(type), commitAll(type, maps, c.ownedOf(t).components().size(), "made__", null, "seed"));
             }
             a.stmts.add("let held: Data = " + holdingOf(t, "r__instance", "made"));
         };
@@ -2124,7 +2147,7 @@ public final class AikenValidatorGenerator {
             take.apply("mapsCommitted");
             bindClaims(a);
             String type = ownedType(c.ownedOf(t));
-            a.bind("made", type(type), commitAll(type, maps, "made__", null, "seed"));
+            a.bind("made", type(type), commitAll(type, maps, c.ownedOf(t).components().size(), "made__", null, "seed"));
             a.covered("mapsCommitted");
         }
         if (t.resultAccepted()) {
@@ -2607,7 +2630,7 @@ public final class AikenValidatorGenerator {
                 var bp = param(t, p.name());
                 fs.add(label(bp) + ": " + type(bp.type()));
             }
-            sb.append("  ").append(t.intentVariant()).append(fs.isEmpty() ? "" : " { " + String.join(", ", fs) + " }").append("\n");
+            sb.append("  ").append(intentCtor(t)).append(fs.isEmpty() ? "" : " { " + String.join(", ", fs) + " }").append("\n");
         }
         sb.append("}\n\n");
         sb.append("/// An intent's datum (").append(c.validatorName()).append(".Intent, ADR-0004 D2).\n");
@@ -2711,7 +2734,7 @@ public final class AikenValidatorGenerator {
         } else {
             sb.append("fn j__payable(call: IntentCall) -> Bool {\n  when call is {\n");
             for (TransitionIR t : c.batched()) {
-                sb.append("    ").append(t.intentVariant()).append(t.params().isEmpty() ? "" : " { .. }").append(" -> ").append(bool(t.payable())).append("\n");
+                sb.append("    ").append(intentCtor(t)).append(t.params().isEmpty() ? "" : " { .. }").append(" -> ").append(bool(t.payable())).append("\n");
             }
             sb.append("  }\n}\n\n");
         }
@@ -2738,7 +2761,7 @@ public final class AikenValidatorGenerator {
                 throw noTwin(BATCH, "run:" + t.method());
             }
             String call = "transitions." + m.function() + "(" + String.join(", ", args) + ")";
-            String head = t.intentVariant() + (pattern.isEmpty() ? "" : " { " + String.join(", ", pattern) + " }");
+            String head = intentCtor(t) + (pattern.isEmpty() ? "" : " { " + String.join(", ", pattern) + " }");
             String body = switch (t.returns()) {
                 case STATE -> "{\n  let next: State = " + call + "\n  (next, [])\n}";
                 case RESULT -> "{\n  let r: " + resultType(t, null) + " = " + call + "\n  (r.state, " + (t.resultPayouts() ? "r.payouts" : "[]")
@@ -3041,13 +3064,13 @@ public final class AikenValidatorGenerator {
         if (id.equals("mapsOpened")) {
             if (opened[0]) throw noTwin(armName, id);
             bindClaims(a);
-            a.bind("opened", type(type), openAll(type, maps));
+            a.bind("opened", type(type), openAll(type, maps, subjectFields(t)));
             opened[0] = true;
             a.covered(id);
         } else {
             boolean continuing = t.returns() == TransitionIR.Returns.STATE || t.returns() == TransitionIR.Returns.RESULT;
             if (!opened[0] || !continuing) throw noTwin(armName, id);
-            a.bind("next", type(type), commitAll(type, maps, "raw__", "current", "own_ref"));
+            a.bind("next", type(type), commitAll(type, maps, subjectFields(t), "raw__", "current", "own_ref"));
             a.covered(id);
         }
     }
@@ -3623,6 +3646,44 @@ public final class AikenValidatorGenerator {
 
     // ---- imports: exactly what the code uses (aiken build -D denies an unused import)
 
+    /**
+     * The modules a validator may import and, for each, the names it imports unqualified when the code names them
+     * ({@link #imports}). A declared type or constructor of one of these names would meet the import in the validator
+     * module, so each is in {@link AikenDeclarations#RESERVED} (written {@code X__}) or refused by the checker
+     * (#262 V1000: AikenReservedTypesTest checks every one).
+     */
+    public static final Map<String, List<String>> IMPORTS;
+
+    static {
+        var m = new LinkedHashMap<String, List<String>>();
+        m.put("aiken/builtin", List.of());
+        m.put("aiken/collection/list", List.of());
+        m.put("aiken/collection/pairs", List.of());
+        m.put("aiken/crypto", List.of());
+        m.put("cardano/address", List.of("Address", "Credential", "Script"));
+        m.put("cardano/assets", List.of("PolicyId"));
+        m.put("cardano/certificate", List.of("Certificate"));
+        m.put("cardano/governance", List.of("GovernanceActionId", "Vote", "Voter"));
+        m.put("cardano/script_context", List.of("Proposing", "Publishing", "ScriptContext", "Voting", "Withdrawing"));
+        m.put("cardano/transaction", List.of("InlineDatum", "Input", "Output", "OutputReference", "Transaction"));
+        m.put("joust/auth", List.of());
+        m.put("joust/bigmap", List.of("MerkleMap"));
+        m.put("joust/context", List.of("Ctx"));
+        m.put("joust/debug", List.of());
+        m.put("joust/effects", List.of());
+        m.put("joust/funds", List.of("Deposit", "DepositClaim", "Funds", "Send"));
+        m.put("joust/instance", List.of());
+        m.put("joust/intents", List.of());
+        m.put("joust/keyed", List.of());
+        m.put("joust/ledger", List.of("TxCert", "ProposalProcedure"));
+        m.put("joust/objects", List.of());
+        m.put("joust/payout", List.of("Payout"));
+        m.put("joust/purposes", List.of());
+        m.put("joust/reads", List.of());
+        m.put("joust/value", List.of("Value"));
+        IMPORTS = java.util.Collections.unmodifiableMap(m);
+    }
+
     private String imports(String code) {
         // A library type the binding places in another module (typeModules: Credential in cardano/address, ForeignInstance
         // in joust/funds, …) is imported from there, merged with that module's other names; the contract's own types from
@@ -3635,32 +3696,7 @@ public final class AikenValidatorGenerator {
             if (module != null && !module.equals(b.typesModule())) elsewhere.computeIfAbsent(module, x -> new ArrayList<>()).add(n);
             else names.add(n);
         }
-        var std = new LinkedHashMap<String, List<String>>();
-        std.put("aiken/builtin", List.of());
-        std.put("aiken/collection/list", List.of());
-        std.put("aiken/collection/pairs", List.of());
-        std.put("aiken/crypto", List.of());
-        std.put("cardano/address", List.of("Address", "Credential", "Script"));
-        std.put("cardano/assets", List.of("PolicyId"));
-        std.put("cardano/certificate", List.of("Certificate"));
-        std.put("cardano/governance", List.of("GovernanceActionId", "Vote", "Voter"));
-        std.put("cardano/script_context", List.of("Proposing", "Publishing", "ScriptContext", "Voting", "Withdrawing"));
-        std.put("cardano/transaction", List.of("InlineDatum", "Input", "Output", "OutputReference", "Transaction"));
-        std.put("joust/auth", List.of());
-        std.put("joust/bigmap", List.of("MerkleMap"));
-        std.put("joust/context", List.of("Ctx"));
-        std.put("joust/debug", List.of());
-        std.put("joust/effects", List.of());
-        std.put("joust/funds", List.of("Deposit", "DepositClaim", "Funds", "Send"));
-        std.put("joust/instance", List.of());
-        std.put("joust/intents", List.of());
-        std.put("joust/keyed", List.of());
-        std.put("joust/ledger", List.of("TxCert", "ProposalProcedure"));
-        std.put("joust/objects", List.of());
-        std.put("joust/payout", List.of("Payout"));
-        std.put("joust/purposes", List.of());
-        std.put("joust/reads", List.of());
-        std.put("joust/value", List.of("Value"));
+        var std = new LinkedHashMap<String, List<String>>(IMPORTS);
         std.put(b.transitionsModule(), List.of());
         for (var e : elsewhere.entrySet()) std.putIfAbsent(e.getKey(), List.of());
         var lines = new ArrayList<String>();

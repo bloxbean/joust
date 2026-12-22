@@ -176,7 +176,8 @@ final class AikenGate {
     /**
      * ADR-0026 D9 (#236 r1): a contract whose imported contract ({@code import contract}) the Aiken backend refuses is
      * refused too, at the import, naming the imported contract's refusal: a build under {@code aiken} lowers every file
-     * of its sources, so the imported one could never build beside it. Imports of imports are checked the same way.
+     * of its sources, so the imported one could never build beside it. Imports of imports are checked the same way, and
+     * every check of the imported contract's own lowering applies (#262 C306: {@link JscV2#lowerAiken}).
      */
     static void imports(String source, String id, JscModules modules, JavaLibraries javaLibraries) {
         // The imports alone (M4: a full parse needs the imported types, a library's variant patterns among them).
@@ -185,8 +186,10 @@ final class AikenGate {
             JscModules.Source src = modules.resolve(id, im.from());
             if (src == null) continue;   // the checker refused it already
             try {
-                check(JscV2.check(src.text(), src.fileName(), src.id(), modules, javaLibraries, null), src.text());
-                imports(src.text(), src.id(), modules, javaLibraries);
+                // #262 C306: the imported contract's whole Aiken eligibility, as its own build under aiken would decide it: the
+                // gate, its own imports (recursively), the mark (markable) and the emitted shape limits (the emitter's
+                // depth, statement, branch and grouping counts), so the refusal is reported here, at the import.
+                JscV2.lowerAiken(src.text(), src.fileName(), src.id(), modules, javaLibraries);
             } catch (JscException e) {
                 if (!e.code.startsWith("JSC14")) throw e;
                 throw im.pos().error("JSC1400", "the imported contract " + im.names().get(0) + " is not supported by the Aiken backend yet ("

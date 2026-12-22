@@ -240,6 +240,39 @@ class AikenBackendEndToEndTest {
         assertCheckParity(b, "Counter2");
     }
 
+    /**
+     * #262 C305: the processor path refuses a script over the runtime's reference-script bound with JSC1400 (an error,
+     * nothing handed off), measured as deployed (StateContractHandle's measure, the hand-off's double-wrapped cborHex),
+     * as the toolchain's phase two does (AikenToolchainPhasesTest). The bound is lowered on this thread (javac runs the
+     * processors on it) to Counter2's own deployed size: at it the build passes; one byte under it, it fails.
+     */
+    @Test
+    void counter2_overTheDeployBound_isRefusedWithJsc1400_atTheBound_builds() throws Exception {
+        Built b = build(false);
+        assertTrue(b.result().success(), b.result().errors().toString());
+        String json = Files.readString(b.result().out().resolve("META-INF/plutus/t/aiken/Counter2Validator.plutus.json"));
+        var m = java.util.regex.Pattern.compile("\"cborHex\"\\s*:\\s*\"([0-9a-f]+)\"").matcher(json);
+        assertTrue(m.find(), json);
+        int deployed = m.group(1).length() / 2;
+        for (int limit : List.of(deployed, deployed - 1)) {
+            AikenContracts.DEPLOY_LIMIT_FOR_TESTS.set(limit);
+            Built r;
+            try {
+                r = build(false);
+            } finally {
+                AikenContracts.DEPLOY_LIMIT_FOR_TESTS.remove();
+            }
+            if (limit == deployed) {
+                assertTrue(r.result().success(), "at the bound: " + r.result().errors());
+                continue;
+            }
+            assertFalse(r.result().success(), "over the bound by one byte");
+            String errors = r.result().errors().toString();
+            assertTrue(errors.contains("JSC1400") && errors.contains(deployed + " bytes as deployed") && errors.contains(limit + "-byte"), errors);
+            assertFalse(Files.exists(r.result().out().resolve("META-INF/plutus/t/aiken/Counter2Validator.plutus.json")), "nothing handed off");
+        }
+    }
+
     @Test
     void counter2_withTraces_namesEachCheckAsJulcDoes() throws Exception {
         Built b = build(true);

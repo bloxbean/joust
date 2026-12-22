@@ -12,6 +12,8 @@ import org.julclang.state.dsl.v2.Interpreter.Tx;
 import org.julclang.state.dsl.v2.Interpreter.ValueV;
 import org.julclang.vm.EvalResult;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -26,6 +28,7 @@ import java.util.function.UnaryOperator;
 import static org.julclang.state.toolchain.FourWay.b;
 import static org.julclang.state.toolchain.FourWay.rec;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * ADR-0026 M4, the coordinator's decision 2 on M4b: std/list's indexOf over a type holding a Value, built on both backends,
@@ -125,20 +128,23 @@ class AikenIndexOfValueFourWayTest {
     static final ValueV BOTH = value(POLICY, "01", 1, OTHER_POLICY, "02", 4);
     static final ValueV ADA = value("", "", 5);
 
-    @Test
-    void indexOfOverLotsHoldingValues_agreesOnEveryLeg_andOnEveryEditWhereTheEqualitiesDiffer() throws Exception {
+    @ParameterizedTest(name = "traces={0}")
+    @ValueSource(booleans = {false, true})
+    void indexOfOverLotsHoldingValues_agreesOnEveryLeg_andOnEveryEditWhereTheEqualitiesDiffer(boolean traces) throws Exception {
+        assumeTrue(AikenTestCompiler.find() != null, "no pinned Aiken compiler (a failure under joust.aiken.required)");
+        Map<String, String> options = traces ? Map.of("joust.traces", "true") : Map.of();
         var files = new LinkedHashMap<String, String>();
         files.put(DIR + "Lots.jsc", CONTRACT);
         var plan = new JscGen.Plan("Lots", files, DIR + "Lots.jsc", null, List.of(), List.of("indexOf over a type holding a Value"),
                 Map.of("init", "init", "add", "action", "find", "action", "claim", "action", "findAda", "action"));
-        var built = GeneratedContracts.build(plan);
-        if (AikenTestCompiler.find() == null) return;   // no pinned compiler, not required: the four legs only
+        var built = GeneratedContracts.build(plan, JscGen.PKG, options);
         String program = built.aikenProgram();
         assertNotNull(program, "the Aiken gate admits indexOf over a type holding a Value");
         FourWay legs = built.legs();
 
         // Typed vectors, on every leg.
         List<Object> lots = List.of(lot(ANN, TWO), lot(BEN, ADA), lot(ANN, TWO), lot(BEN, BOTH));
+        AikenLeg.record(legs);
         assertTrue(legs.check("init", null, List.of(), at(OWNER), OWNER).startsWith("ok:"));
         var outcomes = new LinkedHashMap<String, String>();
         Rec s = state(lots, -2);
@@ -156,6 +162,12 @@ class AikenIndexOfValueFourWayTest {
                 {BEN, BOTH, 0L, "refused"}, {ANN, TWO_MORE, 0L, "refused"}}) {
             String r = legs.check("claim", s, List.of(BigInteger.valueOf((Long) c[2])), legs.funds(at((byte[]) c[0]), (ValueV) c[1], ValueV.NONE), (byte[]) c[0]);
             assertTrue(r.startsWith((String) c[3]), "claim " + c[2] + " with " + c[1] + ": " + r);
+        }
+        // #262 C310: every typed context's whole trace list equal on both validators.
+        try {
+            AikenActionlessFourWayTest.sameTraces("Lots", legs, AikenLeg.SEEN.get(legs));
+        } finally {
+            AikenLeg.SEEN.remove(legs);
         }
 
         // Edited vectors: an accepted find, a stored lot's value rewritten. The probe is the caller's offer, which the
@@ -183,13 +195,15 @@ class AikenIndexOfValueFourWayTest {
             EvalResult[] r = AikenLeg.both(legs, edited);
             boolean j = r[0].isSuccess(), a = r[1].isSuccess();
             verdicts.put(e.getKey(), (j ? "accepted" : "refused") + (j == a ? "" : ", Aiken " + (a ? "accepts" : "refuses")));
-            if (j == a) equal++;
-            else problems.add(e.getKey() + ": JuLC " + (j ? "accepts" : "refuses") + ", Aiken " + (a ? "accepts" : "refuses")
-                    + " (Aiken traces " + r[1].traces() + ")");
+            // #262 C310: the malformed edits compared by verdict and whole trace list.
+            if (j == a && r[0].traces().equals(r[1].traces())) equal++;
+            else problems.add(e.getKey() + ": JuLC " + (j ? "accepts" : "refuses") + " " + r[0].traces() + ", Aiken " + (a ? "accepts" : "refuses")
+                    + " " + r[1].traces());
             if (j && a) accepted2++;
         }
         verdicts.forEach((k, v) -> System.out.println("[aiken indexOf] " + k + ": " + v));
-        assertEquals(List.of(), problems, "equal verdicts on every edit");
+        assertEquals(List.of(), problems, "equal verdicts and trace lists on every edit");
+        assertTrue(edits.size() > 0, "edits ran");
         // By hand: any token order is the same value (found, so accepted); a zero quantity, a repeated name, policies out
         // of order or an empty token map in the matching lot fails fromWire (refused, as JuLC's same(fromWire, fromWire)
         // fails); after the match, the same are never compared (accepted). A naive equality differs on each.

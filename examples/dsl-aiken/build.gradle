@@ -214,6 +214,12 @@ tasks.named('test', Test) {
     systemProperty 'joust.aiken.jsc', jscOut.get().asFile.absolutePath
     systemProperty 'joust.aiken.emitted', layout.buildDirectory.dir('generated/aiken').get().asFile.absolutePath
     systemProperty 'joust.aiken.work', layout.buildDirectory.dir('aiken').get().asFile.absolutePath
+    // #262 C309: rule 9 scans examples:dsl-aiken-m4's kept project too (its validators, transitions and library blocks).
+    def m4 = project(':examples:dsl-aiken-m4')
+    dependsOn ':examples:dsl-aiken-m4:compileJava'
+    inputs.files(m4.layout.buildDirectory.dir('aiken')).withPropertyName('aikenM4Work').withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty 'joust.aiken.m4.work', m4.layout.buildDirectory.dir('aiken').get().asFile.absolutePath
+    systemProperty 'joust.aiken.m4.contracts', 'Points,Token,Ledger,Shelf,Bounds,Locker,Safes,Armory,MapInbox,MapVotes,Shop'
     systemProperty 'joust.aiken.contracts', m1.join(',')
     // I4: the recorded script hashes (rewritten with -Djoust.aiken.writeFixtures=true).
     systemProperty 'joust.aiken.fixture', rootProject.file('fixtures/aiken/m1.json').absolutePath

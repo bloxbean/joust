@@ -143,6 +143,7 @@ class AikenLegFourWayTest {
         perContract.forEach((c, t) -> System.out.println("[aiken leg]   raw contract " + c + ": " + t[0] + " edits, " + t[1] + " equal"));
         AikenLeg.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken leg]   raw refuse-more: " + x));
         AikenLeg.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken leg]   RAW PROBLEM: " + x));
+        AikenLeg.RAW_EARLIER.stream().sorted().forEach(x -> System.out.println("[aiken leg]   raw both refuse, Aiken earlier (D12): " + x));
         for (String l : RAW_REQUIRED) {
             int[] t = perList.get(l);
             assertTrue(t != null && t[0] > 0, "rule 8: no edited context for " + l);

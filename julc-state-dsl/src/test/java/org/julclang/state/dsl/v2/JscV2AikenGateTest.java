@@ -332,6 +332,68 @@ class JscV2AikenGateTest {
         assertEquals(shopBlock, block(d.transitionsAk(), begin2, end));
     }
 
+    /**
+     * #262 C303: a library's block does not depend on its importer. Its type {@code CallBuy} (the shape of a generated
+     * redeemer constructor) is {@code CallBuy__} in an importer with an action {@code buy}, in one with {@code purchase}
+     * and in one with a vote handler (ledger reads); its option comparison and its indexOf over options are the same text
+     * in all three (C9's reading, its own helpers), so the blocks are equal byte for byte.
+     */
+    @Test
+    void aLibrarysBlock_isTheSameText_whateverTheImportersNamesAndLedgerReads() throws Exception {
+        String lib = """
+                jsc 1
+                library t.lib
+
+                import { indexOf } from "std/list"
+
+                type CallBuy = { n: Int, tag: Option<Int> }
+
+                fn sameTag(a: CallBuy, b: CallBuy): Bool = a.tag == b.tag
+
+                fn find(xs: List<Option<Int>>, x: Option<Int>): Int = indexOf(xs, x) ?? -1
+
+                fn bump(c: CallBuy): CallBuy = CallBuy { n: c.n + 1, tag: c.tag }
+                """;
+        java.util.function.Function<String, String> importer = body -> """
+                jsc 1
+                package t.lib
+                import { CallBuy, sameTag, find, bump } from "./lib.jsc"
+                contract NAME {
+                  state { owner: Key, last: CallBuy }
+                  init() { return { owner: caller, last: CallBuy { n: 0, tag: None } } }
+                """ + body + """
+                  destroy close() only owner { pay(owner, balance) }
+                }
+                """;
+        String act = "  action METHOD(c: CallBuy) only owner {\n    require(!sameTag(c, last) || find([last.tag], c.tag) >= 0, \"seen\")\n"
+                + "    return { ...state, last: bump(c) }\n  }\n";
+        var files = new LinkedHashMap<String, String>();
+        files.put("t/lib/lib.jsc", lib);
+        files.put("t/lib/Buyer.jsc", importer.apply(act.replace("METHOD", "buy")).replace("NAME", "Buyer"));
+        files.put("t/lib/Purchaser.jsc", importer.apply(act.replace("METHOD", "purchase")).replace("NAME", "Purchaser"));
+        files.put("t/lib/Voter.jsc", importer.apply(act.replace("METHOD", "buy")
+                + "  vote judge(voter: Voter, action: GovernanceActionId, choice: Vote) authorized params.gov = true\n")
+                .replace("NAME", "Voter2").replace("  state {", "  params { gov: Credential }\n  state {"));
+        files.put("t/lib/Voter2.jsc", files.remove("t/lib/Voter.jsc"));
+        var modules = JscModules.of(files);
+        String begin = "// ---- begin .jsc library t.lib.Lib (lib.jsc, sha256 " + sha256(lib) + "): its ";
+        String end = "// ---- end .jsc library t.lib.Lib ----\n";
+        var types = new java.util.ArrayList<String>();
+        var fns = new java.util.ArrayList<String>();
+        for (String c : List.of("Buyer", "Purchaser", "Voter2")) {
+            String id = "t/lib/" + c + ".jsc";
+            var a = JscV2.lowerAiken(files.get(id), c + ".jsc", id, modules, JavaLibraries.NONE);
+            types.add(block(a.typesAk(), begin, end));
+            fns.add(block(a.transitionsAk(), begin, end));
+            assertTrue(a.typesAk().contains("pub type CallBuy__ {"), c + ": " + a.typesAk());
+        }
+        assertTrue(fns.get(0).contains("eqm__") && fns.get(0).contains("j__index_of_m__"), "C9's reading, the library's helpers: " + fns.get(0));
+        assertEquals(types.get(0), types.get(1), "an importer with buy and one with purchase");
+        assertEquals(types.get(0), types.get(2), "an importer with ledger reads");
+        assertEquals(fns.get(0), fns.get(1), "an importer with buy and one with purchase");
+        assertEquals(fns.get(0), fns.get(2), "an importer with ledger reads");
+    }
+
     private static String block(String ak, String begin, String end) {
         int from = ak.indexOf(begin), to = ak.indexOf(end, from);
         assertTrue(from >= 0 && to > from, ak);
@@ -653,6 +715,58 @@ class JscV2AikenGateTest {
         assertEquals(7 + AikenEmitter.MAX_STATEMENTS, line(e), f);
         e = tooBig(pays("Lim", AikenEmitter.MAX_STATEMENTS / 2 + 1));
         assertTrue(e.format("Lim.jsc").contains("statements in one function > " + AikenEmitter.MAX_STATEMENTS), e.format("Lim.jsc"));
+    }
+
+    /**
+     * #262 C306: an imported contract gets the whole Aiken eligibility check of its own lowering, the emitted shape limits
+     * included, so a contract whose readable state is fine but whose action exceeds the statement limit refuses each
+     * contract that imports it, directly or through another import, at the import, naming the nested refusal (its file,
+     * line and message). Before, the import ran only the gate, so the importer lowered and the dependency failed alone.
+     */
+    @Test
+    void importingAContractPastAShapeLimit_isRefusedAtTheImport_directlyAndTransitively() {
+        String big = requires("Big", AikenEmitter.MAX_STATEMENTS + 1);
+        var files = new LinkedHashMap<String, String>();
+        files.put("t/lim/Big.jsc", big);
+        files.put("t/lim/Mid.jsc", """
+                jsc 1
+                package t.lim
+                import contract { Big } from "./Big.jsc"
+                contract Mid {
+                  params { big: Instance<Big> }
+                  state { n: Int }
+                  init() { return { n: 0 } }
+                  action look(s: reads params.big) open { return { n: s.n } }
+                }
+                """);
+        files.put("t/lim/Top.jsc", """
+                jsc 1
+                package t.lim
+                import contract { Mid } from "./Mid.jsc"
+                contract Top {
+                  params { mid: Instance<Mid> }
+                  state { n: Int }
+                  init() { return { n: 0 } }
+                  action look(s: reads params.mid) open { return { n: s.n } }
+                }
+                """);
+        var modules = JscModules.of(files);
+        // JuLC builds all three; the Aiken backend refuses Big on its own.
+        for (String c : List.of("Big", "Mid", "Top")) {
+            assertNotNull(JscV2.lower(files.get("t/lim/" + c + ".jsc"), c + ".jsc", "t/lim/" + c + ".jsc", modules).java(), c);
+        }
+        var own = assertThrows(JscException.class, () -> JscV2.lowerAiken(big, "Big.jsc", "t/lim/Big.jsc", modules, JavaLibraries.NONE));
+        assertTrue(own.getMessage().contains("statements in one function"), own.getMessage());
+        for (String c : List.of("Mid", "Top")) {
+            var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(files.get("t/lim/" + c + ".jsc"), c + ".jsc", "t/lim/" + c + ".jsc",
+                    modules, JavaLibraries.NONE), c + " lowers although it imports Big");
+            assertEquals("JSC1400", e.code, e.getMessage());
+            assertEquals(3, e.line, c + ": at the import: " + e.getMessage());
+            String imported = c.equals("Mid") ? "Big" : "Mid";
+            assertTrue(e.getMessage().contains("the imported contract " + imported + " is not supported by the Aiken backend yet"), e.getMessage());
+            assertTrue(e.getMessage().contains("Big.jsc:" + own.line + ":" + own.col) && e.getMessage().contains("statements in one function"),
+                    c + ": the nested refusal: " + e.getMessage());
+        }
     }
 
     @Test

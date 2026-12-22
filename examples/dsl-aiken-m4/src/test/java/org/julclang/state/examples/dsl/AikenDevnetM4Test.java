@@ -29,7 +29,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  *   <li>a BigMap in the state (reads, writes, a removal, an empty map at close): Points;</li>
  *   <li>a BigMap in an owned object (created empty, written, read, removed, closed): Armory;</li>
  *   <li>a {@code .jsc} library (its record and enum in the state and the redeemers, its fns in requires, values and
- *   payouts): Shop with fees.jsc.</li>
+ *   payouts): Shop with fees.jsc;</li>
+ *   <li>a BigMap with a native asset (#262 V1002, Fable r1): Locker (lock takes the token in, unlock sends it back, close
+ *   with every token returned) and Safes (an owned safe opened with the token, a note written to its map, emptied).</li>
  * </ul>
  * The same class runs twice: {@code test} on this module's Aiken scripts, {@code julcTwinTest} on examples/dsl's JuLC
  * scripts ({@code joust.m4.backend}). Each instance's policy id is checked to be the build's.
@@ -147,6 +149,39 @@ class AikenDevnetM4Test {
         assertThrows(InstanceNotFoundException.class, vault::value);
         tx("Armory.setOpen(false)", armory.setOpen(keeper, false).txHash());
         assertThrows(RequireException.class, () -> armory.openVault(ann), "the armory is closed");
+    }
+
+    // ------------------------------------------------------------------ a BigMap with a native asset (#262 V1002)
+
+    @Test
+    void locker_andSafes_bigMapsWithANativeAsset() {
+        var runtime = DevKit.runtime();
+        Account admin = DevKit.fundedAccount(300);
+        Account ann = DevKit.fundedAccount(300);
+        byte[] policy = com.bloxbean.cardano.client.util.HexUtil.decodeHexString(DevKit.mintToken(ann, "GOLD", 1000));
+        byte[] gold = "GOLD".getBytes(StandardCharsets.UTF_8);
+        String unit = com.bloxbean.cardano.client.util.HexUtil.encodeHexString(policy) + com.bloxbean.cardano.client.util.HexUtil.encodeHexString(gold);
+
+        var locker = LockerClient.deploy(runtime, admin, policy, gold);
+        backend(LockerClient.SPEC, null, locker.instance().contract().policyId());
+        tx("Locker.lock(400 GOLD)", locker.lock(ann, n(400), BigInteger.ZERO, org.julclang.state.api.Assets.of(policy, gold, n(400))).txHash());
+        assertEquals(n(400), org.julclang.state.api.Assets.quantity(locker.fullValue(), policy, gold));
+        tx("Locker.unlock(150)", locker.unlock(ann, n(150)).txHash());
+        assertEquals(n(250), locker.state().total());
+        assertThrows(RequireException.class, () -> locker.unlock(ann, n(251)), "not that many locked");
+        assertThrows(RequireException.class, () -> locker.close(admin), "tokens are still locked");
+        tx("Locker.unlock(250): the balance leaves the map", locker.unlock(ann, n(250)).txHash());
+        tx("Locker.close", locker.close(admin).txHash());
+        assertEquals(n(1000), DevKit.balance(ann.enterpriseAddress(), unit).add(DevKit.balance(ann.baseAddress(), unit)), "every token came back");
+
+        var safes = SafesClient.deploy(runtime, admin);
+        backend(SafesClient.SPEC, null, safes.instance().contract().policyId());
+        var safe = safes.openSafe(ann, policy, gold, n(70), BigInteger.ZERO, org.julclang.state.api.Assets.of(policy, gold, n(70)));
+        assertEquals(n(70), org.julclang.state.api.Assets.quantity(safe.fullValue(), policy, gold));
+        tx("Safes Safe.note(reason, 7)", safe.note(ann, "reason".getBytes(StandardCharsets.UTF_8), n(7)).txHash());
+        tx("Safes Safe.empty", safe.empty(ann).txHash());
+        assertThrows(InstanceNotFoundException.class, safe::value);
+        assertEquals(n(1000), DevKit.balance(ann.enterpriseAddress(), unit).add(DevKit.balance(ann.baseAddress(), unit)), "every token came back");
     }
 
     // ------------------------------------------------------------------ a .jsc library

@@ -2,6 +2,8 @@ package org.julclang.state.toolchain;
 
 import org.julclang.state.dsl.v2.Interpreter.Rec;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -13,6 +15,7 @@ import java.util.Map;
 import static org.julclang.state.toolchain.FourWay.b;
 import static org.julclang.state.toolchain.FourWay.rec;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * ADR-0026 r27 (F44; the coordinator's decision on F45): a {@code .jsc} library fn named like one of the importer's
@@ -85,24 +88,33 @@ class AikenLibraryNameClashFourWayTest {
         return rec("State", b(OWNER), BigInteger.valueOf(n));
     }
 
-    @Test
-    void aLibraryFnNamedLikeAMethod_buildsOnBothBackends_andEveryLegAgrees() throws Exception {
+    @ParameterizedTest(name = "traces={0}")
+    @ValueSource(booleans = {false, true})
+    void aLibraryFnNamedLikeAMethod_buildsOnBothBackends_andEveryLegAgrees(boolean traces) throws Exception {
+        assumeTrue(AikenTestCompiler.find() != null, "no pinned Aiken compiler (a failure under joust.aiken.required)");
+        Map<String, String> options = traces ? Map.of("joust.traces", "true") : Map.of();
         var files = new LinkedHashMap<String, String>();
         files.put(DIR + "clash.jsc", LIBRARY);
         files.put(DIR + "Ticker.jsc", CONTRACT);
         var plan = new JscGen.Plan("Ticker", files, DIR + "Ticker.jsc", null, List.of(), List.of("a library fn named like a method"),
                 Map.of("init", "init", "bump", "action", "advance", "action"));
-        var built = GeneratedContracts.build(plan);
+        var built = GeneratedContracts.build(plan, JscGen.PKG, options);
         String program = built.aikenProgram();
-        if (AikenTestCompiler.find() == null) return;   // no pinned compiler, not required: the four legs only
         assertNotNull(program, "the Aiken gate admits the program and the Aiken leg is attached");
         var legs = built.legs();
         var outcomes = new ArrayList<String>();
+        AikenLeg.record(legs);
         outcomes.add(legs.check("init", null, List.of(), at(OWNER), OWNER));
         for (long n : List.of(0L, 2L, 3L, 9L)) {
             outcomes.add(legs.check("bump", state(n), List.of(), at(OWNER), OWNER));
             outcomes.add(legs.check("bump", state(n), List.of(), at(OTHER), OTHER));
             for (long by : List.of(-6L, -5L, 0L, 7L)) outcomes.add(legs.check("advance", state(n), List.of(BigInteger.valueOf(by)), at(OWNER), OWNER));
+        }
+        // #262 C310: every context's whole trace list equal on both validators.
+        try {
+            AikenActionlessFourWayTest.sameTraces("Ticker", legs, AikenLeg.SEEN.get(legs));
+        } finally {
+            AikenLeg.SEEN.remove(legs);
         }
         // By hand: the method bump calls the library's bump (n + 1, at most three), never itself; settle is n * 2 + step.
         assertTrue(outcomes.get(1).startsWith("ok:"), outcomes.toString());

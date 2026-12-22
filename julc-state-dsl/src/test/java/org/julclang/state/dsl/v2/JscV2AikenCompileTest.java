@@ -232,6 +232,37 @@ class JscV2AikenCompileTest {
     }
 
     /**
+     * #262 C312, opt-in ({@code -Djoust.aiken.shapeProbe=true}): the compile points AikenEmitter's limits are measured
+     * against, each a raw Aiken function under a full {@code aiken check -D} with the pinned compiler: 1,000 checks in a row
+     * (MAX_STATEMENTS 250 is a quarter), a flat chain of 1,000 branches (MAX_BRANCHES 200 is a fifth) and 400 nested
+     * conditionals that can fail (MAX_DEPTH 128 is under a third) compile and their tests pass. The crash points on the
+     * constants (1,100 checks, 1,250 branches, 600 levels) were measured on a test worker thread's stack; the CLI's own
+     * thread compiles them too (measured on 2026-12-22 with v1.1.23 on macOS), so they are records, not asserted here.
+     */
+    @Test
+    void theMeasuredCompilePoints_compile_optIn(@TempDir Path dir) throws Exception {
+        assumeTrue(Boolean.getBoolean("joust.aiken.shapeProbe"), "the shape probe is opt-in (-Djoust.aiken.shapeProbe=true)");
+        var src = new StringBuilder();
+        src.append("pub fn checks(x: Int) -> Int {\n");
+        for (int k = 0; k < 1000; k++) src.append("  expect x + ").append(k).append(" > 0\n");
+        src.append("  x\n}\n\npub fn branches(x: Int) -> Int {\n  if x == 0 {\n    0\n  }");
+        for (int k = 1; k < 1000; k++) src.append(" else if x == ").append(k).append(" {\n    ").append(k).append("\n  }");
+        src.append(" else {\n    0 - 1\n  }\n}\n\npub fn depth(x: Int) -> Int {\n  ");
+        String nested = "x";
+        for (int k = 0; k < 400; k++) nested = "if x / " + (k + 1) + " >= 0 { " + nested + " } else { 0 }";
+        src.append(nested).append("\n}\n\n");
+        src.append("test probe_checks() {\n  checks(5) == 5\n}\n\ntest probe_branches() {\n  branches(999) == 999\n}\n\n")
+                .append("test probe_depth() {\n  depth(5) == 5\n}\n");
+        project(dir, List.of(), Map.of("lib/shapeprobe.ak", src.toString()));
+        var report = check(dir, false, "-D");
+        int ran = 0;
+        @SuppressWarnings("unchecked")
+        var modules = (List<Map<String, Object>>) report.get("modules");
+        for (var m : modules) if ("shapeprobe".equals(m.get("name"))) ran = ((List<?>) m.get("tests")).size();
+        assertEquals(3, ran, "the three probes ran");
+    }
+
+    /**
      * E9 (review r2 on #229): forcing a value costs a constant amount, whatever its size. {@code expect t == t} walked the
      * value, so a recursion over a list was quadratic ({@code build(400)} went from 0.55 G to 23.6 G CPU, over the 10 G
      * per-transaction limit). The same module without its forces (they are what keep the evaluation order, and the

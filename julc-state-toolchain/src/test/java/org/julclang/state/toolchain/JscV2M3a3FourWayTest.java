@@ -175,6 +175,12 @@ class JscV2M3a3FourWayTest {
         f.defaultShared = open;
         byte[] sword = "sword".getBytes(), shield = "shield".getBytes();
         ok(f.check("init", null, List.of(), at(MASTER, 0, 0), MASTER));
+        // #262 C308: the instance's own action, setOpen (only keeper): accepted for the keeper either way, refused otherwise.
+        for (Rec s : List.of(open, closed)) {
+            for (boolean nowOpen : List.of(true, false)) ok(f.check("setOpen", s, List.of(nowOpen), at(MASTER, 0, 0), MASTER));
+            f.modifierRefused("setOpen", s, List.of(false), at(ANN, 0, 0), ANN);
+        }
+        f.mutants("setOpen", open, List.of(false), at(MASTER, 0, 0), MASTER);
         ok(f.check("openVault", null, List.of(), at(ANN, 0, 0).withShared(open), ANN));
         assertEquals("refused", f.check("openVault", null, List.of(), at(ANN, 0, 0).withShared(closed), ANN, vault(0, map())));
         Rec some = vault(1, map(sword, 3));

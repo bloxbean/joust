@@ -255,7 +255,20 @@ final class FourWay {
         return h;
     }
 
+    /**
+     * #262 C308: a native pass over a generated program (AikenRound1FourWayTest's two-map contract): while set, a harness is
+     * built on this script (the Aiken build's), so the transactions and the map verifier's claims are built for its own
+     * policy, with nothing renamed.
+     */
+    static final ThreadLocal<String> SCRIPT_OVERRIDE = new ThreadLocal<>();
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
     private static StateHarness<?> harnessOf(String name, org.julclang.state.runtime.ContractSpec<?> spec, Object javaParams) {
+        if (SCRIPT_OVERRIDE.get() != null) {
+            var a = new org.julclang.state.runtime.ContractSpec(spec.name(), spec.validatorClass(), spec.stateClass(), spec.minAda(),
+                    spec.maxDatumBytes(), spec.maxValidityMs(), spec.stakeSelf(), SCRIPT_OVERRIDE.get(), spec.mapFields(), spec.keyed());
+            return javaParams == null ? StateHarness.of(a) : StateHarness.of(a, javaParams);
+        }
         // #253 V601: in the native pass, an M3 contract's harness is its Aiken build's (no renaming anywhere).
         if (AikenLeg.NATIVE && AikenLeg.onM3() && AikenLeg.m3Name(spec) != null) return AikenLeg.nativeHarness(AikenLeg.m3Name(spec), spec, javaParams);
         if (!(AikenLeg.M3_TRACES && AikenLeg.onM3())) return javaParams == null ? StateHarness.of(spec) : StateHarness.of(spec, javaParams);

@@ -155,7 +155,7 @@ class AikenDenyWarningsTest {
         String jar = Files.readString(AikenTestSupport.validatorFile(BUILT.get("jar traced").project(), "jar"));
         assertFalse(jar.contains("when call is"), jar);
         assertTrue(jar.contains("fn j__payable(_call: IntentCall) -> Bool {\n  True\n}"), jar);
-        assertTrue(jar.contains("let DonateIntent { memo: a__memo } = call\n"), jar);
+        assertTrue(jar.contains("let Intent_Donate { memo: a__memo } = call\n"), jar);   // #262 C304: Intent_<V>
         String bare = Files.readString(AikenTestSupport.validatorFile(BUILT.get("jar (no argument) traced").project(), "jar"));
         assertFalse(bare.contains("when call is"), bare);
         assertTrue(bare.contains("fn j__step(s: State, _call: IntentCall, cx: Ctx)"), bare);

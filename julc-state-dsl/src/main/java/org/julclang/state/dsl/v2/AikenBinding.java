@@ -218,8 +218,10 @@ final class AikenBinding {
             for (var comp : r.components()) {
                 comps.add("{\"name\": " + q(comp.getKey()) + ", \"type\": " + q(comp.getValue()) + "}");
                 String jt = switch (comp.getKey()) {
-                    // M3a: an owned method's record holds its object (AccountOutcome's state is an Account).
-                    case "state" -> c + "." + comp.getValue();
+                    // M3a: an owned method's record holds its object (AccountOutcome's state is an Account). The Java
+                    // record is the declared type's (Effects.stateOf), never one spelled from its Aiken name, which may be
+                    // renamed (#262 C301: an owned Input is Input__ in Aiken, Safes.Input in Java).
+                    case "state" -> c + "." + Effects.stateOf(p, r.name());
                     case "payouts" -> "JulcList<Payout>";
                     case "sends" -> "JulcList<Send>";
                     case "deposits" -> "JulcList<Deposit>";

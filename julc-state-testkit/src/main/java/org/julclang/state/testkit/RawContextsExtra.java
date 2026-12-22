@@ -153,11 +153,13 @@ public final class RawContextsExtra {
             var first = m.entries().get(0);
             int at = n;
             String where = "map #" + n + " (" + m.entries().size() + " entries)";
+            // #262 r1 (the coordinator's correction): the repeated entry is read from the map being edited, never captured
+            // from the context the variants were listed from (the other script's context has its own hashes in it).
             add(out, "maps", where + ": its first key repeated last, same value", c -> editMap(c, at, new int[1],
-                    x -> appended(x, new PlutusData.Pair(first.key(), first.value()))));
+                    x -> appended(x, new PlutusData.Pair(x.entries().get(0).key(), x.entries().get(0).value()))));
             if (first.value() instanceof IntData q && q.value().signum() != 0) {
                 add(out, "maps", where + ": its first key repeated last, value 0", c -> editMap(c, at, new int[1],
-                        x -> appended(x, new PlutusData.Pair(first.key(), new IntData(BigInteger.ZERO)))));
+                        x -> appended(x, new PlutusData.Pair(x.entries().get(0).key(), new IntData(BigInteger.ZERO)))));
             }
         }
     }

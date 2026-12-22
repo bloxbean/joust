@@ -614,6 +614,15 @@ public final class AikenBindingReader {
     }
 
     /**
+     * The Aiken name the dsl gives a .jsc library's type, enum or variant {@code simple} (#262 C303, AikenNames.ownLibrary):
+     * the same in every importer, a reserved name or one of the generated constructors' shape ({@code Call<V>},
+     * {@code Init<V>}) written with {@code __}.
+     */
+    public static String ownLibraryTypeName(String simple) {
+        return AIKEN_RESERVED_TYPES.contains(simple) || simple.matches("(Call|Init)[A-Z][A-Za-z0-9]*") ? simple + "__" : simple;
+    }
+
+    /**
      * The names AikenValidatorGenerator gives {@code c}'s redeemer constructors ({@code Call<Variant>} for an action or
      * destroy, owned or not, and the migrating init; {@code Init<Variant>} for an owned init), less those with an
      * underscore, which no declared name has. A declared type of one of these names is written with {@code __}
@@ -876,7 +885,14 @@ public final class AikenBindingReader {
             } else {
                 java = null;
                 for (Variant v : b.variants()) if (v.constructor().equals(key)) java = v.java();
-                if (java == null) for (var t : b.types().entrySet()) if (t.getValue().equals(key)) java = t.getKey();
+                if (java == null) {
+                    // #262 C301: exactly one Java record maps to the Aiken type; two would make the reverse mapping ambiguous.
+                    var javas = new ArrayList<String>();
+                    for (var t : b.types().entrySet()) if (t.getValue().equals(key)) javas.add(t.getKey());
+                    if (javas.size() > 1) fail(b, "maps both " + String.join(" and ", javas) + " to " + key + ", so the fields of " + key
+                            + " name no single Java record");
+                    if (!javas.isEmpty()) java = javas.get(0);
+                }
                 if (java == null) fail(b, "has fields for " + key + ", which no Java record maps to");
             }
             var names = e.getValue().stream().map(Field::name).toList();

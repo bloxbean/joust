@@ -53,9 +53,24 @@ public final class RawCoverage {
         for (JsonNode c : x.get("creations")) out.add(arm(c.get("redeemer")));
         for (JsonNode a : x.get("actions")) {
             out.add(arm(a.get("redeemer")));
-            destroys |= "destroy".equals(a.get("kind").asText());
+            // An owned object's destroy burns its token through the instance policy's BurnInstance too (#262 C308).
+            destroys |= "destroy".equals(a.get("kind").asText()) || "ownedDestroy".equals(a.get("kind").asText());
             JsonNode r = a.get("returns");
             mints |= r != null && r.path("mint").asBoolean(false);
+        }
+        // The purpose handlers (ADR-0010; #262 C308): one arm per purpose, labelled as the harness labels its evaluations
+        // (its redeemer is the handler's own, not a constructor of the contract's).
+        if (x.has("purposes")) {
+            for (JsonNode p : x.get("purposes")) {
+                String purpose = p.get("purpose").asText();
+                out.add(switch (purpose) {
+                    case "certify" -> "CERTIFY ?";
+                    case "vote" -> "VOTE ?";
+                    case "propose" -> "PROPOSE ?";
+                    case "withdraw" -> "WITHDRAW ?";
+                    default -> throw new IllegalArgumentException("a purpose handler of an unknown purpose: " + purpose);
+                });
+            }
         }
         // The lifecycle constructors other than the creations, at the index the description gives them.
         String validator = x.get("validator").asText();

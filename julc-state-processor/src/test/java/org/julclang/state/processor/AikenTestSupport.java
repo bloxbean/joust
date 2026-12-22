@@ -69,7 +69,17 @@ final class AikenTestSupport {
         args.addAll(options);
         var task = compiler.getTask(null, null, diags, args, null, sources);
         if (!processors.isEmpty()) task.setProcessors(processors);
-        boolean ok = task.call();
+        // #262 C305: an Aiken script over the runtime's 15,000-byte limit is refused at attach (JSC1400). A traced build of a
+        // test fixture (Registry, the dsl differential's programs) is evaluated only, never deployed, as JuLC's traced scripts
+        // over the bound are (#253 C126, StateHarness.forEvaluationOnly): its compile lifts the limit, unless the test set one.
+        boolean evaluationOnly = options.contains("-Ajoust.traces=true") && AikenContracts.DEPLOY_LIMIT_FOR_TESTS.get() == null;
+        if (evaluationOnly) AikenContracts.DEPLOY_LIMIT_FOR_TESTS.set(Integer.MAX_VALUE);
+        boolean ok;
+        try {
+            ok = task.call();
+        } finally {
+            if (evaluationOnly) AikenContracts.DEPLOY_LIMIT_FOR_TESTS.remove();
+        }
         var errors = diags.getDiagnostics().stream().filter(d -> d.getKind() == Diagnostic.Kind.ERROR)
                 .map(d -> d.getMessage(null)).collect(Collectors.toList());
         var warnings = diags.getDiagnostics().stream().filter(d -> d.getKind() == Diagnostic.Kind.WARNING

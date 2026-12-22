@@ -177,10 +177,55 @@ class AikenLegM4FourWayTest {
         });
         AikenLeg.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken leg m4]   RAW REFUSE-MORE (D12): " + x));
         AikenLeg.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken leg m4]   RAW PROBLEM: " + x));
+        // Both refuse, the Aiken validator earlier (untraced, at a datum D12 lets it decode at entry): traced builds only.
+        AikenLeg.RAW_EARLIER.stream().sorted().forEach(x -> System.out.println("[aiken leg m4]   RAW BOTH REFUSE, AIKEN EARLIER (D12): " + x));
+        System.out.println("[aiken leg m4] rule 8: " + AikenLeg.RAW_EARLIER.size() + " edits both refuse, the Aiken validator untraced at"
+                + " entry (D12 class 1/2 or 2)");
         int edits = perContract.values().stream().mapToInt(t -> t[0]).sum(), claims = perContract.values().stream().mapToInt(t -> t[1]).sum();
         System.out.println("[aiken leg m4] rule 8: " + edits + " edited contexts over " + AikenLeg.RAW_DONE.size() + " arms, " + claims
                 + " of them inside MapClaims; " + AikenLeg.RAW_REFUSE_MORE.size() + " in a D12 refuse-more class; " + AikenLeg.RAW_PROBLEMS.size()
                 + " problems");
+        // #262 C307: every refusal by both compared by its whole trace list (no D12 or I8 exception on M4).
+        AikenLeg.RAW_TRACED.forEach((c, t) -> {
+            if (AikenLeg.M4.contains(c)) System.out.println("[aiken leg m4] rule 8: " + c + ": " + t[0] + " edits refused by both with equal whole"
+                    + " trace lists (" + t[1] + " untraced on both)");
+        });
+        // D12 refuse-more, only in its justified classes (AikenLeg.refuseMoreClass): class 1/2, the read state's own UTxO (an
+        // instance token) decoded at entry, untraced; class 2, the spent input or an input with a token the validator reads,
+        // at this script's address, decoded at entry, untraced; class 4, the script info's argument. Counted per class.
+        var classes = new TreeMap<String, Integer>();
+        for (String r : AikenLeg.RAW_REFUSE_MORE) {
+            if (!AikenLeg.M4.contains(r.split(" ")[0])) continue;
+            String k = r.substring(r.lastIndexOf("(D12 class") + 1, r.length() - 1);
+            classes.merge(k, 1, Integer::sum);
+        }
+        classes.forEach((k, n) -> System.out.println("[aiken leg m4] rule 8 refuse-more: " + n + " edits in " + k));
+        assertTrue(classes.keySet().stream().allMatch(k -> k.startsWith("D12 class 1/2: a read state decoded at entry")
+                || k.startsWith("D12 class 2: a datum at this script's address") || k.startsWith("D12 class 4")), classes.toString());
+        // The "a first input with ..." family (RawContextsExtra) on every edited arm, with both verdicts.
+        new TreeMap<>(AikenLeg.RAW_FIRST_INPUT).forEach((arm, l) -> {
+            if (AikenLeg.M4.contains(arm.split(" ")[0])) System.out.println("[aiken leg m4] rule 8 first-input family: " + arm + ": " + l);
+        });
+        for (String arm : AikenLeg.RAW_DONE) {
+            if (!AikenLeg.M4.contains(arm.split(" ")[0])) continue;
+            var l = AikenLeg.RAW_FIRST_INPUT.get(arm);
+            assertTrue(l != null && l.size() == 3, arm + ": the first-input family ran (" + l + ")");
+        }
+        // #262 C308: coverage against the arm inventory each M4 contract's description gives (independently of the run):
+        // every arm edited, every applicable list edited under every arm kind.
+        for (String c : new TreeSet<>(AikenLeg.M4)) {
+            try {
+                AikenLeg.RAW_COVERAGE.inventory(c, Files.readString(AikenLeg.descriptionFile(c)));
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }
+        AikenLeg.RAW_COVERAGE.report("[aiken leg m4]", System.out::println);
+        var coverage = AikenLeg.RAW_COVERAGE.problems();
+        coverage.forEach(x -> System.out.println("[aiken leg m4]   RAW COVERAGE: " + x));
+        assertEquals(List.of(), coverage, "ADR-0026 D10 rule 8 over M4 (coverage per arm and arm kind, against the inventory)");
+        assertEquals(AikenLeg.RAW_COVERAGE.expectedArms(), (int) AikenLeg.RAW_DONE.stream().filter(a -> AikenLeg.M4.contains(a.split(" ")[0])).count(),
+                "rule 8 over M4: the edited arms are the inventory's");
         assertEquals(List.of(), AikenLeg.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential) over M4");
         for (String c : new TreeSet<>(AikenLeg.M4)) {
             int[] t = perContract.get(c);

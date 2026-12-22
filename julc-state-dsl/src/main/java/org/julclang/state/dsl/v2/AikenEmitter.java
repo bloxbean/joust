@@ -172,10 +172,13 @@ final class AikenEmitter {
             for (Ir.Fn f : l.fns()) {
                 int from = body.length();
                 try {
+                    inLibrary = true;
                     names.inLibraryFn(() -> fn(f, body));
                     bounded(body.substring(from), f.pos());
                 } catch (org.julclang.state.dsl.JscException e) {
                     throw new AikenGate.InLibrary(l, e);
+                } finally {
+                    inLibrary = false;
                 }
             }
             body.append(libraryEnd(l));
@@ -980,8 +983,16 @@ final class AikenEmitter {
     private final boolean ledgerReads;
 
     boolean mirrors(Ty t) {
-        return ledgerReads && mirrors(t, new HashSet<>());
+        return (ledgerReads || inLibrary) && mirrors(t, new HashSet<>());
     }
+
+    /**
+     * #262 C303: whether a library's fns are being emitted. Their comparisons are then always C9's (an option by its index,
+     * records field by field), with helpers of their own names ({@code eqm__}, {@code j__index_of_m__}), so a library's
+     * block is the same text in every importer, with or without ledger reads. On decoded values the two readings agree, so
+     * a library fn's verdict is unchanged in an importer without ledger reads; in one with them it is the reading it needs.
+     */
+    private boolean inLibrary;
 
     private boolean mirrors(Ty t, Set<String> seen) {
         return switch (t) {
@@ -2786,7 +2797,7 @@ final class AikenEmitter {
      */
     private String equality(Ty t) {
         if (t.equals(Ty.CREDENTIAL)) return q("jaddr.same_credential");
-        String h = "eq__" + checkMangle(t);
+        String h = (inLibrary ? "eqm__" : "eq__") + checkMangle(t);
         if (helpers.containsKey(h)) return h;
         helpers.put(h, "");
         String body = switch (t) {
@@ -2868,7 +2879,7 @@ final class AikenEmitter {
      * and laziness: no element after the first equal one is compared, so a malformed one there fails neither.
      */
     private String indexOf(Ty t) {
-        String h = "j__index_of__" + checkMangle(t);
+        String h = (inLibrary ? "j__index_of_m__" : "j__index_of__") + checkMangle(t);
         if (helpers.containsKey(h)) return h;
         helpers.put(h, "");
         String eq = elemEq(t, "x", "v");

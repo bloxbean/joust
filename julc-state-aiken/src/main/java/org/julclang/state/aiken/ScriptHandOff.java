@@ -66,6 +66,21 @@ public record ScriptHandOff(String validatorClass, String compiledCode, String s
         return HexFormat.of().formatHex(cborBytes(HexFormat.of().parseHex(compiledCode)));
     }
 
+    /**
+     * The runtime's reference-script bound (StateContractHandle: a reference script must fit a 16 KB transaction), in the
+     * bytes of {@link #deployedBytes}.
+     */
+    public static final int DEPLOY_LIMIT = 15_000;
+
+    /**
+     * The script as deployed, in bytes (#262 C305): {@link #cborHex()}'s, the double CBOR byte string cardano-client-lib's
+     * {@code PlutusV3Script.getCborHex()} holds, which StateContractHandle measures against {@link #DEPLOY_LIMIT}. The
+     * ledger's reference-script envelope ({@code #6.24(bytes .cbor [3, script])}) adds a few bytes more.
+     */
+    public int deployedBytes() {
+        return cborHex().length() / 2;
+    }
+
     /** The flat program's size in bytes (JuLC's {@code sizeBytes}). */
     public int sizeBytes() {
         return flatSize(compiledCode);

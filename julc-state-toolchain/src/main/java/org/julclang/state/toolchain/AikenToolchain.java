@@ -501,6 +501,8 @@ public final class AikenToolchain {
         var diagnostics = new ArrayList<>(r.diagnostics());
         var resources = new TreeMap<String, String>();
         var sources = new TreeMap<String, String>();
+        // #262 C311: a simple-name alias only when it names one script of the build (never one overwriting another).
+        var ambiguous = AikenContracts.ambiguousSimpleNames(built.pending().stream().map(Pending::prepared).toList());
         for (Toolchain.Contract c : r.contracts()) {
             Pending p = byFqcn.get(ContractKey.of(c.packageName(), c.name()));
             if (p == null) {
@@ -538,14 +540,20 @@ public final class AikenToolchain {
                 continue;
             }
             sources.put(pinPath, pinSource);
-            resources.putAll(a.resources());
+            if (a.sizeWarning() != null) {
+                diagnostics.add(new Toolchain.Diagnostic(Toolchain.Severity.WARNING, a.sizeWarning(), p.jscFile(), 1, 1, "toolchain", "JSC9015"));
+            }
+            for (var e : a.resources(ambiguous).entrySet()) {
+                String before = resources.putIfAbsent(e.getKey(), e.getValue());
+                if (before != null && !before.equals(e.getValue())) {
+                    throw new IllegalStateException("JOUST internal error (#262 C311): two Aiken contracts of one build write " + e.getKey());
+                }
+            }
             String cborHex = a.handOff().cborHex();
             int size = a.handOff().sizeBytes();
             contracts.add(new Toolchain.Contract(c.name(), c.packageName(), c.validatorName(), c.validatorSource(), cborHex,
                     a.handOff().parameterized() ? "" : a.handOff().scriptHash(), size, description, c.transitionsSource(),
                     c.transitions(), manifest));
-            Toolchain.Diagnostic warning = sizeWarning(c.name(), size, p.jscFile());
-            if (warning != null) diagnostics.add(warning);
         }
         boolean ok = diagnostics.stream().noneMatch(d -> d.severity() == Toolchain.Severity.ERROR);
         if (!ok) {
@@ -554,13 +562,6 @@ public final class AikenToolchain {
             return new Attached(new Toolchain.Result(false, r.contracts(), r.validators(), diagnostics, r.generated(), r.libraries()));
         }
         return new Attached(new Toolchain.Result(true, contracts, r.validators(), diagnostics, r.generated(), r.libraries()), resources, sources);
-    }
-
-    /** D7: the size limits measure the script actually deployed, here the Aiken one (I9): JSC9015, or null under the limit. */
-    static Toolchain.Diagnostic sizeWarning(String contract, int size, String jscFile) {
-        String warning = JscV2.scriptSizeWarning(size);
-        return warning == null ? null : new Toolchain.Diagnostic(Toolchain.Severity.WARNING, contract + ": " + warning, jscFile, 1, 1,
-                "toolchain", "JSC9015");
     }
 
     /** Phase one's result refused with {@code message} ({@code code}), nothing attached. */

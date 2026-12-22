@@ -1000,34 +1000,73 @@ class AikenToolchainPhasesTest {
         assertThrows(IllegalArgumentException.class, () -> AikenToolchain.compile(refused, null, Path.of("unused")));
     }
 
-    // ------------------------------------------------------------------ the size warning (R5), test-only injection
+    // ------------------------------------------------------------------ the size refusal (#262 C305), test-only bound
 
     /**
-     * D7: the size limit measures the Aiken script (I9). No .jsc contract the Aiken backend admits compiles past 15,000
-     * bytes, and no public or package boundary takes a hand-made blueprint any more (review C25), so the warning itself is
-     * checked here, and phase two is checked to measure each attached script (its size is the hand-off's) and to leave a
-     * script under the limit unwarned.
+     * D7, r28's measured limits (#262 C305): a script the runtime could never deploy is refused with JSC1400 (an error,
+     * nothing handed off), measured as StateContractHandle measures it: the double CBOR byte string of the hand-off's
+     * {@code cborHex}, never the flat program. No admitted .jsc contract reaches 15,000 bytes, so the bound is lowered on
+     * this thread to Counter2's own deployed size: at it, phase two attaches; one byte under it, phase two refuses with
+     * the size and the bound, and hands off no resource, pin or script.
      */
     @Test
-    void anAikenScriptOverTheRuntimesLimit_isWarnedAtBuildTime(@TempDir Path work) throws Exception {
-        int size = JscV2.RUNTIME_SCRIPT_LIMIT + 200;
-        Toolchain.Diagnostic w = AikenToolchain.sizeWarning("Counter2", size, "t/Counter2.jsc");
-        assertNotNull(w);
-        assertEquals(Toolchain.Severity.WARNING, w.severity());
-        assertEquals("JSC9015", w.code());
-        assertEquals("t/Counter2.jsc", w.file());
-        assertTrue(w.message().contains("Counter2") && w.message().contains(size + " bytes"), w.message());
-        assertNull(AikenToolchain.sizeWarning("Counter2", JscV2.RUNTIME_SCRIPT_LIMIT, "t/Counter2.jsc"));
-
+    void anAikenScriptOverTheRuntimesLimit_isRefusedWithJsc1400_measuredAsDeployed(@TempDir Path work) throws Exception {
         AikenCompiler compiler = compiler();
         AikenToolchain.Built built = AikenToolchain.build(counter2(), Map.of());
         assertTrue(built.ok(), built.result().diagnostics().toString());
         AikenToolchain.Attached small = AikenToolchain.attachScripts(built, AikenToolchain.compile(built, compiler, work.resolve("own")));
         assertTrue(small.result().ok(), small.result().diagnostics().toString());
-        assertTrue(small.result().diagnostics().stream().noneMatch(d -> "JSC9015".equals(d.code())), small.result().diagnostics().toString());
         var c = small.result().contracts().get(0);
-        assertEquals(HexFormat.of().parseHex(c.scriptCborHex()).length > 0, true);
-        assertTrue(c.scriptSizeBytes() > 0 && c.scriptSizeBytes() < JscV2.RUNTIME_SCRIPT_LIMIT, String.valueOf(c.scriptSizeBytes()));
+        // The deployed measure: what the runtime decodes from PlutusV3Script.getCborHex() (StateContractHandle), the flat
+        // program plus two CBOR heads.
+        int deployed = HexFormat.of().parseHex(c.scriptCborHex()).length;
+        assertEquals(c.scriptSizeBytes() + 6, deployed, "a flat program of 256..65535 bytes: two 3-byte heads");
+        assertEquals(15_000, org.julclang.state.aiken.ScriptHandOff.DEPLOY_LIMIT);
+        assertTrue(deployed < org.julclang.state.aiken.ScriptHandOff.DEPLOY_LIMIT, String.valueOf(deployed));
+        for (int limit : List.of(deployed, deployed - 1)) {
+            org.julclang.state.processor.AikenContracts.DEPLOY_LIMIT_FOR_TESTS.set(limit);
+            AikenToolchain.Attached a;
+            try {
+                AikenToolchain.Built again = AikenToolchain.build(counter2(), Map.of());
+                a = AikenToolchain.attachScripts(again, AikenToolchain.compile(again, compiler, work.resolve("limit-" + limit)));
+            } finally {
+                org.julclang.state.processor.AikenContracts.DEPLOY_LIMIT_FOR_TESTS.remove();
+            }
+            if (limit == deployed) {
+                assertTrue(a.result().ok(), "at the bound: " + a.result().diagnostics());
+                continue;
+            }
+            assertFalse(a.result().ok(), "over the bound by one byte");
+            var errors = a.result().diagnostics().stream().filter(d -> d.severity() == Toolchain.Severity.ERROR).toList();
+            assertEquals(1, errors.size(), errors.toString());
+            assertEquals("JSC1400", errors.get(0).code());
+            assertTrue(errors.get(0).message().contains(deployed + " bytes as deployed") && errors.get(0).message().contains(limit
+                    + "-byte"), errors.get(0).message());
+            assertTrue(a.resources().isEmpty() && a.sources().isEmpty(), "nothing handed off");
+            assertTrue(a.result().contracts().stream().allMatch(x -> x.scriptCborHex().isEmpty()), "no script attached");
+        }
+        // The traced build is for evaluation (the harness, the four-way legs) and is never the deployable one: over the bound
+        // it attaches with a JSC9015 warning naming its size and the default build's refusal (the runtime refuses to deploy
+        // it, as it refuses any script over its limit). Measured at its own size, one byte under.
+        AikenToolchain.Built tracedBuilt = AikenToolchain.build(counter2(), Map.of("joust.traces", "true"));
+        AikenToolchain.Attached tracedAt = AikenToolchain.attachScripts(tracedBuilt, AikenToolchain.compile(tracedBuilt, compiler,
+                work.resolve("traced")));
+        assertTrue(tracedAt.result().ok() && tracedAt.result().diagnostics().isEmpty(), tracedAt.result().diagnostics().toString());
+        int tracedSize = HexFormat.of().parseHex(tracedAt.result().contracts().get(0).scriptCborHex()).length;
+        org.julclang.state.processor.AikenContracts.DEPLOY_LIMIT_FOR_TESTS.set(tracedSize - 1);
+        AikenToolchain.Attached over;
+        try {
+            AikenToolchain.Built again = AikenToolchain.build(counter2(), Map.of("joust.traces", "true"));
+            over = AikenToolchain.attachScripts(again, AikenToolchain.compile(again, compiler, work.resolve("traced-over")));
+        } finally {
+            org.julclang.state.processor.AikenContracts.DEPLOY_LIMIT_FOR_TESTS.remove();
+        }
+        assertTrue(over.result().ok(), over.result().diagnostics().toString());
+        assertEquals(List.of("JSC9015"), over.result().diagnostics().stream().map(Toolchain.Diagnostic::code).toList());
+        var warning = over.result().diagnostics().get(0);
+        assertEquals(Toolchain.Severity.WARNING, warning.severity());
+        assertTrue(warning.message().contains(tracedSize + " bytes as deployed") && warning.message().contains("JSC1400"), warning.message());
+        assertFalse(over.result().contracts().get(0).scriptCborHex().isEmpty(), "the traced script is attached");
     }
 
     /** The content of one CBOR byte string. */

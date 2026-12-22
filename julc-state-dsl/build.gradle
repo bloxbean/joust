@@ -25,6 +25,8 @@ tasks.named('test') {
     if (aikenPath.isPresent()) systemProperty 'joust.aiken', aikenPath.get()
     // -Djsc.writeModels=true: JscLangTest rewrites the language core's golden document models (ADR-0021 D12).
     systemProperty 'jsc.writeModels', System.getProperty('jsc.writeModels', 'false')
+    // #262 C312: the opt-in probe of the shape limits' measured compile points (JscV2AikenCompileTest).
+    systemProperty 'joust.aiken.shapeProbe', System.getProperty('joust.aiken.shapeProbe', 'false')
     systemProperty 'jsc.profileScaling', System.getProperty('jsc.profileScaling', 'false')
     inputs.dir(rootProject.file('tree-sitter-jsc/corpus')).withPropertyName('jscCorpus').withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.dir(rootProject.file('js/create-joust/variants/jsc/contracts')).withPropertyName('jscTemplate').withPathSensitivity(PathSensitivity.RELATIVE)

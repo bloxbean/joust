@@ -86,7 +86,15 @@ final class AikenDslDifferential {
                 "-Ajoust.aiken.compiler=" + aiken, "-Ajoust.aiken.work=" + work));
         if (traces) aOpts.add("-Ajoust.traces=true");
         aOpts.addAll(options);
-        var a = AikenTestSupport.compile(javaSources(javaA), aOpts);
+        // #262 C305: the differential's programs are evaluated only, never deployed (some, such as the operand-order matrix,
+        // are over the runtime's 15,000-byte reference-script limit in either build): the deploy refusal is lifted here.
+        AikenContracts.DEPLOY_LIMIT_FOR_TESTS.set(Integer.MAX_VALUE);
+        AikenTestSupport.Result a;
+        try {
+            a = AikenTestSupport.compile(javaSources(javaA), aOpts);
+        } finally {
+            AikenContracts.DEPLOY_LIMIT_FOR_TESTS.remove();
+        }
         assertTrue(a.success(), String.join("\n", a.errors()));
         var jOpts = new ArrayList<String>(traces ? List.of("-Ajoust.traces=true") : List.of());
         jOpts.addAll(options);

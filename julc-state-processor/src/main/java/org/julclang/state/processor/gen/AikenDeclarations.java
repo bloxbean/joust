@@ -120,6 +120,8 @@ public final class AikenDeclarations {
             "Script", "VerificationKey", "Datum", "InlineDatum", "NoDatum", "DatumHash", "Interval", "IntervalBound",
             "IntervalBoundType", "Finite", "PositiveInfinity", "NegativeInfinity", "ScriptPurpose", "Redeemer", "Hash",
             "Lovelace", "ValidityRange", "StakeCredential", "Referenced", "Inline", "Pointer", "Dict",
+            // #262 V1000: the validator's other unqualified stdlib imports (AikenValidatorGenerator.IMPORTS)
+            "Certificate", "Publishing", "Voting", "Proposing", "Withdrawing",
             "Ctx", "Payout", "Funds", "Send", "Deposit", "DepositClaim", "ForeignInstance",
             "Lifecycle", "Calls", "Holding", "Intent", "Link", "CreateInstance", "BurnInstance");
 

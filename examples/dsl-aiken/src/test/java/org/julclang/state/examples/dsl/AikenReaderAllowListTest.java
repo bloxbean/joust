@@ -88,6 +88,15 @@ class AikenReaderAllowListTest {
         allow("lib/joust/payout.ak|paying|cardano/assets.from_lovelace", FIXTURE + "a payout output for the paid tests");
         // generated validators
         allow("validators|*|aiken/collection/list.foldl", VG + "493 ContextsLib.findOwnInput (julc-stdlib ContextsLib.java:145): every input read, the last match kept, as the fold");
+        // #262 C309: the M4 project's generated validators (examples:dsl-aiken-m4).
+        allow("validators|*|aiken/collection/pairs.get_first", VG + "1136 a vote handler's `tx.votes().get(voter)`: MapType.get returns the"
+                + " first entry with an equal key, as pairs.get_first; the ledger's votes map has one entry per voter");
+        allow("validators|*|[]:let ok__2 = mine != []", VG + "1137 `!mine.isEmpty()`: this voter's votes, one at least");
+        allow("validators|*|aiken/collection/list.all", VG + "1139 the loop `all = all && decide(...)` over this voter's votes: after the first"
+                + " false neither build evaluates a later vote's decide (JuLC's && skips it, list.all stops), and the keys of a map's pairs"
+                + " are read alike");
+        allow("validators|*|[]:let paid = payouts == [] || payout.paid(self.outputs, own.output_reference, payouts)", VG + "1896 `payouts.isEmpty()"
+                + " || payoutsPaid(...)`: the payouts are the transition's result, not transaction data; the outputs are read by payout.paid");
         // generated transitions (.jsc bodies)
         allow("transitions|*|aiken/collection/list.all", JSC + JE + "1817 all is `body && rec`, which stops at the first false, as list.all");
         allow("transitions|*|aiken/collection/list.find", JSC + JE + "1818 find returns at the first match, as list.find");
@@ -95,44 +104,130 @@ class AikenReaderAllowListTest {
         allow("transitions|*|aiken/collection/list.foldl", JSC + "a fold over a .jsc list reads every element on both");
         allow("transitions|*|aiken/collection/list.reverse", JSC + "a list built by a .jsc loop, reversed");
         allow("transitions|*|aiken/collection/list.map", JSC + "a .jsc map reads every element on both");
+        // #262 C309: a receiving action's deposits (MapInbox's credit): Funds, which the validator builds before the transition.
+        allow("transitions|*|aiken/collection/list.is_empty", JE + "1723 `isEmpty()` (JulcList, a null test of the head), as list.is_empty"
+                + " (the deposits, built by the validator from its claims)");
+        allow("transitions|*|aiken/collection/list.length", JE + "1722 `size()` walks every element, as list.length (the deposits, built by"
+                + " the validator from its claims)");
     }
 
     @Test
     void everyTransactionReader_isOnTheAllowList_withItsCitation() throws IOException {
-        Path project = AikenLegs.keptProject();
-        var found = new TreeMap<String, TreeSet<String>>();   // key -> where
-        var problems = new java.util.ArrayList<String>();
+        // #262 C309: the M1 kept project (examples:dsl-aiken) and the M4 one (examples:dsl-aiken-m4: its validators,
+        // transitions and the .jsc library blocks they hold), each scanned, their modules asserted found.
+        var m1 = sources(AikenLegs.keptProject());
+        var m4 = sources(m4Project());
+        for (String c : System.getProperty("joust.aiken.m4.contracts", "").split(",")) {
+            if (c.isBlank()) continue;
+            String dir = "org/julclang/state/examples/dsl/" + snake(c);
+            assertTrue(m4.containsKey("validators/" + dir + "/script.ak"), "the M4 project's validator of " + c + " was scanned");
+            assertTrue(m4.containsKey("lib/" + dir + "/transitions.ak"), "the M4 project's transitions of " + c + " were scanned");
+        }
+        assertTrue(m4.keySet().stream().filter(k -> k.startsWith("validators/")).count() >= 11, "the M4 validators: " + m4.keySet());
+        // The library blocks: Shop's fees functions are in its transitions module.
+        assertTrue(m4.getOrDefault("lib/org/julclang/state/examples/dsl/shop/transitions.ak", "").contains("pub fn lib__org_julclang_state_examples_dsl__fees__total("),
+                "Shop's transitions hold the fees library block");
+        // One support library for both: the M4 project's lib/joust is the M1 project's.
+        m4.forEach((rel, text) -> {
+            if (rel.startsWith("lib/joust/")) assertEquals(m1.get(rel), text, "the support module " + rel + " is the same in both projects");
+        });
+        // The M4 project's support modules are the M1 project's (asserted above): their scope is M1's plus joust/bigmap. The
+        // support modules only M4 contracts reach (address, auth, effects, objects, purposes, reads, value: the M2/M3
+        // modules) are audited by the M2 parity branch's rule-9 list (#245), not here.
+        var problems = audit(List.of(m1), List.of(m4));
+        assertEquals(List.of(), problems, "ADR-0026 D10 rule 9 (static reader allow-list)");
+    }
+
+    /** #262 C309: a generated reader not on the allow-list fails the audit (here an ordered reader in a validator). */
+    @Test
+    void anUncitedGeneratedReader_failsTheAudit() throws IOException {
+        var m1 = sources(AikenLegs.keptProject());
+        var bad = new TreeMap<>(m1);
+        bad.put("validators/org/julclang/state/examples/dsl/uncited/script.ak", """
+                use cardano/assets
+                use cardano/transaction.{Transaction}
+
+                validator uncited {
+                  mint(_redeemer: Data, policy: ByteArray, self: Transaction) {
+                    assets.policies(self.mint) != []
+                  }
+                }
+                """);
+        var problems = audit(List.of(m1), List.of(bad));
+        assertTrue(problems.stream().anyMatch(x -> x.startsWith("not on the allow-list: validators|*|cardano/assets.policies")), problems.toString());
+        assertTrue(problems.stream().anyMatch(x -> x.startsWith("not on the allow-list: validators|*|[]:")), problems.toString());
+        assertEquals(List.of(), audit(List.of(m1), List.of()).stream().filter(x -> !x.startsWith("stale allow-list entry")).toList(),
+                "the M1 project alone has no unlisted reader");
+    }
+
+    static Path m4Project() {
+        Path work = Path.of(AikenLegs.prop("joust.aiken.m4.work"));
+        try (var s = Files.list(work)) {
+            var dirs = s.filter(p -> Files.isDirectory(p) && p.getFileName().toString().startsWith("project-")).toList();
+            if (dirs.size() != 1) throw new IllegalStateException("expected one kept M4 project in " + work + ", found " + dirs);
+            return dirs.get(0);
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    static String snake(String c) {
+        return c.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** A kept project's {@code .ak} sources by path relative to it (its build directory left out). */
+    static TreeMap<String, String> sources(Path project) throws IOException {
         var sources = new TreeMap<String, String>();
         try (Stream<Path> s = Files.walk(project)) {
             for (Path p : s.filter(x -> x.toString().endsWith(".ak") && !project.relativize(x).startsWith("build")).sorted().toList()) {
                 sources.put(project.relativize(p).toString().replace('\\', '/'), Files.readString(p));
             }
         }
-        // The support modules the M1 contracts reach: those their validators and transitions use, and what those use, in
-        // turn (as m2c 2296c019 scopes it). m2b's support library also ships the M2 modules (address, auth, effects, reads,
-        // value); a module an M1 contract reaches stays in scope here, with its entries and citations. The readers of
-        // modules no M1 contract reaches are audited in the M2 parity branch's rule-9 list (#245).
-        var reached = new TreeSet<String>();
-        var queue = new java.util.ArrayDeque<String>();
-        sources.forEach((rel, text) -> {
-            if (!rel.startsWith("lib/joust/")) queue.addAll(uses(text));
-        });
-        // M4 (F42 on ADR r26): joust/bigmap is in scope too, although no M1 contract reaches it (the M4 contracts do, built
-        // in examples:dsl-aiken-m4 with this support library), with what it uses.
-        queue.add("bigmap");
-        while (!queue.isEmpty()) {
-            String m = queue.poll();
-            String text = sources.get("lib/joust/" + m + ".ak");
-            assertNotNull(text, "a used support module that is not in the project: joust/" + m);
-            if (reached.add(m)) queue.addAll(uses(text));
+        assertFalse(sources.isEmpty(), "no sources in " + project);
+        return sources;
+    }
+
+    /** Rule 9 over the kept projects: every reader site on the allow-list, every entry used, the early readers cited. */
+    static List<String> audit(List<? extends Map<String, String>> projects, List<? extends Map<String, String>> generatedOnly) {
+        var found = new TreeMap<String, TreeSet<String>>();   // key -> where
+        var problems = new java.util.ArrayList<String>();
+        for (var sources : generatedOnly) {
+            int n = 0;
+            for (var e : sources.entrySet()) {
+                String rel = e.getKey();
+                if (rel.startsWith("lib/joust/")) continue;
+                scan(rel.startsWith("validators/") ? "validators" : "transitions", rel, e.getValue(), found, problems);
+                n++;
+            }
+            assertTrue(n > 0, "no generated module scanned");
+            System.out.println("[aiken parity] rule 9: " + n + " generated modules scanned (validators, transitions with their library blocks, types)");
         }
-        assertTrue(reached.containsAll(List.of("context", "instance", "bigmap")), "the M1 contracts reach the core modules: " + reached);
-        System.out.println("[aiken parity] rule 9: support modules in scope " + reached);
-        sources.forEach((rel, text) -> {
-            if (rel.startsWith("lib/joust/") && !reached.contains(rel.substring("lib/joust/".length(), rel.length() - ".ak".length()))) return;
-            String file = rel.startsWith("validators/") ? "validators" : rel.startsWith("lib/joust/") ? rel : "transitions";
-            scan(file, rel, text, found, problems);
-        });
+        for (var sources : projects) {
+            // The support modules the contracts reach: those their validators and transitions use, and what those use, in
+            // turn (as m2c 2296c019 scopes it). m2b's support library also ships the M2 modules (address, auth, effects,
+            // reads, value); a module a contract reaches stays in scope here, with its entries and citations. The readers
+            // of modules no contract reaches are audited in the M2 parity branch's rule-9 list (#245).
+            var reached = new TreeSet<String>();
+            var queue = new java.util.ArrayDeque<String>();
+            sources.forEach((rel, text) -> {
+                if (!rel.startsWith("lib/joust/")) queue.addAll(uses(text));
+            });
+            // M4 (F42 on ADR r26): joust/bigmap is in scope too, with what it uses.
+            queue.add("bigmap");
+            while (!queue.isEmpty()) {
+                String m = queue.poll();
+                String text = sources.get("lib/joust/" + m + ".ak");
+                assertNotNull(text, "a used support module that is not in the project: joust/" + m);
+                if (reached.add(m)) queue.addAll(uses(text));
+            }
+            assertTrue(reached.containsAll(List.of("context", "instance", "bigmap")), "the contracts reach the core modules: " + reached);
+            System.out.println("[aiken parity] rule 9: support modules in scope " + reached);
+            sources.forEach((rel, text) -> {
+                if (rel.startsWith("lib/joust/") && !reached.contains(rel.substring("lib/joust/".length(), rel.length() - ".ak".length()))) return;
+                String file = rel.startsWith("validators/") ? "validators" : rel.startsWith("lib/joust/") ? rel : "transitions";
+                scan(file, rel, text, found, problems);
+            });
+        }
         found.forEach((k, where) -> {
             String why = ALLOW.get(k);
             if (why == null) problems.add("not on the allow-list: " + k + " (" + where + ")");
@@ -144,10 +239,10 @@ class AikenReaderAllowListTest {
                 problems.add("an early-exit or ordered reader without a JuLC citation: " + k);
             }
         });
-        System.out.println("[aiken parity] rule 9: " + found.size() + " reader sites, " + ALLOW.size() + " allow-list entries, " + problems.size()
-                + " problems");
+        System.out.println("[aiken parity] rule 9: " + found.size() + " reader sites over " + (projects.size() + generatedOnly.size()) + " kept project(s), " + ALLOW.size()
+                + " allow-list entries, " + problems.size() + " problems");
         problems.forEach(x -> System.out.println("[aiken parity]   RULE 9: " + x));
-        assertEquals(List.of(), problems, "ADR-0026 D10 rule 9 (static reader allow-list)");
+        return problems;
     }
 
     /** The support modules {@code text} uses ({@code use joust/<module>}, aliased or with an import list). */

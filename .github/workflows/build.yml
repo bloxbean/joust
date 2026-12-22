@@ -230,6 +230,32 @@ jobs:
           cp -r julc-state-toolchain/build/test-results/aikenLegM4NativeTest "$RUNNER_TEMP/aiken-leg-m4/untraced-native"
           ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM4Test :julc-state-toolchain:aikenLegM4NativeTest -Pjoust.traces -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
+      # #262 C310: the suites that each removed a refusal of the Aiken backend (reserved type names, generated constructor
+      # names, two contracts of one name, a library fn named like a method, actionless contracts, indexOf over a Value, and
+      # round r1's: BigMap-only states, reserved owned-record names, stdlib import names, rule 8's verdict rules), in the
+      # default and the traced build, every leg compared by verdict and whole trace list; required, and checked from the
+      # JUnit XML: every class ran, with tests, none skipped, none failed.
+      - name: The refusal-removal suites with the compiler required
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*AikenReservedTypeNamesFourWayTest' --tests '*AikenGeneratedCtorNamesFourWayTest' --tests '*AikenSameNameContractsFourWayTest' --tests '*AikenLibraryNameClashFourWayTest' --tests '*AikenActionlessFourWayTest' --tests '*AikenIndexOfValueFourWayTest' --tests '*AikenRound1FourWayTest' --tests '*AikenRawVerdictTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+          need = ["AikenReservedTypeNamesFourWayTest", "AikenGeneratedCtorNamesFourWayTest", "AikenSameNameContractsFourWayTest",
+                  "AikenLibraryNameClashFourWayTest", "AikenActionlessFourWayTest", "AikenIndexOfValueFourWayTest",
+                  "AikenRound1FourWayTest", "AikenRawVerdictTest"]
+          bad = []
+          for c in need:
+              fs = glob.glob(f"julc-state-toolchain/build/test-results/test/TEST-org.julclang.state.toolchain.{c}.xml")
+              if not fs:
+                  bad.append(f"{c}: no results"); continue
+              r = ET.parse(fs[0]).getroot()
+              t, sk, f, e = (int(r.get(k, 0)) for k in ("tests", "skipped", "failures", "errors"))
+              print(f"{c}: {t} tests, {sk} skipped, {f} failed, {e} errors")
+              if t == 0 or sk or f or e: bad.append(f"{c}: {t} tests, {sk} skipped, {f} failed, {e} errors")
+          for b in bad: print(f"::error::{b}")
+          sys.exit(1 if bad else 0)
+          PY
+
       - name: Upload the test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

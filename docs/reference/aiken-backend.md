@@ -242,9 +242,15 @@ count the generated Aiken, not the `.jsc` source:
 | `if`/`else if` branches per generated function (`MAX_BRANCHES`) | 200 |
 | Levels of grouping parentheses in a generated expression (`MAX_GROUPING`) | 12 |
 
-The script itself is measured after attach. A script over the runtime's 15,000-byte reference-script limit
-(`JscV2.RUNTIME_SCRIPT_LIMIT`) gets the warning JSC9015 (`AikenToolchain.sizeWarning`): it builds, but it cannot be
-deployed. The size is measured before params are applied.
+The script itself is measured at attach, on both build paths (the processor's and the toolchain's, `AikenContracts.deployable`),
+before anything is handed off. The measure is what the runtime checks before it deploys a reference script
+(`StateContractHandle`): the length of the double-CBOR byte string (`ScriptHandOff.deployedBytes`, the hand-off file's
+`cborHex`), 6 bytes more than the flat script's `sizeBytes` at these sizes; the ledger's transaction envelope around it adds about 10
+bytes. Over the runtime's 15,000-byte limit the build fails with JSC1400 (count and limit in the message): an Aiken
+script that can never be deployed is not written. The size is measured before params are applied. A traced build
+(`joust.traces`) is for evaluation and is never the deployable one: over the limit it is attached with a JSC9015 warning
+(its size, and that the default build is refused), as a JuLC-built script over the limit is; the runtime refuses to deploy
+either.
 
 ## How to turn it on
 

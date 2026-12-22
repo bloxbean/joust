@@ -296,6 +296,7 @@ final class AikenBackend {
             // The shared compile (review C25 on #242): the project's snapshot in its fresh directory, the blueprint read once,
             // and attachment only to the contracts the compilation built.
             AikenContracts.Compilation compiled = AikenContracts.compile(project, compiler, dir, level);
+            var ambiguous = AikenContracts.ambiguousSimpleNames(queue.stream().map(Queued::prepared).toList());
             for (Queued q : queue) {
                 at = q.origin();
                 AikenContracts.Attached attached;
@@ -310,7 +311,10 @@ final class AikenBackend {
                     env.getMessager().printMessage(Diagnostic.Kind.ERROR, e.getMessage() + " (project kept in " + dir + ")", q.origin());
                     continue;
                 }
-                attached.resources().forEach((p, text) -> resource(p, text, q.origin()));
+                attached.resources(ambiguous).forEach((p, text) -> resource(p, text, q.origin()));
+                if (attached.sizeWarning() != null) {
+                    env.getMessager().printMessage(Diagnostic.Kind.WARNING, "warning[JSC9015]: " + attached.sizeWarning(), q.origin());
+                }
                 if (pin(attached, q.origin())) describe(q, attached);
             }
             ok = !failed;

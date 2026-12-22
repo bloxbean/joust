@@ -94,6 +94,7 @@ public final class AikenContracts {
         private final AikenBindingReader.Binding binding;
         private final Map<String, byte[]> libFiles;
         private final AikenValidatorGenerator.Output validator;
+        private boolean traced;
 
         Prepared(String packageName, String name, String holder, JoustGenerators.Generated generated, AikenBindingReader.Binding binding,
                  Map<String, byte[]> libFiles, AikenValidatorGenerator.Output validator) {
@@ -139,6 +140,11 @@ public final class AikenContracts {
             return ContractKey.of(packageName, name);
         }
 
+        /** Whether this is the traced build ({@code joust.traces}): its size is reported, not bounded (#262 C305). */
+        public boolean traced() {
+            return traced;
+        }
+
         private static Map<String, byte[]> copy(Map<String, byte[]> m) {
             var out = new TreeMap<String, byte[]>();
             if (m != null) m.forEach((k, v) -> out.put(k, v == null ? null : v.clone()));
@@ -158,6 +164,7 @@ public final class AikenContracts {
         private final BuildRecord record;
         private final String recordPath;
         private final String description;
+        private String sizeWarning;
 
         private Attached(Prepared prepared, ScriptHandOff handOff, BuildRecord record, String recordPath, String description) {
             this.prepared = prepared;
@@ -175,14 +182,38 @@ public final class AikenContracts {
             return record;
         }
 
+        /**
+         * #262 C305: the traced build's JSC9015 text when its script is over the runtime's limit, else null. The default
+         * build is the deployable one and is refused there (JSC1400); a traced build is for evaluation and is reported, as a
+         * JuLC script over the limit is (the runtime refuses to deploy either).
+         */
+        public String sizeWarning() {
+            return sizeWarning;
+        }
+
         public String recordPath() {
             return recordPath;
         }
 
         /** The resources to write ({@code META-INF/plutus/…plutus.json} and the build record), path to text. */
         public Map<String, String> resources() {
+            return resources(java.util.Set.of());
+        }
+
+        /**
+         * #262 C311: {@link #resources()}, without the simple-name alias ({@code META-INF/plutus/<Simple>.plutus.json}) when
+         * {@code ambiguous} holds this holder's simple name ({@link #ambiguousSimpleNames}: another holder of the build has
+         * it). The qualified copy is always written; the alias, which the runtime reads, only when it names one script. A
+         * runtime load of either holder then refuses (two classes of one simple name, no alias) rather than taking the other
+         * contract's script.
+         */
+        public Map<String, String> resources(java.util.Set<String> ambiguous) {
             var out = new TreeMap<String, String>();
-            for (String p : handOff.resourcePaths()) out.put(p, handOff.json());
+            String qualified = handOff.resourcePaths().get(0);
+            for (String p : handOff.resourcePaths()) {
+                if (!p.equals(qualified) && ambiguous.contains(handOff.simpleName())) continue;
+                out.put(p, handOff.json());
+            }
             out.put(recordPath, record.json());
             return out;
         }
@@ -210,6 +241,22 @@ public final class AikenContracts {
      * for that very attachment, and {@code a} must have been attached for this very {@code p} (review C53 on #242: the
      * same instance; an equal name, even an equal contract of another build, is refused with JSC1404).
      */
+    /**
+     * #262 C311: the simple names two or more of {@code contracts}' holders share (the validator classes' simple names,
+     * which name the runtime's script resource): their aliases are not written ({@link Attached#resources(java.util.Set)}).
+     */
+    public static java.util.Set<String> ambiguousSimpleNames(java.util.Collection<Prepared> contracts) {
+        var seen = new java.util.HashSet<String>();
+        var twice = new java.util.TreeSet<String>();
+        for (Prepared p : contracts) {
+            String h = p.holder();
+            String simple = h.substring(h.lastIndexOf('.') + 1);
+            simple = simple.substring(simple.lastIndexOf('$') + 1);
+            if (!seen.add(simple)) twice.add(simple);
+        }
+        return twice;
+    }
+
     public static String description(Prepared p, Attached a) {
         if (p == null || a == null || a.prepared != p) {
             throw new AikenException(AikenException.BUILD, "the attachment is not " + (p == null ? "this contract" : p.fqcn())
@@ -385,7 +432,9 @@ public final class AikenContracts {
         AikenBindingReader.verifyModule(binding, typesAk);
         var out = AikenValidatorGenerator.generate(ir, binding, ValidatorGenerator.recorded(ir), traces);
         String holder = ContractKey.of(ir.packageName(), ir.validatorName());
-        return new Prepared(ir.packageName(), ir.name(), holder, g, binding, modules, out);
+        var prepared = new Prepared(ir.packageName(), ir.name(), holder, g, binding, modules, out);
+        prepared.traced = traces;
+        return prepared;
     }
 
     /**
@@ -1013,6 +1062,33 @@ public final class AikenContracts {
      * JSC1404); {@code build} is the build's record (compiler, stdlib, support library, trace level), whose script hash is
      * replaced by the contract's. No check of where the blueprint came from: private, behind {@link #attach} only.
      */
+    /** A bound in place of {@link ScriptHandOff#DEPLOY_LIMIT} on this thread, for tests of both sides of it (#262 C305). */
+    public static final ThreadLocal<Integer> DEPLOY_LIMIT_FOR_TESTS = new ThreadLocal<>();
+
+    /**
+     * #262 C305 (ADR-0026 r28's measured limits): a script that the runtime could never deploy is refused before anything
+     * is handed off, on both build paths (the processor's AikenBackend and the toolchain's phase two attach through here):
+     * JSC1400 with its size and the bound, measured as StateContractHandle measures it ({@link ScriptHandOff#deployedBytes},
+     * the script before its params are applied; the runtime checks the applied script again).
+     */
+    public static void deployable(String fqcn, int deployedBytes) {
+        if (overLimit(deployedBytes)) {
+            throw new AikenException(org.julclang.state.processor.gen.AikenValidatorGenerator.UNSUPPORTED, "the Aiken script of " + fqcn
+                    + " is " + deployedBytes + " bytes as deployed (before its params are applied), over the runtime's " + limit()
+                    + "-byte reference-script limit (a reference script must fit a 16 KB transaction); split the contract or drop a"
+                    + " feature, or build with onchain = julc");
+        }
+    }
+
+    private static int limit() {
+        Integer test = DEPLOY_LIMIT_FOR_TESTS.get();
+        return test != null ? test : ScriptHandOff.DEPLOY_LIMIT;
+    }
+
+    private static boolean overLimit(int deployedBytes) {
+        return deployedBytes > limit();
+    }
+
     private static Attached attachRaw(Prepared p, Blueprint blueprint, BuildRecord build) {
         String name = p.validator().blueprintName();
         Blueprint.Validator v;
@@ -1029,6 +1105,9 @@ public final class AikenContracts {
         var record = new BuildRecord(build.compilerVersion(), build.compilerSha256(), build.stdlibVersion(), build.stdlibTreeHash(),
                 build.joustVersion(), build.supportTreeHash(), build.traceLevel(), v.hash(), libraries);
         ScriptHandOff handOff = ScriptHandOff.of(p.holder(), v);
+        // The default build is refused over the limit; the traced build (evaluation only) is reported with JSC9015.
+        boolean over = overLimit(handOff.deployedBytes());
+        if (!p.traced()) deployable(p.fqcn(), handOff.deployedBytes());
         String description;
         try {
             // The final description (#230 final pass D38, D51; review C53): this contract's, with this verified script's
@@ -1037,6 +1116,13 @@ public final class AikenContracts {
         } catch (RuntimeException e) {
             throw new AikenException(AikenException.BUILD, "the description of " + p.fqcn() + " cannot take its script hash: " + e.getMessage(), e);
         }
-        return new Attached(p, handOff, record, BuildRecord.resourcePath(p.packageName(), p.name()), description);
+        var attached = new Attached(p, handOff, record, BuildRecord.resourcePath(p.packageName(), p.name()), description);
+        if (over) {
+            attached.sizeWarning = p.name() + ": the traced Aiken script is " + handOff.deployedBytes() + " bytes as deployed (before its"
+                    + " params are applied), over the runtime's " + limit() + "-byte reference-script limit: it builds for evaluation,"
+                    + " but it can never be deployed (a reference script must fit a 16 KB transaction); the default build is refused"
+                    + " (JSC1400)";
+        }
+        return attached;
     }
 }

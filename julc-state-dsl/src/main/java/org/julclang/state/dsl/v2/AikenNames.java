@@ -62,6 +62,8 @@ final class AikenNames {
             "Script", "VerificationKey", "Datum", "InlineDatum", "NoDatum", "DatumHash", "Interval", "IntervalBound",
             "IntervalBoundType", "Finite", "PositiveInfinity", "NegativeInfinity", "ScriptPurpose", "Redeemer", "Hash",
             "Lovelace", "ValidityRange", "StakeCredential", "Referenced", "Inline", "Pointer", "Dict",
+            // #262 V1000: the validator's other unqualified stdlib imports (the processor's AikenValidatorGenerator.IMPORTS)
+            "Certificate", "Publishing", "Voting", "Proposing", "Withdrawing",
             // the support library
             "Ctx", "Payout", "Funds", "Send", "Deposit", "DepositClaim", "ForeignInstance",
             // the validator's wire types and their mint constructors (ADR-0026 D3)
@@ -190,20 +192,48 @@ final class AikenNames {
      * while the program is lowered ({@link #forProgram}).
      */
     static String own(String name) {
+        if (LIBRARY_NAMES.get().contains(name)) return ownLibrary(name);
         return RESERVED_TYPES.contains(name) || GENERATED.get().contains(name) ? name + "__" : name;
     }
+
+    /**
+     * A .jsc library's type, enum or variant's Aiken name (#262 C303): the same in every importer, so the library's block
+     * is the same text wherever it is inlined. A reserved name, or any name of the generated constructors' shape
+     * ({@code Call<V>} or {@code Init<V>}, {@link #GENERATED_SHAPE}: one an importer's action or owned init could take), is
+     * written with {@code __}, whatever the importer declares. The processor applies the same rule
+     * ({@code AikenBindingReader.ownLibraryTypeName}).
+     */
+    static String ownLibrary(String name) {
+        return RESERVED_TYPES.contains(name) || GENERATED_SHAPE.matcher(name).matches() ? name + "__" : name;
+    }
+
+    /** The shape of the generated redeemer constructors a declared name can have: {@code Call<V>}, {@code Init<V>}. */
+    static final Pattern GENERATED_SHAPE = Pattern.compile("(Call|Init)[A-Z][A-Za-z0-9]*");
+
+    /** The types, enums and variants of the libraries the program being lowered imports ({@link #forProgram}). */
+    private static final ThreadLocal<Set<String>> LIBRARY_NAMES = ThreadLocal.withInitial(Set::of);
 
     /** The redeemer constructor names of the program being lowered ({@link #forProgram}); empty outside a lowering. */
     private static final ThreadLocal<Set<String>> GENERATED = ThreadLocal.withInitial(Set::of);
 
     /** {@code body}, run with {@code p}'s redeemer constructor names in force for {@link #own} (on this thread only). */
     static <T> T forProgram(Ir.Program p, java.util.function.Supplier<T> body) {
-        Set<String> before = GENERATED.get();
+        Set<String> before = GENERATED.get(), libBefore = LIBRARY_NAMES.get();
         GENERATED.set(generatedCtors(p));
+        var lib = new TreeSet<String>();
+        for (Ir.Library l : p.libraries()) {
+            lib.addAll(l.records().keySet());
+            for (Ir.EnumType e : l.enums().values()) {
+                lib.add(e.name());
+                lib.addAll(e.variants().keySet());
+            }
+        }
+        LIBRARY_NAMES.set(Set.copyOf(lib));
         try {
             return body.get();
         } finally {
             GENERATED.set(before);
+            LIBRARY_NAMES.set(libBefore);
         }
     }
 
