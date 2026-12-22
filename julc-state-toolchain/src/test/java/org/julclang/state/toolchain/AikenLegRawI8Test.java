@@ -317,9 +317,51 @@ class AikenLegRawI8Test {
         assertNull(AikenLeg.refuseMoreClass(edit(ctx, dest), ctx, m3(true, false)), "no move");
         PlutusData other = objectCall(StateHarness.fill(32, 0x33));
         assertNull(AikenLeg.refuseMoreClass(edit(other, dest), other, m3(false, true)), "an instance the move does not name");
-        // An intent's datum (a batch's input): no D12 class names it.
+        // An intent's datum: only on the batch arm (below), never on an owned call.
         assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, m3(true, true)));
         assertNull(AikenLeg.i8Exception(edit(ctx, intent), ctx, m3(true, true), List.of(), List.of("Go: x")));
+        // A creation's instance state is a mint's: a spend's reference instance without policies.shared is not classified.
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, shared), ctx, arm(false, true, false)));
+    }
+
+    static RawArm arm(boolean creation, boolean batch, boolean shared) {
+        return new RawArm(creation ? "mint2" : "spend3", List.of(), List.of(), null, false, false, false, null, -1, shared, false, creation, batch);
+    }
+
+    /** A creation's context: minting under OWN, the instance at reference input 0, another script's token-holding output at 1. */
+    static PlutusData creation(byte[] refScript) {
+        PlutusData state = PlutusData.constr(0, PlutusData.integer(7));
+        java.util.function.BiFunction<byte[], byte[], TxOut> at = (script, name) -> new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(script)),
+                Optional.empty()), Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(OWN), new TokenName(name), BigInteger.ONE)),
+                new OutputDatum.OutputDatumInline(state), Optional.empty());
+        byte[] object = new byte[29];
+        object[0] = 0x4F;
+        return ScriptContextTestBuilder.minting(new PolicyId(OWN)).redeemer(PlutusData.constr(2))
+                .input(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x05)), BigInteger.ZERO), at.apply(StateHarness.fill(28, 0x77), new byte[] {9})))
+                .referenceInput(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x04)), BigInteger.ZERO), at.apply(refScript, ID)))
+                .output(at.apply(OWN, object)).buildPlutusData();
+    }
+
+    @Test
+    void m3Positions_aCreationsInstanceAndABatchsIntent_onlyOnTheirArms() {
+        // #245 r4 (M3, D12 class 2, coordinator r30): (a) an owned or keyed creation's instance state, the reference input at
+        // the own address holding the own instance token; (b) an intent's datum on the batch arm, an input at the own address
+        // holding an own 0x49 token. Exactly those.
+        String ref = "reference inputs 0: resolved datum field replaced by its fields under constructor 1";
+        PlutusData mint = creation(OWN);
+        assertEquals("2", AikenLeg.refuseMoreClass(edit(mint, ref), mint, arm(true, false, false)).klass());
+        assertNull(AikenLeg.refuseMoreClass(edit(mint, ref), mint, arm(false, false, false)), "not a creation");
+        assertNull(AikenLeg.refuseMoreClass(edit(mint, ref), mint, arm(false, false, true)), "shared is a spend's");
+        PlutusData elsewhere = creation(StateHarness.fill(28, 0x66));
+        assertNull(AikenLeg.refuseMoreClass(edit(elsewhere, ref), elsewhere, arm(true, false, false)), "not at the own address");
+
+        PlutusData ctx = objectCall(DEST);
+        String intent = "inputs 2: resolved datum field replaced by its fields under constructor 1";
+        String dest = "inputs 1: resolved datum field replaced by its fields under constructor 1";
+        assertEquals("2", AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, arm(false, true, false)).klass());
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, arm(false, false, false)), "not the batch");
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, dest), ctx, arm(false, true, false)), "an instance is no intent");
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, arm(true, false, false)), "a creation's inputs");
     }
 
     @Test

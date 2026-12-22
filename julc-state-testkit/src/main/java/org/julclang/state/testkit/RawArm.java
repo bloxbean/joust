@@ -27,19 +27,28 @@ import java.util.List;
  *   <li>{@code ownRef} (a spend's out-ref) and {@code continuing} (the index of the output holding the instance token at the
  *   own address, -1 when none);</li>
  *   <li>{@code shared}, {@code into}: the description's policies (an owned call reading the instance's shared state; a
- *   move, its destination at the redeemer's field 0), for D12 class 2's M3 positions.</li>
+ *   move, its destination at the redeemer's field 0), for D12 class 2's M3 positions;</li>
+ *   <li>{@code creation}: an owned or keyed creation ({@code ownedInit}, {@code keyedInit}), whose reference input holds
+ *   the instance; {@code batch}: the batch arm ({@code x-joust.intents.batch}), whose inputs hold intents.</li>
  * </ul>
  * {@link #NONE}: an arm with no read, governor or registry (nothing classifies on it).
  */
 public record RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
-                     boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into) {
+                     boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
+                     boolean creation, boolean batch) {
 
-    public static final RawArm NONE = new RawArm(null, List.of(), List.of(), null, false, false, false, null, -1, false, false);
+    public static final RawArm NONE = new RawArm(null, List.of(), List.of(), null, false, false, false, null, -1, false, false, false, false);
 
     /** An arm with no M3 policy (shared, into). */
     public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
                   boolean depositsOut, boolean receives, PlutusData ownRef, int continuing) {
-        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, false, false);
+        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, false, false, false, false);
+    }
+
+    /** An arm with the M3 policies {@code shared} and {@code into}, neither a creation nor the batch. */
+    public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
+                  boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into) {
+        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, shared, into, false, false);
     }
 
     public RawArm {
@@ -80,7 +89,11 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
             }
         }
         PlutusData ov = outputVerifier == null ? null : PlutusData.constr(1, PlutusData.bytes(outputVerifier));
-        if (call == null) return new RawArm(word, List.of(), List.of(), ov, false, false, false, ownRef, -1, false, false);
+        if (call == null) {
+            JsonNode b = x == null ? null : x.path("intents").path("batch");
+            boolean batch = b != null && !b.isMissingNode() && purpose == 1 && b.path("index").asText().equals(String.valueOf(index));
+            return new RawArm(word, List.of(), List.of(), ov, false, false, false, ownRef, -1, false, false, false, batch);
+        }
         List<PlutusData> ins = ((ListData) info.fields().get(0)).items(), refs = ((ListData) info.fields().get(1)).items();
         // The own state: the own input's inline datum (a spend), for an authorizedBy naming a state field.
         PlutusData own = null;
@@ -114,7 +127,8 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         JsonNode ret = call.path("returns");
         JsonNode pol = call.path("policies");
         return new RawArm(word, reads, governors, ov, ret.path("sends").asBoolean(), ret.path("deposits").asBoolean(),
-                pol.path("receives").asBoolean(), ownRef, continuing, pol.path("shared").asBoolean(), pol.path("into").asBoolean());
+                pol.path("receives").asBoolean(), ownRef, continuing, pol.path("shared").asBoolean(), pol.path("into").asBoolean(),
+                purpose == 0 && List.of("ownedInit", "keyedInit").contains(call.path("kind").asText()), false);
     }
 
     /** The index of the field titled {@code name} in the record a schema ({@code {"$ref": ...}}) names, or -1. */
@@ -145,6 +159,19 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
 
     public static boolean holdsInstance(ConstrData txOut, byte[] policy) {
         return instanceName(txOut, policy) != null;
+    }
+
+    /** Whether a TxOut holds an intent token of {@code policy}: 29 bytes, first 0x49 (ADR-0004). */
+    public static boolean holdsIntent(ConstrData txOut, byte[] policy) {
+        if (!(txOut.fields().get(1) instanceof MapData v)) return false;
+        for (var p : v.entries()) {
+            if (p.key() instanceof BytesData k && Arrays.equals(k.value(), policy) && p.value() instanceof MapData ts) {
+                for (var t : ts.entries()) {
+                    if (t.key() instanceof BytesData n && n.value().length == 29 && n.value()[0] == 0x49) return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** The name of the instance token (32 bytes) of {@code policy} that a TxOut holds, or null. */

@@ -410,6 +410,7 @@ final class AikenLeg {
         List<PlutusData> ins = ((PlutusData.ListData) info.fields().get(0)).items();
         // The spent input's script hash: the own policy (a spend's: its instance and objects are under it).
         byte[] own = null;
+        if (purpose.constructorTag().signum() == 0 && purpose.fields().get(0) instanceof PlutusData.BytesData pol) own = pol.value();   // a mint: its policy
         if (spend) {
             for (PlutusData i : ins) {
                 var c = (PlutusData.ConstrData) i;
@@ -426,9 +427,16 @@ final class AikenLeg {
             // #245 r4 (M3): an owned call's shared state (policies.shared): the reference input at the own address holding
             // the own instance token (D12 class 2, "shared ... object state").
             var o = (PlutusData.ConstrData) ri.fields().get(1);
-            if (arm.shared() && own != null && Arrays.equals(org.julclang.state.testkit.RawArm.scriptHash(o), own)
+            if (arm.shared() && spend && own != null && Arrays.equals(org.julclang.state.testkit.RawArm.scriptHash(o), own)
                     && org.julclang.state.testkit.RawArm.holdsInstance(o, own)) {
                 return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: an owned call's shared state (M3)", arm.word(), null, 0);
+            }
+            // #245 r4 (M3, coordinator r30 (a)): an owned or keyed creation's instance state: the reference input at the own
+            // address holding the own instance token. Only init's and the instance's continuing outputs write that datum,
+            // each deep-checked (inline datum == the result).
+            if (arm.creation() && !spend && own != null && Arrays.equals(org.julclang.state.testkit.RawArm.scriptHash(o), own)
+                    && org.julclang.state.testkit.RawArm.holdsInstance(o, own)) {
+                return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: a creation's instance state (M3)", arm.word(), null, 0);
             }
             return null;   // a reference input no read or shared state of this arm resolves to
         }
@@ -445,6 +453,13 @@ final class AikenLeg {
                 && r.fields().get(0) instanceof PlutusData.BytesData into && Arrays.equals(org.julclang.state.testkit.RawArm.scriptHash(o), own)
                 && Arrays.equals(org.julclang.state.testkit.RawArm.instanceName(o, own), into.value())) {
             return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: a move's destination (M3)", arm.word(), null, 0);
+        }
+        // #245 r4 (M3, coordinator r30 (b)): an intent's datum on the batch arm: an input at the own address holding an own
+        // 0x49 token. Only CreateIntent writes it: the output's datum == the MINT redeemer's intent, which JuLC's strict
+        // boundary check (Lifecycle) and Aiken's typed redeemer check whole (PoolTest#createIntent_aMalformedIntent...).
+        if (arm.batch() && own != null && Arrays.equals(org.julclang.state.testkit.RawArm.scriptHash(o), own)
+                && org.julclang.state.testkit.RawArm.holdsIntent(o, own)) {
+            return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: an intent on the batch (M3)", arm.word(), null, 0);
         }
         return null;   // another input's datum is no state this arm decodes in a D12 class
     }
