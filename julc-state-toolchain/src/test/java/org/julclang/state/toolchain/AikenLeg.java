@@ -459,9 +459,12 @@ final class AikenLeg {
             }
             // #245 r4 (M3, coordinator r30 (a)): an owned or keyed creation's instance state: the reference input at the own
             // address holding the own instance token. Only init's and the instance's continuing outputs write that datum,
-            // each deep-checked (inline datum == the result).
-            if (arm.creation() && !spend && own != null && Arrays.equals(org.julclang.state.testkit.RawArm.scriptHash(o), own)
-                    && org.julclang.state.testkit.RawArm.holdsInstance(o, own)) {
+            // each deep-checked (inline datum == the result). Review F48: only a creation reading the instance
+            // (recipe.shared), and only the instance its redeemer names.
+            if (arm.creation() && !spend && own != null && arm.instanceField() >= 0 && Arrays.equals(org.julclang.state.testkit.RawArm.scriptHash(o), own)
+                    && sc.fields().get(1) instanceof PlutusData.ConstrData r && r.fields().size() > arm.instanceField()
+                    && r.fields().get(arm.instanceField()) instanceof PlutusData.BytesData named
+                    && Arrays.equals(org.julclang.state.testkit.RawArm.instanceName(o, own), named.value())) {
                 return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: a creation's instance state (M3)", arm.word(), null, 0);
             }
             return null;   // a reference input no read or shared state of this arm resolves to
@@ -483,8 +486,17 @@ final class AikenLeg {
         // #245 r4 (M3, coordinator r30 (b)): an intent's datum on the batch arm: an input at the own address holding an own
         // 0x49 token. Only CreateIntent writes it: the output's datum == the MINT redeemer's intent, which JuLC's strict
         // boundary check (Lifecycle) and Aiken's typed redeemer check whole (PoolTest#createIntent_aMalformedIntent...).
-        if (arm.batch() && own != null && Arrays.equals(org.julclang.state.testkit.RawArm.scriptHash(o), own)
-                && org.julclang.state.testkit.RawArm.holdsIntent(o, own)) {
+        // Review F49: only an intent whose field 0 (its instance) is the instance being batched (the spent input's).
+        byte[] batched = null;
+        for (PlutusData i : ins) {
+            var c = (PlutusData.ConstrData) i;
+            if (c.fields().get(0).equals(purpose.fields().get(0)) && own != null) batched = org.julclang.state.testkit.RawArm.instanceName((PlutusData.ConstrData) c.fields().get(1), own);
+        }
+        PlutusData intent = org.julclang.state.testkit.RawArm.inline(o);
+        if (arm.batch() && own != null && batched != null && Arrays.equals(org.julclang.state.testkit.RawArm.scriptHash(o), own)
+                && org.julclang.state.testkit.RawArm.holdsIntent(o, own)
+                && intent instanceof PlutusData.ConstrData id && !id.fields().isEmpty() && id.fields().get(0) instanceof PlutusData.BytesData of
+                && Arrays.equals(of.value(), batched)) {
             return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: an intent on the batch (M3)", arm.word(), null, 0);
         }
         return null;   // another input's datum is no state this arm decodes in a D12 class

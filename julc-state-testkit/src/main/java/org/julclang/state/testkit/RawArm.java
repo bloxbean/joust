@@ -28,27 +28,35 @@ import java.util.List;
  *   own address, -1 when none);</li>
  *   <li>{@code shared}, {@code into}: the description's policies (an owned call reading the instance's shared state; a
  *   move, its destination at the redeemer's field 0), for D12 class 2's M3 positions;</li>
- *   <li>{@code creation}: an owned or keyed creation ({@code ownedInit}, {@code keyedInit}), whose reference input holds
- *   the instance; {@code batch}: the batch arm ({@code x-joust.intents.batch}), whose inputs hold intents.</li>
+ *   <li>{@code creation}: an owned or keyed creation ({@code ownedInit}, {@code keyedInit}) that reads the instance
+ *   ({@code recipe.shared}), {@code instanceField} the redeemer's field naming that instance ({@code recipe.redeemerFields},
+ *   -1 when none: no position); {@code batch}: the batch arm ({@code x-joust.intents.batch}), whose inputs hold intents.</li>
  * </ul>
  * {@link #NONE}: an arm with no read, governor or registry (nothing classifies on it).
  */
 public record RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
                      boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
-                     boolean creation, boolean batch) {
+                     boolean creation, boolean batch, int instanceField) {
 
-    public static final RawArm NONE = new RawArm(null, List.of(), List.of(), null, false, false, false, null, -1, false, false, false, false);
+    public static final RawArm NONE = new RawArm(null, List.of(), List.of(), null, false, false, false, null, -1, false, false, false, false, -1);
+
+    /** An arm with no creation's instance field. */
+    public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
+                  boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
+                  boolean creation, boolean batch) {
+        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, shared, into, creation, batch, -1);
+    }
 
     /** An arm with no M3 policy (shared, into). */
     public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
                   boolean depositsOut, boolean receives, PlutusData ownRef, int continuing) {
-        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, false, false, false, false);
+        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, false, false, false, false, -1);
     }
 
     /** An arm with the M3 policies {@code shared} and {@code into}, neither a creation nor the batch. */
     public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
                   boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into) {
-        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, shared, into, false, false);
+        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, shared, into, false, false, -1);
     }
 
     public RawArm {
@@ -92,7 +100,7 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         if (call == null) {
             JsonNode b = x == null ? null : x.path("intents").path("batch");
             boolean batch = b != null && !b.isMissingNode() && purpose == 1 && b.path("index").asText().equals(String.valueOf(index));
-            return new RawArm(word, List.of(), List.of(), ov, false, false, false, ownRef, -1, false, false, false, batch);
+            return new RawArm(word, List.of(), List.of(), ov, false, false, false, ownRef, -1, false, false, false, batch, -1);
         }
         List<PlutusData> ins = ((ListData) info.fields().get(0)).items(), refs = ((ListData) info.fields().get(1)).items();
         // The own state: the own input's inline datum (a spend), for an authorizedBy naming a state field.
@@ -126,9 +134,17 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         }
         JsonNode ret = call.path("returns");
         JsonNode pol = call.path("policies");
+        // Review F48: a creation's instance position only when it reads the instance (recipe.shared), by the redeemer's field.
+        int instanceField = -1, k = 0;
+        for (JsonNode f : call.path("recipe").path("redeemerFields")) {
+            if (f.asText().equals("instance")) instanceField = k;
+            k++;
+        }
+        boolean creation = purpose == 0 && List.of("ownedInit", "keyedInit").contains(call.path("kind").asText())
+                && call.path("recipe").path("shared").asBoolean() && instanceField >= 0;
         return new RawArm(word, reads, governors, ov, ret.path("sends").asBoolean(), ret.path("deposits").asBoolean(),
                 pol.path("receives").asBoolean(), ownRef, continuing, pol.path("shared").asBoolean(), pol.path("into").asBoolean(),
-                purpose == 0 && List.of("ownedInit", "keyedInit").contains(call.path("kind").asText()), false);
+                creation, false, creation ? instanceField : -1);
     }
 
     /** The index of the field titled {@code name} in the record a schema ({@code {"$ref": ...}}) names, or -1. */
@@ -145,7 +161,7 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         return i >= 0 && d instanceof ConstrData c && i < c.fields().size() ? c.fields().get(i) : null;
     }
 
-    static PlutusData inline(ConstrData txOut) {
+    public static PlutusData inline(ConstrData txOut) {
         return txOut.fields().size() > 2 && txOut.fields().get(2) instanceof ConstrData d && d.constructorTag().intValueExact() == 2
                 && d.fields().size() == 1 ? d.fields().get(0) : null;
     }
