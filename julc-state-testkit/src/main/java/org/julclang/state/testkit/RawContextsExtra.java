@@ -308,6 +308,8 @@ public final class RawContextsExtra {
      * at another script, which the Aiken walk rightly passed over; #244 r14).
      */
     private static void malformedCopies(List<RawContexts.Variant> out, ConstrData info) {
+        // #265 C190: every copy is built from the context the edit is applied to (the list it edits, at apply time), never
+        // from the context the variants were listed on: applied to a translated context, it carries that context's data.
         int n = info.fields().size();
         // In front of the real inputs, a copy of each input's resolved output (which input comes first depends on the
         // out-refs: a copy of a holder is found by a walk, a copy of a wallet's is passed over, and only that walk meets
@@ -316,14 +318,16 @@ public final class RawContextsExtra {
             for (int i = 0; i < ins.items().size(); i++) {
                 if (!(ins.items().get(i) instanceof ConstrData in) || in.fields().size() != 2 || !(in.fields().get(1) instanceof ConstrData r)
                         || r.fields().size() != 4) continue;
+                int at = i;
                 String of = i == 0 ? "" : " (inputs " + i + "'s)";
-                var fronts = new java.util.LinkedHashMap<String, PlutusData>();
+                var fronts = new java.util.LinkedHashMap<String, java.util.function.UnaryOperator<ConstrData>>();
                 fronts.put("a resolved output short of its reference script" + of,
-                        new ConstrData(0, List.of(OTHER_REF, new ConstrData(r.tag(), r.fields().subList(0, 3)))));
-                fronts.put("a resolved output with payment credential tag 2" + of, new ConstrData(0, List.of(OTHER_REF, credentialTag2(r))));
-                fronts.put("a resolved output with datum Constr 3 [32 bytes]" + of, new ConstrData(0, List.of(OTHER_REF, datumTag3(r))));
-                fronts.put("a field more (its resolved output kept)" + of, new ConstrData(0, List.of(OTHER_REF, r, J_INT)));
-                fronts.forEach((what, x) -> add(out, "inputs", "a first input with " + what, c -> list(c, 0, xs -> prepend(xs, x))));
+                        x -> new ConstrData(0, List.of(OTHER_REF, new ConstrData(x.tag(), x.fields().subList(0, 3)))));
+                fronts.put("a resolved output with payment credential tag 2" + of, x -> new ConstrData(0, List.of(OTHER_REF, credentialTag2(x))));
+                fronts.put("a resolved output with datum Constr 3 [32 bytes]" + of, x -> new ConstrData(0, List.of(OTHER_REF, datumTag3(x))));
+                fronts.put("a field more (its resolved output kept)" + of, x -> new ConstrData(0, List.of(OTHER_REF, x, J_INT)));
+                fronts.forEach((what, make) -> add(out, "inputs", "a first input with " + what,
+                        c -> list(c, 0, xs -> prepend(xs, make.apply(resolvedAt(xs, at))))));
             }
         }
         for (int field : new int[]{0, 1}) {
@@ -334,16 +338,16 @@ public final class RawContextsExtra {
                         || o.fields().size() != 4) continue;
                 int at = i;
                 PlutusData ref = new ConstrData(0, List.of(new BytesData(filled(32, 0xEE)), new IntData(BigInteger.valueOf(900 + at))));
-                PlutusData tag2 = new ConstrData(0, List.of(ref, credentialTag2(o)));
-                PlutusData datum3 = new ConstrData(0, List.of(ref, datumTag3(o)));
+                java.util.function.Function<List<PlutusData>, PlutusData> tag2 = xs -> new ConstrData(0, List.of(ref, credentialTag2(resolvedAt(xs, at))));
+                java.util.function.Function<List<PlutusData>, PlutusData> datum3 = xs -> new ConstrData(0, List.of(ref, datumTag3(resolvedAt(xs, at))));
                 add(out, list, list + " " + at + " copied after it (another out-ref) with payment credential tag 2",
-                        c -> list(c, field, xs -> insert(xs, at + 1, tag2)));
+                        c -> list(c, field, xs -> insert(xs, at + 1, tag2.apply(xs))));
                 add(out, list, list + " " + at + " copied after it (another out-ref) with datum Constr 3 [32 bytes]",
-                        c -> list(c, field, xs -> insert(xs, at + 1, datum3)));
+                        c -> list(c, field, xs -> insert(xs, at + 1, datum3.apply(xs))));
                 add(out, list, list + " " + at + " copied before it (another out-ref) with payment credential tag 2",
-                        c -> list(c, field, xs -> insert(xs, at, tag2)));
+                        c -> list(c, field, xs -> insert(xs, at, tag2.apply(xs))));
                 add(out, list, list + " " + at + " copied before it (another out-ref) with datum Constr 3 [32 bytes]",
-                        c -> list(c, field, xs -> insert(xs, at, datum3)));
+                        c -> list(c, field, xs -> insert(xs, at, datum3.apply(xs))));
             }
         }
         if (n > 2 && info.fields().get(2) instanceof ListData outs) {
@@ -351,16 +355,23 @@ public final class RawContextsExtra {
                 if (!(outs.items().get(i) instanceof ConstrData o) || o.fields().size() != 4) continue;
                 int at = i;
                 add(out, "outputs", "outputs " + at + " copied after it with payment credential tag 2",
-                        c -> list(c, 2, xs -> insert(xs, at + 1, credentialTag2(o))));
+                        c -> list(c, 2, xs -> insert(xs, at + 1, credentialTag2((ConstrData) xs.get(at)))));
                 add(out, "outputs", "outputs " + at + " copied after it with datum Constr 3 [32 bytes]",
-                        c -> list(c, 2, xs -> insert(xs, at + 1, datumTag3(o))));
+                        c -> list(c, 2, xs -> insert(xs, at + 1, datumTag3((ConstrData) xs.get(at)))));
             }
             if (!outs.items().isEmpty() && outs.items().get(0) instanceof ConstrData h && h.fields().size() == 4) {
-                add(out, "outputs", "outputs 0 short of its reference script",
-                        c -> list(c, 2, xs -> set(xs, 0, new ConstrData(h.tag(), h.fields().subList(0, 3)))));
-                add(out, "outputs", "outputs 0 with a field more", c -> list(c, 2, xs -> set(xs, 0, extra(h))));
+                add(out, "outputs", "outputs 0 short of its reference script", c -> list(c, 2, xs -> {
+                    var x = (ConstrData) xs.get(0);
+                    return set(xs, 0, new ConstrData(x.tag(), x.fields().subList(0, 3)));
+                }));
+                add(out, "outputs", "outputs 0 with a field more", c -> list(c, 2, xs -> set(xs, 0, extra(xs.get(0)))));
             }
         }
+    }
+
+    /** The resolved output of the TxInInfo at {@code at} of {@code xs} (the list being edited). */
+    private static ConstrData resolvedAt(List<PlutusData> xs, int at) {
+        return (ConstrData) ((ConstrData) xs.get(at)).fields().get(1);
     }
 
     /** A TxOut whose address's payment credential is under constructor 2 (its hash kept). */

@@ -135,9 +135,9 @@ final class AikenRawContextGate {
         // and maps empty or not.
         String shape = skeleton(((PlutusData.ConstrData) ctx).fields().get(2));
         if (!DONE.add(System.identityHashCode(julc) + "/" + System.identityHashCode(aiken) + " " + Objects.hashCode(params) + " " + arm + " " + shape)) return;
-        int[] t = TALLY.computeIfAbsent(test, k -> new int[4]);
+        int[] t = TALLY.computeIfAbsent(test, k -> new int[6]);
         var problems = new ArrayList<String>();
-        int edits = 0, equal = 0, refuseMore = 0;
+        int edits = 0, equal = 0, refuseMore = 0, aikenAccepts = 0, unclassified = 0;   // #265 C191: both directions counted
         var variants = new ArrayList<>(RawContexts.variants(ctx));
         variants.addAll(RawContextsExtra.variants(ctx));   // the families #244's review r3 found unreached (C14, C15)
         for (RawContexts.Variant v : variants) {
@@ -153,11 +153,13 @@ final class AikenRawContextGate {
             if (j == a) {
                 equal++;
             } else if (a) {
+                aikenAccepts++;
                 problems.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (I2; JuLC: "
                         + (jr instanceof EvalResult.Failure f ? f.error() + ", traces " + f.traces() : jr) + ")");
             } else if (refuseMoreClass(v, ctx) != null) {
                 refuseMore++;
             } else {
+                unclassified++;
                 problems.add(what + ": the Aiken validator refuses what the JuLC validator accepts, outside D12's refuse-more"
                         + " classes (Aiken traces " + ar.traces() + ")");
             }
@@ -167,6 +169,8 @@ final class AikenRawContextGate {
             t[1] += edits;
             t[2] += equal;
             t[3] += refuseMore;
+            t[4] += aikenAccepts;
+            t[5] += unclassified;
         }
         if (!problems.isEmpty()) throw new AssertionError("ADR-0026 D10 rule 8 (raw contexts): " + problems.size() + " problems\n  "
                 + String.join("\n  ", problems));
@@ -255,7 +259,8 @@ final class AikenRawContextGate {
                 throw new AssertionError(name + ": no arm reached the raw-context gate (ADR-0026 D10 rule 8)");
             }
             System.out.println("[aiken raw] " + name.replaceAll(".*\\.", "") + ": " + t[1] + " edited contexts over " + t[0]
-                    + " arms; " + t[2] + " equal, " + t[3] + " refused by Aiken alone in a D12 refuse-more class, 0 accepted by it alone");
+                    + " arms; " + t[2] + " equal, " + t[3] + " refused by Aiken alone in a D12 refuse-more class, " + t[5]
+                    + " refused by it alone outside them, " + t[4] + " accepted by it alone");
         }
     }
 }
