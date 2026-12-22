@@ -321,10 +321,10 @@ class AikenLegRawI8Test {
         assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, m3(true, true)));
         assertNull(AikenLeg.i8Exception(edit(ctx, intent), ctx, m3(true, true), List.of(), List.of("Go: x")));
         // A creation's instance state is a mint's: a spend's reference instance without policies.shared is not classified.
-        assertNull(AikenLeg.refuseMoreClass(edit(ctx, shared), ctx, arm(false, true, false)));
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, shared), ctx, m3arm(false, true, false)));
     }
 
-    static RawArm arm(boolean creation, boolean batch, boolean shared) {
+    static RawArm m3arm(boolean creation, boolean batch, boolean shared) {
         return new RawArm(creation ? "mint2" : "spend3", List.of(), List.of(), null, false, false, false, null, -1, shared, false, creation, batch);
     }
 
@@ -349,19 +349,19 @@ class AikenLegRawI8Test {
         // holding an own 0x49 token. Exactly those.
         String ref = "reference inputs 0: resolved datum field replaced by its fields under constructor 1";
         PlutusData mint = creation(OWN);
-        assertEquals("2", AikenLeg.refuseMoreClass(edit(mint, ref), mint, arm(true, false, false)).klass());
-        assertNull(AikenLeg.refuseMoreClass(edit(mint, ref), mint, arm(false, false, false)), "not a creation");
-        assertNull(AikenLeg.refuseMoreClass(edit(mint, ref), mint, arm(false, false, true)), "shared is a spend's");
+        assertEquals("2", AikenLeg.refuseMoreClass(edit(mint, ref), mint, m3arm(true, false, false)).klass());
+        assertNull(AikenLeg.refuseMoreClass(edit(mint, ref), mint, m3arm(false, false, false)), "not a creation");
+        assertNull(AikenLeg.refuseMoreClass(edit(mint, ref), mint, m3arm(false, false, true)), "shared is a spend's");
         PlutusData elsewhere = creation(StateHarness.fill(28, 0x66));
-        assertNull(AikenLeg.refuseMoreClass(edit(elsewhere, ref), elsewhere, arm(true, false, false)), "not at the own address");
+        assertNull(AikenLeg.refuseMoreClass(edit(elsewhere, ref), elsewhere, m3arm(true, false, false)), "not at the own address");
 
         PlutusData ctx = objectCall(DEST);
         String intent = "inputs 2: resolved datum field replaced by its fields under constructor 1";
         String dest = "inputs 1: resolved datum field replaced by its fields under constructor 1";
-        assertEquals("2", AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, arm(false, true, false)).klass());
-        assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, arm(false, false, false)), "not the batch");
-        assertNull(AikenLeg.refuseMoreClass(edit(ctx, dest), ctx, arm(false, true, false)), "an instance is no intent");
-        assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, arm(true, false, false)), "a creation's inputs");
+        assertEquals("2", AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, m3arm(false, true, false)).klass());
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, m3arm(false, false, false)), "not the batch");
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, dest), ctx, m3arm(false, true, false)), "an instance is no intent");
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, m3arm(true, false, false)), "a creation's inputs");
     }
 
     @Test
