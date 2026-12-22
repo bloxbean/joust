@@ -61,6 +61,7 @@ class AikenOwnedEvaluationTest {
 
     /** D10: every generated conjunct of Bank's validator is killed by a vector here, but the listed DEAD/equivalent ones. */
     @AfterAll
+    @org.junit.jupiter.api.Timeout(value = AikenMutants.MUTATION_RUN_MINUTES, unit = java.util.concurrent.TimeUnit.MINUTES)
     static void noSurvivingMutant() throws Exception {
         var dead = java.util.Set.of("mint:Open: ok__3");
         var listed = new java.util.HashSet<>(dead);

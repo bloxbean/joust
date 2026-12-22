@@ -1216,7 +1216,41 @@ class AikenMutationTest {
         // transitions), through every module's imports and aliases (effects.ledger reaches value.from_ledger).
         var moduleTexts = supportModuleTexts();
         var reach = new LinkedHashMap<String, java.util.Set<String>>();
-        for (String c : contracts) reach.put(c, reachable(moduleTexts, validators.get(c) + "\n" + transitions.get(c)));
+        for (String c : contracts) {
+            // #245 r4 C121: each source file resolved on its own (one alias may name two modules in two files), unioned
+            // with the concatenation's (never fewer functions than before).
+            var r = reachable(moduleTexts, validators.get(c) + "\n" + transitions.get(c));
+            r.addAll(reachable(moduleTexts, validators.get(c)));
+            r.addAll(reachable(moduleTexts, transitions.get(c)));
+            reach.put(c, r);
+        }
+        // #253 (the m3b merge): m3b's AikenReach (#244 r12 C173: modules, aliases, values passed, spreads) as a cross-check
+        // only. What it reaches in a support module, m2d's reachability must too; anything it adds is added (a function
+        // counted as reached gains callers and loses a pin's exemption: never a mutant dropped).
+        var crossReach = AikenReach.of(PROJECT);
+        REACH_ADDED.clear();
+        REACH_UNRESOLVED.clear();
+        for (String c : contracts) {
+            java.util.Set<String> cross;
+            try {
+                cross = crossReach.from(List.of(validators.get(c), transitions.get(c)));
+            } catch (IllegalStateException e) {
+                // AikenReach refuses what it cannot resolve (a local named as a module: funds.deposits): no cross-check for
+                // this contract; m2d's reachability stands alone, as before the merge.
+                REACH_UNRESOLVED.add(c + ": " + e.getMessage());
+                continue;
+            }
+            for (String q : cross) {
+                if (!q.startsWith("joust/")) continue;
+                String local = q.substring("joust/".length());
+                if (local.contains("/") || !SUPPORT_MODULES.contains(local.substring(0, local.indexOf('.')))) continue;
+                if (reach.get(c).add(local)) REACH_ADDED.add(c + ": " + local);
+            }
+        }
+        System.out.println("[aiken mutants] AikenReach cross-check: " + (contracts.size() - REACH_UNRESOLVED.size()) + " of " + contracts.size()
+                + " contracts resolved" + (REACH_UNRESOLVED.isEmpty() ? "" : " (unresolved: " + REACH_UNRESOLVED + ")"));
+        System.out.println("[aiken mutants] AikenReach cross-check: " + REACH_ADDED.size() + " functions reached that m2d's reachability missed"
+                + (REACH_ADDED.isEmpty() ? "" : " (added): " + REACH_ADDED));
         REACHED.clear();
         reach.values().forEach(REACHED::addAll);
         for (String module : SUPPORT_MODULES) {
@@ -1251,6 +1285,9 @@ class AikenMutationTest {
                     var reachedBy = contracts.stream().filter(c -> reaching.stream().anyMatch(q -> validators.get(c).contains(q + "(")
                             || transitions.get(c).contains(q + "("))).toList();
                     if (!reachedBy.isEmpty()) M3_ONLY_REACHED.put(sm.id(), "called by " + reachedBy);
+                    // The m3b merge: AikenReach's verdict too (reached by either: no exemption).
+                    var crossBy = contracts.stream().filter(c -> reach.get(c).contains(module + "." + sm.fn())).toList();
+                    if (!crossBy.isEmpty()) M3_ONLY_REACHED.putIfAbsent(sm.id(), "reached by " + crossBy);
                     out.add(new Mutant(Kind.SUPPORT, sm.id(), file, sm.source(), List.copyOf(contracts), null));
                     continue;
                 }
@@ -1384,8 +1421,18 @@ class AikenMutationTest {
 
     /** A survivor that is a pinned M3-only mutant no M1 contract reaches. */
     static boolean pinnedM3Only(String id) {
-        return M3_ONLY.containsKey(id) && M3_ONLY_SEEN.contains(id) && !M3_ONLY_REACHED.containsKey(id);
+        return pinnedM3Only(id, M3_ONLY.keySet(), M3_ONLY_SEEN, M3_ONLY_REACHED.keySet());
     }
+
+    /** A survivor exempt as pinned: pinned, generated and reached by no M1 contract (m3b's AikenReachTest regression). */
+    static boolean pinnedM3Only(String id, java.util.Set<String> pinned, java.util.Set<String> seen, java.util.Set<String> reached) {
+        return pinned.contains(id) && seen.contains(id) && !reached.contains(id);
+    }
+
+    /** The m3b merge's cross-check: functions AikenReach reaches that m2d's reachability did not (added), {@code contract: module.fn}. */
+    static final java.util.Set<String> REACH_ADDED = new java.util.TreeSet<>();
+    /** The contracts AikenReach cannot resolve (it refuses), with why: no cross-check for them. */
+    static final java.util.Set<String> REACH_UNRESOLVED = new java.util.TreeSet<>();
 
     /** The support modules' texts ({@code lib/joust/<module>.ak}), by module name. */
     static Map<String, String> libModules(Path project) {
