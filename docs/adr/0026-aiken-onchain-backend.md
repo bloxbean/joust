@@ -1,6 +1,6 @@
 # ADR-0026: An optional Aiken on-chain backend for `.jsc` contracts
 
-**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r29, see the revision history).
+**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r30, see the revision history).
 **Date:** 2026-12-20
 **Requested by:** the maintainer (2026-12-20): "an adapter for Aiken, so instead of the JuLC validator, the Aiken
 validator will be generated", as an **optional** adapter, for `.jsc` contracts (option (b) of the discussion: `.jsc`
@@ -524,6 +524,17 @@ asserts the direction (Aiken refuses, JuLC accepts):
    state and the redeemer (D10's typed decode: an unused field of the wrong type, a trailing field); a Holding, shared
    or arriving object state, a move's destination, a migrate's prior state **(M3, provisional)**. *Reason:* as class 1 for states; for the redeemer, only a
    non-canonical builder reaches it and the canonical form is always available.
+   *(r30, from rule 8 over M3 on #253)* Two more positions, each matched exactly and tested in both directions
+   (AikenLegRawI8Test):
+   - **a creation's instance state:** on an `ownedInit`/`keyedInit` mint arm, the reference input at the own script
+     address that holds the own 32-byte instance token. Its datum is deep-checked when it is written: init writes it
+     with `equalsData(inlineDatum, initial) && datumFits`, every instance spend re-checks its continuing output
+     (`continues`/`continuesValue`), and the token leaves only by burning.
+   - **an intent on the batch:** on the batch arm, an input at the own address that holds an own 29-byte `0x49` intent
+     token. createIntent requires the output's inline datum to equal the MINT redeemer's intent, with `datumFits`.
+     JuLC's strict boundary check refuses a malformed redeemer (pinned by
+     `PoolTest#createIntent_aMalformedIntent_isRefusedAtTheBoundary`, six shapes). Intents never continue: the batch
+     and CancelIntent burn them.
 3. **A deposit claim with a malformed `by`.** *Reason:* the OutputVerifier's own `spends(tx, d.by())` refuses the
    transaction anyway.
 4. **Malformed ledger-built purpose values** **(M3, provisional)**, at exactly these positions *(r12, #244 V105)*:
@@ -927,3 +938,6 @@ original, check by check, in the PR that ports it.
 - **r29** (2026-12-22; Fable's final pass on #244): the seven M3 provisional D12 entries are confirmed, none
   withdrawn; the governance-type check is recorded; the unpinned class-4 index sub-position is noted (#263), along with
   the fallback branches that do not decode it.
+- **r30** (2026-12-22; rule 8 over M3 on #253): D12 class 2 gains two exact positions, a creation's instance state
+  and an intent on the batch, with the write-side checks that justify each. Rule 8 over M3 then gives 54,312 edits,
+  0 accepted by Aiken alone, and 131 refused only by Aiken, all classified.
