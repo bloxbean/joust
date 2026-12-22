@@ -5,11 +5,11 @@
   "scriptHashes" : {
     "default" : {
       "Branches" : "3af8fcf5057338539b1fcd767493b3c876b7a184d12011a380d9708b",
-      "Coins" : "44ded3498020bba4e73585be344bf476c6a1348ce755d0d68dd2fa6c",
+      "Coins" : "d561e60c5a8abaec60b9184adbc3f2139fc5af33ca4635becb613af7",
       "Council" : "01c60de4c44bedf999781a21907829e9300aea843280ba6afb74cb9e",
       "Counter2" : "9b0a085695ea8c98cd6f2c986d856e0d6a424b8dbc9f3efa924973cc",
       "Crowdfund" : "df80cbd32c941487b8b14ffd044d133190205252097d275e62d69002",
-      "Dex" : "b585065f4936d83ebbabc87ca8d6f863ec7243ea2918974f29cd4e9c",
+      "Dex" : "5e9a4ec6460e2245042365eb5207a5e28ddd89575ba2efd482f0f06d",
       "Escrow" : "36cd1bba8ab66ec35a080795766f945dbf591eb115b2274d2a914b1c",
       "Guards" : "70667ada8a3b65cf6584da2207df6cc9e795d66ab7823aa95b3a4a33",
       "Inbox" : "0c50f9da75917eb61723a387c83619790135cf74623cfe032f7c5979",
@@ -31,11 +31,11 @@
     },
     "traced" : {
       "Branches" : "a9d8fabe9cc26766463f262d53c9cef774d1afa715bc6abd61bbd457",
-      "Coins" : "85e0d3fe32747410e771c2f1a95afaca8b8abdc7709a126aca1da74d",
+      "Coins" : "a909c3c581bd7af8c58133eebe208446794669182f95b0e8e4e53602",
       "Council" : "4c7d560851c0b3ac90399ec91040ec50831d82e4107448cde139228a",
       "Counter2" : "49ee5d35d927096253ecfdb88963ef5af0f0adf52d2e27908a95fffb",
       "Crowdfund" : "4a818e0acc14fe1f1498aec159e707005c7abafaeef7ac441c091266",
-      "Dex" : "bb84b57386a3f1e45509bdab72e6b242bde48391dc4810d2611b343b",
+      "Dex" : "1d1652307d2e4003f9d7da50543e10a4dd63b2e90ae7f5a14fa87ee7",
       "Escrow" : "718d2ba3ba1f90280058e329df33b708b5423f82d3ffe9ae4a00604b",
       "Guards" : "1b3a5454db1360a6cbdc010de0660244c642bce543a7974196ec2e5d",
       "Inbox" : "bff0e99b33a2ca8f72a24a9068df05a771456413833d726aae46fac2",
