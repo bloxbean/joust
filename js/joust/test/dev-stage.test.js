@@ -7,49 +7,9 @@ import { join } from 'node:path';
 import { dev } from '../src/dev.js';
 import { stageDevelopment } from '../src/dev-stage.js';
 import { artifactWriter } from '../src/artifacts.js';
-import { generate } from '@julclang/state-client/codegen';
 import { unappliedHash } from '../src/pairing.js';
 import { outputKey } from '../src/snapshot.js';
-
-// Scripts as contracts.json holds them (the CBOR byte string of a program's CBOR).
-const scriptOf = (inner) => (0x40 + inner.length / 2).toString(16) + inner;
-const AA = scriptOf('01020304'), BB = scriptOf('05060708');
-
-// A real description (the market example's) under another title: the snapshot regenerates each client from it (#254 C158).
-const MARKET = JSON.parse(readFileSync(new URL('../../state-client/test/fixtures/market.description.json', import.meta.url), 'utf8'));
-function described(title, onchain) {
-  const d = structuredClone(MARKET);
-  d.preamble.title = title;
-  d['x-joust'].contract = title.split('.').pop();
-  d['x-joust'].package = title.slice(0, title.lastIndexOf('.'));
-  if (onchain) d['x-joust'].onchain = onchain;
-  return JSON.stringify(d);
-}
-
-/**
- * Writes a build into {@code dir} as build.js does: each contract's flat artifacts (its description, script and client,
- * or {@code flat}'s replacements), the bundle, the validator list and the lock (its outputs and contracts).
- */
-function writeBuild(dir, contracts, validators = [], flat = {}) {
-  const files = artifactWriter(dir, assert.fail);
-  for (const c of contracts) {
-    const d = JSON.parse(c.description);
-    const name = d['x-joust'].contract;
-    const { js, dts } = generate(d);
-    files.write(name + '.plutus', flat.script ?? c.script);
-    files.write(name + '.json', flat.description ?? c.description);
-    files.write(name + '.js', js);
-    files.write(name + '.d.ts', dts);
-  }
-  for (const v of validators) files.write(v.name + '.plutus', v.script);
-  writeFileSync(join(dir, 'contracts.json'), JSON.stringify(contracts));
-  writeFileSync(join(dir, 'validators.json'), JSON.stringify(validators));
-  writeFileSync(join(dir, 'joust.lock.json'), JSON.stringify({ outputs: files.finish(), contracts: Object.fromEntries(contracts.map((c) =>
-    [JSON.parse(c.description).preamble.title, { scriptHash: JSON.parse(c.description)['x-joust'].params ? '' : unappliedHash(c.script),
-      ...(c.built?.onchain ? { onchain: c.built.onchain } : {}) }])),
-    ...(validators.length ? { validators: Object.fromEntries(validators.map((v) => [`${v.package}.${v.name}`,
-      { purpose: v.purpose, scriptHash: v.scriptHash }])) } : {}) }));
-}
+import { AA, BB, described, writeBuild } from './dev-build.js';
 
 test('failed deploy, runtime creation or publication leaves the last good generation serving', async t => {
   const root = mkdtempSync(join(tmpdir(), 'joust-stage-'));
@@ -212,47 +172,6 @@ test('dev serves the same scripts, deployment and clock to Vite and prepare acro
   const stale = await get('network.json?bundle&generation=1');
   assert.equal(stale.status, 409);
   assert.match(await stale.text(), /the build changed while the page loaded \(generation 1, now 2\): reload the page/);
-});
-
-test('#254 C168: joust dev refuses a project Vite config without the JOUST plugin; with it, Vite serves the page', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'joust-vitecfg-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const net = { chain: 'http://chain.invalid', networkId: 0, clock: { zeroSlot: 0, zeroTimeMs: 1000, slotLengthMs: 1000 } };
-  const config = { contracts: 'contracts', out: 'build/joust', network: 'devkit', networks: { devkit: net } };
-  writeFileSync(join(root, 'joust.config.json'), JSON.stringify(config));
-  mkdirSync(join(root, config.contracts));
-  mkdirSync(join(root, config.out), { recursive: true });
-  mkdirSync(join(root, 'page'));
-  writeFileSync(join(root, 'page', 'index.html'), '<p>page</p>');
-  const JS = new URL('../../', import.meta.url).pathname;
-  mkdirSync(join(root, 'node_modules', '@julclang'), { recursive: true });
-  symlinkSync(join(JS, 'node_modules', 'vite'), join(root, 'node_modules', 'vite'), 'dir');
-  symlinkSync(join(JS, 'joust'), join(root, 'node_modules', '@julclang', 'joust'), 'dir');
-  t.mock.method(globalThis, 'fetch', async () => new Response('{}'));
-  const fakes = {
-    getEngineFiles: () => ({ script: {}, wasm: {} }),
-    wallet: {},
-    compile: ({ out }) => {
-      writeBuild(join(root, out), [{ description: described('app.Counter'), script: AA }]);
-      return { ok: true };
-    },
-    runtime: ({ deployments, contracts }) => {
-      const policy = unappliedHash(contracts[0].script);
-      if (!deployments) return { ensureDeployment: () => ({ policy, address: policy, referenceScripts: [policy] }) };
-      return { service: { prepare: () => ({}) } };
-    },
-  };
-  writeFileSync(join(root, 'vite.config.js'), 'export default {};\n');
-  await assert.rejects(dev({ root, config, log: () => {}, port: 0 }, fakes),
-    /vite\.config\.js does not use the JOUST Vite plugin: add joust\(\) from '@julclang\/joust\/vite' to its plugins/);
-  assert.equal([...(globalThis[Symbol.for('@julclang/joust.dev-snapshots')]?.keys() ?? [])].some((k) => k.endsWith(join('joust-vitecfg-' + root.split('joust-vitecfg-')[1], config.out))), false,
-    'nothing left registered');
-  writeFileSync(join(root, 'vite.config.js'), "import { joust } from '@julclang/joust/vite';\n"
-    + `export default { plugins: [joust({ root: ${JSON.stringify(root)} })] };\n`);
-  const logs = [];
-  const server = await dev({ root, config, log: (l) => logs.push(l), port: 0 }, fakes);
-  t.after(() => server.close());
-  assert.ok(logs.includes('serving the page with Vite'), logs.join('\n'));
 });
 
 test('a save during the initial compile queues another build', async t => {

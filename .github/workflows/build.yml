@@ -390,7 +390,9 @@ jobs:
           ln -sfn ../../state-client js/node_modules/@julclang/state-client
           ln -sfn ../../joust-runtime js/node_modules/@julclang/joust-runtime
           node --test js/mutation/timing.test.mjs
-          (cd js/joust && ../../scripts/node-test.sh joust-cli test/cli.test.js test/dev-stage.test.js test/upgrade.test.js test/deploy.test.js test/transitions.test.js test/coverage.test.js test/costs.test.js)
+          # A test that hangs, or leaves a server open, fails its file after five minutes with its name, not the job at 90
+          # (#254: a dev server left open kept dev-stage.test.js running). The whole list takes seconds.
+          (cd js/joust && ../../scripts/node-test.sh joust-cli --test-timeout=300000 test/cli.test.js test/dev-stage.test.js test/upgrade.test.js test/deploy.test.js test/transitions.test.js test/coverage.test.js test/costs.test.js)
           # Unlinked again: npm installing into js/node_modules below would reify through the links and prune the
           # client's own node_modules, which the dApp page's build needs.
           rm -r js/node_modules/@julclang
@@ -700,10 +702,11 @@ jobs:
           ./gradlew :julc-state-host:nodeHostConformance
           # #130 r1 (design D3): migrate was removed with .jsc v1 (#111); M5d's fmt and write-regular run here.
           # #254 C153: the npm build's Aiken step (aiken, pairing) and its end-to-end build (aiken-build: the Aiken engine
-          # packed above and the compiler installed above, required: a missing one fails, never skips).
+          # packed above and the compiler installed above, required: a missing one fails, never skips). dev-vite: joust dev
+          # with the project's Vite (#254 C168), which only setup-js installs.
           (cd js/joust && JOUST_AIKEN_REQUIRED=true ../../scripts/node-test.sh joust --test-concurrency=1 test/abi.test.js test/cold-engine.test.js test/coverage-cli.test.js test/explore.test.js test/scenario-cli.test.js \
             test/fmt.test.js test/libraries.test.js test/offline-ledger.test.js test/record-transitions.test.js test/sources.test.js test/visualize.test.js test/worker-limits.test.js \
-            test/write-regular.test.js test/aiken.test.js test/aiken-build.test.js test/pairing.test.js)
+            test/write-regular.test.js test/aiken.test.js test/aiken-build.test.js test/pairing.test.js test/dev-vite.test.js)
           (cd js/joust-runtime && ../../scripts/node-test.sh joust-runtime --test-concurrency=1 test/compat.test.js \
             test/exnref.test.js test/keyed-window.test.js test/manifest.test.js test/messages.test.js \
             test/mirror.test.js test/mpf.test.js test/reference-scripts.test.js)
