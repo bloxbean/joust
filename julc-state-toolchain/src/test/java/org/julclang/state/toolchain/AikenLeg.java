@@ -469,6 +469,12 @@ final class AikenLeg {
             }
             return null;   // a reference input no read or shared state of this arm resolves to
         }
+        // #253 (M3, D12 class 2: a migrate's prior state): the adopted instance's input, the one the redeemer's seed names, at
+        // the script address of the instance the migrate's read names, holding its token (RawArm.migrated). The prior
+        // state is written by the previous version's JOUST validator, whose outputs are deep-checked.
+        if (arm.migrated() != null && ((PlutusData.ConstrData) ins.get(at)).fields().get(0).equals(arm.migrated())) {
+            return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: a migrate's prior state (M3)", arm.word(), null, 0);
+        }
         if (!spend) return null;
         var in = (PlutusData.ConstrData) ins.get(at);
         // The own input's datum: the own state's typed decode (class 2).

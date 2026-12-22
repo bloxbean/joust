@@ -384,6 +384,22 @@ class AikenLegRawI8Test {
                 m3arm(false, true, false)));
     }
 
+    @Test
+    void m3Position_aMigratesPriorState_onlyTheAdoptedInput() {
+        // #253 (D12 class 2, a migrate's prior state): the input RawArm.migrated names; another input's datum, or an arm
+        // with no adopted input (a seed at another script, RawArmTest), is no position.
+        PlutusData mint = creation(OWN);
+        var seed = ((PlutusData.ConstrData) ((PlutusData.ListData) ((PlutusData.ConstrData) ((PlutusData.ConstrData) mint).fields().get(0)).fields().get(0))
+                .items().get(0)).fields().get(0);
+        RawArm adopt = new RawArm("mint2", List.of(), List.of(), null, false, false, false, null, -1, false, false, false, false, -1, seed);
+        String in0 = "inputs 0: resolved datum field replaced by its fields under constructor 1";
+        assertEquals("D12 class 2: a migrate's prior state (M3)", AikenLeg.refuseMoreClass(edit(mint, in0), mint, adopt).description());
+        RawArm elsewhere = new RawArm("mint2", List.of(), List.of(), null, false, false, false, null, -1, false, false, false, false, -1,
+                PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(32, 0x09)), PlutusData.integer(0)));
+        assertNull(AikenLeg.refuseMoreClass(edit(mint, in0), mint, elsewhere), "another input's datum");
+        assertNull(AikenLeg.refuseMoreClass(edit(mint, in0), mint, m3arm(false, false, false)), "no adopted input");
+    }
+
     /** A batch: the instance ID spent (input 0), an intent of ID (input 1), an own intent of another instance (input 2). */
     static PlutusData batch() {
         var own = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);

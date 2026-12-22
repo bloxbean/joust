@@ -30,15 +30,25 @@ import java.util.List;
  *   move, its destination at the redeemer's field 0), for D12 class 2's M3 positions;</li>
  *   <li>{@code creation}: an owned or keyed creation ({@code ownedInit}, {@code keyedInit}) that reads the instance
  *   ({@code recipe.shared}), {@code instanceField} the redeemer's field naming that instance ({@code recipe.redeemerFields},
- *   -1 when none: no position); {@code batch}: the batch arm ({@code x-joust.intents.batch}), whose inputs hold intents.</li>
+ *   -1 when none: no position); {@code batch}: the batch arm ({@code x-joust.intents.batch}), whose inputs hold intents;</li>
+ *   <li>{@code migrated}: a migrate's prior instance (kind {@code migrate}): the out-ref of the input at the script address
+ *   of the instance its read names ({@code recipe.reads[0].params}), holding that instance's token, when the redeemer's
+ *   {@code seed} field is that out-ref; null otherwise.</li>
  * </ul>
  * {@link #NONE}: an arm with no read, governor or registry (nothing classifies on it).
  */
 public record RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
                      boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
-                     boolean creation, boolean batch, int instanceField) {
+                     boolean creation, boolean batch, int instanceField, PlutusData migrated) {
 
-    public static final RawArm NONE = new RawArm(null, List.of(), List.of(), null, false, false, false, null, -1, false, false, false, false, -1);
+    public static final RawArm NONE = new RawArm(null, List.of(), List.of(), null, false, false, false, null, -1, false, false, false, false, -1, null);
+
+    /** An arm that adopts no prior instance. */
+    public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
+                  boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
+                  boolean creation, boolean batch, int instanceField) {
+        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, shared, into, creation, batch, instanceField, null);
+    }
 
     /** An arm with no creation's instance field. */
     public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
@@ -144,7 +154,7 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
                 && call.path("recipe").path("shared").asBoolean() && instanceField >= 0;
         return new RawArm(word, reads, governors, ov, ret.path("sends").asBoolean(), ret.path("deposits").asBoolean(),
                 pol.path("receives").asBoolean(), ownRef, continuing, pol.path("shared").asBoolean(), pol.path("into").asBoolean(),
-                creation, false, creation ? instanceField : -1);
+                creation, false, creation ? instanceField : -1, migrated(description, x, call, params, ins, sc.fields().get(1)));
     }
 
     /** The index of the field titled {@code name} in the record a schema ({@code {"$ref": ...}}) names, or -1. */
@@ -199,6 +209,20 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
             }
         }
         return null;
+    }
+
+    /** #253 (D12 class 2, a migrate's prior state): the adopted instance's input, named by the redeemer's seed; or null. */
+    static PlutusData migrated(JsonNode description, JsonNode x, JsonNode call, PlutusData params, List<PlutusData> ins, PlutusData redeemer) {
+        if (!call.path("kind").asText().equals("migrate") || call.path("recipe").path("reads").size() != 1) return null;
+        PlutusData inst = field(params, fieldIndex(description, x.path("params"), call.path("recipe").path("reads").get(0).path("params").asText()));
+        PlutusData prior = inst == null ? null : readInput(ins, inst);
+        int seed = -1, k = 0;
+        for (JsonNode f : call.path("recipe").path("redeemerFields")) {
+            if (f.asText().equals("seed")) seed = k;
+            k++;
+        }
+        if (prior == null || seed < 0 || !(redeemer instanceof ConstrData r) || r.fields().size() <= seed) return null;
+        return prior.equals(r.fields().get(seed)) ? prior : null;
     }
 
     /** The out-ref of the reference input at the instance's script address holding its token ({@code Constr 0 [policy, id]}). */
