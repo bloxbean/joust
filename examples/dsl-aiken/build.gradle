@@ -269,5 +269,7 @@ tasks.named('test', Test) {
     systemProperty 'joust.aiken.mutants', (findProperty('aikenMutants') ?: 'true').toString()
     // Debugging only: a regex over mutant ids; a filtered run always fails (it is never a mutation run's evidence).
     if (findProperty('aikenMutantFilter')) systemProperty 'joust.aiken.mutantFilter', findProperty('aikenMutantFilter').toString()
+    // Debugging only (-PaikenInventory=<file>): writes the mutant inventory (kind, id, file, contracts) and runs none.
+    if (findProperty('aikenInventory')) systemProperty 'joust.aiken.inventory', findProperty('aikenInventory').toString()
     testLogging { showStandardStreams = true }
 }

@@ -307,6 +307,20 @@ class AikenMutationTest {
         all.addAll(legContracts);
         var mutants = enumerate(all);
         var singles = mutants.stream().map(Mutant::id).toList();
+        // Debugging only (-PaikenInventory=<file>): the inventory, one mutant a line (kind, id, file, the contracts it runs on,
+        // sorted), and no run: a merge's before and after compare by it (#253: the m3b merge is lossless).
+        String inventory = System.getProperty("joust.aiken.inventory");
+        if (inventory != null) {
+            var lines = new ArrayList<String>();
+            for (var m : java.util.stream.Stream.concat(mutants.stream(), groups(mutants).stream()).toList()) lines.add(m.kind() + "\t" + m.id() + "\t" + m.file() + "\t" + new java.util.TreeSet<>(m.contracts()));
+            lines.add("#unreached\t" + new java.util.TreeSet<>(UNREACHED));
+            lines.add("#m3only-reached\t" + new java.util.TreeSet<>(M3_ONLY_REACHED.keySet()));
+            int n = lines.size() - 2;
+            java.util.Collections.sort(lines);
+            Files.write(Path.of(inventory), lines);
+            System.out.println("[aiken mutants] inventory: " + n + " mutants written to " + inventory + "; none run");
+            return;
+        }
         // #245 r2 C92: an unreached adapter check has a disposition; value.from_ledger's valid is reached (via effects.ledger).
         assertEquals(List.of(), UNREACHED.stream().filter(id -> !UNREACHED_WHY.containsKey(id.substring(0, id.indexOf(':')))).toList(),
                 "adapter checks unreached without a disposition (UNREACHED_WHY)");
