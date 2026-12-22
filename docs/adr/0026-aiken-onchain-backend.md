@@ -1,6 +1,6 @@
 # ADR-0026: An optional Aiken on-chain backend for `.jsc` contracts
 
-**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r30, see the revision history).
+**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r31, see the revision history).
 **Date:** 2026-12-20
 **Requested by:** the maintainer (2026-12-20): "an adapter for Aiken, so instead of the JuLC validator, the Aiken
 validator will be generated", as an **optional** adapter, for `.jsc` contracts (option (b) of the discussion: `.jsc`
@@ -474,8 +474,9 @@ Provisional entries are outside the sentences "pinned by raw-data probes" and "p
 direction" until the M3 review confirms them (r5).
 *(r29)* The M3 review has confirmed all seven entries marked **(M3, provisional)**, none withdrawn (Fable's final pass on
 #244 at a8df6202). The mark is kept below for history and now reads as confirmed. One class-4 sub-position, the script
-info's index (Publishing/Proposing field 0) when it is not an Int, still needs a test pin (#263). Only the handlers
-Aiken builds decode that index; the fallback branches do not read it, so they accept where JuLC accepts.
+info's index (Publishing/Proposing field 0) when it is not an Int, still needs a test pin (#263). Only Aiken's typed
+`publish` and `propose` handlers decode that index. Governed arms, and `propose` when all four purposes are handled,
+run in the `else` fallback, which never binds it, so they accept where JuLC accepts *(r31, F53)*.
 
 **Equal on any data: how the Aiken validator reads.** I2 forbids the Aiken validator to accept what JuLC refuses, on
 any data, not only on contexts the ledger produces. The reviews found that the Aiken stdlib's reading habits break
@@ -526,20 +527,30 @@ asserts the direction (Aiken refuses, JuLC accepts):
    non-canonical builder reaches it and the canonical form is always available.
    *(r30, from rule 8 over M3 on #253)* Two more positions, each matched exactly and tested in both directions
    (AikenLegRawI8Test):
-   - **a creation's instance state:** on an `ownedInit`/`keyedInit` mint arm, the reference input at the own script
-     address that holds the own 32-byte instance token. Its datum is deep-checked when it is written: init writes it
-     with `equalsData(inlineDatum, initial) && datumFits`, every instance spend re-checks its continuing output
-     (`continues`/`continuesValue`), and the token leaves only by burning.
+   - **a creation's instance state:** on an `ownedInit`/`keyedInit` mint arm whose method reads the instance
+     (`policies.shared`), the reference input at the own script address that holds the 32-byte instance token of the
+     instance the redeemer names *(r31, F48)*. *Reason (r31, F50):* a datum under that token is always a value the
+     validator itself wrote. Init writes the init method's result; Adopt writes the adopted result; every continuing
+     spend writes the method's result (`continues`/`continuesValue`, the batch); every ending spend burns the token.
+     Each written value is well-formed by induction: the method runs over checked inputs and a boundary-checked
+     redeemer. (`datumFits` is only a size bound and is not part of this argument.) The argument depends on
+     ContractReader refusing `@Migrate` together with owned objects or keyed types, since Adopt checks a prior datum
+     only by tag and field count. Under an Aiken deployment, every writer decodes with types, so the same holds there.
    - **an intent on the batch:** on the batch arm, an input at the own address that holds an own 29-byte `0x49` intent
-     token. createIntent requires the output's inline datum to equal the MINT redeemer's intent, with `datumFits`.
+     token and whose `instance` (field 0) is the instance being batched *(r31, F49)*; for other intents both validators
+     read field 0 only. createIntent is the only writer: it requires the output's inline datum to equal the MINT
+     redeemer's intent.
      JuLC's strict boundary check refuses a malformed redeemer (pinned by
      `PoolTest#createIntent_aMalformedIntent_isRefusedAtTheBoundary`, six shapes). Intents never continue: the batch
-     and CancelIntent burn them.
+     and CancelIntent burn them. *Condition (r31, F51):* the strict check does not look inside opaque Data, so the
+     argument holds while `Intent` has no Data-typed field and `@Batched` is refused with assets, as both are today. A
+     change to either reopens this position.
 3. **A deposit claim with a malformed `by`.** *Reason:* the OutputVerifier's own `spends(tx, d.by())` refuses the
    transaction anyway.
 4. **Malformed ledger-built purpose values** **(M3, provisional)**, at exactly these positions *(r12, #244 V105)*:
    the script info's argument (Publishing field 1, the certificate; Voting field 0, the voter; Proposing field 1, the
-   proposal procedure); the script info's index (Publishing/Proposing field 0) when it is not an Int; and this
+   proposal procedure); the script info's index (Publishing/Proposing field 0) when it is not an Int, on Aiken's typed `publish`/`propose`
+   handlers only *(r31, F53)*; and this
    voter's entry in the votes map (each action id and each of its votes; *(r15, V111)* a later vote with an extra
    field is refused too; other voters' entries are read by neither).
    Examples: certificate shapes (an extra field, an Int deposit, an Int delegatee), a voter credential with an extra
@@ -941,3 +952,8 @@ original, check by check, in the PR that ports it.
 - **r30** (2026-12-22; rule 8 over M3 on #253): D12 class 2 gains two exact positions, a creation's instance state
   and an intent on the batch, with the write-side checks that justify each. Rule 8 over M3 then gives 54,312 edits,
   0 accepted by Aiken alone, and 131 refused only by Aiken, all classified.
+- **r31** (2026-12-22; Fable's review of r29–r30, F48–F53): F48 narrows the creation position to arms that read the
+  instance, and to the instance the redeemer names; F49 narrows the intent position to intents of the batched instance;
+  F50 gives the creation reason as an induction over the writers, Adopt included, with the migrate exclusion as a
+  dependency; F51 states the intent position's condition; F53 names the handlers that decode the script-info index;
+  F52, the evidence, is pushed with #245 r4 and #253's next round.
