@@ -149,6 +149,57 @@ class AikenReaderAllowListTest {
         allow("lib/joust/value.ak|wire_policies|[]:if ( first || builtin.less_than_bytearray(prev, p) ) && ts != [] {", "ValueAdapter.java:40"
                 + " (on-chain) wirePolicies: (first || lessThanByteString(prev, p)) && !nullList(ts), the same test in the same order;"
                 + " a policy's token list is non-empty and is folded by wire_tokens in the same branch (consumed)");
+        // M3's support modules (#253, after the m3b merge): each reader against its JuLC twin; none decodes less.
+        // intents.ak
+        allow("lib/joust/intents.ak|in_batch|aiken/collection/list.foldl", VG + "840 inBatch: for (var in : tx.inputs()) reads every"
+                + " input's resolved(), the ones after the match too (forced here by choose_data), as the fold");
+        allow("lib/joust/intents.ak|intent_token_of|aiken/collection/list.foldl", VG + "732 intentTokenOf: every entry of"
+                + " ValuesLib.flattenTyped read, its policy decoded, its name only under the policy (&&), the last kept; the inner fold"
+                + " is flattenPolicy's loop (ValuesLib.java:286)");
+        allow("lib/joust/intents.ak|intent_token_of|aiken/collection/list.map", "ValuesLib.java:286 (julc-stdlib) flattenPolicy:"
+                + " Builtins.unMapData of every policy's token map, before the loop reads an entry, as the map");
+        allow("lib/joust/intents.ak|paid_to|aiken/collection/list.foldl", VG + "861 paidTo: for (var o : outputs) reads every output,"
+                + " the datum only at an output to `to` (&&), by its constructor");
+        allow("lib/joust/intents.ak|redeemer_of|aiken/collection/pairs.get_first", VG + "844 inBatch's tx.redeemers().get(Spending("
+                + "in.outRef())): JuLC's map get stops at the first matching key, as get_first does; no redeemer fails on both");
+        allow("lib/joust/intents.ak|refund_out|cardano/assets.from_lovelace", FIXTURE + "a refund output for the paid_to tests");
+        // keyed.ak
+        allow("lib/joust/keyed.ak|mint_redeemer|aiken/collection/pairs.get_first", VG + "2777 onLink's (and 3035 removedBy's)"
+                + " tx.redeemers().get(Minting(policy)): the first matching key, as get_first; no mint redeemer fails on both");
+        allow("lib/joust/keyed.ak|neighbour|aiken/collection/pairs.get_first", VG + "2872 neighbour's tx.redeemers().get(Spending(ref)):"
+                + " the first matching key, as get_first");
+        allow("lib/joust/keyed.ak|no_output_with|aiken/collection/list.foldl", VG + "3049 noOutputWith: for (var o : outputs) reads"
+                + " every output's quantity, never stopping at the first holder");
+        allow("lib/joust/keyed.ak|ones_minted|aiken/collection/list.foldl", VG + "3062 onesMinted's while loop: every token entry"
+                + " counted, each quantity decoded until the first that is not 1 (ok && ...), no name decoded");
+        allow("lib/joust/keyed.ak|only_burns|aiken/collection/list.foldl", VG + "2399 onlyBurns' while loop: every token's quantity"
+                + " decoded, its name only for a burn of one (q != -1 || isKeyToken(n))");
+        // objects.ak
+        allow("lib/joust/objects.ak|admitted_by|aiken/collection/list.foldl", VG + "1292 admittedBy_<T>: for (var in : tx.inputs())"
+                + " reads every input's resolved() (forced here by choose_data), the redeemer only of a state input of `into` before"
+                + " the match");
+        allow("lib/joust/objects.ak|admitted_by|aiken/collection/list.has", "not transaction data: tags is the generated list of the"
+                + " @Admits constructors for the owned type (a constant; JuLC's tag == a || tag == b)");
+        allow("lib/joust/objects.ak|arrives_here|aiken/collection/list.foldl", VG + "1309 arrivesHere_<T>: for (var in : tx.inputs())"
+                + " reads every input's resolved() (forced here by choose_data), the redeemer only of a state input holding the"
+                + " object before the match");
+        allow("lib/joust/objects.ak|arrives_here|aiken/collection/list.has", "not transaction data: tags is the generated list of the"
+                + " move constructors for the owned type (a constant; JuLC's tag == a || tag == b)");
+        allow("lib/joust/objects.ak|first_holding|aiken/collection/list.foldl", VG + "2313 sharedState: for (var ref :"
+                + " tx.referenceInputs()) reads every reference input's resolved() (forced here by choose_data), the first holder kept");
+        allow("lib/joust/objects.ak|spent_with|aiken/collection/pairs.get_first", VG + "1295 admittedBy's (and 1312 arrivesHere's)"
+                + " tx.redeemers().get(Spending(in.outRef())): the first matching key, as get_first; no redeemer fails on both");
+        allow("lib/joust/objects.ak|with_refs|cardano/assets.from_lovelace", FIXTURE + "the output of a Transaction for the"
+                + " shared-state tests");
+        allow("lib/joust/objects.ak|with_refs|cardano/transaction.placeholder", FIXTURE + "a Transaction with reference inputs for"
+                + " the shared-state tests");
+        // purposes.ak
+        allow("lib/joust/purposes.ak|field_count|aiken/collection/list.length", VG + "1012 fieldCount's while loop: every field"
+                + " counted, none decoded");
+        allow("lib/joust/purposes.ak|seed_of_previous|aiken/collection/list.foldl", VG + "999 seedOfPrevious: for (var in : inputs)"
+                + " compares every out-ref, the output read only at `seed`, the last there kept");
+        allow("lib/joust/purposes.ak|spent_output|aiken/collection/list.foldl", VG + "982 spentOutput: for (var in : inputs) compares"
+                + " every out-ref, the last at `ref` kept, after the first input's resolved() (inputs.head().resolved())");
         // Private test fixtures (#234 final pass D54: the scan reads every declaration but the tests): not pub, defined
         // among the module's tests, called only by them; each builds a transaction or a value and reads none.
         allow("lib/joust/context.ak|signed|cardano/transaction.placeholder", FIXTURE + "a Transaction for the signature and interval tests");
