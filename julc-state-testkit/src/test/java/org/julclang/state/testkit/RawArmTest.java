@@ -49,6 +49,35 @@ class RawArmTest {
     }
 
     @Test
+    void aCreation_isOneOnlyWhenItReadsTheInstance_namedByItsRedeemer() throws Exception {
+        // Review F48: an owned or keyed creation is a creation position only with recipe.shared and a redeemer field named
+        // "instance" (its index); the batch arm is the description's intents.batch.
+        String d = """
+                {"x-joust": {"creations": [
+                   {"name": "open", "kind": "ownedInit", "redeemer": {"purpose": "mint", "index": 2}, "recipe": {"shared": true, "redeemerFields": ["seed", "instance", "ctx"]}},
+                   {"name": "mint", "kind": "ownedInit", "redeemer": {"purpose": "mint", "index": 3}, "recipe": {"shared": false, "redeemerFields": ["seed", "instance", "ctx"]}},
+                   {"name": "cast", "kind": "keyedInit", "redeemer": {"purpose": "mint", "index": 4}, "recipe": {"shared": true, "redeemerFields": ["instance", "anchor"]}},
+                   {"name": "init", "kind": "init", "redeemer": {"purpose": "mint", "index": 0}, "recipe": {"shared": true, "redeemerFields": ["seed", "instance"]}}],
+                 "actions": [], "views": [], "intents": {"batch": {"index": 5}}}}
+                """;
+        var j = new ObjectMapper().readTree(d);
+        java.util.function.Function<Integer, RawArm> mint = n -> RawArm.of(j, null,
+                ScriptContextTestBuilder.minting(new PolicyId(OWN)).redeemer(PlutusData.constr(n)).buildPlutusData(), null);
+        assertTrue(mint.apply(2).creation());
+        assertEquals(1, mint.apply(2).instanceField());
+        assertFalse(mint.apply(3).creation(), "recipe.shared false");
+        assertEquals(-1, mint.apply(3).instanceField());
+        assertEquals(0, mint.apply(4).instanceField());
+        assertFalse(mint.apply(0).creation(), "an instance's init is no owned or keyed creation");
+        var ref = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);
+        PlutusData s = PlutusData.constr(0);
+        assertTrue(RawArm.of(j, null, ScriptContextTestBuilder.spending(ref, s).redeemer(PlutusData.constr(5)).input(new TxInInfo(ref, at(OWN, OWN, ID, s)))
+                .buildPlutusData(), null).batch());
+        assertFalse(RawArm.of(j, null, ScriptContextTestBuilder.spending(ref, s).redeemer(PlutusData.constr(4)).input(new TxInInfo(ref, at(OWN, OWN, ID, s)))
+                .buildPlutusData(), null).batch());
+    }
+
+    @Test
     void theArm_readsItsInstance_andItsGovernors() throws Exception {
         var d = new ObjectMapper().readTree(DESCRIPTION);
         PlutusData keeper = PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(28, 0x01)));

@@ -325,18 +325,25 @@ class AikenLegRawI8Test {
     }
 
     static RawArm m3arm(boolean creation, boolean batch, boolean shared) {
-        return new RawArm(creation ? "mint2" : "spend3", List.of(), List.of(), null, false, false, false, null, -1, shared, false, creation, batch);
+        // A creation's redeemer names its instance at field 1 (recipe.redeemerFields [seed, instance, ctx]).
+        return new RawArm(creation ? "mint2" : "spend3", List.of(), List.of(), null, false, false, false, null, -1, shared, false, creation, batch,
+                creation ? 1 : -1);
     }
 
     /** A creation's context: minting under OWN, the instance at reference input 0, another script's token-holding output at 1. */
     static PlutusData creation(byte[] refScript) {
+        return creation(refScript, ID);
+    }
+
+    /** The same, the redeemer naming instance {@code named}. */
+    static PlutusData creation(byte[] refScript, byte[] named) {
         PlutusData state = PlutusData.constr(0, PlutusData.integer(7));
         java.util.function.BiFunction<byte[], byte[], TxOut> at = (script, name) -> new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(script)),
                 Optional.empty()), Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(OWN), new TokenName(name), BigInteger.ONE)),
                 new OutputDatum.OutputDatumInline(state), Optional.empty());
         byte[] object = new byte[29];
         object[0] = 0x4F;
-        return ScriptContextTestBuilder.minting(new PolicyId(OWN)).redeemer(PlutusData.constr(2))
+        return ScriptContextTestBuilder.minting(new PolicyId(OWN)).redeemer(PlutusData.constr(2, PlutusData.constr(0), PlutusData.bytes(named)))
                 .input(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x05)), BigInteger.ZERO), at.apply(StateHarness.fill(28, 0x77), new byte[] {9})))
                 .referenceInput(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x04)), BigInteger.ZERO), at.apply(refScript, ID)))
                 .output(at.apply(OWN, object)).buildPlutusData();
@@ -354,14 +361,47 @@ class AikenLegRawI8Test {
         assertNull(AikenLeg.refuseMoreClass(edit(mint, ref), mint, m3arm(false, false, true)), "shared is a spend's");
         PlutusData elsewhere = creation(StateHarness.fill(28, 0x66));
         assertNull(AikenLeg.refuseMoreClass(edit(elsewhere, ref), elsewhere, m3arm(true, false, false)), "not at the own address");
+        // Review F48: only the instance the redeemer names; a creation with no instance field is no position.
+        PlutusData another = creation(OWN, StateHarness.fill(32, 0x44));
+        assertNull(AikenLeg.refuseMoreClass(edit(another, ref), another, m3arm(true, false, false)), "an own instance the redeemer does not name");
+        RawArm noField = new RawArm("mint2", List.of(), List.of(), null, false, false, false, null, -1, false, false, true, false, -1);
+        assertNull(AikenLeg.refuseMoreClass(edit(mint, ref), mint, noField), "a creation naming no instance");
 
-        PlutusData ctx = objectCall(DEST);
-        String intent = "inputs 2: resolved datum field replaced by its fields under constructor 1";
-        String dest = "inputs 1: resolved datum field replaced by its fields under constructor 1";
+        // (b) The batch: the instance spent, an intent of it at input 1, an own intent of another instance at input 2.
+        PlutusData ctx = batch();
+        String intent = "inputs 1: resolved datum field replaced by its fields under constructor 1";
+        String foreign = "inputs 2: resolved datum field replaced by its fields under constructor 1";
+        String self = "inputs 0: resolved datum field replaced by its fields under constructor 1";
         assertEquals("2", AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, m3arm(false, true, false)).klass());
         assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, m3arm(false, false, false)), "not the batch");
-        assertNull(AikenLeg.refuseMoreClass(edit(ctx, dest), ctx, m3arm(false, true, false)), "an instance is no intent");
         assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, m3arm(true, false, false)), "a creation's inputs");
+        // Review F49: an own 0x49 intent of another instance is no position.
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, foreign), ctx, m3arm(false, true, false)), "an intent of another instance");
+        assertEquals("D12 class 2: the own state's typed decode", AikenLeg.refuseMoreClass(edit(ctx, self), ctx, m3arm(false, true, false)).description());
+        // An owned call's intent input (objectCall's input 2, an intent whose field 0 is no instance): never.
+        PlutusData call = objectCall(DEST);
+        assertNull(AikenLeg.refuseMoreClass(edit(call, "inputs 2: resolved datum field replaced by its fields under constructor 1"), call,
+                m3arm(false, true, false)));
+    }
+
+    /** A batch: the instance ID spent (input 0), an intent of ID (input 1), an own intent of another instance (input 2). */
+    static PlutusData batch() {
+        var own = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);
+        PlutusData state = PlutusData.constr(0, PlutusData.integer(7));
+        java.util.function.BiFunction<byte[], PlutusData, TxOut> at = (name, datum) -> new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(OWN)),
+                Optional.empty()), Value.lovelace(BigInteger.valueOf(4_000_000)).merge(Value.singleton(new PolicyId(OWN), new TokenName(name), BigInteger.ONE)),
+                new OutputDatum.OutputDatumInline(datum), Optional.empty());
+        byte[] i1 = new byte[29], i2 = new byte[29];
+        i1[0] = 0x49;
+        i2[0] = 0x49;
+        i2[1] = 2;
+        PlutusData mine = PlutusData.constr(0, PlutusData.bytes(ID), PlutusData.bytes(new byte[28])), theirs = PlutusData.constr(0,
+                PlutusData.bytes(StateHarness.fill(32, 0x55)), PlutusData.bytes(new byte[28]));
+        return ScriptContextTestBuilder.spending(own, state).redeemer(PlutusData.constr(3))
+                .input(new TxInInfo(own, at.apply(ID, state)))
+                .input(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x06)), BigInteger.ZERO), at.apply(i1, mine)))
+                .input(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x07)), BigInteger.ZERO), at.apply(i2, theirs)))
+                .output(at.apply(ID, state)).buildPlutusData();
     }
 
     @Test

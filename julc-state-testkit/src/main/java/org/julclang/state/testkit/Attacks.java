@@ -194,6 +194,21 @@ public final class Attacks {
                 out.add(new Attack("send #" + k + " carries this input's payout tag", "I30", t -> mapOutput(t, idx, o ->
                         new TxOut(o.address(), o.value(), new OutputDatum.OutputDatumInline(t.inputs.get(0).outRef().toPlutusData()),
                                 o.referenceScript()))));
+                // #245 r4 (effects.send_matches' fold over the inputs, I30): a send to another script's address that an
+                // input of this transaction is spent from, that input first and others after it, so a fold that kept only
+                // the last input's answer would accept. (A tag in the send's datum cannot reach the fold: the datum is the
+                // send's own, checked first; the own script is refused first by not_own_script.)
+                var sendTo = tx.outputs.get(idx).address();
+                if (sendTo.credential() instanceof Credential.ScriptCredential sc && !java.util.Arrays.equals(sc.hash().hash(), h.policy())) {
+                    out.add(new Attack("send #" + k + " to a script an input is spent from (that input first)", "I30", t -> {
+                        var c = t.copy();
+                        var ref = new TxOutRef(new TxId(StateHarness.fill(32, 0x01)), BigInteger.ZERO);
+                        c.inputs.add(0, new TxInInfo(ref, new TxOut(sendTo, Value.lovelace(BigInteger.valueOf(3_000_000)),
+                                new OutputDatum.OutputDatumInline(PlutusData.integer(0)), Optional.empty())));
+                        c.spendRedeemers.put(ref, PlutusData.integer(0));
+                        return c;
+                    }));
+                }
             }
             out.add(new Attack("output registry absent", "I29", t -> {
                 var c = t.copy();
