@@ -1,6 +1,6 @@
 # ADR-0026: An optional Aiken on-chain backend for `.jsc` contracts
 
-**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r31, see the revision history).
+**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r32, see the revision history).
 **Date:** 2026-12-20
 **Requested by:** the maintainer (2026-12-20): "an adapter for Aiken, so instead of the JuLC validator, the Aiken
 validator will be generated", as an **optional** adapter, for `.jsc` contracts (option (b) of the discussion: `.jsc`
@@ -576,7 +576,10 @@ redeemer (reachable, F23; fixed).
   field, or *(r15, M3, provisional)* a migrate's prior state, on a transaction that JuLC refuses with a key (for the
   prior state, *(r20)* whichever key JuLC raises: `#old:`, an adopt check such as `adopt: shapeOk`, or a `require` message; Aiken untraced). The entry check or typed decode refuses first, with its
   prefix or untraced (Codex D12 on #230; C25, C26 on #238). Each position is pinned by a crossed regression with a
-  well-typed control that traces the same key on both;
+  well-typed control that traces the same key on both. *(r32, #262 V1005)* This includes the spent own state under a
+  constructor its type does not have, on a transaction that JuLC refuses at the arm's continuing-output check (Armory
+  `SetOpen`, Shop `SetTier`: `…: continues`), while Aiken's typed decode refuses untraced. The M4 leg asserts the
+  exact set (10 edits in the traced build, 0 in the default build), each with a well-typed control;
 - *(r13)* **spread lists, against the JVM only** (#231): for a list literal with a spread whose items can fail,
   the JVM's run of the generated Java (receiver-first `prepend`) may report another `require` key than the two
   validators, which agree with each other (JuLC and Aiken both run the items in source order). This is I8's JVM leg
@@ -790,7 +793,11 @@ feature that forces it named in the PR, and every `examples/dsl` contract is ass
   *(r28: the final list, from #262)* a contract with a `java:` import (JSC1402: Guarded); `std/math.expMod`
   (StdMath: Aiken v1.1.23 has no ExpModInteger builtin and a square-and-multiply loop exhausts the budget on
   StdMath's own call); the measured limits of the pinned compiler, each a JSC1400 naming the limit and the count:
-  the transaction size limit (no examples/dsl contract is over it) and four shape limits, JOUST's bounds set well
+  the transaction size limit (no examples/dsl contract is over it in the default build), measured on the hand-off
+  exactly as the runtime measures it. *(r32, #262 C305/V1008)* A traced build over the limit attaches with JSC9015, as
+  a JuLC script over the limit does: traced builds are for evaluation only, and every deployment path refuses an
+  applied script over 15,000 bytes whatever built it (`StateContractHandle.scriptFor`). Coins, Mix, Mixed and Registry
+  cross the limit only when traced. Then four shape limits, JOUST's bounds set well
   below what Aiken v1.1.23 measured (nesting 128, grouping parentheses 12, statements per function 250, `if`
   branches per function 200; the examples' peaks are 11, 4, 34 and 12, below half of each, pinned by a test); and
   a contract named `org` or whose qualified name prefixes `org.julclang.state.api.OnchainBinding` (the mark is
@@ -957,3 +964,6 @@ original, check by check, in the PR that ports it.
   F50 gives the creation reason as an induction over the writers, Adopt included, with the migrate exclusion as a
   dependency; F51 states the intent position's condition; F53 names the handlers that decode the script-info index;
   F52, the evidence, is pushed with #245 r4 and #253's next round.
+- **r32** (2026-12-22; #262 r2, C305/C307, V1005/V1008): I8's crossed cases of classes 1 and 2 name the spent own
+  state under an undeclared constructor (Armory, Shop; asserted exactly); M4's size-limit line says a traced build
+  over the limit warns (JSC9015) and deployment refuses it on every path.
