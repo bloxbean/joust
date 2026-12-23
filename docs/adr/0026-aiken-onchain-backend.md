@@ -1,6 +1,6 @@
 # ADR-0026: An optional Aiken on-chain backend for `.jsc` contracts
 
-**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r33, see the revision history).
+**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r34, see the revision history).
 **Date:** 2026-12-20
 **Requested by:** the maintainer (2026-12-20): "an adapter for Aiken, so instead of the JuLC validator, the Aiken
 validator will be generated", as an **optional** adapter, for `.jsc` contracts (option (b) of the discussion: `.jsc`
@@ -426,6 +426,23 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
      The gate: Aiken accepts ⇒ JuLC accepts; equal verdicts outside D12's refuse-more classes; a non-zero count per
      list and arm kind, reported per milestone. The mutation run (rules 1–4) includes rule 8's contexts among its
      vectors (r6).
+     *(r34, #253 r5: three harness faults showed that an edit made separately in each build need not be the same
+     edit.)* **Pairing.** The base pair is each arm's first context both validators accept, per script evaluation. It
+     must be a structural translation of the JuLC context under a renaming learned from the base pair alone: the
+     renaming reproduces the base exactly, maps each value one way only, and never reads map keys. Each edit is
+     applied to each build's own base and reads its values from the context it edits. The two edited contexts must be
+     byte-identical under the renaming, where a map keyed by a renamed hash keeps its order, or is re-sorted, or has
+     the renamed key's entries moved to the new key's order point, in the same orientation. A pair that is not a
+     translation is never evaluated, and the gate fails. **The unpaired set:** an edit whose only difference is the
+     order of the same entries in a map where the renamed hash sorts on the other side of another key cannot be
+     translated (V602). Each build evaluates its own edit. JuLC refusing and Aiken accepting stops the milestone; any
+     other verdict difference fails the gate until it is ruled on; equal verdicts are counted. These are never
+     rule-8 pairs, and their counts are pinned per leg, contract and family. **Verdicts on pairs:** both accept ⇒
+     equal complete trace lists; both refuse ⇒ the same check, or an I8 exception D12 lists; JuLC accepts and Aiken
+     refuses ⇒ only at an exact D12 position. **Coverage:** every redeemer constructor of every description is an
+     arm, purpose handlers included. A Unit-redeemer purpose arm is matched by purpose only when the description has
+     exactly one handler for that purpose. Each arm is edited or pinned as excluded with a reason, and an excluded
+     arm that is edited fails as stale. Every required list is edited under every arm kind.
   9. **Static allow-list** (r5 as a deny-list; r6 inverted; F34). A test over every function of the support library's ledger-facing modules
      (`instance`, `payout`, `value`, `ledger`, `auth`, `address`, and *r27* `bigmap`) and of the generated modules allows a stdlib call
      only through an **allow-list** (r6: inverted from a deny-list), each entry
@@ -525,6 +542,12 @@ asserts the direction (Aiken refuses, JuLC accepts):
    state and the redeemer (D10's typed decode: an unused field of the wrong type, a trailing field); a Holding, shared
    or arriving object state, a move's destination, a migrate's prior state **(M3, provisional)**. *Reason:* as class 1 for states; for the redeemer, only a
    non-canonical builder reaches it and the canonical form is always available.
+   *(r34, #253 r5)* The own state and a Holding are matched exactly: the spent input at the script info's out-ref, at
+   the own script, holding exactly one own instance (32 bytes) or object (`0x4F`) token of quantity 1. On a contract
+   whose actions mint, its own fungible tokens may sit beside the instance; no other reserved kind may. Any edit
+   inside that datum counts, together with the same edit, at the same path, in the datum of the arm's resolved
+   continuing output, where that datum equals the spent one (an unused field carried through by the method). Nothing
+   else in the context may differ.
    *(r30, from rule 8 over M3 on #253)* Two more positions, each matched exactly and tested in both directions
    (AikenLegRawI8Test):
    - **a creation's instance state:** on an `ownedInit`/`keyedInit` mint arm whose method reads the instance
@@ -969,3 +992,7 @@ original, check by check, in the PR that ports it.
   state under an undeclared constructor (Armory, Shop; asserted exactly); M4's size-limit line says a traced build
   over the limit warns (JSC9015) and deployment refuses it on every path.
 - **r33** (2026-12-23; #253 r4): M3's contract list adds StakedMint, a `stakeSelf` contract with minting actions.
+- **r34** (2026-12-23; #253 r5, Codex C195/C197/C199, Fable V616): rule 8 requires edited pairs to be structural
+  translations, sets aside the hash-order-dependent edits as a pinned, one-way unpaired set, compares traces on
+  accepted pairs, and gates coverage per arm. D12 class 2 states how the own state and a Holding are matched, with
+  the edit carried into the continuing output.
