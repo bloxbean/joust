@@ -20,6 +20,10 @@ MUTANTS = '[aiken mutants] 300 mutants, 260 killed, 40 survived (40 equivalent),
           '[aiken mutants] baseline untranslated: 0 contexts skipped in the unmutated run (retarget refuses them)\n' \
           '[aiken mutants] untranslated: 0 contexts skipped in the baseline and mutant runs (retarget refuses them)\n' \
           '[aiken mutants] D10: 200 killed by a verdict, 60 by a trace class alone (I8), 4 by a support-library unit test alone (F21 boundary); 3 group mutants, 3 killed by a verdict\n'
+# #253 r5 C198: a pinned list, and the two deferred survivor lines a summary with 2 deferred needs.
+PINS = (('instance.f: a == b', 'reached only by M3 contracts'), ('instance.g: c', 'reached only by M3 stakeSelf contracts'),
+        ('instance.h: d', 'r3'), ('instance.k: e', 'r4'))
+DEFERRED = ''.join(f'[aiken mutants]   SURVIVED: {i} (deferred: pinned M3-only, {r})\n' for i, r in PINS[:2])
 LISTS = ('inputs', 'reference inputs', 'outputs', 'signatories', 'mint', 'withdrawals', 'certificates', 'redeemers', 'votes',
          'proposal procedures', 'datums')
 
@@ -68,6 +72,9 @@ class ParityTest(unittest.TestCase):
                 if kw is None:
                     continue
                 suite(d, name, out=out if name == 'AikenParityTest' else '', **kw)
+            pins = Path(root) / check.PINNED_M3
+            pins.parent.mkdir(parents=True)
+            pins.write_text('# pins\n' + ''.join(f'{i}\t{r}\n' for i, r in PINS))
             return check.check_parity(root, traced=traced, mutants=mutants, m2=m2)[0]
 
     def test_aCompleteRun_passes(self):
@@ -100,12 +107,37 @@ class ParityTest(unittest.TestCase):
     def test_theSplitSummary_passesOnlyWithNoUnexplainedSurvivor(self):
         # #253: the m3c line splits the survivors (equivalent, deferred to aikenLegM3NativeTest, unexplained).
         ok = '1251 mutants, 1124 killed, 127 survived (125 equivalent, 2 deferred to aikenLegM3NativeTest as pinned M3-only, 0 unexplained), 0 did not compile, 0 broken runs'
-        split = lambda line: LEGS + MUTANTS.replace(MUTANTS.splitlines()[0], '[aiken mutants] ' + line) + SITES
+        split = lambda line, extra=DEFERRED: LEGS + MUTANTS.replace(MUTANTS.splitlines()[0], '[aiken mutants] ' + line) + extra + SITES
         self.assertEqual([], self.run_with(out=split(ok)), ok)
         for bad in ('1251 mutants, 1124 killed, 127 survived (125 equivalent, 1 deferred to aikenLegM3NativeTest as pinned M3-only, 1 unexplained), 0 did not compile, 0 broken runs',
                     '1251 mutants, 1124 killed, 127 survived (124 equivalent, 2 deferred to aikenLegM3NativeTest as pinned M3-only, 0 unexplained), 0 did not compile, 0 broken runs'):
             problems = self.run_with(out=split(bad))
             self.assertTrue(any('not listed as equivalent or deferred' in p for p in problems), (bad, problems))
+
+    def test_exactlyOneSummary_isRead(self):
+        # #253 r5 C198 (Codex's in-memory cases): a good summary followed by a truncated one, or by a complete one reporting
+        # an unexplained survivor, fails; so does a bad one before a good one.
+        good = MUTANTS.splitlines()[0]
+        for extra in ('[aiken mutants] 300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile\n',
+                      '[aiken mutants] 300 mutants, 260 killed, 40 survived (39 equivalent, 0 deferred to aikenLegM3NativeTest as pinned M3-only,'
+                      ' 1 unexplained), 0 did not compile, 0 broken runs\n'):
+            for out in (LEGS + MUTANTS + extra + SITES, LEGS + extra + MUTANTS + SITES):
+                problems = self.run_with(out=out)
+                self.assertTrue(any('summar' in p for p in problems), (extra, problems))
+        self.assertIn(good, MUTANTS)
+
+    def test_deferredSurvivors_areReconciledWithThePins(self):
+        # #253 r5 C198: 120 deferred against four pins, a count without its survivor lines, a line naming no pin, a pin
+        # listed twice, and a reason other than the pin's, all fail.
+        split = lambda line, extra: LEGS + MUTANTS.replace(MUTANTS.splitlines()[0], '[aiken mutants] ' + line) + extra + SITES
+        line = lambda n: (f'1251 mutants, 1124 killed, 127 survived ({127 - n} equivalent, {n} deferred to aikenLegM3NativeTest as pinned'
+                          ' M3-only, 0 unexplained), 0 did not compile, 0 broken runs')
+        surv = lambda i, r=None: f'[aiken mutants]   SURVIVED: {PINS[i][0]} (deferred: pinned M3-only, {r or PINS[i][1]})\n'
+        self.assertEqual([], self.run_with(out=split(line(2), surv(0) + surv(1))))
+        for n, extra in ((120, surv(0) + surv(1)), (2, ''), (2, surv(0)), (2, surv(0) + surv(0)), (2, surv(0) + surv(1, 'another reason')),
+                         (2, surv(0) + '[aiken mutants]   SURVIVED: x.y: z (deferred: pinned M3-only, r)\n')):
+            problems = self.run_with(out=split(line(n), extra))
+            self.assertTrue(any('deferred' in p for p in problems), (n, extra, problems))
 
     def test_summariesTruncatedOrMalformed_fail(self):
         for bad in ('300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile',

@@ -53,6 +53,48 @@ MUTATION = re.compile(r'^\s*\[aiken mutants\] (\d+) mutants, (\d+) killed, (\d+)
                       r'(?:, (\d+) deferred to aikenLegM3NativeTest as pinned M3-only, (\d+) unexplained)?\), (\d+) did not compile,'
                       r' (\d+) broken runs\s*$', re.M)
 MUTATION_START = re.compile(r'\[aiken mutants\] \d+ mutants, ')
+# #253 r5 C198: a deferred survivor's line (AikenMutationTest: "(deferred: pinned M3-only, <reason>)"), reconciled against the
+# pinned list, the one file both runs read.
+DEFERRED_SURVIVOR = re.compile(r'^\s*\[aiken mutants\]   SURVIVED: (.*) \(deferred: pinned M3-only, (.*)\)\s*$', re.M)
+PINNED_M3 = 'examples/dsl-aiken/src/test/resources/pinned-m3-only-mutants.tsv'
+
+
+def pinned_m3(root):
+    """The pinned M3-only mutants (id -> reason) of the tree at root, or None without the file."""
+    try:
+        with open(os.path.join(root, PINNED_M3)) as f:
+            rows = [l.rstrip('\n').split('\t') for l in f if l.strip() and not l.startswith('#')]
+    except FileNotFoundError:
+        return None
+    return {r[0]: r[1] if len(r) > 1 else '' for r in rows}
+
+
+def check_deferred(root, out, deferred):
+    """#253 r5 C198: the deferred survivors, each a SURVIVED line naming a pinned M3-only mutant with its pinned reason,
+    as many as the summary's count, none twice, never more than the pins."""
+    problems = []
+    lines = DEFERRED_SURVIVOR.findall(out)
+    if len(lines) != deferred:
+        problems.append(f"mutants: {deferred} deferred in the summary, {len(lines)} deferred survivor lines")
+    if not deferred and not lines:
+        return problems
+    pins = pinned_m3(root)
+    if pins is None:
+        return problems + [f"mutants: {deferred} deferred, and no pinned list ({PINNED_M3})"]
+    if deferred > len(pins):
+        problems.append(f"mutants: {deferred} deferred, more than the {len(pins)} pinned M3-only mutants")
+    seen = set()
+    for rest, reason in lines:
+        ids = [p for p in pins if rest == p or rest.startswith(p + ' [')]
+        if len(ids) != 1:
+            problems.append(f"mutants: a deferred survivor that is not one pinned M3-only mutant: {rest}")
+            continue
+        if ids[0] in seen:
+            problems.append(f"mutants: a deferred survivor listed twice: {ids[0]}")
+        seen.add(ids[0])
+        if reason != pins[ids[0]]:
+            problems.append(f"mutants: a deferred survivor's reason is not its pin's: {ids[0]} ({reason})")
+    return problems
 # The contracts the four-way Aiken leg must reach, each with accepted and refused contexts and no mismatch (C21).
 LEG_CONTRACTS = {'Branches', 'Counter2', 'Escrow', 'Oracle', 'Pledges', 'Vault', 'Vectors'}
 # ADR-0026 M2: the contracts whose mutants run on the toolchain's four-way tests (-Pjoust.aiken.mutantsM2), each reached.
@@ -245,8 +287,12 @@ def check_parity(root, traced=False, mutants=True, m2=False):
             problems.append(f"rule 9: {r9.group(1)} reader sites, {r9.group(3)} problems")
     if mutants:
         m = MUTATION.search(out)
+        # #253 r5 C198: exactly one summary, complete (a second line, good or bad, is refused, as the five-way's is).
+        starts, whole = len(MUTATION_START.findall(out)), len(MUTATION.findall(out))
         if not m:
             problems.append("the mutation summary is malformed or truncated" if MUTATION_START.search(out) else "the mutation summary is missing")
+        elif starts != 1 or whole != 1:
+            problems.append(f"mutants: {starts} mutation summaries ({whole} complete), not one")
         else:
             n, killed, survived, equivalent = (int(m.group(i)) for i in range(1, 5))
             deferred, unexplained = int(m.group(5) or 0), int(m.group(6) or 0)
@@ -260,6 +306,7 @@ def check_parity(root, traced=False, mutants=True, m2=False):
             if survived != equivalent + deferred or unexplained:
                 problems.append(f"mutants: {survived - equivalent - deferred} survivors not listed as equivalent or deferred"
                                 + (f" ({unexplained} unexplained)" if unexplained else ""))
+            problems += check_deferred(root, out, deferred)
             if stillborn:
                 problems.append(f"mutants: {stillborn} did not compile")
             if broken:
