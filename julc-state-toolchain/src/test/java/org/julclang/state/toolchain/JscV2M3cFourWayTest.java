@@ -90,7 +90,7 @@ class JscV2M3cFourWayTest {
         org.julclang.stdlib.Builtins.setCryptoProvider(new org.julclang.state.runtime.CclCryptoProvider());
         if (!LEGS.isEmpty()) return;
         Map<String, String> files = new LinkedHashMap<>();
-        for (String c : List.of("StakedVault", "CounterV1", "CounterV2", "Steward", "Guardrail", "TallyV1", "TallyV2", "StakedCounterV1", "StakedCounterV2")) {
+        for (String c : List.of("StakedVault", "CounterV1", "CounterV2", "Steward", "Guardrail", "TallyV1", "TallyV2", "StakedCounterV1", "StakedCounterV2", "StakedMint")) {
             SOURCES.put(c + ".jsc", Files.readString(DSL.resolve(c + ".jsc")));
             files.put("org/julclang/state/examples/dsl/" + c + ".jsc", SOURCES.get(c + ".jsc"));
         }
@@ -589,6 +589,55 @@ class JscV2M3cFourWayTest {
         JsLeg.check(v1);
         JsLeg.check(v2);
         report(v1, null);
+    }
+
+    @Test
+    @Order(8)
+    void stakedMint() throws Exception {
+        // ADR-0026 M3 (#253): stakeSelf beside actions that mint and burn the own policy's tokens. The mint policy's ByAction
+        // arm checks the spent state UTxO at the staked state address: effects.by_action with the staked flag set on the
+        // Aiken side, JuLC's byAction through its stakeSelf isStateAddress. The state input moved off that address, one
+        // component at a time, is refused on both validators (FourWay.stakedInputRefused): the vectors that tell the staked
+        // address from the unstaked one, and the kills of the pinned is_staked_state_address mutants on the ByAction mint.
+        var f = legs("StakedMint", rec("Config", keys(A, B, C), n(2), Bytes.of(POOL), Bytes.of(PAYEE)));
+        var p = new PurposeLegs(f);
+        byte[] own = f.harness.policy();
+        CredV self = scriptCred(own);
+        assertTrue(f.interp.stakeSelf() && f.harness.stateAddress().stakingCredential().isPresent());
+        ok(f.check("init", null, List.of(), at(ADMIN, ada(10).longValue(), 0), ADMIN));
+        f.mutants("init", null, List.of(), at(ADMIN, ada(10).longValue(), 0), ADMIN);
+        Interpreter.ValueV none = Interpreter.ValueV.NONE;
+        Bytes coin = Bytes.of("coin".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        long balance = f.harness.minAda() + ada(10).longValue();
+        Rec s0 = rec("State", Bytes.of(ADMIN), n(0));
+        Tx forge = f.funds(at(ADMIN, 0, balance), none, none);
+        ok(f.check("forge", s0, List.of(coin, n(5)), forge, ADMIN));
+        assertEquals("refused", f.check("forge", s0, List.of(coin, n(0)), forge, ADMIN));
+        assertTrue(f.lastRefusal.endsWith(":forge something"), f.lastRefusal);
+        f.modifierRefused("forge", s0, List.of(coin, n(5)), f.funds(at(EVE, 0, balance), none, none), EVE);
+        f.mutants("forge", s0, List.of(coin, n(5)), forge, ADMIN);
+        assertEquals(4, f.stakedInputRefused("forge", s0, List.of(coin, n(5)), forge, ADMIN));
+        Rec s5 = rec("State", Bytes.of(ADMIN), n(5));
+        Tx melt = f.funds(at(ADMIN, 0, balance), none, JscV2M2FourWayTest.vv(own, coin, n(5)));
+        ok(f.check("melt", s5, List.of(coin, n(3)), melt, ADMIN));
+        ok(f.check("melt", s5, List.of(coin, n(5)), melt, ADMIN));
+        assertEquals("refused", f.check("melt", s5, List.of(coin, n(6)), melt, ADMIN));
+        assertTrue(f.lastRefusal.endsWith(":bad amount"), f.lastRefusal);
+        f.modifierRefused("melt", s5, List.of(coin, n(3)), f.funds(at(EVE, 0, balance), none, JscV2M2FourWayTest.vv(own, coin, n(5))), EVE);
+        f.mutants("melt", s5, List.of(coin, n(3)), melt, ADMIN);
+        assertEquals(4, f.stakedInputRefused("melt", s5, List.of(coin, n(3)), melt, ADMIN));
+
+        // ---- withdraw and certify, by the council's quorum (as StakedCounterV1)
+        ok(p.as(List.of(A, B), List.of()).check("collect", List.of(ada(5)), null));
+        p.as(List.of(A), List.of()).refused("modifier:quorum params.council params.quorum", "collect", List.of(ada(5)), null);
+        p.as(List.of(A, B), List.of()).withdrawMutants("collect", List.of(ada(5)), null);
+        ok(p.as(List.of(A, C), List.of()).check("certificate", List.of(cert("RegStaking", self, Opt.NONE)), null));
+        ok(p.as(List.of(A, C), List.of()).check("certificate", List.of(cert("DelegStaking", self, gov("Delegatee", "Stake", Bytes.of(POOL)))), null));
+        p.as(List.of(A, C), List.of()).refused("purpose:certify", "certificate", List.of(cert("DelegStaking", self, gov("Delegatee", "Stake", Bytes.of(fill(0x91))))), null);
+        p.as(List.of(A), List.of()).refused("modifier:quorum params.council params.quorum", "certificate",
+                List.of(cert("DelegStaking", self, gov("Delegatee", "Stake", Bytes.of(POOL)))), null);
+        JsLeg.check(f);
+        report(f, p);
     }
 
     @Test

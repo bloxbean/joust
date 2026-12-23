@@ -2682,6 +2682,60 @@ final class FourWay {
         return n;
     }
 
+    /**
+     * #253 (ADR-0026 M3, the staked ByAction mint): the honest transaction of an asset-aware action that mints, with the
+     * spent state input moved off the staked state address (ADR-0010 I36) one component at a time: unstaked, staked to
+     * another script, the script's hash under a key payment credential with the self stake kept, and another script's
+     * payment credential with the self stake kept. Only the mint policy's ByAction arm reads that input's address
+     * (effects.by_action with the staked flag; JuLC's byAction through isStateAddress), so each must be refused there. Each
+     * is evaluated on both validators by the leg. Returns the number refused.
+     */
+    int stakedInputRefused(String method, Rec state, List<Object> args, Tx t, byte[] signer) throws Exception {
+        own.clear();
+        try {
+            assertTrue(interp.stakeSelf() && assets && exists(pkg + "." + name + "Validator$ByAction"), name + "." + method + ": a stakeSelf call that may mint");
+            String kind = kindOf(method);
+            assertEquals("action", kind, name + "." + method);
+            assetArgs = args;
+            var o = interp.transition(method, state, args, t);
+            var accepted = assetTx(method, assetRedeemer(method, args, t, events(o)), state, t, signer, transitionOf(kind, o));
+            assertFalse(accepted.mint.equals(org.julclang.ledger.Value.zero()), name + "." + method + ": the call mints or burns");
+            var ok = evaluate(method, t, signer, accepted);
+            assertTrue(ok.accepted(), name + "." + method + ": the unmutated transaction must be accepted\n" + ok);
+            int at = -1;
+            for (int i = 0; i < accepted.inputs.size(); i++) {
+                if (accepted.inputs.get(i).resolved().address().equals(harness.stateAddress())) at = i;
+            }
+            assertTrue(at >= 0, name + "." + method + ": the state input at the staked state address");
+            var addr = harness.stateAddress();
+            var self = addr.stakingCredential();
+            var scriptCred = addr.credential();
+            var moved = new LinkedHashMap<String, org.julclang.ledger.Address>();
+            moved.put("unstaked", new org.julclang.ledger.Address(scriptCred, Optional.empty()));
+            moved.put("staked to another script", new org.julclang.ledger.Address(scriptCred, Optional.of(new org.julclang.ledger.StakingCredential.StakingHash(
+                    new org.julclang.ledger.Credential.ScriptCredential(new org.julclang.ledger.ScriptHash(StateHarness.fill(28, 0x5E)))))));
+            moved.put("the script's hash under a key credential, the self stake kept", new org.julclang.ledger.Address(
+                    new org.julclang.ledger.Credential.PubKeyCredential(new org.julclang.ledger.PubKeyHash(harness.policy())), self));
+            moved.put("another script's payment credential, the self stake kept", new org.julclang.ledger.Address(
+                    new org.julclang.ledger.Credential.ScriptCredential(new org.julclang.ledger.ScriptHash(StateHarness.fill(28, 0x5D))), self));
+            int n = 0;
+            for (var e : moved.entrySet()) {
+                var c = accepted.copy();
+                var in = c.inputs.get(at);
+                var r = in.resolved();
+                c.inputs.set(at, new org.julclang.ledger.TxInInfo(in.outRef(), new TxOut(e.getValue(), r.value(), r.datum(), r.referenceScript())));
+                var v = AikenLeg.scenario(name + "." + method + ": the state input " + e.getKey(), () -> evaluate(method, t, signer, c));
+                assertFalse(v.accepted(), name + "." + method + ": the state input " + e.getKey() + " is accepted\n" + v);
+                n++;
+            }
+            mutantsRejected += n;
+            return n;
+        } finally {
+            as(null, null);
+            own.clear();
+        }
+    }
+
     // ------------------------------------------------------------------ batched actions (ADR-0004; M1c)
 
     /** The intent's lovelace on top of its payment (the processor's intent deposit). */
