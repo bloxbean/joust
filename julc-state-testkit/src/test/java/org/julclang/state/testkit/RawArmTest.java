@@ -79,27 +79,39 @@ class RawArmTest {
 
     @Test
     void aMigrate_adoptsThePriorInstance_namedByItsSeed() throws Exception {
-        // #253 (D12 class 2, a migrate's prior state): the input at the previous instance's script address holding its token,
-        // when the redeemer's seed names it.
+        // #253 (D12 class 2, a migrate's prior state): the seed's input, as JuLC's adopt reads it (priorOk): at the script
+        // address of the previous version's policy (the params field the read names: bytes, as CounterV2's `previous`),
+        // holding exactly one token of that policy, 32 bytes, quantity 1.
         String d = """
-                {"definitions": {"C.P": {"anyOf": [{"dataType": "constructor", "index": 0, "fields": [{"title": "previous"}]}]}},
+                {"definitions": {"C.P": {"anyOf": [{"dataType": "constructor", "index": 0, "fields": [{"title": "previous", "dataType": "bytes"}]}]}},
                  "x-joust": {"params": {"$ref": "#/definitions/C.P"}, "creations": [
                    {"name": "migrate", "kind": "migrate", "redeemer": {"purpose": "mint", "index": 2},
                     "recipe": {"redeemerFields": ["seed"], "reads": [{"name": "old", "params": "previous", "index": 0}]}}],
                  "actions": [], "views": []}}
                 """;
         var j = new ObjectMapper().readTree(d);
-        PlutusData params = PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(ORACLE), PlutusData.bytes(ORACLE_ID)));
+        PlutusData params = PlutusData.constr(0, PlutusData.bytes(ORACLE));
         var prior = new TxOutRef(new TxId(StateHarness.fill(32, 0x01)), BigInteger.ZERO);
         var other = new TxOutRef(new TxId(StateHarness.fill(32, 0x02)), BigInteger.ZERO);
         PlutusData s = PlutusData.constr(0, PlutusData.integer(3));
-        java.util.function.BiFunction<TxOutRef, byte[], PlutusData> ctx = (seed, script) -> ScriptContextTestBuilder.minting(new PolicyId(OWN))
+        java.util.function.BiFunction<TxOutRef, TxOut, PlutusData> ctx = (seed, priorOut) -> ScriptContextTestBuilder.minting(new PolicyId(OWN))
                 .redeemer(PlutusData.constr(2, seed.toPlutusData()))
-                .input(new TxInInfo(prior, at(script, ORACLE, ORACLE_ID, s)))
+                .input(new TxInInfo(prior, priorOut))
                 .input(new TxInInfo(other, at(GOV, GOV, ID, s))).buildPlutusData();
-        assertEquals(prior.toPlutusData(), RawArm.of(j, params, ctx.apply(prior, ORACLE), null).migrated());
-        assertNull(RawArm.of(j, params, ctx.apply(other, ORACLE), null).migrated(), "a seed naming another input");
-        assertNull(RawArm.of(j, params, ctx.apply(prior, GOV), null).migrated(), "the seed at another script");
+        TxOut honest = at(ORACLE, ORACLE, ORACLE_ID, s);
+        assertEquals(prior.toPlutusData(), RawArm.of(j, params, ctx.apply(prior, honest), null).migrated());
+        assertNull(RawArm.of(j, params, ctx.apply(other, honest), null).migrated(), "a seed naming another input");
+        assertNull(RawArm.of(j, params, ctx.apply(prior, at(GOV, ORACLE, ORACLE_ID, s)), null).migrated(), "the seed at another script");
+        assertNull(RawArm.of(j, params, ctx.apply(prior, at(ORACLE, GOV, ORACLE_ID, s)), null).migrated(), "no token of the previous policy");
+        assertNull(RawArm.of(j, params, ctx.apply(prior, at(ORACLE, ORACLE, StateHarness.fill(28, 0x22), s)), null).migrated(), "a 28-byte token");
+        Value two = Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(ORACLE), new TokenName(ORACLE_ID), BigInteger.TWO));
+        assertNull(RawArm.of(j, params, ctx.apply(prior, new TxOut(honest.address(), two, honest.datum(), Optional.empty())), null).migrated(),
+                "quantity 2");
+        Value pair = honest.value().merge(Value.singleton(new PolicyId(ORACLE), new TokenName(ID), BigInteger.ONE));
+        assertNull(RawArm.of(j, params, ctx.apply(prior, new TxOut(honest.address(), pair, honest.datum(), Optional.empty())), null).migrated(),
+                "two tokens of the previous policy");
+        assertNull(RawArm.of(j, PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(ORACLE), PlutusData.bytes(ORACLE_ID))),
+                ctx.apply(prior, honest), null).migrated(), "a params field that is not a policy's bytes");
     }
 
     @Test

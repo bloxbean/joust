@@ -31,9 +31,10 @@ import java.util.List;
  *   <li>{@code creation}: an owned or keyed creation ({@code ownedInit}, {@code keyedInit}) that reads the instance
  *   ({@code recipe.shared}), {@code instanceField} the redeemer's field naming that instance ({@code recipe.redeemerFields},
  *   -1 when none: no position); {@code batch}: the batch arm ({@code x-joust.intents.batch}), whose inputs hold intents;</li>
- *   <li>{@code migrated}: a migrate's prior instance (kind {@code migrate}): the out-ref of the input at the script address
- *   of the instance its read names ({@code recipe.reads[0].params}), holding that instance's token, when the redeemer's
- *   {@code seed} field is that out-ref; null otherwise.</li>
+ *   <li>{@code migrated}: a migrate's prior instance (kind {@code migrate}): the redeemer's {@code seed} out-ref, when the
+ *   input it names is a state UTxO of the previous version as JuLC's {@code adopt} reads it: at the script address of the
+ *   policy the migrate's read names ({@code recipe.reads[0].params}, a policy's bytes), holding exactly one token of that
+ *   policy, of 32 bytes and quantity 1; null otherwise.</li>
  * </ul>
  * {@link #NONE}: an arm with no read, governor or registry (nothing classifies on it).
  */
@@ -211,18 +212,42 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         return null;
     }
 
-    /** #253 (D12 class 2, a migrate's prior state): the adopted instance's input, named by the redeemer's seed; or null. */
+    /**
+     * #253 (D12 class 2, a migrate's prior state): the adopted instance's input, named by the redeemer's seed; or null. As
+     * JuLC's {@code adopt} (ValidatorGenerator.adoptMethod: {@code spentOutput(tx.inputs(), a.seed())}, {@code priorOk}):
+     * the params field the read names is the previous version's policy ({@code byte[] previous}); the seed's input is at
+     * that script's address and holds exactly one token of it, 32 bytes, quantity 1 ({@code instanceIdOf}).
+     */
     static PlutusData migrated(JsonNode description, JsonNode x, JsonNode call, PlutusData params, List<PlutusData> ins, PlutusData redeemer) {
         if (!call.path("kind").asText().equals("migrate") || call.path("recipe").path("reads").size() != 1) return null;
-        PlutusData inst = field(params, fieldIndex(description, x.path("params"), call.path("recipe").path("reads").get(0).path("params").asText()));
-        PlutusData prior = inst == null ? null : readInput(ins, inst);
+        if (!(field(params, fieldIndex(description, x.path("params"), call.path("recipe").path("reads").get(0).path("params").asText()))
+                instanceof BytesData previous)) return null;
         int seed = -1, k = 0;
         for (JsonNode f : call.path("recipe").path("redeemerFields")) {
             if (f.asText().equals("seed")) seed = k;
             k++;
         }
-        if (prior == null || seed < 0 || !(redeemer instanceof ConstrData r) || r.fields().size() <= seed) return null;
-        return prior.equals(r.fields().get(seed)) ? prior : null;
+        if (seed < 0 || !(redeemer instanceof ConstrData r) || r.fields().size() <= seed) return null;
+        PlutusData ref = r.fields().get(seed);
+        for (PlutusData in : ins) {
+            var c = (ConstrData) in;
+            if (!c.fields().get(0).equals(ref)) continue;
+            var o = (ConstrData) c.fields().get(1);
+            return Arrays.equals(scriptHash(o), previous.value()) && holdsOnlyInstance(o, previous.value()) ? ref : null;   // the first, as spentOutput
+        }
+        return null;
+    }
+
+    /** Whether a TxOut's value holds exactly one token of {@code policy} (its first entry for it), 32 bytes, quantity 1. */
+    static boolean holdsOnlyInstance(ConstrData txOut, byte[] policy) {
+        if (!(txOut.fields().get(1) instanceof MapData v)) return false;
+        for (var p : v.entries()) {
+            if (p.key() instanceof BytesData k && Arrays.equals(k.value(), policy)) {
+                return p.value() instanceof MapData ts && ts.entries().size() == 1 && ts.entries().get(0).key() instanceof BytesData n
+                        && n.value().length == 32 && ts.entries().get(0).value() instanceof PlutusData.IntData q && q.value().equals(BigInteger.ONE);
+            }
+        }
+        return false;
     }
 
     /** The out-ref of the reference input at the instance's script address holding its token ({@code Constr 0 [policy, id]}). */
