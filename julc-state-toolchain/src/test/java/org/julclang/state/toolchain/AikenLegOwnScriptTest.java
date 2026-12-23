@@ -244,11 +244,10 @@ class AikenLegOwnScriptTest {
         assertEquals(AikenLeg.OwnRefs.NONE, scope.active(), "nothing active outside an evaluation");
         assertEquals(1, (int) scope.within(placed, () -> scope.active().refs().size()));
         assertEquals(AikenLeg.OwnRefs.NONE, scope.active(), "restored after it");
-        // A state: bound in an own-address output's datum, not in another address's.
+        // A state: bound in the datum of an own-address output holding a thread token (#245 r5 C122), not in another address's.
         scope.state(datum(), List.of(new int[]{0}, new int[]{1, 0, 0}), List.of());
         var t2 = new org.julclang.state.testkit.TxModel(org.julclang.state.testkit.TxModel.Kind.ACTION);
-        t2.outputs.add(new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(A)), Optional.empty()), Value.lovelace(BigInteger.TWO),
-                new OutputDatum.OutputDatumInline(datum()), Optional.empty()));
+        t2.outputs.add(slot(datum()));
         t2.outputs.add(new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(OTHER)), Optional.empty()), Value.lovelace(BigInteger.TWO),
                 new OutputDatum.OutputDatumInline(datum()), Optional.empty()));
         var states = scope.place(t2, List.of(), A).refs();
@@ -348,6 +347,110 @@ class AikenLegOwnScriptTest {
             outcomes.clear();
             f.validatorRaw("forge", s0, List.of(f.ownPolicy(), n5, n2), List.of(PlutusData.bytes(own), PlutusData.integer(5), PlutusData.integer(2)), t, ann, f.raw(s0));
             assertTrue(outcomes.contains("untranslated"), "an equal replacement: " + outcomes);
+            assertEquals(0, f.own.pending());
+        } finally {
+            observerField.set(f.harness, before);
+        }
+    }
+
+    /** An output at the script's own address (A) holding its thread token (a 32-byte instance name), with {@code datum}. */
+    static TxOut slot(PlutusData datum) {
+        return new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(A)), Optional.empty()),
+                Value.lovelace(BigInteger.TWO).merge(Value.singleton(new PolicyId(A), new TokenName(StateHarness.fill(32, 0x11)), BigInteger.ONE)),
+                new OutputDatum.OutputDatumInline(datum), Optional.empty());
+    }
+
+    /** An output at the script's own address with no thread token, with {@code datum}. */
+    static TxOut bare(PlutusData datum) {
+        return new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(A)), Optional.empty()), Value.lovelace(BigInteger.TWO),
+                new OutputDatum.OutputDatumInline(datum), Optional.empty());
+    }
+
+    /**
+     * #245 r5 C122 (Codex's cases): a declared state is bound only as the whole datum of its slot (an own-address UTxO
+     * holding a thread token), never as an equal subtree inside a datum ({@code Constr 87 [state, state]}), nor in an
+     * own-address output with no thread token (the accepted spread with an extra output holding the state's copies); an
+     * explicit wrapper (an object's Holding) is declared as a state of its own, the inner positions under its field.
+     */
+    @Test
+    void aState_isBoundOnlyAsItsSlotsWholeDatum() {
+        var scope = new AikenLeg.OwnScope();
+        List<int[]> ps = List.of(new int[]{0}, new int[]{1, 0, 0});
+        scope.state(datum(), ps, List.of());
+        PlutusData twice = PlutusData.constr(87, datum(), datum());
+        var tx = new org.julclang.state.testkit.TxModel(org.julclang.state.testkit.TxModel.Kind.ACTION);
+        tx.outputs.add(slot(twice));                                                       // 0: the continuing output, malformed
+        tx.outputs.add(bare(PlutusData.constr(0, datum(), datum())));                       // 1: no thread token, two copies
+        tx.outputs.add(bare(datum()));                                                      // 2: no thread token, the state itself
+        tx.outputs.add(slot(datum()));                                                      // 3: a slot holding the state
+        var refs = scope.place(tx, List.of(), A).refs();
+        assertEquals(List.of("output " + PlutusData.integer(3) + " []"), refs.stream().map(r -> r.site().slot() + " " + r.site().key() + " "
+                + java.util.Arrays.toString(r.site().root())).toList(), "the slot holding the state, at its root only");
+
+        // The malformed continuing output's mentions are refused, never renamed.
+        var ref = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);
+        PlutusData ctx = ScriptContextTestBuilder.spending(ref, datum()).redeemer(PlutusData.integer(0)).input(new TxInInfo(ref, slot(datum())))
+                .output(slot(twice)).buildPlutusData();
+        var placed = new AikenLeg.OwnRefs(List.of(datumRefs()[0]));
+        var e = assertThrows(IllegalArgumentException.class, () -> AikenLeg.forBuild(ctx, A, B, placed));
+        assertTrue(e.getMessage().contains("untranslated") || e.getMessage().contains("no such reference"), e.getMessage());
+        // Its control: the well-formed continuing output bound at its root is renamed.
+        PlutusData good = ScriptContextTestBuilder.spending(ref, datum()).redeemer(PlutusData.integer(0)).input(new TxInInfo(ref, slot(datum())))
+                .output(slot(datum())).buildPlutusData();
+        assertEquals(0, payloads(AikenLeg.forBuild(good, A, B, withDatum())).stream().mapToLong(d -> count(d, A)).sum());
+
+        // A Holding wrapper (instance, state): declared with the state's positions under field 1, bound at the root.
+        PlutusData holding = PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(32, 0x11)), datum());
+        scope.wrapped(datum(), holding, 1);
+        var tw = new org.julclang.state.testkit.TxModel(org.julclang.state.testkit.TxModel.Kind.ACTION);
+        tw.outputs.add(slot(holding));
+        var wrapped = scope.place(tw, List.of(), A).refs();
+        assertEquals(1, wrapped.size(), "the Holding at its root (not the state inside it)");
+        assertEquals(List.of("[1, 0]", "[1, 1, 0, 0]"), wrapped.get(0).paths().stream().map(java.util.Arrays::toString).toList());
+        assertEquals("[]", java.util.Arrays.toString(wrapped.get(0).site().root()));
+        // An undeclared inner value declares no wrapper.
+        scope.wrapped(PlutusData.integer(5), PlutusData.constr(0, PlutusData.integer(5)), 0);
+        assertEquals(2, scope.pending(), "the state and its Holding; nothing for an undeclared inner value");
+    }
+
+    /**
+     * #245 r5 C122 (Codex's Wards case, through the four-way's own encoder): Wards' state with a beneficiary at the own
+     * script, the raw next datum {@code Constr 87 [state, state]} of separately built copies: untranslated (the copies are no
+     * state's slot). The control, the harness's own next datum (the honest outcome), is translated.
+     */
+    @Test
+    void wards_aRawNextDatumHoldingTwoStates_isUntranslated() throws Exception {
+        JscV2M2FourWayTest.build();
+        var f = JscV2M2FourWayTest.LEGS.get("Wards");
+        byte[] own = f.harness.policy();
+        var outcomes = new java.util.ArrayList<String>();
+        var observerField = StateHarness.class.getDeclaredField("observer");
+        observerField.setAccessible(true);
+        Object before = observerField.get(f.harness);
+        f.harness.observer((key, ctx, res) -> {
+            try {
+                AikenLeg.forBuild(ctx, own, B, f.own.active());
+                outcomes.add("translated");
+            } catch (IllegalArgumentException e) {
+                outcomes.add("untranslated");
+            }
+        });
+        try {
+            var test = new JscV2M2FourWayTest();
+            // The own hash in the state: a beneficiary at the own script (the guard a key: tip pays it).
+            var s = test.wards(new org.julclang.state.dsl.v2.Interpreter.AddrV(JscV2M2FourWayTest.scriptCred(own), org.julclang.state.dsl.v2.Interpreter.Opt.NONE),
+                    JscV2M2FourWayTest.keyCred(JscV2M1aFourWayTest.OWNER));
+            var t = f.funds(JscV2M1aFourWayTest.at(JscV2M1aFourWayTest.OWNER, 0, 10_000_000), org.julclang.state.dsl.v2.Interpreter.ValueV.NONE,
+                    org.julclang.state.dsl.v2.Interpreter.ValueV.NONE);
+            var n0 = JscV2M1aFourWayTest.n(5_000_000);
+            // The control: the honest outcome's datum (the state, built by the harness): translated.
+            f.validatorRaw("tip", s, List.of(n0), List.of(PlutusData.integer(5_000_000)), t, JscV2M1aFourWayTest.OWNER, null);
+            assertFalse(outcomes.isEmpty());
+            assertEquals(List.of("translated"), List.copyOf(new java.util.LinkedHashSet<>(outcomes)), "the control");
+            outcomes.clear();
+            PlutusData copy1 = StateHarness.data(f.java(s)), copy2 = StateHarness.data(f.java(s));
+            f.validatorRaw("tip", s, List.of(n0), List.of(PlutusData.integer(5_000_000)), t, JscV2M1aFourWayTest.OWNER, PlutusData.constr(87, copy1, copy2));
+            assertTrue(outcomes.contains("untranslated"), "Constr 87 [state, state]: " + outcomes);
             assertEquals(0, f.own.pending());
         } finally {
             observerField.set(f.harness, before);

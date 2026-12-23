@@ -237,9 +237,22 @@ public final class AikenLegs {
      * ({@link org.julclang.state.testkit.RawI8#exception}, #245 r3 C108) over the edit's refuse-more position and both
      * complete ordered trace lists.
      */
-    static String i8Exception(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm, List<String> aikenTraces,
-                              List<String> julcTraces) {
-        return org.julclang.state.testkit.RawI8.exception(refuseMoreClass(v, context, arm), aikenTraces, julcTraces);
+    static String i8Exception(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm,
+                              org.julclang.state.testkit.RawI8.Inventory inventory, List<String> aikenTraces, List<String> julcTraces) {
+        return org.julclang.state.testkit.RawI8.exception(refuseMoreClass(v, context, arm), inventory, aikenTraces, julcTraces);
+    }
+
+    private static final Map<Program, java.util.Set<String>> PROGRAM_STRINGS = java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
+
+    /**
+     * #245 r5 C123: the check inventory of the arm of {@code julcContext} ({@link org.julclang.state.testkit.RawI8.Inventory}):
+     * the contract's description, the JuLC build's message map and the JuLC program's strings.
+     */
+    static org.julclang.state.testkit.RawI8.Inventory rawInventory(String contract, Program julc, PlutusData julcContext) {
+        description(contract);
+        JsonNode messages = JULC_JSCMAPS.computeIfAbsent(contract, c -> jscmap(AikenParityTest.julcJsc(c), c)).get("messages");
+        var strings = PROGRAM_STRINGS.computeIfAbsent(julc, org.julclang.state.testkit.RawI8::strings);
+        return org.julclang.state.testkit.RawI8.Inventory.of(DESCRIPTIONS.get(contract), julcContext, messages, strings);
     }
 
     private static final Map<String, com.fasterxml.jackson.databind.JsonNode> DESCRIPTIONS = new ConcurrentHashMap<>();
@@ -249,7 +262,13 @@ public final class AikenLegs {
      * description and its params (no output registry: M1's contracts have none).
      */
     static org.julclang.state.testkit.RawArm rawArm(String contract, Object params, PlutusData julcContext) {
-        var d = DESCRIPTIONS.computeIfAbsent(contract, c -> {
+        var d = description(contract);
+        PlutusData p = params == null ? null : params instanceof PlutusData pd ? pd : org.julclang.state.testkit.StateHarness.data(params);
+        return org.julclang.state.testkit.RawArm.of(d, p, julcContext, null);
+    }
+
+    private static com.fasterxml.jackson.databind.JsonNode description(String contract) {
+        return DESCRIPTIONS.computeIfAbsent(contract, c -> {
             try {
                 return new com.fasterxml.jackson.databind.ObjectMapper().readTree(java.nio.file.Files.readString(
                         AIKEN_CLASSES.resolve("META-INF/joust/org.julclang.state.examples.dsl." + c + ".json")));
@@ -257,8 +276,6 @@ public final class AikenLegs {
                 throw new java.io.UncheckedIOException(e);
             }
         });
-        PlutusData p = params == null ? null : params instanceof PlutusData pd ? pd : org.julclang.state.testkit.StateHarness.data(params);
-        return org.julclang.state.testkit.RawArm.of(d, p, julcContext, null);
     }
 
     /** Rule 8's coverage per arm and arm kind, against the contracts' arm inventory (#234 final pass D44). */
@@ -494,7 +511,8 @@ public final class AikenLegs {
                 if (org.julclang.state.testkit.RawI8.same(b.aikenTraces(), b.julcTraces())) {
                     RAW_SAME_REFUSAL.incrementAndGet();
                 } else {
-                    String x = i8Exception(v, julcContext, rawArm(contract, params, julcContext), b.aikenTraces(), b.julcTraces());
+                    String x = i8Exception(v, julcContext, rawArm(contract, params, julcContext), rawInventory(contract, julc.program(), julcContext),
+                            b.aikenTraces(), b.julcTraces());
                     if (x == null) RAW_PROBLEMS.add(vector + ": both refuse, naming different checks (I8): Aiken " + b.aikenTraces() + ", JuLC "
                             + b.julcTraces());
                     else RAW_I8_EXCEPTIONS.add(vector + " (" + x + "; Aiken " + ak + ", JuLC " + jk + ")");
