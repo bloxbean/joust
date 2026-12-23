@@ -1,6 +1,6 @@
 # ADR-0026: An optional Aiken on-chain backend for `.jsc` contracts
 
-**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r32, see the revision history).
+**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r33, see the revision history).
 **Date:** 2026-12-20
 **Requested by:** the maintainer (2026-12-20): "an adapter for Aiken, so instead of the JuLC validator, the Aiken
 validator will be generated", as an **optional** adapter, for `.jsc` contracts (option (b) of the discussion: `.jsc`
@@ -783,7 +783,8 @@ feature that forces it named in the PR, and every `examples/dsl` contract is ass
   moves. *Contracts:* Bank, Market, Twin, Jar, Pool, Registry, Ferry, Vouch, Keys, Members, CounterV1,
   Guardrail, OwnedIntents, TallyV1, TallyV2, CounterV2, Mix, Mixed, RelayV1, RelayV2, TwinReader, Desk,
   StakedCounterV1, StakedCounterV2, StakedDesk, StakedQueue, StakedVault, Steward, Guild, Studio (r4: both use only
-  M3 features).
+  M3 features), StakedMint (*r33*, #253: the one `stakeSelf` contract whose actions mint, so the staked arm of the
+  state-address check runs; Coins and Dex pass the literal `False` there).
 - **M4. Maps, libraries, npm and docs.** *Entry:* M3. *Scope:* `BigMap` (the map verifier by hash), `.jsc` libraries
   (`library` files, inlined into each importer: *r26*, D12), the npm path (D11) and `create-joust --onchain aiken`, the
   CLI, a reference page (`docs/reference/aiken-backend.md`: what is generated, how to audit it, the pins), the
@@ -967,3 +968,4 @@ original, check by check, in the PR that ports it.
 - **r32** (2026-12-22; #262 r2, C305/C307, V1005/V1008): I8's crossed cases of classes 1 and 2 name the spent own
   state under an undeclared constructor (Armory, Shop; asserted exactly); M4's size-limit line says a traced build
   over the limit warns (JSC9015) and deployment refuses it on every path.
+- **r33** (2026-12-23; #253 r4): M3's contract list adds StakedMint, a `stakeSelf` contract with minting actions.
