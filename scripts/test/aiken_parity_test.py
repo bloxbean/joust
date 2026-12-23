@@ -332,6 +332,8 @@ class FiveWayTest(unittest.TestCase):
 
     REGRESSION = {'aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()': 'ran', 'writeAControlPlan()': 'skipped',
                   'savedReplays_neverCountAsGeneratedSeedCoverage()': 'ran',
+                  'overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()': 'ran',
+                  'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()': 'ran',
                   '[1] plan=control-seed-11.plan': 'ran'}
 
     def five(self, line=LINE, corpus=CORPUS, drop=(), untr=UNTR, regression=REGRESSION, **kw):
@@ -412,6 +414,11 @@ class FiveWayTest(unittest.TestCase):
         self.assertTrue(any('did not run' in p for p in self.five(regression=missing)))
         c171 = dict(self.REGRESSION, **{'savedReplays_neverCountAsGeneratedSeedCoverage()': 'skipped'})
         self.assertTrue(any('savedReplays_neverCountAsGeneratedSeedCoverage() did not run' in p for p in self.five(regression=c171)))
+        # #242 r13: the C200 and C202 regressions must have run too (skipped or missing fails).
+        for must in ('overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()', 'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()'):
+            self.assertTrue(any(must + ' did not run' in p for p in self.five(regression=dict(self.REGRESSION, **{must: 'skipped'}))), must)
+            gone = {k: v for k, v in self.REGRESSION.items() if k != must}
+            self.assertTrue(any(must + ' did not run' in p for p in self.five(regression=gone)), must)
         failed = dict(self.REGRESSION, **{'[1] plan=control-seed-11.plan': 'failed'})
         self.assertTrue(any('1 failed' in p for p in self.five(regression=failed)))
         replay_skipped = dict(self.REGRESSION, **{'[1] plan=control-seed-11.plan': 'skipped'})

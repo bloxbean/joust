@@ -1430,26 +1430,69 @@ final class AikenLeg {
     static final String GENERATED = "generated";
 
     /**
-     * Per generated program (its key, {@link GeneratedContracts#aikenProgram}): the contexts evaluated on both validators,
-     * those the Aiken validator accepted, and those it refused (review C9 on #242: coverage per program, not global
-     * counters). {@link FiveWayFuzzTest} reads each program's count before and after its calls.
+     * #242 r13 C200: one plan run's contexts of its generated program (its key, {@link GeneratedContracts#aikenProgram})
+     * evaluated on both validators, those the Aiken validator accepted, and those it refused (review C9 on #242: coverage
+     * per program). It belongs to the thread that runs the plan ({@link #PAIRED}, opened by {@link #beginPaired} and
+     * removed by {@link #endPaired} in a {@code finally}), and only that thread's observations count in it: another run of
+     * the same program, overlapping on another thread, keeps its own. {@link FiveWayFuzzTest} merges it into the seed or
+     * the saved-case aggregate. (r12 read a JVM-wide counter before and after a run: an overlapping run's contexts leaked
+     * into the difference.)
      */
-    static final Map<String, int[]> BY_PROGRAM = new ConcurrentHashMap<>();
+    static final class Paired {
+        final String program;
+        long contexts, accepted, refused;
 
-    /** {@code program}'s counts ({@link #BY_PROGRAM}): contexts on both validators, Aiken accepted, Aiken refused. */
-    static int[] paired(String program) {
-        int[] t = BY_PROGRAM.get(program);
-        if (t == null) return new int[3];
-        synchronized (t) {
-            return t.clone();
+        Paired(String program) {
+            this.program = program;
         }
+
+        /** Contexts on both validators, Aiken accepted, Aiken refused. */
+        long[] counts() {
+            return new long[]{contexts, accepted, refused};
+        }
+    }
+
+    /** The plan run open on this thread ({@link Paired}), or none. */
+    static final ThreadLocal<Paired> PAIRED = new ThreadLocal<>();
+
+    /**
+     * Contexts of a generated program observed on a thread with no open run of that program (C200): compared like any other
+     * (a disagreement is still a mismatch), but nobody's coverage.
+     */
+    static final java.util.concurrent.atomic.AtomicLong PAIRED_UNSCOPED = new java.util.concurrent.atomic.AtomicLong();
+
+    /** Opens this thread's run of {@code program} ({@link Paired}); one at a time per thread. */
+    static Paired beginPaired(String program) {
+        Paired open = PAIRED.get();
+        if (open != null) throw new IllegalStateException("a run of " + open.program + " is already open on this thread");
+        Paired p = new Paired(program);
+        PAIRED.set(p);
+        return p;
+    }
+
+    /** Closes this thread's run {@code p} (in a {@code finally}). */
+    static void endPaired(Paired p) {
+        if (PAIRED.get() != p) throw new IllegalStateException("the run of " + p.program + " is not the one open on this thread");
+        PAIRED.remove();
+    }
+
+    /** One context of {@code program} on both validators: counted in this thread's run of it, else unscoped. */
+    static void countPaired(String program, boolean aikenAccepted) {
+        Paired p = PAIRED.get();
+        if (p == null || !p.program.equals(program)) {
+            PAIRED_UNSCOPED.incrementAndGet();
+            return;
+        }
+        p.contexts++;
+        if (aikenAccepted) p.accepted++;
+        else p.refused++;
     }
 
     /**
      * ADR-0026 M2c: a generated program's Aiken leg in the five-way test ({@link FiveWayFuzzTest}): its Aiken script, built
      * by the toolchain's two phases ({@link AikenToolchain}), evaluated on every context the JuLC validator is, verdicts
      * equal; and on each context the JuLC validator accepts, the ill-typed vectors ({@link #illTyped}). {@code program}
-     * names the program in {@link #BY_PROGRAM}.
+     * names the program its contexts count for ({@link #countPaired}).
      */
     static void attachGenerated(FourWay f, String cborHex, String program) {
         observe(f, cborHex, GENERATED, program);
@@ -1606,13 +1649,7 @@ final class AikenLeg {
                     t[a.isSuccess() ? 1 : 2]++;
                     if (!ordered) t[3]++;
                 }
-                if (program != null) {
-                    int[] p = BY_PROGRAM.computeIfAbsent(program, k -> new int[3]);
-                    synchronized (p) {
-                        p[0]++;
-                        p[a.isSuccess() ? 1 : 2]++;
-                    }
-                }
+                if (program != null) countPaired(program, a.isSuccess());   // C200: this thread's run only
                 String problem = null;
                 if (a.isSuccess() != j.isSuccess()) {
                     problem = contract + " " + key + ": the Aiken validator " + (a.isSuccess() ? "ACCEPTS" : "refuses")
