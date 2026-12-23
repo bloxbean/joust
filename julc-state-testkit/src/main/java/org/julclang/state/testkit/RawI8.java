@@ -128,8 +128,21 @@ public final class RawI8 {
             }
             String method = call == null ? null : call.path("name").asText(null);
             String constructor = call != null ? call.path("redeemer").path("constructor").asText(null) : null;
-            JsonNode batch = x.path("intents").path("batch");
-            if (call == null && pw.equals("spend") && batch.path("index").asText().equals(index)) constructor = batch.path("constructor").asText(null);
+            // An arm no call names: the intents' lifecycle arms (batch, inBatch, cancel: spends; create, burn: mints) and a
+            // keyed contract's link and removals, by their purpose and index.
+            if (call == null) {
+                for (String e : List.of("batch", "inBatch", "cancel", "create", "burn")) {
+                    JsonNode n = x.path("intents").path(e);
+                    String p = e.equals("create") || e.equals("burn") ? "mint" : "spend";
+                    if (n.isObject() && p.equals(pw) && n.path("index").asText().equals(index)) constructor = n.path("constructor").asText(null);
+                }
+                for (JsonNode t : x.path("keyed")) {
+                    for (String e : List.of("link", "remove")) {
+                        JsonNode n = t.path(e);
+                        if (n.isObject() && n.path("purpose").asText().equals(pw) && n.path("index").asText().equals(index)) constructor = n.path("constructor").asText(null);
+                    }
+                }
+            }
             var where = new LinkedHashSet<String>();
             if (constructor != null) {
                 where.add(constructor);
