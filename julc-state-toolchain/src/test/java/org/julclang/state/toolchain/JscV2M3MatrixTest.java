@@ -381,6 +381,7 @@ class JscV2M3MatrixTest {
         byte[] p1 = v1.harness.policy();
         var v2 = legs("RelayV2", rec("Config", Bytes.of(p1), FEED));
         byte[] p2 = v2.harness.policy();
+        ok(v2.check("init", null, List.of(), at(MASTER, 0, 0), MASTER));   // #253 r5 V616: RelayV2's own creation
         // A third version adopting RelayV2's instances (the successor RelayV2's own migrating destroy moves into).
         var v3 = legs("RelayV2", rec("Config", Bytes.of(p2), FEED));
         byte[] p3 = v3.harness.policy();

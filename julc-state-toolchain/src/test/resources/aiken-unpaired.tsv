@@ -1,0 +1,25 @@
+# #253 r5: the order-dependent raw edits (never rule-8 pairs), pinned per leg, contract and family: leg	contract	family	count
+m1m2	Coins	inputs: inputs 0: resolved value: policy (lovelace) repeated	3
+m1m2	Coins	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	7
+m1m2	Coins	inputs: inputs 0: resolved value: policy <policy> repeated	7
+m1m2	Coins	outputs: outputs 0 value: policy (lovelace) repeated	4
+m1m2	Coins	outputs: outputs 0 value: policy <policy> key replaced by an integer	9
+m1m2	Coins	outputs: outputs 0 value: policy <policy> repeated	9
+m1m2	Dex	inputs: inputs 0: resolved value: policy (lovelace) repeated	5
+m1m2	Dex	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	10
+m1m2	Dex	inputs: inputs 0: resolved value: policy <policy> repeated	10
+m1m2	Dex	outputs: outputs 0 value: policy (lovelace) repeated	5
+m1m2	Dex	outputs: outputs 0 value: policy <policy> key replaced by an integer	10
+m1m2	Dex	outputs: outputs 0 value: policy <policy> repeated	10
+m1m2	Tips	inputs: inputs 0: resolved value: policy (lovelace) repeated	3
+m1m2	Tips	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	6
+m1m2	Tips	inputs: inputs 0: resolved value: policy <policy> repeated	6
+m1m2	Tips	outputs: outputs 0 value: policy (lovelace) repeated	2
+m1m2	Tips	outputs: outputs 0 value: policy <policy> key replaced by an integer	4
+m1m2	Tips	outputs: outputs 0 value: policy <policy> repeated	4
+m3	CounterV1	maps: map #8 (2 entries): its first key repeated last, same value	2
+m3	CounterV1	mint: value: policy <policy> key replaced by an integer	4
+m3	CounterV1	mint: value: policy <policy> repeated	4
+m3	TallyV1	maps: map #9 (2 entries): its first key repeated last, same value	2
+m3	TallyV1	mint: value: policy <policy> key replaced by an integer	4
+m3	TallyV1	mint: value: policy <policy> repeated	4

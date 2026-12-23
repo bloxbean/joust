@@ -435,6 +435,8 @@ public final class AikenLegs {
             else RAW_UNTRANSLATED.add(l);
             return;
         }
+        var renaming = org.julclang.state.testkit.RawTranslation.learn(julcContext, aikenContext, julc.policy(), aikenPolicy);
+        String baseStructural = org.julclang.state.testkit.RawTranslation.checkBase(julcContext, aikenContext, renaming);
         for (int i = 0; i < variants.size(); i++) {
             var v = variants.get(i);
             PlutusData jc = v.edit().apply(julcContext, k -> k), ac = v.edit().apply(aikenContext, rename);
@@ -447,6 +449,13 @@ public final class AikenLegs {
             // bytes in both contexts); where the base JuLC context holds none, an edit may not bring it in either.
             String leak = leak(ac, julc.policy(), "the edited Aiken context");
             if (leak == null && !julcHoldsAiken) leak = leak(jc, aikenPolicy, "the edited JuLC context");
+            // #253 r5 (the coordinator's structural gate): the edited pair is a translation of each other, byte for byte.
+            // An order-dependent pair (RawTranslation.classify) has no unpaired set here (the M1/M2 and M3 legs hold it):
+            // it is untranslated, which breaks the run, until one arises and is ruled on.
+            if (leak == null) {
+                var verdict = org.julclang.state.testkit.RawTranslation.classify(julcContext, baseStructural, jc, ac, renaming, julc.policy(), v.edit());
+                if (verdict.kind() != org.julclang.state.testkit.RawTranslation.Kind.PAIRED) leak = verdict.kind() + ": " + verdict.why();
+            }
             if (leak != null) {
                 if (sink != null) sink.translationErrors().add(contract + " " + vector + ": " + leak);
                 else RAW_UNTRANSLATED.add(contract + " " + vector + ": " + leak);
@@ -456,9 +465,11 @@ public final class AikenLegs {
                 // The unmutated Aiken script on the same edit: the leg the baseline evaluated (same script, same policy).
                 PlutusData uc;
                 try {
-                    uc = v.edit().apply(ScriptContexts.retargetWithRuntime(julcContext, julc.policy(), unmutated.policy()),
-                            RawContexts.renaming(julc.policy(), unmutated.policy()));
+                    PlutusData ub = ScriptContexts.retargetWithRuntime(julcContext, julc.policy(), unmutated.policy());
+                    uc = v.edit().apply(ub, RawContexts.renaming(julc.policy(), unmutated.policy()));
                     String l = leak(uc, julc.policy(), "the edited unmutated context");
+                    // #253 r5: the unmutated pair too is a translation of the JuLC edit, byte for byte.
+                    if (l == null) l = org.julclang.state.testkit.RawTranslation.check(julcContext, ub, jc, uc, julc.policy(), unmutated.policy());
                     if (l != null) throw new IllegalArgumentException(l);
                 } catch (IllegalArgumentException untranslatable) {
                     // #234 r11 C186: a translation failure breaks the mutant's run; it is never a kill.

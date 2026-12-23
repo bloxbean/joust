@@ -110,6 +110,21 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         String pw = purpose < WORDS.size() ? WORDS.get(purpose) : "purpose" + purpose;
         BigInteger index = sc.fields().get(1) instanceof ConstrData r ? r.constructorTag() : null;
         String word = index == null ? null : pw + index;
+        // #253 r5 (the coordinator's ruling): a purpose handler's Unit redeemer is never decoded, so a context with any
+        // redeemer runs it: its arm is the purpose's handler when the description has exactly one for the purpose, Unit.
+        if (index == null && purpose >= 2 && description != null) {
+            String dp = purpose == 3 ? "publish" : pw;
+            JsonNode only = null;
+            int handlers = 0;
+            for (JsonNode h : description.path("x-joust").path("purposes")) {
+                if (!h.path("redeemer").path("purpose").asText().equals(dp)) continue;
+                handlers++;
+                only = h;
+            }
+            if (handlers == 1 && "Unit".equals(only.path("redeemer").path("constructor").asText())) {
+                word = pw + only.path("redeemer").path("index").asInt();
+            }
+        }
         PlutusData ownRef = purpose == 1 ? si.fields().get(0) : null;
         JsonNode x = description == null ? null : description.path("x-joust");
         JsonNode call = null;

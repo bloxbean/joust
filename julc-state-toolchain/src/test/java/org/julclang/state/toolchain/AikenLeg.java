@@ -445,10 +445,23 @@ final class AikenLeg {
      * class 3, a deposit claim's {@code by} in the arm's output registry ({@link #depositClaimBy}). Any other input's or
      * reference input's datum is no position.
      */
+    /** RawContextsExtra's inner-constructor family names (both: every equal datum retagged, or the spent input's only). */
+    static final java.util.regex.Pattern INNER = java.util.regex.Pattern.compile("^inputs (\\d+): resolved datum inner constructor \\d+( \\(the spent input only\\))?$");
+
     static org.julclang.state.testkit.RawI8.Position refuseMoreClass(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm) {
+        return refuseMoreClass(v, context, arm, false);
+    }
+
+    /** The same, {@code fungibleKind} whether the contract mints fungible tokens by action (ruling A, {@link #fungibleKind}). */
+    static org.julclang.state.testkit.RawI8.Position refuseMoreClass(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm,
+                                                                     boolean fungibleKind) {
         if (arm == null || arm.word() == null) return null;
         var claim = depositClaimBy(v, context, arm);
         if (claim != null) return claim;
+        var purposeField = purposeField(v, context, arm);
+        if (purposeField != null) return purposeField;
+        var inner = INNER.matcher(v.name());
+        if (inner.matches()) return innerConstructor(v, context, arm, Integer.parseInt(inner.group(1)), fungibleKind);
         var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag 3|field replaced by .*)$").matcher(v.name());
         if (!m.matches()) return null;
         var sc = (PlutusData.ConstrData) context;
@@ -528,6 +541,207 @@ final class AikenLeg {
         }
         return null;   // another input's datum is no state this arm decodes in a D12 class
     }
+
+    /**
+     * #253 r5, the coordinator's rulings 1-3 (D12 class 4, a purpose's field): on the arm of the script info's own purpose
+     * only, (1) the Publishing script info's field 1 (the certificate) with a field more, on a certify arm; (2) the
+     * Proposing script info's field 1 (the proposal procedure) with a field more, on a propose arm; (3) a voter's action id
+     * with a field more, on a vote arm, only where that voter is the one the Voting script info's field 0 names (resolved by
+     * value in the context, never by index). Anything else: null.
+     */
+    static org.julclang.state.testkit.RawI8.Position purposeField(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm) {
+        var sc = (PlutusData.ConstrData) context;
+        if (!(sc.fields().get(2) instanceof PlutusData.ConstrData si)) return null;
+        int purpose = si.constructorTag().intValueExact();
+        String w = arm.word();
+        if (v.list().equals("script info") && si.fields().size() == 2) {
+            if (purpose == 3 && w.startsWith("certify") && v.name().equals("script info (purpose 3): field 1 with a field more")) {
+                return new org.julclang.state.testkit.RawI8.Position("4", "D12 class 4: the Publishing purpose's certificate (field 1)", w, null, 0);
+            }
+            if (purpose == 5 && w.startsWith("propose") && v.name().equals("script info (purpose 5): field 1 with a field more")) {
+                return new org.julclang.state.testkit.RawI8.Position("4", "D12 class 4: the Proposing purpose's proposal procedure (field 1)", w, null, 0);
+            }
+            return null;
+        }
+        var m = java.util.regex.Pattern.compile("^voter (\\d+)'s action id \\d+ with a field more$").matcher(v.name());
+        if (v.list().equals("votes") && purpose == 4 && w.startsWith("vote") && si.fields().size() == 1 && m.matches()) {
+            var info = (PlutusData.ConstrData) sc.fields().get(0);
+            if (!(info.fields().get(12) instanceof PlutusData.MapData votes)) return null;
+            int at = Integer.parseInt(m.group(1));
+            if (at >= votes.entries().size() || !same(votes.entries().get(at).key(), si.fields().get(0))) return null;   // another voter's
+            return new org.julclang.state.testkit.RawI8.Position("4", "D12 class 4: the Voting purpose's voter's action id", w, null, 0);
+        }
+        return null;
+    }
+
+    /**
+     * #253 r5, the coordinator's ruling 4 (D12 class 2): the resolved datum under another constructor, admitted only at the
+     * arm's own state as the validator resolves it: on a spend, the spent input (the script info's out-ref, at this index),
+     * at the own script, holding the own state's token ({@link #ownTokenKind}: an instance's or an object's, quantity 1).
+     * The edited context must be exactly the base with that input's inline datum {@code d} retagged to {@code r} (the same
+     * fields, another constructor), the script info's datum argument with it, and (ruling B) at most one more position: the
+     * arm's resolved continuing output ({@link org.julclang.state.testkit.RawArm#continuing}, the exact index) whose base
+     * inline datum is {@code d} itself, retagged to {@code r} (the same retag at the same path: the own state carried
+     * through by the method). Anything else: null ({@link #innerWhyNot} says why).
+     */
+    static org.julclang.state.testkit.RawI8.Position innerConstructor(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm,
+                                                                       int at, boolean fungibleKind) {
+        if (innerWhyNot(v, context, arm, at, fungibleKind) != null) return null;
+        var o = spentOutput(context, at);
+        String kind = ownTokenKind(o, org.julclang.state.testkit.RawArm.scriptHash(o), fungibleKind);
+        PlutusData edited = v.edit().apply(context, k -> k);
+        boolean carried = !same(edited, retagged(context, at, -1, inlineDatum(spentOutput(edited, at))));
+        return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: the inner constructor of the " + kind + " (the spent input"
+                + (carried ? ", carried into the continuing output" : "") + ")", arm.word(), null, 0);
+    }
+
+    static org.julclang.state.testkit.RawI8.Position innerConstructor(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm, int at) {
+        return innerConstructor(v, context, arm, at, false);
+    }
+
+    private static PlutusData.ConstrData spentOutput(PlutusData context, int at) {
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
+        return (PlutusData.ConstrData) ((PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(0)).items().get(at)).fields().get(1);
+    }
+
+    /** An output's inline datum, or null. */
+    private static PlutusData inlineDatum(PlutusData.ConstrData o) {
+        return o.fields().size() == 4 && o.fields().get(2) instanceof PlutusData.ConstrData od && od.constructorTag().equals(BigInteger.TWO)
+                && od.fields().size() == 1 ? od.fields().get(0) : null;
+    }
+
+    private static PlutusData.ConstrData withInlineDatum(PlutusData.ConstrData o, PlutusData d) {
+        var fs = new ArrayList<>(o.fields());
+        fs.set(2, new PlutusData.ConstrData(2, List.of(d)));
+        return new PlutusData.ConstrData(o.constructorTag().intValueExact(), fs);
+    }
+
+    /**
+     * The base {@code context} with input {@code at}'s inline datum and the script info's datum argument as {@code r}, and
+     * output {@code out}'s inline datum too when {@code out >= 0}.
+     */
+    static PlutusData retagged(PlutusData context, int at, int out, PlutusData r) {
+        var sc = (PlutusData.ConstrData) context;
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        var ins = new ArrayList<>(((PlutusData.ListData) info.fields().get(0)).items());
+        var in = (PlutusData.ConstrData) ins.get(at);
+        var o = (PlutusData.ConstrData) in.fields().get(1);
+        PlutusData to = java.util.Objects.requireNonNull(r);
+        ins.set(at, new PlutusData.ConstrData(in.constructorTag().intValueExact(), List.of(in.fields().get(0), withInlineDatum(o, to))));
+        var fs = new ArrayList<>(info.fields());
+        fs.set(0, new PlutusData.ListData(ins));
+        if (out >= 0) {
+            var outs = new ArrayList<>(((PlutusData.ListData) info.fields().get(2)).items());
+            outs.set(out, withInlineDatum((PlutusData.ConstrData) outs.get(out), to));
+            fs.set(2, new PlutusData.ListData(outs));
+        }
+        var purpose = (PlutusData.ConstrData) sc.fields().get(2);
+        var pf = new ArrayList<>(purpose.fields());
+        pf.set(1, new PlutusData.ConstrData(0, List.of(to)));
+        return new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(info.constructorTag().intValueExact(), fs), sc.fields().get(1),
+                new PlutusData.ConstrData(purpose.constructorTag().intValueExact(), pf)));
+    }
+
+    /** Why ruling 4 does not admit the edit (null: it does); reported with an unclassified refusal. */
+    static String innerWhyNot(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm, int at, boolean fungibleKind) {
+        var sc = (PlutusData.ConstrData) context;
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        var purpose = (PlutusData.ConstrData) sc.fields().get(2);
+        if (!purpose.constructorTag().equals(BigInteger.ONE)) return "not a spend";
+        List<PlutusData> ins = ((PlutusData.ListData) info.fields().get(0)).items();
+        if (at >= ins.size()) return "no input " + at;
+        var in = (PlutusData.ConstrData) ins.get(at);
+        if (!same(in.fields().get(0), purpose.fields().get(0))) return "not the spent input";
+        var o = (PlutusData.ConstrData) in.fields().get(1);
+        byte[] own = org.julclang.state.testkit.RawArm.scriptHash(o);
+        if (own == null) return "not at a script";
+        if (ownTokenKind(o, own, fungibleKind) == null) {
+            return "the spent input holds not exactly one own instance or object token (quantity 1) beside only the contract's fungible tokens";
+        }
+        PlutusData d = inlineDatum(o);
+        if (!(d instanceof PlutusData.ConstrData dc)) return "the spent input has no inline constructor datum";
+        if (!(purpose.fields().size() == 2 && purpose.fields().get(1) instanceof PlutusData.ConstrData sd && sd.constructorTag().equals(BigInteger.ZERO)
+                && sd.fields().size() == 1 && same(sd.fields().get(0), d))) return "the script info's datum is not the spent input's";
+        PlutusData edited = v.edit().apply(context, k -> k);
+        var ei = (PlutusData.ConstrData) ((PlutusData.ConstrData) edited).fields().get(0);
+        var eo = (PlutusData.ConstrData) ((PlutusData.ConstrData) ((PlutusData.ListData) ei.fields().get(0)).items().get(at)).fields().get(1);
+        if (!(inlineDatum(eo) instanceof PlutusData.ConstrData r) || r.constructorTag().equals(dc.constructorTag())
+                || !same(new PlutusData.ListData(r.fields()), new PlutusData.ListData(dc.fields()))) return "the spent datum is not retagged";
+        if (same(edited, retagged(context, at, -1, r))) return null;
+        // Ruling B: the only other position is the arm's resolved continuing output, whose base datum is d, retagged alike.
+        int out = arm.continuing();
+        if (out < 0) return "the edit changes another position too, and the arm resolves no continuing output (first: "
+                + org.julclang.state.testkit.RawTranslation.difference(retagged(context, at, -1, r), edited, "") + ")";
+        var outs = ((PlutusData.ListData) info.fields().get(2)).items();
+        if (out >= outs.size() || !same(inlineDatum((PlutusData.ConstrData) outs.get(out)), d)) {
+            return "the edit changes another position too, not the continuing output's datum equal to the spent one (first: "
+                    + org.julclang.state.testkit.RawTranslation.difference(retagged(context, at, -1, r), edited, "") + ")";
+        }
+        if (same(edited, retagged(context, at, out, r))) return null;
+        return "the edit changes a position besides the spent and continuing datums (first: "
+                + org.julclang.state.testkit.RawTranslation.difference(retagged(context, at, out, r), edited, "") + ")";
+    }
+
+    static String innerWhyNot(RawContexts.Variant v, PlutusData context, int at) {
+        return innerWhyNot(v, context, org.julclang.state.testkit.RawArm.NONE, at, false);
+    }
+
+    /** Reserved kinds by name (CLAUDE.md, ADR-0016): instance 32 bytes; object 0x4F, intent 0x49, keyed 0x4B, 29 bytes. */
+    static boolean reservedName(byte[] b) {
+        return b.length == 32 || b.length == 29 && (b[0] == 0x4F || b[0] == 0x49 || b[0] == 0x4B);
+    }
+
+    /**
+     * "own state" or "Holding": the own-policy tokens of {@code o} are exactly one instance token (32 bytes) or one object
+     * token (0x4F, 29 bytes), quantity 1. Ruling A (#253 r5): beside an instance token (and no 0x4F, 0x49 or 0x4B token),
+     * further own-policy tokens are allowed when the contract has a fungible kind ({@code fungibleKind}: its Lifecycle mints
+     * by action), each of a name no reserved kind's rule matches ({@link #reservedName}). Else null.
+     */
+    static String ownTokenKind(PlutusData.ConstrData o, byte[] own, boolean fungibleKind) {
+        if (!(o.fields().get(1) instanceof PlutusData.MapData value)) return null;
+        int instances = 0, objects = 0, fungible = 0, other = 0;
+        for (var e : value.entries()) {
+            if (!(e.key() instanceof PlutusData.BytesData p) || !Arrays.equals(p.value(), own)) continue;
+            if (!(e.value() instanceof PlutusData.MapData ts)) return null;
+            for (var t : ts.entries()) {
+                if (!(t.key() instanceof PlutusData.BytesData n) || !(t.value() instanceof PlutusData.IntData q)) return null;
+                byte[] b = n.value();
+                boolean one = q.value().equals(BigInteger.ONE);
+                if (b.length == 32 && one) instances++;
+                else if (b.length == 29 && b[0] == 0x4F && one) objects++;
+                else if (!reservedName(b) && q.value().signum() > 0) fungible++;
+                else other++;
+            }
+        }
+        if (other > 0) return null;
+        if (instances == 1 && objects == 0 && fungible == 0) return "own state";
+        if (instances == 0 && objects == 1 && fungible == 0) return "Holding";
+        if (instances == 1 && objects == 0 && fungibleKind) return "own state";
+        return null;
+    }
+
+    static String ownTokenKind(PlutusData.ConstrData o, byte[] own) {
+        return ownTokenKind(o, own, false);
+    }
+
+    /** Whether {@code contract}'s description mints fungible tokens by action (its Lifecycle has ByAction; ADR-0007 D4). */
+    static boolean fungibleKind(String contract) {
+        return FUNGIBLE.computeIfAbsent(contract, c -> {
+            try {
+                var d = description(c, null);
+                var x = d.path("x-joust");
+                String validator = x.path("package").asText() + "." + x.path("validator").asText();
+                for (var k : d.path("definitions").path(validator + ".Lifecycle").path("anyOf")) {
+                    if (k.path("title").asText().equals("ByAction")) return true;
+                }
+                return false;
+            } catch (RuntimeException e) {
+                return false;   // fail closed: no fungible kind
+            }
+        });
+    }
+
+    private static final Map<String, Boolean> FUNGIBLE = new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
      * ADR-0026 D12's I8 exceptions a raw edit can reach (#245 C86), or null: the shared classifier
@@ -693,6 +907,96 @@ final class AikenLeg {
     static final List<org.julclang.state.testkit.Untranslated.Skip> RAW_UNTRANSLATED = java.util.Collections.synchronizedList(new ArrayList<>());
 
     /**
+     * #253 r5 (the coordinator's ruling): the order-dependent edits, each build's own edit of its own base (the same
+     * semantic edit; no translation of each other, so no rule-8 pair and no D12 position). One way, failing closed: JuLC
+     * refuses and Aiken accepts is a STOP ({@link #UNPAIRED_ACCEPTS}); any other verdict difference is listed
+     * ({@link #UNPAIRED_DIFFER}) until ruled on; equal verdicts are counted, per contract and family ({@link #UNPAIRED}),
+     * against the pinned counts.
+     */
+    static final Map<String, int[]> UNPAIRED = new java.util.concurrent.ConcurrentSkipListMap<>();
+
+    /** #253 r5: the value families' edits per contract, {paired, order-dependent} (the (b) rewrite's per-family counts). */
+    static final Map<String, int[]> VALUE_FAMILIES = new java.util.concurrent.ConcurrentSkipListMap<>();
+    /** #253 r5 ruling B: the spent-input-only retag's verdicts, unmutated runs only (arm and both verdicts, counted). */
+    static final Map<String, int[]> SPENT_ONLY = new java.util.concurrent.ConcurrentSkipListMap<>();
+    /** #253 r5: per contract, the inner-constructor edits the retired every-equal family made alike, and those it retagged more in. */
+    static final Map<String, int[]> RETIRED = new java.util.concurrent.ConcurrentSkipListMap<>();
+    static final List<String> UNPAIRED_ACCEPTS = java.util.Collections.synchronizedList(new ArrayList<>());
+    static final List<String> UNPAIRED_DIFFER = java.util.Collections.synchronizedList(new ArrayList<>());
+
+    /** The family of a raw edit, for the unpaired pins: its list and name, each policy's short hash as {@code <policy>}. */
+    static String unpairedFamily(RawContexts.Variant v) {
+        return v.list() + ": " + v.name().replaceAll("[0-9a-f]{8}…", "<policy>");
+    }
+
+    private static void unpaired(String contract, String arm, RawContexts.Variant v, Program julc, PlutusData jc, Program aiken, PlutusData ac) {
+        EvalResult j = ValidatorTest.evaluate(julc, jc), a = ValidatorTest.evaluate(aiken, ac);
+        String what = arm + " [" + v.list() + ": " + v.name() + "]";
+        int[] n = UNPAIRED.computeIfAbsent(contract + "\t" + unpairedFamily(v), k -> new int[1]);
+        synchronized (n) {
+            n[0]++;
+        }
+        if (a.isSuccess() && !j.isSuccess()) {
+            UNPAIRED_ACCEPTS.add(what + ": the Aiken validator ACCEPTS its own edit where the JuLC validator refuses its own (unpaired;"
+                    + " JuLC traces " + j.traces() + ")");
+        } else if (a.isSuccess() != j.isSuccess()) {
+            UNPAIRED_DIFFER.add(what + ": the Aiken validator refuses its own edit where the JuLC validator accepts its own (unpaired;"
+                    + " Aiken traces " + a.traces() + ")");
+        }
+    }
+
+    /** The pinned order-dependent edits of a leg ({@code m1m2} or {@code m3}): contract and family to count. */
+    static Map<String, Integer> unpairedPins(String leg) {
+        var out = new java.util.TreeMap<String, Integer>();
+        try (var in = AikenLeg.class.getResourceAsStream("/aiken-unpaired.tsv")) {
+            if (in == null) throw new IllegalStateException("aiken-unpaired.tsv is missing from the test resources");
+            for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                if (line.isBlank() || line.startsWith("#")) continue;
+                String[] f = line.split("\t");
+                if (f.length != 4) throw new IllegalStateException("aiken-unpaired.tsv: not leg, contract, family, count: " + line);
+                if (f[0].equals(leg)) out.put(f[1] + "\t" + f[2], Integer.parseInt(f[3]));
+            }
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+        return out;
+    }
+
+    /**
+     * The unpaired set's problems for a leg: an Aiken-alone acceptance (STOP), another verdict difference, or counts that
+     * differ from the pins (so the set can neither shrink nor grow silently). Printed on its own line by the summaries.
+     */
+    static List<String> unpairedProblems(String leg) {
+        var problems = new ArrayList<String>();
+        UNPAIRED_ACCEPTS.forEach(x -> problems.add("STOP: " + x));
+        UNPAIRED_DIFFER.forEach(problems::add);
+        var seen = new java.util.TreeMap<String, Integer>();
+        UNPAIRED.forEach((k, n) -> seen.put(k, n[0]));
+        var pins = unpairedPins(leg);
+        if (!seen.equals(pins)) {
+            var keys = new java.util.TreeSet<String>(seen.keySet());
+            keys.addAll(pins.keySet());
+            for (String k : keys) {
+                if (!java.util.Objects.equals(seen.get(k), pins.get(k))) {
+                    problems.add("unpaired " + leg + " " + k.replace("\t", " | ") + ": " + seen.get(k) + " evaluated, " + pins.get(k) + " pinned");
+                }
+            }
+        }
+        return problems;
+    }
+
+    /** The unpaired set's one-line summary. */
+    static String unpairedSummary() {
+        int total = 0;
+        for (int[] n : UNPAIRED.values()) total += n[0];
+        return "unpaired (order-dependent, never rule-8 pairs): " + total + " edits of " + UNPAIRED.size() + " contract families, "
+                + UNPAIRED_ACCEPTS.size() + " accepted by Aiken alone, " + UNPAIRED_DIFFER.size() + " other verdict differences";
+    }
+
+    /** #253 r5: the arms whose base pair the leg's translation renamed besides the script's hash (RawTranslation.learn). */
+    static final Set<String> LEARNED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
      * #245 r4 (fail closed): refuses {@code context} (IllegalArgumentException, "untranslated") when a byte string equal to
      * {@code other} (the other build's script hash, which is its policy too) remains anywhere in it. Iterative.
      */
@@ -803,7 +1107,7 @@ final class AikenLeg {
                             byte[] julcPolicy, Mutant mutant, ContractSpec<?> spec, Object params, OwnRefs refs,
                             org.julclang.state.testkit.RawArm armFacts, org.julclang.state.testkit.RawI8.Inventory inventory) {
         raw(contract, arm, aiken, built, julc, julcContext, julcPolicy, mutant, spec, params, p -> forBuild(julcContext, julcPolicy, p, refs),
-                armFacts, inventory);
+                armFacts, inventory, false);
     }
 
     /**
@@ -814,13 +1118,26 @@ final class AikenLeg {
     private static void raw(String contract, String arm, Script aiken, Script built, Program julc, PlutusData julcContext,
                             byte[] julcPolicy, Mutant mutant, ContractSpec<?> spec, Object params,
                             java.util.function.Function<byte[], PlutusData> translate, org.julclang.state.testkit.RawArm armFacts,
-                            org.julclang.state.testkit.RawI8.Inventory inventory) {
+                            org.julclang.state.testkit.RawI8.Inventory inventory, boolean extra) {
         PlutusData aikenContext = translate.apply(aiken.policy());
         PlutusData builtContext = aiken == built ? aikenContext : translate.apply(built.policy());
         var rename = RawContexts.renaming(julcPolicy, aiken.policy());
         var renameBuilt = RawContexts.renaming(julcPolicy, built.policy());
-        var variants = RawContexts.variants(julcContext);
+        var variants = new ArrayList<>(RawContexts.variants(julcContext));
+        // #253 r5 C197: over M3 (extra), RawContextsExtra's families too: the script info's, the redeemer keys', each
+        // certificate's, voter's, voter action id's and proposal's field more (Steward's vote reads each action id).
+        if (extra) variants.addAll(org.julclang.state.testkit.RawContextsExtra.variants(julcContext));
         var contextKey = org.julclang.state.testkit.DataKey.of(julcContext);   // once: the context every edit of the arm edits
+        // #253 r5: the base pair as a structural translation (RawTranslation), once per arm; when not, every edit is untranslated.
+        // The renaming is the leg's own on the base pair (RawTranslation.learn: the hash, and what the translation renamed
+        // besides it, such as a governor's approval targets); every edit must be translated by it.
+        var renaming = org.julclang.state.testkit.RawTranslation.learn(julcContext, aikenContext, julcPolicy, aiken.policy());
+        var renamingBuilt = aiken == built ? renaming : org.julclang.state.testkit.RawTranslation.learn(julcContext, builtContext, julcPolicy, built.policy());
+        if (renaming.pairs().size() > 1) LEARNED.add(contract + " " + arm + ": " + (renaming.pairs().size() - 1) + " renamed besides the hash");
+        String baseStructural = org.julclang.state.testkit.RawTranslation.checkBase(julcContext, aikenContext, renaming);
+        if (baseStructural == null && aiken != built) {
+            baseStructural = org.julclang.state.testkit.RawTranslation.checkBase(julcContext, builtContext, renamingBuilt);
+        }
         for (int i = 0; i < variants.size(); i++) {
             RawContexts.Variant v = variants.get(i);
             PlutusData jc, ac;
@@ -833,6 +1150,10 @@ final class AikenLeg {
             // #245 r4 (the m3b finding; fail closed): an edit must not carry one build's script hash into the other's
             // context (a constant captured from the context the variants came from). A violation is untranslated, recorded
             // as a skip (which breaks the run), and never evaluated.
+            // #253 r5 (the coordinator's structural gate): the two edited contexts are translations of each other, byte for
+            // byte (RawTranslation: the leg's renaming learned on the base pair, keys re-placed by order); one that fails
+            // only by where the renamed hash sorts is order-dependent: never a pair, evaluated one way in the unmutated run.
+            org.julclang.state.testkit.RawTranslation.Verdict verdict;
             try {
                 residual(ac, julcPolicy, "the edited Aiken context");
                 residual(jc, aiken.policy(), "the edited JuLC context");
@@ -840,6 +1161,12 @@ final class AikenLeg {
                     residual(v.edit().apply(builtContext, renameBuilt), julcPolicy, "the edited built context");
                     residual(jc, built.policy(), "the edited JuLC context");
                 }
+                verdict = org.julclang.state.testkit.RawTranslation.classify(julcContext, baseStructural, jc, ac, renaming, julcPolicy, v.edit());
+                if (verdict.kind() == org.julclang.state.testkit.RawTranslation.Kind.PAIRED && aiken != built) {
+                    verdict = org.julclang.state.testkit.RawTranslation.classify(julcContext, baseStructural, jc, v.edit().apply(builtContext, renameBuilt),
+                            renamingBuilt, julcPolicy, v.edit());
+                }
+                if (verdict.kind() == org.julclang.state.testkit.RawTranslation.Kind.UNTRANSLATED) throw new IllegalArgumentException(verdict.why());
             } catch (IllegalArgumentException leak) {
                 var skip = new org.julclang.state.testkit.Untranslated.Skip(contract, testName(), arm + " raw [" + v.list() + ": " + v.name() + "]",
                         RUN.incrementAndGet(), leak.getMessage());
@@ -852,6 +1179,16 @@ final class AikenLeg {
                     else RAW_UNTRANSLATED.add(skip);
                 }
                 continue;
+            }
+            if (mutant == null && v.name().contains("value: polic")) {
+                int[] ft = VALUE_FAMILIES.computeIfAbsent(contract + "\t" + unpairedFamily(v), k -> new int[2]);
+                synchronized (ft) {
+                    ft[verdict.kind() == org.julclang.state.testkit.RawTranslation.Kind.PAIRED ? 0 : 1]++;
+                }
+            }
+            if (verdict.kind() == org.julclang.state.testkit.RawTranslation.Kind.ORDER_DEPENDENT) {
+                if (mutant == null) unpaired(contract, arm, v, julc, jc, aiken.program(), ac);
+                continue;   // never a rule-8 pair, never a mutant's vector
             }
             RawKey bk = new RawKey(arm, i, v.list() + ": " + v.name(), contextKey);
             if (mutant != null) {
@@ -922,12 +1259,38 @@ final class AikenLeg {
                 }
             }
             String what = arm + " [" + v.list() + ": " + v.name() + "]";
-            if (a.isSuccess() && !j.isSuccess()) {
+            var innerFamily = INNER.matcher(v.name());
+            if (mutant == null && innerFamily.matches()) {
+                boolean only = innerFamily.group(2) != null;
+                int[] so = SPENT_ONLY.computeIfAbsent(arm + "\t" + (only ? "spent only" : "spent and continuing") + "\t"
+                        + (j.isSuccess() ? "JuLC accepts" : "JuLC refuses") + ", " + (a.isSuccess() ? "Aiken accepts" : "Aiken refuses"), k -> new int[1]);
+                synchronized (so) {
+                    so[0]++;
+                }
+                if (!only) {
+                    // The retired every-equal family's edit of the same context: where it retagged more, coverage it had.
+                    var tagOf = java.util.regex.Pattern.compile("constructor (\\d+)").matcher(v.name());
+                    tagOf.find();
+                    PlutusData old = org.julclang.state.testkit.RawContextsExtra.everyEqualRetagged(julcContext, Integer.parseInt(innerFamily.group(1)),
+                            Integer.parseInt(tagOf.group(1)));
+                    int[] rc = RETIRED.computeIfAbsent(contract, k -> new int[2]);
+                    synchronized (rc) {
+                        rc[same(old, jc) ? 0 : 1]++;
+                    }
+                }
+            }
+            String acceptedTraces = a.isSuccess() && j.isSuccess() ? acceptedTraces(what, a.traces(), j.traces()) : null;
+            if (acceptedTraces != null) {
+                rawProblem(acceptedTraces);   // #253 r5 C199: both accept, the complete trace lists differ
+            } else if (a.isSuccess() && !j.isSuccess()) {
                 rawProblem(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (JuLC traces " + j.traces() + ")");
             } else if (!a.isSuccess() && j.isSuccess()) {
-                var c = refuseMoreClass(v, julcContext, armFacts);
+                boolean fungible = fungibleKind(contract);
+                var c = refuseMoreClass(v, julcContext, armFacts, fungible);
+                var inner = INNER.matcher(v.name());
+                String why = inner.matches() ? " [ruling 4: " + innerWhyNot(v, julcContext, armFacts, Integer.parseInt(inner.group(1)), fungible) + "]" : "";
                 if (c == null) rawProblem(what + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + a.traces() + ")"
-                        + inputRole(v, julcContext, julcPolicy, armFacts));
+                        + inputRole(v, julcContext, julcPolicy, armFacts) + why);
                 else RAW_REFUSE_MORE.add(what + " (" + c + ")");
             } else if (!a.isSuccess()) {
                 // I8 on ill-typed data (#245 C86): where both refuse, the refusals name the same check (in both builds: the
@@ -1644,9 +2007,11 @@ final class AikenLeg {
 
     /**
      * M3c: an M3 contract's Aiken leg. As {@link #observe} (the same context, values in ledger order, the script's own hash
-     * retargeted as {@link #forOther}, verdicts equal), and on a refusal by both the trace lists' equality ({@link #M3_TRACED}); on an acceptance by
-     * both, the budgets ({@link #M3_BUDGETS}). Rule 8's raw edits and the mutation runs over M3 are not run here: they
-     * join examples:dsl-aiken's harness after #245 (ADR-0026 M3, deferred).
+     * retargeted as {@link #forOther}, verdicts equal), and the complete trace lists equal on a refusal by both
+     * ({@link #M3_TRACED}) and on an acceptance by both (#253 r5 C199). On an acceptance by both: the budgets
+     * ({@link #M3_BUDGETS}), and rule 8 (#253, since 36104bcc): every edit of the arm's first accepted context in ledger order
+     * ({@link RawContexts}, and {@link org.julclang.state.testkit.RawContextsExtra}'s families, #253 r5 C197), on both
+     * validators, translated as {@link #forOther}. The pinned M3-only mutants run in examples:dsl-aiken's mutation run.
      */
     @SuppressWarnings({"rawtypes"})
     private static void observeM3(String contract, StateHarness<?> harness, ContractSpec spec, Object javaParams, String cborHex) {
@@ -1726,6 +2091,9 @@ final class AikenLeg {
                         if (at.isEmpty()) c[2]++;
                     }
                 }
+            } else if (acceptedTraces(contract + " " + key, traces(a), traces(j)) != null) {
+                // #253 r5 C199: an acceptance by both with different complete trace lists (a trace only one build emits).
+                problem = acceptedTraces(contract + " " + key, traces(a), traces(j));
             } else {
                 String arm = arm(contract, key, julcContext);
                 var ju = consumed(j);
@@ -1738,7 +2106,7 @@ final class AikenLeg {
                     raw(contract, arm, aiken, aiken, harness.program(), julcContext, julcPolicy, null, spec, javaParams,
                             p -> forOther(julcContext, julcPolicy, p, paramsData, auth),
                             rawArm(contract, paramsData, julcContext, harness.outputVerifierHash()),
-                            rawInventory(contract, harness.program(), julcContext));
+                            rawInventory(contract, harness.program(), julcContext), true);
                     M3_RAW_CONTRACTS.add(contract);
                 }
             }
@@ -1747,6 +2115,16 @@ final class AikenLeg {
             if (problem != null) MISMATCHES.add(problem);
             return problem;
         }));
+    }
+
+    /**
+     * #253 r5 C199 (ADR-0026 I8): where both validators accept, their complete ordered trace lists are equal; else the
+     * problem ({@code what}: the evaluation or the raw edit). Raw edits have no native pairing after them, and the translated
+     * leg's acceptances are compared here as its refusals are.
+     */
+    static String acceptedTraces(String what, List<String> aikenTraces, List<String> julcTraces) {
+        return aikenTraces.equals(julcTraces) ? null
+                : what + ": both accept, with different trace lists (Aiken " + aikenTraces + ", JuLC " + julcTraces + ")";
     }
 
     /** #253: the M3 contracts rule 8 edited (each arm's first accepted context). */
