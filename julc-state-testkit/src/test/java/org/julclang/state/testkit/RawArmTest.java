@@ -115,6 +115,89 @@ class RawArmTest {
     }
 
     @Test
+    void aMigrate_selectsTheLastInputUnderTheSeed_inEitherOrder() throws Exception {
+        // #253 r5 C192 (Codex's case: CounterV2's seed input duplicated): JuLC's spentOutput and Aiken's spent_output keep the
+        // last input under the seed's out-ref; that input alone is validated and is the position, never an earlier copy.
+        String d = """
+                {"definitions": {"C.P": {"anyOf": [{"dataType": "constructor", "index": 0, "fields": [{"title": "previous", "dataType": "bytes"}]}]}},
+                 "x-joust": {"params": {"$ref": "#/definitions/C.P"}, "creations": [
+                   {"name": "migrate", "kind": "migrate", "redeemer": {"purpose": "mint", "index": 2},
+                    "recipe": {"redeemerFields": ["seed"], "reads": [{"name": "old", "params": "previous", "index": 0}]}}],
+                 "actions": [], "views": []}}
+                """;
+        var j = new ObjectMapper().readTree(d);
+        PlutusData params = PlutusData.constr(0, PlutusData.bytes(ORACLE));
+        var seed = new TxOutRef(new TxId(StateHarness.fill(32, 0x01)), BigInteger.ZERO);
+        var other = new TxOutRef(new TxId(StateHarness.fill(32, 0x02)), BigInteger.ZERO);
+        PlutusData s = PlutusData.constr(0, PlutusData.integer(3));
+        TxOut honest = at(ORACLE, ORACLE, ORACLE_ID, s), elsewhere = at(GOV, ORACLE, ORACLE_ID, s);
+        java.util.function.BiFunction<TxOut, TxOut, RawArm> arm = (first, last) -> RawArm.of(j, params, ScriptContextTestBuilder.minting(new PolicyId(OWN))
+                .redeemer(PlutusData.constr(2, seed.toPlutusData()))
+                .input(new TxInInfo(seed, first))
+                .input(new TxInInfo(other, at(GOV, GOV, ID, s)))
+                .input(new TxInInfo(seed, last)).buildPlutusData(), null);
+        assertEquals(2, arm.apply(honest, honest).migratedAt(), "two honest copies: the last");
+        assertEquals(seed.toPlutusData(), arm.apply(honest, honest).migrated());
+        assertEquals(2, arm.apply(elsewhere, honest).migratedAt(), "an invalid first copy, a valid last");
+        assertEquals(-1, arm.apply(honest, elsewhere).migratedAt(), "a valid first copy, an invalid last: no position");
+        assertNull(arm.apply(honest, elsewhere).migrated());
+    }
+
+    @Test
+    void theSharedState_isTheReferenceInputSharedStateSelects() throws Exception {
+        // #253 r5 C196 (Codex's case: a decoy instance's state at the same script): JuLC's sharedState(tx, policy, instance)
+        // and Aiken's objects.shared_state read the first reference input holding exactly one token of the instance the held
+        // object names (Holding field 0; a creation: the redeemer's instance), at the state address. Another instance at the
+        // same script, a quantity of 2, a second match, another script or a stake credential is never the position.
+        String d = """
+                {"x-joust": {"stakeSelf": false, "creations": [
+                   {"name": "open", "kind": "ownedInit", "redeemer": {"purpose": "mint", "index": 2}, "recipe": {"shared": true, "redeemerFields": ["seed", "instance"]}}],
+                 "actions": [{"name": "use", "redeemer": {"purpose": "spend", "index": 1}, "policies": {"shared": true}}], "views": []}}
+                """;
+        var j = new ObjectMapper().readTree(d);
+        byte[] decoyId = StateHarness.fill(32, 0x99), objectId = StateHarness.fill(29, 0x4F);
+        PlutusData state = PlutusData.constr(0, PlutusData.integer(7));
+        PlutusData holding = PlutusData.constr(0, PlutusData.bytes(ID), PlutusData.integer(1));
+        var objRef = new TxOutRef(new TxId(StateHarness.fill(32, 0x30)), BigInteger.ZERO);
+        TxOut real = at(OWN, OWN, ID, state), decoy = at(OWN, OWN, decoyId, state), foreign = at(GOV, OWN, ID, state);
+        Value two = Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(OWN), new TokenName(ID), BigInteger.TWO));
+        TxOut twice = new TxOut(real.address(), two, real.datum(), Optional.empty());
+        TxOut staked = new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(OWN)), Optional.of(
+                new org.julclang.ledger.StakingCredential.StakingHash(new Credential.ScriptCredential(new ScriptHash(OWN))))),
+                real.value(), real.datum(), Optional.empty());
+        java.util.function.Function<List<TxOut>, Integer> spend = refs -> {
+            var b = ScriptContextTestBuilder.spending(objRef, holding).redeemer(PlutusData.constr(1))
+                    .input(new TxInInfo(objRef, at(OWN, OWN, objectId, holding)));
+            int n = 0;
+            for (TxOut o : refs) b = b.referenceInput(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x40 + n++)), BigInteger.ZERO), o));
+            return RawArm.of(j, null, b.buildPlutusData(), null).sharedAt();
+        };
+        assertEquals(1, spend.apply(List.of(decoy, real)), "another instance at the same script first");
+        assertEquals(0, spend.apply(List.of(real, decoy)));
+        assertEquals(-1, spend.apply(List.of(decoy)), "only another instance");
+        assertEquals(1, spend.apply(List.of(twice, real)), "a quantity of 2 is skipped");
+        assertEquals(-1, spend.apply(List.of(twice)), "a quantity of 2 alone");
+        assertEquals(0, spend.apply(List.of(real, real)), "a duplicate match: the first");
+        assertEquals(1, spend.apply(List.of(foreign, real)), "another script's copy is skipped");
+        assertEquals(-1, spend.apply(List.of(staked)), "a stake credential on a contract without stakeSelf");
+        var withStake = new ObjectMapper().readTree(d.replace("\"stakeSelf\": false", "\"stakeSelf\": true"));
+        assertEquals(0, RawArm.of(withStake, null, ScriptContextTestBuilder.spending(objRef, holding).redeemer(PlutusData.constr(1))
+                .input(new TxInInfo(objRef, at(OWN, OWN, objectId, holding)))
+                .referenceInput(new TxInInfo(objRef, staked)).buildPlutusData(), null).sharedAt(), "staked to the own script under stakeSelf");
+        // A creation: the instance its redeemer names.
+        java.util.function.BiFunction<byte[], List<TxOut>, Integer> create = (named, refs) -> {
+            var b = ScriptContextTestBuilder.minting(new PolicyId(OWN)).redeemer(PlutusData.constr(2, objRef.toPlutusData(), PlutusData.bytes(named)));
+            int n = 0;
+            for (TxOut o : refs) b = b.referenceInput(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x50 + n++)), BigInteger.ZERO), o));
+            return RawArm.of(j, null, b.buildPlutusData(), null).sharedAt();
+        };
+        assertEquals(1, create.apply(ID, List.of(decoy, real)));
+        assertEquals(0, create.apply(decoyId, List.of(decoy, real)), "the instance the redeemer names");
+        assertEquals(-1, create.apply(StateHarness.fill(28, 0x11), List.of(real)), "a name not of 32 bytes");
+        assertEquals(1, create.apply(ID, List.of(twice, real, real)));
+    }
+
+    @Test
     void theContinuingOutput_holdsTheSpentInstancesOwnToken_inEitherOrder() throws Exception {
         // #245 r5 C124 (Codex's case: a second instance under the own policy, at the own address): the continuing output is
         // effects.index_with's, the unique output holding the spent input's own instance name; another instance's output,

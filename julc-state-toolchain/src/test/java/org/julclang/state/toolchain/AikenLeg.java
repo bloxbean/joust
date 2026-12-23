@@ -473,21 +473,18 @@ final class AikenLeg {
                 return new org.julclang.state.testkit.RawI8.Position("1/2", "D12 class 1/2: a read state decoded at entry", arm.word(),
                         "#read:" + arm.word() + "." + n, n);
             }
-            // #245 r4 (M3): an owned call's shared state (policies.shared): the reference input at the own address holding
-            // the own instance token (D12 class 2, "shared ... object state").
-            var o = (PlutusData.ConstrData) ri.fields().get(1);
-            if (arm.shared() && spend && own != null && Arrays.equals(org.julclang.state.testkit.RawArm.scriptHash(o), own)
-                    && org.julclang.state.testkit.RawArm.holdsInstance(o, own)) {
+            // #245 r4 (M3): an owned call's shared state (policies.shared; D12 class 2, "shared ... object state"). #253 r5
+            // C196: only the reference input both validators read it from (RawArm.sharedAt: the first holding exactly one
+            // token of the instance the held object names, at the state address), never another instance's or a duplicate.
+            if (arm.shared() && spend && arm.sharedAt() == at) {
                 return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: an owned call's shared state (M3)", arm.word(), null, 0);
             }
             // #245 r4 (M3, coordinator r30 (a)): an owned or keyed creation's instance state: the reference input at the own
             // address holding the own instance token. Only init's and the instance's continuing outputs write that datum,
             // each deep-checked (inline datum == the result). Review F48: only a creation reading the instance
             // (recipe.shared), and only the instance its redeemer names.
-            if (arm.creation() && !spend && own != null && arm.instanceField() >= 0 && Arrays.equals(org.julclang.state.testkit.RawArm.scriptHash(o), own)
-                    && sc.fields().get(1) instanceof PlutusData.ConstrData r && r.fields().size() > arm.instanceField()
-                    && r.fields().get(arm.instanceField()) instanceof PlutusData.BytesData named
-                    && Arrays.equals(org.julclang.state.testkit.RawArm.instanceName(o, own), named.value())) {
+            // #253 r5 C196: the reference input sharedState selects for that instance (RawArm.sharedAt), as for a shared call.
+            if (arm.creation() && !spend && arm.sharedAt() == at) {
                 return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: a creation's instance state (M3)", arm.word(), null, 0);
             }
             return null;   // a reference input no read or shared state of this arm resolves to
@@ -495,7 +492,8 @@ final class AikenLeg {
         // #253 (M3, D12 class 2: a migrate's prior state): the adopted instance's input, the one the redeemer's seed names, at
         // the script address of the instance the migrate's read names, holding its token (RawArm.migrated). The prior
         // state is written by the previous version's JOUST validator, whose outputs are deep-checked.
-        if (arm.migrated() != null && ((PlutusData.ConstrData) ins.get(at)).fields().get(0).equals(arm.migrated())) {
+        // #253 r5 C192: only the input the seed selects (the last under its out-ref, RawArm.migratedAt).
+        if (arm.migrated() != null && arm.migratedAt() == at) {
             return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: a migrate's prior state (M3)", arm.word(), null, 0);
         }
         if (!spend) return null;

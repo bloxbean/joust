@@ -34,15 +34,29 @@ import java.util.List;
  *   <li>{@code migrated}: a migrate's prior instance (kind {@code migrate}): the redeemer's {@code seed} out-ref, when the
  *   input it names is a state UTxO of the previous version as JuLC's {@code adopt} reads it: at the script address of the
  *   policy the migrate's read names ({@code recipe.reads[0].params}, a policy's bytes), holding exactly one token of that
- *   policy, of 32 bytes and quantity 1; null otherwise.</li>
+ *   policy, of 32 bytes and quantity 1; null otherwise. {@code migratedAt}: that input's index, the last input under the
+ *   seed's out-ref as {@code spentOutput} and Aiken's {@code purposes.spent_output} take it (#253 r5 C192); -1 with none;</li>
+ *   <li>{@code sharedAt}: the reference input the arm's shared state is read from, as JuLC's {@code sharedState} and
+ *   Aiken's {@code objects.shared_state} select it (#253 r5 C196): the first holding exactly one token of the instance
+ *   (a shared owned call: the spent object's {@code Holding} field 0; a creation: the redeemer's {@code instance}) under
+ *   the own policy, at the state address ({@code x-joust.stakeSelf}: staked to the own script, else no stake credential);
+ *   -1 with none.</li>
  * </ul>
  * {@link #NONE}: an arm with no read, governor or registry (nothing classifies on it).
  */
 public record RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
                      boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
-                     boolean creation, boolean batch, int instanceField, PlutusData migrated) {
+                     boolean creation, boolean batch, int instanceField, PlutusData migrated, int migratedAt, int sharedAt) {
 
     public static final RawArm NONE = new RawArm(null, List.of(), List.of(), null, false, false, false, null, -1, false, false, false, false, -1, null);
+
+    /** An arm with no selected prior input or shared state (the positions {@code migratedAt}, {@code sharedAt}: none). */
+    public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
+                  boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
+                  boolean creation, boolean batch, int instanceField, PlutusData migrated) {
+        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, shared, into, creation, batch,
+                instanceField, migrated, -1, -1);
+    }
 
     /** An arm that adopts no prior instance. */
     public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
@@ -153,9 +167,48 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         }
         boolean creation = purpose == 0 && List.of("ownedInit", "keyedInit").contains(call.path("kind").asText())
                 && call.path("recipe").path("shared").asBoolean() && instanceField >= 0;
+        boolean shared = pol.path("shared").asBoolean();
+        // #253 r5 C196: the shared state's reference input, as both validators select it: the instance the held object names
+        // (a shared spend: the own input's Holding, field 0) or the creation's redeemer names, under the own policy.
+        boolean staked = x.path("stakeSelf").asBoolean();
+        int sharedAt = -1;
+        if (shared && purpose == 1 && ownHash != null && field(own, 0) instanceof BytesData held) {
+            sharedAt = sharedStateAt(refs, ownHash, held.value(), staked);
+        } else if (creation && si.fields().get(0) instanceof BytesData mintPolicy
+                && field(sc.fields().get(1), instanceField) instanceof BytesData named) {
+            sharedAt = sharedStateAt(refs, mintPolicy.value(), named.value(), staked);
+        }
+        int migratedAt = migratedAt(description, x, call, params, ins, sc.fields().get(1));
+        PlutusData migrated = migratedAt < 0 ? null : ((ConstrData) ins.get(migratedAt)).fields().get(0);
         return new RawArm(word, reads, governors, ov, ret.path("sends").asBoolean(), ret.path("deposits").asBoolean(),
-                pol.path("receives").asBoolean(), ownRef, continuing, pol.path("shared").asBoolean(), pol.path("into").asBoolean(),
-                creation, false, creation ? instanceField : -1, migrated(description, x, call, params, ins, sc.fields().get(1)));
+                pol.path("receives").asBoolean(), ownRef, continuing, shared, pol.path("into").asBoolean(),
+                creation, false, creation ? instanceField : -1, migrated, migratedAt, sharedAt);
+    }
+
+    /**
+     * #253 r5 C196: the index of the reference input JuLC's {@code sharedState(tx, policy, instance)} (and Aiken's
+     * {@code objects.shared_state}) reads: the first holding exactly one {@code instance} token of {@code policy}
+     * ({@code ValuesLib.assetOf}: the first entry of the policy, the first of the name) at the state address; -1 when the
+     * instance is not 32 bytes or no reference input holds it.
+     */
+    static int sharedStateAt(List<PlutusData> refs, byte[] policy, byte[] instance, boolean staked) {
+        if (instance.length != 32) return -1;
+        for (int i = 0; i < refs.size(); i++) {
+            var o = (ConstrData) ((ConstrData) refs.get(i)).fields().get(1);
+            if (quantity(o, policy, instance).equals(BigInteger.ONE) && isStateAddress(o, policy, staked)) return i;
+        }
+        return -1;
+    }
+
+    /**
+     * ValidatorGenerator's {@code isStateAddress}: the payment credential is the script {@code policy}; staked (stakeSelf),
+     * the stake credential is {@code Some(StakingHash(ScriptCredential(policy)))}, else none.
+     */
+    static boolean isStateAddress(ConstrData txOut, byte[] policy, boolean staked) {
+        if (!Arrays.equals(scriptHash(txOut), policy) || !(txOut.fields().get(0) instanceof ConstrData a) || a.fields().size() != 2) return false;
+        PlutusData expected = staked ? PlutusData.constr(0, PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(policy))))
+                : PlutusData.constr(1);
+        return a.fields().get(1).equals(expected);
     }
 
     /**
@@ -252,24 +305,24 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
      * the params field the read names is the previous version's policy ({@code byte[] previous}); the seed's input is at
      * that script's address and holds exactly one token of it, 32 bytes, quantity 1 ({@code instanceIdOf}).
      */
-    static PlutusData migrated(JsonNode description, JsonNode x, JsonNode call, PlutusData params, List<PlutusData> ins, PlutusData redeemer) {
-        if (!call.path("kind").asText().equals("migrate") || call.path("recipe").path("reads").size() != 1) return null;
+    static int migratedAt(JsonNode description, JsonNode x, JsonNode call, PlutusData params, List<PlutusData> ins, PlutusData redeemer) {
+        if (!call.path("kind").asText().equals("migrate") || call.path("recipe").path("reads").size() != 1) return -1;
         if (!(field(params, fieldIndex(description, x.path("params"), call.path("recipe").path("reads").get(0).path("params").asText()))
-                instanceof BytesData previous)) return null;
+                instanceof BytesData previous)) return -1;
         int seed = -1, k = 0;
         for (JsonNode f : call.path("recipe").path("redeemerFields")) {
             if (f.asText().equals("seed")) seed = k;
             k++;
         }
-        if (seed < 0 || !(redeemer instanceof ConstrData r) || r.fields().size() <= seed) return null;
+        if (seed < 0 || !(redeemer instanceof ConstrData r) || r.fields().size() <= seed) return -1;
         PlutusData ref = r.fields().get(seed);
-        for (PlutusData in : ins) {
-            var c = (ConstrData) in;
-            if (!c.fields().get(0).equals(ref)) continue;
-            var o = (ConstrData) c.fields().get(1);
-            return Arrays.equals(scriptHash(o), previous.value()) && holdsOnlyInstance(o, previous.value()) ? ref : null;   // the first, as spentOutput
-        }
-        return null;
+        // #253 r5 C192: the last input under the seed's out-ref, as spentOutput's loop (each match overwrites hit) and
+        // Aiken's spent_output take it; that input alone is validated and is the position.
+        int last = -1;
+        for (int i = 0; i < ins.size(); i++) if (((ConstrData) ins.get(i)).fields().get(0).equals(ref)) last = i;
+        if (last < 0) return -1;
+        var o = (ConstrData) ((ConstrData) ins.get(last)).fields().get(1);
+        return Arrays.equals(scriptHash(o), previous.value()) && holdsOnlyInstance(o, previous.value()) ? last : -1;
     }
 
     /** Whether a TxOut's value holds exactly one token of {@code policy} (its first entry for it), 32 bytes, quantity 1. */

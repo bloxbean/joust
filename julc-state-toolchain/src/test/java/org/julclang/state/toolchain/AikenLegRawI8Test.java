@@ -303,26 +303,62 @@ class AikenLegRawI8Test {
 
     /** An owned call's context: the object spent, the instance at a reference input, a destination instance and an intent spent too. */
     static PlutusData objectCall(byte[] intoName) {
+        return objectCall(intoName, null);
+    }
+
+    /**
+     * An owned call: the object spent (its Holding names instance ID), the instance DEST at input 1, an intent at input 2,
+     * the instance's state at the last reference input; {@code decoy}, when not null, a reference input before it (#253 r5
+     * C196).
+     */
+    static PlutusData objectCall(byte[] intoName, TxOut decoy) {
         var objRef = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);
         PlutusData state = PlutusData.constr(0, PlutusData.integer(7));
+        PlutusData holding = PlutusData.constr(0, PlutusData.bytes(ID), PlutusData.integer(7));
         java.util.function.BiFunction<byte[], Integer, TxOut> at = (name, n) -> new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(OWN)),
                 Optional.empty()), Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(OWN), new TokenName(name), BigInteger.ONE)),
                 new OutputDatum.OutputDatumInline(state), Optional.empty());
         byte[] object = new byte[29], intent = new byte[29];
         object[0] = 0x4F;
         intent[0] = 0x49;
-        return ScriptContextTestBuilder.spending(objRef, state).redeemer(PlutusData.constr(1, PlutusData.bytes(intoName)))
-                .input(new TxInInfo(objRef, at.apply(object, 0)))
+        TxOut spent = new TxOut(at.apply(object, 0).address(), at.apply(object, 0).value(), new OutputDatum.OutputDatumInline(holding), Optional.empty());
+        var b = ScriptContextTestBuilder.spending(objRef, holding).redeemer(PlutusData.constr(1, PlutusData.bytes(intoName)))
+                .input(new TxInInfo(objRef, spent))
                 .input(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x02)), BigInteger.ZERO), at.apply(DEST, 0)))
-                .input(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x03)), BigInteger.ZERO), at.apply(intent, 0)))
-                .referenceInput(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x04)), BigInteger.ZERO), at.apply(ID, 0)))
-                .output(at.apply(object, 0)).buildPlutusData();
+                .input(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x03)), BigInteger.ZERO), at.apply(intent, 0)));
+        if (decoy != null) b = b.referenceInput(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x08)), BigInteger.ZERO), decoy));
+        return b.referenceInput(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x04)), BigInteger.ZERO), at.apply(ID, 0)))
+                .output(spent).buildPlutusData();
+    }
+
+    /**
+     * #253 r5 C192/C196: the arm of {@code ctx} as the leg resolves it ({@link RawArm#of}), from a description with an owned
+     * call at spend 1 (policies {@code shared}, {@code into}), an owned creation at mint 2 reading the instance its
+     * redeemer's field 1 names ({@code creation}; {@code instanceField} false: a creation naming none) and the batch at
+     * spend 3 ({@code batch}).
+     */
+    static RawArm described(PlutusData ctx, boolean shared, boolean into, boolean creation, boolean batch, boolean instanceField) {
+        String d = "{\"x-joust\": {\"stakeSelf\": false, \"views\": [], \"creations\": ["
+                + (creation ? "{\"name\": \"open\", \"kind\": \"ownedInit\", \"redeemer\": {\"purpose\": \"mint\", \"index\": 2}, "
+                        + "\"recipe\": {\"shared\": true, \"redeemerFields\": " + (instanceField ? "[\"seed\", \"instance\", \"ctx\"]" : "[\"seed\", \"ctx\"]") + "}}" : "")
+                + "], \"actions\": [{\"name\": \"use\", \"redeemer\": {\"purpose\": \"spend\", \"index\": 1}, \"policies\": {\"shared\": " + shared
+                + ", \"into\": " + into + "}}]" + (batch ? ", \"intents\": {\"batch\": {\"index\": 3}}" : "") + "}}";
+        try {
+            return RawArm.of(new com.fasterxml.jackson.databind.ObjectMapper().readTree(d), null, ctx, null);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 
     static final byte[] DEST = StateHarness.fill(32, 0x22);
 
     static RawArm m3(boolean shared, boolean into) {
         return new RawArm("spend1", List.of(), List.of(), null, false, false, false, null, -1, shared, into);
+    }
+
+    /** The owned call's arm as RawArm.of resolves it on {@code ctx} (its shared state's reference input included). */
+    static RawArm m3(PlutusData ctx, boolean shared, boolean into) {
+        return described(ctx, shared, into, false, false, true);
     }
 
     static RawContexts.Variant edit(PlutusData ctx, String name) {
@@ -337,17 +373,34 @@ class AikenLegRawI8Test {
         String shared = "reference inputs 0: resolved datum field replaced by its fields under constructor 1";
         String dest = "inputs 1: resolved datum field replaced by its fields under constructor 1";
         String intent = "inputs 2: resolved datum field replaced by its fields under constructor 1";
-        assertEquals("2", AikenLeg.refuseMoreClass(edit(ctx, shared), ctx, m3(true, false)).klass());
-        assertNull(AikenLeg.refuseMoreClass(edit(ctx, shared), ctx, m3(false, true)), "no shared policy");
-        assertEquals("2", AikenLeg.refuseMoreClass(edit(ctx, dest), ctx, m3(false, true)).klass());
-        assertNull(AikenLeg.refuseMoreClass(edit(ctx, dest), ctx, m3(true, false)), "no move");
+        assertEquals("2", AikenLeg.refuseMoreClass(edit(ctx, shared), ctx, m3(ctx, true, false)).klass());
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, shared), ctx, m3(ctx, false, true)), "no shared policy");
+        assertEquals("2", AikenLeg.refuseMoreClass(edit(ctx, dest), ctx, m3(ctx, false, true)).klass());
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, dest), ctx, m3(ctx, true, false)), "no move");
         PlutusData other = objectCall(StateHarness.fill(32, 0x33));
-        assertNull(AikenLeg.refuseMoreClass(edit(other, dest), other, m3(false, true)), "an instance the move does not name");
+        assertNull(AikenLeg.refuseMoreClass(edit(other, dest), other, m3(other, false, true)), "an instance the move does not name");
         // An intent's datum: only on the batch arm (below), never on an owned call.
-        assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, m3(true, true)));
-        assertNull(AikenLeg.i8Exception(edit(ctx, intent), ctx, m3(true, true), ALL, List.of(), List.of("Go: x")));
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, m3(ctx, true, true)));
+        assertNull(AikenLeg.i8Exception(edit(ctx, intent), ctx, m3(ctx, true, true), ALL, List.of(), List.of("Go: x")));
         // A creation's instance state is a mint's: a spend's reference instance without policies.shared is not classified.
-        assertNull(AikenLeg.refuseMoreClass(edit(ctx, shared), ctx, m3arm(false, true, false)));
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, shared), ctx, described(ctx, false, false, false, true, true)));
+        // #253 r5 C196 (Codex's Bank SPEND #3 case): the shared state is the reference input sharedState selects for the
+        // instance the held object names: another instance's state at the same script before it, a copy holding 2, or a
+        // second match after it is never the position; the selected input stays one.
+        java.util.function.BiFunction<byte[], BigInteger, TxOut> own = (name, q) -> new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(OWN)),
+                Optional.empty()), Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(OWN), new TokenName(name), q)),
+                new OutputDatum.OutputDatumInline(PlutusData.constr(0, PlutusData.integer(7))), Optional.empty());
+        String ref0 = "reference inputs 0: resolved datum field replaced by its fields under constructor 1";
+        String ref1 = "reference inputs 1: resolved datum field replaced by its fields under constructor 1";
+        PlutusData decoyFirst = objectCall(DEST, own.apply(StateHarness.fill(32, 0x99), BigInteger.ONE));
+        assertNull(AikenLeg.refuseMoreClass(edit(decoyFirst, ref0), decoyFirst, m3(decoyFirst, true, false)), "another instance at the same script");
+        assertEquals("2", AikenLeg.refuseMoreClass(edit(decoyFirst, ref1), decoyFirst, m3(decoyFirst, true, false)).klass());
+        PlutusData twiceFirst = objectCall(DEST, own.apply(ID, BigInteger.TWO));
+        assertNull(AikenLeg.refuseMoreClass(edit(twiceFirst, ref0), twiceFirst, m3(twiceFirst, true, false)), "the instance with quantity 2");
+        assertEquals("2", AikenLeg.refuseMoreClass(edit(twiceFirst, ref1), twiceFirst, m3(twiceFirst, true, false)).klass());
+        PlutusData duplicate = objectCall(DEST, own.apply(ID, BigInteger.ONE));
+        assertEquals("2", AikenLeg.refuseMoreClass(edit(duplicate, ref0), duplicate, m3(duplicate, true, false)).klass(), "a duplicate: the first");
+        assertNull(AikenLeg.refuseMoreClass(edit(duplicate, ref1), duplicate, m3(duplicate, true, false)), "a duplicate: never the second");
     }
 
     static RawArm m3arm(boolean creation, boolean batch, boolean shared) {
@@ -382,16 +435,15 @@ class AikenLegRawI8Test {
         // holding an own 0x49 token. Exactly those.
         String ref = "reference inputs 0: resolved datum field replaced by its fields under constructor 1";
         PlutusData mint = creation(OWN);
-        assertEquals("2", AikenLeg.refuseMoreClass(edit(mint, ref), mint, m3arm(true, false, false)).klass());
-        assertNull(AikenLeg.refuseMoreClass(edit(mint, ref), mint, m3arm(false, false, false)), "not a creation");
-        assertNull(AikenLeg.refuseMoreClass(edit(mint, ref), mint, m3arm(false, false, true)), "shared is a spend's");
+        assertEquals("2", AikenLeg.refuseMoreClass(edit(mint, ref), mint, described(mint, false, false, true, false, true)).klass());
+        assertNull(AikenLeg.refuseMoreClass(edit(mint, ref), mint, described(mint, false, false, false, false, true)), "not a creation");
+        assertNull(AikenLeg.refuseMoreClass(edit(mint, ref), mint, described(mint, true, false, false, false, true)), "shared is a spend's");
         PlutusData elsewhere = creation(StateHarness.fill(28, 0x66));
-        assertNull(AikenLeg.refuseMoreClass(edit(elsewhere, ref), elsewhere, m3arm(true, false, false)), "not at the own address");
+        assertNull(AikenLeg.refuseMoreClass(edit(elsewhere, ref), elsewhere, described(elsewhere, false, false, true, false, true)), "not at the own address");
         // Review F48: only the instance the redeemer names; a creation with no instance field is no position.
         PlutusData another = creation(OWN, StateHarness.fill(32, 0x44));
-        assertNull(AikenLeg.refuseMoreClass(edit(another, ref), another, m3arm(true, false, false)), "an own instance the redeemer does not name");
-        RawArm noField = new RawArm("mint2", List.of(), List.of(), null, false, false, false, null, -1, false, false, true, false, -1);
-        assertNull(AikenLeg.refuseMoreClass(edit(mint, ref), mint, noField), "a creation naming no instance");
+        assertNull(AikenLeg.refuseMoreClass(edit(another, ref), another, described(another, false, false, true, false, true)), "an own instance the redeemer does not name");
+        assertNull(AikenLeg.refuseMoreClass(edit(mint, ref), mint, described(mint, false, false, true, false, false)), "a creation naming no instance");
 
         // (b) The batch: the instance spent, an intent of it at input 1, an own intent of another instance at input 2.
         PlutusData ctx = batch();
@@ -411,19 +463,46 @@ class AikenLegRawI8Test {
     }
 
     @Test
-    void m3Position_aMigratesPriorState_onlyTheAdoptedInput() {
-        // #253 (D12 class 2, a migrate's prior state): the input RawArm.migrated names; another input's datum, or an arm
-        // with no adopted input (a seed at another script, RawArmTest), is no position.
-        PlutusData mint = creation(OWN);
-        var seed = ((PlutusData.ConstrData) ((PlutusData.ListData) ((PlutusData.ConstrData) ((PlutusData.ConstrData) mint).fields().get(0)).fields().get(0))
-                .items().get(0)).fields().get(0);
-        RawArm adopt = new RawArm("mint2", List.of(), List.of(), null, false, false, false, null, -1, false, false, false, false, -1, seed);
+    void m3Position_aMigratesPriorState_onlyTheAdoptedInput() throws Exception {
+        // #253 (D12 class 2, a migrate's prior state): the input RawArm.of selects for the redeemer's seed. #253 r5 C192: the
+        // last input under the seed's out-ref (spentOutput, purposes.spent_output), in either order; an earlier copy, another
+        // input, or a last copy that is no state UTxO of the previous version is no position.
+        byte[] prev = StateHarness.fill(28, 0xBB);
+        var j = new com.fasterxml.jackson.databind.ObjectMapper().readTree("""
+                {"definitions": {"C.P": {"anyOf": [{"dataType": "constructor", "index": 0, "fields": [{"title": "previous", "dataType": "bytes"}]}]}},
+                 "x-joust": {"params": {"$ref": "#/definitions/C.P"}, "creations": [
+                   {"name": "migrate", "kind": "migrate", "redeemer": {"purpose": "mint", "index": 2},
+                    "recipe": {"redeemerFields": ["seed"], "reads": [{"name": "old", "params": "previous", "index": 0}]}}],
+                 "actions": [], "views": []}}
+                """);
+        PlutusData params = PlutusData.constr(0, PlutusData.bytes(prev));
+        var seed = new TxOutRef(new TxId(StateHarness.fill(32, 0x01)), BigInteger.ZERO);
+        PlutusData state = PlutusData.constr(0, PlutusData.integer(3));
+        java.util.function.Function<byte[], TxOut> at = script -> new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(script)),
+                Optional.empty()), Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(prev), new TokenName(ID), BigInteger.ONE)),
+                new OutputDatum.OutputDatumInline(state), Optional.empty());
+        java.util.function.BiFunction<TxOut, TxOut, PlutusData> ctx = (first, last) -> {
+            var b = ScriptContextTestBuilder.minting(new PolicyId(OWN)).redeemer(PlutusData.constr(2, seed.toPlutusData()))
+                    .input(new TxInInfo(seed, first))
+                    .input(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x02)), BigInteger.ZERO), at.apply(OWN)));
+            return (last == null ? b : b.input(new TxInInfo(seed, last))).buildPlutusData();
+        };
         String in0 = "inputs 0: resolved datum field replaced by its fields under constructor 1";
-        assertEquals("D12 class 2: a migrate's prior state (M3)", AikenLeg.refuseMoreClass(edit(mint, in0), mint, adopt).description());
-        RawArm elsewhere = new RawArm("mint2", List.of(), List.of(), null, false, false, false, null, -1, false, false, false, false, -1,
-                PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(32, 0x09)), PlutusData.integer(0)));
-        assertNull(AikenLeg.refuseMoreClass(edit(mint, in0), mint, elsewhere), "another input's datum");
-        assertNull(AikenLeg.refuseMoreClass(edit(mint, in0), mint, m3arm(false, false, false)), "no adopted input");
+        String in1 = "inputs 1: resolved datum field replaced by its fields under constructor 1";
+        String in2 = "inputs 2: resolved datum field replaced by its fields under constructor 1";
+        PlutusData one = ctx.apply(at.apply(prev), null);
+        assertEquals("D12 class 2: a migrate's prior state (M3)", AikenLeg.refuseMoreClass(edit(one, in0), one, RawArm.of(j, params, one, null)).description());
+        assertNull(AikenLeg.refuseMoreClass(edit(one, in1), one, RawArm.of(j, params, one, null)), "another input's datum");
+        assertNull(AikenLeg.refuseMoreClass(edit(one, in0), one, m3arm(false, false, false)), "no adopted input");
+        PlutusData both = ctx.apply(at.apply(prev), at.apply(prev));
+        assertNull(AikenLeg.refuseMoreClass(edit(both, in0), both, RawArm.of(j, params, both, null)), "two copies: never the first");
+        assertEquals("2", AikenLeg.refuseMoreClass(edit(both, in2), both, RawArm.of(j, params, both, null)).klass(), "two copies: the last");
+        PlutusData lastValid = ctx.apply(at.apply(StateHarness.fill(28, 0x66)), at.apply(prev));
+        assertNull(AikenLeg.refuseMoreClass(edit(lastValid, in0), lastValid, RawArm.of(j, params, lastValid, null)));
+        assertEquals("2", AikenLeg.refuseMoreClass(edit(lastValid, in2), lastValid, RawArm.of(j, params, lastValid, null)).klass());
+        PlutusData firstValid = ctx.apply(at.apply(prev), at.apply(StateHarness.fill(28, 0x66)));
+        assertNull(AikenLeg.refuseMoreClass(edit(firstValid, in0), firstValid, RawArm.of(j, params, firstValid, null)), "the seed selects the last: invalid");
+        assertNull(AikenLeg.refuseMoreClass(edit(firstValid, in2), firstValid, RawArm.of(j, params, firstValid, null)));
     }
 
     /** A batch: the instance ID spent (input 0), an intent of ID (input 1), an own intent of another instance (input 2). */
