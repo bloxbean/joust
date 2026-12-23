@@ -200,6 +200,17 @@ jobs:
         if: always()
         run: mkdir -p "$RUNNER_TEMP/dsl-aiken" && cp -r examples/dsl-aiken/build/test-results/test "$RUNNER_TEMP/dsl-aiken/untraced" || true
 
+      # #253 r5 V618: the M1 mutants alone, the configuration `./gradlew build` runs (no -Pjoust.aiken.mutantsM2): its
+      # unreached adapter functions must have their dispositions too (UNREACHED_WHY, UNREACHED_IN_M1). It went unchecked
+      # from #245 r2 (e4a7d803) until #253 r5.
+      - name: Check examples:dsl-aiken with the M1 mutants only (the plain build's configuration)
+        timeout-minutes: 120
+        run: ./gradlew --no-watch-fs :examples:dsl-aiken:check -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
+      - name: Keep the M1-mutants results
+        if: always()
+        run: mkdir -p "$RUNNER_TEMP/dsl-aiken" && cp -r examples/dsl-aiken/build/test-results/test "$RUNNER_TEMP/dsl-aiken/m1-mutants" || true
+
       # I8 (#234 review D7): both modules traced, so that every refusal is compared by its check or require key.
       - name: Test the M1 and M2 contracts traced, with their mutants (refusals compared by trace class)
         timeout-minutes: 240
@@ -234,6 +245,7 @@ jobs:
             julc-state-aiken/build/test-results/test/*.xml
             julc-state-processor/build/test-results/test/*.xml
             ${{ runner.temp }}/dsl-aiken/untraced/*.xml
+            ${{ runner.temp }}/dsl-aiken/m1-mutants/*.xml
             examples/dsl-aiken/build/test-results/test/*.xml
             julc-state-toolchain/build/test-results/aikenLegTest/*.xml
             julc-state-toolchain/build/test-results/test/*.xml

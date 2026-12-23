@@ -308,8 +308,18 @@ class AikenMutationTest {
         var mutants = enumerate(all);
         var singles = mutants.stream().map(Mutant::id).toList();
         // #245 r2 C92: an unreached adapter check has a disposition; value.from_ledger's valid is reached (via effects.ledger).
-        assertEquals(List.of(), UNREACHED.stream().filter(id -> !UNREACHED_WHY.containsKey(id.substring(0, id.indexOf(':')))).toList(),
-                "adapter checks unreached without a disposition (UNREACHED_WHY)");
+        // #253 r5 V618: in the M1 run (no -Pjoust.aiken.mutantsM2), the adapter functions only the M2 corpus reaches are
+        // unreached here and tried in the M2 run (UNREACHED_IN_M1); each must be unreached here (no stale entry), and the
+        // M2 run's adapterReachability_crossesSupportModules requires each reached there.
+        assertEquals(List.of(), UNREACHED.stream().filter(id -> !UNREACHED_WHY.containsKey(id.substring(0, id.indexOf(':')))
+                && (M2 || !UNREACHED_IN_M1.containsKey(id.substring(0, id.indexOf(':'))))).toList(),
+                "adapter checks unreached without a disposition (UNREACHED_WHY" + (M2 ? "" : ", UNREACHED_IN_M1") + ")");
+        if (!M2) {
+            var unreachedFns = new java.util.TreeSet<String>();
+            UNREACHED.forEach(id -> unreachedFns.add(id.substring(0, id.indexOf(':'))));
+            assertTrue(unreachedFns.containsAll(UNREACHED_IN_M1.keySet()), "UNREACHED_IN_M1 names a function the M1 run reaches: "
+                    + new java.util.TreeSet<>(UNREACHED_IN_M1.keySet()) + " against " + unreachedFns);
+        }
         if (M2) assertTrue(singles.contains("value.from_ledger: expect valid(r)"), "value.from_ledger's valid is a mutant (C92)");
         mutants.addAll(groups(mutants));
         // Debugging only (-PaikenMutantFilter=<regex>): the mutants whose id matches; the run then fails at its end.
@@ -792,6 +802,8 @@ class AikenMutationTest {
         }
         System.out.println("[aiken mutants] adapter functions no generated contract reaches (" + unreached.size() + "): " + unreached);
         assertEquals(new java.util.TreeSet<>(UNREACHED_WHY.keySet()), unreached, "UNREACHED_WHY: exactly the unreached adapter functions");
+        // #253 r5 V618: what the M1 run leaves to this one is reached here.
+        assertTrue(reached.containsAll(UNREACHED_IN_M1.keySet()), "UNREACHED_IN_M1: reached by the M1+M2 corpus " + UNREACHED_IN_M1.keySet());
     }
 
     /**
@@ -1339,6 +1351,16 @@ class AikenMutationTest {
             Map.entry("value.lookup_coin", "std/value lookupCoin: no contract of the corpus calls it"),
             Map.entry("value.union_value", "std/value unionValue (checked): the generated Value + is value.add"),
             Map.entry("value.value_contains", "std/value valueContains: no contract of the corpus calls it"));
+
+    /**
+     * #253 r5 V618: the adapter functions only the M2 corpus reaches. The M1 run (no {@code -Pjoust.aiken.mutantsM2}, as in
+     * {@code ./gradlew build}) cannot try their checks; the M2 run does, and requires them reached. Since #245 r2
+     * (e4a7d803: the UNREACHED_WHY assertion over the M1+M2 corpus's dispositions) the M1 run failed on them.
+     */
+    static final Map<String, String> UNREACHED_IN_M1 = Map.ofEntries(
+            Map.entry("bytes.drop", "std/bytes drop: reached only by M2 contracts; tried in the M2 run"),
+            Map.entry("bytes.take", "std/bytes take: reached only by M2 contracts; tried in the M2 run"),
+            Map.entry("crypto.verify_ed25519", "std/crypto verifyEd25519: reached only by M2 contracts; tried in the M2 run"));
 
     /** The support functions ({@code module.fn}) the generated contracts reach, filled by the generation (#245 r2 C92). */
     static final java.util.Set<String> REACHED = new java.util.TreeSet<>();
