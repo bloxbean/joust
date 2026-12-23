@@ -47,7 +47,10 @@ import xml.etree.ElementTree as ET
 NEED = {'AikenParityTest', 'AikenHashFixtureTest', 'AikenMutationTest', 'M1VectorsAikenTest', 'M1RefusalsAikenTest', 'ProbeAikenTest', 'Dsl2AikenTest',
         'GuardsAikenTest', 'VaultAikenTest', 'EscrowAikenTest', 'VaultDescriptionAikenTest', 'EscrowDescriptionAikenTest'}
 # The whole summary line AikenMutationTest prints, every count present (#234 review C26: a truncated line is no evidence).
-MUTATION = re.compile(r'^\s*\[aiken mutants\] (\d+) mutants, (\d+) killed, (\d+) survived \((\d+) equivalent\), (\d+) did not compile,'
+# #253: since the pinned M3-only mutants (V608, C137), the survivors are split: equivalent, deferred to aikenLegM3NativeTest
+# (a pinned M3-only mutant no M1 contract reaches, killed there) and unexplained; the split is optional (older lines).
+MUTATION = re.compile(r'^\s*\[aiken mutants\] (\d+) mutants, (\d+) killed, (\d+) survived \((\d+) equivalent'
+                      r'(?:, (\d+) deferred to aikenLegM3NativeTest as pinned M3-only, (\d+) unexplained)?\), (\d+) did not compile,'
                       r' (\d+) broken runs\s*$', re.M)
 MUTATION_START = re.compile(r'\[aiken mutants\] \d+ mutants, ')
 # The contracts the four-way Aiken leg must reach, each with accepted and refused contexts and no mismatch (C21).
@@ -245,15 +248,18 @@ def check_parity(root, traced=False, mutants=True, m2=False):
         if not m:
             problems.append("the mutation summary is malformed or truncated" if MUTATION_START.search(out) else "the mutation summary is missing")
         else:
-            n, killed, survived, equivalent, stillborn = (int(m.group(i)) for i in range(1, 6))
-            broken = int(m.group(6))
-            summary += f"; mutants: {n}, {killed} killed, {survived} survived ({equivalent} equivalent), {stillborn} did not compile"
+            n, killed, survived, equivalent = (int(m.group(i)) for i in range(1, 5))
+            deferred, unexplained = int(m.group(5) or 0), int(m.group(6) or 0)
+            stillborn, broken = int(m.group(7)), int(m.group(8))
+            summary += f"; mutants: {n}, {killed} killed, {survived} survived ({equivalent} equivalent" \
+                + (f", {deferred} deferred to aikenLegM3NativeTest" if m.group(5) else "") + f"), {stillborn} did not compile"
             if n == 0:
                 problems.append("no mutant")
             if killed + survived + stillborn != n:
                 problems.append(f"mutants: {killed} killed + {survived} survived + {stillborn} did not compile != {n}")
-            if survived != equivalent:
-                problems.append(f"mutants: {survived - equivalent} survivors not listed as equivalent")
+            if survived != equivalent + deferred or unexplained:
+                problems.append(f"mutants: {survived - equivalent - deferred} survivors not listed as equivalent or deferred"
+                                + (f" ({unexplained} unexplained)" if unexplained else ""))
             if stillborn:
                 problems.append(f"mutants: {stillborn} did not compile")
             if broken:

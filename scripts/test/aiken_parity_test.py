@@ -97,6 +97,16 @@ class ParityTest(unittest.TestCase):
             self.assertTrue(self.run_with(out=LEGS + f'[aiken mutants] {bad}\n'), bad)
         self.assertTrue(any('missing' in p for p in self.run_with(out=LEGS)))
 
+    def test_theSplitSummary_passesOnlyWithNoUnexplainedSurvivor(self):
+        # #253: the m3c line splits the survivors (equivalent, deferred to aikenLegM3NativeTest, unexplained).
+        ok = '1251 mutants, 1124 killed, 127 survived (125 equivalent, 2 deferred to aikenLegM3NativeTest as pinned M3-only, 0 unexplained), 0 did not compile, 0 broken runs'
+        split = lambda line: LEGS + MUTANTS.replace(MUTANTS.splitlines()[0], '[aiken mutants] ' + line) + SITES
+        self.assertEqual([], self.run_with(out=split(ok)), ok)
+        for bad in ('1251 mutants, 1124 killed, 127 survived (125 equivalent, 1 deferred to aikenLegM3NativeTest as pinned M3-only, 1 unexplained), 0 did not compile, 0 broken runs',
+                    '1251 mutants, 1124 killed, 127 survived (124 equivalent, 2 deferred to aikenLegM3NativeTest as pinned M3-only, 0 unexplained), 0 did not compile, 0 broken runs'):
+            problems = self.run_with(out=split(bad))
+            self.assertTrue(any('not listed as equivalent or deferred' in p for p in problems), (bad, problems))
+
     def test_summariesTruncatedOrMalformed_fail(self):
         for bad in ('300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile',
                     '300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile, 1 broken run',

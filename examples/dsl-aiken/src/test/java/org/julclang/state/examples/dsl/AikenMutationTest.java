@@ -362,8 +362,10 @@ class AikenMutationTest {
         // built it: AikenLegs.MUTANT is per thread), PARALLEL at a time; the results are read in the mutants' order.
         // #253 C135: the unmutated scripts, against which a pinned M3-only mutant's build is compared (a mutant that changes
         // an M1 contract's compiled script is reached by it, whatever the call graph says).
+        // #253 (r5): over every contract a pinned mutant is built for (`all`: the M2 leg contracts too). Built over the scenario
+        // contracts only, every M2 contract's script was missing from the baseline and so reported as changed.
         Map<String, String> baselineScripts = M3_ONLY_SEEN.isEmpty() ? Map.of()
-                : build(cc, new Mutant(Kind.SUPPORT, "baseline", "lib/joust/instance.ak", null, List.copyOf(contracts), null, Map.of()));
+                : build(cc, new Mutant(Kind.SUPPORT, "baseline", "lib/joust/instance.ak", null, List.copyOf(all), null, Map.of()));
         var pool = Executors.newFixedThreadPool(PARALLEL);
         var results = new ArrayList<Future<Object[]>>();   // {by (or null), broken notes, order notes}, or a build failure
         PrintStream out = System.out;
@@ -518,7 +520,11 @@ class AikenMutationTest {
                     + (!M3_ONLY_SEEN.contains(id) ? "NOT GENERATED" : M3_ONLY_REACHED.containsKey(id) ? "REACHED BY M1 (" + M3_ONLY_REACHED.get(id) + ")"
                     : "unreached by M1 (no call from any module, no M1 script changed)") + ", " + (survivors.contains(id) ? "survived" : "killed")));
             assertEquals(M3_ONLY.keySet(), M3_ONLY_SEEN, "the pinned M3-only mutants are generated (stale pin otherwise)");
-            assertEquals(List.of(), M3_ONLY_REACHED.keySet().stream().filter(survivors::contains).toList(),
+            // #253 (coordinator, r5): a reached pin that survives is relieved only as a listed D10 equivalent (D10Lists, scope
+            // M2) whose proof the run re-establishes: every M1 contract that reaches it does so only through
+            // effects.by_action(..., False) (LITERAL_FALSE_ONLY), and these are exactly the contracts the entry names.
+            System.out.println("[aiken mutants] pinned M3-only mutants reached only under the literal False of effects.by_action: " + LITERAL_FALSE_ONLY);
+            assertEquals(List.of(), M3_ONLY_REACHED.keySet().stream().filter(survivors::contains).filter(id -> !deadUnderLiteralFalse(id)).toList(),
                     "pinned M3-only mutants that an M1 contract reaches and that still survive");
             System.out.println("[aiken mutants] D10: " + verdictKilled.size() + " killed by a verdict, " + traceKilled.size()
                     + " by a trace class alone (I8), " + boundaryKilled.size() + " by a support-library unit test alone (F21 boundary); "
@@ -529,6 +535,9 @@ class AikenMutationTest {
             var d10 = D10.problems(singles, verdictKilled, traceKilled, boundaryKilled, groupVerdicts, groupConfirmed, sameKeys, M2, ROOT, d10report);
             // #253: a pinned M3-only mutant no M1 contract reaches has no kill here by construction (its kind is its id).
             d10.removeIf(x -> M3_ONLY.keySet().stream().anyMatch(id -> pinnedM3Only(id) && x.equals("F21: the kind " + id + " has no kill (1 mutants)")));
+            // #253 (r5): so has one dead under the literal False (a listed equivalent, re-proved above); M3 native kills it.
+            d10.removeIf(x -> M3_ONLY.keySet().stream().anyMatch(id -> deadUnderLiteralFalse(id) && survivors.contains(id)
+                    && x.equals("F21: the kind " + id + " has no kill (1 mutants)")));
             MISSING_GROUPS.forEach(g -> d10.add("group not generated: " + g));
             d10report.forEach(x -> System.out.println("[aiken mutants]   kind " + x));
             d10.forEach(x -> System.out.println("[aiken mutants]   D10 PROBLEM: " + x));
@@ -838,6 +847,41 @@ class AikenMutationTest {
      * check whose function no contract reaches has a disposition in {@link #UNREACHED_WHY}, and no disposition names a
      * reached function.
      */
+    @Test
+    void literalFalseProof_holdsOnCoinsAndDex_andOnNothingElse() {
+        // #253 (r5): the proof behind the three literal-False equivalents (D10Lists), on the kept project: the library
+        // forwards by_action's staked flag to is_state_address_of's `if staked` arm, and Coins and Dex reach it only through
+        // effects.by_action(..., False). A True there, a direct call of is_state_address_of, or a library change voids it.
+        var modules = libModules(PROJECT);
+        assertTrue(libraryForwardsStaked(modules), "the library half");
+        var reaching = reachingAcross(modules, "instance", "is_staked_state_address");
+        for (String c : LITERAL_FALSE_CONTRACTS) {
+            String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")), t = read(PROJECT.resolve(transitionsFile(c)));
+            assertTrue(onlyByActionFalse(reaching, "is_staked_state_address", v, t), c);
+            assertFalse(onlyByActionFalse(reaching, "is_staked_state_address", v.replace("], False)", "], True)"), t), c + " with True");
+            assertFalse(onlyByActionFalse(reaching, "is_staked_state_address", v + "\nfn x(a, p) { instance.is_state_address_of(a, p, False) }", t),
+                    c + " calling is_state_address_of directly");
+            for (String q : reaching) {
+                if (q.equals("effects.by_action")) continue;
+                assertFalse(onlyByActionFalse(reaching, "is_staked_state_address", v, t + "\nfn x(a, p) { " + q + "(a, p) }"), c + " reaching it through " + q);
+            }
+        }
+        var forwarded = new LinkedHashMap<>(modules);
+        forwarded.put("effects", modules.get("effects").replace("policy,\n        staked,\n      )", "policy,\n        True,\n      )"));
+        assertFalse(libraryForwardsStaked(forwarded), "by_action passing True");
+        var twice = new LinkedHashMap<>(modules);
+        // Before the module's tests (a test's call is not the validators' code, so functionBodies leaves the tests out).
+        twice.put("instance", modules.get("instance").replace("\n// ---- tests", "\npub fn y(a, p) { is_staked_state_address(a, p) }\n\n// ---- tests"));
+        assertNotEquals(modules.get("instance"), twice.get("instance"));
+        assertFalse(libraryForwardsStaked(twice), "a second call");
+        // No other contract of the run reaches the function through by_action's flag.
+        for (String c : AikenParityTest.CONTRACTS) {
+            if (LITERAL_FALSE_CONTRACTS.contains(c)) continue;
+            String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak"));
+            assertFalse(v.contains("effects.by_action("), c + " calls effects.by_action: the equivalents' contracts are Coins and Dex");
+        }
+    }
+
     @Test
     void adapterReachability_crossesSupportModules() {
         assumeTrue(M2, "M2's support modules");
@@ -1285,6 +1329,11 @@ class AikenMutationTest {
                     var reachedBy = contracts.stream().filter(c -> reaching.stream().anyMatch(q -> validators.get(c).contains(q + "(")
                             || transitions.get(c).contains(q + "("))).toList();
                     if (!reachedBy.isEmpty()) M3_ONLY_REACHED.put(sm.id(), "called by " + reachedBy);
+                    // #253 (r5): whether each contract reaching it does so only through effects.by_action's literal False.
+                    if (!reachedBy.isEmpty() && libraryForwardsStaked(libModules)
+                            && reachedBy.stream().allMatch(c -> onlyByActionFalse(reaching, sm.fn(), validators.get(c), transitions.get(c)))) {
+                        LITERAL_FALSE_ONLY.put(sm.id(), List.copyOf(reachedBy));
+                    }
                     // The m3b merge: AikenReach's verdict too (reached by either: no exemption).
                     var crossBy = contracts.stream().filter(c -> reach.get(c).contains(module + "." + sm.fn())).toList();
                     if (!crossBy.isEmpty()) M3_ONLY_REACHED.putIfAbsent(sm.id(), "reached by " + crossBy);
@@ -1422,6 +1471,78 @@ class AikenMutationTest {
     /** A survivor that is a pinned M3-only mutant no M1 contract reaches. */
     static boolean pinnedM3Only(String id) {
         return pinnedM3Only(id, M3_ONLY.keySet(), M3_ONLY_SEEN, M3_ONLY_REACHED.keySet());
+    }
+
+    /**
+     * #253 (r5, the coordinator's decision): the pinned mutants inside {@code instance.is_staked_state_address} that M1 contracts
+     * reach, by id, with the contracts each reaches exactly when the run's proof holds ({@link #onlyByActionFalse}).
+     */
+    static final Map<String, List<String>> LITERAL_FALSE_ONLY = new java.util.concurrent.ConcurrentSkipListMap<>();
+
+    /** The contracts the D10 equivalents of the literal-False pins are confirmed on (their reason names them). */
+    static final List<String> LITERAL_FALSE_CONTRACTS = List.of("Coins", "Dex");
+
+    /**
+     * A reached pin relieved as a listed equivalent: listed (D10Lists, in scope), its function is
+     * {@code is_staked_state_address}, the run proved that only {@code effects.by_action(..., False)} reaches it, and only
+     * from {@link #LITERAL_FALSE_CONTRACTS}; a script changed for any other contract voids it.
+     */
+    static boolean deadUnderLiteralFalse(String id) {
+        var by = LITERAL_FALSE_ONLY.get(id);
+        if (by == null || equivalent(id) == null || !id.startsWith("instance.is_staked_state_address: ")) return false;
+        if (!new java.util.TreeSet<>(by).equals(new java.util.TreeSet<>(LITERAL_FALSE_CONTRACTS))) return false;
+        String why = M3_ONLY_REACHED.getOrDefault(id, "");
+        var changed = java.util.regex.Pattern.compile("changes the compiled script of \\[([^]]*)\\]").matcher(why);
+        while (changed.find()) {
+            if (!new java.util.TreeSet<>(LITERAL_FALSE_CONTRACTS).containsAll(List.of(changed.group(1).split(", ")))) return false;
+        }
+        return true;
+    }
+
+    /**
+     * #253 (r5): whether a contract's generated code reaches {@code fn} (in {@code instance}) only through
+     * {@code effects.by_action} with the literal {@code False} as its staked flag: of the functions reaching it
+     * ({@code reaching}, across modules), the contract calls none but {@code effects.by_action}, and each of its calls
+     * of it ends in {@code , False)}. With {@code is_state_address_of}'s staked arm the only call of {@code fn}
+     * (the pinned text {@code if staked { is_staked_state_address(address, policy) } else {...}}), that arm never runs.
+     */
+    static boolean onlyByActionFalse(java.util.Set<String> reaching, String fn, String validator, String transitions) {
+        if (!fn.equals("is_staked_state_address")) return false;
+        String code = validator + "\n" + transitions;
+        for (String q : reaching) {
+            if (q.equals("effects.by_action")) continue;
+            if (Pattern.compile("(?<![\\w.])" + Pattern.quote(q) + "\\(").matcher(code).find()) return false;
+            String name = q.substring(q.indexOf('.') + 1);
+            if (Pattern.compile("(?<![\\w.])" + Pattern.quote(name) + "\\(").matcher(code).find()) return false;   // imported unqualified
+        }
+        var call = Pattern.compile("effects\\.by_action\\(([^()]*(?:\\([^()]*\\)[^()]*)*)\\)").matcher(code);
+        int calls = 0;
+        while (call.find()) {
+            calls++;
+            if (!call.group(1).strip().endsWith(", False")) return false;
+        }
+        return calls > 0 && calls == count(code, "by_action(");
+    }
+
+    /**
+     * #253 (r5): the library half of the literal-False proof. {@code is_staked_state_address} is called once in the support
+     * library, in {@code is_state_address_of}'s {@code if staked} arm, and {@code effects.by_action} passes its own
+     * {@code staked} parameter there (so its literal argument decides the arm).
+     */
+    static boolean libraryForwardsStaked(Map<String, String> modules) {
+        int calls = 0;
+        for (String text : modules.values()) for (String body : functionBodies(text).values()) calls += count(body, "is_staked_state_address(");
+        String of = functionBodies(modules.get("instance")).getOrDefault("is_state_address_of", "").replaceAll("\\s+", "");
+        String by = functionBodies(modules.get("effects")).getOrDefault("by_action", "").replaceAll("\\s+", "");
+        return calls == 2   // its definition and the one call
+                && of.contains("ifstaked{is_staked_state_address(address,policy)}else{is_state_address(address,policy)}")
+                && by.contains("staked:Bool") && by.contains("instance.is_state_address_of(i.output.address,policy,staked,)");
+    }
+
+    static int count(String text, String what) {
+        int n = 0;
+        for (int i = text.indexOf(what); i >= 0; i = text.indexOf(what, i + 1)) n++;
+        return n;
     }
 
     /** A survivor exempt as pinned: pinned, generated and reached by no M1 contract (m3b's AikenReachTest regression). */
