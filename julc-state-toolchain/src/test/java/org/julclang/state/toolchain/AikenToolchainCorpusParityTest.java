@@ -54,7 +54,7 @@ class AikenToolchainCorpusParityTest {
     /** ADR-0026 §8's M3 list (r4), every one in examples/dsl. */
     static final List<String> M3 = List.of("Bank", "Market", "Twin", "Jar", "Pool", "Registry", "Ferry", "Vouch", "Keys", "Members",
             "CounterV1", "Guardrail", "OwnedIntents", "TallyV1", "TallyV2", "CounterV2", "Mix", "Mixed", "RelayV1", "RelayV2", "TwinReader",
-            "Desk", "StakedCounterV1", "StakedCounterV2", "StakedDesk", "StakedQueue", "StakedVault", "Steward", "Guild", "Studio");
+            "Desk", "StakedCounterV1", "StakedCounterV2", "StakedDesk", "StakedQueue", "StakedVault", "Steward", "Guild", "Studio", "StakedMint");
     /** ADR-0026 §8's M4 list (BigMap state, the .jsc library Shop imports), every one in examples/dsl. */
     static final List<String> M4 = List.of("Points", "Token", "Ledger", "Shelf", "Bounds", "Locker", "Safes", "Armory", "MapInbox",
             "MapVotes", "Shop");

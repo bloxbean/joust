@@ -72,6 +72,7 @@ class AikenPurposesEvaluationTest {
 
     /** D10: every generated conjunct of Staked's validator is killed by a vector here, but the listed DEAD ones. */
     @AfterAll
+    @org.junit.jupiter.api.Timeout(value = AikenMutants.MUTATION_RUN_MINUTES, unit = java.util.concurrent.TimeUnit.MINUTES)
     static void noSurvivingMutant() throws Exception {
         var listed = new java.util.HashSet<>(java.util.Set.of(
                 // DEAD-tautology (a contract constant; JuLC computes the same): collect returns Sends.none() for 0 (the

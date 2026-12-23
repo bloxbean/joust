@@ -97,11 +97,12 @@ class AikenLegM4FourWayTest {
                     + tr[0] + " of " + t[2] + " (untraced on both " + tr[2] + "), mismatches "
                     + AikenLeg.MISMATCHES.stream().filter(m -> m.startsWith(c + " ")).count());
         });
-        AikenLeg.LEG_UNTRANSLATED.forEach((c, l) -> {
+        AikenLeg.M3_UNTRANSLATED.forEach((c, l) -> {
             synchronized (l) {
                 l.forEach(x -> System.out.println("[aiken leg m4]     UNTRANSLATED " + c + " " + x));
             }
         });
+        AikenLeg.RAW_UNTRANSLATED.forEach(x -> System.out.println("[aiken leg m4]     RAW UNTRANSLATED " + x));
         failures.forEach(f -> System.out.println("[aiken leg m4]   FAILED " + (f.length() > 1500 ? f.substring(0, 1500) + "..." : f)));
         AikenLeg.MISMATCHES.forEach(m -> System.out.println("[aiken leg m4]   MISMATCH " + m));
         AikenLeg.BROKEN.forEach(b -> System.out.println("[aiken leg m4]   BROKEN " + b));
@@ -113,7 +114,11 @@ class AikenLegM4FourWayTest {
                 "the JuLC scripts over the reference-script bound");
         FourWay.OVER_BOUND.forEach((c, m) -> assertEquals(m[1], m[0], c + ": the deploy path's exact refusal"));
         // No skipped context.
-        assertEquals(List.of(), AikenLeg.untranslatedProblems(AikenLeg.LEG_UNTRANSLATED, List.of()), "the contexts the M4 leg skipped (none)");
+        assertEquals(List.of(), AikenLeg.M3_EXPECTED_UNTRANSLATED, "M4 expects no skipped context");
+        assertEquals(List.of(), AikenLeg.untranslatedProblems(AikenLeg.M3_UNTRANSLATED, AikenLeg.M3_EXPECTED_UNTRANSLATED),
+                "the contexts the M4 leg skipped (none)");
+        assertEquals(List.of(), AikenLeg.RAW_UNTRANSLATED.stream().filter(x -> AikenLeg.M4.contains(x.contract())).toList(),
+                "the raw edits the M4 leg skipped as untranslated (none)");
         assertTrue(observed.sound(), "the JuLC run's observations are not evidence (started, completed, failed): " + observed);
         assertEquals(List.of(), AikenLeg.BROKEN, "observer processing failures (broken runs)");
         for (String c : AikenLeg.M4) assertEquals(AikenLeg.Authorizations.NONE, AikenLeg.authorizations(c), c + " declares no authorization");
@@ -214,9 +219,12 @@ class AikenLegM4FourWayTest {
             if (AikenLeg.M4.contains(c)) System.out.println("[aiken leg m4] rule 8: " + c + ": " + t[0] + " edits refused by both with equal whole"
                     + " trace lists (" + t[1] + " untraced on both)");
         });
-        // D12 refuse-more, only in its justified classes (AikenLeg.refuseMoreClass): class 1/2, the read state's own UTxO (an
-        // instance token) decoded at entry, untraced; class 2, the spent input or an input with a token the validator reads,
-        // at this script's address, decoded at entry, untraced; class 4, the script info's argument. Counted per class.
+        // D12 refuse-more, only at its positions on the evaluated arm (AikenLeg.refuseMoreClass, the testkit's exact-position
+        // classifier, #262 C317): class 1/2, the reference input a read of the arm resolves to (the read instance's address and
+        // token), decoded at entry, untraced; class 2, the own input (or an M3 position: the shared state, a creation's
+        // instance state, a move's destination, an intent of the batched instance, ...), decoded at entry, untraced; class 3,
+        // a deposit claim's `by` in the arm's output registry; class 4, the script info's argument or this voter's action
+        // ids. Counted per class.
         var classes = new TreeMap<String, Integer>();
         for (String r : AikenLeg.RAW_REFUSE_MORE) {
             if (!AikenLeg.M4.contains(r.split(" ")[0])) continue;
@@ -225,7 +233,7 @@ class AikenLegM4FourWayTest {
         }
         classes.forEach((k, n) -> System.out.println("[aiken leg m4] rule 8 refuse-more: " + n + " edits in " + k));
         assertTrue(classes.keySet().stream().allMatch(k -> k.startsWith("D12 class 1/2: a read state decoded at entry")
-                || k.startsWith("D12 class 2: a datum at this script's address") || k.startsWith("D12 class 4")), classes.toString());
+                || k.startsWith("D12 class 2: ") || k.startsWith("D12 class 3: ") || k.startsWith("D12 class 4")), classes.toString());
         // The "a first input with ..." family (RawContextsExtra) on every edited arm, with both verdicts.
         new TreeMap<>(AikenLeg.RAW_FIRST_INPUT).forEach((arm, l) -> {
             if (AikenLeg.M4.contains(arm.split(" ")[0])) System.out.println("[aiken leg m4] rule 8 first-input family: " + arm + ": " + l);
@@ -233,7 +241,12 @@ class AikenLegM4FourWayTest {
         for (String arm : AikenLeg.RAW_DONE) {
             if (!AikenLeg.M4.contains(arm.split(" ")[0])) continue;
             var l = AikenLeg.RAW_FIRST_INPUT.get(arm);
-            assertTrue(l != null && l.size() == 3, arm + ": the first-input family ran (" + l + ")");
+            // The three of #244 r3 (C14) and, since #253's merge, m3c's malformed copies of the first input (its resolved
+            // output, its fields, the second input's): each with both verdicts.
+            assertTrue(l != null && l.stream().anyMatch(x -> x.endsWith(" a first input with its out-ref only"))
+                    && l.stream().anyMatch(x -> x.endsWith(" a first input whose resolved output is the integer -7"))
+                    && l.stream().anyMatch(x -> x.endsWith(" a first input whose resolved output is Constr 87 []"))
+                    && l.stream().allMatch(x -> x.matches("J[+-]A[+-] a first input .*")), arm + ": the first-input family ran (" + l + ")");
         }
         // #262 C308: coverage against the arm inventory each M4 contract's description gives (independently of the run):
         // every arm edited, every applicable list edited under every arm kind.

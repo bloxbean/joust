@@ -21,6 +21,8 @@ dependencies {
     testRuntimeOnly libs.julc.vm.java
     testRuntimeOnly libs.bouncycastle.bcprov
     testRuntimeOnly project(path: ':julc-state-api', configuration: 'onchainSources')   // JuLC sees the api's sources
+    // #244 r12 C171: TestInventory discovers this module's tests through the launcher's discovery API (CI's inventory).
+    testImplementation rootProject.libs.junit.platform.launcher
 }
 
 tasks.withType(Test).configureEach {
@@ -44,3 +46,54 @@ tasks.withType(Test).configureEach {
     }
 }
 
+
+// #244 r10: CI's aiken-processor matrix runs this suite in shards: -PprocessorShard=<name> runs the classes a line of
+// .github/ci/processor-aiken-shards.txt names, plus the closing step (AikenMutationClosingTest, in every shard: it
+// closes the validators whose mutation runs ran in its JVM); -PprocessorShard=rest runs every other class. A
+// validator's fixture and every class recording its vectors share a shard (the closing step fails otherwise), and
+// .github/ci/check-processor-aiken.py checks that the shards together ran each class exactly once.
+def processorShard = providers.gradleProperty('processorShard')
+if (processorShard.isPresent()) {
+    def shardFile = rootProject.file('.github/ci/processor-aiken-shards.txt')
+    def named = [:]
+    shardFile.readLines().each { line ->
+        def l = line.trim()
+        if (l && !l.startsWith('#')) {
+            def parts = l.split(':', 2)
+            named[parts[0].trim()] = parts[1].trim().split(/\s+/).toList()
+        }
+    }
+    def shard = processorShard.get()
+    if (shard != 'rest' && !named.containsKey(shard)) throw new GradleException("no processor shard '${shard}' in ${shardFile}")
+    def pkg = 'org.julclang.state.processor.'
+    def taken = named.values().flatten()
+    def mine = named[shard]
+    tasks.named('test', Test) {
+        inputs.property('processorShard', shard)
+        filter {
+            failOnNoMatchingTests = true
+            if (shard == 'rest') {
+                taken.each { excludeTestsMatching(pkg + it) }
+            } else {
+                mine.each { includeTestsMatching(pkg + it) }
+                includeTestsMatching(pkg + 'AikenMutationClosingTest')
+            }
+        }
+    }
+}
+
+// #244 r12 C171: the module's test inventory from JUnit's own discovery, unfiltered (TestInventory): CI's
+// check-processor-aiken.py requires one testcase per discovered test, and fails on a dynamic, parameterized or nested
+// test. The package inventoryfixtures holds TestInventoryTest's fixtures: neither the test task nor the inventory has it.
+def testInventoryFile = layout.buildDirectory.file('test-inventory/inventory.json')
+tasks.register('testInventory', JavaExec) {
+    description = "Writes this module's JUnit test inventory (CI's aiken-processor check)"
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'org.julclang.state.processor.TestInventory'
+    jvmArgs '--add-modules', 'jdk.compiler'
+    args 'org.julclang.state.processor', 'org.julclang.state.processor.inventoryfixtures', testInventoryFile.get().asFile.absolutePath
+    outputs.file(testInventoryFile)
+}
+tasks.named('test', Test) {
+    exclude 'org/julclang/state/processor/inventoryfixtures/**'
+}

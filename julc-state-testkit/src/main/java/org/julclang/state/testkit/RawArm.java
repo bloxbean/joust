@@ -1,0 +1,268 @@
+package org.julclang.state.testkit;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import org.julclang.core.PlutusData;
+import org.julclang.core.PlutusData.BytesData;
+import org.julclang.core.PlutusData.ConstrData;
+import org.julclang.core.PlutusData.ListData;
+import org.julclang.core.PlutusData.MapData;
+
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * #245 r4 C118-C120: what the evaluated arm of a raw edit's base context reads, from the contract's description, its params
+ * and the context, so the D12/I8 classifier and the nested coverage decide by actual positions, never by shape:
+ * <ul>
+ *   <li>{@code word}: the arm's message-key word ({@code spend0}: the purpose and the redeemer's constructor index), as the
+ *   keys {@code #read:spend0.1} and {@code #params:mint0.0} name it;</li>
+ *   <li>{@code reads}: the out-ref of the reference input each read state of the arm resolves to (read n at n - 1: the
+ *   reference input at the read instance's script address holding its instance token), null where none does;</li>
+ *   <li>{@code governors}: the credentials of the arm's {@code authorizedBy} (a params field, or a field of the own state);</li>
+ *   <li>{@code outputVerifier}: the output registry's credential (Script of its hash), or null; {@code sends},
+ *   {@code depositsOut}, {@code receives}: whether the arm reads the registry's send claims, the deposits its own input makes,
+ *   the deposits into its continuing output;</li>
+ *   <li>{@code ownRef} (a spend's out-ref) and {@code continuing} (the index of the output holding the instance token at the
+ *   own address, -1 when none);</li>
+ *   <li>{@code shared}, {@code into}: the description's policies (an owned call reading the instance's shared state; a
+ *   move, its destination at the redeemer's field 0), for D12 class 2's M3 positions;</li>
+ *   <li>{@code creation}: an owned or keyed creation ({@code ownedInit}, {@code keyedInit}) that reads the instance
+ *   ({@code recipe.shared}), {@code instanceField} the redeemer's field naming that instance ({@code recipe.redeemerFields},
+ *   -1 when none: no position); {@code batch}: the batch arm ({@code x-joust.intents.batch}), whose inputs hold intents;</li>
+ *   <li>{@code migrated}: a migrate's prior instance (kind {@code migrate}): the redeemer's {@code seed} out-ref, when the
+ *   input it names is a state UTxO of the previous version as JuLC's {@code adopt} reads it: at the script address of the
+ *   policy the migrate's read names ({@code recipe.reads[0].params}, a policy's bytes), holding exactly one token of that
+ *   policy, of 32 bytes and quantity 1; null otherwise.</li>
+ * </ul>
+ * {@link #NONE}: an arm with no read, governor or registry (nothing classifies on it).
+ */
+public record RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
+                     boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
+                     boolean creation, boolean batch, int instanceField, PlutusData migrated) {
+
+    public static final RawArm NONE = new RawArm(null, List.of(), List.of(), null, false, false, false, null, -1, false, false, false, false, -1, null);
+
+    /** An arm that adopts no prior instance. */
+    public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
+                  boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
+                  boolean creation, boolean batch, int instanceField) {
+        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, shared, into, creation, batch, instanceField, null);
+    }
+
+    /** An arm with no creation's instance field. */
+    public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
+                  boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
+                  boolean creation, boolean batch) {
+        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, shared, into, creation, batch, -1);
+    }
+
+    /** An arm with no M3 policy (shared, into). */
+    public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
+                  boolean depositsOut, boolean receives, PlutusData ownRef, int continuing) {
+        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, false, false, false, false, -1);
+    }
+
+    /** An arm with the M3 policies {@code shared} and {@code into}, neither a creation nor the batch. */
+    public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
+                  boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into) {
+        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, shared, into, false, false, -1);
+    }
+
+    public RawArm {
+        reads = java.util.Collections.unmodifiableList(new ArrayList<>(reads));
+        governors = List.copyOf(governors);
+    }
+
+    /** Whether the arm reads the output registry at all (its claims are decoded whole where it does). */
+    public boolean readsRegistry() {
+        return outputVerifier != null && (sends || depositsOut || receives);
+    }
+
+    /** The purpose words of the message keys, by the script info's constructor (V3: minting, spending, rewarding, ...). */
+    static final List<String> WORDS = List.of("mint", "spend", "withdraw", "certify", "vote", "propose");
+
+    /**
+     * The arm of {@code context} in the description {@code description} (the whole JSON), its params as data
+     * ({@code params}, null without), and the output verifier's hash ({@code outputVerifier}, null without). An arm the
+     * description does not list is {@link #NONE} with its word.
+     */
+    public static RawArm of(JsonNode description, PlutusData params, PlutusData context, byte[] outputVerifier) {
+        var sc = (ConstrData) context;
+        var info = (ConstrData) sc.fields().get(0);
+        var si = (ConstrData) sc.fields().get(2);
+        int purpose = si.constructorTag().intValueExact();
+        String pw = purpose < WORDS.size() ? WORDS.get(purpose) : "purpose" + purpose;
+        BigInteger index = sc.fields().get(1) instanceof ConstrData r ? r.constructorTag() : null;
+        String word = index == null ? null : pw + index;
+        PlutusData ownRef = purpose == 1 ? si.fields().get(0) : null;
+        JsonNode x = description == null ? null : description.path("x-joust");
+        JsonNode call = null;
+        if (x != null && index != null) {
+            for (String group : List.of("creations", "actions", "views")) {
+                for (JsonNode a : x.path(group)) {
+                    JsonNode rd = a.path("redeemer");
+                    if (rd.path("purpose").asText().equals(pw) && rd.path("index").asText().equals(index.toString())) call = a;
+                }
+            }
+        }
+        PlutusData ov = outputVerifier == null ? null : PlutusData.constr(1, PlutusData.bytes(outputVerifier));
+        if (call == null) {
+            JsonNode b = x == null ? null : x.path("intents").path("batch");
+            boolean batch = b != null && !b.isMissingNode() && purpose == 1 && b.path("index").asText().equals(String.valueOf(index));
+            return new RawArm(word, List.of(), List.of(), ov, false, false, false, ownRef, -1, false, false, false, batch, -1);
+        }
+        List<PlutusData> ins = ((ListData) info.fields().get(0)).items(), refs = ((ListData) info.fields().get(1)).items();
+        // The own state: the own input's inline datum (a spend), for an authorizedBy naming a state field.
+        PlutusData own = null;
+        byte[] ownHash = null;
+        for (PlutusData in : ins) {
+            var c = (ConstrData) in;
+            if (c.fields().get(0).equals(ownRef)) {
+                var o = (ConstrData) c.fields().get(1);
+                own = inline(o);
+                ownHash = scriptHash(o);
+            }
+        }
+        var reads = new ArrayList<PlutusData>();
+        for (JsonNode r : call.path("recipe").path("reads")) {
+            PlutusData inst = field(params, fieldIndex(description, x.path("params"), r.path("params").asText()));
+            reads.add(inst == null ? null : readInput(refs, inst));
+        }
+        var governors = new ArrayList<PlutusData>();
+        for (JsonNode g : call.path("policies").path("authorizedBy")) {
+            String name = g.asText();
+            PlutusData cred = name.startsWith("params.") ? field(params, fieldIndex(description, x.path("params"), name.substring(7)))
+                    : field(own, fieldIndex(description, x.path("state"), name));
+            if (cred != null) governors.add(cred);
+        }
+        int continuing = -1;
+        List<PlutusData> outs = ((ListData) info.fields().get(2)).items();
+        for (int i = 0; i < outs.size() && ownHash != null; i++) {
+            var o = (ConstrData) outs.get(i);
+            if (Arrays.equals(scriptHash(o), ownHash) && holdsInstance(o, ownHash)) continuing = i;
+        }
+        JsonNode ret = call.path("returns");
+        JsonNode pol = call.path("policies");
+        // Review F48: a creation's instance position only when it reads the instance (recipe.shared), by the redeemer's field.
+        int instanceField = -1, k = 0;
+        for (JsonNode f : call.path("recipe").path("redeemerFields")) {
+            if (f.asText().equals("instance")) instanceField = k;
+            k++;
+        }
+        boolean creation = purpose == 0 && List.of("ownedInit", "keyedInit").contains(call.path("kind").asText())
+                && call.path("recipe").path("shared").asBoolean() && instanceField >= 0;
+        return new RawArm(word, reads, governors, ov, ret.path("sends").asBoolean(), ret.path("deposits").asBoolean(),
+                pol.path("receives").asBoolean(), ownRef, continuing, pol.path("shared").asBoolean(), pol.path("into").asBoolean(),
+                creation, false, creation ? instanceField : -1, migrated(description, x, call, params, ins, sc.fields().get(1)));
+    }
+
+    /** The index of the field titled {@code name} in the record a schema ({@code {"$ref": ...}}) names, or -1. */
+    static int fieldIndex(JsonNode description, JsonNode schema, String name) {
+        String ref = schema.path("$ref").asText();
+        if (!ref.startsWith("#/definitions/")) return -1;
+        JsonNode def = description.path("definitions").path(ref.substring("#/definitions/".length()));
+        JsonNode fields = def.path("anyOf").path(0).path("fields");
+        for (int i = 0; i < fields.size(); i++) if (fields.get(i).path("title").asText().equals(name)) return i;
+        return -1;
+    }
+
+    static PlutusData field(PlutusData d, int i) {
+        return i >= 0 && d instanceof ConstrData c && i < c.fields().size() ? c.fields().get(i) : null;
+    }
+
+    public static PlutusData inline(ConstrData txOut) {
+        return txOut.fields().size() > 2 && txOut.fields().get(2) instanceof ConstrData d && d.constructorTag().intValueExact() == 2
+                && d.fields().size() == 1 ? d.fields().get(0) : null;
+    }
+
+    /** The script hash of a TxOut's payment credential, or null (a key, or malformed). */
+    public static byte[] scriptHash(ConstrData txOut) {
+        if (!(txOut.fields().get(0) instanceof ConstrData a) || a.fields().isEmpty() || !(a.fields().get(0) instanceof ConstrData pc)
+                || !pc.constructorTag().equals(BigInteger.ONE) || pc.fields().size() != 1 || !(pc.fields().get(0) instanceof BytesData h)) return null;
+        return h.value();
+    }
+
+    public static boolean holdsInstance(ConstrData txOut, byte[] policy) {
+        return instanceName(txOut, policy) != null;
+    }
+
+    /** Whether a TxOut holds an intent token of {@code policy}: 29 bytes, first 0x49 (ADR-0004). */
+    public static boolean holdsIntent(ConstrData txOut, byte[] policy) {
+        if (!(txOut.fields().get(1) instanceof MapData v)) return false;
+        for (var p : v.entries()) {
+            if (p.key() instanceof BytesData k && Arrays.equals(k.value(), policy) && p.value() instanceof MapData ts) {
+                for (var t : ts.entries()) {
+                    if (t.key() instanceof BytesData n && n.value().length == 29 && n.value()[0] == 0x49) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The name of the instance token (32 bytes) of {@code policy} that a TxOut holds, or null. */
+    public static byte[] instanceName(ConstrData txOut, byte[] policy) {
+        if (!(txOut.fields().get(1) instanceof MapData v)) return null;
+        for (var p : v.entries()) {
+            if (p.key() instanceof BytesData k && Arrays.equals(k.value(), policy) && p.value() instanceof MapData ts) {
+                for (var t : ts.entries()) if (t.key() instanceof BytesData n && n.value().length == 32) return n.value();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * #253 (D12 class 2, a migrate's prior state): the adopted instance's input, named by the redeemer's seed; or null. As
+     * JuLC's {@code adopt} (ValidatorGenerator.adoptMethod: {@code spentOutput(tx.inputs(), a.seed())}, {@code priorOk}):
+     * the params field the read names is the previous version's policy ({@code byte[] previous}); the seed's input is at
+     * that script's address and holds exactly one token of it, 32 bytes, quantity 1 ({@code instanceIdOf}).
+     */
+    static PlutusData migrated(JsonNode description, JsonNode x, JsonNode call, PlutusData params, List<PlutusData> ins, PlutusData redeemer) {
+        if (!call.path("kind").asText().equals("migrate") || call.path("recipe").path("reads").size() != 1) return null;
+        if (!(field(params, fieldIndex(description, x.path("params"), call.path("recipe").path("reads").get(0).path("params").asText()))
+                instanceof BytesData previous)) return null;
+        int seed = -1, k = 0;
+        for (JsonNode f : call.path("recipe").path("redeemerFields")) {
+            if (f.asText().equals("seed")) seed = k;
+            k++;
+        }
+        if (seed < 0 || !(redeemer instanceof ConstrData r) || r.fields().size() <= seed) return null;
+        PlutusData ref = r.fields().get(seed);
+        for (PlutusData in : ins) {
+            var c = (ConstrData) in;
+            if (!c.fields().get(0).equals(ref)) continue;
+            var o = (ConstrData) c.fields().get(1);
+            return Arrays.equals(scriptHash(o), previous.value()) && holdsOnlyInstance(o, previous.value()) ? ref : null;   // the first, as spentOutput
+        }
+        return null;
+    }
+
+    /** Whether a TxOut's value holds exactly one token of {@code policy} (its first entry for it), 32 bytes, quantity 1. */
+    static boolean holdsOnlyInstance(ConstrData txOut, byte[] policy) {
+        if (!(txOut.fields().get(1) instanceof MapData v)) return false;
+        for (var p : v.entries()) {
+            if (p.key() instanceof BytesData k && Arrays.equals(k.value(), policy)) {
+                return p.value() instanceof MapData ts && ts.entries().size() == 1 && ts.entries().get(0).key() instanceof BytesData n
+                        && n.value().length == 32 && ts.entries().get(0).value() instanceof PlutusData.IntData q && q.value().equals(BigInteger.ONE);
+            }
+        }
+        return false;
+    }
+
+    /** The out-ref of the reference input at the instance's script address holding its token ({@code Constr 0 [policy, id]}). */
+    static PlutusData readInput(List<PlutusData> refs, PlutusData instance) {
+        if (!(instance instanceof ConstrData fi) || fi.fields().size() != 2 || !(fi.fields().get(0) instanceof BytesData pol)
+                || !(fi.fields().get(1) instanceof BytesData id)) return null;
+        for (PlutusData r : refs) {
+            var c = (ConstrData) r;
+            var o = (ConstrData) c.fields().get(1);
+            if (!Arrays.equals(scriptHash(o), pol.value()) || !(o.fields().get(1) instanceof MapData v)) continue;
+            for (var p : v.entries()) {
+                if (!(p.key() instanceof BytesData k) || !Arrays.equals(k.value(), pol.value()) || !(p.value() instanceof MapData ts)) continue;
+                for (var t : ts.entries()) if (t.key() instanceof BytesData n && Arrays.equals(n.value(), id.value())) return c.fields().get(0);
+            }
+        }
+        return null;
+    }
+}

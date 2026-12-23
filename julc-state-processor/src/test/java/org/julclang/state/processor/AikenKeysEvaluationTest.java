@@ -742,6 +742,7 @@ class AikenKeysEvaluationTest {
 
     /** D10: every generated conjunct of Keys' validator is killed by a vector here, but the listed DEAD checks. */
     @AfterAll
+    @org.junit.jupiter.api.Timeout(value = AikenMutants.MUTATION_RUN_MINUTES, unit = java.util.concurrent.TimeUnit.MINUTES)
     static void noSurvivingMutant() throws Exception {
         AikenMutants.assertNoSurvivor(built, "Keys", true, AikenMutants.vectors(aiken), p -> true, java.util.Set.of(
                 // DEAD: objects.shared_state fails on an instance id that is not 32 bytes before the conjunction (group

@@ -53,8 +53,22 @@ final class D10 {
     /** An exact mutant id that survives without changing a verdict on any ledger transaction. */
     record Equivalent(String id, String scope, String reason, List<String> cites) {}
 
-    /** A kind exempt from F21.1, the boundary vector deciding it ({@code ak:<file>#<test>} or {@code java:<class>#<method>}). */
-    record Exemption(String kind, String scope, Exempt why, String reason, String boundary) {}
+    /**
+     * A kind exempt from F21.1, the boundary vector deciding it ({@code ak:<file>#<test>} or {@code java:<class>#<method>}),
+     * and (LEDGER and BUILTIN, ADR-0026 r21, #245 C84) what masks the condition once the check is gone: {@code ledger:<rule>}
+     * or {@code builtin:<builtin>}, which relieve rule 3, or {@code check:<what>}, a generated or library check, under which
+     * the kind is not relieved: its checks form a group under rule 3, confirmed member by member.
+     */
+    record Exemption(String kind, String scope, Exempt why, String reason, String boundary, String mask) {
+        Exemption(String kind, String scope, Exempt why, String reason, String boundary) {
+            this(kind, scope, why, reason, boundary, null);
+        }
+
+        /** r21: a LEDGER or BUILTIN exemption whose recorded mask is a generated or library check relieves nothing. */
+        boolean masksByCheck() {
+            return (why == Exempt.LEDGER || why == Exempt.BUILTIN) && mask != null && mask.startsWith("check:");
+        }
+    }
 
     /**
      * Mutants removed together (exact ids), on one contract (r6), killed by a verdict, each member confirmed: a vector on
@@ -69,9 +83,28 @@ final class D10 {
     private static final Pattern NAMED = Pattern.compile("(invariant|quorumShape):.*");
     private static final Pattern REQUIRE = Pattern.compile("\\w+ require \"(#\\w+):.*");
     private static final Pattern USER_REQUIRE = Pattern.compile("\\w+ require \".*");
+    /**
+     * ADR-0026 r23 (#245 C83): the REDECODE checks named individually as unable to raise their key; each needs its
+     * equivalent's r23 vector recorded by the run. No pattern, no kind-wide entry.
+     */
+    static final Set<String> R23 = Set.of("StashReader require \"#read:spend0.1\"");
+
+    /** A require mutant's own refusal key: {@code <C> require "<key>"} (a repeated key numbered after it). */
+    private static final Pattern OWN_KEY = Pattern.compile("\\w+ require \"(.*)\"(?: #\\d+)?");
     private static final Pattern CONJUNCT = Pattern.compile("\\w+ (mint|spend|withdraw|publish|vote|propose)(:\\w+)? (.+)");
 
     /** The kind of a mutant id (F21.1). */
+    /**
+     * Whether {@code id} is named individually as a check no group can exist for (#234 D63): a listed equivalent of exactly
+     * this check, or {@code x}, its kind's exemption, when the kind is this one check (a support conjunct), with the entry's
+     * reason saying "no group can exist". An exemption of a kind with other instances (a #pay, a #send) relieves none.
+     */
+    static boolean noGroupCanExist(List<Equivalent> equivalents, String id, Exemption x, boolean m2) {
+        Equivalent q = equivalentIn(equivalents, id, m2);
+        if (q != null && q.reason().contains("no group can exist")) return true;
+        return x != null && x.kind().equals(id) && x.reason().contains("no group can exist");
+    }
+
     static String kind(String id) {
         Matcher r = REQUIRE.matcher(id);
         if (r.matches()) return r.group(1);
@@ -143,6 +176,14 @@ final class D10 {
         }
         var exempt = new LinkedHashMap<String, Exemption>();
         for (var x : EXEMPT) if (inScope(x.scope(), m2)) exempt.put(x.kind(), x);
+        // ADR-0026 r21 (#245 C84): a LEDGER or BUILTIN exemption names what masks the condition; one masked by a generated
+        // or library check relieves no instance (rule 3 applies to its kind as to an unexempt one).
+        for (var x : exempt.values()) {
+            if ((x.why() == Exempt.LEDGER || x.why() == Exempt.BUILTIN)
+                    && (x.mask() == null || !(x.mask().startsWith("ledger:") || x.mask().startsWith("builtin:") || x.mask().startsWith("check:")))) {
+                problems.add("r21: the " + x.why() + " exemption of " + x.kind() + " records no mask (ledger:, builtin: or check:)");
+            }
+        }
         kinds.forEach((k, n) -> report.add(k + ": " + n[0] + " mutants, " + n[1] + " killed by a verdict, " + n[2] + " by a trace, " + n[3] + " by a unit test"
                 + (exempt.containsKey(k) ? " (exempt: " + exempt.get(k).why() + ")" : "")));
         // Rule 3 (r6): a member is confirmed when its group is killed by a verdict and the member's pair was recorded.
@@ -158,39 +199,70 @@ final class D10 {
         }
         for (var e : kinds.entrySet()) {
             int[] n = e.getValue();
-            Exemption x = exempt.get(e.getKey());
+            Exemption listed = exempt.get(e.getKey());
+            Exemption x = listed != null && listed.masksByCheck() ? null : listed;   // r21: masked by a check, rule 3 applies
             // A kind whose kills are all trace or boundary kills counts as killed only when each of its mutants is a
             // confirmed member of a group killed by a verdict (rule 3, r6): every mutant of the kind, the surviving ones
             // (listed equivalents) included, not only the ones a trace or a unit test killed (#234 final pass D53).
             boolean weak = n[1] == 0 && n[2] + n[3] > 0;
             var inventory = all.stream().filter(id -> kind(id).equals(e.getKey())).toList();
+            // The instances that need a group (ADR-0026 r14/r15, #234 D63): every one but a check named individually, with its
+            // entry stating that no group can exist (a check that holds by construction, or one no validator calls: no
+            // vector refuses it, so none confirms it; rule 7's review). Named individually: a listed equivalent of exactly
+            // that check, or the exemption of a kind that is that one check (a support conjunct is its own kind). A kind's
+            // exemption never relieves another instance, whatever its reason says.
+            var needs = inventory.stream().filter(id -> !noGroupCanExist(EQUIVALENT, id, x, m2)).toList();
             // A kind is also killed by rule 4's pair (a transition mutant breaking the contract-code mask, refused with the
             // check and accepted without it, both halves confirmed): the pair is the kind's rule-1 kill. Membership of an
             // ordinary group is not: it confirms that mutant alone (#234 final pass D42).
             boolean paired = inventory.stream().anyMatch(pairKilled::contains);
-            boolean killed = n[1] > 0 || paired || (weak && confirmedMembers.containsAll(inventory));
+            boolean killed = n[1] > 0 || paired || (weak && !needs.isEmpty() && confirmedMembers.containsAll(needs));
             if (!killed && x == null) {
                 if (n[2] + n[3] == 0) problems.add("F21: the kind " + e.getKey() + " has no kill (" + n[0] + " mutants)");
                 else problems.add("rule 3: the kind " + e.getKey() + " is killed only by trace or boundary kills, and these of its mutants are"
-                        + " not confirmed members of a group killed by a verdict: " + inventory.stream().filter(id -> !confirmedMembers.contains(id)).toList());
+                        + " not confirmed members of a group killed by a verdict: " + needs.stream().filter(id -> !confirmedMembers.contains(id)).toList());
             }
             if (x != null && killed) problems.add("F22: the exemption of " + e.getKey() + " is stale: the kind is killed");
             if (x != null && x.why() == Exempt.REDECODE) {
                 for (String id : all) {
                     if (!kind(id).equals(e.getKey())) continue;
-                    boolean same = sameKeys.getOrDefault(id, Set.of()).stream().anyMatch(c -> c.startsWith(e.getKey() + ":"));
+                    // Rule 4 (r20; #245 C83): a vector on which the mutant and the validator both refuse with this check's
+                    // own key, exactly (another check of the kind does not stand for it); no citation replaces the vector.
+                    Matcher own = OWN_KEY.matcher(id);
+                    String key = own.matches() ? own.group(1) : null;
+                    boolean same = key != null && sameKeys.getOrDefault(id, Set.of()).contains(key);
+                    // r23: a check that cannot raise its key (True or an untraced failure, every failure repeated by the later
+                    // decode on the same value), named individually: its equivalent cites the vector (r23:<name>) on which
+                    // the check's own failure occurs and the mutant and the unmutated validator both refuse untraced.
+                    Equivalent eq = equivalentIn(EQUIVALENT, id, m2);
+                    var r23 = eq == null ? List.<String>of() : eq.cites().stream().filter(c -> c.startsWith("r23:")).toList();
+                    if (!same && !r23.isEmpty()) {
+                        if (!R23.contains(id)) problems.add("r23: " + id + " is not a check named individually for r23");
+                        else if (r23.stream().noneMatch(c -> sameKeys.getOrDefault(id, Set.of()).contains("(untraced) " + c.substring(4)))) {
+                            problems.add("r23: no recorded vector " + r23 + " on which " + id + " and the validator both refuse untraced");
+                        }
+                        continue;
+                    }
                     if (!same) problems.add("REDECODE " + e.getKey() + ": no vector on which " + id + " and the validator both refuse with "
-                            + e.getKey() + " (a traced run records it)");
+                            + (key == null ? "its key" : key) + " (a run records it)");
                 }
             }
             if (x != null && x.why() == Exempt.DEAD) {
                 // A DEAD entry's group: one holding a mutant of the kind, killed by a verdict, every member confirmed.
                 var gs = GROUPS.stream().filter(g -> inScope(g.scope(), m2) && g.members().stream().anyMatch(mm -> kind(mm).equals(e.getKey()))).toList();
-                if (gs.isEmpty() && !x.reason().contains("no group can exist")) problems.add("DEAD " + e.getKey() + ": no group (rule 3)");
+                if (gs.isEmpty() && !needs.isEmpty()) problems.add("DEAD " + e.getKey() + ": no group (rule 3)");
                 for (var g : gs) {
                     if (!Boolean.TRUE.equals(groups.get(g.name())) || !confirmed.getOrDefault(g.name(), Set.of()).containsAll(g.members())) {
                         problems.add("DEAD " + e.getKey() + ": its group " + g.name() + " is not killed by a verdict with every member confirmed");
                     }
+                }
+                // ADR-0026 r14 (#234 V208, D63): a DEAD exemption of a kind relieves no instance; each of its mutants, killed by
+                // a trace, a unit test or nothing, is a confirmed member of a group killed by a verdict, unless that check is
+                // named individually as one no group can exist for ({@code needs}).
+                var alone = needs.stream().filter(id -> !confirmedMembers.contains(id)).toList();
+                if (!alone.isEmpty()) {
+                    problems.add("DEAD " + e.getKey() + ": these of its mutants are not confirmed members of a group killed by a verdict"
+                            + " (r14): " + alone);
                 }
             }
         }
@@ -211,7 +283,7 @@ final class D10 {
             Equivalent e = equivalentIn(EQUIVALENT, id, m2);
             if (e == null) continue;   // unexplained: the caller lists those
             for (String cite : e.cites()) {
-                if (cite.startsWith("ledger:") || cite.startsWith("builtin:") || cite.startsWith("bound:")) continue;
+                if (cite.startsWith("ledger:") || cite.startsWith("builtin:") || cite.startsWith("bound:") || cite.startsWith("r23:")) continue;
                 if (cite.startsWith("group:")) {
                     String gn = cite.substring(6);
                     var g = GROUPS.stream().filter(x -> x.name().equals(gn)).findFirst().orElse(null);

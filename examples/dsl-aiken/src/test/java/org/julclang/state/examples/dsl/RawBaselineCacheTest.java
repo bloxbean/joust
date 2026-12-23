@@ -1,6 +1,7 @@
 package org.julclang.state.examples.dsl;
 
 import org.julclang.core.PlutusData;
+import org.julclang.state.testkit.DataKey;
 import org.julclang.vm.EvalResult;
 import org.julclang.vm.ExBudget;
 import org.junit.jupiter.api.Test;
@@ -34,7 +35,7 @@ class RawBaselineCacheTest {
 
     static AikenLegs.RawKey key(String arm) {
         return new AikenLegs.RawKey(arm, 0, "outputs: an empty outputs list",
-                new PlutusData.ConstrData(0, List.of(new PlutusData.IntData(BigInteger.valueOf(arm.hashCode())))));
+                DataKey.of(new PlutusData.ConstrData(0, List.of(new PlutusData.IntData(BigInteger.valueOf(arm.hashCode()))))));
     }
 
     @Test
@@ -72,8 +73,46 @@ class RawBaselineCacheTest {
     void keysAreTheWholeContext_notItsHash() {
         var c1 = new PlutusData.ConstrData(0, List.of(new PlutusData.IntData(BigInteger.ONE)));
         var c2 = new PlutusData.ConstrData(0, List.of(new PlutusData.IntData(BigInteger.TWO)));
-        assertNotEquals(new AikenLegs.RawKey("A", 0, "e", c1), new AikenLegs.RawKey("A", 0, "e", c2));
-        assertEquals(new AikenLegs.RawKey("A", 0, "e", c1), new AikenLegs.RawKey("A", 0, "e",
-                new PlutusData.ConstrData(0, List.of(new PlutusData.IntData(BigInteger.ONE)))));
+        assertNotEquals(new AikenLegs.RawKey("A", 0, "e", DataKey.of(c1)), new AikenLegs.RawKey("A", 0, "e", DataKey.of(c2)));
+        assertEquals(new AikenLegs.RawKey("A", 0, "e", DataKey.of(c1)), new AikenLegs.RawKey("A", 0, "e",
+                DataKey.of(new PlutusData.ConstrData(0, List.of(new PlutusData.IntData(BigInteger.ONE))))));
+    }
+
+    /** {@code n} single-entry maps nested in one another (each a value), around {@code leaf}, built without recursion. */
+    static PlutusData nestedMaps(int n, PlutusData leaf) {
+        PlutusData d = leaf;
+        for (int i = 0; i < n; i++) d = new PlutusData.MapData(List.of(new PlutusData.Pair(new PlutusData.IntData(BigInteger.valueOf(i)), d)));
+        return d;
+    }
+
+    /**
+     * #234 r16 C204: keys are stack-safe by construction. Nested maps at 1,000 and 100,000 levels (Codex r15: 1,000 nested
+     * maps overflowed PlutusData's recursive equals): equal contexts built independently give equal keys and one cache
+     * entry; distinct contexts whose keys hash alike (bytes {0, 31} and {1, 0} at the same position) stay distinct, each
+     * with its own cached outcome.
+     */
+    @Test
+    void keys_areStackSafe_equalExactly_andCollisionsStayDistinct() {
+        for (int depth : new int[]{1_000, 100_000}) {
+            PlutusData x = nestedMaps(depth, new PlutusData.BytesData(new byte[]{0, 31}));
+            PlutusData same = nestedMaps(depth, new PlutusData.BytesData(new byte[]{0, 31}));
+            PlutusData collide = nestedMaps(depth, new PlutusData.BytesData(new byte[]{1, 0}));
+            assertNotSame(x, same);
+            assertEquals(DataKey.of(x), DataKey.of(same), depth + ": built independently, equal");
+            assertEquals(DataKey.of(x).hashCode(), DataKey.of(collide).hashCode(), depth + ": the two hash alike");
+            assertNotEquals(DataKey.of(x), DataKey.of(collide), depth + ": yet are distinct");
+            String arm = "Test SPEND #" + depth + " (deep)";
+            var kx = new AikenLegs.RawKey(arm, 0, "e", DataKey.of(x));
+            var ks = new AikenLegs.RawKey(arm, 0, "e", DataKey.of(same));
+            var kc = new AikenLegs.RawKey(arm, 0, "e", DataKey.of(collide));
+            var evaluated = new AtomicInteger();
+            AikenLegs.RawBase bx = AikenLegs.rawBase(kx, counting(evaluated, refused("x")), counting(evaluated, refused("x")), false);
+            AikenLegs.RawBase bs = AikenLegs.rawBase(ks, counting(evaluated, refused("y")), counting(evaluated, refused("y")), false);
+            assertEquals(bx, bs, "the equal context hits the cache");
+            assertEquals(2, evaluated.get());
+            AikenLegs.RawBase bc = AikenLegs.rawBase(kc, counting(evaluated, refused("z")), counting(evaluated, refused("z")), false);
+            assertEquals(List.of("z"), bc.sameTraces(), "the colliding context has its own outcome");
+            assertEquals(4, evaluated.get());
+        }
     }
 }

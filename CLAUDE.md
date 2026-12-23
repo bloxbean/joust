@@ -293,8 +293,8 @@ annotation catalogue is `docs/research/annotation-catalog.md`.
   (`aiken/golden`), `examples/dsl-aiken` (`AikenLegs` evaluates every harness transaction on both validators, in
   ledger order, with `ScriptContexts.retarget` at typed hash positions only; `AikenMutationTest`; the test-only
   `src/probe` contract; DevKit), `:julc-state-toolchain:aikenLegTest`, the plugin's `AikenConsumerTest` and
-  `JoustAikenScriptTest`. `fixtures/aiken/m1.json` pins the hashes at `silent` and `compact`
-  (`AikenHashFixtureTest`; `-Djoust.aiken.writeFixtures=true` rewrites both levels from one silent run). An action's harness Ctx balance is the funds (input minus min-ADA);
+  `JoustAikenScriptTest`. `fixtures/aiken/m1.json` pins the hashes of the `default` and the `traced` build, both
+  compiled at `compact` (`AikenHashFixtureTest`; `-Djoust.aiken.writeFixtures=true` rewrites both from one run). An action's harness Ctx balance is the funds (input minus min-ADA);
   a destroy's is the whole input.
 - ADR-0026 D11 (npm, M4a): `"onchain": "aiken"` in joust.config.json; `joust build` runs the Node-only image
   `joust-toolchain-aiken` (`toolchainAikenWasm`, package `@julclang/joust-aiken`, which must match joust's version) and the real

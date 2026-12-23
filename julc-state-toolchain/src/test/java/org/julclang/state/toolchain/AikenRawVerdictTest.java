@@ -7,6 +7,7 @@ import org.julclang.core.PlutusData.IntData;
 import org.julclang.core.PlutusData.ListData;
 import org.julclang.core.PlutusData.MapData;
 import org.julclang.core.PlutusData.Pair;
+import org.julclang.state.testkit.RawArm;
 import org.julclang.state.testkit.RawContexts;
 import org.julclang.vm.EvalResult;
 import org.julclang.vm.ExBudget;
@@ -19,15 +20,18 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * #262 C307: rule 8's verdict on one raw edit ({@link AikenLeg#rawVerdict}) fails both regressions the review names, which
- * the gate passed before:
+ * #262 C307, C317: rule 8's verdict on one M4 raw edit ({@link AikenLeg#rawVerdict}), on the evaluated arm ({@link RawArm})
+ * and the testkit's exact-position classifier ({@code RawContextsD12.position}, whose negative cases RawContextsD12Test
+ * holds). The regressions:
  * <ul>
- *   <li>both validators refuse with different trace lists: JuLC reaches a require ("not that many in the vault", Armory's
- *       take with a read entry's {@code present} retagged, which JuLC's Bool reading takes as false) while a strict Bool
- *       decoder would fail earlier, untraced. Before, equal verdicts were enough;</li>
- *   <li>the Aiken validator refuses a reference input's datum that no read selects (no instance token in its value), which a
- *       faulty reader decoded eagerly: before, any reference datum edit was D12's read-state class. It is in the class only
- *       for the input a read selects (an instance token) and an untraced (decode-at-entry) refusal.</li>
+ *   <li>both validators refuse with different trace lists outside a D12 position (Armory's take with a read entry's
+ *       {@code present} retagged): a problem. Before C307, equal verdicts were enough;</li>
+ *   <li>the Aiken validator refuses a reference input's datum that no read of the arm resolves to (here: an instance token of
+ *       the read's policy and id, but at a key address, or the arm reads nothing): a problem. Before C317 any reference
+ *       input holding a 32-byte token was D12's read-state class;</li>
+ *   <li>a datum position counts only for an untraced (decode-at-entry) Aiken refusal; a both-refuse difference only as one of
+ *       D12's crossed cases (RawI8.exception: Aiken untraced at the position's entry, JuLC later at a check of the same
+ *       arm), each beside its well-typed control (equal trace lists: no exception taken).</li>
  * </ul>
  */
 class AikenRawVerdictTest {
@@ -46,57 +50,79 @@ class AikenRawVerdictTest {
         return x;
     }
 
-    /** A TxOut at a key address holding {@code value}. */
-    static PlutusData out(MapData value) {
-        var address = new ConstrData(0, List.of(new ConstrData(0, List.of(new BytesData(fill(28, 1)))), new ConstrData(1, List.of())));
-        return new ConstrData(0, List.of(address, value, new ConstrData(2, List.of(new IntData(BigInteger.ONE))), new ConstrData(1, List.of())));
+    static final byte[] OWN = fill(28, 0x5C), READ_POLICY = fill(28, 7), READ_ID = fill(32, 5), ID = fill(32, 0x11);
+
+    static ConstrData address(PlutusData payment) {
+        return new ConstrData(0, List.of(payment, new ConstrData(1, List.of())));
     }
 
-    static MapData value(byte[] tokenName) {
+    static ConstrData script(byte[] h) {
+        return new ConstrData(1, List.of(new BytesData(h)));
+    }
+
+    static MapData value(byte[] policy, byte[] tokenName) {
         var ada = new Pair(new BytesData(new byte[0]), new MapData(List.of(new Pair(new BytesData(new byte[0]), new IntData(BigInteger.valueOf(2_000_000))))));
         if (tokenName == null) return new MapData(List.of(ada));
-        return new MapData(List.of(ada, new Pair(new BytesData(fill(28, 7)), new MapData(List.of(new Pair(new BytesData(tokenName), new IntData(BigInteger.ONE)))))));
+        return new MapData(List.of(ada, new Pair(new BytesData(policy), new MapData(List.of(new Pair(new BytesData(tokenName), new IntData(BigInteger.ONE)))))));
     }
 
-    /** A mint context whose one reference input resolves to {@code ref}. */
+    static PlutusData out(ConstrData address, MapData value) {
+        return new ConstrData(0, List.of(address, value, new ConstrData(2, List.of(new ConstrData(0, List.of(new IntData(BigInteger.ONE))))),
+                new ConstrData(1, List.of())));
+    }
+
+    static final PlutusData OWN_REF = new ConstrData(0, List.of(new BytesData(fill(32, 0xA0)), new IntData(BigInteger.ZERO)));
+    static final PlutusData SIBLING_REF = new ConstrData(0, List.of(new BytesData(fill(32, 0xB0)), new IntData(BigInteger.ONE)));
+    static final PlutusData READ_REF = new ConstrData(0, List.of(new BytesData(fill(32, 9)), new IntData(BigInteger.ZERO)));
+
+    /** A spend of the own input (redeemer constructor 0) with a sibling at the own address and one reference input {@code ref}. */
     static PlutusData context(PlutusData ref) {
-        var in = new ConstrData(0, List.of(new ConstrData(0, List.of(new BytesData(fill(32, 9)), new IntData(BigInteger.ZERO))), ref));
+        PlutusData own = new ConstrData(0, List.of(OWN_REF, out(address(script(OWN)), value(OWN, ID))));
+        PlutusData sibling = new ConstrData(0, List.of(SIBLING_REF, out(address(script(OWN)), value(OWN, fill(32, 0x22)))));
         var fields = new java.util.ArrayList<PlutusData>();
-        fields.add(new ListData(List.of()));
-        fields.add(new ListData(List.of(in)));
+        fields.add(new ListData(List.of(own, sibling)));
+        fields.add(new ListData(List.of(new ConstrData(0, List.of(READ_REF, ref)))));
         for (int i = 2; i < 16; i++) fields.add(new ListData(List.of()));
-        return new ConstrData(0, List.of(new ConstrData(0, fields), new ConstrData(0, List.of()), new ConstrData(0, List.of(new BytesData(fill(28, 3))))));
+        return new ConstrData(0, List.of(new ConstrData(0, fields), new ConstrData(0, List.of()),
+                new ConstrData(1, List.of(OWN_REF, new ConstrData(0, List.of())))));
     }
 
-    static final RawContexts.Variant READ = new RawContexts.Variant("reference inputs", "reference inputs 0: resolved datum tag 9", (c, k) -> c);
+    /** The arm: spend #0, reading the state at {@code READ_REF} (as RawArm.of resolves a read), or none. */
+    static RawArm arm(boolean reads) {
+        return new RawArm("spend0", reads ? List.of(READ_REF) : List.of(), List.of(), null, false, false, false, OWN_REF, -1);
+    }
+
+    static final RawContexts.Variant READ = new RawContexts.Variant("reference inputs", "reference inputs 0: resolved datum tag 3", (c, k) -> c);
     static final RawContexts.Variant PRESENT = new RawContexts.Variant("redeemers", "a read entry's present retagged 2", (c, k) -> c);
+    static final RawContexts.Variant OWN_DATUM = new RawContexts.Variant("inputs", "inputs 0: resolved datum inner constructor 1", (x, k) -> x);
+    static final RawContexts.Variant SIBLING_DATUM = new RawContexts.Variant("inputs", "inputs 1: resolved datum inner constructor 1", (x, k) -> x);
 
     @Test
     void bothRefusingWithDifferentTraceLists_isAProblem() {
-        PlutusData c = context(out(value(fill(32, 5))));
-        String v = AikenLeg.rawVerdict("Armory SPEND #1", PRESENT, c, refused("not that many in the vault"), refused());
+        PlutusData c = context(out(address(script(READ_POLICY)), value(READ_POLICY, READ_ID)));
+        RawArm a = arm(true);
+        String v = AikenLeg.rawVerdict("Armory SPEND #1", PRESENT, c, a, refused("not that many in the vault"), refused());
         assertNotNull(v);
         assertTrue(v.contains("both refuse, with different trace lists"), v);
-        assertNull(AikenLeg.rawVerdict("Armory SPEND #1", PRESENT, c, refused("not that many in the vault"), refused("not that many in the vault")));
-        assertNull(AikenLeg.rawVerdict("Armory SPEND #1", PRESENT, c, refused(), refused()));
-        // A read entry's present retagged is no D12 datum class: never an earlier refusal.
-        assertTrue(AikenLeg.rawVerdict("Armory SPEND #1", PRESENT, c, refused("not that many in the vault"), refused()).contains("different trace lists"));
-        assertNull(AikenLeg.rawVerdict("Armory SPEND #1", PRESENT, c, ok(), ok()));
-        assertTrue(AikenLeg.rawVerdict("Armory SPEND #1", PRESENT, c, refused(), ok()).contains("ACCEPTS"));
+        assertNull(AikenLeg.rawVerdict("Armory SPEND #1", PRESENT, c, a, refused("not that many in the vault"), refused("not that many in the vault")));
+        assertNull(AikenLeg.rawVerdict("Armory SPEND #1", PRESENT, c, a, refused(), refused()));
+        assertNull(AikenLeg.rawVerdict("Armory SPEND #1", PRESENT, c, a, ok(), ok()));
+        assertTrue(AikenLeg.rawVerdict("Armory SPEND #1", PRESENT, c, a, refused(), ok()).contains("ACCEPTS"));
     }
 
     @Test
-    void aRefusalOfAnUnselectedReferenceDatum_isNotD12() {
-        // The read state's UTxO (an instance token): D12 class 1/2 when the Aiken refusal is untraced.
-        PlutusData selected = context(out(value(fill(32, 5))));
-        assertEquals("REFUSE-MORE: D12 class 1/2: a read state decoded at entry", AikenLeg.rawVerdict("Reader SPEND #0", READ, selected, ok(), refused()));
+    void aRefusalOfAReferenceDatumNoReadResolvesTo_isNotD12() {
+        // The read state's UTxO (the arm's read): D12 class 1/2 when the Aiken refusal is untraced.
+        PlutusData selected = context(out(address(script(READ_POLICY)), value(READ_POLICY, READ_ID)));
+        assertEquals("REFUSE-MORE: D12 class 1/2: a read state decoded at entry", AikenLeg.rawVerdict("Reader SPEND #0", READ, selected, arm(true), ok(), refused()));
         // The same with an Aiken trace: not a decode at entry.
-        assertTrue(AikenLeg.rawVerdict("Reader SPEND #0", READ, selected, ok(), refused("a check")).contains("refuses what the JuLC validator accepts"));
-        // A reference input with no instance token (an unrelated datum), or a token of another length: no class.
-        for (PlutusData unrelated : List.of(context(out(value(null))), context(out(value(fill(28, 5)))))) {
-            String v = AikenLeg.rawVerdict("Reader SPEND #0", READ, unrelated, ok(), refused());
-            assertTrue(v != null && v.contains("refuses what the JuLC validator accepts"), v);
-        }
+        assertTrue(AikenLeg.rawVerdict("Reader SPEND #0", READ, selected, arm(true), ok(), refused("a check")).contains("refuses what the JuLC validator accepts"));
+        // The same UTxO on an arm that reads nothing; and a look-alike the arm's read does not resolve to (the read's token at a
+        // key address, which RawArm.of never takes for a read): no class.
+        assertTrue(AikenLeg.rawVerdict("Reader SPEND #0", READ, selected, arm(false), ok(), refused()).contains("refuses what the JuLC validator accepts"));
+        PlutusData atKey = context(out(address(new ConstrData(0, List.of(new BytesData(READ_POLICY)))), value(READ_POLICY, READ_ID)));
+        RawArm resolved = RawArm.of(null, null, atKey, null);
+        assertTrue(AikenLeg.rawVerdict("Reader SPEND #0", READ, atKey, resolved, ok(), refused()).contains("refuses what the JuLC validator accepts"));
     }
 
     /** The coordinator's correction on #262 r1: an edit that carries the JuLC script's hash into the Aiken context fails. */
@@ -115,33 +141,45 @@ class AikenRawVerdictTest {
         assertNotNull(AikenLeg.residue("the edit", mint, julc));
     }
 
-    /** Class 2 only for the input the arm selects: the spent one (or one with a token it reads), at this script's address. */
+    /** Class 2 only for the input the arm selects: the spent one, never a sibling at the own address with an own token. */
     @Test
     void aClass2RefuseMore_isOnlyTheSelectedInputsDatum() {
-        byte[] script = fill(28, 0x5C);
-        var address = new ConstrData(0, List.of(new ConstrData(1, List.of(new BytesData(script))), new ConstrData(1, List.of())));
-        PlutusData refA = new ConstrData(0, List.of(new BytesData(fill(32, 0xA0)), new IntData(BigInteger.ZERO)));
-        PlutusData refB = new ConstrData(0, List.of(new BytesData(fill(32, 0xB0)), new IntData(BigInteger.ONE)));
-        var datum = new ConstrData(2, List.of(new ConstrData(0, List.of(new IntData(BigInteger.ONE)))));
-        PlutusData spent = new ConstrData(0, List.of(refA, new ConstrData(0, List.of(address, value(fill(32, 5)), datum, new ConstrData(1, List.of())))));
-        PlutusData junk = new ConstrData(0, List.of(refB, new ConstrData(0, List.of(address, value(null), datum, new ConstrData(1, List.of())))));
-        var fields = new java.util.ArrayList<PlutusData>();
-        fields.add(new ListData(List.of(spent, junk)));
-        for (int i = 1; i < 16; i++) fields.add(new ListData(List.of()));
-        PlutusData c = new ConstrData(0, List.of(new ConstrData(0, fields), new ConstrData(0, List.of()),
-                new ConstrData(1, List.of(refA, new ConstrData(0, List.of())))));
-        var own = new RawContexts.Variant("inputs", "inputs 0: resolved datum inner constructor 1", (x, k) -> x);
-        var other = new RawContexts.Variant("inputs", "inputs 1: resolved datum inner constructor 1", (x, k) -> x);
-        assertEquals("REFUSE-MORE: D12 class 2: a datum at this script's address, decoded at entry", AikenLeg.rawVerdict("Safes SPEND #0", own, c, ok(), refused()));
-        String v = AikenLeg.rawVerdict("Safes SPEND #0", other, c, ok(), refused());
+        PlutusData c = context(out(address(script(READ_POLICY)), value(READ_POLICY, READ_ID)));
+        RawArm a = arm(true);
+        assertEquals("REFUSE-MORE: D12 class 2: the own state's typed decode", AikenLeg.rawVerdict("Safes SPEND #0", OWN_DATUM, c, a, ok(), refused()));
+        String v = AikenLeg.rawVerdict("Safes SPEND #0", SIBLING_DATUM, c, a, ok(), refused());
         assertTrue(v != null && v.contains("refuses what the JuLC validator accepts"), v);
-        // Both refuse, the Aiken validator earlier (a traced build: JuLC decodes lazily and refuses at a named check): the
-        // trace difference is allowed only for the selected datum and an untraced Aiken refusal.
-        assertEquals("EARLIER: D12 class 2: a datum at this script's address, decoded at entry",
-                AikenLeg.rawVerdict("Safes SPEND #0", own, c, refused("SetOpen: continues"), refused()));
-        String o = AikenLeg.rawVerdict("Safes SPEND #0", other, c, refused("SetOpen: continues"), refused());
-        assertTrue(o != null && o.contains("both refuse, with different trace lists"), o);
-        String t = AikenLeg.rawVerdict("Safes SPEND #0", own, c, refused("SetOpen: continues"), refused("another check"));
-        assertTrue(t != null && t.contains("both refuse, with different trace lists"), t);
+    }
+
+    /**
+     * #262 V1005, C317: RAW_EARLIER's crossed cases (both refuse, the Aiken validator earlier), each beside its well-typed
+     * control. A crossed case is the Aiken validator untraced at the position's entry and JuLC later at a check of the same
+     * arm; anything else is a problem.
+     */
+    @Test
+    void aBothRefuseEarlier_isOnlyD12sCrossedCase_besideItsWellTypedControl() {
+        PlutusData c = context(out(address(script(READ_POLICY)), value(READ_POLICY, READ_ID)));
+        RawArm a = arm(true);
+        // The own state: JuLC decodes it lazily and refuses at the transition's check; the Aiken decode fails at entry.
+        assertEquals("EARLIER: a crossed case of D12 class 2: the own state's typed decode",
+                AikenLeg.rawVerdict("Safes SPEND #0", OWN_DATUM, c, a, refused("SetOpen: continues"), refused()));
+        // Its well-typed control (the state wrong but well typed): both refuse at the same check, no exception taken.
+        assertNull(AikenLeg.rawVerdict("Safes SPEND #0", OWN_DATUM, c, a, refused("SetOpen: continues"), refused("SetOpen: continues")));
+        assertNull(AikenLeg.rawVerdict("Safes SPEND #0", OWN_DATUM, c, a, refused(), refused()));
+        // Not crossed: another input's datum; the Aiken validator traced; JuLC refusing by another arm's key.
+        for (String[] x : new String[][]{{"sibling", "SetOpen: continues", null}, {"own", "SetOpen: continues", "another check"},
+                {"own", "#params:mint0.0", null}}) {
+            var variant = x[0].equals("own") ? OWN_DATUM : SIBLING_DATUM;
+            String v = AikenLeg.rawVerdict("Safes SPEND #0", variant, c, a, refused(x[1]), x[2] == null ? refused() : refused(x[2]));
+            assertTrue(v != null && v.contains("both refuse, with different trace lists"), Arrays.toString(x) + ": " + v);
+        }
+        // A read state: the Aiken validator untraced (or with that read's entry key alone), JuLC at a later read's key.
+        assertEquals("EARLIER: a crossed case of D12 class 1/2: a read state decoded at entry",
+                AikenLeg.rawVerdict("Reader SPEND #0", READ, c, a, refused("#read:spend0.2"), refused("#read:spend0.1")));
+        assertTrue(AikenLeg.rawVerdict("Reader SPEND #0", READ, c, a, refused("#read:spend0.1"), refused()).contains("different trace lists"),
+                "JuLC refusing at that read's own entry: not a later check");
+        assertTrue(AikenLeg.rawVerdict("Reader SPEND #0", READ, c, arm(false), refused("#read:spend0.2"), refused()).contains("different trace lists"),
+                "an arm without the read");
+        assertNull(AikenLeg.rawVerdict("Reader SPEND #0", READ, c, a, refused("#read:spend0.1"), refused("#read:spend0.1")), "the control");
     }
 }

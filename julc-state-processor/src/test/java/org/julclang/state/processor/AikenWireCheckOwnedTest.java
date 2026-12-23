@@ -163,13 +163,16 @@ class AikenWireCheckOwnedTest {
      * (VerificationKeyHash: a byte string; PaymentCredential: the address library's credential sum). Both are reserved,
      * so the record is {@code X__} in Aiken and the synthesizer takes it for the declaration, not the ledger type: the
      * built outputs pass I1 and every probe is refused.
+     * A plain test over both names, not a parameterized one: the aiken-processor shards' inventory matches each discovered
+     * test one to one with a testcase and refuses templates (check-processor-aiken.py, TestInventoryTest).
      */
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"VerificationKeyHash", "PaymentCredential"})
-    void armoryWithItsVaultNamedLikeALedgerType_isCheckedUnderItsAikenName(String name) throws Exception {
-        String jsc = Files.readString(DSL.resolve("Armory.jsc")).replaceAll("\\bVault\\b", name);
-        Built b = build("Armory", jsc, name);
-        assertEquals(name + "__", b.binding().aikenType(b.contract() + "." + name));
-        probes(b, "inventory", "kinds");
+    @Test
+    void armoryWithItsVaultNamedLikeALedgerType_isCheckedUnderItsAikenName() throws Exception {
+        for (String name : List.of("VerificationKeyHash", "PaymentCredential")) {
+            String jsc = Files.readString(DSL.resolve("Armory.jsc")).replaceAll("\\bVault\\b", name);
+            Built b = build("Armory", jsc, name);
+            assertEquals(name + "__", b.binding().aikenType(b.contract() + "." + name), name);
+            probes(b, "inventory", "kinds");
+        }
     }
 }

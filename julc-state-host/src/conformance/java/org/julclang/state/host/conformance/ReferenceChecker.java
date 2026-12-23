@@ -111,6 +111,7 @@ public final class ReferenceChecker {
         test("governance/proposals", !ledger.b.containsKey(20));
         test("governance/treasury", !ledger.b.containsKey(21));
         test("governance/donation", !ledger.b.containsKey(22));
+        test("notVerifiable/onchain", onchainAnchored());
         if (!classify()) {
             test("notVerifiable/classify", false);
             if (enabled("notVerifiable/classify") || meta==null) return;
@@ -145,6 +146,21 @@ public final class ReferenceChecker {
         }
         balance.merge("lovelace",(enabled("balance/conserved#fee") ? n(plan,"fee") : ZERO).add(enabled("balance/conserved#deposit") ? deposit : ZERO).negate(),BigInteger::add);
         test("balance/conserved",zero(balance));
+    }
+
+    /**
+     * ADR-0026 D6 (#230 D57): the snapshot's description and policy are one build. A description with no
+     * {@code x-joust.onchain} is JuLC's. Otherwise it names the backend {@code aiken} and the 56-hex hash of the unapplied
+     * script, and for a contract without {@code @Params} (whose policy is that script's hash) the anchored contract
+     * policy is that hash. A shared verifier's hash is never compared: only the contract's own policy.
+     */
+    private boolean onchainAnchored() {
+        var o = x.get("onchain");
+        if (o == null) return true;
+        String hash = o.path("scriptHash").isTextual() ? o.path("scriptHash").textValue() : "";
+        return holds("notVerifiable/onchain#backend", o.isObject() && "aiken".equals(o.path("backend").textValue())) &&
+                holds("notVerifiable/onchain#hash", hash.matches("[0-9a-f]{56}")) &&
+                holds("notVerifiable/onchain#policy", x.hasNonNull("params") || hash.equals(policy));
     }
 
     private boolean classify() {

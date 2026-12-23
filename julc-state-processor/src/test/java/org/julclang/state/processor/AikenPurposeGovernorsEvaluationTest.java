@@ -60,6 +60,7 @@ class AikenPurposeGovernorsEvaluationTest {
 
     /** D10: every generated conjunct of Rewarder's validator is killed by a vector here, but the listed DEAD ones. */
     @AfterAll
+    @org.junit.jupiter.api.Timeout(value = AikenMutants.MUTATION_RUN_MINUTES, unit = java.util.concurrent.TimeUnit.MINUTES)
     static void noSurvivingMutant() throws Exception {
         // ADR r12: the spend's instance kind, killed by bump with its state token 29 bytes long (aTokenOfAnotherKind_isRefused).
         AikenMutants.assertKinds(built, "Rewarder", true, AikenMutants.vectors(aiken), java.util.Map.of(), List.of());

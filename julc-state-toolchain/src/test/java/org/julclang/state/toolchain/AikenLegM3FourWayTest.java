@@ -42,6 +42,14 @@ import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass
  */
 class AikenLegM3FourWayTest {
 
+    /** #253 C122: the M3 calls refused by both validators before any require (I8 r22), by contract, key and how. */
+    static final Set<String> EXPECTED_BEFORE_REQUIRE = new TreeSet<>(List.of(
+            // examples/token's port (an M3 class's helper legs): the JVM's require; the validator refuses untraced first (as in
+            // AikenLegFourWayTest's list), no Aiken build of Token.
+            "Token: cannot burn that much [untraced, no Aiken leg]",
+            "Token: insufficient balance [untraced, no Aiken leg]"));
+
+
     /**
      * The four-way test classes that build M3 contracts of examples/dsl, and (#253 C125) the M3 attack suites and Jar's
      * scenario, whose harnesses carry the leg too ({@link AikenLeg#of}; JscV2M3bAttackTest's through FourWay).
@@ -116,7 +124,7 @@ class AikenLegM3FourWayTest {
                     + AikenLeg.MISMATCHES.stream().filter(m -> m.startsWith(c + " ")).count());
         });
         // #253 C136: every context the leg skipped, each with its test, position, purpose and reason.
-        AikenLeg.LEG_UNTRANSLATED.forEach((c, l) -> {
+        AikenLeg.M3_UNTRANSLATED.forEach((c, l) -> {
             System.out.println("[aiken leg m3]   " + c + ": " + l.size() + " contexts the leg cannot translate (compared by the native pass only):");
             synchronized (l) {
                 l.forEach(x -> System.out.println("[aiken leg m3]     UNTRANSLATED " + c + " " + x));
@@ -127,7 +135,7 @@ class AikenLegM3FourWayTest {
         AikenLeg.BROKEN.forEach(b -> System.out.println("[aiken leg m3]   BROKEN " + b));
         System.out.println("[aiken leg m3] observations: " + observed);
         // #253 C180: the skipped contexts are exactly the pinned ones (a lost comparison fails even with coverage left).
-        assertEquals(List.of(), AikenLeg.untranslatedProblems(AikenLeg.LEG_UNTRANSLATED, AikenLeg.EXPECTED_UNTRANSLATED),
+        assertEquals(List.of(), AikenLeg.untranslatedProblems(AikenLeg.M3_UNTRANSLATED, AikenLeg.M3_EXPECTED_UNTRANSLATED),
                 "the contexts the M3 leg skipped, against the pinned list");
         // #253 C133, C139: the governors the leg renames approvals for are the contracts' declared ones, each for its call:
         // Steward's params.gov for its withdraw (take) and publish (anything) handlers, Keys' Seat guard for Write only.
@@ -146,6 +154,34 @@ class AikenLegM3FourWayTest {
         AikenLeg.REFUSE_MORE.forEach(m -> System.out.println("[aiken leg m3]   REFUSE-MORE (D12, stated by the test) " + m));
         AikenLeg.UNTRACED.forEach(m -> System.out.println("[aiken leg m3]   I8 EXCEPTION (D12, stated by the test) " + m));
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
+        // #253, ADR-0026 D10 rule 8 over M3: every edit of each arm's first accepted context, on both validators.
+        var raw = new TreeMap<String, int[]>();
+        AikenLeg.RAW_TALLY.forEach((k, t) -> {
+            String c = k.substring(0, k.indexOf('\t'));
+            if (!AikenLeg.M3.contains(c)) return;
+            int[] r = raw.computeIfAbsent(c, x -> new int[4]);
+            for (int i = 0; i < 4; i++) r[i] += t[i];
+        });
+        raw.forEach((c, r) -> System.out.println("[aiken leg m3]   rule 8 " + c + ": " + r[0] + " edits, " + r[1] + " equal, "
+                + r[2] + " accepted by Aiken alone, " + r[3] + " refused by it alone"));
+        int[] all = new int[4];
+        raw.values().forEach(r -> { for (int i = 0; i < 4; i++) all[i] += r[i]; });
+        System.out.println("[aiken leg m3] rule 8: " + all[0] + " edited contexts of " + raw.size() + " contracts, " + all[2]
+                + " accepted by Aiken alone, " + all[3] + " refused by it alone in a refuse-more class");
+        AikenLeg.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken leg m3]   rule 8 refuse-more: " + x));
+        AikenLeg.RAW_I8_EXCEPTIONS.stream().sorted().forEach(x -> System.out.println("[aiken leg m3]   rule 8 I8 exception: " + x));
+        AikenLeg.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken leg m3]   RULE 8 PROBLEM: " + x));
+        // #253 C122 (ADR-0026 I8, #245 C85 and r22): the JVM's require key against both validators' refusals, every M3 call
+        // the four-way classes and PurposeLegs make, in both builds; the calls refused before any require exactly the pinned.
+        System.out.println("[aiken leg m3] I8 against the JVM: " + FourWay.JVM_KEY_CHECKS.get() + " calls refused by a require on the JVM, its"
+                + " key traced by the JuLC validator; " + FourWay.JVM_KEY_CHECKS_AIKEN.get() + " of them by the Aiken validator too; "
+                + FourWay.JVM_KEY_BEFORE.size() + " refused by both before any require");
+        new TreeSet<>(FourWay.JVM_KEY_BEFORE).forEach(x -> System.out.println("[aiken leg m3]   refused before the require: " + x));
+        assertEquals(EXPECTED_BEFORE_REQUIRE, new TreeSet<>(FourWay.JVM_KEY_BEFORE_IDS), "I8: the M3 calls refused before any require");
+        assertTrue(FourWay.JVM_KEY_CHECKS_AIKEN.get() > 0, "I8: no JVM require key checked on the M3 Aiken validators");
+        assertEquals(List.of(), AikenLeg.RAW_PROBLEMS.stream().sorted().toList(), "rule 8 over M3");
+        assertEquals(0, all[2], "rule 8 over M3: the Aiken validator accepts an edit the JuLC validator refuses");
+        if (AikenLeg.RAW) assertEquals(new TreeSet<>(AikenLeg.M3), new TreeSet<>(AikenLeg.M3_RAW_CONTRACTS), "rule 8 over M3: the contracts edited");
         assertEquals(List.of(), failures, "four-way tests with the M3 Aiken leg on");
         assertTrue(s.getTestsSucceededCount() > 0, "no four-way test ran");
         assertEquals(0, s.getTestsAbortedCount(), "four-way tests aborted (an assumption failed): " + perClass.keySet());

@@ -127,6 +127,51 @@ public final class RawCoverage {
         return problems;
     }
 
+    // #245 r2 C97, r4 C120: the nested redeemer lists rule 8 edits (RawContexts' "redeemer values"), by the list the
+    // evaluated arm reads: a governor's approvals; the output registry's send claims and deposit claims the own input makes
+    // (outgoing, matched by the claim's by); its deposit claims into the continuing output (incoming, matched by the output).
+    private final int[] approvals = new int[2], sends = new int[2], depositsOut = new int[2], depositsIn = new int[2];   // {edits, after the match}
+
+    /**
+     * One "redeemer values" edit of a nested list the evaluated arm reads: {@code approvals}, {@code sends},
+     * {@code deposits out} or {@code deposits in}; {@code malformedAfter}: a malformed element inserted after the element the
+     * arm matches.
+     */
+    public synchronized void nested(String category, boolean malformedAfter) {
+        int[] n = switch (category) {
+            case "approvals" -> approvals;
+            case "sends" -> sends;
+            case "deposits out" -> depositsOut;
+            case "deposits in" -> depositsIn;
+            default -> throw new IllegalArgumentException("no nested category " + category);
+        };
+        n[0]++;
+        if (malformedAfter) n[1]++;
+    }
+
+    /**
+     * The nested-list gate (where it applies: the M2 contracts' four-way leg, whose arms take approvals, make claims and
+     * receive deposits): approval edits, outgoing claim edits (sends and deposits made), incoming deposit edits, and
+     * malformed elements after the match of each, counted separately (#245 r4 C120: incoming apart from outgoing).
+     */
+    public synchronized List<String> nestedProblems() {
+        var problems = new ArrayList<String>();
+        if (approvals[0] == 0) problems.add("rule 8: no edited element of an Approvals redeemer's list");
+        if (approvals[1] == 0) problems.add("rule 8: no malformed element after the first of an Approvals redeemer's list");
+        if (sends[0] + depositsOut[0] == 0) problems.add("rule 8: no edited element of an output registry's outgoing claim lists");
+        if (sends[1] + depositsOut[1] == 0) problems.add("rule 8: no malformed element after the match of an output registry's outgoing claim list");
+        if (depositsIn[0] == 0) problems.add("rule 8: no edited element of an incoming deposit list (a receiving call's)");
+        if (depositsIn[1] == 0) problems.add("rule 8: no malformed element after the match of an incoming deposit list");
+        return problems;
+    }
+
+    /** The nested-list line: {@code <prefix> raw nested: approvals A edits (M malformed after the match), sends ...}. */
+    public synchronized String nestedReport(String prefix) {
+        return prefix + " raw nested: approvals " + approvals[0] + " edits (" + approvals[1] + " malformed after the match), sends "
+                + sends[0] + " (" + sends[1] + "), deposits out " + depositsOut[0] + " (" + depositsOut[1] + "), deposits in "
+                + depositsIn[0] + " (" + depositsIn[1] + ")";
+    }
+
     /** The report lines ({@code prefix}, e.g. {@code [aiken parity]}): the coverage line, then edits per arm kind and list. */
     public synchronized void report(String prefix, Consumer<String> out) {
         var known = new TreeSet<String>();

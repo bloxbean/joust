@@ -1,26 +1,59 @@
 {
   "compiler" : "v1.1.23",
   "stdlib" : "v3.0.0",
+  "traceLevel" : "compact",
   "scriptHashes" : {
     "default" : {
       "Branches" : "3af8fcf5057338539b1fcd767493b3c876b7a184d12011a380d9708b",
+      "Coins" : "d561e60c5a8abaec60b9184adbc3f2139fc5af33ca4635becb613af7",
+      "Council" : "01c60de4c44bedf999781a21907829e9300aea843280ba6afb74cb9e",
       "Counter2" : "9b0a085695ea8c98cd6f2c986d856e0d6a424b8dbc9f3efa924973cc",
+      "Crowdfund" : "df80cbd32c941487b8b14ffd044d133190205252097d275e62d69002",
+      "Dex" : "5e9a4ec6460e2245042365eb5207a5e28ddd89575ba2efd482f0f06d",
       "Escrow" : "36cd1bba8ab66ec35a080795766f945dbf591eb115b2274d2a914b1c",
       "Guards" : "70667ada8a3b65cf6584da2207df6cc9e795d66ab7823aa95b3a4a33",
+      "Inbox" : "0c50f9da75917eb61723a387c83619790135cf74623cfe032f7c5979",
+      "Kiosk" : "31aab18a65c0abe4a760beee7aa48e055f1d44781176e81aa7f4e929",
       "Oracle" : "45d04d38d5f620920c49da1297328dc7391bf78b3a0e68af820dcf95",
       "Pledges" : "060512a6db2f1e164fadbb4f0365b287428385d15fc8a840b8879cb0",
+      "Pot" : "528b5e619718708279fd08bd91f0322bdc275dbbf259e366565a3e51",
+      "Ratio" : "92eee56850ff96feb72991843bdab46a6f7b24204cd16cf3f4bb1c7d",
+      "Stall" : "5d47976e92e21927a5ee89f1c5906f3f144f2af6370dc54ddc88b4c7",
+      "Stash" : "f3df1a0197c1ed0e5c59d8a2ec40606aad2a9b248aa233b5805798ec",
+      "StashReader" : "850fe96ce01b7de2f0ec891be15dcfb1d3b1c60798f35352503b88f2",
+      "StdBytes" : "bd1876695f8a8c1a713517df844cd9d28a75298a0ce9fea71f58e979",
+      "Tipper" : "f7ea943b3d7a85e2ac8333791b802e26b793bcd1496eb06931ed1e1e",
+      "Tips" : "2374bb3b639915caefaa9b39eeaf65aeb15665157aa480f40c38e79c",
+      "Treasury" : "e173355481bef36e9369f29d90efd767ad455fe70392937fe92e5438",
       "Vault" : "d20c4c6c31940088d47cb3cee3f270106386c9205ab2ef7db42d802b",
-      "Vectors" : "0fb3349d5f8f8b58891a0a42bbd9aa96ce0d675591caa4b3f98f5143"
+      "Vectors" : "0fb3349d5f8f8b58891a0a42bbd9aa96ce0d675591caa4b3f98f5143",
+      "Wards" : "17ff37bc6368a8e2a5b26084c371c3a0759a1bac765528920ffa7da7"
     },
     "traced" : {
       "Branches" : "a9d8fabe9cc26766463f262d53c9cef774d1afa715bc6abd61bbd457",
+      "Coins" : "a909c3c581bd7af8c58133eebe208446794669182f95b0e8e4e53602",
+      "Council" : "4c7d560851c0b3ac90399ec91040ec50831d82e4107448cde139228a",
       "Counter2" : "49ee5d35d927096253ecfdb88963ef5af0f0adf52d2e27908a95fffb",
+      "Crowdfund" : "4a818e0acc14fe1f1498aec159e707005c7abafaeef7ac441c091266",
+      "Dex" : "1d1652307d2e4003f9d7da50543e10a4dd63b2e90ae7f5a14fa87ee7",
       "Escrow" : "718d2ba3ba1f90280058e329df33b708b5423f82d3ffe9ae4a00604b",
       "Guards" : "1b3a5454db1360a6cbdc010de0660244c642bce543a7974196ec2e5d",
+      "Inbox" : "bff0e99b33a2ca8f72a24a9068df05a771456413833d726aae46fac2",
+      "Kiosk" : "284f12175a9d6d7dea17043fcc2346979cf77d28286d70f96ce6f494",
       "Oracle" : "ea4c33ddedb768b1818633b52c82ad80d1074709227bdd3979a9b953",
       "Pledges" : "b17cf0c86540b9b7d72130769c54b1c2cb63aa015f8c3b803e249200",
+      "Pot" : "01716b68d2fd938268acfeb8869d98f2e4c7241e6fb2714acc2a0573",
+      "Ratio" : "2b2cdd0d5fcb50b6160210216dde68eeb35f7ca41ef9c12676c7b51c",
+      "Stall" : "b5399266647df145eba7b6c572e5890517de9310bc8ea1112b5c7a9b",
+      "Stash" : "a573859cd888d6bca8c6af3a95e70e8b185cb113b48fcfe0a2a8ff77",
+      "StashReader" : "a185797fa9546630888b0e171c8430cc52f59ad312fde3d183498232",
+      "StdBytes" : "fb9a41c1c240d1118c58303175561523d2ad5d311289fec5ec1cef8b",
+      "Tipper" : "4d61e56ad1aea721e609e65d64482ea411884c51331e546ec5933d93",
+      "Tips" : "7aef1f83a7c793e222e0088fcabcd2d51bc39b53b17d1ac29059b0eb",
+      "Treasury" : "9ece30fd55fa866df37fe93928cd1fca3fe8f959d0a13719b57e20aa",
       "Vault" : "d69bcff3e5f1926e4fd933a0e2e0982fc7d5dc32b0438e58e58541d2",
-      "Vectors" : "aaa143ba4a3ab9dfbf370eee3b39e2e4bca8d714f275f32c947ae812"
+      "Vectors" : "aaa143ba4a3ab9dfbf370eee3b39e2e4bca8d714f275f32c947ae812",
+      "Wards" : "d8e0932426a8c21f839f5a393992a4b64c70d9124346532f491a9ad6"
     }
   }
 }

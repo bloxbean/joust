@@ -20,7 +20,7 @@ description = 'JOUST example: the M3 .jsc contracts of examples/dsl built with t
 // and StakedDesk import it (D9: the gates apply through imports, so it is built with Aiken as well).
 def m3 = ['Bank', 'Market', 'Twin', 'Jar', 'Pool', 'Registry', 'Ferry', 'Vouch', 'Keys', 'Members', 'CounterV1', 'Guardrail',
           'OwnedIntents', 'TallyV1', 'TallyV2', 'CounterV2', 'Mix', 'Mixed', 'RelayV1', 'RelayV2', 'TwinReader', 'Desk',
-          'StakedCounterV1', 'StakedCounterV2', 'StakedDesk', 'StakedQueue', 'StakedVault', 'Steward', 'Guild', 'Studio']
+          'StakedCounterV1', 'StakedCounterV2', 'StakedDesk', 'StakedQueue', 'StakedVault', 'Steward', 'Guild', 'Studio', 'StakedMint']
 def imported = ['Oracle']
 ext.aikenContracts = m3
 

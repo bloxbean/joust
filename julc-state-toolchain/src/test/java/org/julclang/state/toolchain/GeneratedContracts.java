@@ -278,8 +278,10 @@ final class GeneratedContracts {
         if (!attached.result().ok()) {
             throw new BuildFailure("the Aiken build of a generated program fails: " + attached.result().diagnostics() + "\n" + p.describe());
         }
-        String cborHex = attached.result().contracts().stream().filter(c -> c.name().equals(p.name()) && pkg.equals(c.packageName())).findFirst()
-                .orElseThrow(() -> new BuildFailure("the Aiken toolchain built no contract " + p.name() + "\n" + p.describe())).scriptCborHex();
+        var contract = attached.result().contracts().stream().filter(c -> c.name().equals(p.name()) && pkg.equals(c.packageName())).findFirst()
+                .orElseThrow(() -> new BuildFailure("the Aiken toolchain built no contract " + p.name() + "\n" + p.describe()));
+        String cborHex = contract.scriptCborHex();
+        legs.aikenDescription = contract.descriptionJson();   // #245 r4 C118: the evaluated arms of a generated program
         AikenLeg.attachGenerated(legs, cborHex, program);
         AIKEN_PROGRAMS.add(program);
         FiveWayFuzzTest.TALLY.count("programs with the Aiken leg (builds)");

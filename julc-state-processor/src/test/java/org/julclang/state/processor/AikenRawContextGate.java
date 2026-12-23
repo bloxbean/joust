@@ -2,6 +2,9 @@ package org.julclang.state.processor;
 
 import org.julclang.core.PlutusData;
 import org.julclang.core.Program;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.julclang.state.testkit.RawArm;
 import org.julclang.state.testkit.RawContexts;
 import org.julclang.state.testkit.RawContextsExtra;
 import org.julclang.testkit.ValidatorTest;
@@ -30,7 +33,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * RawContexts, and both validators evaluate every edit:
  * <ul>
  *   <li>the Aiken validator never accepts what the JuLC one refuses (I2): the calling test fails at once;</li>
- *   <li>outside D12's refuse-more classes ({@link #refuseMoreClass}) the verdicts are equal: the calling test fails.</li>
+ *   <li>outside D12's refuse-more classes ({@link #refuseMoreClass}: the testkit's exact-position classifier on the evaluated
+ *   arm, {@link RawArm}, read from the contract's description; #262 V1006) the verdicts are equal: the calling test
+ *   fails.</li>
  * </ul>
  * A class annotated {@code @ExtendWith(AikenRawContextGate.Ran.class)} fails after its tests unless the gate edited at
  * least one of its arms, so a suite cannot drop out of the gate silently.
@@ -52,6 +57,26 @@ final class AikenRawContextGate {
     /** Registers a validator loaded from a processor's class output: Aiken's when the build record is there. */
     static void loaded(Program p, Path out) {
         (Files.isDirectory(out.resolve("META-INF/joust/onchain")) ? AIKEN : JULC).add(p);
+    }
+
+    /** Each registered validator's description (its contract's arms, reads and params), by program. */
+    private static final Map<Program, JsonNode> DESCRIPTIONS = Collections.synchronizedMap(new IdentityHashMap<>());
+
+    /**
+     * {@link #loaded(Program, Path)}, and the description the processor wrote beside {@code validator} (the holder's name,
+     * {@code <package>.<Contract>Validator}): {@code META-INF/joust/<package>.<Contract>.json}. #262 V1006: the gate
+     * classifies each edit on the evaluated arm the description lists ({@link RawArm}).
+     */
+    static void loaded(Program p, Path out, String validator) {
+        loaded(p, out);
+        String contract = validator.endsWith("Validator") ? validator.substring(0, validator.length() - "Validator".length()) : validator;
+        Path d = out.resolve("META-INF/joust/" + contract + ".json");
+        if (!Files.isRegularFile(d)) return;
+        try {
+            DESCRIPTIONS.put(p, new ObjectMapper().readTree(Files.readString(d)));
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 
     static EvalResult evaluate(Program p, PlutusData ctx) {
@@ -135,14 +160,19 @@ final class AikenRawContextGate {
         // and maps empty or not.
         String shape = skeleton(((PlutusData.ConstrData) ctx).fields().get(2));
         if (!DONE.add(System.identityHashCode(julc) + "/" + System.identityHashCode(aiken) + " " + Objects.hashCode(params) + " " + arm + " " + shape)) return;
-        int[] t = TALLY.computeIfAbsent(test, k -> new int[4]);
+        int[] t = TALLY.computeIfAbsent(test, k -> new int[6]);
         var problems = new ArrayList<String>();
-        int edits = 0, equal = 0, refuseMore = 0;
+        int edits = 0, equal = 0, refuseMore = 0, aikenAccepts = 0, unclassified = 0;   // #265 C191: both directions counted
         var variants = new ArrayList<>(RawContexts.variants(ctx));
         variants.addAll(RawContextsExtra.variants(ctx));   // the families #244's review r3 found unreached (C14, C15)
+        // #262 V1006: the evaluated arm, from the Aiken build's description (else the JuLC build's; with neither, an arm
+        // without reads or policies: only the own input's datum and the purpose's argument have a position).
+        JsonNode description = DESCRIPTIONS.getOrDefault(aiken, DESCRIPTIONS.get(julc));
+        RawArm armFacts = RawArm.of(description, params, ctx, null);
         for (RawContexts.Variant v : variants) {
             PlutusData e = v.edit().apply(ctx, k -> k);
-            boolean j = (params == null ? ValidatorTest.evaluate(julc, e) : ValidatorTest.evaluate(julc, params, e)).isSuccess();
+            EvalResult jr = params == null ? ValidatorTest.evaluate(julc, e) : ValidatorTest.evaluate(julc, params, e);
+            boolean j = jr.isSuccess();
             EvalResult ar = params == null ? ValidatorTest.evaluate(aiken, e) : ValidatorTest.evaluate(aiken, params, e);
             boolean a = ar.isSuccess();
             // D10 rule 8 (#244 r4 C43): every edited context is a vector of the mutation run on this validator and params.
@@ -152,10 +182,13 @@ final class AikenRawContextGate {
             if (j == a) {
                 equal++;
             } else if (a) {
-                problems.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (I2)");
-            } else if (refuseMoreClass(v, ctx) != null) {
+                aikenAccepts++;
+                problems.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (I2; JuLC: "
+                        + (jr instanceof EvalResult.Failure f ? f.error() + ", traces " + f.traces() : jr) + ")");
+            } else if (refuseMoreClass(v, ctx, armFacts) != null) {
                 refuseMore++;
             } else {
+                unclassified++;
                 problems.add(what + ": the Aiken validator refuses what the JuLC validator accepts, outside D12's refuse-more"
                         + " classes (Aiken traces " + ar.traces() + ")");
             }
@@ -165,14 +198,19 @@ final class AikenRawContextGate {
             t[1] += edits;
             t[2] += equal;
             t[3] += refuseMore;
+            t[4] += aikenAccepts;
+            t[5] += unclassified;
         }
         if (!problems.isEmpty()) throw new AssertionError("ADR-0026 D10 rule 8 (raw contexts): " + problems.size() + " problems\n  "
                 + String.join("\n  ", problems));
     }
 
-    /** D12's refuse-more classes: the testkit's one definition ({@link org.julclang.state.testkit.RawContextsD12}). */
-    static String refuseMoreClass(RawContexts.Variant v, PlutusData context) {
-        return org.julclang.state.testkit.RawContextsD12.refuseMoreClass(v, context);
+    /**
+     * D12's refuse-more classes: the testkit's one definition, m3c's exact-position classifier on the evaluated arm
+     * ({@link org.julclang.state.testkit.RawContextsD12#position}, #262 C317, V1006).
+     */
+    static org.julclang.state.testkit.RawI8.Position refuseMoreClass(RawContexts.Variant v, PlutusData context, RawArm arm) {
+        return org.julclang.state.testkit.RawContextsD12.position(v, context, arm);
     }
 
     /** The class's tests reached the gate: at least one arm edited. */
@@ -199,7 +237,8 @@ final class AikenRawContextGate {
                 throw new AssertionError(name + ": no arm reached the raw-context gate (ADR-0026 D10 rule 8)");
             }
             System.out.println("[aiken raw] " + name.replaceAll(".*\\.", "") + ": " + t[1] + " edited contexts over " + t[0]
-                    + " arms; " + t[2] + " equal, " + t[3] + " refused by Aiken alone in a D12 refuse-more class, 0 accepted by it alone");
+                    + " arms; " + t[2] + " equal, " + t[3] + " refused by Aiken alone in a D12 refuse-more class, " + t[5]
+                    + " refused by it alone outside them, " + t[4] + " accepted by it alone");
         }
     }
 }

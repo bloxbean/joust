@@ -55,6 +55,34 @@ class AikenLegNativePairingTest {
     }
 
     @Test
+    void acceptedPairs_compareTheirTraceLists() {
+        // #253 V612: two accepting evaluations pair only with the same trace list (I8); the same list pairs.
+        var j = honest();
+        var a = honest();
+        j.get(1).put("accepted", true);
+        a.get(1).put("accepted", true);
+        assertEquals(List.of(), pair(j, a));
+        a.get(1).put("traces", List.of("held: ok"));
+        var problems = pair(j, a);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("both accept, with different trace lists"), problems.toString());
+    }
+
+    @Test
+    void anUntranslatedRecord_marksItsValueEdits() {
+        // #253 V615: a main record's value edits are untranslated with it (never kill evidence), and only its own.
+        var main = rec(0, "main");
+        var edit = rec(1, "edit");
+        var other = rec(2, "other");
+        AikenLeg.EDITS_OF.put(main, List.of(edit));
+        AikenLeg.markUntranslated(main);
+        assertEquals(true, main.get("untranslated"));
+        assertEquals(true, edit.get("untranslated"));
+        assertEquals(false, other.get("untranslated"));
+        AikenLeg.EDITS_OF.remove(main);
+    }
+
+    @Test
     void aDroppedRecord_isADisagreement() {
         var dropped = honest();
         dropped.remove(1);

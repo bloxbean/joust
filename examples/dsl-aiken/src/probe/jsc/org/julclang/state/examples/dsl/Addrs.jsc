@@ -1,0 +1,28 @@
+jsc 1
+package org.julclang.state.examples.dsl
+
+// TEST ONLY. Not an example: never deployed, never shipped, not in examples/dsl and not in the size table (ADR-0026 D10,
+// #245 r2). A probe of examples:dsl-aiken whose scenarios are the toolchain's four-way tests (AikenProbeFourWayTest).
+// Address equality on stored addresses: a state is not a checked input (the validator wrote it), so a staking pointer
+// reaches address.same_address here, which Wards' checked inputs (address_ok refuses a pointer) never let it do. Each
+// action's one require is decided by that comparison alone, so each pointer branch of the comparison (same_staking,
+// same_pointer) is the only check that decides some call.
+contract Addrs {
+  state { owner: Key, a: Address, b: Address }
+
+  init(a: Address, b: Address) {
+    return { owner: caller, a, b }
+  }
+
+  // Refused unless the two stored addresses are the same.
+  action same() open {
+    require(a == b, "different")
+    return state
+  }
+
+  // Refused when the two stored addresses are the same.
+  action differ() open {
+    require(a != b, "the same")
+    return state
+  }
+}

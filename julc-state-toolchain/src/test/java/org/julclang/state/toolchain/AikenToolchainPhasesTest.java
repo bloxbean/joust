@@ -659,7 +659,8 @@ class AikenToolchainPhasesTest {
         assertEquals(built.projectTreeHash(), again.projectTreeHash());
         assertMismatch(AikenToolchain.attachScripts(again, own), "another phase one");
 
-        // A silent compiled result on a traced phase one, and the reverse: refused.
+        // A default compiled result on a traced phase one, and the reverse: refused (both compact, D7; the traced project's
+        // validators differ).
         AikenToolchain.Built traced = AikenToolchain.build(counter2(), Map.of("joust.traces", "true"));
         AikenToolchain.Compiled tracedCompiled = AikenToolchain.compile(traced, compiler, work.resolve("traced"));
         assertEquals(AikenCompiler.TraceLevel.COMPACT, tracedCompiled.traceLevel());

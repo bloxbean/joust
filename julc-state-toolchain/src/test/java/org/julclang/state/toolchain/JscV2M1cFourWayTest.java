@@ -208,6 +208,23 @@ class JscV2M1cFourWayTest {
         return rec("State", b(OWNER), n(goal), deadline, ada(2), n(raised), backers);
     }
 
+    /**
+     * #245 r2 C95: I8 compares a JVM refusal only with a verdict of the same call. A refused refund (a require's key, its
+     * validator run) followed by a refused init with no candidate (no validator runs in an ordinary run): the second call's
+     * parity sees no verdict, never the first call's.
+     */
+    @Test
+    void i8_neverComparesARefusalWithAnEarlierCallsVerdict() throws Exception {
+        var f = PORTS.get("Crowdfund");
+        MapV two = map(b(ANN_CF), ada(10), b(BEN_CF), ada(5));
+        assertEquals("refused", f.check("refund", campaign(PAST, 15_000_000, 15_000_000, two), List.of(), at(ANN_CF, 0, 15_000_000), ANN_CF));
+        assertNotNull(f.lastVerdict, "the refund's validator ran");
+        assertFalse(f.lastVerdict.accepted());
+        assertEquals("refused", f.check("init", null, List.of(n(0), LATER, n(2_000_000)), at(OWNER, 0, 0), OWNER));
+        assertTrue(f.lastRefusal.startsWith("require:"), f.lastRefusal);
+        if (!AikenLeg.on()) assertNull(f.lastVerdict, "no validator ran for the init: no verdict, never the refund's");
+    }
+
     @Test
     void crowdfund() throws Exception {
         var f = PORTS.get("Crowdfund").reference("org.julclang.state.examples.crowdfund", "launch");
@@ -220,6 +237,9 @@ class JscV2M1cFourWayTest {
                 }
             }
         }
+        // ADR-0026 M2: a goal of 2^8200 makes the initial state over maxDatumBytes (1024): every leg but the validators
+        // accepts it, and both validators refuse it by their datum limit (the Aiken leg's datumFits mutant accepts).
+        f.transactionLevel("init", null, List.of(BigInteger.TWO.pow(8200), T0.add(WINDOW), n(2_000_000)), at(OWNER, 0, 0), OWNER);
         MapV one = map(b(ANN_CF), ada(10));
         MapV two = map(b(ANN_CF), ada(10), b(BEN_CF), ada(5));
         assertEquals(List.of(b(BEN_CF), b(ANN_CF)), two.keys(), "canonical: BEN (0x21…) before ANN (0xF1…)");
@@ -249,6 +269,27 @@ class JscV2M1cFourWayTest {
         assertEquals("refused", f.check("refund", campaign(PAST, 15_000_000, 15_000_000, two), List.of(), at(ANN_CF, 0, 15_000_000), ANN_CF));
         assertEquals("refused", f.check("close", campaign(PAST, 100_000_000, 15_000_000, two), List.of(), at(OWNER, 0, 15_000_000 + minAda), OWNER));
 
+        // #245 r2 V504: a contribution whose caller (a redeemer field) has 65 bytes and is not a signatory (the signer is a
+        // 28-byte key), proposing the next state that credits it (group map-Crowdfund-contribute65). The interpreter refuses
+        // it at Map.set's key bound, so the transaction proposes the body's outcome without that bound (unguarded). Both
+        // validators refuse it (JuLC: signedBy and its map-set bound); Aiken's context.verify `signed` alone and Map.set's
+        // 64-byte key bound alone each refuse it, and with both gone the Aiken validator accepts it.
+        {
+            byte[] key65 = new byte[65];
+            java.util.Arrays.fill(key65, (byte) 0x65);
+            Rec before = campaign(LATER, 100_000_000, 0, MapV.EMPTY);
+            assertThrows(org.julclang.state.dsl.v2.Interpreter.Refused.class,
+                    () -> f.interp.transition("contribute", before, List.of(), at(key65, 3_000_000, 0)), "the interpreter: Map.set's bound");
+            AikenLeg.VECTOR.set("v504:crowdfund-caller-65-unsigned");
+            try {
+                f.unguarded(campaign(LATER, 100_000_000, 3_000_000, map(b(key65), ada(3))), List.of());
+                assertEquals(Boolean.FALSE, f.validator("contribute", before, List.of(), at(key65, 3_000_000, 0), ANN_CF, null),
+                        "a 65-byte caller, not a signatory: refused");
+            } finally {
+                AikenLeg.VECTOR.remove();
+            }
+            assertNotNull(f.lastVerdict, "the JuLC validator ran on it");
+        }
         // Modifiers (S2/F2): claim and close are 'only creator'; a stranger who signs is refused by the validator only.
         f.modifierRefused("claim", campaign(PAST, 15_000_000, 15_000_000, two), List.of(), at(STRANGER, 0, 15_000_000 + minAda), STRANGER);
         f.modifierRefused("close", campaign(PAST, 15_000_000, 0, MapV.EMPTY), List.of(), at(STRANGER, 0, minAda), STRANGER);
@@ -259,6 +300,16 @@ class JscV2M1cFourWayTest {
         f.mutants("claim", campaign(PAST, 15_000_000, 15_000_000, two), List.of(), at(OWNER, 0, 15_000_000 + minAda), OWNER);
         f.mutants("close", campaign(PAST, 15_000_000, 0, MapV.EMPTY), List.of(), at(OWNER, 0, minAda), OWNER);
         javaDiffers(f);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        // refund of a backer recorded with -5 ADA (pay-Crowdfund-refund); claim and close with the state input holding -5 ADA,
+        // a context only the harness builds (pay-Crowdfund-claim, pay-Crowdfund-close).
+        assertEquals("refused", f.check("refund", campaign(PAST, 100_000_000, 0, map(b(ANN_CF), ada(-5))), List.of(), at(ANN_CF, 0, 0), ANN_CF));
+        assertEquals("domain:pay", f.lastRefusal);
+        assertEquals("refused", f.check("claim", campaign(PAST, 15_000_000, 15_000_000, two), List.of(), at(OWNER, 0, -5_000_000), OWNER));
+        assertEquals("domain:pay", f.lastRefusal);
+        assertEquals("refused", f.check("close", campaign(PAST, 15_000_000, 0, MapV.EMPTY), List.of(), at(OWNER, 0, -5_000_000), OWNER));
+        assertEquals("domain:pay", f.lastRefusal);
         report(f);
     }
 
