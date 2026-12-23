@@ -93,4 +93,23 @@ class RawI8Test {
         assertNull(RawI8.exception(READ, RawI8.Inventory.NONE, List.of(), List.of("Buy: fresh")), "no inventory: no exception");
         assertNull(RawI8.exception(READ, null, List.of(), List.of("Buy: fresh")));
     }
+
+    /**
+     * #245 r5 C123 (the traced leg's sequences): a conjunct of the arm calling a validator helper brings the helper's
+     * conjuncts (traced before it) into the arm's inventory, transitively; a helper no conjunct of the arm calls does not.
+     */
+    @Test
+    void anArmsHelperCall_bringsTheHelpersConjuncts() throws Exception {
+        var description = new com.fasterxml.jackson.databind.ObjectMapper().readTree("""
+                {"x-joust": {"actions": [{"name": "tip", "redeemer": {"purpose": "spend", "constructor": "Tip", "index": 0}}]}}""");
+        var ctx = org.julclang.core.PlutusData.constr(0, org.julclang.core.PlutusData.integer(0), org.julclang.core.PlutusData.constr(0),
+                org.julclang.core.PlutusData.constr(1, org.julclang.core.PlutusData.integer(0), org.julclang.core.PlutusData.constr(1)));
+        var strings = java.util.Set.of("Tip: settle(tx, own)", "settle: valueOk", "settle: check(x)", "check: inner", "other: lone",
+                "Close: paid");
+        var tip = RawI8.Inventory.of(description, ctx, null, strings);
+        assertEquals(java.util.Set.of("Tip: settle(tx, own)", "settle: valueOk", "settle: check(x)", "check: inner"), tip.checks());
+        assertNotNull(RawI8.exception(OWN, tip, List.of(), List.of("settle: valueOk", "Tip: settle(tx, own)")));
+        assertNull(RawI8.exception(OWN, tip, List.of(), List.of("other: lone", "Tip: settle(tx, own)")), "a helper the arm does not call");
+        assertNull(RawI8.exception(OWN, tip, List.of(), List.of("Close: paid")));
+    }
 }

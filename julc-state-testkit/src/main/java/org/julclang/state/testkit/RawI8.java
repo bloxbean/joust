@@ -101,7 +101,8 @@ public final class RawI8 {
      * (a require's, or a message key {@code #<kind>:<word>.<n>} of this arm's word: a read's only for a read the arm makes,
      * n up to its read count), or a validator conjunct of the arm ({@code <where>: <conjunct>}, {@code where} the arm's
      * redeemer constructor, {@code create} for an instance's creation, {@code create<Variant>}, a purpose's word, the
-     * migration's {@code adopt}). {@link #NONE}: no check (no exception on the arm).
+     * migration's {@code adopt}), or a conjunct of a validator helper one of those calls ({@code <helper>: <conjunct>}, as
+ * {@code settle: valueOk} for {@code Tip: settle(...)}; transitively). {@link #NONE}: no check (no exception on the arm).
      */
     public record Inventory(Set<String> checks) {
         public static final Inventory NONE = new Inventory(Set.of());
@@ -154,6 +155,20 @@ public final class RawI8 {
             var out = new LinkedHashSet<String>();
             for (String s : programStrings) {
                 for (String w : where) if (s.startsWith(w + ": ")) out.add(s);
+            }
+            // A conjunct of the arm that calls a validator helper (`Tip: settle(tx, ...)`) reaches the helper's own conjuncts
+            // (`settle: valueOk`, traced before the caller's): the helper's, and transitively its helpers', are the arm's too.
+            var helper = java.util.regex.Pattern.compile("^[A-Za-z_]\\w*: ([A-Za-z_]\\w*)\\(");
+            for (boolean grew = true; grew; ) {
+                grew = false;
+                var callees = new LinkedHashSet<String>();
+                for (String c : out) {
+                    var m = helper.matcher(c);
+                    if (m.find()) callees.add(m.group(1));
+                }
+                for (String s : programStrings) {
+                    for (String h : callees) if (s.startsWith(h + ": ") && out.add(s)) grew = true;
+                }
             }
             if (method != null && messages != null) {
                 var keys = messages.fieldNames();
