@@ -157,4 +157,19 @@ class AikenWireCheckOwnedTest {
                 String.valueOf(b.binding().aikenType(b.contract() + ".Input")));
         probes(b, "notes", "quantity");
     }
+
+    /**
+     * #262 C316: the owned record named like a ledger type the owned-schema synthesizer resolves by name
+     * (VerificationKeyHash: a byte string; PaymentCredential: the address library's credential sum). Both are reserved,
+     * so the record is {@code X__} in Aiken and the synthesizer takes it for the declaration, not the ledger type: the
+     * built outputs pass I1 and every probe is refused.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"VerificationKeyHash", "PaymentCredential"})
+    void armoryWithItsVaultNamedLikeALedgerType_isCheckedUnderItsAikenName(String name) throws Exception {
+        String jsc = Files.readString(DSL.resolve("Armory.jsc")).replaceAll("\\bVault\\b", name);
+        Built b = build("Armory", jsc, name);
+        assertEquals(name + "__", b.binding().aikenType(b.contract() + "." + name));
+        probes(b, "inventory", "kinds");
+    }
 }

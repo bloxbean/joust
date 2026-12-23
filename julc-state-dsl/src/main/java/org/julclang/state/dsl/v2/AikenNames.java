@@ -51,7 +51,8 @@ final class AikenNames {
      * Type and constructor names the generated Aiken uses for itself: the prelude's and the stdlib's types the generated
      * modules import, the support library's ({@code Ctx}, {@code Payout}), the validator-owned wire types (ADR-0026 D3,
      * F4: {@code Lifecycle}, {@code Calls}, {@code Holding}, {@code Intent}, {@code Link}). A declared type of one of these
-     * names is written with {@code __} ({@link #own}); this is {@code AikenDeclarations.RESERVED}, exactly (AikenReservedTypesTest).
+     * names is written with {@code __} ({@link #own}); this is {@code AikenDeclarations.RESERVED} (derived there from the validator's
+     * imports and the library types, #262 C316), exactly (AikenReservedTypesTest).
      */
     static final Set<String> RESERVED_TYPES = Set.of(
             // prelude
@@ -67,7 +68,13 @@ final class AikenNames {
             // the support library
             "Ctx", "Payout", "Funds", "Send", "Deposit", "DepositClaim", "ForeignInstance",
             // the validator's wire types and their mint constructors (ADR-0026 D3)
-            "Lifecycle", "Calls", "Holding", "Intent", "Link", "CreateInstance", "BurnInstance");
+            "Lifecycle", "Calls", "Holding", "Intent", "Link", "CreateInstance", "BurnInstance",
+            // #262 C316: the stdlib types the generated Aiken names through another type (Address's PaymentCredential,
+            // Credential's VerificationKeyHash and ScriptHash), and the rest of the processor's derived set (its other
+            // unqualified imports and the library types' Aiken names; the checker refuses these as declared names too)
+            "VerificationKeyHash", "ScriptHash", "PaymentCredential", "ScriptContext", "MerkleMap", "GovernanceActionId", "Vote",
+            "Voter", "TxCert", "ProposalProcedure", "GovernanceAction", "Delegatee", "DRep", "ProtocolVersion", "Rational",
+            "Constitution");
     // r27: the result records (Outcome, Received, Settled, Stepped, Created, Exchanged) are not here. The Aiken result records
     // are the Java lowering's, of the same names in the contract's class, so a declared type of one of those names beside the
     // generated record does not compile in Java either; and the generated record keeps its name (the processor's I1 pairs it

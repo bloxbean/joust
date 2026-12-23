@@ -30,8 +30,10 @@ def raw(who):
             + ''.join(f'[aiken {who}]   raw arm kind {k} list {l}: 50 edits\n' for k in ('MINT', 'SPEND') for l in LISTS))
 
 
-RULE9 = '[aiken parity] rule 9: 49 reader sites, 49 allow-list entries, 0 problems\n'
-LEGS = LEGS + raw('parity') + RULE9
+RULE9 = '[aiken parity] rule 9: 2 kept project(s) scanned\n[aiken parity] rule 9: 49 reader sites, 49 allow-list entries, 0 problems\n'
+# #262 C313: a negative probe's lines, in the same suite, which the parser must never read.
+PROBE = '[aiken parity probe] rule 9: 50 reader sites, 49 allow-list entries, 2 problems\n[aiken parity probe]   RULE 9: not on the allow-list: x\n'
+LEGS = LEGS + raw('parity')
 SITES = '[aiken parity] I8 sites: 900 traced refusals tied to their one .jsc site through the message map; 0 keys repeat\n'
 
 
@@ -43,7 +45,7 @@ def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None):
 
 
 class ParityTest(unittest.TestCase):
-    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS + SITES):
+    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS + SITES, rule9=PROBE + RULE9 + PROBE):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'examples/dsl-aiken/build/test-results/test'
             d.mkdir(parents=True)
@@ -51,7 +53,8 @@ class ParityTest(unittest.TestCase):
                 kw = (overrides or {}).get(name, {})
                 if kw is None:
                     continue
-                suite(d, name, out=out if name == 'AikenParityTest' else '', **kw)
+                text = out if name == 'AikenParityTest' else rule9 if name == 'AikenReaderAllowListTest' else ''
+                suite(d, name, out=text, **kw)
             return check.check_parity(root, traced=traced, mutants=mutants)[0]
 
     def test_aCompleteRun_passes(self):
@@ -158,8 +161,22 @@ class ParityTest(unittest.TestCase):
         self.assertEqual([], check.check_raw(LEGS, 'parity')[0])
 
     def test_rule9_needsItsLine_andNoProblem(self):
-        self.assertTrue(any('rule 9' in p for p in self.run_with(out=LEGS.replace(RULE9, '') + MUTANTS)))
-        self.assertTrue(any('rule 9' in p for p in self.run_with(out=LEGS.replace(RULE9, RULE9.replace('0 problems', '2 problems')) + MUTANTS)))
+        self.assertTrue(any('rule 9' in p for p in self.run_with(rule9='')))
+        self.assertTrue(any('rule 9' in p for p in self.run_with(rule9=RULE9.replace('0 problems', '2 problems'))))
+
+    def test_rule9_readsOneSummary_fromItsSuite_neverAProbe(self):
+        # #262 C313: the r1 format ('reader sites over N kept project(s), ...') is no summary; a probe alone is none either.
+        old = '[aiken parity] rule 9: 55 reader sites over 2 kept project(s), 55 allow-list entries, 0 problems\n'
+        self.assertTrue(any('missing' in p for p in self.run_with(rule9=old)))
+        self.assertTrue(any('missing' in p for p in self.run_with(rule9=PROBE)))
+        # Two authoritative summaries: an error, whichever comes first.
+        self.assertTrue(any('2 summaries' in p for p in self.run_with(rule9=RULE9 + RULE9)))
+        # In another suite's output: not read.
+        self.assertTrue(any('missing' in p for p in self.run_with(out=LEGS + MUTANTS + SITES + RULE9, rule9=PROBE)))
+        # A probe's failing summary before the real one changes nothing.
+        self.assertEqual([], self.run_with(rule9=PROBE + RULE9))
+        # The suite is required.
+        self.assertTrue(any('did not run' in p for p in self.run_with(overrides={'AikenReaderAllowListTest': None})))
 
 
 class MilestoneExitTest(unittest.TestCase):

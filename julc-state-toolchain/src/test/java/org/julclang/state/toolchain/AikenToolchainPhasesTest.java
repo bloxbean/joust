@@ -1046,7 +1046,7 @@ class AikenToolchainPhasesTest {
             assertTrue(a.result().contracts().stream().allMatch(x -> x.scriptCborHex().isEmpty()), "no script attached");
         }
         // The traced build is for evaluation (the harness, the four-way legs) and is never the deployable one: over the bound
-        // it attaches with a JSC9015 warning naming its size and the default build's refusal (the runtime refuses to deploy
+        // it attaches with a JSC9015 warning naming its size and that a default build of that size is refused (the runtime refuses to deploy
         // it, as it refuses any script over its limit). Measured at its own size, one byte under.
         AikenToolchain.Built tracedBuilt = AikenToolchain.build(counter2(), Map.of("joust.traces", "true"));
         AikenToolchain.Attached tracedAt = AikenToolchain.attachScripts(tracedBuilt, AikenToolchain.compile(tracedBuilt, compiler,

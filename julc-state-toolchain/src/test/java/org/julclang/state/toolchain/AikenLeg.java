@@ -106,6 +106,31 @@ final class AikenLeg {
     static final Map<String, int[]> RAW_ARMS = new ConcurrentHashMap<>();
     static final List<String> RAW_PROBLEMS = java.util.Collections.synchronizedList(new ArrayList<>());
     static final List<String> RAW_REFUSE_MORE = java.util.Collections.synchronizedList(new ArrayList<>());
+    /** #262 V1007: rule 8 edits checked to commute with a pure renaming [0], and those on a re-sorted translation [1]. */
+    static final java.util.concurrent.atomic.AtomicInteger[] RAW_COMMUTE = {new java.util.concurrent.atomic.AtomicInteger(),
+            new java.util.concurrent.atomic.AtomicInteger()};
+
+    /** {@code d} with every byte string equal to {@code from} replaced by {@code to}, map keys included, nothing re-sorted. */
+    static PlutusData renamedEverywhere(PlutusData d, byte[] from, byte[] to) {
+        return switch (d) {
+            case PlutusData.BytesData b -> Arrays.equals(b.value(), from) ? new PlutusData.BytesData(to.clone()) : b;
+            case PlutusData.ConstrData c -> new PlutusData.ConstrData(c.tag(), c.fields().stream().map(f -> renamedEverywhere(f, from, to)).toList());
+            case PlutusData.ListData l -> new PlutusData.ListData(l.items().stream().map(f -> renamedEverywhere(f, from, to)).toList());
+            case PlutusData.MapData m -> new PlutusData.MapData(m.entries().stream().map(e -> new PlutusData.Pair(renamedEverywhere(e.key(), from, to),
+                    renamedEverywhere(e.value(), from, to))).toList());
+            default -> d;
+        };
+    }
+
+    /**
+     * #262 V1005: per arm with an edit of a datum D12 lets the Aiken validator decode at entry (a class 1/2 or 2 refuse-more,
+     * or a both-refuse earlier refusal, RAW_EARLIER), its well-typed control: the arm's accepted
+     * context with the continuing state wrong but well typed (its first integer field plus one), on both validators:
+     * {JuLC verdict, JuLC traces, Aiken verdict, Aiken traces}. Both refuse at the same named check, where JuLC refused the
+     * ill-typed edits.
+     */
+    static final Map<String, List<String>> RAW_EARLIER_CONTROL = new ConcurrentHashMap<>();
+
     /** Rule 8 edits both refuse, the Aiken validator untraced at a datum D12 lets it decode at entry (rawVerdict). */
     static final List<String> RAW_EARLIER = java.util.Collections.synchronizedList(new ArrayList<>());
     /** Per arm: the "a first input with ..." edits, each with both verdicts ({@code J+A-}: JuLC accepts, Aiken refuses). */
@@ -220,8 +245,12 @@ final class AikenLeg {
         return null;
     }
 
-    private static void raw(String contract, String arm, Script aiken, Program julc, PlutusData julcContext, byte[] julcPolicy) {
-        raw(contract, arm, aiken, julc, julcContext, ScriptContexts.retarget(julcContext, julcPolicy, aiken.policy()), julcPolicy,
+    /**
+     * Rule 8 over a generated program's (or the M1 corpus') arm. #262 C318: the Aiken context is the claim-aware translation
+     * ({@link #retargetGenerated}: the script's hash and the map verifier's claims), as the ordinary evaluation's.
+     */
+    private static List<String> raw(String contract, String arm, Script aiken, Program julc, PlutusData julcContext, byte[] julcPolicy) {
+        return raw(contract, arm, aiken, julc, julcContext, retargetGenerated(julcContext, julcPolicy, aiken.policy()), julcPolicy,
                 RawContexts.variants(julcContext));
     }
 
@@ -240,13 +269,37 @@ final class AikenLeg {
         raw(contract, arm, aiken, julc, julcContext, aikenContext, julcPolicy, variants);
     }
 
-    private static void raw(String contract, String arm, Script aiken, Program julc, PlutusData julcContext, PlutusData aikenContext,
-                            byte[] julcPolicy, List<RawContexts.Variant> variants) {
+    /** Rule 8 over one arm; returns the problems it found (also in {@link #RAW_PROBLEMS}). */
+    private static List<String> raw(String contract, String arm, Script aiken, Program julc, PlutusData julcContext, PlutusData aikenContext,
+                                    byte[] julcPolicy, List<RawContexts.Variant> variants) {
+        var problems = new ArrayList<String>();
+        try {
+            rawEdits(contract, arm, aiken, julc, julcContext, aikenContext, julcPolicy, variants, problems);
+        } finally {
+            RAW_PROBLEMS.addAll(problems);
+        }
+        return problems;
+    }
+
+    private static void rawEdits(String contract, String arm, Script aiken, Program julc, PlutusData julcContext, PlutusData aikenContext,
+                                 byte[] julcPolicy, List<RawContexts.Variant> variants, List<String> problems) {
         var rename = RawContexts.renaming(julcPolicy, aiken.policy());
         // The coordinator's correction on #262 r1: an edit must be built from the context it edits. The translated context
         // names no JuLC hash (checked here, so that a residue in an edit is the edit's).
         String base = residue("the translated context", aikenContext, julcPolicy);
-        if (base != null) RAW_PROBLEMS.add(arm + ": " + base);
+        if (base != null) problems.add(arm + ": " + base);
+        // #262 C318: the unchanged control first. Both validators accept the arm's context as translated (the arm was chosen
+        // because both accepted it); a translation that loses something (a claim left under the JuLC policy) makes every
+        // edit a refusal by Aiken for that reason, never the edit's, so it fails here.
+        EvalResult jc0 = ValidatorTest.evaluate(julc, julcContext), ac0 = ValidatorTest.evaluate(aiken.program(), aikenContext);
+        if (!jc0.isSuccess() || !ac0.isSuccess()) {
+            problems.add(arm + ": the unchanged control is not accepted by both (JuLC " + (jc0.isSuccess() ? "accepts" : "refuses " + traces(jc0))
+                    + ", Aiken " + (ac0.isSuccess() ? "accepts" : "refuses " + traces(ac0)) + ")");
+            return;
+        }
+        // #262 V1007: where the Aiken context is the JuLC one with the hash renamed and nothing else (no value re-sorted by
+        // the translation), every edit must commute with the renaming.
+        boolean pure = renamedEverywhere(julcContext, julcPolicy, aiken.policy()).equals(aikenContext);
         for (RawContexts.Variant v : variants) {
             PlutusData jc, ac;
             try {
@@ -255,9 +308,22 @@ final class AikenLeg {
             } catch (RuntimeException e) {
                 throw new IllegalStateException(arm + ": raw edit " + v.list() + " / " + v.name() + " failed", e);
             }
+            String what0 = arm + " [" + v.list() + ": " + v.name() + "]";
             String left = residue("the edit", ac, julcPolicy);
             if (left != null) {
-                RAW_PROBLEMS.add(arm + " [" + v.list() + ": " + v.name() + "]: " + left);
+                problems.add(what0 + ": " + left);
+                continue;
+            }
+            // #262 V1007: an edit changes both contexts or neither (one that silently does nothing on one side compares
+            // an edited context with an unedited one), and on a pure renaming it is the renamed JuLC edit exactly.
+            boolean jChanged = !jc.equals(julcContext), aChanged = !ac.equals(aikenContext);
+            if (jChanged != aChanged) {
+                problems.add(what0 + ": the edit changes " + (jChanged ? "the JuLC context only" : "the Aiken context only"));
+                continue;
+            }
+            RAW_COMMUTE[pure ? 0 : 1].incrementAndGet();
+            if (pure && !renamedEverywhere(jc, julcPolicy, aiken.policy()).equals(ac)) {
+                problems.add(what0 + ": the Aiken edit is not the JuLC edit renamed (the context is a pure renaming)");
                 continue;
             }
             EvalResult j = ValidatorTest.evaluate(julc, jc), a = ValidatorTest.evaluate(aiken.program(), ac);
@@ -279,9 +345,19 @@ final class AikenLeg {
             }
             String what = arm + " [" + v.list() + ": " + v.name() + "]";
             String verdict = rawVerdict(what, v, julcContext, j, a);
+            if (verdict != null && (verdict.startsWith("REFUSE-MORE: D12 class 2") || verdict.startsWith("REFUSE-MORE: D12 class 1/2")
+                    || verdict.startsWith("EARLIER: "))) {
+                // #262 V1005: a datum position D12 lets the Aiken validator decode at entry has its well-typed control.
+                RAW_EARLIER_CONTROL.computeIfAbsent(arm, x -> {
+                    PlutusData jw = wrongState(julcContext, julcPolicy), aw = wrongState(aikenContext, aiken.policy());
+                    if (jw == null || aw == null) return List.of("no well-typed control");
+                    EvalResult jr = ValidatorTest.evaluate(julc, jw), ar = ValidatorTest.evaluate(aiken.program(), aw);
+                    return List.of(String.valueOf(jr.isSuccess()), String.valueOf(traces(jr)), String.valueOf(ar.isSuccess()), String.valueOf(traces(ar)));
+                });
+            }
             if (verdict != null && verdict.startsWith("REFUSE-MORE: ")) RAW_REFUSE_MORE.add(what + " (" + verdict.substring(13) + ")");
             else if (verdict != null && verdict.startsWith("EARLIER: ")) RAW_EARLIER.add(what + " (" + verdict.substring(9) + "; JuLC traces " + traces(j) + ")");
-            else if (verdict != null) RAW_PROBLEMS.add(verdict);
+            else if (verdict != null) problems.add(verdict);
             else if (!a.isSuccess()) {
                 int[] tr = RAW_TRACED.computeIfAbsent(contract, k -> new int[2]);
                 synchronized (tr) {
@@ -290,6 +366,91 @@ final class AikenLeg {
                 }
             }
         }
+    }
+
+    /**
+     * #262 V1005: {@code sc} with the continuing state wrong but well typed: the first output at {@code policy}'s script
+     * address with an inline constructor datum, its first integer field (top level, then one level down) plus one; null
+     * when there is none. Resolved in the context given.
+     */
+    static PlutusData wrongState(PlutusData sc, byte[] policy) {
+        var c = (PlutusData.ConstrData) sc;
+        var info = (PlutusData.ConstrData) c.fields().get(0);
+        var outs = new ArrayList<>(((PlutusData.ListData) info.fields().get(2)).items());
+        for (int i = 0; i < outs.size(); i++) {
+            if (!(outs.get(i) instanceof PlutusData.ConstrData o) || o.fields().size() != 4) continue;
+            if (!(o.fields().get(0) instanceof PlutusData.ConstrData addr) || !(addr.fields().get(0) instanceof PlutusData.ConstrData cred)
+                    || cred.tag() != 1 || !(cred.fields().get(0) instanceof PlutusData.BytesData h) || !Arrays.equals(h.value(), policy)) continue;
+            if (!(o.fields().get(2) instanceof PlutusData.ConstrData od) || od.tag() != 2 || !(od.fields().get(0) instanceof PlutusData.ConstrData d)) continue;
+            PlutusData bumped = bumpFirstInt(d, 2);
+            if (bumped == null) bumped = flipFirst(d, 2, true);    // a Bool, or an enum's variant without fields: 0 <-> 1
+            if (bumped == null) bumped = flipFirst(d, 2, false);   // a byte string: its last byte flipped, its length kept
+            if (bumped == null) continue;
+            var of = new ArrayList<>(o.fields());
+            of.set(2, new PlutusData.ConstrData(2, List.of(bumped)));
+            outs.set(i, new PlutusData.ConstrData(o.tag(), of));
+            var fs = new ArrayList<>(info.fields());
+            fs.set(2, new PlutusData.ListData(outs));
+            return new PlutusData.ConstrData(c.tag(), List.of(new PlutusData.ConstrData(info.tag(), fs), c.fields().get(1), c.fields().get(2)));
+        }
+        return null;
+    }
+
+    /**
+     * {@code d} with its first nullary constructor field 0 or 1 swapped ({@code bool}), or its first non-empty byte string's
+     * last byte flipped; null when it has none (top level, then {@code depth - 1} levels down).
+     */
+    private static PlutusData flipFirst(PlutusData.ConstrData d, int depth, boolean bool) {
+        for (int i = 0; i < d.fields().size(); i++) {
+            PlutusData f = d.fields().get(i), to = null;
+            if (bool && f instanceof PlutusData.ConstrData b && b.fields().isEmpty() && b.tag() <= 1) to = new PlutusData.ConstrData(1 - b.tag(), List.of());
+            if (!bool && f instanceof PlutusData.BytesData b && b.value().length > 0) {
+                byte[] v = b.value().clone();
+                v[v.length - 1] ^= 0x01;
+                to = new PlutusData.BytesData(v);
+            }
+            if (to != null) {
+                var fs = new ArrayList<>(d.fields());
+                fs.set(i, to);
+                return new PlutusData.ConstrData(d.tag(), fs);
+            }
+        }
+        if (depth > 1) {
+            for (int i = 0; i < d.fields().size(); i++) {
+                if (d.fields().get(i) instanceof PlutusData.ConstrData inner && !inner.fields().isEmpty()) {
+                    PlutusData b = flipFirst(inner, depth - 1, bool);
+                    if (b != null) {
+                        var fs = new ArrayList<>(d.fields());
+                        fs.set(i, b);
+                        return new PlutusData.ConstrData(d.tag(), fs);
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static PlutusData bumpFirstInt(PlutusData.ConstrData d, int depth) {
+        for (int i = 0; i < d.fields().size(); i++) {
+            if (d.fields().get(i) instanceof PlutusData.IntData n) {
+                var fs = new ArrayList<>(d.fields());
+                fs.set(i, new PlutusData.IntData(n.value().add(java.math.BigInteger.ONE)));
+                return new PlutusData.ConstrData(d.tag(), fs);
+            }
+        }
+        if (depth > 1) {
+            for (int i = 0; i < d.fields().size(); i++) {
+                if (d.fields().get(i) instanceof PlutusData.ConstrData inner) {
+                    PlutusData b = bumpFirstInt(inner, depth - 1);
+                    if (b != null) {
+                        var fs = new ArrayList<>(d.fields());
+                        fs.set(i, b);
+                        return new PlutusData.ConstrData(d.tag(), fs);
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -1170,6 +1331,17 @@ final class AikenLeg {
     }
 
     /**
+     * #262 C318's regression: the Aiken validator of {@code f} on {@code julcContext} translated by the ledger positions only
+     * ({@link ScriptContexts#retarget}, the map verifier's claims left under the JuLC policy), as the raw and ill-typed paths
+     * translated it before.
+     */
+    static EvalResult aikenWithoutClaimRenaming(FourWay f, PlutusData julcContext) {
+        Script aiken = ATTACHED.get(f);
+        if (aiken == null) throw new IllegalStateException(f.name + ": no Aiken leg attached");
+        return ValidatorTest.evaluate(aiken.program(), ScriptContexts.retarget(julcContext, f.harness.policy(), aiken.policy()));
+    }
+
+    /**
      * {@link #both(FourWay, PlutusData)} on {@code julcContext} edited by {@code after} on both sides, the Aiken one after its
      * retargeting (r28: a malformed datum argument, which {@link ScriptContexts#retarget} refuses to read).
      */
@@ -1243,8 +1415,14 @@ final class AikenLeg {
                         + ", JuLC traces " + j.traces() + ")";
             }
             if (problem == null && RAW && a.isSuccess() && j.isSuccess()) {
-                String arm = arm(contract, key, julcContext);
-                if (RAW_DONE.add(arm)) raw(contract, arm, aiken, f.harness.program(), julcContext, julcPolicy);
+                // #262 C318: a generated program's arms are its own (keyed by the program, never shared across programs),
+                // and its rule 8 problems (a residue, an unchanged control refused, a verdict) fail its suite as a mismatch.
+                String leg = program == null ? contract : contract + "[" + program.replaceAll("\\s+", "_") + "]";
+                String arm = arm(leg, key, julcContext);
+                if (RAW_DONE.add(arm)) {
+                    var rawProblems = raw(leg, arm, aiken, f.harness.program(), julcContext, julcPolicy);
+                    if (!rawProblems.isEmpty()) problem = "rule 8 (raw edits): " + rawProblems;
+                }
             }
             if (problem != null) {
                 MISMATCHES.add(problem);
@@ -1292,16 +1470,24 @@ final class AikenLeg {
                 vectors.put("output " + i + " datum" + w.getKey(), with(context, 0, with(info, 2, new PlutusData.ListData(newOuts))));
             }
         }
+        // #262 C318: the claim-aware translation on every path (the vectors and the params), and the unchanged control
+        // first: the accepted context, translated, is accepted by the Aiken validator, so a refusal of a vector is the vector's.
+        EvalResult control = ValidatorTest.evaluate(aiken.program(), retargetGenerated(context, julcPolicy, aiken.policy()));
+        if (!control.isSuccess()) {
+            String problem = key + ": the ill-typed vectors' unchanged control is refused by the Aiken validator (traces " + traces(control) + ")";
+            MISMATCHES.add(problem);
+            throw new AssertionError("ADR-0026 I2 (ill-typed vectors): " + problem);
+        }
         for (var v : vectors.entrySet()) {
-            EvalResult a = ValidatorTest.evaluate(aiken.program(), ScriptContexts.retarget(v.getValue(), julcPolicy, aiken.policy()));
+            EvalResult a = ValidatorTest.evaluate(aiken.program(), retargetGenerated(v.getValue(), julcPolicy, aiken.policy()));
             judge(key, v.getKey(), a, () -> ValidatorTest.evaluate(julc, v.getValue()));
         }
         // The params: both scripts applied to the same ill-typed params, the context retargeted to each applied hash.
         if (f.params != null) {
             for (ParamsVector pv : paramsVectors(f, aikenHex, julcPolicy)) {
-                EvalResult a = ValidatorTest.evaluate(pv.aiken().program(), ScriptContexts.retarget(context, julcPolicy, pv.aiken().policy()));
+                EvalResult a = ValidatorTest.evaluate(pv.aiken().program(), retargetGenerated(context, julcPolicy, pv.aiken().policy()));
                 judge(key, "params" + pv.label(), a,
-                        () -> ValidatorTest.evaluate(pv.julc().program(), ScriptContexts.retarget(context, julcPolicy, pv.julc().policy())));
+                        () -> ValidatorTest.evaluate(pv.julc().program(), retargetGenerated(context, julcPolicy, pv.julc().policy())));
             }
         }
     }

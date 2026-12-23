@@ -648,7 +648,8 @@ public final class AikenContracts {
                 if (outer.getQualifiedName().contentEquals(f.getQualifiedName())) return AikenBindingReader.foreignTypeName(f.getSimpleName().toString(), simple);
             }
             for (TypeElement l : libraries) {
-                if (outer.getQualifiedName().contentEquals(l.getQualifiedName())) return AikenBindingReader.ownTypeName(simple, generatedCtors);
+                // #262 C315: a library type owns its name in every importer (the dsl's AikenNames.ownLibrary, I1's reader).
+                if (outer.getQualifiedName().contentEquals(l.getQualifiedName())) return AikenBindingReader.ownLibraryTypeName(simple);
             }
             return null;
         }
@@ -1120,8 +1121,8 @@ public final class AikenContracts {
         if (over) {
             attached.sizeWarning = p.name() + ": the traced Aiken script is " + handOff.deployedBytes() + " bytes as deployed (before its"
                     + " params are applied), over the runtime's " + limit() + "-byte reference-script limit: it builds for evaluation,"
-                    + " but it can never be deployed (a reference script must fit a 16 KB transaction); the default build is refused"
-                    + " (JSC1400)";
+                    + " but it can never be deployed (a reference script must fit a 16 KB transaction); a default build of this size is"
+                    + " refused (JSC1400)";
         }
         return attached;
     }

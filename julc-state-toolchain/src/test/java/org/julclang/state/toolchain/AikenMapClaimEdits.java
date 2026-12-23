@@ -96,8 +96,17 @@ final class AikenMapClaimEdits {
                 field(out, claim + " for the previous field", rr, ci, 2, x -> new IntData(((IntData) x).value().subtract(BigInteger.ONE)));
                 PlutusData oldRoot = c.fields().get(3), newRoot = c.fields().get(6);
                 if (!oldRoot.equals(newRoot)) {
-                    field(out, claim + " old root = its new root", rr, ci, 3, x -> newRoot);
-                    field(out, claim + " new root = its old root", rr, ci, 6, x -> oldRoot);
+                    // #262 r2: the other root is read from the claim being edited, never carried from the listed context.
+                    claims(out, claim + " old root = its new root", rr, xs -> {
+                        var c0 = (ConstrData) xs.get(ci);
+                        xs.set(ci, withField(c0, 3, c0.fields().get(6)));
+                        return xs;
+                    });
+                    claims(out, claim + " new root = its old root", rr, xs -> {
+                        var c0 = (ConstrData) xs.get(ci);
+                        xs.set(ci, withField(c0, 6, c0.fields().get(3)));
+                        return xs;
+                    });
                 } else {
                     field(out, claim + " new root changed", rr, ci, 6, AikenMapClaimEdits::otherBytes);
                 }

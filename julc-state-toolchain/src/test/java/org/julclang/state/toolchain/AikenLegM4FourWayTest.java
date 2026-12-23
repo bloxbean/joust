@@ -181,6 +181,30 @@ class AikenLegM4FourWayTest {
         AikenLeg.RAW_EARLIER.stream().sorted().forEach(x -> System.out.println("[aiken leg m4]   RAW BOTH REFUSE, AIKEN EARLIER (D12): " + x));
         System.out.println("[aiken leg m4] rule 8: " + AikenLeg.RAW_EARLIER.size() + " edits both refuse, the Aiken validator untraced at"
                 + " entry (D12 class 1/2 or 2)");
+        // #262 V1005: the exact set of both-refuse earlier refusals: none, in either build. (At r1 the traced build had ten,
+        // Armory's SetOpen and Shop's SetTier with the spent state under constructors 1 to 5; C319's fix edits only the spent
+        // input and its datum argument, no longer the equal continuing state, so JuLC, which decodes the spent state lazily,
+        // now accepts them: they are D12 class 2 refuse-more, counted above, in both builds.) Each arm with a datum edit in
+        // a D12 class has its well-typed control: the same context with the continuing state wrong but well typed, refused
+        // by both validators with equal trace lists (at the transition's `continues` check in the traced build).
+        boolean traced = Boolean.getBoolean("joust.aiken.leg.traces");
+        assertEquals(List.of(), AikenLeg.RAW_EARLIER.stream().sorted().toList(), "the both-refuse earlier refusals (" + (traced ? "traced" : "default") + " build)");
+        AikenLeg.RAW_EARLIER_CONTROL.forEach((arm, r) -> System.out.println("[aiken leg m4] rule 8 D12 datum control: " + arm + ": " + r));
+        assertTrue(AikenLeg.RAW_EARLIER_CONTROL.keySet().containsAll(Set.of("Armory SPEND #0", "Shop SPEND #0")), AikenLeg.RAW_EARLIER_CONTROL.keySet().toString());
+        var badControls = new ArrayList<String>();
+        AikenLeg.RAW_EARLIER_CONTROL.forEach((arm, r) -> {
+            if (r.size() == 1) return;   // no output with an integer field to make wrong: reported above
+            if (!r.get(0).equals("false") || !r.get(2).equals("false") || !r.get(1).equals(r.get(3))) badControls.add(arm + ": " + r);
+        });
+        assertEquals(List.of(), badControls, "the well-typed controls: refused by both, equal trace lists");
+        for (String arm : List.of("Armory SPEND #0", "Shop SPEND #0")) {
+            String check = arm.startsWith("Armory") ? "SetOpen: continues" : "SetTier: continues";
+            assertEquals(List.of("false", traced ? "[" + check + "]" : "[]", "false", traced ? "[" + check + "]" : "[]"),
+                    AikenLeg.RAW_EARLIER_CONTROL.get(arm), arm + ": the well-typed control");
+        }
+        System.out.println("[aiken leg m4] rule 8 commute (V1007): " + AikenLeg.RAW_COMMUTE[0].get() + " edits on a pure renaming equal to the"
+                + " renamed JuLC edit, " + AikenLeg.RAW_COMMUTE[1].get() + " on a re-sorted translation; every edit changes both contexts or neither");
+        assertTrue(AikenLeg.RAW_COMMUTE[0].get() > 0, "edits checked on a pure renaming");
         int edits = perContract.values().stream().mapToInt(t -> t[0]).sum(), claims = perContract.values().stream().mapToInt(t -> t[1]).sum();
         System.out.println("[aiken leg m4] rule 8: " + edits + " edited contexts over " + AikenLeg.RAW_DONE.size() + " arms, " + claims
                 + " of them inside MapClaims; " + AikenLeg.RAW_REFUSE_MORE.size() + " in a D12 refuse-more class; " + AikenLeg.RAW_PROBLEMS.size()
@@ -236,7 +260,7 @@ class AikenLegM4FourWayTest {
 
     /**
      * ADR-0026 D7, I9 (and the coordinator's M4 rule): both backends' script sizes for the M4 contracts, as deployed in a
-     * reference script (the flat program in one CBOR byte string, {@link AikenLegM3FourWayTest#deployed}), unapplied, from
+     * reference script as the runtime measures it (the hand-off file's double CBOR byte string, {@link AikenLegM3FourWayTest#deployed}), unapplied, from
      * the two builds' hand-off files. A default build's Aiken script must fit the runtime's 15,000-byte reference-script
      * bound (the 16 KB transaction limit less room for the transaction), less 1,000 bytes for applied params when the
      * contract has params; JuLC's is reported beside it. A traced build is reported, not bounded.

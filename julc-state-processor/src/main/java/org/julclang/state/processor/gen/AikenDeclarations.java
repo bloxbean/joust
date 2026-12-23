@@ -107,23 +107,77 @@ public final class AikenDeclarations {
         return out;
     }
 
+    // IMPORTS first: RESERVED is derived from it (static initialisation order).
+    /**
+     * The modules a validator may import and, for each, the names it imports unqualified when the code names them
+     * (AikenValidatorGenerator.imports). A declared type or constructor of one of these names would meet the import in the validator
+     * module, so each is in {@link #RESERVED} (written {@code X__}) or refused by the checker
+     * (#262 V1000: AikenReservedTypesTest checks every one).
+     */
+    public static final Map<String, List<String>> IMPORTS;
+
+    static {
+        var m = new LinkedHashMap<String, List<String>>();
+        m.put("aiken/builtin", List.of());
+        m.put("aiken/collection/list", List.of());
+        m.put("aiken/collection/pairs", List.of());
+        m.put("aiken/crypto", List.of());
+        m.put("cardano/address", List.of("Address", "Credential", "Script"));
+        m.put("cardano/assets", List.of("PolicyId"));
+        m.put("cardano/certificate", List.of("Certificate"));
+        m.put("cardano/governance", List.of("GovernanceActionId", "Vote", "Voter"));
+        m.put("cardano/script_context", List.of("Proposing", "Publishing", "ScriptContext", "Voting", "Withdrawing"));
+        m.put("cardano/transaction", List.of("InlineDatum", "Input", "Output", "OutputReference", "Transaction"));
+        m.put("joust/auth", List.of());
+        m.put("joust/bigmap", List.of("MerkleMap"));
+        m.put("joust/context", List.of("Ctx"));
+        m.put("joust/debug", List.of());
+        m.put("joust/effects", List.of());
+        m.put("joust/funds", List.of("Deposit", "DepositClaim", "Funds", "Send"));
+        m.put("joust/instance", List.of());
+        m.put("joust/intents", List.of());
+        m.put("joust/keyed", List.of());
+        m.put("joust/ledger", List.of("TxCert", "ProposalProcedure"));
+        m.put("joust/objects", List.of());
+        m.put("joust/payout", List.of("Payout"));
+        m.put("joust/purposes", List.of());
+        m.put("joust/reads", List.of());
+        m.put("joust/value", List.of("Value"));
+        IMPORTS = java.util.Collections.unmodifiableMap(m);
+    }
+
     /**
      * The names a generated types module may never declare (review R1 on #238 r4): the prelude's types and constructors,
      * the stdlib's and the support library's types the generated Aiken names, and the validator's own wire types. The dsl
      * writes a {@code .jsc} type of one of these names with {@code __} (r27; AikenNames.RESERVED_TYPES, the same set;
      * {@link AikenBindingReader#AIKEN_RESERVED_TYPES}).
+     *
+     * <p>#262 C316: derived, not kept by hand: {@link #BASE} (the prelude, the stdlib types the generated Aiken names
+     * qualified or through another type, the wire types), every name {@link #IMPORTS} imports unqualified, and every
+     * library type's Aiken name a binding may import from its module ({@link org.julclang.state.aiken.LibraryTypes}).
      */
-    public static final java.util.Set<String> RESERVED = java.util.Set.of(
+    public static final java.util.Set<String> RESERVED;
+
+    /** The names of {@link #RESERVED} no import list holds. */
+    public static final java.util.Set<String> BASE = java.util.Set.of(
+            // prelude
             "Int", "Bool", "ByteArray", "String", "Data", "List", "Option", "Some", "None", "Void", "Never", "Ordering", "Less",
             "Equal", "Greater", "True", "False", "Pair", "Pairs", "Fuzzer", "PRNG", "Seeded", "Replayed",
-            "OutputReference", "Transaction", "Input", "Output", "Value", "PolicyId", "AssetName", "Address", "Credential",
-            "Script", "VerificationKey", "Datum", "InlineDatum", "NoDatum", "DatumHash", "Interval", "IntervalBound",
-            "IntervalBoundType", "Finite", "PositiveInfinity", "NegativeInfinity", "ScriptPurpose", "Redeemer", "Hash",
-            "Lovelace", "ValidityRange", "StakeCredential", "Referenced", "Inline", "Pointer", "Dict",
-            // #262 V1000: the validator's other unqualified stdlib imports (AikenValidatorGenerator.IMPORTS)
-            "Certificate", "Publishing", "Voting", "Proposing", "Withdrawing",
-            "Ctx", "Payout", "Funds", "Send", "Deposit", "DepositClaim", "ForeignInstance",
+            // stdlib types the generated Aiken names (qualified, or as another type's field: Address's PaymentCredential,
+            // Credential's VerificationKeyHash and ScriptHash, which AikenWireCheck synthesizes by name, #262 C316)
+            "Value", "AssetName", "VerificationKey", "VerificationKeyHash", "ScriptHash", "PaymentCredential", "Datum", "NoDatum",
+            "DatumHash", "Interval", "IntervalBound", "IntervalBoundType", "Finite", "PositiveInfinity", "NegativeInfinity",
+            "ScriptPurpose", "Redeemer", "Hash", "Lovelace", "ValidityRange", "StakeCredential", "Referenced", "Inline",
+            "Pointer", "Dict",
+            // the validator's wire types and their mint constructors (ADR-0026 D3)
             "Lifecycle", "Calls", "Holding", "Intent", "Link", "CreateInstance", "BurnInstance");
+
+    static {
+        var all = new java.util.TreeSet<String>(BASE);
+        IMPORTS.values().forEach(all::addAll);
+        for (var t : org.julclang.state.aiken.LibraryTypes.all()) all.add(t.aiken());
+        RESERVED = java.util.Collections.unmodifiableSet(all);
+    }
 
     /**
      * Checks a generated types module as a whole (review R1 on #238 r4): at its top level only {@code use} lines and type

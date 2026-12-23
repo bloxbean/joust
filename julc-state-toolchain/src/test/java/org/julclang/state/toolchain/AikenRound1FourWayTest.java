@@ -156,6 +156,7 @@ class AikenRound1FourWayTest {
     @ParameterizedTest(name = "traces={0}")
     @ValueSource(booleans = {false, true})
     void statesMadeOnlyOfBigMaps_buildOnBothPaths_andEveryLegAgrees(boolean traces) throws Exception {
+        assumeTrue(AikenTestCompiler.find() != null, "the pinned Aiken compiler (required under joust.aiken.required; #262 C314)");
         Map<String, String> options = traces ? Map.of("joust.traces", "true") : Map.of();
         var files = new LinkedHashMap<String, String>();
         files.put(DIR + "MapOnly.jsc", MAP_ONLY);
@@ -228,6 +229,7 @@ class AikenRound1FourWayTest {
 
     @Test
     void safesWithItsOwnedRecordNamedInput_andAPayableOwnedInit_buildsOnBothPaths() throws Exception {
+        assumeTrue(AikenTestCompiler.find() != null, "the pinned Aiken compiler (required under joust.aiken.required; #262 C314)");
         String safes = Files.readString(Path.of("../examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Safes.jsc"))
                 .replace("package org.julclang.state.examples.dsl", "package org.julclang.state.fuzz")
                 .replaceAll("\\bSafe\\b", "Input");
@@ -293,6 +295,7 @@ class AikenRound1FourWayTest {
     @ParameterizedTest(name = "traces={0}")
     @ValueSource(booleans = {false, true})
     void aTypeNamedVoting_everyLegAgrees(boolean traces) throws Exception {
+        assumeTrue(AikenTestCompiler.find() != null, "the pinned Aiken compiler (required under joust.aiken.required; #262 C314)");
         Map<String, String> options = traces ? Map.of("joust.traces", "true") : Map.of();
         var files = new LinkedHashMap<String, String>();
         files.put(DIR + "Named.jsc", named("Voting", false, false));
@@ -398,9 +401,19 @@ class AikenRound1FourWayTest {
         var problems = new ArrayList<String>();
         int edits = 0, refused = 0, twoClaims = 0;
         var acceptedKinds = new java.util.TreeMap<String, Integer>();
+        int controls = 0;
         for (var c : List.copyOf(seen)) {
             var r = AikenLeg.both(legs, c);
             if (!r[0].isSuccess() || !r[1].isSuccess()) continue;
+            // #262 C318: the unchanged control. Translated with the claims renamed, the accepted context is accepted by the
+            // Aiken validator (r[1]); translated by the ledger positions only, a call that reads or writes a map is refused
+            // (its claim is not found under the Aiken policy), so an edit judged on that translation would be refused for
+            // that reason and mask the edit's own verdict. The raw and ill-typed paths now check this control first.
+            if (touches(c, 0)) {
+                controls++;
+                assertFalse(AikenLeg.aikenWithoutClaimRenaming(legs, c).isSuccess(),
+                        name + ": a map call translated without its claims renamed is refused (the control the raw paths check)");
+            }
             for (var v : AikenMapClaimEdits.variants(c)) {
                 var e = AikenLeg.both(legs, v.edit().apply(c, k -> k));
                 edits++;
@@ -424,6 +437,7 @@ class AikenRound1FourWayTest {
         assertEquals(List.of(), problems, name + ": semantic claim edits, verdicts and traces");
         acceptedKinds.forEach((k, n) -> System.out.println("[aiken r1 claims] " + name + " accepted by both: " + n + " x " + k));
         if (name.equals("MapPair")) assertTrue(twoClaims > 0, "MapPair: a two-claim context was edited");
+        assertTrue(controls > 0, name + ": an accepted map call checked against its unrenamed translation");
         System.out.println("[aiken r1 claims, " + (traces ? "traced" : "default") + "] " + name + ": " + edits + " semantic MapClaims edits ("
                 + refused + " refused by both, " + twoClaims + " two-claim swaps or missing second claims), every verdict and trace list equal");
         return edits;
@@ -440,6 +454,53 @@ class AikenRound1FourWayTest {
                     || !((org.julclang.core.PlutusData.ListData) AikenMapClaimEdits.field(claims.get(i), 5)).items().isEmpty();
         }
         return false;
+    }
+
+    // ------------------------------------------------------------------ C315
+
+    /**
+     * #262 C315: a .jsc library's type named like a generated constructor ({@code CallBuy}) and its enum's variant of the
+     * same shape ({@code CallSell}) own their names in every importer: {@code CallBuy__}, {@code CallSell__}, whether the
+     * importer has the matching action (Buyer: {@code buy}, {@code sell}) or not (Purchaser: {@code purchase}). Both build
+     * paths: the processor's javac walk of the binding (AikenContracts.Walk) and the toolchain's, each verifying the
+     * structure against the dsl's binding (before, the walk named them by the importer's constructors and refused
+     * Purchaser). Default and traced.
+     */
+    @ParameterizedTest(name = "traces={0}")
+    @ValueSource(booleans = {false, true})
+    void aLibrarysTypeAndEnumVariantNamedLikeACallCtor_buildInEveryImporter_onBothPaths(boolean traces) throws Exception {
+        assumeTrue(AikenTestCompiler.find() != null, "the pinned Aiken compiler (required under joust.aiken.required)");
+        String lib = """
+                jsc 1
+                library PKG
+
+                type CallBuy = { n: Int, tag: Option<Int> }
+                enum Kind { CallSell, Hold { n: Int } }
+
+                fn bump(c: CallBuy): CallBuy = CallBuy { n: c.n + 1, tag: c.tag }
+                fn weight(k: Kind): Int = match k { CallSell => 1, Hold { n } => n }
+                """.replace("PKG", JscGen.PKG);
+        java.util.function.BiFunction<String, String, String> importer = (name, actions) -> """
+                jsc 1
+                package PKG
+                import { CallBuy, Kind, bump, weight } from "./shoplib.jsc"
+                contract NAME {
+                  state { owner: Key, last: CallBuy, kind: Kind }
+                  init() { return { owner: caller, last: CallBuy { n: 0, tag: None }, kind: CallSell } }
+                """.replace("PKG", JscGen.PKG).replace("NAME", name) + actions + """
+                  destroy close() only owner { pay(owner, balance) }
+                }
+                """;
+        String set = "  action METHOD(c: CallBuy, k: Kind) only owner {\n    require(weight(k) >= 0, \"weight\")\n"
+                + "    return { ...state, last: bump(c), kind: k }\n  }\n";
+        var files = new LinkedHashMap<String, String>();
+        files.put(DIR + "shoplib.jsc", lib);
+        files.put(DIR + "Buyer.jsc", importer.apply("Buyer", set.replace("METHOD", "buy") + set.replace("METHOD", "sell")));
+        files.put(DIR + "Purchaser.jsc", importer.apply("Purchaser", set.replace("METHOD", "purchase")));
+        var scripts = bothPathsAgree(files, traces, List.of("Buyer", "Purchaser"));
+        assertEquals(2, scripts.size());
+        var built = AikenToolchain.buildGeneratedForTests(files, traces ? Map.of("joust.traces", "true") : Map.of());
+        assertTrue(built.ok(), built.result().diagnostics().toString());
     }
 
     // ------------------------------------------------------------------ both build paths

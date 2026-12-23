@@ -3646,43 +3646,8 @@ public final class AikenValidatorGenerator {
 
     // ---- imports: exactly what the code uses (aiken build -D denies an unused import)
 
-    /**
-     * The modules a validator may import and, for each, the names it imports unqualified when the code names them
-     * ({@link #imports}). A declared type or constructor of one of these names would meet the import in the validator
-     * module, so each is in {@link AikenDeclarations#RESERVED} (written {@code X__}) or refused by the checker
-     * (#262 V1000: AikenReservedTypesTest checks every one).
-     */
-    public static final Map<String, List<String>> IMPORTS;
-
-    static {
-        var m = new LinkedHashMap<String, List<String>>();
-        m.put("aiken/builtin", List.of());
-        m.put("aiken/collection/list", List.of());
-        m.put("aiken/collection/pairs", List.of());
-        m.put("aiken/crypto", List.of());
-        m.put("cardano/address", List.of("Address", "Credential", "Script"));
-        m.put("cardano/assets", List.of("PolicyId"));
-        m.put("cardano/certificate", List.of("Certificate"));
-        m.put("cardano/governance", List.of("GovernanceActionId", "Vote", "Voter"));
-        m.put("cardano/script_context", List.of("Proposing", "Publishing", "ScriptContext", "Voting", "Withdrawing"));
-        m.put("cardano/transaction", List.of("InlineDatum", "Input", "Output", "OutputReference", "Transaction"));
-        m.put("joust/auth", List.of());
-        m.put("joust/bigmap", List.of("MerkleMap"));
-        m.put("joust/context", List.of("Ctx"));
-        m.put("joust/debug", List.of());
-        m.put("joust/effects", List.of());
-        m.put("joust/funds", List.of("Deposit", "DepositClaim", "Funds", "Send"));
-        m.put("joust/instance", List.of());
-        m.put("joust/intents", List.of());
-        m.put("joust/keyed", List.of());
-        m.put("joust/ledger", List.of("TxCert", "ProposalProcedure"));
-        m.put("joust/objects", List.of());
-        m.put("joust/payout", List.of("Payout"));
-        m.put("joust/purposes", List.of());
-        m.put("joust/reads", List.of());
-        m.put("joust/value", List.of("Value"));
-        IMPORTS = java.util.Collections.unmodifiableMap(m);
-    }
+    /** The modules a validator may import, with the names it imports unqualified ({@link AikenDeclarations#IMPORTS}). */
+    public static final Map<String, List<String>> IMPORTS = AikenDeclarations.IMPORTS;
 
     private String imports(String code) {
         // A library type the binding places in another module (typeModules: Credential in cardano/address, ForeignInstance

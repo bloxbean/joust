@@ -184,10 +184,13 @@ class AikenLegM3FourWayTest {
         }
     }
 
-    /** Bytes of a deployed script: its flat program in one CBOR byte string, as a reference script holds it. */
+    /**
+     * Bytes of a deployed script as the runtime measures it (#262 C320): the hand-off file's {@code cborHex} decoded, the
+     * double CBOR byte string StateContractHandle and the attach check ({@code ScriptHandOff.deployedBytes}) count, 6 bytes
+     * over the flat program at these sizes. The ledger's transaction envelope around a reference script is not counted.
+     */
     static int deployed(String cborHex) {
-        byte[] flat = AikenLeg.unwrap(HexFormat.of().parseHex(cborHex));
-        return flat.length + (flat.length < 24 ? 1 : flat.length < 256 ? 2 : flat.length < 65536 ? 3 : 5);
+        return HexFormat.of().parseHex(cborHex).length;
     }
 
     /**

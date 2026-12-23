@@ -42,7 +42,8 @@ import sys
 import xml.etree.ElementTree as ET
 
 NEED = {'AikenParityTest', 'AikenHashFixtureTest', 'AikenMutationTest', 'M1VectorsAikenTest', 'M1RefusalsAikenTest', 'ProbeAikenTest', 'Dsl2AikenTest',
-        'GuardsAikenTest', 'VaultAikenTest', 'EscrowAikenTest', 'VaultDescriptionAikenTest', 'EscrowDescriptionAikenTest'}
+        'GuardsAikenTest', 'VaultAikenTest', 'EscrowAikenTest', 'VaultDescriptionAikenTest', 'EscrowDescriptionAikenTest',
+        'AikenReaderAllowListTest'}
 # The whole summary line AikenMutationTest prints, every count present (#234 review C26: a truncated line is no evidence).
 MUTATION = re.compile(r'^\s*\[aiken mutants\] (\d+) mutants, (\d+) killed, (\d+) survived \((\d+) equivalent\), (\d+) did not compile,'
                       r' (\d+) broken runs\s*$', re.M)
@@ -63,7 +64,10 @@ RAW_COVERAGE = re.compile(r'\[aiken (parity|leg)\] raw coverage: (\d+) expected 
 RAW_KIND = re.compile(r'\[aiken (parity|leg)\]\s+raw arm kind ([A-Z]+) list ([a-z ]+): (\d+) edits')
 RAW_KINDS = ('MINT', 'SPEND')
 RAW_COVERAGE_PROBLEM = re.compile(r'\[aiken (parity|leg)\]\s+RAW COVERAGE: (.*)')
-RULE9 = re.compile(r'\[aiken parity\] rule 9: (\d+) reader sites, (\d+) allow-list entries, (\d+) problems')
+# Rule 9's one authoritative summary (#262 C313): AikenReaderAllowListTest's positive audit prints it, whole, on its own line;
+# a negative probe prints '[aiken parity probe] ...', which this never reads. Exactly one, from that suite only.
+RULE9 = re.compile(r'^\s*\[aiken parity\] rule 9: (\d+) reader sites, (\d+) allow-list entries, (\d+) problems\s*$', re.M)
+RULE9_SUITE = 'AikenReaderAllowListTest'
 LEG_ROW = re.compile(r'\[aiken leg\]\s+(\w+): (\d+) contexts, each on both validators \((\d+) accepted, (\d+) refused;[^)]*\), mismatches (\d+)')
 D10 = re.compile(r'\[aiken mutants\] D10: (\d+) killed by a verdict, (\d+) by a trace class alone \(I8\), (\d+) by a support-library'
                  r' unit test alone \(F21 boundary\); (\d+) group mutants, (\d+) killed by a verdict')
@@ -174,8 +178,12 @@ def check_parity(root, traced=False, mutants=True):
     raw_problems, raw_summary = check_raw(out, 'parity')
     problems += raw_problems
     summary += "; " + raw_summary
-    r9 = RULE9.search(out)
-    if not r9:
+    r9_out = ''.join(o for c, (_, _, _, o) in s.items() if simple(c) == RULE9_SUITE)
+    r9_all = list(RULE9.finditer(r9_out))
+    r9 = r9_all[0] if len(r9_all) == 1 else None
+    if len(r9_all) > 1:
+        problems.append(f"rule 9: {len(r9_all)} summaries, one expected")
+    elif not r9:
         problems.append("rule 9: the reader allow-list's line is missing")
     else:
         summary += f"; rule 9: {r9.group(1)} reader sites"

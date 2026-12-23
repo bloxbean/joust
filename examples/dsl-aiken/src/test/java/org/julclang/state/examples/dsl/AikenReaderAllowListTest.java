@@ -27,7 +27,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * what it reads is not transaction data. An entry that matches nothing fails (stale).
  *
  * <p>Keys: {@code <file>|<function>|<module.call>} for the support library ({@code <file>} relative to the project);
- * {@code validators|*|<call>} and {@code transitions|*|<call>} for the generated modules (any contract, any function).
+ * {@code validators|<function or handler>|<call>} for the generated validators (any contract; the call site's top-level function or
+ * validator handler, #262 C321) and {@code transitions|*|<call>} for the generated transitions (any contract, any function).
  * A comparison is {@code <file>|<function>|[]:<the compared expression>}.
  */
 class AikenReaderAllowListTest {
@@ -87,15 +88,15 @@ class AikenReaderAllowListTest {
         allow("lib/joust/instance.ak|spending|cardano/transaction.placeholder", FIXTURE + "a Transaction spending the state for the lifecycle tests");
         allow("lib/joust/payout.ak|paying|cardano/assets.from_lovelace", FIXTURE + "a payout output for the paid tests");
         // generated validators
-        allow("validators|*|aiken/collection/list.foldl", VG + "493 ContextsLib.findOwnInput (julc-stdlib ContextsLib.java:145): every input read, the last match kept, as the fold");
+        allow("validators|spend|aiken/collection/list.foldl", VG + "493 ContextsLib.findOwnInput (julc-stdlib ContextsLib.java:145): every input read, the last match kept, as the fold");
         // #262 C309: the M4 project's generated validators (examples:dsl-aiken-m4).
-        allow("validators|*|aiken/collection/pairs.get_first", VG + "1136 a vote handler's `tx.votes().get(voter)`: MapType.get returns the"
+        allow("validators|vote|aiken/collection/pairs.get_first", VG + "1136 a vote handler's `tx.votes().get(voter)`: MapType.get returns the"
                 + " first entry with an equal key, as pairs.get_first; the ledger's votes map has one entry per voter");
-        allow("validators|*|[]:let ok__2 = mine != []", VG + "1137 `!mine.isEmpty()`: this voter's votes, one at least");
-        allow("validators|*|aiken/collection/list.all", VG + "1139 the loop `all = all && decide(...)` over this voter's votes: after the first"
+        allow("validators|vote|[]:let ok__2 = mine != []", VG + "1137 `!mine.isEmpty()`: this voter's votes, one at least");
+        allow("validators|vote|aiken/collection/list.all", VG + "1139 the loop `all = all && decide(...)` over this voter's votes: after the first"
                 + " false neither build evaluates a later vote's decide (JuLC's && skips it, list.all stops), and the keys of a map's pairs"
                 + " are read alike");
-        allow("validators|*|[]:let paid = payouts == [] || payout.paid(self.outputs, own.output_reference, payouts)", VG + "1896 `payouts.isEmpty()"
+        allow("validators|j__settle|[]:let paid = payouts == [] || payout.paid(self.outputs, own.output_reference, payouts)", VG + "1896 `payouts.isEmpty()"
                 + " || payoutsPaid(...)`: the payouts are the transition's result, not transaction data; the outputs are read by payout.paid");
         // generated transitions (.jsc bodies)
         allow("transitions|*|aiken/collection/list.all", JSC + JE + "1817 all is `body && rec`, which stops at the first false, as list.all");
@@ -134,7 +135,7 @@ class AikenReaderAllowListTest {
         // The M4 project's support modules are the M1 project's (asserted above): their scope is M1's plus joust/bigmap. The
         // support modules only M4 contracts reach (address, auth, effects, objects, purposes, reads, value: the M2/M3
         // modules) are audited by the M2 parity branch's rule-9 list (#245), not here.
-        var problems = audit(List.of(m1), List.of(m4));
+        var problems = audit(List.of(m1), List.of(m4), REPORT);
         assertEquals(List.of(), problems, "ADR-0026 D10 rule 9 (static reader allow-list)");
     }
 
@@ -154,10 +155,43 @@ class AikenReaderAllowListTest {
                 }
                 """);
         var problems = audit(List.of(m1), List.of(bad));
-        assertTrue(problems.stream().anyMatch(x -> x.startsWith("not on the allow-list: validators|*|cardano/assets.policies")), problems.toString());
-        assertTrue(problems.stream().anyMatch(x -> x.startsWith("not on the allow-list: validators|*|[]:")), problems.toString());
+        assertTrue(problems.stream().anyMatch(x -> x.startsWith("not on the allow-list: validators|mint|cardano/assets.policies")), problems.toString());
+        assertTrue(problems.stream().anyMatch(x -> x.startsWith("not on the allow-list: validators|mint|[]:")), problems.toString());
         assertEquals(List.of(), audit(List.of(m1), List.of()).stream().filter(x -> !x.startsWith("stale allow-list entry")).toList(),
                 "the M1 project alone has no unlisted reader");
+    }
+
+    /**
+     * #262 C321: a reader already cited for one generated call site (the vote handler's {@code list.all} over this voter's
+     * votes, and the spend handler's {@code list.foldl} over the inputs) fails the audit in an unrelated arm: here
+     * {@code list.all} over the transaction's inputs in a mint handler and {@code list.foldl} in a top-level function. The
+     * citations name a generated operation, never a reader anywhere in a validator.
+     */
+    @Test
+    void aCitedReaderInAnUnrelatedArm_failsTheAudit() throws IOException {
+        var m1 = sources(AikenLegs.keptProject());
+        var m4 = sources(m4Project());
+        var bad = new TreeMap<>(m4);
+        bad.put("validators/org/julclang/state/examples/dsl/unrelated/script.ak", """
+                use aiken/collection/list
+                use cardano/assets.{PolicyId}
+                use cardano/transaction.{Transaction}
+
+                fn count(self: Transaction) -> Int {
+                  list.foldl(self.inputs, 0, fn(_i, n) { n + 1 })
+                }
+
+                validator unrelated {
+                  mint(_redeemer: Data, policy: PolicyId, self: Transaction) {
+                    list.all(self.inputs, fn(i) { i.output.address.payment_credential != policy }) && count(self) > 0
+                  }
+                }
+                """);
+        var problems = audit(List.of(m1), List.of(bad));
+        assertTrue(problems.stream().anyMatch(x -> x.startsWith("not on the allow-list: validators|mint|aiken/collection/list.all ")), problems.toString());
+        assertTrue(problems.stream().anyMatch(x -> x.startsWith("not on the allow-list: validators|count|aiken/collection/list.foldl ")), problems.toString());
+        // The control: the same projects without the unrelated validator pass.
+        assertEquals(List.of(), audit(List.of(m1), List.of(m4)));
     }
 
     static Path m4Project() {
@@ -189,6 +223,16 @@ class AikenReaderAllowListTest {
 
     /** Rule 9 over the kept projects: every reader site on the allow-list, every entry used, the early readers cited. */
     static List<String> audit(List<? extends Map<String, String>> projects, List<? extends Map<String, String>> generatedOnly) {
+        return audit(projects, generatedOnly, PROBE);
+    }
+
+    /**
+     * #262 C313: the prefix of the authoritative audit's lines, the one CI's parser reads (check-aiken-parity.py RULE9),
+     * and of a negative probe's, which the parser never reads: only the positive test reports as {@link #REPORT}.
+     */
+    static final String REPORT = "[aiken parity]", PROBE = "[aiken parity probe]";
+
+    static List<String> audit(List<? extends Map<String, String>> projects, List<? extends Map<String, String>> generatedOnly, String prefix) {
         var found = new TreeMap<String, TreeSet<String>>();   // key -> where
         var problems = new java.util.ArrayList<String>();
         for (var sources : generatedOnly) {
@@ -200,7 +244,7 @@ class AikenReaderAllowListTest {
                 n++;
             }
             assertTrue(n > 0, "no generated module scanned");
-            System.out.println("[aiken parity] rule 9: " + n + " generated modules scanned (validators, transitions with their library blocks, types)");
+            System.out.println(prefix + " rule 9: " + n + " generated modules scanned (validators, transitions with their library blocks, types)");
         }
         for (var sources : projects) {
             // The support modules the contracts reach: those their validators and transitions use, and what those use, in
@@ -221,7 +265,7 @@ class AikenReaderAllowListTest {
                 if (reached.add(m)) queue.addAll(uses(text));
             }
             assertTrue(reached.containsAll(List.of("context", "instance", "bigmap")), "the contracts reach the core modules: " + reached);
-            System.out.println("[aiken parity] rule 9: support modules in scope " + reached);
+            System.out.println(prefix + " rule 9: support modules in scope " + reached);
             sources.forEach((rel, text) -> {
                 if (rel.startsWith("lib/joust/") && !reached.contains(rel.substring("lib/joust/".length(), rel.length() - ".ak".length()))) return;
                 String file = rel.startsWith("validators/") ? "validators" : rel.startsWith("lib/joust/") ? rel : "transitions";
@@ -239,9 +283,10 @@ class AikenReaderAllowListTest {
                 problems.add("an early-exit or ordered reader without a JuLC citation: " + k);
             }
         });
-        System.out.println("[aiken parity] rule 9: " + found.size() + " reader sites over " + (projects.size() + generatedOnly.size()) + " kept project(s), " + ALLOW.size()
-                + " allow-list entries, " + problems.size() + " problems");
-        problems.forEach(x -> System.out.println("[aiken parity]   RULE 9: " + x));
+        System.out.println(prefix + " rule 9: " + (projects.size() + generatedOnly.size()) + " kept project(s) scanned");
+        System.out.println(prefix + " rule 9: " + found.size() + " reader sites, " + ALLOW.size() + " allow-list entries, " + problems.size()
+                + " problems");
+        problems.forEach(x -> System.out.println(prefix + "   RULE 9: " + x));
         return problems;
     }
 
@@ -381,6 +426,7 @@ class AikenReaderAllowListTest {
         }
         // Pass 2: the references in every declaration kept.
         String fn = "?";
+        boolean inValidator = false;
         depth = 0;
         for (int i = 0; i < t.size(); i++) {
             if (skip.get(i)) continue;
@@ -388,8 +434,12 @@ class AikenReaderAllowListTest {
             if (k.kind() == 'p' && "{([".contains(k.text())) depth++;
             if (k.kind() == 'p' && "})]".contains(k.text())) depth--;
             if (depth == 0 && k.is("fn") && i + 1 < t.size() && t.get(i + 1).kind() == 'i') fn = t.get(i + 1).text();
+            if (depth == 0 && k.is("validator")) inValidator = true;
+            // #262 C321: a generated validator's readers are keyed by their call site, the top-level function or the
+            // validator's handler (mint, spend, vote, ...) they stand in, so a citation covers that generated operation only.
+            if (inValidator && depth == 1 && k.kind() == 'i' && i + 1 < t.size() && t.get(i + 1).is("(")) fn = k.text();
             String where = rel + ":" + k.line();
-            String owner = file.startsWith("lib/joust/") ? fn : "*";
+            String owner = file.startsWith("lib/joust/") || file.equals("validators") ? fn : "*";
             boolean afterDot = i > 0 && t.get(i - 1).is(".");
             if (k.kind() == 'i' && !afterDot && i + 2 < t.size() && t.get(i + 1).is(".") && t.get(i + 2).kind() == 'i') {
                 String mod = modules.get(k.text());

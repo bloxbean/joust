@@ -48,7 +48,7 @@ the library's own position.
 
 A type, enum or variant keeps its `.jsc` name in Aiken, unless the generated Aiken uses that name itself (a prelude or
 stdlib type such as `Ordering` or `Input`, the support library's `Payout`, the validator's wire types:
-`AikenNames.RESERVED_TYPES`, which is `AikenDeclarations.RESERVED`). Such a name is written with `__` (`Ordering__`, its variant `Less__`), and so is its
+`AikenNames.RESERVED_TYPES`, which is `AikenDeclarations.RESERVED`). The processor's set is derived from the validator's unqualified imports (`AikenDeclarations.IMPORTS`), every library type's Aiken name, and a base list (the prelude, the stdlib types reached through another type such as `VerificationKeyHash` and `PaymentCredential`, and the wire types). `AikenReservedTypesTest` holds the dsl's copy to it. Such a name is written with `__` (`Ordering__`, its variant `Less__`), and so is its
 helpers' name fragment (`eq__ordering__`). No declared name has an underscore (JSC0206), and no generated name with one
 ends in it, so the renamed name is no other's. Only the name changes: Aiken encodes a constructor by its index and
 fields, so the data is the same. The processor's I1 check derives the same name (`AikenBindingReader.ownTypeName`; its
@@ -249,7 +249,7 @@ before anything is handed off. The measure is what the runtime checks before it 
 bytes. Over the runtime's 15,000-byte limit the build fails with JSC1400 (count and limit in the message): an Aiken
 script that can never be deployed is not written. The size is measured before params are applied. A traced build
 (`joust.traces`) is for evaluation and is never the deployable one: over the limit it is attached with a JSC9015 warning
-(its size, and that the default build is refused), as a JuLC-built script over the limit is; the runtime refuses to deploy
+(its size, and that a default build of that size is refused; the traced build is larger than the default one, whose own size is checked by its own build), as a JuLC-built script over the limit is; the runtime refuses to deploy
 either.
 
 ## How to turn it on
