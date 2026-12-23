@@ -174,6 +174,21 @@ class AikenLegM3NativeTest {
         kills.forEach((id, k) -> System.out.println("[aiken native m3] pinned M3-only mutant " + id + ": "
                 + (k.isEmpty() ? "SURVIVED" : "killed on " + k.size() + " evaluations (" + k.stream().filter(x -> x.contains("by a verdict")).count()
                 + " by a verdict) of " + new TreeSet<>(k.stream().map(x -> x.substring(0, x.indexOf(' '))).toList()) + ", e.g. " + k.get(0))));
+        // #253 (StakedMint, the coordinator's coverage condition): the kills per contract and purpose, by a verdict or a trace.
+        kills.forEach((id, k) -> {
+            var per = new TreeMap<String, int[]>();
+            for (String x : k) per.computeIfAbsent(x.substring(0, x.indexOf(':')), z -> new int[2])[x.contains(": by a verdict") ? 0 : 1]++;
+            per.forEach((where, n) -> System.out.println("[aiken native m3]   " + id + " on " + where + ": " + n[0] + " by a verdict, " + n[1] + " by a trace"));
+        });
+        // The three is_staked_state_address mutants: each killed by a verdict on StakedMint's ByAction mint (MINT of a forge
+        // or melt; effects.by_action with the staked flag), not only by the stakeSelf creations' attack suites.
+        for (String id : AikenLeg.PINNED_M3_MUTANTS.keySet()) {
+            if (!id.startsWith("instance.is_staked_state_address: ")) continue;
+            var byAction = kills.getOrDefault(id, List.of()).stream().filter(x -> x.startsWith("StakedMint MINT: by a verdict")
+                    && (x.contains("StakedMint.forge") || x.contains("StakedMint.melt"))).toList();
+            byAction.forEach(x -> System.out.println("[aiken native m3]   " + id + ": ByAction kill " + x));
+            assertFalse(byAction.isEmpty(), "the pinned M3-only mutant is not killed by a verdict on StakedMint's ByAction mint: " + id);
+        }
         assertEquals(AikenLeg.PINNED_M3_MUTANTS.keySet(), kills.keySet());
         kills.forEach((id, k) -> assertFalse(k.isEmpty(), "the pinned M3-only mutant survives the stakeSelf contracts' native contexts: " + id));
         // #253 V609: each killed by more than one evaluation (the stakeSelf creations' attack suites, on several contracts).

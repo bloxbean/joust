@@ -66,7 +66,7 @@ final class AikenLeg {
     /** ADR-0026 M3c: the M3 contracts (ADR-0026 §8) examples:dsl-aiken-m3 builds, and its classes ({@code aikenLegM3Test}). */
     static final Set<String> M3 = Set.of("Bank", "Market", "Twin", "Jar", "Pool", "Registry", "Ferry", "Vouch", "Keys", "Members",
             "CounterV1", "Guardrail", "OwnedIntents", "TallyV1", "TallyV2", "CounterV2", "Mix", "Mixed", "RelayV1", "RelayV2", "TwinReader",
-            "Desk", "StakedCounterV1", "StakedCounterV2", "StakedDesk", "StakedQueue", "StakedVault", "Steward", "Guild", "Studio");
+            "Desk", "StakedCounterV1", "StakedCounterV2", "StakedDesk", "StakedQueue", "StakedVault", "Steward", "Guild", "Studio", "StakedMint");
     static final String M3_CLASSES = System.getProperty("joust.aiken.leg.m3classes");
     /**
      * M3c: the trace comparison of the M3 legs (ADR-0026 I8), in both builds (#253 C121): on every context both validators
@@ -3380,10 +3380,16 @@ final class AikenLeg {
 
     /** One native evaluation of a stakeSelf contract (ADR-0010 I36): its applied params, its context and its outcome. */
     record StakedEvaluation(String test, int index, String contract, String key, PlutusData params, PlutusData context, boolean accepted,
-                            List<String> traces) {
+                            List<String> traces, String scenario) {
+        StakedEvaluation(String test, int index, String contract, String key, PlutusData params, PlutusData context, boolean accepted,
+                         List<String> traces) {
+            this(test, index, contract, key, params, context, accepted, traces, "");
+        }
+
         static StakedEvaluation of(Map<String, Object> record, String contract, PlutusData params, PlutusData context, EvalResult r) {
+            Object scenario = record.get("scenario");
             return new StakedEvaluation((String) record.get("test"), (Integer) record.get("index"), contract, (String) record.get("key"), params,
-                    context, r.isSuccess(), AikenLeg.traces(r));
+                    context, r.isSuccess(), AikenLeg.traces(r), scenario == null ? "" : scenario.toString());
         }
 
         /** The record's identity in both runs: test and index. */
@@ -3519,10 +3525,12 @@ final class AikenLeg {
             ledger.started.incrementAndGet();
             try {
                 Outcome o = mutant.apply(e);
+                // #253 (StakedMint): the evaluation's scenario too, so the kills are attributed per contract, purpose and call.
+                String where = e.scenario().isEmpty() ? "" : " [" + e.scenario() + "]";
                 if (o != null && o.accepted() != e.accepted()) {
-                    killing.add(e.contract() + " " + e.key() + ": by a verdict (mutant " + (o.accepted() ? "accepts" : "refuses") + ")");
+                    killing.add(e.contract() + " " + e.key() + ": by a verdict (mutant " + (o.accepted() ? "accepts" : "refuses") + ")" + where);
                 } else if (o != null && !o.traces().equals(e.traces())) {
-                    killing.add(e.contract() + " " + e.key() + ": by a trace (mutant " + o.traces() + ", recorded " + e.traces() + ")");
+                    killing.add(e.contract() + " " + e.key() + ": by a trace (mutant " + o.traces() + ", recorded " + e.traces() + ")" + where);
                 }
                 ledger.completed.incrementAndGet();
             } catch (Throwable t) {
