@@ -115,6 +115,28 @@ class RawArmTest {
     }
 
     @Test
+    void theContinuingOutput_holdsTheSpentInstancesOwnToken_inEitherOrder() throws Exception {
+        // #245 r5 C124 (Codex's case: a second instance under the own policy, at the own address): the continuing output is
+        // effects.index_with's, the unique output holding the spent input's own instance name; another instance's output,
+        // before or after it, is never taken, and two holders (or one elsewhere) resolve to none.
+        var d = new ObjectMapper().readTree(DESCRIPTION);
+        byte[] other = StateHarness.fill(32, 0x12);
+        PlutusData state = PlutusData.constr(0, PlutusData.bytes(new byte[28]), PlutusData.constr(0, PlutusData.bytes(new byte[28])));
+        var ownRef = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);
+        java.util.function.Function<List<TxOut>, Integer> continuing = outs -> {
+            var b = ScriptContextTestBuilder.spending(ownRef, state).redeemer(PlutusData.constr(0))
+                    .input(new TxInInfo(ownRef, at(OWN, OWN, ID, state)));
+            for (TxOut o : outs) b = b.output(o);
+            return RawArm.of(d, null, b.buildPlutusData(), OV).continuing();
+        };
+        assertEquals(0, continuing.apply(List.of(at(OWN, OWN, ID, state), at(OWN, OWN, other, state))));
+        assertEquals(1, continuing.apply(List.of(at(OWN, OWN, other, state), at(OWN, OWN, ID, state))));
+        assertEquals(-1, continuing.apply(List.of(at(OWN, OWN, other, state))), "only another instance's output");
+        assertEquals(-1, continuing.apply(List.of(at(OWN, OWN, ID, state), at(OWN, OWN, ID, state))), "two holders");
+        assertEquals(-1, continuing.apply(List.of(at(OWN, OWN, ID, state), at(GOV, OWN, ID, state))), "a holder elsewhere counts as two");
+    }
+
+    @Test
     void theArm_readsItsInstance_andItsGovernors() throws Exception {
         var d = new ObjectMapper().readTree(DESCRIPTION);
         PlutusData keeper = PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(28, 0x01)));

@@ -24,8 +24,8 @@ import java.util.List;
  *   <li>{@code outputVerifier}: the output registry's credential (Script of its hash), or null; {@code sends},
  *   {@code depositsOut}, {@code receives}: whether the arm reads the registry's send claims, the deposits its own input makes,
  *   the deposits into its continuing output;</li>
- *   <li>{@code ownRef} (a spend's out-ref) and {@code continuing} (the index of the output holding the instance token at the
- *   own address, -1 when none);</li>
+ *   <li>{@code ownRef} (a spend's out-ref) and {@code continuing} (effects.index_with's: the unique output holding the
+ *   spent input's own instance token, by its exact name, at the own address; -1 when none, #245 r5 C124);</li>
  *   <li>{@code shared}, {@code into}: the description's policies (an owned call reading the instance's shared state; a
  *   move, its destination at the redeemer's field 0), for D12 class 2's M3 positions;</li>
  *   <li>{@code creation}: an owned or keyed creation ({@code ownedInit}, {@code keyedInit}) that reads the instance
@@ -116,13 +116,14 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         List<PlutusData> ins = ((ListData) info.fields().get(0)).items(), refs = ((ListData) info.fields().get(1)).items();
         // The own state: the own input's inline datum (a spend), for an authorizedBy naming a state field.
         PlutusData own = null;
-        byte[] ownHash = null;
+        byte[] ownHash = null, ownName = null;
         for (PlutusData in : ins) {
             var c = (ConstrData) in;
             if (c.fields().get(0).equals(ownRef)) {
                 var o = (ConstrData) c.fields().get(1);
                 own = inline(o);
                 ownHash = scriptHash(o);
+                ownName = ownHash == null ? null : instanceName(o, ownHash);
             }
         }
         var reads = new ArrayList<PlutusData>();
@@ -137,12 +138,11 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
                     : field(own, fieldIndex(description, x.path("state"), name));
             if (cred != null) governors.add(cred);
         }
-        int continuing = -1;
+        // #245 r5 C124: the continuing output as effects.index_with resolves it: the unique output holding the spent input's
+        // own instance token (its exact name under the own policy), at that script's address (one held elsewhere counts as
+        // two); -1 when there is none or more than one.
         List<PlutusData> outs = ((ListData) info.fields().get(2)).items();
-        for (int i = 0; i < outs.size() && ownHash != null; i++) {
-            var o = (ConstrData) outs.get(i);
-            if (Arrays.equals(scriptHash(o), ownHash) && holdsInstance(o, ownHash)) continuing = i;
-        }
+        int continuing = ownHash == null || ownName == null ? -1 : indexWith(outs, ownHash, ownName);
         JsonNode ret = call.path("returns");
         JsonNode pol = call.path("policies");
         // Review F48: a creation's instance position only when it reads the instance (recipe.shared), by the redeemer's field.
@@ -156,6 +156,40 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         return new RawArm(word, reads, governors, ov, ret.path("sends").asBoolean(), ret.path("deposits").asBoolean(),
                 pol.path("receives").asBoolean(), ownRef, continuing, pol.path("shared").asBoolean(), pol.path("into").asBoolean(),
                 creation, false, creation ? instanceField : -1, migrated(description, x, call, params, ins, sc.fields().get(1)));
+    }
+
+    /**
+     * #245 r5 C124: effects.index_with (ValidatorGenerator's indexWith): the index of the unique output holding a positive
+     * quantity of {@code token} under {@code policy} at that script's address, an output holding it elsewhere counting as
+     * two; -1 otherwise (where both validators fail).
+     */
+    static int indexWith(List<PlutusData> outs, byte[] policy, byte[] token) {
+        int at = -1, count = 0;
+        for (int i = 0; i < outs.size(); i++) {
+            var o = (ConstrData) outs.get(i);
+            if (quantity(o, policy, token).signum() > 0) {
+                at = i;
+                count += Arrays.equals(scriptHash(o), policy) ? 1 : 2;
+            }
+        }
+        return count == 1 ? at : -1;
+    }
+
+    /** The quantity of {@code token} under {@code policy} a TxOut holds (the first entry of each key), zero for none. */
+    static BigInteger quantity(ConstrData txOut, byte[] policy, byte[] token) {
+        if (txOut.fields().size() < 2 || !(txOut.fields().get(1) instanceof MapData v)) return BigInteger.ZERO;
+        for (var p : v.entries()) {
+            if (p.key() instanceof BytesData k && Arrays.equals(k.value(), policy)) {
+                if (!(p.value() instanceof MapData ts)) return BigInteger.ZERO;
+                for (var t : ts.entries()) {
+                    if (t.key() instanceof BytesData n && Arrays.equals(n.value(), token)) {
+                        return t.value() instanceof PlutusData.IntData q ? q.value() : BigInteger.ZERO;
+                    }
+                }
+                return BigInteger.ZERO;
+            }
+        }
+        return BigInteger.ZERO;
     }
 
     /** The index of the field titled {@code name} in the record a schema ({@code {"$ref": ...}}) names, or -1. */

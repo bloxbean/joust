@@ -113,6 +113,15 @@ final class FourWay {
     final Map<String, Map<String, byte[]>> contents = new LinkedHashMap<>();
     /** The checked IR as exported (ADR-0018 D15), for the JavaScript leg ({@link JsLeg}). */
     final String irJson;
+    /** The lowering's message map ({@code .jscmap.json}), for an arm's check inventory (#245 r5 C123). */
+    final String sourceMapJson;
+    /** The JuLC program's strings (what it can trace), once ({@link org.julclang.state.testkit.RawI8#strings}). */
+    private java.util.Set<String> programStrings;
+
+    synchronized java.util.Set<String> programStrings() {
+        if (programStrings == null) programStrings = org.julclang.state.testkit.RawI8.strings(harness.program());
+        return programStrings;
+    }
     /** Every call {@link #check} made, with the outcome the four legs agreed on, for the JavaScript leg. */
     final List<JsLeg.Call> jsCalls = new ArrayList<>();
     int calls, refusals, validatorRuns, rounds, batchRuns, mutantsRejected, attacksRejected, modifierRefusals;
@@ -184,7 +193,9 @@ final class FourWay {
         Interpreter i = JscV2.interpreter(jscSource, name + ".jsc", id, modules, javaLibs, HASHES);
         this.params = params;
         this.interp = params == null ? i : i.withParams(params);
-        this.irJson = JscV2.lower(jscSource, name + ".jsc", id, modules, javaLibs).irJson();
+        var lowered = JscV2.lower(jscSource, name + ".jsc", id, modules, javaLibs);
+        this.irJson = lowered.irJson();
+        this.sourceMapJson = lowered.sourceMapJson();   // #245 r5 C123: the message map (each message with its methods)
         var jr = java.util.regex.Pattern.compile("\"import\": \"([A-Za-z0-9_.]+)\"").matcher(irJson);
         while (jr.find()) libraries.add(jr.group(1));
         var lm = java.util.regex.Pattern.compile("\"library\": \"([A-Za-z0-9_.]+)\"").matcher(irJson);
@@ -411,7 +422,10 @@ final class FourWay {
     /** The same, under {@code instance} (a move's destination, M3a3). */
     Object holding(Object value, byte[] instance) throws Exception {
         String typed = "Holding_" + value.getClass().getSimpleName();
-        return construct(exists(pkg + "." + name + "Validator$" + typed) ? typed : "Holding", List.of(instance, value));
+        Object h = construct(exists(pkg + "." + name + "Validator$" + typed) ? typed : "Holding", List.of(instance, value));
+        // #245 r5 C122: the Holding is the explicit wrapper of the object's state (its field 1): declared as a state of its own.
+        if (harness != null) own.wrapped(StateHarness.data(value), StateHarness.data(h), 1);
+        return h;
     }
 
     // ------------------------------------------------------------------ keyed objects (M3b, ADR-0016)

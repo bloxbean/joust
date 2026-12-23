@@ -123,6 +123,9 @@ class FiveWayFuzzTest {
         assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(skips, AikenLeg.EXPECTED_UNTRANSLATED),
                 "contexts the five-way Aiken leg could not compare (the retargeting refuses them)");
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
+        // #245 r5 C126: every plan gates its own raw problems; the aggregate lists them too (none expected).
+        AikenLeg.RAW_PROBLEMS.forEach(x -> System.out.println("[five-way aiken]   RAW PROBLEM " + x));
+        assertEquals(List.of(), List.copyOf(AikenLeg.RAW_PROBLEMS), "ADR-0026 D10 rule 8 on the generated programs' raw edits");
         // Under required, the leg must have run here (no silent skip): some program the gate admits, its contexts on both
         // validators, some of them accepted (review R8), and its ill-typed vectors.
         // #242 r12 C171: from the generated seeds' counters only (a saved case's replay counts apart, in SAVED_RUNS and
@@ -172,16 +175,32 @@ class FiveWayFuzzTest {
      */
     static void run(JscGen.Plan plan, org.julclang.state.testkit.Untranslated record) throws Exception {
         var skips = new org.julclang.state.testkit.Untranslated();
+        var raw = new AikenLeg.PlanRaw();
         AikenLeg.CAPTURE.set(skips);
+        AikenLeg.PLAN_RAW.set(raw);
         try {
-            runPlan(plan, skips);
+            runPlan(plan, skips, raw);
         } finally {
             AikenLeg.CAPTURE.remove();
+            AikenLeg.PLAN_RAW.remove();
             skips.all().forEach(record::add);
+            AikenLeg.RAW_PROBLEMS.addAll(raw.problems);
+            if (raw.edits.get() > 0) TALLY.count("rule 8: raw edits evaluated on both validators (generated programs)", raw.edits.get());
         }
     }
 
-    private static void runPlan(JscGen.Plan plan, org.julclang.state.testkit.Untranslated skips) throws Exception {
+    /**
+     * A plan's gate, before it records its coverage: no context of the plan the retargeting refused, its ordinary contexts'
+     * and (#245 r5 C126) its raw edits' (whose edited context still names the other build's script), and no rule-8 problem
+     * on its raw edits ({@link AikenLeg.PlanRaw}): an incomplete differential is never a pass.
+     */
+    static void gate(org.julclang.state.testkit.Untranslated skips, AikenLeg.PlanRaw raw) {
+        assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(skips.all(), AikenLeg.EXPECTED_UNTRANSLATED),
+                "contexts of this plan the five-way Aiken leg could not compare (the retargeting refuses them)");
+        assertEquals(List.of(), List.copyOf(raw.problems), "ADR-0026 D10 rule 8 on this plan's raw edits");
+    }
+
+    private static void runPlan(JscGen.Plan plan, org.julclang.state.testkit.Untranslated skips, AikenLeg.PlanRaw raw) throws Exception {
         GeneratedContracts.Built built;
         try {
             built = GeneratedContracts.built(plan);
@@ -277,8 +296,8 @@ class FiveWayFuzzTest {
             }
             // #242 r10 C167: a context of this plan the retargeting refused fails the plan (none is expected), whatever the
             // remaining comparisons: an incomplete differential is never a pass.
-            assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(skips.all(), AikenLeg.EXPECTED_UNTRANSLATED),
-                    "contexts of this plan the five-way Aiken leg could not compare (the retargeting refuses them)");
+            // #245 r5 C126: its raw edits' skips and rule-8 problems too.
+            gate(skips, raw);
             int js = JsLeg.check(f);
             TALLY.count("legs: JavaScript interpreter", js);
             if (aikenProgram != null) {
