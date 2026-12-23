@@ -322,8 +322,18 @@ class AikenMutationTest {
             return;
         }
         // #245 r2 C92: an unreached adapter check has a disposition; value.from_ledger's valid is reached (via effects.ledger).
-        assertEquals(List.of(), UNREACHED.stream().filter(id -> !UNREACHED_WHY.containsKey(id.substring(0, id.indexOf(':')))).toList(),
-                "adapter checks unreached without a disposition (UNREACHED_WHY)");
+        // #253 r5 V618: in the M1 run (no -Pjoust.aiken.mutantsM2), the adapter functions only the M2 corpus reaches are
+        // unreached here and tried in the M2 run (UNREACHED_IN_M1); each must be unreached here (no stale entry), and the
+        // M2 run's adapterReachability_crossesSupportModules requires each reached there.
+        assertEquals(List.of(), UNREACHED.stream().filter(id -> !UNREACHED_WHY.containsKey(id.substring(0, id.indexOf(':')))
+                && (M2 || !UNREACHED_IN_M1.containsKey(id.substring(0, id.indexOf(':'))))).toList(),
+                "adapter checks unreached without a disposition (UNREACHED_WHY" + (M2 ? "" : ", UNREACHED_IN_M1") + ")");
+        if (!M2) {
+            var unreachedFns = new java.util.TreeSet<String>();
+            UNREACHED.forEach(id -> unreachedFns.add(id.substring(0, id.indexOf(':'))));
+            assertTrue(unreachedFns.containsAll(UNREACHED_IN_M1.keySet()), "UNREACHED_IN_M1 names a function the M1 run reaches: "
+                    + new java.util.TreeSet<>(UNREACHED_IN_M1.keySet()) + " against " + unreachedFns);
+        }
         if (M2) assertTrue(singles.contains("value.from_ledger: expect valid(r)"), "value.from_ledger's valid is a mutant (C92)");
         mutants.addAll(groups(mutants));
         // Debugging only (-PaikenMutantFilter=<regex>): the mutants whose id matches; the run then fails at its end.
@@ -388,6 +398,7 @@ class AikenMutationTest {
                         var changed = new ArrayList<String>();
                         for (var e : scripts.entrySet()) if (!e.getValue().equals(baselineScripts.get(e.getKey()))) changed.add(e.getKey());
                         if (!changed.isEmpty()) M3_ONLY_REACHED.merge(m.id(), "changes the compiled script of " + changed, (x, y) -> x + "; " + y);
+                        M3_ONLY_CHANGED.computeIfAbsent(m.id(), k -> new java.util.concurrent.ConcurrentSkipListSet<>()).addAll(changed);   // #253 r5 C193
                     }
                     var broken = new ArrayList<String>();
                     var notes = new ArrayList<String>();
@@ -874,6 +885,19 @@ class AikenMutationTest {
         twice.put("instance", modules.get("instance").replace("\n// ---- tests", "\npub fn y(a, p) { is_staked_state_address(a, p) }\n\n// ---- tests"));
         assertNotEquals(modules.get("instance"), twice.get("instance"));
         assertFalse(libraryForwardsStaked(twice), "a second call");
+        // #253 r5 V619 (C193's probes): a second is_state_address_of call inside by_action, passing True; by_action naming it
+        // as a value; a contract passing a reaching function as a value, or by_action itself.
+        var second = new LinkedHashMap<>(modules);
+        second.put("effects", modules.get("effects").replace("instance.is_state_address_of(\n", "instance.is_state_address_of(i.output.address, policy, True) && instance.is_state_address_of(\n"));
+        assertNotEquals(modules.get("effects"), second.get("effects"));
+        assertFalse(libraryForwardsStaked(second), "a second call inside by_action");
+        for (String c : LITERAL_FALSE_CONTRACTS) {
+            String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")), t = read(PROJECT.resolve(transitionsFile(c)));
+            assertFalse(onlyByActionFalse(reaching, "is_staked_state_address", v + "\nfn x(a, p) { let f = instance.is_state_address_of\n f(a, p, True) }", t),
+                    c + ": is_state_address_of through a local function value");
+            assertFalse(onlyByActionFalse(reaching, "is_staked_state_address", v + "\nfn x(xs) { list.any(xs, effects.by_action) }", t),
+                    c + ": by_action passed as a value");
+        }
         // No other contract of the run reaches the function through by_action's flag.
         for (String c : AikenParityTest.CONTRACTS) {
             if (LITERAL_FALSE_CONTRACTS.contains(c)) continue;
@@ -916,6 +940,8 @@ class AikenMutationTest {
         }
         System.out.println("[aiken mutants] adapter functions no generated contract reaches (" + unreached.size() + "): " + unreached);
         assertEquals(new java.util.TreeSet<>(UNREACHED_WHY.keySet()), unreached, "UNREACHED_WHY: exactly the unreached adapter functions");
+        // #253 r5 V618: what the M1 run leaves to this one is reached here.
+        assertTrue(reached.containsAll(UNREACHED_IN_M1.keySet()), "UNREACHED_IN_M1: reached by the M1+M2 corpus " + UNREACHED_IN_M1.keySet());
     }
 
     /**
@@ -1279,10 +1305,9 @@ class AikenMutationTest {
             try {
                 cross = crossReach.from(List.of(validators.get(c), transitions.get(c)));
             } catch (IllegalStateException e) {
-                // AikenReach refuses what it cannot resolve (a local named as a module: funds.deposits): no cross-check for
-                // this contract; m2d's reachability stands alone, as before the merge.
-                REACH_UNRESOLVED.add(c + ": " + e.getMessage());
-                continue;
+                // #253 r5 C194 (fail closed): reachability must be established for every contract before any exemption is
+                // granted or an adapter function declared unreached; what AikenReach cannot resolve fails the run.
+                throw new IllegalStateException(c + ": " + e.getMessage(), e);
             }
             for (String q : cross) {
                 if (!q.startsWith("joust/")) continue;
@@ -1337,6 +1362,10 @@ class AikenMutationTest {
                     // The m3b merge: AikenReach's verdict too (reached by either: no exemption).
                     var crossBy = contracts.stream().filter(c -> reach.get(c).contains(module + "." + sm.fn())).toList();
                     if (!crossBy.isEmpty()) M3_ONLY_REACHED.putIfAbsent(sm.id(), "reached by " + crossBy);
+                    // #253 r5 C193: the callers of both analyses, kept structurally (the union must be the approved scope).
+                    var callers = new java.util.TreeSet<String>(reachedBy);
+                    callers.addAll(crossBy);
+                    M3_ONLY_CALLERS.put(sm.id(), callers);
                     out.add(new Mutant(Kind.SUPPORT, sm.id(), file, sm.source(), List.copyOf(contracts), null));
                     continue;
                 }
@@ -1490,14 +1519,18 @@ class AikenMutationTest {
     static boolean deadUnderLiteralFalse(String id) {
         var by = LITERAL_FALSE_ONLY.get(id);
         if (by == null || equivalent(id) == null || !id.startsWith("instance.is_staked_state_address: ")) return false;
-        if (!new java.util.TreeSet<>(by).equals(new java.util.TreeSet<>(LITERAL_FALSE_CONTRACTS))) return false;
-        String why = M3_ONLY_REACHED.getOrDefault(id, "");
-        var changed = java.util.regex.Pattern.compile("changes the compiled script of \\[([^]]*)\\]").matcher(why);
-        while (changed.find()) {
-            if (!new java.util.TreeSet<>(LITERAL_FALSE_CONTRACTS).containsAll(List.of(changed.group(1).split(", ")))) return false;
-        }
-        return true;
+        var scope = new java.util.TreeSet<>(LITERAL_FALSE_CONTRACTS);
+        if (!new java.util.TreeSet<>(by).equals(scope)) return false;
+        // #253 r5 C193: the union of both analyses' callers is exactly the approved scope, and every contract whose compiled
+        // script the mutant changes is in it (both sets structural, not parsed back from the report's text).
+        if (!scope.equals(M3_ONLY_CALLERS.get(id))) return false;
+        return scope.containsAll(M3_ONLY_CHANGED.getOrDefault(id, java.util.Set.of()));
     }
+
+    /** #253 r5 C193: per pinned M3-only mutant, the contracts reaching its function by either analysis (m2d's and AikenReach). */
+    static final Map<String, java.util.Set<String>> M3_ONLY_CALLERS = new java.util.concurrent.ConcurrentSkipListMap<>();
+    /** #253 r5 C193: per pinned M3-only mutant, the contracts whose compiled script it changes. */
+    static final Map<String, java.util.Set<String>> M3_ONLY_CHANGED = new java.util.concurrent.ConcurrentSkipListMap<>();
 
     /**
      * #253 (r5): whether a contract's generated code reaches {@code fn} (in {@code instance}) only through
@@ -1508,12 +1541,14 @@ class AikenMutationTest {
      */
     static boolean onlyByActionFalse(java.util.Set<String> reaching, String fn, String validator, String transitions) {
         if (!fn.equals("is_staked_state_address")) return false;
-        String code = validator + "\n" + transitions;
+        // Comments left out (a comment naming a function is no reference).
+        String code = (validator + "\n" + transitions).replaceAll("(?m)//.*$", "");
+        // #253 r5 V619 (C193's probes): no occurrence at all of a reaching name but by_action's, called or not (a function
+        // passed as a value, or bound to a local, reaches it as surely as a call), qualified or imported unqualified.
         for (String q : reaching) {
             if (q.equals("effects.by_action")) continue;
-            if (Pattern.compile("(?<![\\w.])" + Pattern.quote(q) + "\\(").matcher(code).find()) return false;
             String name = q.substring(q.indexOf('.') + 1);
-            if (Pattern.compile("(?<![\\w.])" + Pattern.quote(name) + "\\(").matcher(code).find()) return false;   // imported unqualified
+            if (Pattern.compile("(?<![\\w])" + Pattern.quote(name) + "(?![\\w])").matcher(code).find()) return false;
         }
         var call = Pattern.compile("effects\\.by_action\\(([^()]*(?:\\([^()]*\\)[^()]*)*)\\)").matcher(code);
         int calls = 0;
@@ -1521,7 +1556,8 @@ class AikenMutationTest {
             calls++;
             if (!call.group(1).strip().endsWith(", False")) return false;
         }
-        return calls > 0 && calls == count(code, "by_action(");
+        // Every occurrence of by_action is one of those calls (none passed as a value, none called unqualified).
+        return calls > 0 && calls == Pattern.compile("(?<![\\w])by_action(?![\\w])").matcher(code).results().count();
     }
 
     /**
@@ -1534,9 +1570,11 @@ class AikenMutationTest {
         for (String text : modules.values()) for (String body : functionBodies(text).values()) calls += count(body, "is_staked_state_address(");
         String of = functionBodies(modules.get("instance")).getOrDefault("is_state_address_of", "").replaceAll("\\s+", "");
         String by = functionBodies(modules.get("effects")).getOrDefault("by_action", "").replaceAll("\\s+", "");
+        // #253 r5 V619: by_action names is_state_address_of exactly once, the forwarding call (no second call, no value).
         return calls == 2   // its definition and the one call
                 && of.contains("ifstaked{is_staked_state_address(address,policy)}else{is_state_address(address,policy)}")
-                && by.contains("staked:Bool") && by.contains("instance.is_state_address_of(i.output.address,policy,staked,)");
+                && by.contains("staked:Bool") && by.contains("instance.is_state_address_of(i.output.address,policy,staked,)")
+                && Pattern.compile("(?<![\\w])is_state_address_of(?![\\w])").matcher(by).results().count() == 1;
     }
 
     static int count(String text, String what) {
@@ -1668,6 +1706,16 @@ class AikenMutationTest {
             Map.entry("value.lookup_coin", "std/value lookupCoin: no contract of the corpus calls it"),
             Map.entry("value.union_value", "std/value unionValue (checked): the generated Value + is value.add"),
             Map.entry("value.value_contains", "std/value valueContains: no contract of the corpus calls it"));
+
+    /**
+     * #253 r5 V618: the adapter functions only the M2 corpus reaches. The M1 run (no {@code -Pjoust.aiken.mutantsM2}, as in
+     * {@code ./gradlew build}) cannot try their checks; the M2 run does, and requires them reached. Since #245 r2
+     * (e4a7d803: the UNREACHED_WHY assertion over the M1+M2 corpus's dispositions) the M1 run failed on them.
+     */
+    static final Map<String, String> UNREACHED_IN_M1 = Map.ofEntries(
+            Map.entry("bytes.drop", "std/bytes drop: reached only by M2 contracts; tried in the M2 run"),
+            Map.entry("bytes.take", "std/bytes take: reached only by M2 contracts; tried in the M2 run"),
+            Map.entry("crypto.verify_ed25519", "std/crypto verifyEd25519: reached only by M2 contracts; tried in the M2 run"));
 
     /** The support functions ({@code module.fn}) the generated contracts reach, filled by the generation (#245 r2 C92). */
     static final java.util.Set<String> REACHED = new java.util.TreeSet<>();

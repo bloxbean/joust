@@ -164,4 +164,27 @@ class AikenReachTest {
         // A function the project does not have.
         assertThrows(IllegalStateException.class, () -> project().reaches(List.of(DIRECT_VALIDATOR), "joust/instance", "gone"));
     }
+
+    @Test
+    void aLocalNamedAsAModule_isItsFieldAccess_onlyWhereTheBodyBindsIt() {
+        // #253 r5 C194: Inbox and Pot (funds.deposits: `let funds = effects.funds_of(...)`, then its field) resolve; without
+        // the binding, the name is still refused (fail closed), and the module's own functions stay reached.
+        var reach = AikenReach.of(Map.of("joust/funds", "pub fn deposited_total(ds) -> Int { 0 }\n\npub fn unrelated() { True }\n"));
+        String shadowed = """
+                use joust/funds.{DepositClaim}
+
+                validator v {
+                  spend(d, r, o, self) {
+                    let funds = make(self)
+                    let total = funds.deposited_total(funds.deposits)
+                    funds.deposits == []
+                  }
+                }
+                """;
+        assertEquals(Set.of("joust/funds.deposited_total"), reach.from(List.of(shadowed)));
+        String unbound = shadowed.replace("let funds = make(self)\n", "");
+        assertThrows(IllegalStateException.class, () -> reach.from(List.of(unbound)));
+        String typed = shadowed.replace("let funds = ", "expect funds: Funds = ");
+        assertEquals(Set.of("joust/funds.deposited_total"), reach.from(List.of(typed)));
+    }
 }

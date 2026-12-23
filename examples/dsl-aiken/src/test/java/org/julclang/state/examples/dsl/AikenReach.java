@@ -128,6 +128,10 @@ final class AikenReach {
             if (b != null && m.aliases().containsKey(a)) {
                 String target = m.aliases().get(a);
                 if (!modules.get(target).defs().containsKey(b)) {
+                    // #253 r5 C194: a local of the alias's name (let funds = ...; funds.deposits) shadows the module: a.b is
+                    // the local's field. Only a let or expect binding of exactly that name in this body counts; anything else
+                    // still refuses (fail closed). The module's own names a.f stay reached (over-approximating: safe).
+                    if (bindsLocal(body, a)) continue;
                     throw new IllegalStateException("reachability not established: " + module + " names " + a + "." + b
                             + ", which " + target + " does not define");
                 }
@@ -139,6 +143,11 @@ final class AikenReach {
             // A local helper of a root (a validator's own fn) is part of the root's text: named there already.
         }
         return out;
+    }
+
+    /** Whether {@code body} binds a local named {@code name} ({@code let name} or {@code expect name}, optionally typed). */
+    static boolean bindsLocal(String body, String name) {
+        return Pattern.compile("(?<![\\w.])(?:let|expect)\\s+" + Pattern.quote(name) + "\\s*[:=]").matcher(body).find();
     }
 
     /** The definitions the roots reach (each root a whole text, read with its own imports), as {@code module.fn}. */
