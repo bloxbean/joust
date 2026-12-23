@@ -147,20 +147,55 @@ class AikenParityTest {
             assertTrue(aiken.contains("\n@org.julclang.state.api.OnchainBinding(backend = \"aiken\", sha256 = \""), c + ": generated without the Aiken mark");
             assertEquals(2, aiken.lines().filter(l -> l.contains(MARKER)).count(), c + ": the annotation and the note (no import)");
             assertEquals(julc, withoutMarker(aiken), c + ".java differs beyond the Aiken mark");
-            // The message maps: the same messages at the same .jsc sites; the Java lines move down by the mark's two lines.
+            // The message maps (#242 r10 C165, C166): the Aiken map is the JuLC map, compared as whole JSON trees (version,
+            // source, java and messages included), with every row's Java line moved down by the Aiken build's two added lines
+            // (the Javadoc line and the mark), plus exactly one row (#242 r8 V411): the mark's own line, mapped where the
+            // @StateContract annotation it marks maps; the source-map comment between them maps the same way. Every row of
+            // both maps is exactly three integers (no coercion).
             String map = PKG_PATH + "/" + c + ".jscmap.json";
             JsonNode jm = json(read(julcJsc(c).resolve(map))), am = json(read(AIKEN_JSC.resolve(map)));
-            assertEquals(jm.get("messages"), am.get("messages"), c + ".jscmap.json messages");
-            assertEquals(jm.get("source"), am.get("source"), c);
-            int shift = (int) aiken.lines().filter(l -> l.contains(MARKER)).count();
-            assertEquals(jm.get("lines").size(), am.get("lines").size(), c);
-            for (int i = 0; i < jm.get("lines").size(); i++) {
-                JsonNode jl = jm.get("lines").get(i), al = am.get("lines").get(i);
-                assertEquals(jl.get(0).asInt() + shift, al.get(0).asInt(), c + ".jscmap.json line " + i);
-                assertEquals(jl.get(1), al.get(1), c);
-                assertEquals(jl.get(2), al.get(2), c);
-            }
+            sameMap(c, julc, aiken, jm, am);
         }
+    }
+
+    /**
+     * #242 r10 C165, C166, on Counter2's maps: the check passes on them as built, and refuses Codex's cases, each on a copy:
+     * the mark's row with a string column or a fourth field, another version or java path, and a mark at the comment's
+     * position while the annotation maps elsewhere.
+     */
+    @Test
+    @Order(2)
+    void i6_theMapCheck_refusesMalformedRows_otherFields_andAMarkNotWhereItsAnnotationMaps() {
+        String c = "Counter2";
+        String java = PKG_PATH + "/" + c + ".java", map = PKG_PATH + "/" + c + ".jscmap.json";
+        String julc = read(julcJsc(c).resolve(java)), aiken = read(AIKEN_JSC.resolve(java));
+        ObjectNode jm = (ObjectNode) json(read(julcJsc(c).resolve(map))), am = (ObjectNode) json(read(AIKEN_JSC.resolve(map)));
+        sameMap(c, julc, aiken, jm, am);
+        int mark = aiken.lines().toList().indexOf(aiken.lines().filter(l -> l.startsWith("@org.julclang.state.api.OnchainBinding(")).findFirst().orElseThrow()) + 1;
+        int markRow = -1;
+        for (int i = 0; i < am.get("lines").size(); i++) if (am.get("lines").get(i).get(0).intValue() == mark) markRow = i;
+        assertTrue(markRow >= 0, "the mark's row");
+        int mr = markRow;
+        java.util.function.Consumer<java.util.function.BiConsumer<ObjectNode, ObjectNode>> refused = edit -> {
+            ObjectNode j = jm.deepCopy(), a = am.deepCopy();
+            edit.accept(j, a);
+            assertThrows(AssertionError.class, () -> sameMap(c, julc, aiken, j, a));
+        };
+        refused.accept((j, a) -> ((com.fasterxml.jackson.databind.node.ArrayNode) a.get("lines").get(mr)).set(1,
+                com.fasterxml.jackson.databind.node.TextNode.valueOf(a.get("lines").get(mr).get(1).asText())));
+        refused.accept((j, a) -> ((com.fasterxml.jackson.databind.node.ArrayNode) a.get("lines").get(mr)).add(0));
+        refused.accept((j, a) -> a.put("version", 3));
+        refused.accept((j, a) -> a.put("java", "elsewhere/" + c + ".java"));
+        // C166: the annotation (the mark's line + 2) maps to another column than the comment, in both maps; the mark keeps
+        // the comment's position.
+        refused.accept((j, a) -> {
+            for (var t : List.of(j, a)) {
+                int line = t == j ? mark : mark + 2;   // the JuLC annotation sits two lines higher
+                for (JsonNode row : t.get("lines")) {
+                    if (row.get(0).intValue() == line) ((com.fasterxml.jackson.databind.node.ArrayNode) row).set(2, com.fasterxml.jackson.databind.node.IntNode.valueOf(row.get(2).intValue() + 1));
+                }
+            }
+        });
     }
 
     @Test
@@ -173,6 +208,59 @@ class AikenParityTest {
         for (String c : CONTRACTS) {
             assertFalse(julc.get(c).methods().isEmpty(), c);
             assertEquals(julc.get(c), aiken.get(c), c + ": the transition program differs between the backends");
+        }
+    }
+
+    /**
+     * #242 r10 C165, C166: the Aiken build's message map is the JuLC build's, compared as whole JSON trees, every row's Java
+     * line moved down by the two added lines (the Javadoc line and the mark), plus exactly one row: the mark's line, where
+     * the @StateContract annotation it marks maps (the source-map comment between them mapping the same way).
+     */
+    static void sameMap(String c, String julc, String aiken, JsonNode jm, JsonNode am) {
+        rows(jm, c + " (JuLC)");
+        rows(am, c + " (Aiken)");
+        final int shift = 2;
+        assertEquals(shift, aiken.lines().count() - julc.lines().count(), c + ": the Aiken build adds two lines");
+        List<String> aikenLines = aiken.lines().toList();
+        int mark = -1;
+        for (int i = 0; i < aikenLines.size(); i++) {
+            if (aikenLines.get(i).startsWith("@org.julclang.state.api.OnchainBinding(")) {
+                assertEquals(-1, mark, c + ": one mark");
+                mark = i + 1;
+            }
+        }
+        assertTrue(mark > 0, c + ": the mark's line");
+        int markLine = mark, commentLine = mark + 1, annotationLine = mark + 2;
+        assertTrue(aikenLines.get(commentLine - 1).startsWith("// ") && aikenLines.get(annotationLine - 1).startsWith("@StateContract"),
+                c + ": the mark, then the @StateContract line's source-map comment, then the annotation");
+        ObjectNode expected = jm.deepCopy();
+        var shifted = new ArrayList<JsonNode>();
+        for (JsonNode row : jm.get("lines")) {
+            var r = AikenLegs.JSON.createArrayNode();
+            r.add(row.get(0).intValue() + shift).add(row.get(1).intValue()).add(row.get(2).intValue());
+            shifted.add(r);
+        }
+        JsonNode annotation = shifted.stream().filter(r -> r.get(0).intValue() == annotationLine).findFirst()
+                .orElseThrow(() -> new AssertionError(c + ": the @StateContract annotation is not mapped"));
+        JsonNode comment = shifted.stream().filter(r -> r.get(0).intValue() == commentLine).findFirst()
+                .orElseThrow(() -> new AssertionError(c + ": the @StateContract line's comment is not mapped"));
+        assertEquals(annotation.get(1), comment.get(1), c + ": the comment maps where the annotation does");
+        assertEquals(annotation.get(2), comment.get(2), c + ": the comment maps where the annotation does");
+        var markRow = AikenLegs.JSON.createArrayNode().add(markLine).add(annotation.get(1).intValue()).add(annotation.get(2).intValue());
+        int at = 0;
+        while (at < shifted.size() && shifted.get(at).get(0).intValue() < markLine) at++;
+        assertTrue(at == shifted.size() || shifted.get(at).get(0).intValue() > markLine, c + ": the JuLC map has no row at the mark's line");
+        shifted.add(at, markRow);
+        expected.set("lines", AikenLegs.JSON.createArrayNode().addAll(shifted));
+        assertEquals(expected, am, c + ".jscmap.json: the JuLC map shifted by two lines, plus the mark's row " + markRow);
+    }
+
+    /** #242 r10 C165: every row of a source map's {@code lines} is exactly three integers ({@code [java, line, col]}). */
+    static void rows(JsonNode map, String what) {
+        assertTrue(map.get("lines") != null && map.get("lines").isArray(), what + ": lines");
+        for (JsonNode row : map.get("lines")) {
+            assertTrue(row.isArray() && row.size() == 3 && row.get(0).isInt() && row.get(1).isInt() && row.get(2).isInt(),
+                    what + ": a row of three integers, not " + row);
         }
     }
 

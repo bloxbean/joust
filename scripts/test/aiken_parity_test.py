@@ -39,8 +39,14 @@ LEGS = LEGS + raw('parity') + RULE9 + UNTRANSLATED
 SITES = '[aiken parity] I8 sites: 900 traced refusals tied to their one .jsc site through the message map; 0 keys repeat\n'
 
 
-def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None):
-    cases = ''.join(f'<testcase name="t{i}">' + ('<skipped/>' if i < skipped else '') + '</testcase>' for i in range(tests))
+def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None, cases=None):
+    if cases is None:
+        cases = ''.join(f'<testcase name="t{i}">' + ('<skipped/>' if i < skipped else '') + '</testcase>' for i in range(tests))
+    else:   # cases: name -> 'ran', 'skipped' or 'failed'
+        tests, skipped = len(cases), sum(1 for v in cases.values() if v == 'skipped')
+        failures = sum(1 for v in cases.values() if v == 'failed')
+        cases = ''.join(f'<testcase name="{escape(n)}">' + ('<skipped/>' if v == 'skipped' else '<failure/>' if v == 'failed' else '')
+                        + '</testcase>' for n, v in cases.items())
     (directory / (file or f'TEST-org.julclang.{name}.xml')).write_text(
         f'<testsuite name="org.julclang.{name}" tests="{tests}" skipped="{skipped}" failures="{failures}" errors="0">{cases}'
         f'<system-out>{escape(out)}</system-out></testsuite>')
@@ -211,12 +217,14 @@ class LegTest(unittest.TestCase):
         f' as given), mismatches 0\n' for c in sorted(check.LEG_CONTRACTS)) + raw('leg') \
         + '[aiken leg] untranslated: 0 contexts skipped (retarget refuses them)\n'
 
-    def leg(self, out=OUT, spread=True, spread_kw=None, pairing=True, pairing_kw=None, **kw):
+    def leg(self, out=OUT, parity={}, spread=True, spread_kw=None, pairing=True, pairing_kw=None, **kw):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'julc-state-toolchain/build/test-results/aikenLegTest'
             d.mkdir(parents=True)
             if out is not None:
                 suite(d, 'state.toolchain.AikenLegFourWayTest', out=out, **kw)
+            if parity is not None:
+                suite(d, 'state.toolchain.AikenToolchainParityTest', **parity)
             if spread:
                 suite(d, 'state.toolchain.AikenSpreadOrderTest', out='', **(spread_kw or {}))
             if pairing:
@@ -263,6 +271,120 @@ class LegTest(unittest.TestCase):
         self.assertTrue(any('raw-context' in p for p in self.leg(out=self.OUT.replace(raw('leg'), ''))))
         self.assertTrue(any('RAW' in p or 'problems' in p for p in self.leg(out=self.OUT + '[aiken leg]   RAW PROBLEM: Coins mint#1 [inputs: x]\n')))
         self.assertTrue(any('accepted by the Aiken' in p for p in self.leg(out=self.OUT.replace('0 accepted by the Aiken', '1 accepted by the Aiken'))))
+
+
+    def test_theToolchainParity_isRequired(self):
+        self.assertTrue(any('AikenToolchainParityTest did not run' in p for p in self.leg(parity=None)))
+        self.assertTrue(any('AikenToolchainParityTest' in p for p in self.leg(parity={'skipped': 1})))
+        self.assertTrue(any('AikenToolchainParityTest' in p for p in self.leg(parity={'failures': 1})))
+
+
+class FiveWayTest(unittest.TestCase):
+    LINE = ('[five-way aiken] required=true off=false; 10 programs with the Aiken leg, 7 refused by the gate, 0 refused by the'
+            ' backend; 360 contexts on both validators (123 accepted, 237 refused by the Aiken validator); ill-typed vectors 2856,'
+            ' I2 violations 0; mismatches 0\n')
+    CORPUS = ('[M2c toolchain corpus traces=false] 24 contracts, hand-off files, build records and descriptions byte-identical\n'
+              '[M2c toolchain corpus traces=true] 24 contracts, hand-off files, build records and descriptions byte-identical\n')
+
+    UNTR = '[five-way aiken] untranslated: 0 contexts skipped (retarget refuses them)\n'
+
+    REGRESSION = {'aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()': 'ran', 'writeAControlPlan()': 'skipped',
+                  'savedReplays_neverCountAsGeneratedSeedCoverage()': 'ran',
+                  'overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()': 'ran',
+                  'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()': 'ran',
+                  '[1] plan=control-seed-11.plan': 'ran'}
+
+    def five(self, line=LINE, corpus=CORPUS, drop=(), untr=UNTR, regression=REGRESSION, **kw):
+        with tempfile.TemporaryDirectory() as root:
+            d = Path(root) / 'julc-state-toolchain/build/test-results/test'
+            d.mkdir(parents=True)
+            if regression is not None:
+                suite(d, 'state.toolchain.' + check.FIVE_WAY_REGRESSION, cases=regression)
+            for name in check.FIVE_WAY_NEED:
+                if name in drop:
+                    continue
+                out = line + untr if name == 'FiveWayFuzzTest' else corpus if name == 'AikenToolchainCorpusParityTest' else ''
+                suite(d, 'state.toolchain.' + name, out=out, **(kw.get(name) or {}))
+            return check.check_five_way(root)[0]
+
+    def test_aRun_passes(self):
+        self.assertEqual([], self.five())
+
+    def test_aMissingSkippedOrFailedSuite_fails(self):
+        for name in check.FIVE_WAY_NEED:
+            self.assertTrue(any('did not run' in p for p in self.five(drop=(name,))), name)
+            self.assertTrue(self.five(**{name: {'skipped': 1}}), name)
+            self.assertTrue(self.five(**{name: {'failures': 1}}), name)
+
+    def test_notRequired_off_orNoLeg_fails(self):
+        self.assertTrue(any('joust.aiken.required' in p for p in self.five(line=self.LINE.replace('required=true', 'required=false'))))
+        self.assertTrue(any('off' in p for p in self.five(line=self.LINE.replace('off=false', 'off=true'))))
+        self.assertTrue(self.five(line=self.LINE.replace('10 programs', '0 programs')))
+        self.assertTrue(self.five(line=self.LINE.replace('360 contexts', '0 contexts')))
+        self.assertTrue(self.five(line=self.LINE.replace('(123 accepted, 237', '(0 accepted, 360')))
+        self.assertTrue(self.five(line=self.LINE.replace('vectors 2856', 'vectors 0')))
+
+    def test_untranslated_isGated_aSingleSkipFails(self):
+        # #234 r11 C180, carried to the five-way leg: one skipped context fails a run that otherwise passes; so does no line.
+        one = self.UNTR.replace('0 contexts', '1 contexts') + '[five-way aiken]   untranslated' + SKIP
+        self.assertTrue(any('not on the expected list' in p for p in self.five(untr=one)))
+        self.assertTrue(any('untranslated line is missing' in p for p in self.five(untr='')))
+
+    def test_aMismatchAViolationOrABackendRefusal_fails(self):
+        self.assertTrue(self.five(line=self.LINE.replace('mismatches 0', 'mismatches 1')))
+        self.assertTrue(self.five(line=self.LINE.replace('I2 violations 0', 'I2 violations 1')))
+        self.assertTrue(self.five(line=self.LINE.replace('0 refused by the backend', '1 refused by the backend')))
+
+    def test_aMissingOrTruncatedSummary_fails(self):
+        self.assertTrue(any('missing' in p for p in self.five(line='')))
+        self.assertTrue(any('truncated' in p for p in self.five(line=self.LINE.split('; ill-typed')[0] + '\n')))
+        self.assertTrue(any('ambiguous' in p for p in self.five(line=self.LINE + self.LINE)))
+        # A complete summary followed by a truncated one (#242 review C17).
+        self.assertTrue(any('ambiguous' in p for p in self.five(line=self.LINE + self.LINE.split('; ill-typed')[0] + '\n')))
+
+    def test_anotherPackagesSuite_neverStandsInOrHidesAFailure(self):
+        for name in check.FIVE_WAY_NEED:
+            # The expected suite replaced by another package's class of the same simple name.
+            with tempfile.TemporaryDirectory() as root:
+                d = Path(root) / 'julc-state-toolchain/build/test-results/test'
+                d.mkdir(parents=True)
+                for n in check.FIVE_WAY_NEED:
+                    out = self.LINE if n == 'FiveWayFuzzTest' else self.CORPUS if n == 'AikenToolchainCorpusParityTest' else ''
+                    suite(d, ('other.' if n == name else 'state.toolchain.') + n, out=out)
+                self.assertTrue(any('did not run' in p for p in check.check_five_way(root)[0]), name)
+            # A failed suite of the same simple name beside the passing one, sorted before or after it.
+            for order in ('a', 'z'):
+                with tempfile.TemporaryDirectory() as root:
+                    d = Path(root) / 'julc-state-toolchain/build/test-results/test'
+                    d.mkdir(parents=True)
+                    for n in check.FIVE_WAY_NEED:
+                        out = self.LINE if n == 'FiveWayFuzzTest' else self.CORPUS if n == 'AikenToolchainCorpusParityTest' else ''
+                        suite(d, 'state.toolchain.' + n, out=out)
+                    suite(d, 'other.' + name, failures=1, file=f'TEST-{order}.xml')
+                    self.assertTrue(any('same name' in p for p in check.check_five_way(root)[0]), (name, order))
+
+    def test_theSavedCases_withTheC167Regression_areRequired(self):
+        # #242 r11 C170: the suite must run, nothing but the control writer may skip, and the regression must have run.
+        self.assertTrue(any('FiveWayRegressionTest did not run' in p for p in self.five(regression=None)))
+        skipped = dict(self.REGRESSION, **{'aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()': 'skipped'})
+        self.assertTrue(any('did not run' in p for p in self.five(regression=skipped)))
+        missing = {k: v for k, v in self.REGRESSION.items() if not k.startswith('aSaved')}
+        self.assertTrue(any('did not run' in p for p in self.five(regression=missing)))
+        c171 = dict(self.REGRESSION, **{'savedReplays_neverCountAsGeneratedSeedCoverage()': 'skipped'})
+        self.assertTrue(any('savedReplays_neverCountAsGeneratedSeedCoverage() did not run' in p for p in self.five(regression=c171)))
+        # #242 r13: the C200 and C202 regressions must have run too (skipped or missing fails).
+        for must in ('overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()', 'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()'):
+            self.assertTrue(any(must + ' did not run' in p for p in self.five(regression=dict(self.REGRESSION, **{must: 'skipped'}))), must)
+            gone = {k: v for k, v in self.REGRESSION.items() if k != must}
+            self.assertTrue(any(must + ' did not run' in p for p in self.five(regression=gone)), must)
+        failed = dict(self.REGRESSION, **{'[1] plan=control-seed-11.plan': 'failed'})
+        self.assertTrue(any('1 failed' in p for p in self.five(regression=failed)))
+        replay_skipped = dict(self.REGRESSION, **{'[1] plan=control-seed-11.plan': 'skipped'})
+        self.assertTrue(any('only' in p for p in self.five(regression=replay_skipped)))
+
+    def test_bothCorpusTraceLevels_areRequired(self):
+        self.assertTrue(any('trace levels' in p for p in self.five(corpus=self.CORPUS.splitlines(True)[0])))
+        self.assertTrue(any('trace levels' in p for p in self.five(corpus=self.CORPUS.replace('24 contracts', '8 contracts'))))
 
 
 if __name__ == '__main__':

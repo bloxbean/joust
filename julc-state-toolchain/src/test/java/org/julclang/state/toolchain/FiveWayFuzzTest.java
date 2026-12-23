@@ -39,6 +39,66 @@ class FiveWayFuzzTest {
     static final String OVER_SCRIPT_LIMIT = "programs over a reference script's size (built both ways, not deployable)";
     static final BigInteger BALANCE = BigInteger.valueOf(100_000_000);
 
+    /**
+     * Per program this test ran with the Aiken leg ({@link GeneratedContracts#aikenProgram}): the contexts its calls
+     * evaluated on both validators, and how many of them the Aiken validator accepted and refused (review C9 on #242).
+     */
+    static final java.util.Map<String, long[]> AIKEN_RUNS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * #242 r12 C171: the same for every other plan run in this JVM (a saved case's replay, FiveWayRegressionTest): kept apart,
+     * so saved cases never count as the generated seeds' coverage ({@link AikenLeg#SEEDED}).
+     */
+    static final java.util.Map<String, long[]> SAVED_RUNS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * #242 r13 C200: one plan run's paired counts ({@link AikenLeg.Paired}, this thread's only) merged into {@code seeds}
+     * while a generated seed runs ({@link AikenLeg#SEEDED}), else into {@code saved}. Exact arithmetic: an overflow throws.
+     */
+    static void recordRun(java.util.Map<String, long[]> seeds, java.util.Map<String, long[]> saved, String program, long[] run) {
+        (AikenLeg.SEEDED.get() ? seeds : saved).merge(program, run.clone(), (x, y) -> new long[]{
+                Math.addExact(x[0], y[0]), Math.addExact(x[1], y[1]), Math.addExact(x[2], y[2])});
+    }
+
+    /** #242 r13 C200: the paired counts of the last plan run on this thread (read by FiveWayRegressionTest, then removed). */
+    static final ThreadLocal<long[]> LAST_RUN = new ThreadLocal<>();
+
+    /**
+     * #242 r12 C171: what the five-way report requires of the generated seeds' Aiken coverage under
+     * {@code joust.aiken.required}: programs and contexts on both validators, some accepted, ill-typed vectors, and every
+     * spent-datum field varied. Only seed counters are passed; empty when it holds.
+     */
+    static List<String> seedCoverageProblems(java.util.Map<String, long[]> seedRuns, java.util.Map<String, Integer> illTyped,
+                                             java.util.Map<Integer, java.util.Set<Integer>> fieldsVaried,
+                                             java.util.Map<Integer, java.util.Set<Integer>> fieldsNotVaried) {
+        var out = new java.util.ArrayList<String>();
+        // #242 r13 C202: long totals with exact arithmetic, and a count must be positive (never only non-zero): a negative
+        // count, or a total that overflows, is a broken count and fails the gate.
+        long contexts = 0, accepted = 0, vectors = 0;
+        try {
+            for (var e : seedRuns.entrySet()) {
+                long[] r = e.getValue();
+                if (r[0] < 0 || r[1] < 0 || r[2] < 0) out.add("-Pjoust.aiken.required: a negative seed count for " + e.getKey() + ": " + java.util.Arrays.toString(r));
+                contexts = Math.addExact(contexts, r[0]);
+                accepted = Math.addExact(accepted, r[1]);
+            }
+            for (var e : illTyped.entrySet()) {
+                if (e.getValue() < 0) out.add("-Pjoust.aiken.required: a negative ill-typed vector count for " + e.getKey() + ": " + e.getValue());
+                vectors = Math.addExact(vectors, (long) e.getValue());
+            }
+        } catch (ArithmeticException overflow) {
+            out.add("-Pjoust.aiken.required: the generated seeds' counts overflow");
+            return out;
+        }
+        if (seedRuns.isEmpty() || contexts <= 0) out.add("-Pjoust.aiken.required: the five-way Aiken leg ran on no generated seed's program");
+        if (accepted <= 0) out.add("-Pjoust.aiken.required: the Aiken validator accepted no generated seed's context (the leg compared refusals only)");
+        if (vectors <= 0) out.add("-Pjoust.aiken.required: no ill-typed vector ran on a generated seed");
+        // Review C16: every field of the spent state, the later ones too, was varied, at every arity seen.
+        if (fieldsVaried.isEmpty()) out.add("-Pjoust.aiken.required: no generated seed's spent datum was varied");
+        if (!fieldsNotVaried.isEmpty()) out.add("spent-datum fields no ill-typed vector varied, by arity: " + fieldsNotVaried);
+        return out;
+    }
+
     @BeforeAll
     static void crypto() {
         org.julclang.stdlib.Builtins.setCryptoProvider(new org.julclang.state.runtime.CclCryptoProvider());
@@ -47,12 +107,56 @@ class FiveWayFuzzTest {
     @AfterAll
     static void report() {
         TALLY.count("programs seen (distinct)", GeneratedContracts.POPULATION.total());
-        TALLY.write();
         // A bound on what the over-limit skip can remove (review r3, design F20): past 2% of the distinct programs seen
         // (once there are 100 to judge by), oversized ones included (#123, review r4 Codex C15), the generator is making
         // contracts too large to deploy, and the run fails rather than test a shrinking share. The long campaigns saw 1
         // in about 2,000.
         String verdict = GeneratedContracts.Population.verdict(GeneratedContracts.POPULATION.total(), GeneratedContracts.POPULATION.over());
+        // ADR-0026 M2c: the Aiken leg, per program this test ran (review C9 on #242), and the ill-typed vectors (I2).
+        int programs = AIKEN_RUNS.size();
+        long contexts = 0, accepted = 0, refused = 0;
+        for (long[] r : AIKEN_RUNS.values()) {
+            contexts = Math.addExact(contexts, r[0]);
+            accepted = Math.addExact(accepted, r[1]);
+            refused = Math.addExact(refused, r[2]);
+        }
+        TALLY.count("programs with the Aiken leg (distinct, run here)", programs);
+        TALLY.count("legs: Aiken validator", contexts);
+        TALLY.count("Aiken validator accepted", accepted);
+        TALLY.count("Aiken validator refused", refused);
+        AikenLeg.ILL_TYPED.forEach((k, n) -> TALLY.count("ill-typed vectors: " + k, n));
+        AikenLeg.ILL_TYPED_BY_PLACE.forEach((k, n) -> TALLY.count("ill-typed vectors by place: " + k, n));
+        TALLY.write();
+        int violations = AikenLeg.ILL_TYPED.getOrDefault("Aiken accepts, JuLC refuses (I2 violated)", 0);
+        // One line, every count present: .github/ci/check-aiken-parity.py --five-way reads it (no silent skip, D10).
+        System.out.println("[five-way aiken] required=" + AikenTestCompiler.REQUIRED + " off=" + GeneratedContracts.AIKEN_OFF + "; "
+                + programs + " programs with the Aiken leg, " + GeneratedContracts.AIKEN_GATE_REFUSED.size() + " refused by the gate, "
+                + GeneratedContracts.AIKEN_BACKEND_REFUSED.size() + " refused by the backend; " + contexts + " contexts on both validators ("
+                + accepted + " accepted, " + refused + " refused by the Aiken validator); ill-typed vectors "
+                + AikenLeg.ILL_TYPED.values().stream().mapToLong(Integer::longValue).sum() + ", I2 violations " + violations
+                + "; mismatches " + AikenLeg.MISMATCHES.size());
+        System.out.println("[five-way aiken] ill-typed vectors " + new java.util.TreeMap<>(AikenLeg.ILL_TYPED));
+        new java.util.TreeMap<>(AikenLeg.ILL_TYPED_BY_PLACE).forEach((k, n) -> System.out.println("[five-way aiken]   " + k + ": " + n));
+        long savedContexts = SAVED_RUNS.values().stream().mapToLong(r -> r[0]).sum();
+        System.out.println("[five-way aiken] saved cases (not seed coverage): " + SAVED_RUNS.size() + " programs, " + savedContexts
+                + " contexts; other ill-typed vectors " + AikenLeg.ILL_TYPED_OTHER.values().stream().mapToLong(Integer::longValue).sum()
+                + "; contexts outside any plan run (C200, nobody's coverage) " + AikenLeg.PAIRED_UNSCOPED.get());
+        System.out.println("[five-way aiken] spent-datum fields varied by arity " + new java.util.TreeMap<>(AikenLeg.FIELDS_VARIED));
+        // #234 r11 C180, C185 (carried to M2c): a generated program's context the retargeting refuses is skipped by the leg,
+        // each occurrence listed, and gated: none is expected.
+        var skips = AikenLeg.LEG_UNTRANSLATED.all();
+        System.out.println("[five-way aiken] untranslated: " + skips.size() + " contexts skipped (retarget refuses them)");
+        skips.forEach(x -> System.out.println("[five-way aiken]   untranslated " + x));
+        assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(skips, AikenLeg.EXPECTED_UNTRANSLATED),
+                "contexts the five-way Aiken leg could not compare (the retargeting refuses them)");
+        assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
+        // Under required, the leg must have run here (no silent skip): some program the gate admits, its contexts on both
+        // validators, some of them accepted (review R8), and its ill-typed vectors.
+        // #242 r12 C171: from the generated seeds' counters only (a saved case's replay counts apart, in SAVED_RUNS and
+        // AikenLeg.ILL_TYPED_OTHER), whatever else ran in this JVM.
+        if (AikenTestCompiler.REQUIRED && GeneratedContracts.POPULATION.total() > 0) {
+            assertEquals(List.of(), seedCoverageProblems(AIKEN_RUNS, AikenLeg.ILL_TYPED, AikenLeg.FIELDS_VARIED, AikenLeg.fieldsNotVaried()));
+        }
         assertNull(verdict, verdict);
     }
 
@@ -66,6 +170,7 @@ class FiveWayFuzzTest {
     void generatedContractsAgree(FuzzedDataProvider data) throws Exception {
         TALLY.input();
         JscGen.Plan plan = JscGen.generate(JscGen.of(data));
+        AikenLeg.SEEDED.set(true);   // #242 r12 C171: this run's Aiken coverage is the generated seeds'
         try {
             run(plan);
         } catch (Throwable e) {
@@ -78,16 +183,37 @@ class FiveWayFuzzTest {
             var p = dir.resolve("FiveWayFuzzTest.failure-" + Integer.toHexString(planText.hashCode()) + ".plan");
             java.nio.file.Files.writeString(p, planText);
             throw new AssertionError(e.getMessage() + " (source-level case: " + p + ")", e);
+        } finally {
+            AikenLeg.SEEDED.remove();
         }
     }
 
     /** Builds {@code plan}'s program both ways and runs its calls on the five legs; any disagreement throws. */
     static void run(JscGen.Plan plan) throws Exception {
+        run(plan, AikenLeg.LEG_UNTRANSLATED);
+    }
+
+    /**
+     * {@link #run(JscGen.Plan)}; the plan's own untranslated contexts are gated before it ends (#242 r10 C167: a saved case
+     * replayed alone too, with no {@code @AfterAll} report) and then added to {@code record} (the aggregate report's).
+     */
+    static void run(JscGen.Plan plan, org.julclang.state.testkit.Untranslated record) throws Exception {
+        var skips = new org.julclang.state.testkit.Untranslated();
+        AikenLeg.CAPTURE.set(skips);
+        try {
+            runPlan(plan, skips);
+        } finally {
+            AikenLeg.CAPTURE.remove();
+            skips.all().forEach(record::add);
+        }
+    }
+
+    private static void runPlan(JscGen.Plan plan, org.julclang.state.testkit.Untranslated skips) throws Exception {
         GeneratedContracts.Built built;
         try {
             built = GeneratedContracts.built(plan);
         } catch (GeneratedContracts.BuildFailure e) {
-            var path = FuzzData.reproducer("FiveWayFuzzTest", e.getMessage());
+            var path = reproducer(e.getMessage());
             throw new AssertionError("a generated program does not build (" + path + "): " + e.getMessage().lines().findFirst().orElse(""), e);
         } catch (GeneratedContracts.OverScriptLimit e) {
             // Built both ways with the same script (I1), then refused by the runtime as too large to deploy: no on-chain
@@ -100,6 +226,12 @@ class FiveWayFuzzTest {
         f.jsCalls.clear();
         Rec chained = null;
         int calls = 0;
+        // The Aiken leg's evaluations of this program's calls (review C9 on #242): every call the validator leg evaluates
+        // is evaluated on the Aiken script too, so a program with the leg whose validator ran must show paired contexts.
+        // #242 r13 C200: counted in this thread's run of the program only (an overlapping run of it elsewhere keeps its own).
+        String aikenProgram = built.aikenProgram();
+        AikenLeg.Paired paired = aikenProgram == null ? null : AikenLeg.beginPaired(aikenProgram);
+        int validatorRunsAtStart = f.validatorRuns;
         try {
             for (JscGen.Step s : plan.steps()) {
                 String kind = plan.kinds().get(s.method());
@@ -171,12 +303,39 @@ class FiveWayFuzzTest {
                     chained = null;
                 }
             }
+            // #242 r10 C167: a context of this plan the retargeting refused fails the plan (none is expected), whatever the
+            // remaining comparisons: an incomplete differential is never a pass.
+            assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(skips.all(), AikenLeg.EXPECTED_UNTRANSLATED),
+                    "contexts of this plan the five-way Aiken leg could not compare (the retargeting refuses them)");
             int js = JsLeg.check(f);
             TALLY.count("legs: JavaScript interpreter", js);
+            if (paired != null) {
+                long[] run = paired.counts();
+                assertTrue(f.validatorRuns == validatorRunsAtStart || run[0] > 0, "the Aiken leg of " + aikenProgram
+                        + " evaluated none of the " + (f.validatorRuns - validatorRunsAtStart) + " validator runs of its calls");
+                recordRun(AIKEN_RUNS, SAVED_RUNS, aikenProgram, run);
+            }
         } catch (Throwable e) {
-            var path = FuzzData.reproducer("FiveWayFuzzTest", plan.describe() + "\nafter " + calls + " calls:\n" + e);
+            var path = reproducer(plan.describe() + "\nafter " + calls + " calls:\n" + e);
             throw new AssertionError("the legs disagree on a generated program (" + path + "): " + e.getMessage(), e);
+        } finally {
+            if (paired != null) {
+                AikenLeg.endPaired(paired);
+                LAST_RUN.set(paired.counts());
+            }
         }
+    }
+
+    /**
+     * #242 r11 C169: set by a deliberate negative regression (its failure is the expected outcome, never a finding), so
+     * the failing plan writes no reproducer under {@code build/fuzz} (where every {@code failure-*} file is a finding);
+     * the failure and its assertion are unchanged.
+     */
+    static final ThreadLocal<Boolean> NO_REPRODUCER = ThreadLocal.withInitial(() -> false);
+
+    private static Object reproducer(String text) {
+        if (NO_REPRODUCER.get()) return "no reproducer: a deliberate negative regression";
+        return FuzzData.reproducer("FiveWayFuzzTest", text);
     }
 
     /** Whether the generated method's body reads the validity window (an after/before require): read from its source. */

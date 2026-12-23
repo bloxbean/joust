@@ -20,9 +20,10 @@ public final class AikenBuild {
      * @param validator  the contract's validator in it
      * @param handOff    the hand-off file ({@code META-INF/plutus/…plutus.json})
      * @param record     the build record ({@code META-INF/joust/onchain/<pkg>.<Name>.json})
+     * @param snapshot   the blueprint as read once: its bytes, their SHA-256, and {@code blueprint} parsed from them
      */
     public record Result(Path projectDir, Blueprint blueprint, Blueprint.Validator validator, ScriptHandOff handOff,
-                         BuildRecord record) {}
+                         BuildRecord record, BlueprintSnapshot snapshot) {}
 
     /**
      * Writes {@code project} into {@code dir} (absent or empty) and builds it.
@@ -45,7 +46,8 @@ public final class AikenBuild {
                                  AikenCompiler.TraceLevel level) {
         AikenProject.checkStdlib(dir);
         String support = supportTreeHash(dir);
-        Blueprint blueprint = compiler.build(dir, level);
+        BlueprintSnapshot snapshot = compiler.buildSnapshot(dir, level);
+        Blueprint blueprint = snapshot.blueprint();
         String wrote = blueprint.compilerVersion();
         if (wrote == null || !wrote.equals(compiler.version())) {
             throw new AikenException(AikenException.COMPILER, "the blueprint in " + dir + " was written by Aiken " + wrote + ", not by "
@@ -70,7 +72,7 @@ public final class AikenBuild {
         }
         var record = new BuildRecord(compiler.version(), compiler.sha256(), AikenPins.STDLIB_VERSION, AikenPins.STDLIB_TREE_HASH,
                 AikenPins.joustVersion(), support, level.flag(), v.hash());
-        return new Result(dir, blueprint, v, handOff, record);
+        return new Result(dir, blueprint, v, handOff, record, snapshot);
     }
 
     /**
