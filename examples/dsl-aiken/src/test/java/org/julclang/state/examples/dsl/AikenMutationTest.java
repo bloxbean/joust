@@ -247,8 +247,25 @@ class AikenMutationTest {
                 + (AikenLegs.TRACES ? " (traced validators, -t compact)" : ""));
 
         // The unmutated scenarios pass on both legs (the baseline every kill is measured against).
-        var baseline = Scenarios.run(contracts, true);
+        // #234 r12 C191: the baseline's own skips are captured (not left in the parity summary's global record, which has
+        // already been gated), reported in the mutation report and gated here, before any mutant runs.
+        var baselineSkips = new org.julclang.state.testkit.Untranslated();
+        AikenLegs.CAPTURE.set(baselineSkips);
+        Scenarios.Result baseline;
+        try {
+            baseline = Scenarios.run(contracts, true);
+        } finally {
+            AikenLegs.CAPTURE.remove();
+        }
+        System.out.println("[aiken mutants] baseline untranslated: " + baselineSkips.size() + " contexts skipped in the unmutated run (retarget refuses them)");
+        baselineSkips.all().forEach(s -> {
+            System.out.println("[aiken mutants]   baseline untranslated " + s);
+            MUTANT_UNTRANSLATED.add("#baseline: " + s);
+        });
+        assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(baselineSkips.all(), AikenLegs.EXPECTED_UNTRANSLATED),
+                "contexts the unmutated mutation baseline could not compare (the retargeting refuses them)");
         assertEquals(List.of(), baseline.failures(), "the scenarios fail without a mutant");
+        assertEquals(List.of(), AikenLegs.OBSERVER_ERRORS, "the Aiken leg's observer failed in the unmutated baseline (#234 r13 C194)");
         assertEquals(List.of(), AikenLegs.ORDER_MISMATCHES, "the unmutated validators evaluate a context otherwise out of ledger order");
 
         // Each mutant is built (one compiler process per temporary project) and then run (its scenarios, on the thread that
@@ -387,6 +404,8 @@ class AikenMutationTest {
                         + (why != null ? " (equivalent: " + why + ")" : ""));
             });
             stillborn.forEach(s -> System.out.println("[aiken mutants]   did not compile: " + s));
+            System.out.println("[aiken mutants] untranslated: " + MUTANT_UNTRANSLATED.size() + " contexts skipped in the baseline and mutant runs (retarget refuses them)");
+            MUTANT_UNTRANSLATED.forEach(s -> System.out.println("[aiken mutants]   untranslated " + s));
             broken.forEach(s -> System.out.println("[aiken mutants]   BROKEN RUN: " + s));
             assertEquals(List.of(), stillborn, "every mutant compiles");
             assertEquals(List.of(), broken, "mutant runs that failed without a verdict difference, or evaluated nothing");
@@ -493,6 +512,39 @@ class AikenMutationTest {
         }
     }
 
+    /**
+     * #245 C80: a require whose condition spans several lines (Wards' "the sum or difference", an if expression) is
+     * mutated as one, and a literal failure site the parse does not take fails the enumeration.
+     */
+    @Test
+    void requires_overSeveralLines_areMutated_andEveryFailureSiteIsOne() {
+        String text = String.join("\n",
+                "fn t(n: Int, m: Int, add: Bool) -> Int {",
+                "  expect or {",
+                "      n > 0,",
+                "      fail @\"positive\",",
+                "    }",
+                "  expect or {",
+                "      n == (if add {",
+                "    n + m",
+                "  } else {",
+                "    n - m",
+                "  }),",
+                "      fail @\"the sum or difference\",",
+                "    }",
+                "  n",
+                "}");
+        var rs = requires(text);
+        assertEquals(List.of("positive", "the sum or difference"), rs.stream().map(Require::key).toList());
+        assertEquals("n == (if add { n + m } else { n - m })", rs.get(1).condition());
+        assertTrue(rs.get(1).mutated().contains("  expect or {\n      True,\n      fail @\"the sum or difference\","), rs.get(1).mutated());
+        assertFalse(rs.get(1).mutated().contains("n - m"), rs.get(1).mutated());
+        assertTrue(rs.get(0).mutated().contains("n - m") && rs.get(0).mutated().contains("      True,\n      fail @\"positive\","));
+        // A failure site that is no require's (a fail inside an if branch): never dropped silently.
+        String stray = "fn u(n: Int) -> Int {\n  if n > 0 {\n    n\n  } else {\n    fail @\"stray\",\n  }\n}";
+        assertThrows(org.opentest4j.AssertionFailedError.class, () -> requires(stray));
+    }
+
     static long count(List<Mutant> ms, Kind k) {
         return ms.stream().filter(m -> m.kind() == k).count();
     }
@@ -515,7 +567,10 @@ class AikenMutationTest {
             AikenLegs.MUTANT.set(new AikenLegs.Mutant(c, scripts.get(c), sink, allBut));
             Scenarios.Result r;
             try {
-                r = Scenarios.run(List.of(c), false);
+                // #234 r16 C202: a scenario's failure is explained only by a verdict assertion naming an evaluation of this
+                // contract whose verdicts differed in this run.
+                r = Scenarios.run(List.of(c), false, id -> id > 0 && sink.runs().stream()
+                        .anyMatch(x -> x.contract().equals(c) && !x.agree() && x.observation() == id));
             } finally {
                 AikenLegs.MUTANT.remove();
             }
@@ -526,8 +581,28 @@ class AikenMutationTest {
             long evaluated = sink.runs().stream().filter(x -> x.contract().equals(c)).count();
             boolean verdict = sink.runs().stream().anyMatch(x -> x.contract().equals(c) && !x.agree());
             List<String> order = sink.orders();
-            sink.confirmed().forEach(confirmed::putIfAbsent);
-            sameKeys.addAll(sink.sameKeys());
+            // #234 r11 C185, C186, r12 C192, r15 C198: the run is evidence only if every observation it started completed,
+            // no context was refused by the retargeting, no translation failed, no observer failure was recorded, and no
+            // scenario failed. Decided once, here, before anything is exported: no verdict or trace kill is read from a run
+            // that is not evidence, and none of its confirmations or same-key vectors counts.
+            boolean evidence = evidence(sink, r);
+            var skips = sink.untranslated().all();
+            for (var skip : skips) {
+                MUTANT_UNTRANSLATED.add(m.id() + " on " + c + ": " + skip);
+                broken.add(m.id() + " on " + c + ": a context the retargeting refuses: " + skip);
+            }
+            sink.translationErrors().forEach(x -> broken.add(m.id() + " on " + c + ": a translation failed: " + x));
+            // #234 r13 C194: the observer's own failures too, whatever the verdicts (never explained by a difference).
+            sink.observerErrors().forEach(x -> broken.add(m.id() + " on " + c + ": the observer failed: " + x));
+            // r15: an observation that did not complete, whether or not its failure could be recorded.
+            if (!sink.complete()) {
+                broken.add(m.id() + " on " + c + ": " + (sink.started().get() - sink.completed().get()) + " of " + sink.started().get()
+                        + " observations did not complete");
+            }
+            if (evidence) {
+                sink.confirmed().forEach(confirmed::putIfAbsent);
+                sameKeys.addAll(sink.sameKeys());
+            }
             if (evaluated == 0) broken.add(m.id() + " on " + c + ": no transaction reached the legs (" + r.failures() + ")");
             // #234 review C23: recorded whether or not the mutant is killed. With a kill (an ordered disagreement) the
             // as-built difference is the mutant's own, on a context no ledger admits: listed; without one it breaks the run.
@@ -537,18 +612,34 @@ class AikenMutationTest {
                 if (verdict) orderNoted.add(note);
                 else broken.add(note);
             }
+            // #245 C90: a scenario that fails without a verdict difference of its own, aborts or is skipped breaks the run,
+            // whether or not another scenario differs (a kill is never read from a run with an unexplained failure). A
+            // scenario failing after its own verdict difference (an assertion seeing the mutant accept) is the kill.
+            if (!r.failures().isEmpty()) {
+                broken.add(m.id() + " on " + c + ": " + r.failures().size() + " scenario failures without a verdict difference of their own"
+                        + (verdict ? " (another scenario differs)" : "") + ", first: " + r.failures().get(0));
+            }
+            if (!evidence) continue;
             if (verdict) return c;
             if (traced == null && order.isEmpty() && sink.traces().stream().anyMatch(x -> x.startsWith(c + " "))) {
                 traced = c + TRACE;
                 TRACE_DETAIL.put(m.id(), sink.traces().stream().filter(x -> x.startsWith(c + " ")).findFirst().orElse(""));
             }
-            if (!r.failures().isEmpty()) {
-                broken.add(m.id() + " on " + c + ": " + r.failures().size() + " scenario failures without a verdict difference, first: "
-                        + r.failures().get(0));
-            }
         }
         return traced;
     }
+
+    /**
+     * Whether a mutant's run on one contract is evidence (#234 r15 C198): every observation completed, no context refused by
+     * the retargeting, no translation or observer failure, and no scenario failure (one explained by its own verdict
+     * difference is no failure).
+     */
+    static boolean evidence(AikenLegs.Sink sink, Scenarios.Result r) {
+        return !sink.uncompared() && r.failures().isEmpty();
+    }
+
+    /** The contexts the retargeting refused in mutant runs (#234 r11 C185): each a broken run, reported at the run's end. */
+    static final List<String> MUTANT_UNTRANSLATED = java.util.Collections.synchronizedList(new ArrayList<>());
 
     /** The suffix of a trace kill's contract ({@link #kill}). */
     static final String TRACE = " (trace)";
@@ -729,6 +820,11 @@ class AikenMutationTest {
         // Support-library checks, inside each check function (#234 review D1, C7).
         var transitions = new LinkedHashMap<String, String>();
         for (String c : contracts) transitions.put(c, read(PROJECT.resolve(transitionsFile(c))));
+        // #244 r12 C173: what each contract reaches, across modules and import aliases (AikenReach; it refuses what it
+        // cannot resolve).
+        var project = AikenReach.of(PROJECT);
+        var reached = new LinkedHashMap<String, java.util.Set<String>>();
+        for (String c : contracts) reached.put(c, project.from(List.of(validators.get(c), transitions.get(c))));
         for (String module : SUPPORT_MODULES) {
             String file = "lib/joust/" + module + ".ak";
             String text = read(PROJECT.resolve(file));
@@ -739,11 +835,9 @@ class AikenMutationTest {
             if (!ADAPTERS.contains(module)) assertFalse(users.isEmpty(), module + " is used by no contract");
             for (var sm : supportMutants(module, text)) {
                 if (ADAPTERS.contains(module)) {
-                    // An adapter's check is tried on the contracts calling its function; one no contract calls is unreached.
-                    // A contract calls the function when it names it or a function of the module that reaches it (keys_from
-                    // reaches before): tried on every contract that can reach it.
-                    var reaching = reaching(text, sm.fn());
-                    var callers = users.stream().filter(c -> reaching.stream().anyMatch(fn -> names(validators.get(c), transitions.get(c), module, fn))).toList();
+                    // An adapter's check is tried on the contracts reaching its function (through any module, keys_from
+                    // reaches before); one no contract reaches is unreached.
+                    var callers = contracts.stream().filter(c -> reached.get(c).contains("joust/" + module + "." + sm.fn())).toList();
                     if (callers.isEmpty()) {
                         UNREACHED.add(sm.id());
                         continue;
@@ -752,10 +846,10 @@ class AikenMutationTest {
                     continue;
                 }
                 if (M3_ONLY.containsKey(sm.id())) {
-                    // A pinned M3-only mutant: recorded whether an M1 contract reaches its function (it is still run).
+                    // A pinned M3-only mutant: recorded whether an M1 contract reaches its function, through any module or
+                    // alias (#244 r12 C173: objects.arrives_here reaches instance.is_state_address_of); it is still run.
                     M3_ONLY_SEEN.add(sm.id());
-                    var reaching = reaching(text, sm.fn());
-                    if (users.stream().anyMatch(c -> reaching.stream().anyMatch(fn -> names(validators.get(c), transitions.get(c), module, fn)))) {
+                    if (contracts.stream().anyMatch(c -> reached.get(c).contains("joust/" + module + "." + sm.fn()))) {
                         M3_ONLY_REACHED.add(sm.id());
                     }
                 }
@@ -767,21 +861,65 @@ class AikenMutationTest {
             }
         }
 
-        // The emitted transitions' requires: expect or { <cond>, fail @"<key>", }.
-        Pattern req = Pattern.compile("(?m)^(\\s*)expect or \\{\\n(\\s*)(.+),\\n(\\s*)fail @\"([^\"]*)\",");
+        // The emitted transitions' requires: expect or { <cond>, fail @"<key>", }, the condition over one line or several.
         for (String c : contracts) {
             String file = transitionsFile(c);
             String text = read(PROJECT.resolve(file));
-            Matcher m = req.matcher(text);
             // Named by the refusal key (I8: the key both validators trace), numbered only when a key repeats.
             var seen = new java.util.HashMap<String, Integer>();
-            while (m.find()) {
-                int n = seen.merge(m.group(5), 1, Integer::sum);
-                String mutated = text.substring(0, m.start(3)) + "True" + text.substring(m.end(3));
-                out.add(new Mutant(Kind.REQUIRE, c + " require \"" + m.group(5) + "\"" + (n > 1 ? " #" + n : ""), file, mutated, List.of(c),
-                        m.group(3)));
+            for (Require r : requires(text)) {
+                int n = seen.merge(r.key(), 1, Integer::sum);
+                out.add(new Mutant(Kind.REQUIRE, c + " require \"" + r.key() + "\"" + (n > 1 ? " #" + n : ""), file, r.mutated(), List.of(c),
+                        r.condition()));
             }
         }
+        return out;
+    }
+
+    /** A transition's require: its refusal key, its condition (on one line) and the module with the condition as True. */
+    record Require(String key, String condition, String mutated) {}
+
+    /** A literal failure site of a transitions module: {@code fail @"<key>"}. */
+    static final Pattern FAIL_SITE = Pattern.compile("(?m)^\\s*fail @\"([^\"]*)\",?$");
+
+    /**
+     * The requires of a transitions module, in order (#245 C80): each {@code expect or {} whose first entry, a condition
+     * over one line or several (balanced), is followed by {@code fail @"<key>",} at the condition's indentation. Every
+     * literal failure site of the module must be one (reconciled here: a site the parse misses fails the enumeration,
+     * never a silent gap in the inventory).
+     */
+    static List<Require> requires(String text) {
+        String[] lines = text.split("\n", -1);
+        var out = new ArrayList<Require>();
+        for (int i = 0; i + 2 < lines.length; i++) {
+            if (!lines[i].strip().equals("expect or {")) continue;
+            String first = lines[i + 1];
+            String indent = first.substring(0, first.length() - first.stripLeading().length());
+            int end = -1;
+            for (int j = i + 2; j < lines.length; j++) {
+                Matcher f = FAIL_SITE.matcher(lines[j]);
+                if (f.matches() && lines[j].startsWith(indent) && !Character.isWhitespace(lines[j].charAt(indent.length()))) {
+                    end = j;
+                    break;
+                }
+                if (lines[j].strip().equals("}") && lines[j].length() - lines[j].stripLeading().length() < indent.length()) break;
+            }
+            if (end < 0) continue;
+            String joined = String.join("\n", java.util.Arrays.copyOfRange(lines, i + 1, end)).strip();
+            if (!joined.endsWith(",") || !balanced(joined)) continue;
+            String cond = joined.substring(0, joined.length() - 1);
+            Matcher f = FAIL_SITE.matcher(lines[end]);
+            if (!f.matches()) continue;
+            var copy = new ArrayList<String>(List.of(lines).subList(0, i + 1));
+            copy.add(indent + "True,");
+            copy.addAll(List.of(lines).subList(end, lines.length));
+            out.add(new Require(f.group(1), cond.replaceAll("\\s*\\n\\s*", " "), String.join("\n", copy)));
+        }
+        var sites = new ArrayList<String>();
+        Matcher f = FAIL_SITE.matcher(text);
+        while (f.find()) sites.add(f.group(1));
+        assertEquals(sites, out.stream().map(Require::key).toList(),
+                "#245 C80: every literal failure site of a transitions module is a require the enumeration mutates");
         return out;
     }
 
@@ -822,7 +960,12 @@ class AikenMutationTest {
 
     /** A survivor that is a pinned M3-only mutant no M1 contract reaches. */
     static boolean pinnedM3Only(String id) {
-        return M3_ONLY.containsKey(id) && M3_ONLY_SEEN.contains(id) && !M3_ONLY_REACHED.contains(id);
+        return pinnedM3Only(id, M3_ONLY.keySet(), M3_ONLY_SEEN, M3_ONLY_REACHED);
+    }
+
+    /** A survivor exempt as pinned: pinned, generated and reached by no M1 contract (AikenReachTest's regression). */
+    static boolean pinnedM3Only(String id, java.util.Set<String> pinned, java.util.Set<String> seen, java.util.Set<String> reached) {
+        return pinned.contains(id) && seen.contains(id) && !reached.contains(id);
     }
 
     /** Adapter mutants in functions no M1 contract calls (listed, not run). */
@@ -836,41 +979,6 @@ class AikenMutationTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-    }
-
-    /** The functions of a module's text that reach {@code fn} (itself included), through calls inside the module. */
-    static java.util.Set<String> reaching(String text, String fn) {
-        var bodies = new LinkedHashMap<String, String>();
-        Matcher d = Pattern.compile("(?m)^(?:pub )?fn (\\w+)\\(").matcher(text);
-        var starts = new ArrayList<int[]>();
-        var names = new ArrayList<String>();
-        while (d.find()) {
-            starts.add(new int[]{d.start()});
-            names.add(d.group(1));
-        }
-        for (int i = 0; i < names.size(); i++) {
-            int end = i + 1 < names.size() ? starts.get(i + 1)[0] : text.length();
-            String body = text.substring(starts.get(i)[0], end);
-            int t = body.indexOf("\ntest ");
-            // Comments left out: the next function's doc comment falls in this one's text.
-            String code = java.util.Arrays.stream((t < 0 ? body : body.substring(0, t)).split("\n", -1))
-                    .filter(l -> !l.strip().startsWith("//")).collect(java.util.stream.Collectors.joining("\n"));
-            bodies.put(names.get(i), code);
-        }
-        var out = new java.util.LinkedHashSet<String>(List.of(fn));
-        boolean grew = true;
-        while (grew) {
-            grew = false;
-            for (var e : bodies.entrySet()) {
-                if (out.contains(e.getKey())) continue;
-                String body = e.getValue().substring(e.getValue().indexOf('(') + 1);
-                if (out.stream().anyMatch(f -> Pattern.compile("(?<![\\w.])" + Pattern.quote(f) + "\\(").matcher(body).find())) {
-                    out.add(e.getKey());
-                    grew = true;
-                }
-            }
-        }
-        return out;
     }
 
     static boolean names(String validator, String transitions, String module, String fn) {
@@ -1079,6 +1187,12 @@ class AikenMutationTest {
             i = close;
         }
         return out;
+    }
+
+    /** Whether {@code code} (string literals left out) opens and closes as many parentheses, braces and brackets. */
+    static boolean balanced(String code) {
+        String c = code.replaceAll("@?\"(?:[^\"\\\\]|\\\\.)*\"", "\"\"");   // string literals out
+        return count(c, '(') == count(c, ')') && count(c, '{') == count(c, '}') && count(c, '[') == count(c, ']');
     }
 
     static int count(String s, char c) {

@@ -110,8 +110,13 @@ The runtime then loads an Aiken contract's script only from its build:
   `x-joust.onchain.scriptHash` must be the hash of the unapplied script in use. A missing or malformed hash, another
   build's hash, or a JuLC client under an Aiken description (or the reverse) is refused. A parameterized contract is
   checked on its unapplied script, before it is listed as needing parameters.
+- The transition programs are run only for a description and script that are one build, checked before their manifest.
 - A page (`@julclang/state-client`) refuses an Aiken description without `@Params` whose deployment's policy is not
-  its `scriptHash`, before it verifies or signs a call.
+  its `scriptHash`, before it verifies or signs anything: a call, a keyed call, an intent, its cancel or a batch, a
+  staking purpose, or each step of a composed transaction (the refusal names the step).
+- The dev host protocol's verifiers (the page's publication check, its host-result check and the conformance kit's
+  reference checker) refuse anchors that are not one build in the same way (`notVerifiable/onchain`). Only the
+  contract's own policy is compared, never a shared verifier's hash.
 - `joust dev` checks each Aiken description in `build/joust` against the script beside it before it deploys a build,
   and serves pages only the checked snapshot. `vite build` checks the bundle it inlines in the same way.
 

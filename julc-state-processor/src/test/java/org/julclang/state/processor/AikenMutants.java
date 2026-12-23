@@ -1039,19 +1039,7 @@ final class AikenMutants {
         assertTrue(unexpected.isEmpty(), contract + ": surviving mutants " + unexpected);
         var stale = new TreeSet<>(equivalent);
         stale.removeAll(s);
-        assertTrue(stale.isEmpty(), contract + ": listed as equivalent or pending but killed " + stale);
-    }
-
-    /**
-     * The fixture's open survivors ({@code aiken/<fixture>/d10-pending.txt}): mutants no vector kills yet, which are not
-     * equivalent. {@link #assertNoSurvivor} fails when one of them is killed, so the list only shrinks.
-     */
-    static Set<String> pending(String fixture) {
-        var out = new TreeSet<String>();
-        for (String l : AikenTestSupport.resource("aiken/" + fixture + "/d10-pending.txt").split("\n")) {
-            if (!l.isBlank() && !l.startsWith("#")) out.add(l.strip());
-        }
-        return out;
+        assertTrue(stale.isEmpty(), contract + ": listed as equivalent but killed " + stale);
     }
 
     private static boolean eval(Program p, Vector v) {

@@ -142,7 +142,8 @@ final class AikenRawContextGate {
         variants.addAll(RawContextsExtra.variants(ctx));   // the families #244's review r3 found unreached (C14, C15)
         for (RawContexts.Variant v : variants) {
             PlutusData e = v.edit().apply(ctx, k -> k);
-            boolean j = (params == null ? ValidatorTest.evaluate(julc, e) : ValidatorTest.evaluate(julc, params, e)).isSuccess();
+            EvalResult jr = params == null ? ValidatorTest.evaluate(julc, e) : ValidatorTest.evaluate(julc, params, e);
+            boolean j = jr.isSuccess();
             EvalResult ar = params == null ? ValidatorTest.evaluate(aiken, e) : ValidatorTest.evaluate(aiken, params, e);
             boolean a = ar.isSuccess();
             // D10 rule 8 (#244 r4 C43): every edited context is a vector of the mutation run on this validator and params.
@@ -152,7 +153,8 @@ final class AikenRawContextGate {
             if (j == a) {
                 equal++;
             } else if (a) {
-                problems.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (I2)");
+                problems.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (I2; JuLC: "
+                        + (jr instanceof EvalResult.Failure f ? f.error() + ", traces " + f.traces() : jr) + ")");
             } else if (refuseMoreClass(v, ctx) != null) {
                 refuseMore++;
             } else {

@@ -81,7 +81,7 @@ public final class ProgramManifest {
     public static final String REMEDY = "Build the contracts again (joust build) with the JOUST toolchain that matches this"
             + " engine (JuLC " + JulcVersion.VERSION + ", manifest version " + VERSION + ").";
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    static final ObjectMapper JSON = new ObjectMapper();
     /** Reads a manifest strictly: duplicate members and anything after its one JSON value are refused (PR #62 C6). */
     private static final ObjectMapper STRICT = new ObjectMapper(com.fasterxml.jackson.core.JsonFactory.builder()
             .enable(com.fasterxml.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())

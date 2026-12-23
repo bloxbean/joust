@@ -49,7 +49,10 @@ public final class RawContexts {
     /** The TxInfo positions edited, by name (V3 field order), then the script info (the spend's datum argument). */
     public static final List<String> LISTS = List.of("inputs", "reference inputs", "outputs", "fee", "mint", "certificates",
             "withdrawals", "validity range", "signatories", "redeemers", "datums", "transaction id", "votes",
-            "proposal procedures", "treasury", "script info");
+            "proposal procedures", "treasury", "script info", "redeemer values");
+
+    /** How deep {@link #redeemerLists} looks into a redeemer's value for a list (a field's list's element's field's list). */
+    static final int REDEEMER_DEPTH = 4;
 
     static final PlutusData J_INT = new IntData(BigInteger.valueOf(-7));
     static final PlutusData J_TAG = new ConstrData(87, List.of());
@@ -95,7 +98,7 @@ public final class RawContexts {
         // A spend's datum argument as None (the own input still holding its inline datum): no ledger passes it, and a
         // validator that reads the state from its own input must answer it as JuLC's boundary check does.
         if (scriptContext instanceof ConstrData sc && sc.fields().size() == 3 && sc.fields().get(2) instanceof ConstrData si
-                && si.tag() == 1 && si.fields().size() == 2 && si.fields().get(1) instanceof ConstrData d && d.tag() == 0) {
+                && is(si, 1) && si.fields().size() == 2 && si.fields().get(1) instanceof ConstrData d && is(d, 0)) {
             out.add(new Variant("script info", "the datum argument None", (c, k) -> {
                 var cs = (ConstrData) c;
                 var info2 = (ConstrData) cs.fields().get(2);
@@ -106,6 +109,7 @@ public final class RawContexts {
             if (field >= n || !(info.fields().get(field) instanceof MapData m)) continue;
             map(out, LISTS.get(field), field, m);
         }
+        if (n > 9 && info.fields().get(9) instanceof MapData rs) redeemerLists(out, rs);
         for (int field : new int[]{3, 7, 11, 14, 15}) {
             if (field >= n) continue;
             String list = field >= 14 ? "treasury" : LISTS.get(field);
@@ -126,7 +130,7 @@ public final class RawContexts {
      */
     private static void keyOutputCopies(List<Variant> out, int at, PlutusData o) {
         if (!(o instanceof ConstrData t) || t.fields().size() != 4) return;
-        if (!(field(field(t, 0), 0) instanceof ConstrData pc) || pc.tag() != 0) return;
+        if (!(field(field(t, 0), 0) instanceof ConstrData pc) || !is(pc, 0)) return;
         PlutusData none = new ConstrData(0, List.of());
         PlutusData hash = new ConstrData(1, List.of(new BytesData(new byte[32])));
         PlutusData unknown = new ConstrData(3, List.of(new BytesData(new byte[32])));
@@ -155,14 +159,14 @@ public final class RawContexts {
         if (!(range instanceof ConstrData r) || r.fields().size() != 2) return;
         for (int b = 0; b < 2; b++) {
             if (!(field(r, b) instanceof ConstrData bound) || bound.fields().size() != 2) continue;
-            if (!(field(bound, 0) instanceof ConstrData type) || type.tag() != 1 || type.fields().size() != 1) continue;
+            if (!(field(bound, 0) instanceof ConstrData type) || !is(type, 1) || type.fields().size() != 1) continue;
             PlutusData time = type.fields().get(0);
             String which = b == 0 ? "lower" : "upper";
             int bb = b;
             for (PlutusData t : List.of(new ConstrData(0, List.of(time)), new ConstrData(2, List.of(time)), new ConstrData(9, List.of(time)),
                     new ConstrData(9, List.of()))) {
                 var ct = (ConstrData) t;
-                out.add(new Variant("validity range", which + " bound type replaced by Constr " + ct.tag() + (ct.fields().isEmpty() ? " []" : " [its time]"),
+                out.add(new Variant("validity range", which + " bound type replaced by Constr " + ct.constructorTag() + (ct.fields().isEmpty() ? " []" : " [its time]"),
                         (c, k) -> editField(c, 7, x -> withField(x, bb, withField(field(x, bb), 0, t)))));
             }
             // A Finite bound with a field after its time (ADR-0026 D10 rule 4): both readers take the first field and
@@ -218,20 +222,21 @@ public final class RawContexts {
                 (c, k) -> at.apply(c, x -> withField(x, 0, withField(field(x, 0), 0, withField(field(field(x, 0), 0), 0, J_SHORT))))));
         out.add(new Variant(list, where + " stake credential tag 2", (c, k) -> at.apply(c, x -> withField(x, 0, withField(field(x, 0), 1, retag(field(field(x, 0), 1), 2))))));
         PlutusData stake = field(field(t, 0), 1);
-        if (stake instanceof ConstrData s && s.tag() == 0 && !s.fields().isEmpty()) {
+        if (stake instanceof ConstrData s && is(s, 0) && !s.fields().isEmpty()) {
             out.add(new Variant(list, where + " staking part tag 2", (c, k) -> at.apply(c, x -> withField(x, 0, withField(field(x, 0), 1,
                     withField(field(field(x, 0), 1), 0, retag(field(field(field(x, 0), 1), 0), 2)))))));
         }
         out.add(new Variant(list, where + " datum tag 3", (c, k) -> at.apply(c, x -> withField(x, 2, retag(field(x, 2), 3)))));
         if (field(t, 2) instanceof ConstrData d && !d.fields().isEmpty()) {
             for (PlutusData j : List.of(J_INT, J_TAG)) {
-                if (d.tag() == 2 && j == J_INT) continue;   // an inline datum may be any data: J_INT is a well-formed datum
+                if (is(d, 2) && j == J_INT) continue;   // an inline datum may be any data: J_INT is a well-formed datum
                 out.add(new Variant(list, where + " datum field replaced by " + describe(j), (c, k) -> at.apply(c, x -> withField(x, 2, withField(field(x, 2), 0, j)))));
             }
             // An inline datum's own constructor retagged, its fields kept (ADR-0026 D10, REDECODE): a reader that checks the
             // fields by position and decodes the constructor later refuses it at the decode, with the decode's key.
-            if (d.tag() == 2 && d.fields().get(0) instanceof ConstrData inner) {
-                int tag = inner.tag() + 1;
+            if (is(d, 2) && d.fields().get(0) instanceof ConstrData inner) {
+                // The datum's own constructor is opaque data: any tag, kept whole (#234 r13 C194: never narrowed to an int).
+                BigInteger tag = inner.constructorTag().add(BigInteger.ONE);
                 out.add(new Variant(list, where + " datum field replaced by its fields under constructor " + tag,
                         (c, k) -> at.apply(c, x -> withField(x, 2, withField(field(x, 2), 0, retag(field(field(x, 2), 0), tag))))));
             }
@@ -387,6 +392,89 @@ public final class RawContexts {
         }
     }
 
+    /**
+     * The lists inside each redeemer's value (#245 C87), which helpers read as transaction data (a quorum's approvals, the
+     * output registry's claims): for every list within {@link #REDEEMER_DEPTH} levels of a value's constructor fields and
+     * list items, a malformed element inserted at every position (before and after any match), each element replaced,
+     * and each field of an element that is a constructor replaced. Reported as the list {@code redeemer values}.
+     */
+    private static void redeemerLists(List<Variant> out, MapData rs) {
+        for (int i = 0; i < rs.entries().size(); i++) {
+            var paths = new ArrayList<List<Integer>>();
+            listsIn(rs.entries().get(i).value(), new ArrayList<>(), paths, 0);
+            for (List<Integer> path : paths) {
+                ListData l = (ListData) at(rs.entries().get(i).value(), path);
+                int entry = i;
+                String where = "redeemer " + i + " list " + path;
+                for (int k = 0; k <= l.items().size(); k++) {
+                    for (PlutusData j : List.of(J_INT, J_TAG)) {
+                        int kk = k;
+                        out.add(new Variant("redeemer values", where + ": malformed element " + describe(j) + " at " + k,
+                                (c, key) -> editRedeemerList(c, entry, path, xs -> {
+                                    xs.add(kk, j);
+                                    return xs;
+                                })));
+                    }
+                }
+                for (int k = 0; k < l.items().size(); k++) {
+                    int kk = k;
+                    out.add(new Variant("redeemer values", where + ": element " + k + " replaced by " + describe(J_INT),
+                            (c, key) -> editRedeemerList(c, entry, path, xs -> {
+                                xs.set(kk, J_INT);
+                                return xs;
+                            })));
+                    if (l.items().get(k) instanceof ConstrData e) {
+                        for (int f = 0; f < e.fields().size(); f++) {
+                            int ff = f;
+                            PlutusData j = e.fields().get(f) instanceof ConstrData ? J_INT : J_TAG;
+                            out.add(new Variant("redeemer values", where + ": element " + k + " field " + f + " replaced by " + describe(j),
+                                    (c, key) -> editRedeemerList(c, entry, path, xs -> {
+                                        xs.set(kk, withField(xs.get(kk), ff, j));
+                                        return xs;
+                                    })));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** The paths (constructor field or list item indices) of the lists in {@code d}, to {@link #REDEEMER_DEPTH} levels. */
+    private static void listsIn(PlutusData d, List<Integer> path, List<List<Integer>> out, int depth) {
+        if (depth > REDEEMER_DEPTH) return;
+        List<PlutusData> kids = d instanceof ConstrData c ? c.fields() : d instanceof ListData l ? l.items() : List.of();
+        if (d instanceof ListData) out.add(List.copyOf(path));
+        for (int i = 0; i < kids.size(); i++) {
+            path.add(i);
+            listsIn(kids.get(i), path, out, depth + 1);
+            path.remove(path.size() - 1);
+        }
+    }
+
+    private static PlutusData at(PlutusData d, List<Integer> path) {
+        for (int i : path) d = d instanceof ConstrData c ? c.fields().get(i) : ((ListData) d).items().get(i);
+        return d;
+    }
+
+    private static PlutusData update(PlutusData d, List<Integer> path, int from, UnaryOperator<PlutusData> f) {
+        if (from == path.size()) return f.apply(d);
+        int i = path.get(from);
+        if (d instanceof ConstrData c) return withField(c, i, update(c.fields().get(i), path, from + 1, f));
+        var xs = new ArrayList<>(((ListData) d).items());
+        xs.set(i, update(xs.get(i), path, from + 1, f));
+        return new ListData(xs);
+    }
+
+    /** {@code c} with the list at {@code path} in redeemer {@code entry}'s value edited by {@code f}. */
+    private static PlutusData editRedeemerList(PlutusData c, int entry, List<Integer> path,
+                                               java.util.function.Function<List<PlutusData>, List<PlutusData>> f) {
+        return editField(c, 9, m -> mapEdit(m, es -> {
+            Pair p = es.get(entry);
+            es.set(entry, new Pair(p.key(), update(p.value(), path, 0, x -> new ListData(f.apply(new ArrayList<>(((ListData) x).items()))))));
+            return es;
+        }));
+    }
+
     // ---- data helpers ----------------------------------------------------------------------------------------------
 
     static ConstrData txInfo(PlutusData scriptContext) {
@@ -399,8 +487,8 @@ public final class RawContexts {
         var fs = new ArrayList<>(info.fields());
         fs.set(field, f.apply(fs.get(field)));
         var top = new ArrayList<>(sc.fields());
-        top.set(0, new ConstrData(info.tag(), fs));
-        return new ConstrData(sc.tag(), top);
+        top.set(0, new ConstrData(info.constructorTag(), fs));
+        return new ConstrData(sc.constructorTag(), top);
     }
 
     static PlutusData editList(PlutusData scriptContext, int field, UnaryOperator<List<PlutusData>> f) {
@@ -420,11 +508,23 @@ public final class RawContexts {
         if (!(d instanceof ConstrData c) || i >= c.fields().size()) return d;
         var fs = new ArrayList<>(c.fields());
         fs.set(i, x);
-        return new ConstrData(c.tag(), fs);
+        return new ConstrData(c.constructorTag(), fs);
     }
 
     static PlutusData retag(PlutusData d, int tag) {
+        return retag(d, BigInteger.valueOf(tag));
+    }
+
+    static PlutusData retag(PlutusData d, BigInteger tag) {
         return d instanceof ConstrData c ? new ConstrData(tag, c.fields()) : d;
+    }
+
+    /**
+     * Whether {@code c}'s constructor tag is {@code tag}, by the full tag (#234 r13 C194: a context's data may carry any tag,
+     * and {@code tag()} refuses one outside an int with an ArithmeticException).
+     */
+    static boolean is(ConstrData c, int tag) {
+        return c.constructorTag().equals(BigInteger.valueOf(tag));
     }
 
     static int indexOf(List<Pair> es, PlutusData key) {

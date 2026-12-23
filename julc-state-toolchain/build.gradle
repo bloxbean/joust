@@ -135,6 +135,10 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
     filter {
         includeTestsMatching 'org.julclang.state.toolchain.AikenLegFourWayTest'
         includeTestsMatching 'org.julclang.state.toolchain.AikenToolchainParityTest'   // ADR-0026 M2c: the two phases vs the Gradle path
+        // #234 D61: I8's spread pin (r14's exception until #231), compiled by the pinned compiler, here where it is required.
+        includeTestsMatching 'org.julclang.state.toolchain.AikenSpreadOrderTest'
+        // #234 D65: the leg's script paired with its Aiken description, on the built files too.
+        includeTestsMatching 'org.julclang.state.toolchain.AikenLegPairingTest'
     }
     jvmArgs '--enable-native-access=ALL-UNNAMED'
     systemProperty 'joust.mapStore', 'memory'
@@ -148,6 +152,8 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
     // failure here too, never a skip (#234 review C13).
     def records = new File(aikenClasses.get().asFile, 'META-INF/joust/onchain')
     def required = joustAikenRequired   // the producer's own predicate (gradle/joust-aiken-required.gradle, #234 review C22)
+    // joust.aiken.required and joust.aiken (-Pjoust.aiken: the compiler AikenSpreadOrderTest uses) reach this JVM through
+    // the module's Test settings above (tasks.withType(Test)), as they reach every test task here.
     // The producer's trace level (review C6 on #242): AikenToolchainParityTest builds phase one as examples:dsl-aiken was
     // built, and checks it against the build records' traceLevel.
     systemProperty 'joust.aiken.traces', (project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false').toString()
