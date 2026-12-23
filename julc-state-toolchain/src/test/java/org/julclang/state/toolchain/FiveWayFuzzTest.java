@@ -43,31 +43,56 @@ class FiveWayFuzzTest {
      * Per program this test ran with the Aiken leg ({@link GeneratedContracts#aikenProgram}): the contexts its calls
      * evaluated on both validators, and how many of them the Aiken validator accepted and refused (review C9 on #242).
      */
-    static final java.util.Map<String, int[]> AIKEN_RUNS = new java.util.concurrent.ConcurrentHashMap<>();
+    static final java.util.Map<String, long[]> AIKEN_RUNS = new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
      * #242 r12 C171: the same for every other plan run in this JVM (a saved case's replay, FiveWayRegressionTest): kept apart,
      * so saved cases never count as the generated seeds' coverage ({@link AikenLeg#SEEDED}).
      */
-    static final java.util.Map<String, int[]> SAVED_RUNS = new java.util.concurrent.ConcurrentHashMap<>();
+    static final java.util.Map<String, long[]> SAVED_RUNS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * #242 r13 C200: one plan run's paired counts ({@link AikenLeg.Paired}, this thread's only) merged into {@code seeds}
+     * while a generated seed runs ({@link AikenLeg#SEEDED}), else into {@code saved}. Exact arithmetic: an overflow throws.
+     */
+    static void recordRun(java.util.Map<String, long[]> seeds, java.util.Map<String, long[]> saved, String program, long[] run) {
+        (AikenLeg.SEEDED.get() ? seeds : saved).merge(program, run.clone(), (x, y) -> new long[]{
+                Math.addExact(x[0], y[0]), Math.addExact(x[1], y[1]), Math.addExact(x[2], y[2])});
+    }
+
+    /** #242 r13 C200: the paired counts of the last plan run on this thread (read by FiveWayRegressionTest, then removed). */
+    static final ThreadLocal<long[]> LAST_RUN = new ThreadLocal<>();
 
     /**
      * #242 r12 C171: what the five-way report requires of the generated seeds' Aiken coverage under
      * {@code joust.aiken.required}: programs and contexts on both validators, some accepted, ill-typed vectors, and every
      * spent-datum field varied. Only seed counters are passed; empty when it holds.
      */
-    static List<String> seedCoverageProblems(java.util.Map<String, int[]> seedRuns, java.util.Map<String, Integer> illTyped,
+    static List<String> seedCoverageProblems(java.util.Map<String, long[]> seedRuns, java.util.Map<String, Integer> illTyped,
                                              java.util.Map<Integer, java.util.Set<Integer>> fieldsVaried,
                                              java.util.Map<Integer, java.util.Set<Integer>> fieldsNotVaried) {
-        int contexts = 0, accepted = 0;
-        for (int[] r : seedRuns.values()) {
-            contexts += r[0];
-            accepted += r[1];
-        }
         var out = new java.util.ArrayList<String>();
-        if (seedRuns.isEmpty() || contexts == 0) out.add("-Pjoust.aiken.required: the five-way Aiken leg ran on no generated seed's program");
-        if (accepted == 0) out.add("-Pjoust.aiken.required: the Aiken validator accepted no generated seed's context (the leg compared refusals only)");
-        if (illTyped.values().stream().mapToInt(Integer::intValue).sum() == 0) out.add("-Pjoust.aiken.required: no ill-typed vector ran on a generated seed");
+        // #242 r13 C202: long totals with exact arithmetic, and a count must be positive (never only non-zero): a negative
+        // count, or a total that overflows, is a broken count and fails the gate.
+        long contexts = 0, accepted = 0, vectors = 0;
+        try {
+            for (var e : seedRuns.entrySet()) {
+                long[] r = e.getValue();
+                if (r[0] < 0 || r[1] < 0 || r[2] < 0) out.add("-Pjoust.aiken.required: a negative seed count for " + e.getKey() + ": " + java.util.Arrays.toString(r));
+                contexts = Math.addExact(contexts, r[0]);
+                accepted = Math.addExact(accepted, r[1]);
+            }
+            for (var e : illTyped.entrySet()) {
+                if (e.getValue() < 0) out.add("-Pjoust.aiken.required: a negative ill-typed vector count for " + e.getKey() + ": " + e.getValue());
+                vectors = Math.addExact(vectors, (long) e.getValue());
+            }
+        } catch (ArithmeticException overflow) {
+            out.add("-Pjoust.aiken.required: the generated seeds' counts overflow");
+            return out;
+        }
+        if (seedRuns.isEmpty() || contexts <= 0) out.add("-Pjoust.aiken.required: the five-way Aiken leg ran on no generated seed's program");
+        if (accepted <= 0) out.add("-Pjoust.aiken.required: the Aiken validator accepted no generated seed's context (the leg compared refusals only)");
+        if (vectors <= 0) out.add("-Pjoust.aiken.required: no ill-typed vector ran on a generated seed");
         // Review C16: every field of the spent state, the later ones too, was varied, at every arity seen.
         if (fieldsVaried.isEmpty()) out.add("-Pjoust.aiken.required: no generated seed's spent datum was varied");
         if (!fieldsNotVaried.isEmpty()) out.add("spent-datum fields no ill-typed vector varied, by arity: " + fieldsNotVaried);
@@ -88,11 +113,12 @@ class FiveWayFuzzTest {
         // in about 2,000.
         String verdict = GeneratedContracts.Population.verdict(GeneratedContracts.POPULATION.total(), GeneratedContracts.POPULATION.over());
         // ADR-0026 M2c: the Aiken leg, per program this test ran (review C9 on #242), and the ill-typed vectors (I2).
-        int programs = AIKEN_RUNS.size(), contexts = 0, accepted = 0, refused = 0;
-        for (int[] r : AIKEN_RUNS.values()) {
-            contexts += r[0];
-            accepted += r[1];
-            refused += r[2];
+        int programs = AIKEN_RUNS.size();
+        long contexts = 0, accepted = 0, refused = 0;
+        for (long[] r : AIKEN_RUNS.values()) {
+            contexts = Math.addExact(contexts, r[0]);
+            accepted = Math.addExact(accepted, r[1]);
+            refused = Math.addExact(refused, r[2]);
         }
         TALLY.count("programs with the Aiken leg (distinct, run here)", programs);
         TALLY.count("legs: Aiken validator", contexts);
@@ -107,13 +133,14 @@ class FiveWayFuzzTest {
                 + programs + " programs with the Aiken leg, " + GeneratedContracts.AIKEN_GATE_REFUSED.size() + " refused by the gate, "
                 + GeneratedContracts.AIKEN_BACKEND_REFUSED.size() + " refused by the backend; " + contexts + " contexts on both validators ("
                 + accepted + " accepted, " + refused + " refused by the Aiken validator); ill-typed vectors "
-                + AikenLeg.ILL_TYPED.values().stream().mapToInt(Integer::intValue).sum() + ", I2 violations " + violations
+                + AikenLeg.ILL_TYPED.values().stream().mapToLong(Integer::longValue).sum() + ", I2 violations " + violations
                 + "; mismatches " + AikenLeg.MISMATCHES.size());
         System.out.println("[five-way aiken] ill-typed vectors " + new java.util.TreeMap<>(AikenLeg.ILL_TYPED));
         new java.util.TreeMap<>(AikenLeg.ILL_TYPED_BY_PLACE).forEach((k, n) -> System.out.println("[five-way aiken]   " + k + ": " + n));
-        int savedContexts = SAVED_RUNS.values().stream().mapToInt(r -> r[0]).sum();
+        long savedContexts = SAVED_RUNS.values().stream().mapToLong(r -> r[0]).sum();
         System.out.println("[five-way aiken] saved cases (not seed coverage): " + SAVED_RUNS.size() + " programs, " + savedContexts
-                + " contexts; other ill-typed vectors " + AikenLeg.ILL_TYPED_OTHER.values().stream().mapToInt(Integer::intValue).sum());
+                + " contexts; other ill-typed vectors " + AikenLeg.ILL_TYPED_OTHER.values().stream().mapToLong(Integer::longValue).sum()
+                + "; contexts outside any plan run (C200, nobody's coverage) " + AikenLeg.PAIRED_UNSCOPED.get());
         System.out.println("[five-way aiken] spent-datum fields varied by arity " + new java.util.TreeMap<>(AikenLeg.FIELDS_VARIED));
         // #234 r11 C180, C185 (carried to M2c): a generated program's context the retargeting refuses is skipped by the leg,
         // each occurrence listed, and gated: none is expected.
@@ -201,8 +228,9 @@ class FiveWayFuzzTest {
         int calls = 0;
         // The Aiken leg's evaluations of this program's calls (review C9 on #242): every call the validator leg evaluates
         // is evaluated on the Aiken script too, so a program with the leg whose validator ran must show paired contexts.
+        // #242 r13 C200: counted in this thread's run of the program only (an overlapping run of it elsewhere keeps its own).
         String aikenProgram = built.aikenProgram();
-        int[] pairedBefore = aikenProgram == null ? null : AikenLeg.paired(aikenProgram);
+        AikenLeg.Paired paired = aikenProgram == null ? null : AikenLeg.beginPaired(aikenProgram);
         int validatorRunsAtStart = f.validatorRuns;
         try {
             for (JscGen.Step s : plan.steps()) {
@@ -281,16 +309,20 @@ class FiveWayFuzzTest {
                     "contexts of this plan the five-way Aiken leg could not compare (the retargeting refuses them)");
             int js = JsLeg.check(f);
             TALLY.count("legs: JavaScript interpreter", js);
-            if (aikenProgram != null) {
-                int[] after = AikenLeg.paired(aikenProgram);
-                int[] run = {after[0] - pairedBefore[0], after[1] - pairedBefore[1], after[2] - pairedBefore[2]};
+            if (paired != null) {
+                long[] run = paired.counts();
                 assertTrue(f.validatorRuns == validatorRunsAtStart || run[0] > 0, "the Aiken leg of " + aikenProgram
                         + " evaluated none of the " + (f.validatorRuns - validatorRunsAtStart) + " validator runs of its calls");
-                (AikenLeg.SEEDED.get() ? AIKEN_RUNS : SAVED_RUNS).merge(aikenProgram, run, (x, y) -> new int[]{x[0] + y[0], x[1] + y[1], x[2] + y[2]});
+                recordRun(AIKEN_RUNS, SAVED_RUNS, aikenProgram, run);
             }
         } catch (Throwable e) {
             var path = reproducer(plan.describe() + "\nafter " + calls + " calls:\n" + e);
             throw new AssertionError("the legs disagree on a generated program (" + path + "): " + e.getMessage(), e);
+        } finally {
+            if (paired != null) {
+                AikenLeg.endPaired(paired);
+                LAST_RUN.set(paired.counts());
+            }
         }
     }
 

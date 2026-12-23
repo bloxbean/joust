@@ -267,9 +267,12 @@ FIVE_WAY_NEED = {'FiveWayFuzzTest', 'AikenToolchainCorpusParityTest', 'AikenTool
 # maintenance step, on only with JOUST_WRITE_CONTROL_PLAN) may skip, and the C167 regression must have run.
 FIVE_WAY_REGRESSION = 'FiveWayRegressionTest'
 FIVE_WAY_REGRESSION_MAY_SKIP = {'writeAControlPlan()'}
-# The C167 regression, and (#242 r12 C171) the check that saved replays never count as generated-seed coverage.
+# The C167 regression, (#242 r12 C171) the check that saved replays never count as generated-seed coverage, and (r13)
+# the overlapping-runs regression (C200) and the seed gate's overflow and sign check (C202).
 FIVE_WAY_REGRESSION_MUST_RUN = ('aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()',
-                                'savedReplays_neverCountAsGeneratedSeedCoverage()')
+                                'savedReplays_neverCountAsGeneratedSeedCoverage()',
+                                'overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()',
+                                'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()')
 CORPUS_ROW = re.compile(r'\[M2c toolchain corpus traces=(true|false)\] (\d+) contracts')
 
 
