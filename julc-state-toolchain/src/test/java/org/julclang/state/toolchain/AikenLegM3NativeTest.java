@@ -271,6 +271,9 @@ class AikenLegM3NativeTest {
                     else if (at.isEmpty() && a.get("untraced") != null && a.get("untraced").equals(j.get("untraced"))
                             && jt.equals(j.get("untracedJulc")) && jt.equals(a.get("untracedJulc"))) t[5]++;   // #253 C131: pinned rows
                     else mismatches.add(where + ": both refuse, with different trace lists (Aiken " + at + ", JuLC " + jt + ")");
+                } else if (!at.equals(jt)) {
+                    // #253 V612: accepted pairs compare their trace lists too (I8).
+                    mismatches.add(where + ": both accept, with different trace lists (Aiken " + at + ", JuLC " + jt + ")");
                 }
             }
         }

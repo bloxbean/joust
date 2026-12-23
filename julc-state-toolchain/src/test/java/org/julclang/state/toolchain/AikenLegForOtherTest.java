@@ -168,6 +168,27 @@ class AikenLegForOtherTest {
         assertEquals(List.of(new AikenLeg.DatumField(new AikenLeg.Selector(1, 1, false), 2, 4, 3, 0, 4, 3)), auth.datumFields());
     }
 
+    @Test
+    void aLoneSpendOrMint_isNeverItsPurposesOnlyCall() throws Exception {
+        // #253 V613: one described spend (or mint) is not the handler's only arm (moves, intents, keyed arms, burns run there
+        // too), so its selector keeps its constructor; a lone rewarding, certifying, voting or proposing call is `only`.
+        String pkg = "org.julclang.state.examples.dsl.";
+        String json = """
+            {"x-joust": {"params": {"$ref": "#/definitions/P.Config"}, "state": {"$ref": "#/definitions/P.State"},
+              "purposes": [{"redeemer": {"purpose": "publish", "index": 0}, "policies": {"authorizedBy": ["params.gov"]}}],
+              "actions": [{"redeemer": {"purpose": "spend", "index": 1}, "policies": {"authorizedBy": ["params.gov"]}}],
+              "creations": [{"redeemer": {"purpose": "mint", "index": 0}, "policies": {"authorizedBy": ["params.gov"]}}]},
+             "definitions": {
+              "P.Config": {"anyOf": [{"index": 0, "fields": [{"title": "pool"}, {"title": "gov"}]}]},
+              "P.State": {"anyOf": [{"index": 0, "fields": [{"title": "n"}]}]}}}
+            """;
+        var auth = AikenLeg.authorizations(new com.fasterxml.jackson.databind.ObjectMapper().readTree(json), pkg + "P");
+        assertEquals(List.of(new AikenLeg.ParamsField(new AikenLeg.Selector(1, 1, false), 1),
+                new AikenLeg.ParamsField(new AikenLeg.Selector(3, 0, true), 1),
+                new AikenLeg.ParamsField(new AikenLeg.Selector(0, 0, false), 1)), auth.params());
+        assertFalse(new AikenLeg.Selector(1, 1, false).selects(1, PlutusData.constr(7)), "another spend arm's redeemer");
+    }
+
     /**
      * #253 C139 (Codex's case): Keys' Seat authorizes {@code write} by its guard, {@code free} by the holder's signature. A
      * withdrawal under the guard is a governor's approval only when the spent Seat's redeemer is Write; with Free, or with

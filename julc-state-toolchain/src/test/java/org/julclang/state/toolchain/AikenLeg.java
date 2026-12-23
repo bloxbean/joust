@@ -1559,7 +1559,8 @@ final class AikenLeg {
                         .add(currentTest + " #" + position + " " + maskedKey(key) + " (" + purposeName(julcContext) + "): " + hashesMasked(untranslatable.getMessage()));
                 // #253 C141: the record carries it, so the native pass keeps it in parity coverage but never takes it as
                 // kill evidence.
-                julcRecord.put("untranslated", true);
+                // #253 V615: its value edits too, so none of them is kill evidence either.
+                markUntranslated(julcRecord);
                 return null;
             }
             EvalResult a = ValidatorTest.evaluate(aiken.program(), aikenContext);
@@ -1570,10 +1571,8 @@ final class AikenLeg {
                 if (!ordered) t[3]++;
             }
             String problem = null;
-            if (!ordered && j.isSuccess() != result.isSuccess()) {
-                problem = contract + " " + key + ": the vector's transaction is not in ledger order, and in ledger order the JuLC validator "
-                        + (j.isSuccess() ? "accepts" : "refuses") + " it";
-            } else if (!a.isSuccess() && j.isSuccess() && REFUSE_MORE_SCOPE.get() != null) {
+            // #253 V614: j is the evaluated result itself (the observer no longer reorders), so no ordering branch here.
+            if (!a.isSuccess() && j.isSuccess() && REFUSE_MORE_SCOPE.get() != null) {
                 // An explicit D12 refuse-more class around the evaluation (refuseMore): Aiken refuses, JuLC accepts.
                 REFUSE_MORE.add(contract + " " + key + ": " + REFUSE_MORE_SCOPE.get() + " (Aiken traces " + a.traces() + ")");
             } else if (a.isSuccess() != j.isSuccess()) {
@@ -1902,7 +1901,9 @@ final class AikenLeg {
         for (var call : calls) perPurpose.merge(purposeKind(call, contract), 1, Integer::sum);
         for (var call : calls) {
             int kind = purposeKind(call, contract);
-            var sel = new Selector(kind, call.path("redeemer").path("index").asInt(), perPurpose.get(kind) == 1);
+            // #253 V613: `only` for the purpose kinds whose handler takes no other arm (rewarding, certifying, voting,
+            // proposing); a spend or a mint also runs arms that are not described calls (moves, intents, keyed, burns).
+            var sel = new Selector(kind, call.path("redeemer").path("index").asInt(), kind >= 2 && perPurpose.get(kind) == 1);
             for (var by : call.path("policies").path("authorizedBy")) {
                 String name = by.asText();
                 if (name.startsWith("params.")) {
@@ -2838,14 +2839,27 @@ final class AikenLeg {
         var main = add(contract, k, vectorId(ordered, policy, params), result);
         if (staked) STAKED.add(StakedEvaluation.of(main, contract, params, ordered, result));
         if (k.startsWith("SPEND")) {
+            var edits = new ArrayList<Map<String, Object>>();
+            EDITS_OF.put(main, edits);
             for (var e : valueEdits(ordered, policy).entrySet()) {
                 EvalResult r = ValidatorTest.evaluate(program, e.getValue());
                 var edit = add(contract, k + " / " + e.getKey(), vectorId(e.getValue(), policy, params), r);
+                edits.add(edit);
                 // #253 C142: the value edits too (every recorded evaluation of a stakeSelf contract is replayed).
                 if (staked) STAKED.add(StakedEvaluation.of(edit, contract, params, e.getValue(), r));
             }
         }
         return main;
+    }
+
+    /** #253 V615: each main record's value-edit records (by identity), marked with it. */
+    static final Map<Map<String, Object>, List<Map<String, Object>>> EDITS_OF =
+            java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
+
+    /** #253 C141, V615: {@code main} and every value edit recorded with it are untranslated (parity only, never kill evidence). */
+    static void markUntranslated(Map<String, Object> main) {
+        main.put("untranslated", true);
+        for (var edit : EDITS_OF.getOrDefault(main, List.of())) edit.put("untranslated", true);
     }
 
     /** The script info's purpose, by name (V3 ScriptInfo: minting, spending, rewarding, certifying, voting, proposing). */
