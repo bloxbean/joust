@@ -249,9 +249,12 @@ class AikenLegFourWayTest {
         new java.util.TreeSet<>(AikenLeg.LEARNED).forEach(x -> System.out.println("[aiken leg]   RAW LEARNED RENAMING: " + x));
         // #253 r5: the order-dependent edits, on their own line, never rule-8 pairs (one way, pinned per contract and family).
         System.out.println("[aiken leg] " + AikenLeg.unpairedSummary());
-        AikenLeg.UNPAIRED.forEach((k, n) -> System.out.println("[aiken leg]   UNPAIRED " + k.replace("\t", " | ") + ": " + n[0]));
+        AikenLeg.unpairedPinLines(AikenLeg.unpairedLeg("m1m2")).forEach(x -> System.out.println("[aiken leg]   UNPAIRED PIN\t" + x));
+        AikenLeg.VACUOUS.forEach((k, n) -> System.out.println("[aiken leg]   VACUOUS " + k.replace("\t", " | ") + ": " + n[0]));
+        System.out.println("[aiken leg] " + AikenLeg.basesSummary(a -> true));
+        System.out.println("[aiken leg] " + AikenLeg.legSummary("m1m2"));
         AikenLeg.VALUE_FAMILIES.forEach((k, n) -> System.out.println("[aiken leg]   VALUE FAMILY " + k.replace("\t", " | ") + ": " + n[0] + " paired, " + n[1] + " order-dependent"));
-        var unpaired = AikenLeg.unpairedProblems("m1m2");
+        var unpaired = AikenLeg.unpairedProblems(AikenLeg.unpairedLeg("m1m2"));
         unpaired.forEach(x -> System.out.println("[aiken leg]   UNPAIRED PROBLEM: " + x));
         assertEquals(List.of(), unpaired, "#253 r5: the order-dependent edits (one way, pinned)");
         assertEquals(List.of(), List.copyOf(AikenLeg.RAW_UNTRANSLATED), "#245 r4, #253 r5: a raw edit left untranslated (a leaked hash, or edited contexts that are no translation of each other)");

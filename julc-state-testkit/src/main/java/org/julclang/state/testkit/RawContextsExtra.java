@@ -182,32 +182,35 @@ public final class RawContextsExtra {
     record Located(List<Step> path, MapData map) {}
 
     private static void locateMaps(PlutusData d, List<Step> path, List<Located> out) {
-        switch (d) {
-            case MapData m -> {
-                out.add(new Located(List.copyOf(path), m));
-                for (var e : m.entries()) {
-                    path.add(new Step('k', -1, e.key()));
-                    locateMaps(e.key(), path, out);
-                    path.set(path.size() - 1, new Step('v', -1, e.key()));
-                    locateMaps(e.value(), path, out);
-                    path.remove(path.size() - 1);
+        // Stack-safe (#253 F56: every base, a 100,000-level datum among them): an explicit pre-order walk in the order the
+        // recursion took (each entry's key, then its value; fields and items in order), so the maps keep their numbers.
+        record Frame(PlutusData d, Frame parent, Step step) {}
+        var work = new java.util.ArrayDeque<Frame>();
+        work.push(new Frame(d, null, null));
+        while (!work.isEmpty()) {
+            Frame f = work.pop();
+            switch (f.d()) {
+                case MapData m -> {
+                    var at = new ArrayList<Step>(path);
+                    var steps = new ArrayList<Step>();
+                    for (Frame x = f; x.step() != null; x = x.parent()) steps.add(x.step());
+                    java.util.Collections.reverse(steps);
+                    at.addAll(steps);
+                    out.add(new Located(List.copyOf(at), m));
+                    for (int i = m.entries().size() - 1; i >= 0; i--) {
+                        var e = m.entries().get(i);
+                        work.push(new Frame(e.value(), f, new Step('v', -1, e.key())));
+                        work.push(new Frame(e.key(), f, new Step('k', -1, e.key())));
+                    }
                 }
-            }
-            case ConstrData c -> {
-                for (int i = 0; i < c.fields().size(); i++) {
-                    path.add(new Step('f', i, null));
-                    locateMaps(c.fields().get(i), path, out);
-                    path.remove(path.size() - 1);
+                case ConstrData c -> {
+                    for (int i = c.fields().size() - 1; i >= 0; i--) work.push(new Frame(c.fields().get(i), f, new Step('f', i, null)));
                 }
-            }
-            case ListData l -> {
-                for (int i = 0; i < l.items().size(); i++) {
-                    path.add(new Step('i', i, null));
-                    locateMaps(l.items().get(i), path, out);
-                    path.remove(path.size() - 1);
+                case ListData l -> {
+                    for (int i = l.items().size() - 1; i >= 0; i--) work.push(new Frame(l.items().get(i), f, new Step('i', i, null)));
                 }
+                default -> { }
             }
-            default -> { }
         }
     }
 
@@ -408,24 +411,77 @@ public final class RawContextsExtra {
 
     /** {@code d} with every byte string equal to {@code from} replaced by {@code to}. */
     static PlutusData swap(PlutusData d, byte[] from, byte[] to) {
-        return switch (d) {
-            case BytesData x -> java.util.Arrays.equals(x.value(), from) ? new BytesData(to) : x;
-            case ConstrData c -> new ConstrData(c.tag(), c.fields().stream().map(f -> swap(f, from, to)).toList());
-            case ListData l -> new ListData(l.items().stream().map(f -> swap(f, from, to)).toList());
-            case MapData m -> new MapData(m.entries().stream().map(e -> new PlutusData.Pair(swap(e.key(), from, to), swap(e.value(), from, to))).toList());
-            default -> d;
-        };
+        return rebuilt(d, n -> n instanceof BytesData x && java.util.Arrays.equals(x.value(), from) ? new BytesData(to) : null);
     }
 
     /** {@code d} with every node equal to {@code from} replaced by {@code to}. */
     static PlutusData replace(PlutusData d, PlutusData from, PlutusData to) {
-        if (d.equals(from)) return to;
-        return switch (d) {
-            case ConstrData c -> new ConstrData(c.tag(), c.fields().stream().map(f -> replace(f, from, to)).toList());
-            case ListData l -> new ListData(l.items().stream().map(f -> replace(f, from, to)).toList());
-            case MapData m -> new MapData(m.entries().stream().map(e -> new PlutusData.Pair(replace(e.key(), from, to), replace(e.value(), from, to))).toList());
-            default -> d;
-        };
+        DataKey key = DataKey.of(from);
+        return rebuilt(d, n -> sameShape(n, from) && DataKey.of(n).equals(key) ? to : null);
+    }
+
+    /** A cheap test before the exact one: the same kind, and for a constructor the same tag and arity. */
+    private static boolean sameShape(PlutusData n, PlutusData from) {
+        if (n.getClass() != from.getClass()) return false;
+        return !(n instanceof ConstrData a) || a.tag() == ((ConstrData) from).tag() && a.fields().size() == ((ConstrData) from).fields().size();
+    }
+
+    /**
+     * {@code d} rebuilt, each node {@code at} answers for (non-null) replaced by the answer and not descended (stack-safe: an
+     * explicit post-order walk).
+     */
+    private static PlutusData rebuilt(PlutusData d, java.util.function.Function<PlutusData, PlutusData> at) {
+        var work = new java.util.ArrayDeque<Object[]>();
+        var done = new java.util.ArrayDeque<PlutusData>();
+        work.push(new Object[]{d, false});
+        while (!work.isEmpty()) {
+            Object[] top = work.pop();
+            PlutusData n = (PlutusData) top[0];
+            if (!(Boolean) top[1]) {
+                PlutusData r = at.apply(n);
+                if (r != null) {
+                    done.push(r);
+                    continue;
+                }
+                switch (n) {
+                    case ConstrData c -> {
+                        work.push(new Object[]{n, true});
+                        for (int i = c.fields().size() - 1; i >= 0; i--) work.push(new Object[]{c.fields().get(i), false});
+                    }
+                    case ListData l -> {
+                        work.push(new Object[]{n, true});
+                        for (int i = l.items().size() - 1; i >= 0; i--) work.push(new Object[]{l.items().get(i), false});
+                    }
+                    case MapData m -> {
+                        work.push(new Object[]{n, true});
+                        for (int i = m.entries().size() - 1; i >= 0; i--) {
+                            work.push(new Object[]{m.entries().get(i).value(), false});
+                            work.push(new Object[]{m.entries().get(i).key(), false});
+                        }
+                    }
+                    default -> done.push(n);
+                }
+                continue;
+            }
+            switch (n) {
+                case ConstrData c -> done.push(new ConstrData(c.tag(), popped(done, c.fields().size())));
+                case ListData l -> done.push(new ListData(popped(done, l.items().size())));
+                case MapData m -> {
+                    List<PlutusData> kv = popped(done, 2 * m.entries().size());
+                    var es = new ArrayList<PlutusData.Pair>(m.entries().size());
+                    for (int i = 0; i < m.entries().size(); i++) es.add(new PlutusData.Pair(kv.get(2 * i), kv.get(2 * i + 1)));
+                    done.push(new MapData(es));
+                }
+                default -> throw new IllegalStateException("unreachable");
+            }
+        }
+        return done.pop();
+    }
+
+    private static List<PlutusData> popped(java.util.ArrayDeque<PlutusData> done, int n) {
+        var out = new ArrayList<PlutusData>(java.util.Collections.nCopies(n, (PlutusData) null));
+        for (int i = n - 1; i >= 0; i--) out.set(i, done.pop());
+        return out;
     }
 
     /**

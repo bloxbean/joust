@@ -249,6 +249,15 @@ final class AikenLeg {
         String x = UNDESCRIBED;
         try {
             x = where.get() + ": " + e.getClass().getName() + ": " + e.getMessage();
+            if (e instanceof StackOverflowError) {
+                // Where it recursed: the distinct frames nearest the overflow (the recursion repeats them).
+                var frames = new java.util.LinkedHashSet<String>();
+                for (StackTraceElement s : e.getStackTrace()) {
+                    if (frames.size() >= 6) break;
+                    frames.add(s.getClassName().replaceAll(".*\\.", "") + "." + s.getMethodName() + ":" + s.getLineNumber());
+                }
+                x += " (recursing in " + frames + ")";
+            }
         } catch (Throwable f) {
             if (fatal == null && f instanceof VirtualMachineError && !(f instanceof StackOverflowError)) fatal = f;
         }
@@ -341,6 +350,10 @@ final class AikenLeg {
     /** With {@link #REFUSALS}: each refusing evaluation's full trace lists, Aiken's then JuLC's (#245 C85). */
     static final ThreadLocal<List<List<String>>> REFUSAL_TRACES = new ThreadLocal<>();
     static final Set<String> RAW_DONE = ConcurrentHashMap.newKeySet();
+    /** #253 ADR r34 F56: the bases taken (org.julclang.state.testkit.RawBases: every distinct jointly accepted context). */
+    static final org.julclang.state.testkit.RawBases.Taken RAW_BASES = new org.julclang.state.testkit.RawBases.Taken();
+    /** Every raw edit the unmutated differential classified (paired, vacuous, unpaired or untranslated). */
+    static final java.util.concurrent.atomic.AtomicLong RAW_CLASSIFIED = new java.util.concurrent.atomic.AtomicLong();
     /** Per contract and list: edits, equal verdicts, Aiken alone accepts, Aiken alone refuses (a refuse-more class). */
     static final Map<String, int[]> RAW_TALLY = new ConcurrentHashMap<>();
     /** #245 r3 C104: per contract and list, the malformed-copy-before edits: both refuse, both accept, verdicts differ. */
@@ -914,6 +927,91 @@ final class AikenLeg {
      * against the pinned counts.
      */
     static final Map<String, int[]> UNPAIRED = new java.util.concurrent.ConcurrentSkipListMap<>();
+    /** #253 ADR r34 F58 with every base (F56): each unpaired edit by its base too ({@link #baseOf}), for the pinned digest. */
+    static final Map<String, int[]> UNPAIRED_EDITS = new java.util.concurrent.ConcurrentSkipListMap<>();
+
+    /** A base's name: the first 16 hex of SHA-256 over its CBOR (the run's own build; each build is pinned on its own). */
+    static String baseOf(PlutusData base) {
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(org.julclang.core.cbor.PlutusDataCborEncoder.encode(base));
+            return "base " + HexFormat.of().formatHex(h).substring(0, 16);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        } catch (StackOverflowError deep) {
+            return "base (deep)";
+        }
+    }
+
+    /** The pinned unpaired set of a leg: per identity its count (readable), and the digest of every edit by base. */
+    record Pins(Map<String, Integer> table, String digest, int edits) {}
+
+    /** The digest of the unpaired edits by base (named, sorted, one line per edit), and their number. */
+    static Map.Entry<String, Integer> unpairedDigest() {
+        var lines = new ArrayList<String>();
+        UNPAIRED_EDITS.forEach((k, n) -> {
+            for (int i = 0; i < n[0]; i++) lines.add(named(k));
+        });
+        java.util.Collections.sort(lines);
+        try {
+            var md = java.security.MessageDigest.getInstance("SHA-256");
+            for (String l : lines) md.update((l + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return Map.entry(HexFormat.of().formatHex(md.digest()), lines.size());
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** #253 ADR r34 F54: the vacuous edits (neither changes its own base; never evaluated or counted), per contract and family. */
+    static final Map<String, int[]> VACUOUS = new java.util.concurrent.ConcurrentSkipListMap<>();
+
+    /**
+     * #253 ADR r34 F56 (a measurement): per arm, the distinct jointly accepted ledger contexts (exact duplicates folded),
+     * and the time rule 8 took on the arm's one base (nanoseconds).
+     */
+    static final Map<String, Set<org.julclang.state.testkit.DataKey>> BASES = new ConcurrentHashMap<>();
+    static final Map<String, long[]> RAW_NANOS = new ConcurrentHashMap<>();
+
+    static void baseCandidate(String arm, PlutusData julcContext) {
+        BASES.computeIfAbsent(arm, k -> ConcurrentHashMap.newKeySet()).add(org.julclang.state.testkit.DataKey.of(julcContext));
+    }
+
+    /** F56: the bases' line: arms, distinct jointly accepted contexts, the histogram, rule 8's time, and the estimate with every one. */
+    static String basesSummary(java.util.function.Predicate<String> arms) {
+        long n = 0, distinct = 0, max = 0, nanos = 0, every = 0;
+        var hist = new java.util.TreeMap<Long, Integer>();
+        for (var e : BASES.entrySet()) {
+            if (!arms.test(e.getKey())) continue;
+            long d = e.getValue().size();
+            n++;
+            distinct += d;
+            max = Math.max(max, d);
+            hist.merge(d, 1, Integer::sum);
+            long[] t = RAW_NANOS.get(e.getKey());
+            if (t != null) {
+                nanos += t[0];
+                every += t[0] * d;
+            }
+        }
+        return "rule 8 bases (F56): " + distinct + " distinct jointly accepted ledger contexts of " + n + " arms (at most " + max
+                + " on an arm; arms by count " + hist + "); " + RAW_BASES.size() + " taken as bases (every one: RawBases.EVERY_BASE);"
+                + " the mutation runs keep " + org.julclang.state.testkit.RawBases.MUTATION_BASES_PER_ARM + " per arm (" + n + ");"
+                + " rule 8 took " + nanos / 1_000_000 + " ms";
+    }
+
+    /** F56: the leg's rule-8 line: bases, contexts, edits by kind, and refuse-more by class. */
+    static String legSummary(String leg) {
+        long paired = 0;
+        for (int[] t : RAW_TALLY.values()) paired += t[0];
+        int unpaired = 0, vacuous = 0;
+        for (int[] x : UNPAIRED.values()) unpaired += x[0];
+        for (int[] x : VACUOUS.values()) vacuous += x[0];
+        long distinct = 0;
+        for (var s : BASES.values()) distinct += s.size();
+        return "RULE 8 " + leg + ": " + RAW_BASES.size() + " bases (" + distinct + " distinct jointly accepted contexts, " + BASES.size()
+                + " arms; the mutation runs " + org.julclang.state.testkit.RawBases.MUTATION_BASES_PER_ARM + " per arm), " + RAW_CLASSIFIED.get()
+                + " edits: " + paired + " paired, " + vacuous + " vacuous, " + unpaired + " unpaired, " + RAW_UNTRANSLATED.size()
+                + " untranslated; refuse-more " + RAW_REFUSE_MORE.size() + " by class " + org.julclang.state.testkit.RawBases.byClass(RAW_REFUSE_MORE);
+    }
 
     /** #253 r5: the value families' edits per contract, {paired, order-dependent} (the (b) rewrite's per-family counts). */
     static final Map<String, int[]> VALUE_FAMILIES = new java.util.concurrent.ConcurrentSkipListMap<>();
@@ -929,12 +1027,18 @@ final class AikenLeg {
         return v.list() + ": " + v.name().replaceAll("[0-9a-f]{8}…", "<policy>");
     }
 
-    private static void unpaired(String contract, String arm, RawContexts.Variant v, Program julc, PlutusData jc, Program aiken, PlutusData ac) {
+    private static void unpaired(String contract, String arm, RawContexts.Variant v, Program julc, PlutusData julcBase, PlutusData jc,
+                                 Program aiken, PlutusData ac, org.julclang.state.testkit.RawTranslation.Renaming r) {
         EvalResult j = ValidatorTest.evaluate(julc, jc), a = ValidatorTest.evaluate(aiken, ac);
         String what = arm + " [" + v.list() + ": " + v.name() + "]";
-        int[] n = UNPAIRED.computeIfAbsent(contract + "\t" + unpairedFamily(v), k -> new int[1]);
+        String identity = unpairedIdentity(contract, arm, v, julcBase, jc, r);
+        int[] n = UNPAIRED.computeIfAbsent(identity, k -> new int[1]);
         synchronized (n) {
             n[0]++;
+        }
+        int[] e = UNPAIRED_EDITS.computeIfAbsent(baseOf(julcBase) + "\t" + identity, k -> new int[1]);
+        synchronized (e) {
+            e[0]++;
         }
         if (a.isSuccess() && !j.isSuccess()) {
             UNPAIRED_ACCEPTS.add(what + ": the Aiken validator ACCEPTS its own edit where the JuLC validator refuses its own (unpaired;"
@@ -942,24 +1046,79 @@ final class AikenLeg {
         } else if (a.isSuccess() != j.isSuccess()) {
             UNPAIRED_DIFFER.add(what + ": the Aiken validator refuses its own edit where the JuLC validator accepts its own (unpaired;"
                     + " Aiken traces " + a.traces() + ")");
+        } else if (a.isSuccess()) {
+            // #253 ADR r34 F58: D12's by-key entry promises equal verdicts and traces: an acceptance by both with other traces.
+            String t = acceptedTraces(what + " (unpaired)", a.traces(), j.traces());
+            if (t != null) UNPAIRED_DIFFER.add(t);
+        } else if (!org.julclang.state.testkit.RawI8.same(a.traces(), j.traces())) {
+            UNPAIRED_DIFFER.add(what + ": both refuse their own edits, naming different checks (unpaired; Aiken " + a.traces() + ", JuLC "
+                    + j.traces() + ")");
         }
     }
 
-    /** The pinned order-dependent edits of a leg ({@code m1m2} or {@code m3}): contract and family to count. */
-    static Map<String, Integer> unpairedPins(String leg) {
+    /**
+     * #253 ADR r34 F58: an unpaired edit's identity: contract, arm (its purpose and constructor), family and the places the
+     * JuLC edit changes in its base ({@link org.julclang.state.testkit.RawTranslation#changes}, map entries by key, the
+     * renamed hashes written {@code <own>} and {@code <renamed n>}, so that the identity holds across builds).
+     */
+    static String unpairedIdentity(String contract, String arm, RawContexts.Variant v, PlutusData julcBase, PlutusData jc,
+                                   org.julclang.state.testkit.RawTranslation.Renaming r) {
+        String path = String.join(", ", org.julclang.state.testkit.RawTranslation.changes(julcBase, jc, r, true).paths());
+        int i = 0;
+        for (byte[] t : r.pairs().values()) {
+            path = path.replace(java.util.HexFormat.of().formatHex(t), i == 0 ? "<own>" : "<renamed " + i + ">");
+            i++;
+        }
+        String a = arm.startsWith(contract + " ") ? arm.substring(contract.length() + 1) : arm;
+        return contract + "\t" + a + "\t" + unpairedFamily(v) + "\t" + path;
+    }
+
+    /**
+     * An unpaired identity with the other contracts' scripts the run attached (a migration's successor: each build's own
+     * hash) by name; applied when the set is compared or printed, once every script of the run is known.
+     */
+    static String named(String identity) {
+        String out = identity;
+        for (var e : SCRIPT_NAMES.entrySet()) out = out.replace(e.getKey(), "<script " + e.getValue() + ">");
+        return out;
+    }
+
+    /**
+     * The pins' leg of this run: {@code leg}, or {@code leg-traced} in a traced run. An order-dependent edit depends on where
+     * the hashes sort, and a traced build's scripts have other hashes: each build finds its own set (#253 ADR r34 F58).
+     */
+    static String unpairedLeg(String leg) {
+        return (leg.equals("m3") ? M3_TRACES : TRACES) ? leg + "-traced" : leg;
+    }
+
+    /**
+     * The pinned order-dependent edits of a leg ({@code m1m2} or {@code m3}), by identity ({@link #unpairedIdentity}: one
+     * line per edit, a repeated line an edit evaluated as often). The pins never make an edit unpaired: classify does (the
+     * predicate); the set it finds must be the pinned set, edit for edit (#253 ADR r34 F58).
+     */
+    static Pins unpairedPins(String leg) {
         var out = new java.util.TreeMap<String, Integer>();
+        String digest = null;
+        int edits = 0;
         try (var in = AikenLeg.class.getResourceAsStream("/aiken-unpaired.tsv")) {
             if (in == null) throw new IllegalStateException("aiken-unpaired.tsv is missing from the test resources");
             for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
                 if (line.isBlank() || line.startsWith("#")) continue;
                 String[] f = line.split("\t");
-                if (f.length != 4) throw new IllegalStateException("aiken-unpaired.tsv: not leg, contract, family, count: " + line);
-                if (f[0].equals(leg)) out.put(f[1] + "\t" + f[2], Integer.parseInt(f[3]));
+                if (f.length == 4 && f[1].equals("#edits")) {
+                    if (f[0].equals(leg)) {
+                        digest = f[2];
+                        edits = Integer.parseInt(f[3]);
+                    }
+                    continue;
+                }
+                if (f.length != 6) throw new IllegalStateException("aiken-unpaired.tsv: not leg, contract, arm, family, places, count: " + line);
+                if (f[0].equals(leg)) out.merge(f[1] + "\t" + f[2] + "\t" + f[3] + "\t" + f[4], Integer.parseInt(f[5]), Integer::sum);
             }
         } catch (IOException e) {
             throw new java.io.UncheckedIOException(e);
         }
-        return out;
+        return new Pins(out, digest, edits);
     }
 
     /**
@@ -967,12 +1126,49 @@ final class AikenLeg {
      * differ from the pins (so the set can neither shrink nor grow silently). Printed on its own line by the summaries.
      */
     static List<String> unpairedProblems(String leg) {
+        return unpairedProblems(leg, unpairedPins(leg));
+    }
+
+    /** The pins' lines of this run (to pin a set the predicate found): per identity its count, then the digest line. */
+    static List<String> unpairedPinLines(String leg) {
+        var out = new ArrayList<String>();
+        var seen = new java.util.TreeMap<String, Integer>();
+        UNPAIRED.forEach((k, n) -> seen.merge(named(k), n[0], Integer::sum));
+        seen.forEach((k, n) -> out.add(leg + "\t" + k + "\t" + n));
+        var d = unpairedDigest();
+        if (d.getValue() > 0) out.add(leg + "\t#edits\t" + d.getKey() + "\t" + d.getValue());
+        return out;
+    }
+
+    static List<String> unpairedProblems(String leg, Pins pinned) {
         var problems = new ArrayList<String>();
         UNPAIRED_ACCEPTS.forEach(x -> problems.add("STOP: " + x));
         UNPAIRED_DIFFER.forEach(problems::add);
         var seen = new java.util.TreeMap<String, Integer>();
-        UNPAIRED.forEach((k, n) -> seen.put(k, n[0]));
-        var pins = unpairedPins(leg);
+        UNPAIRED.forEach((k, n) -> seen.merge(named(k), n[0], Integer::sum));
+        var pins = pinned.table();
+        // Every edit by base: the digest (an edit leaving one base while the same one enters another changes it); the
+        // list is written beside the build for a diff.
+        var digest = unpairedDigest();
+        if (!UNPAIRED_EDITS.isEmpty() || pinned.digest() != null) {
+            try {
+                var lines = new ArrayList<String>();
+                UNPAIRED_EDITS.forEach((k, n) -> {
+                    for (int i = 0; i < n[0]; i++) lines.add(named(k));
+                });
+                java.util.Collections.sort(lines);
+                var out = java.nio.file.Path.of("build", "aiken-unpaired-" + leg + ".tsv");
+                java.nio.file.Files.createDirectories(out.getParent());
+                java.nio.file.Files.write(out, lines);
+            } catch (IOException | RuntimeException e) {
+                problems.add("unpaired " + leg + ": the edits by base could not be written (" + e + ")");
+            }
+        }
+        boolean none = UNPAIRED_EDITS.isEmpty() && pinned.digest() == null;
+        if (!none && (!digest.getKey().equals(pinned.digest()) || digest.getValue() != pinned.edits())) {
+            problems.add("unpaired " + leg + ": the edits by base differ from the pinned set (digest " + digest.getKey() + " of " + digest.getValue()
+                    + " edits, pinned " + pinned.digest() + " of " + pinned.edits() + "; build/aiken-unpaired-" + leg + ".tsv lists them)");
+        }
         if (!seen.equals(pins)) {
             var keys = new java.util.TreeSet<String>(seen.keySet());
             keys.addAll(pins.keySet());
@@ -989,7 +1185,10 @@ final class AikenLeg {
     static String unpairedSummary() {
         int total = 0;
         for (int[] n : UNPAIRED.values()) total += n[0];
-        return "unpaired (order-dependent, never rule-8 pairs): " + total + " edits of " + UNPAIRED.size() + " contract families, "
+        int vacuous = 0;
+        for (int[] n : VACUOUS.values()) vacuous += n[0];
+        return "unpaired (order-dependent, never rule-8 pairs): " + total + " edits, " + UNPAIRED.size() + " distinct (pinned by identity), "
+                + "vacuous (no edit on either side, never evaluated or counted): " + vacuous + "; "
                 + UNPAIRED_ACCEPTS.size() + " accepted by Aiken alone, " + UNPAIRED_DIFFER.size() + " other verdict differences";
     }
 
@@ -1138,6 +1337,9 @@ final class AikenLeg {
         if (baseStructural == null && aiken != built) {
             baseStructural = org.julclang.state.testkit.RawTranslation.checkBase(julcContext, builtContext, renamingBuilt);
         }
+        var spentOnly = new java.util.HashMap<String, EvalResult>();   // F59: input and tag to the spent-only twin's Aiken result
+        var carried = new java.util.LinkedHashMap<String, EvalResult>();   // F59: the ruling-B rows' Aiken results
+        var carriedWhat = new java.util.HashMap<String, String>();
         for (int i = 0; i < variants.size(); i++) {
             RawContexts.Variant v = variants.get(i);
             PlutusData jc, ac;
@@ -1163,9 +1365,17 @@ final class AikenLeg {
                 }
                 verdict = org.julclang.state.testkit.RawTranslation.classify(julcContext, baseStructural, jc, ac, renaming, julcPolicy, v.edit());
                 if (verdict.kind() == org.julclang.state.testkit.RawTranslation.Kind.PAIRED && aiken != built) {
-                    verdict = org.julclang.state.testkit.RawTranslation.classify(julcContext, baseStructural, jc, v.edit().apply(builtContext, renameBuilt),
+                    var vb = org.julclang.state.testkit.RawTranslation.classify(julcContext, baseStructural, jc, v.edit().apply(builtContext, renameBuilt),
                             renamingBuilt, julcPolicy, v.edit());
+                    // The built leg's pair must be what the Aiken leg's is (a vacuous or unpaired built pair beside a paired one is no
+                    // translation). In a mutation run the built leg is the unmutated script, whose hash sorts elsewhere than the
+                    // mutant's: there such an edit is only no vector (skipped as the order-dependent and vacuous edits are), never a
+                    // broken run; an unmutated run with two builds still fails closed on it.
+                    verdict = vb.kind() == org.julclang.state.testkit.RawTranslation.Kind.PAIRED || vb.kind() == org.julclang.state.testkit.RawTranslation.Kind.UNTRANSLATED
+                            || mutant != null ? vb
+                            : new org.julclang.state.testkit.RawTranslation.Verdict(org.julclang.state.testkit.RawTranslation.Kind.UNTRANSLATED, "the built context's pair is " + vb.kind() + " beside a paired one: " + vb.why());
                 }
+                if (mutant == null) RAW_CLASSIFIED.incrementAndGet();
                 if (verdict.kind() == org.julclang.state.testkit.RawTranslation.Kind.UNTRANSLATED) throw new IllegalArgumentException(verdict.why());
             } catch (IllegalArgumentException leak) {
                 var skip = new org.julclang.state.testkit.Untranslated.Skip(contract, testName(), arm + " raw [" + v.list() + ": " + v.name() + "]",
@@ -1186,9 +1396,19 @@ final class AikenLeg {
                     ft[verdict.kind() == org.julclang.state.testkit.RawTranslation.Kind.PAIRED ? 0 : 1]++;
                 }
             }
+            if (verdict.kind() == org.julclang.state.testkit.RawTranslation.Kind.VACUOUS) {
+                // #253 ADR r34 F54: neither edit changes its own base: no edit (never evaluated, never coverage).
+                if (mutant == null) {
+                    int[] vn = VACUOUS.computeIfAbsent(contract + "\t" + unpairedFamily(v), k -> new int[1]);
+                    synchronized (vn) {
+                        vn[0]++;
+                    }
+                }
+                continue;
+            }
             if (verdict.kind() == org.julclang.state.testkit.RawTranslation.Kind.ORDER_DEPENDENT) {
-                if (mutant == null) unpaired(contract, arm, v, julc, jc, aiken.program(), ac);
-                continue;   // never a rule-8 pair, never a mutant's vector
+                if (mutant == null) unpaired(contract, arm, v, julc, julcContext, jc, aiken.program(), ac, renaming);
+                continue;   // never a rule-8 pair, never a mutant's vector (nor coverage: RAW_COVERAGE counts pairs only)
             }
             RawKey bk = new RawKey(arm, i, v.list() + ": " + v.name(), contextKey);
             if (mutant != null) {
@@ -1262,6 +1482,9 @@ final class AikenLeg {
             var innerFamily = INNER.matcher(v.name());
             if (mutant == null && innerFamily.matches()) {
                 boolean only = innerFamily.group(2) != null;
+                var tagM = java.util.regex.Pattern.compile("constructor (\\d+)").matcher(v.name());
+                tagM.find();
+                if (only) spentOnly.put(innerFamily.group(1) + "\t" + tagM.group(1), a);
                 int[] so = SPENT_ONLY.computeIfAbsent(arm + "\t" + (only ? "spent only" : "spent and continuing") + "\t"
                         + (j.isSuccess() ? "JuLC accepts" : "JuLC refuses") + ", " + (a.isSuccess() ? "Aiken accepts" : "Aiken refuses"), k -> new int[1]);
                 synchronized (so) {
@@ -1292,6 +1515,13 @@ final class AikenLeg {
                 if (c == null) rawProblem(what + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + a.traces() + ")"
                         + inputRole(v, julcContext, julcPolicy, armFacts) + why);
                 else RAW_REFUSE_MORE.add(what + " (" + c + ")");
+                if (c != null && mutant == null && inner.matches() && inner.group(2) == null
+                        && String.valueOf(c).contains("carried into the continuing output")) {
+                    var tagM = java.util.regex.Pattern.compile("constructor (\\d+)").matcher(v.name());
+                    tagM.find();
+                    carried.put(inner.group(1) + "\t" + tagM.group(1), a);
+                    carriedWhat.put(inner.group(1) + "\t" + tagM.group(1), what);
+                }
             } else if (!a.isSuccess()) {
                 // I8 on ill-typed data (#245 C86): where both refuse, the refusals name the same check (in both builds: the
                 // keys are kept, D7), or the difference is one D12 lists.
@@ -1307,6 +1537,34 @@ final class AikenLeg {
                 }
             }
         }
+        // #253 ADR r34 F59: each ruling-B row (the retag carried into the continuing output, class 2) has its spent-only twin
+        // on the same base, and the Aiken validator refuses the twin at the same point: the same failure, error and traces.
+        carried.forEach((k, a) -> {
+            String what = carriedWhat.get(k);
+            EvalResult t = spentOnly.get(k);
+            if (t == null) {
+                rawProblem(what + ": ruling B without its spent-only twin (F59)");
+            } else if (t.isSuccess()) {
+                rawProblem(what + ": ruling B, and the Aiken validator ACCEPTS the spent-only twin (F59; JuLC's verdict aside)");
+            } else if (t.getClass() != a.getClass() || !t.traces().equals(a.traces())
+                    || (t instanceof EvalResult.Failure tf && a instanceof EvalResult.Failure af && !java.util.Objects.equals(tf.error(), af.error()))) {
+                rawProblem(what + ": ruling B, and the Aiken validator refuses the spent-only twin at another point (F59): " + failure(t)
+                        + " against " + failure(a));
+            } else {
+                int[] tw = TWINS.computeIfAbsent(contract, x -> new int[2]);
+                synchronized (tw) {
+                    tw[0]++;
+                    if (t.budgetConsumed().equals(a.budgetConsumed())) tw[1]++;
+                }
+            }
+        });
+    }
+
+    /** #253 ADR r34 F59: per contract, the ruling-B rows whose twin the Aiken validator refuses alike, and of those with equal budgets. */
+    static final Map<String, int[]> TWINS = new java.util.concurrent.ConcurrentSkipListMap<>();
+
+    private static String failure(EvalResult r) {
+        return r.getClass().getSimpleName() + (r instanceof EvalResult.Failure f ? " \"" + f.error() + "\"" : "") + " " + r.traces();
     }
 
     /**
@@ -2101,12 +2359,17 @@ final class AikenLeg {
                 M3_BUDGETS.merge(arm, new long[]{ju.cpuSteps(), au.cpuSteps(), ju.memoryUnits(), au.memoryUnits()}, AikenLeg::eachMax);
                 // #253, ADR-0026 D10 rule 8 over M3: each arm's first context both accept (a context the ledger could hold),
                 // edited by RawContexts; both validators evaluate every edit, translated as the leg translates (forOther).
-                if (RAW && ordered && ledgerQuantities(julcContext) && RAW_DONE.add(arm)) {
+                if (RAW && ordered && ledgerQuantities(julcContext)) baseCandidate(arm, julcContext);   // F56
+                // F56 (the coordinator's ruling): every distinct jointly accepted context of the arm is a base (RawBases).
+                if (RAW && ordered && ledgerQuantities(julcContext) && RAW_BASES.take(arm, julcContext)) {
+                    RAW_DONE.add(arm);
                     Authorizations auth = authorizations(contract);
+                    long t0 = System.nanoTime();
                     raw(contract, arm, aiken, aiken, harness.program(), julcContext, julcPolicy, null, spec, javaParams,
                             p -> forOther(julcContext, julcPolicy, p, paramsData, auth),
                             rawArm(contract, paramsData, julcContext, harness.outputVerifierHash()),
                             rawInventory(contract, harness.program(), julcContext), true);
+                    RAW_NANOS.merge(arm, new long[]{System.nanoTime() - t0}, (x, y) -> new long[]{x[0] + y[0]});
                     M3_RAW_CONTRACTS.add(contract);
                 }
             }
@@ -2865,6 +3128,7 @@ final class AikenLeg {
                         String arm = arm(contract, key, julcContext);
                         Program jp = f.harness.program();
                         var spec = f.spec;
+                        // RawBases.MUTATION_BASES_PER_ARM: a mutation run keeps one base per arm (F56, the coordinator's ruling).
                         if (mutant.rawDone().add(arm)) mutant.rawPending().add(() -> raw(contract, arm, aiken, built, jp, julcContext, julcPolicy, mutant, spec, params, refs, rawArm(f, contract, params, julcContext),
                                 org.julclang.state.testkit.RawI8.Inventory.NONE));   // a mutation run classifies nothing (its base does)
                     }
@@ -2883,8 +3147,17 @@ final class AikenLeg {
                     // observed as GENERATED): two programs with the same purpose and constructor each reach rule 8, and their
                     // baselines (RawKey, by arm) never mix.
                     String arm = arm(rawIdentity(contract, program), key, julcContext);
-                    if (RAW_DONE.add(arm)) raw(contract, arm, aiken, built, f.harness.program(), julcContext, julcPolicy, null, f.spec, params, refs,
-                            rawArm(f, contract, params, julcContext), rawInventory(f, contract, julcContext));
+                    // F56 (the coordinator's ruling): every distinct jointly accepted context of an arm is a base (RawBases), in the
+                    // M1/M2 leg; the five-way target's generated programs keep their first (each plan's own record, its own gate).
+                    boolean generated = GENERATED.equals(contract);
+                    if (!generated) baseCandidate(arm, julcContext);
+                    if (generated ? RAW_DONE.add(arm) : RAW_BASES.take(arm, julcContext)) {
+                        RAW_DONE.add(arm);
+                        long t0 = System.nanoTime();
+                        raw(contract, arm, aiken, built, f.harness.program(), julcContext, julcPolicy, null, f.spec, params, refs,
+                                rawArm(f, contract, params, julcContext), rawInventory(f, contract, julcContext));
+                        if (!generated) RAW_NANOS.merge(arm, new long[]{System.nanoTime() - t0}, (x, y) -> new long[]{x[0] + y[0]});
+                    }
                 }
                 int[] t = TALLY.computeIfAbsent(contract, k -> new int[4]);
                 synchronized (t) {

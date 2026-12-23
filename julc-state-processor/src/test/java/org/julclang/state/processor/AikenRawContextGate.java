@@ -206,7 +206,7 @@ final class AikenRawContextGate {
             boolean own = scriptInfo.tag() == 4 && scriptInfo.fields().get(0).equals(voter);
             return own ? "D12 class 4: this voter's action ids, decoded at entry" : null;
         }
-        var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag \\d+|inner constructor \\d+|field replaced by .*)$")
+        var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag \\d+|inner constructor \\d+(?: \\(the spent input only\\))?|field replaced by .*)$")
                 .matcher(v.name());
         if (!m.matches()) return null;
         if (m.group(1).equals("reference inputs")) return "D12 class 1/2: a read state decoded at entry";

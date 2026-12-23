@@ -108,6 +108,7 @@ class AikenLegM3RawGateTest {
         synchronized (AikenLeg.UNPAIRED) {
             try {
                 AikenLeg.UNPAIRED.clear();
+                AikenLeg.UNPAIRED_EDITS.clear();   // another test of this JVM may have left edits by base
                 AikenLeg.UNPAIRED_ACCEPTS.clear();
                 AikenLeg.UNPAIRED_DIFFER.clear();
                 assertEquals(List.of(), AikenLeg.unpairedProblems("test-leg"));
@@ -119,11 +120,31 @@ class AikenLegM3RawGateTest {
                 AikenLeg.UNPAIRED_DIFFER.add("C MINT #1 [...]: the Aiken validator refuses its own edit");
                 assertEquals(1, AikenLeg.unpairedProblems("test-leg").size());
                 AikenLeg.UNPAIRED_DIFFER.clear();
-                // Counts against the pins: an unpinned family, and a pinned one evaluated fewer times, fail.
-                AikenLeg.UNPAIRED.put("C\tmint: value: policy <policy> repeated", new int[]{1});
-                assertEquals(List.of("unpaired test-leg C | mint: value: policy <policy> repeated: 1 evaluated, null pinned"),
-                        AikenLeg.unpairedProblems("test-leg"));
+                // #253 ADR r34 F58: the set against the pins, edit by edit (contract, arm, family, places): an unpinned edit
+                // fails, and one edit leaving while another enters fails twice, though the count is the same.
+                String x = "C\tMINT #1\tmint: value: policy <policy> repeated\t/f0/f4/{581c<own>#1}+";
+                String y = "C\tMINT #1\tmint: value: policy <policy> key replaced by an integer\t/f0/f4/{01#0}+, /f0/f4/{581c<own>#0}-";
+                AikenLeg.UNPAIRED.put(x, new int[]{1});
+                assertEquals(List.of("unpaired test-leg " + x.replace("\t", " | ") + ": 1 evaluated, null pinned"), AikenLeg.unpairedProblems("test-leg"));
+                assertEquals(List.of(), AikenLeg.unpairedProblems("test-leg", new AikenLeg.Pins(java.util.Map.of(x, 1), null, 0)));
+                assertEquals(List.of("unpaired test-leg " + x.replace("\t", " | ") + ": 1 evaluated, 2 pinned"),
+                        AikenLeg.unpairedProblems("test-leg", new AikenLeg.Pins(java.util.Map.of(x, 2), null, 0)));
+                AikenLeg.UNPAIRED.clear();
+                AikenLeg.UNPAIRED.put(y, new int[]{1});
+                assertEquals(2, AikenLeg.unpairedProblems("test-leg", new AikenLeg.Pins(java.util.Map.of(x, 1), null, 0)).size(), "one edit left, another entered");
+                // F56 (every base): the same identity on another base changes the digest, though the table is the same.
+                AikenLeg.UNPAIRED.clear();
+                AikenLeg.UNPAIRED.put(x, new int[]{1});
+                AikenLeg.UNPAIRED_EDITS.put("base 00\t" + x, new int[]{1});
+                var onA = AikenLeg.unpairedDigest();
+                assertEquals(List.of(), AikenLeg.unpairedProblems("test-leg", new AikenLeg.Pins(java.util.Map.of(x, 1), onA.getKey(), 1)));
+                AikenLeg.UNPAIRED_EDITS.clear();
+                AikenLeg.UNPAIRED_EDITS.put("base 01\t" + x, new int[]{1});
+                var moved = AikenLeg.unpairedProblems("test-leg", new AikenLeg.Pins(java.util.Map.of(x, 1), onA.getKey(), 1));
+                assertEquals(1, moved.size(), "the same identity on another base");
+                assertTrue(moved.get(0).contains("the edits by base differ"), moved.get(0));
             } finally {
+                AikenLeg.UNPAIRED_EDITS.clear();
                 AikenLeg.UNPAIRED.clear();
                 AikenLeg.UNPAIRED_ACCEPTS.clear();
                 AikenLeg.UNPAIRED_DIFFER.clear();

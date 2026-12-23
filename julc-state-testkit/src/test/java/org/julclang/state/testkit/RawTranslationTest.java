@@ -294,4 +294,129 @@ class RawTranslationTest {
         var verdict = RawTranslation.classify(j, null, misIndexed.apply(j, k -> k), misIndexed.apply(a, RawContexts.renaming(JULC, AIKEN)), r, JULC, misIndexed);
         assertEquals(RawTranslation.Kind.UNTRANSLATED, verdict.kind(), verdict.why());
     }
+
+    // ---- #253 ADR r34 F54: a pair is two edits, each changing its own base at places that are each other's.
+
+    private static PlutusData.Pair entry(byte[] k, long q) {
+        return new PlutusData.Pair(new PlutusData.BytesData(k), new IntData(BigInteger.valueOf(q)));
+    }
+
+    private static MapData reversed(MapData m) {
+        var es = new ArrayList<>(m.entries());
+        java.util.Collections.reverse(es);
+        return new MapData(es);
+    }
+
+    @Test
+    void f54_aOneSidedNoOp_isNeverAPair_andTwoNoOps_areNoEdit() {
+        PlutusData j = burnPlusOtherMint(), a = RawTranslation.translated(j, JULC, AIKEN);
+        var r = RawTranslation.learn(j, a, JULC, AIKEN);
+        String base = RawTranslation.checkBase(j, a, r);
+        assertNull(base);
+        // Fable's case: the JuLC edit swaps the policies ({OTHER, JULC}); the other build's "edit" leaves its base ({OTHER, AIKEN}).
+        var oneSided = RawTranslation.classify(j, base, withMint(j, reversed(mintOf(j))), a, r, JULC, null);
+        assertEquals(RawTranslation.Kind.UNTRANSLATED, oneSided.kind(), oneSided.why());
+        assertTrue(oneSided.why().startsWith("vacuous on one side"), oneSided.why());
+        // The other way round: the JuLC edit changes nothing, the other build's swaps.
+        var otherSide = RawTranslation.classify(j, base, j, withMint(a, reversed(mintOf(a))), r, JULC, null);
+        assertEquals(RawTranslation.Kind.UNTRANSLATED, otherSide.kind(), otherSide.why());
+        // Neither changes anything: no edit at all (never evaluated, never coverage).
+        assertEquals(RawTranslation.Kind.VACUOUS, RawTranslation.classify(j, base, j, a, r, JULC, null).kind());
+        // Both swapped: a pair (the swap moves the own entry to its order point in both builds).
+        assertEquals(RawTranslation.Kind.PAIRED, RawTranslation.classify(j, base, withMint(j, reversed(mintOf(j))), withMint(a, reversed(mintOf(a))),
+                r, JULC, null).kind());
+    }
+
+    @Test
+    void f54_aRealEdit_theTranslationErases_isNeverAPair() {
+        // A renaming that is not one to one (two byte strings to one): the JuLC edit replaces the hash by the other, which
+        // the translation maps where the hash goes, so the translation alone pairs it with the other build's no-op.
+        byte[] x = StateHarness.fill(28, 0x22);
+        var pairs = new java.util.LinkedHashMap<String, byte[]>();
+        pairs.put(HexFormat.of().formatHex(JULC), AIKEN);
+        pairs.put(HexFormat.of().formatHex(x), AIKEN);
+        var r = new RawTranslation.Renaming(pairs);
+        PlutusData jb = new ConstrData(0, List.of(new PlutusData.BytesData(JULC), new IntData(BigInteger.ONE)));
+        PlutusData ob = RawTranslation.translated(jb, r);
+        PlutusData jc = new ConstrData(0, List.of(new PlutusData.BytesData(x), new IntData(BigInteger.ONE)));
+        assertNull(RawTranslation.checkEdit(jc, ob, r), "the translation alone pairs them");
+        var v = RawTranslation.classify(jb, null, jc, ob, r, JULC, null);
+        assertEquals(RawTranslation.Kind.UNTRANSLATED, v.kind(), v.why());
+        assertTrue(v.why().startsWith("vacuous on one side"), v.why());
+    }
+
+    @Test
+    void f54_aReorderedMap_isNeverTranslatedByReSorting() {
+        // A base map out of order (descending: OTHER 0xF0… before JULC 0x19…; the other build's {AIKEN, OTHER}, placed in the
+        // same orientation); the edit sorts it. The JuLC edit is ascending, so its translation re-sorts it, and the pair
+        // compares equal; the map form is tied to the edit: a map the edit reordered is never re-sorted.
+        PlutusData jb = new ConstrData(0, List.of(new MapData(List.of(entry(OTHER, 1), entry(JULC, 2)))));
+        var r = RawTranslation.Renaming.of(JULC, AIKEN);
+        PlutusData ob = RawTranslation.translated(jb, r);
+        RawContexts.Edit sorted = (c, k) -> {
+            var es = new ArrayList<>(((MapData) ((ConstrData) c).fields().get(0)).entries());
+            es.sort((p, q) -> java.util.Arrays.compareUnsigned(((PlutusData.BytesData) p.key()).value(), ((PlutusData.BytesData) q.key()).value()));
+            return new ConstrData(0, List.of(new MapData(es)));
+        };
+        PlutusData jc = sorted.apply(jb, k -> k), oc = sorted.apply(ob, k -> k);
+        assertNull(RawTranslation.checkEdit(jc, oc, r), "the translation alone pairs them");
+        var v = RawTranslation.classify(jb, null, jc, oc, r, JULC, sorted);
+        assertEquals(RawTranslation.Kind.UNTRANSLATED, v.kind(), v.why());
+        assertTrue(v.why().contains("re-sorting"), v.why());
+    }
+
+    @Test
+    void f54_theR5Faults_areUntranslated() {
+        PlutusData j = burnPlusOtherMint(), a = RawTranslation.translated(j, JULC, AIKEN);
+        var r = RawTranslation.learn(j, a, JULC, AIKEN);
+        // Captured fronts: a family that puts an entry of the listed (JuLC) context in front, in both builds.
+        var front = mintOf(j).entries().get(0);
+        RawContexts.Edit captured = (c, k) -> {
+            var es = new ArrayList<PlutusData.Pair>();
+            es.add(front);
+            es.addAll(mintOf(c).entries());
+            return withMint(c, new MapData(es));
+        };
+        // malformedCopies (C190): a malformed copy of the listed context's entry, in both builds.
+        var copy = new PlutusData.Pair(front.key(), new MapData(List.of(new PlutusData.Pair(new PlutusData.BytesData(OLD), new PlutusData.BytesData(OLD)))));
+        RawContexts.Edit malformed = (c, k) -> {
+            var es = new ArrayList<PlutusData.Pair>();
+            es.add(copy);
+            es.addAll(mintOf(c).entries());
+            return withMint(c, new MapData(es));
+        };
+        // repeatedKeys before #262: "map #n: its first key repeated last" by depth-first index, the n of the JuLC context.
+        MapData ownBurn = (MapData) mintOf(j).entries().get(0).value();
+        var maps = new ArrayList<MapData>();
+        collect(j, maps);
+        int n = -1;
+        for (int i = 0; i < maps.size(); i++) if (maps.get(i) == ownBurn) n = i;
+        int at = n;
+        RawContexts.Edit byIndex = (c, k) -> misIndexed(c, at, ownBurn.entries().get(0));
+        for (var e : List.of(captured, malformed, byIndex)) {
+            var v = RawTranslation.classify(j, null, e.apply(j, k -> k), e.apply(a, RawContexts.renaming(JULC, AIKEN)), r, JULC, e);
+            assertEquals(RawTranslation.Kind.UNTRANSLATED, v.kind(), v.why());
+        }
+    }
+
+    @Test
+    void f54_changes_nameMapEntriesByKey_soThatTheBuildsCompare() {
+        PlutusData j = burnPlusOtherMint(), a = RawTranslation.translated(j, JULC, AIKEN);
+        var r = RawTranslation.Renaming.of(JULC, AIKEN);
+        // The own burn's quantity changed: one place, the same in both builds although the own entry moved.
+        RawContexts.Edit burn2 = (c, k) -> {
+            var es = new ArrayList<PlutusData.Pair>();
+            for (var p : mintOf(c).entries()) {
+                boolean own = p.key() instanceof PlutusData.BytesData b && (java.util.Arrays.equals(b.value(), JULC) || java.util.Arrays.equals(b.value(), AIKEN));
+                es.add(own ? new PlutusData.Pair(p.key(), new MapData(List.of(new PlutusData.Pair(new PlutusData.BytesData(OLD), new IntData(BigInteger.TWO.negate())))))
+                        : p);
+            }
+            return withMint(c, new MapData(es));
+        };
+        var cj = RawTranslation.changes(j, burn2.apply(j, k -> k), r, true);
+        var co = RawTranslation.changes(a, burn2.apply(a, k -> k), r, false);
+        assertEquals(1, cj.paths().size(), cj.paths().toString());
+        assertEquals(cj.paths(), co.paths());
+        assertEquals(RawTranslation.Kind.PAIRED, RawTranslation.classify(j, null, burn2.apply(j, k -> k), burn2.apply(a, k -> k), r, JULC, burn2).kind());
+    }
 }

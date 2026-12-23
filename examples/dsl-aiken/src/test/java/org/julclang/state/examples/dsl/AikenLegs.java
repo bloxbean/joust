@@ -220,6 +220,9 @@ public final class AikenLegs {
      */
     static final boolean RAW = !"false".equals(System.getProperty("joust.aiken.raw", "true"));
     static final java.util.Set<String> RAW_DONE = ConcurrentHashMap.newKeySet();
+    /** #253 ADR r34 F56: the bases taken (org.julclang.state.testkit.RawBases: every distinct jointly accepted context). */
+    static final org.julclang.state.testkit.RawBases.Taken RAW_BASES = new org.julclang.state.testkit.RawBases.Taken();
+    static final java.util.concurrent.atomic.AtomicLong RAW_CLASSIFIED = new java.util.concurrent.atomic.AtomicLong();
     static final Map<String, int[]> RAW_TALLY = new ConcurrentHashMap<>();
     static final List<String> RAW_PROBLEMS = java.util.Collections.synchronizedList(new ArrayList<>());
     static final List<String> RAW_REFUSE_MORE = java.util.Collections.synchronizedList(new ArrayList<>());
@@ -387,6 +390,42 @@ public final class AikenLegs {
     /** #245 r4 (fail closed): the baseline's raw edits whose edited context still names the other build's script. */
     static final List<String> RAW_UNTRANSLATED = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
 
+    /** #253 ADR r34 F54: the vacuous edits (neither changes its own base; never evaluated or counted), per contract and family. */
+    static final Map<String, int[]> RAW_VACUOUS = new java.util.concurrent.ConcurrentSkipListMap<>();
+
+    /** #253 ADR r34 F56 (a measurement): per arm, the distinct jointly accepted ledger contexts, and rule 8's time on its base (ns). */
+    static final Map<String, java.util.Set<org.julclang.state.testkit.DataKey>> BASES = new ConcurrentHashMap<>();
+    static final Map<String, Long> RAW_NANOS = new ConcurrentHashMap<>();
+
+    static String basesSummary() {
+        long n = 0, distinct = 0, max = 0, nanos = 0, every = 0;
+        var hist = new java.util.TreeMap<Long, Integer>();
+        for (var e : BASES.entrySet()) {
+            long c = e.getValue().size();
+            n++;
+            distinct += c;
+            max = Math.max(max, c);
+            hist.merge(c, 1, Integer::sum);
+            Long t = RAW_NANOS.get(e.getKey());
+            if (t != null) {
+                nanos += t;
+                every += t * c;
+            }
+        }
+        long paired = 0;
+        for (int[] t : RAW_TALLY.values()) paired += t[0];
+        int vacuous = 0;
+        for (int[] x : RAW_VACUOUS.values()) vacuous += x[0];
+        return "rule 8 bases (F56): " + distinct + " distinct jointly accepted ledger contexts of " + n + " arms (at most " + max
+                + " on an arm; arms by count " + hist + "); " + RAW_BASES.size() + " taken as bases (every one: RawBases.EVERY_BASE);"
+                + " the mutation runs keep " + org.julclang.state.testkit.RawBases.MUTATION_BASES_PER_ARM + " per arm (" + n + "); rule 8 took "
+                + nanos / 1_000_000 + " ms\n[aiken parity] RULE 8 dsl-aiken: " + RAW_BASES.size() + " bases (" + distinct + " distinct jointly"
+                + " accepted contexts, " + n + " arms; the mutation runs " + org.julclang.state.testkit.RawBases.MUTATION_BASES_PER_ARM + " per arm), "
+                + RAW_CLASSIFIED.get() + " edits: " + paired + " paired, " + vacuous + " vacuous, 0 unpaired (none here: one would be untranslated), "
+                + RAW_UNTRANSLATED.size() + " untranslated; refuse-more " + RAW_REFUSE_MORE.size() + " by class "
+                + org.julclang.state.testkit.RawBases.byClass(RAW_REFUSE_MORE);
+    }
+
     /**
      * #245 r4 (fail closed): why {@code context} is untranslated (a byte string equal to {@code other}, the other build's
      * script hash and policy, remains in it), or null. Iterative.
@@ -454,6 +493,17 @@ public final class AikenLegs {
             // it is untranslated, which breaks the run, until one arises and is ruled on.
             if (leak == null) {
                 var verdict = org.julclang.state.testkit.RawTranslation.classify(julcContext, baseStructural, jc, ac, renaming, julc.policy(), v.edit());
+                if (sink == null) RAW_CLASSIFIED.incrementAndGet();
+                if (verdict.kind() == org.julclang.state.testkit.RawTranslation.Kind.VACUOUS) {
+                    // #253 ADR r34 F54: neither edit changes its own base: no edit (never evaluated, never coverage).
+                    if (sink == null) {
+                        int[] vn = RAW_VACUOUS.computeIfAbsent(contract + "\t" + v.list() + ": " + v.name(), k -> new int[1]);
+                        synchronized (vn) {
+                            vn[0]++;
+                        }
+                    }
+                    continue;
+                }
                 if (verdict.kind() != org.julclang.state.testkit.RawTranslation.Kind.PAIRED) leak = verdict.kind() + ": " + verdict.why();
             }
             if (leak != null) {
@@ -628,10 +678,19 @@ public final class AikenLegs {
                 // negative quantity (#234 V208: a harness-only vector's burn, accepted by the policy while its spend is refused).
                 if (RAW && j.isSuccess() && (sink == null ? a.isSuccess() : mutant.contract().equals(contract)) && ledgerQuantities(julcContext)) {
                     String arm = arm(contract, key, julcContext);
-                    if (sink == null ? RAW_DONE.add(arm) : sink.rawDone().add(arm)) {
+                    if (sink == null) BASES.computeIfAbsent(arm, k -> ConcurrentHashMap.newKeySet()).add(org.julclang.state.testkit.DataKey.of(julcContext));
+                    // F56 (the coordinator's ruling): unmutated, every distinct jointly accepted context of the arm is a base;
+                    // a mutation run keeps one per arm (RawBases.MUTATION_BASES_PER_ARM).
+                    if (sink == null ? RAW_BASES.take(arm, julcContext) : sink.rawDone().add(arm)) {
+                        if (sink == null) RAW_DONE.add(arm);
                         Runnable r = () -> raw(contract, arm, run.call(), julc, julcContext, aiken.program(), aikenPolicy, aikenContext, spec, params, sink, mutant);
-                        if (sink == null) r.run();
-                        else sink.rawPending().add(r);
+                        if (sink == null) {
+                            long t0 = System.nanoTime();
+                            r.run();
+                            RAW_NANOS.merge(arm, System.nanoTime() - t0, Long::sum);
+                        } else {
+                            sink.rawPending().add(r);
+                        }
                     }
                 }
                 if (sink != null && !run.agree() && run.aiken() && !mutant.allBut().isEmpty() && mutant.contract().equals(contract)) {

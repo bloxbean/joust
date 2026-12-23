@@ -116,7 +116,7 @@ RAW_LIST = re.compile(r'\[aiken (parity|leg)\]\s+raw list ([a-z ]+): (\d+) edits
 RAW_PROBLEM = re.compile(r'\[aiken (parity|leg)\]\s+RAW PROBLEM: (.*)')
 # #234 final pass D44: the arm inventory (from the contracts' descriptions, not the run) and edits per arm kind and list.
 RAW_COVERAGE = re.compile(r'\[aiken (parity|leg)\] raw coverage: (\d+) expected arms of (\d+) contracts \(from their descriptions\),'
-                          r' (\d+) covered, (\d+) missing')
+                          r' (\d+) covered, (\d+) excluded, (\d+) missing')
 RAW_KIND = re.compile(r'\[aiken (parity|leg)\]\s+raw arm kind ([A-Z]+) list ([a-z ]+): (\d+) edits')
 RAW_KINDS = ('MINT', 'SPEND')
 # #245 r2 C97: the leg's nested redeemer lists (approvals and registry claims), each with malformed elements after the first.
@@ -181,9 +181,12 @@ def check_raw(out, who):
     if not cov:
         problems.append(f"rule 8: the coverage line is missing ([aiken {who}] raw coverage:)")
     else:
-        expected, inventory, covered, missing = (int(cov.group(i)) for i in range(2, 6))
+        expected, inventory, covered, excluded, missing = (int(cov.group(i)) for i in range(2, 7))
         if expected == 0 or inventory == 0:
             problems.append(f"rule 8: an empty arm inventory ({expected} arms of {inventory} contracts)")
+        # #253 r5 (C197): only the M3 leg may pin an arm without an edit (RAW_EXCLUDED, gated there); these runs have none.
+        if excluded:
+            problems.append(f"rule 8: {excluded} arms excluded from coverage (no exclusion is allowed here)")
         if missing or covered != expected:
             problems.append(f"rule 8: {covered} of {expected} expected arms covered ({missing} missing)")
         if arms != expected:

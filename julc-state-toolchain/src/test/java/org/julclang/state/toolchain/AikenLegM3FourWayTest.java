@@ -197,11 +197,15 @@ class AikenLegM3FourWayTest {
                     all[2], AikenLeg.M3_RAW_CONTRACTS, AikenLeg.M3));
             // #253 r5: the order-dependent edits, on their own line, never rule-8 pairs (one way, pinned per contract and family).
             System.out.println("[aiken leg m3] " + AikenLeg.unpairedSummary());
-            AikenLeg.UNPAIRED.forEach((k, n) -> System.out.println("[aiken leg m3]   UNPAIRED " + k.replace("\t", " | ") + ": " + n[0]));
+            AikenLeg.unpairedPinLines(AikenLeg.unpairedLeg("m3")).forEach(x -> System.out.println("[aiken leg m3]   UNPAIRED PIN\t" + x));
+            AikenLeg.VACUOUS.forEach((k, n) -> System.out.println("[aiken leg m3]   VACUOUS " + k.replace("\t", " | ") + ": " + n[0]));
+            AikenLeg.TWINS.forEach((k, n) -> System.out.println("[aiken leg m3]   RULING B TWIN " + k + ": " + n[0] + " refused alike (" + n[1] + " with equal budgets)"));
+            System.out.println("[aiken leg m3] " + AikenLeg.basesSummary(a -> true));
+            System.out.println("[aiken leg m3] " + AikenLeg.legSummary("m3"));
             AikenLeg.SPENT_ONLY.forEach((k, n) -> System.out.println("[aiken leg m3]   INNER CONSTRUCTOR " + k.replace("\t", " | ") + ": " + n[0]));
             AikenLeg.RETIRED.forEach((k, n) -> System.out.println("[aiken leg m3]   INNER RETIRED " + k + ": " + n[0] + " alike, " + n[1] + " retagged more"));
             AikenLeg.VALUE_FAMILIES.forEach((k, n) -> System.out.println("[aiken leg m3]   VALUE FAMILY " + k.replace("\t", " | ") + ": " + n[0] + " paired, " + n[1] + " order-dependent"));
-            gate.addAll(AikenLeg.unpairedProblems("m3"));
+            gate.addAll(AikenLeg.unpairedProblems(AikenLeg.unpairedLeg("m3")));
             gate.forEach(x -> System.out.println("[aiken leg m3]   RULE 8 GATE: " + x));
             assertEquals(List.of(), gate, "rule 8 over M3");
         }

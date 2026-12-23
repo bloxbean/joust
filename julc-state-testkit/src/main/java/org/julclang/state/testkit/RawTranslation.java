@@ -229,7 +229,13 @@ public final class RawTranslation {
 
     /**
      * {@code m} (renamed: {@code es}) with the entries of its one renamed key moved to that key's order point, or null where
-     * there is none. The entries under the renamed key {@code f} stand together at a place {@code p} of the others ({@code L}),
+     * there is none. <b>Orientation</b> (#253 ADR r34 F54), in this code's terms: with {@code L} the byte-string keys of the
+     * other entries in the order they stand and {@code p} the place of the renamed run among them, the run is
+     * <i>ascending</i> at {@code p} when every key of {@code L} before {@code p} compares below {@code f} and every one
+     * after compares above it ({@link Arrays#compareUnsigned}, {@link #sides} with {@code ascending}), and
+     * <i>descending</i> when every one before compares above and every one after below. Exactly one must hold (none, or
+     * both, as with no other byte-string key: null); the run then moves to the one place {@code p'} where {@code t} has
+     * the same orientation (none or several: null). The entries under the renamed key {@code f} stand together at a place {@code p} of the others ({@code L}),
      * with every byte-string key of {@code L} before {@code p} on one side of {@code f} and every one after on the other (the
      * orientation: ascending or descending); the renamed {@code t} has a place {@code p'} in {@code L} of the same
      * orientation. The translation is {@code L} with those entries, renamed, at {@code p'}. Entries under keys of another
@@ -345,8 +351,11 @@ public final class RawTranslation {
         return null;
     }
 
-    /** What a raw edit's pair is: a translation (paired), order-dependent (unpaired), or untranslated (a failure). */
-    public enum Kind { PAIRED, ORDER_DEPENDENT, UNTRANSLATED }
+    /**
+     * What a raw edit's pair is: a translation (paired), order-dependent (unpaired), vacuous (neither edit changes its own
+     * base: no edit, never evaluated or counted), or untranslated (a failure).
+     */
+    public enum Kind { PAIRED, ORDER_DEPENDENT, VACUOUS, UNTRANSLATED }
 
     /** A pair's {@link Kind}, and why it is no translation (null when paired). */
     public record Verdict(Kind kind, String why) {}
@@ -363,6 +372,31 @@ public final class RawTranslation {
     public static Verdict classify(PlutusData julcBase, String base, PlutusData jc, PlutusData oc, Renaming r, byte[] from,
                                    RawContexts.Edit edit) {
         if (base != null) return new Verdict(Kind.UNTRANSLATED, base);
+        // #253 ADR r34 F54 (non-vacuity): each build's edit changes its own base, at places that are each other's
+        // (changes: map entries named by their renamed key and occurrence, a map's order, a node's kind or size). A pair
+        // where one edit changes nothing, or the two change other places, is no pair, however the translation compares
+        // them (a translation that is not one to one would otherwise pair a real edit with a no-op).
+        PlutusData ob;
+        try {
+            ob = translated(julcBase, r);
+        } catch (IllegalArgumentException e) {
+            return new Verdict(Kind.UNTRANSLATED, e.getMessage() + " (the base contexts)");
+        }
+        Changes cj = changes(julcBase, jc, r, true), co = changes(ob, oc, r, false);
+        if (cj.paths().isEmpty() && co.paths().isEmpty()) return new Verdict(Kind.VACUOUS, "neither edit changes its own base");
+        if (cj.paths().isEmpty() || co.paths().isEmpty()) {
+            return new Verdict(Kind.UNTRANSLATED, "vacuous on one side: the " + (cj.paths().isEmpty() ? "JuLC" : "other build's")
+                    + " edit changes nothing of its base, the other's changes " + brief(cj.paths().isEmpty() ? co.paths() : cj.paths()));
+        }
+        if (!cj.paths().equals(co.paths())) {
+            return new Verdict(Kind.UNTRANSLATED, "the edits change other places of their bases: JuLC " + brief(cj.paths()) + ", the other build "
+                    + brief(co.paths()));
+        }
+        // F54 (the map form tied to the edit): a map the JuLC edit reordered (the base map's entries in another order) is
+        // never translated by re-sorting, which would put them back in order (orderKept, replaced: the order is kept).
+        if (cj.reorderedResorted() != null) {
+            return new Verdict(Kind.UNTRANSLATED, "a reordered map translated by re-sorting, at " + cj.reorderedResorted());
+        }
         String why = checkEdit(jc, oc, r);
         if (why == null) return new Verdict(Kind.PAIRED, null);
         int[] permuted = {0};
@@ -448,22 +482,22 @@ public final class RawTranslation {
     /** Where {@code a} and {@code b} first differ (a path of field, item and entry indices), with both nodes in brief. */
     public static String difference(PlutusData a0, PlutusData b0, String path0) {
         // Stack-safe: the first difference in pre-order (fields, items, then each entry's key and value), as the recursion found it.
-        var work = new java.util.ArrayDeque<Object[]>();
-        work.push(new Object[]{a0, b0, path0});
+        var work = new java.util.ArrayDeque<Frame>();
+        work.push(new Frame(a0, b0, null, null));
         while (!work.isEmpty()) {
-            Object[] p = work.pop();
-            PlutusData a = (PlutusData) p[0], b = (PlutusData) p[1];
-            String path = (String) p[2];
+            Frame p = work.pop();
+            PlutusData a = p.a(), b = p.b();
             if (a instanceof ConstrData x && b instanceof ConstrData y && x.constructorTag().equals(y.constructorTag()) && x.fields().size() == y.fields().size()) {
-                for (int i = x.fields().size() - 1; i >= 0; i--) work.push(new Object[]{x.fields().get(i), y.fields().get(i), path + "/f" + i});
+                for (int i = x.fields().size() - 1; i >= 0; i--) work.push(new Frame(x.fields().get(i), y.fields().get(i), p, "/f" + i));
             } else if (a instanceof ListData x && b instanceof ListData y && x.items().size() == y.items().size()) {
-                for (int i = x.items().size() - 1; i >= 0; i--) work.push(new Object[]{x.items().get(i), y.items().get(i), path + "/i" + i});
+                for (int i = x.items().size() - 1; i >= 0; i--) work.push(new Frame(x.items().get(i), y.items().get(i), p, "/i" + i));
             } else if (a instanceof MapData x && b instanceof MapData y && x.entries().size() == y.entries().size()) {
                 for (int i = x.entries().size() - 1; i >= 0; i--) {
-                    work.push(new Object[]{x.entries().get(i).value(), y.entries().get(i).value(), path + "/v" + i});
-                    work.push(new Object[]{x.entries().get(i).key(), y.entries().get(i).key(), path + "/k" + i});
+                    work.push(new Frame(x.entries().get(i).value(), y.entries().get(i).value(), p, "/v" + i));
+                    work.push(new Frame(x.entries().get(i).key(), y.entries().get(i).key(), p, "/k" + i));
                 }
             } else if (!same(a, b)) {
+                String path = path0 + p.path();
                 return (path.isEmpty() ? "/" : path) + ": " + brief(a) + " against " + brief(b);
             }
         }
@@ -495,5 +529,103 @@ public final class RawTranslation {
             }
         }
         return false;
+    }
+
+    /**
+     * #253 ADR r34 F54: where {@code edit} differs from {@code base}: field ({@code /f}), item ({@code /i}) and entry steps,
+     * an entry named by its key (renamed by {@code r} when {@code renameKeys}, so that the two builds' paths compare) and
+     * its occurrence among entries with that key ({@code /{key#n}}), with {@code /node} where a node's kind, tag or size
+     * differs, {@code +}/{@code -} where an entry is only in the edit or only in the base, and {@code /order} where the
+     * entries both hold stand in another order. {@code reorderedResorted}: the first such map that {@link #translatedMap}
+     * would translate by re-sorting (JuLC's side only).
+     */
+    public record Changes(java.util.SortedSet<String> paths, String reorderedResorted) {}
+
+    /** A pair of nodes on a walk, with its parent and the step to it: the path is written out on demand. */
+    private record Frame(PlutusData a, PlutusData b, Frame parent, String step) {
+        String path() {
+            var steps = new ArrayList<String>();
+            for (Frame f = this; f != null && f.step() != null; f = f.parent()) steps.add(f.step());
+            var sb = new StringBuilder();
+            for (int i = steps.size() - 1; i >= 0; i--) sb.append(steps.get(i));
+            return sb.toString();
+        }
+    }
+
+    public static Changes changes(PlutusData base, PlutusData edit, Renaming r, boolean renameKeys) {
+        var out = new java.util.TreeSet<String>();
+        String resorted = null;
+        // Paths by parent pointers, written out only where a change is recorded (a 100,000-level datum: linear, not quadratic).
+        var work = new java.util.ArrayDeque<Frame>();
+        work.push(new Frame(base, edit, null, null));
+        while (!work.isEmpty()) {
+            Frame p = work.pop();
+            PlutusData a = p.a(), b = p.b();
+            if (a instanceof ConstrData x && b instanceof ConstrData y) {
+                if (!x.constructorTag().equals(y.constructorTag()) || x.fields().size() != y.fields().size()) out.add(p.path() + "/node");
+                else for (int i = 0; i < x.fields().size(); i++) work.push(new Frame(x.fields().get(i), y.fields().get(i), p, "/f" + i));
+            } else if (a instanceof ListData x && b instanceof ListData y) {
+                if (x.items().size() != y.items().size()) out.add(p.path() + "/node");
+                else for (int i = 0; i < x.items().size(); i++) work.push(new Frame(x.items().get(i), y.items().get(i), p, "/i" + i));
+            } else if (a instanceof MapData x && b instanceof MapData y) {
+                List<String> ka = entryNames(x, r, renameKeys), kb = entryNames(y, r, renameKeys);
+                var inA = new java.util.HashMap<String, Integer>();
+                for (int i = 0; i < ka.size(); i++) inA.put(ka.get(i), i);
+                var inB = new java.util.HashMap<String, Integer>();
+                for (int i = 0; i < kb.size(); i++) inB.put(kb.get(i), i);
+                var commonA = new ArrayList<String>();
+                for (String k : ka) {
+                    if (!inB.containsKey(k)) out.add(p.path() + "/{" + k + "}-");
+                    else commonA.add(k);
+                }
+                var commonB = new ArrayList<String>();
+                for (String k : kb) {
+                    if (!inA.containsKey(k)) out.add(p.path() + "/{" + k + "}+");
+                    else commonB.add(k);
+                }
+                if (!commonA.equals(commonB)) {
+                    out.add(p.path() + "/order");
+                    if (renameKeys && resorted == null && form(y, r) == Form.RESORTED) resorted = p.path().isEmpty() ? "/" : p.path();
+                }
+                for (String k : commonA) {
+                    work.push(new Frame(x.entries().get(inA.get(k)).value(), y.entries().get(inB.get(k)).value(), p, "/{" + k + "}"));
+                }
+            } else if (a.getClass() != b.getClass() || !same(a, b)) {
+                out.add(p.path() + "/node");
+            }
+        }
+        return new Changes(out, resorted);
+    }
+
+    /** A map's entries named by key (renamed by {@code r} when {@code rename}) and occurrence: {@code <key hex>#n}. */
+    private static List<String> entryNames(MapData m, Renaming r, boolean rename) {
+        var seen = new java.util.HashMap<String, Integer>();
+        var out = new ArrayList<String>(m.entries().size());
+        for (var e : m.entries()) {
+            PlutusData k = e.key();
+            String label;
+            if (deeperThan(k, 64)) {
+                label = "(deep key " + Integer.toHexString(DataKey.of(rename ? translated(k, r, true) : k).hashCode()) + ")";
+            } else {
+                label = HexFormat.of().formatHex(PlutusDataCborEncoder.encode(rename ? translated(k, r, true) : k));
+            }
+            int n = seen.merge(label, 1, Integer::sum) - 1;
+            out.add(label + "#" + n);
+        }
+        return out;
+    }
+
+    /** How {@link #translatedMap} translates a map (by its keys alone). */
+    enum Form { NONE, KEPT, RESORTED, PLACED }
+
+    static Form form(MapData m, Renaming r) {
+        if (!renamesAKey(m, r)) return Form.NONE;
+        if (orderKept(m, r)) return Form.KEPT;
+        return bytesKeysAscending(m) ? Form.RESORTED : Form.PLACED;
+    }
+
+    private static String brief(java.util.SortedSet<String> paths) {
+        String all = String.join(", ", paths);
+        return paths.size() + " place(s) [" + (all.length() > 400 ? all.substring(0, 400) + "…" : all) + "]";
     }
 }

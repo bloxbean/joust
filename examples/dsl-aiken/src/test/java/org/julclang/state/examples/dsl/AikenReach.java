@@ -145,9 +145,24 @@ final class AikenReach {
         return out;
     }
 
-    /** Whether {@code body} binds a local named {@code name} ({@code let name} or {@code expect name}, optionally typed). */
+    /**
+     * Whether {@code body} binds a local named {@code name}: {@code let name} or {@code expect name} (optionally typed), or a
+     * parameter of a function the body declares ({@code fn f(name: T)}, {@code fn f(label name: T)}, {@code fn(name)}), or
+     * of the definition itself (a module definition's text starts at its parameter list), as the M2 transitions take
+     * {@code funds: Funds}.
+     */
     static boolean bindsLocal(String body, String name) {
-        return Pattern.compile("(?<![\\w.])(?:let|expect)\\s+" + Pattern.quote(name) + "\\s*[:=]").matcher(body).find();
+        if (Pattern.compile("(?<![\\w.])(?:let|expect)\\s+" + Pattern.quote(name) + "\\s*[:=]").matcher(body).find()) return true;
+        // A module's definition text starts at its parameter list (START ends after the name): that list, or a nested fn's.
+        Matcher header = Pattern.compile("(?:\\A\\s*|(?<![\\w.])fn\\s*\\w*\\s*)\\(([^)]*)\\)").matcher(body);
+        while (header.find()) {
+            for (String p : header.group(1).split(",")) {
+                String binder = p.split(":", 2)[0].strip();
+                String[] words = binder.split("\\s+");
+                if (words.length >= 1 && words.length <= 2 && words[words.length - 1].equals(name)) return true;
+            }
+        }
+        return false;
     }
 
     /** The definitions the roots reach (each root a whole text, read with its own imports), as {@code module.fn}. */

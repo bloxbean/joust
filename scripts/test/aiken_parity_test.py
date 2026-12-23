@@ -32,7 +32,7 @@ def raw(who):
     return (f'[aiken {who}] raw: 1100 edited contexts over 40 arms of 7 contracts; 0 accepted by the Aiken validator alone; 2 refused by it'
             ' alone in a D12 refuse-more class; 0 problems\n'
             + ''.join(f'[aiken {who}]   raw list {l}: 100 edits, 99 equal, 0 accepted by Aiken alone, 1 refused by Aiken alone\n' for l in LISTS)
-            + f'[aiken {who}] raw coverage: 40 expected arms of 7 contracts (from their descriptions), 40 covered, 0 missing\n'
+            + f'[aiken {who}] raw coverage: 40 expected arms of 7 contracts (from their descriptions), 40 covered, 0 excluded, 0 missing\n'
             + ''.join(f'[aiken {who}]   raw arm kind {k} list {l}: 50 edits\n' for k in ('MINT', 'SPEND') for l in LISTS)
             + (NESTED if who == 'leg' else ''))
 
@@ -217,9 +217,11 @@ class ParityTest(unittest.TestCase):
                      + ''.join(f'[aiken parity]   raw list {l}: 1 edits, 1 equal, 0 accepted by Aiken alone, 0 refused by Aiken alone\n' for l in LISTS))
         problems, _ = check.check_raw(synthetic, 'parity')
         self.assertTrue(any('coverage line is missing' in p for p in problems), problems)
-        line = '[aiken parity] raw coverage: 40 expected arms of 7 contracts (from their descriptions), 40 covered, 0 missing\n'
+        line = '[aiken parity] raw coverage: 40 expected arms of 7 contracts (from their descriptions), 40 covered, 0 excluded, 0 missing\n'
         # A missing arm, edited arms or contracts that are not the inventory's, an empty inventory.
-        for bad, why in [(line.replace('40 covered, 0 missing', '39 covered, 1 missing'), 'expected arms covered'),
+        for bad, why in [(line.replace('40 covered, 0 excluded, 0 missing', '39 covered, 0 excluded, 1 missing'), 'expected arms covered'),
+                         (line.replace('40 covered, 0 excluded', '39 covered, 1 excluded'), 'excluded from coverage'),
+                         (line.replace(', 0 excluded', ''), 'coverage line is missing'),
                          (line.replace('40 expected arms', '41 expected arms'), 'edited arms'),
                          (line.replace('of 7 contracts', 'of 8 contracts'), 'contracts'),
                          (line.replace('40 expected arms of 7 contracts', '0 expected arms of 0 contracts'), 'empty arm inventory')]:
