@@ -111,9 +111,12 @@ class AikenLegRawI8Test {
     static final PlutusData READ_REF = PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(32, 0x01)), PlutusData.integer(1));
     static final PlutusData GOV_CRED = PlutusData.constr(1, PlutusData.bytes(GOV)), REG_CRED = PlutusData.constr(1, PlutusData.bytes(REG));
 
-    /** The arm of {@link #context()}: a spend under constructor 0 reading the reference input as read 1. */
+    /**
+     * The arm of {@link #context()}: a spend under constructor 0 reading the reference input as read 1, an instance-kind
+     * arm (#253 r7 C-kind: RawArm.of takes the kind from the description's call; a hand-built arm states it).
+     */
     static RawArm reader() {
-        return new RawArm("spend0", List.of(READ_REF), List.of(), null, false, false, false, null, -1);
+        return new RawArm("spend0", List.of(READ_REF), List.of(), null, false, false, false, null, -1).withSpent("own state", -1);
     }
 
     /** An arm of {@link #spend}: constructor 2, governed by GOV, its registry REG (sends, makes deposits, or receives). */
@@ -277,7 +280,12 @@ class AikenLegRawI8Test {
         assertEquals("2", AikenLeg.refuseMoreClass(at.apply(context()), context(), reader()).klass());
         byte[] object = StateHarness.fill(29, 0x4F);
         var holding = context(own.apply(object, BigInteger.ONE), false);
-        assertEquals("2", AikenLeg.refuseMoreClass(at.apply(holding), holding, reader()).klass());
+        assertEquals("2", AikenLeg.refuseMoreClass(at.apply(holding), holding, reader().withSpent("Holding", -1)).klass());
+        // #253 r7 C-kind: the token kind must be the arm's own: an object token on an instance-kind arm, the instance on a
+        // Holding arm, either on an arm with no spent kind: no position.
+        assertNull(AikenLeg.refuseMoreClass(at.apply(holding), holding, reader()), "a Holding token on an instance-kind arm");
+        assertNull(AikenLeg.refuseMoreClass(at.apply(context()), context(), reader().withSpent("Holding", -1)), "the instance on a Holding arm");
+        assertNull(AikenLeg.refuseMoreClass(at.apply(context()), context(), reader().withSpent(null, -1)), "no spent kind");
         // Negatives: lovelace only; the instance token with quantity 2; names of length 28, 29 (an intent's 0x49) and 32 (quantity 2).
         var cases = new java.util.LinkedHashMap<String, Value>();
         cases.put("lovelace only", ada);
@@ -556,7 +564,9 @@ class AikenLegRawI8Test {
         assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, m3arm(true, false, false)), "a creation's inputs");
         // Review F49: an own 0x49 intent of another instance is no position.
         assertNull(AikenLeg.refuseMoreClass(edit(ctx, foreign), ctx, m3arm(false, true, false)), "an intent of another instance");
-        assertEquals("D12 class 2: the own state's typed decode", AikenLeg.refuseMoreClass(edit(ctx, self), ctx, m3arm(false, true, false)).description());
+        // #253 r7 C-kind (the coordinator's ruling): the batch arm is an intents call, no spent kind: the spent instance's
+        // datum is no own state's position on it (before: "the own state's typed decode").
+        assertNull(AikenLeg.refuseMoreClass(edit(ctx, self), ctx, m3arm(false, true, false)), "the batch arm has no spent kind");
         // An owned call's intent input (objectCall's input 2, an intent whose field 0 is no instance): never.
         PlutusData call = objectCall(DEST);
         assertNull(AikenLeg.refuseMoreClass(edit(call, "inputs 2: resolved datum field replaced by its fields under constructor 1"), call,
@@ -1020,19 +1030,23 @@ class AikenLegRawI8Test {
         byte[] object = new byte[29];
         object[0] = 0x4F;
         PlutusData next = PlutusData.constr(0, PlutusData.bytes(ID), PlutusData.integer(8));
-        RawArm arm = new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, -1);
+        RawArm arm = new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, -1).withSpent("own state", -1);
         // The spent input is input 1 (a wallet's input 0 holds an equal datum). The family leaves it (#253 r5: the spent datum
         // and the continuing output's only); an edit retagging it too (the retired every-equal family's) is no position.
         for (byte[] name : List.of(object, ID)) {
             PlutusData ctx = ownSpend(name, BigInteger.ONE, next);
             String kind = name.length == 32 ? "own state" : "Holding";
-            assertNotNull(AikenLeg.refuseMoreClass(extra(ctx, "inputs 1: resolved datum inner constructor 1"), ctx, arm), kind);
-            assertNull(AikenLeg.refuseMoreClass(everyEqual(1, 1), ctx, arm), kind + ": an equal datum elsewhere retagged too");
+            assertNotNull(AikenLeg.refuseMoreClass(extra(ctx, "inputs 1: resolved datum inner constructor 1"), ctx, arm.withSpent(kind, -1)), kind);
+            assertNull(AikenLeg.refuseMoreClass(everyEqual(1, 1), ctx, arm.withSpent(kind, -1)), kind + ": an equal datum elsewhere retagged too");
+            // #253 r7 C-kind: on an arm of the other kind, no position.
+            assertNull(AikenLeg.refuseMoreClass(extra(ctx, "inputs 1: resolved datum inner constructor 1"), ctx,
+                    arm.withSpent(name.length == 32 ? "Holding" : "own state", -1)), kind + " on an arm of the other kind");
         }
         // Without the equal datum elsewhere: the spent input's datum and the script info's datum only.
         for (byte[] name : List.of(object, ID)) {
             PlutusData ctx = withoutWalletDatum(ownSpend(name, BigInteger.ONE, next));
-            var c = AikenLeg.refuseMoreClass(extra(ctx, "inputs 1: resolved datum inner constructor 1"), ctx, arm);
+            var c = AikenLeg.refuseMoreClass(extra(ctx, "inputs 1: resolved datum inner constructor 1"), ctx,
+                    arm.withSpent(name.length == 32 ? "own state" : "Holding", -1));
             assertNotNull(c, name.length + " bytes");
             assertEquals("2", c.klass());
             assertTrue(c.description().contains(name.length == 32 ? "own state" : "Holding"), c.description());
@@ -1090,7 +1104,7 @@ class AikenLegRawI8Test {
     @Test
     void rulingA_theInstanceBesideTheContractsFungibleTokens_isTheOwnState_noOtherReservedKind() {
         PlutusData next = PlutusData.constr(0, PlutusData.bytes(ID), PlutusData.integer(8));
-        RawArm arm = new RawArm("spend1", List.of(), List.of(), null, false, false, false, null, -1);
+        RawArm arm = new RawArm("spend1", List.of(), List.of(), null, false, false, false, null, -1).withSpent("own state", -1);
         String name = "inputs 1: resolved datum inner constructor 1";
         Value lovelace = Value.lovelace(BigInteger.valueOf(2_000_000));
         // Positive: the instance plus a fungible token (4 bytes, quantity 10), on a contract with a fungible kind.
@@ -1127,14 +1141,14 @@ class AikenLegRawI8Test {
         Value v = Value.lovelace(BigInteger.valueOf(2_000_000)).merge(own(ID, 1));
         PlutusData carried = ownSpendHolding(v, spentDatum);   // the continuing output's datum is the spent one
         String name = "inputs 1: resolved datum inner constructor 1";
-        RawArm continuing = new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, 0);
+        RawArm continuing = new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, 0).withSpent("own state", -1);
         var c = AikenLeg.refuseMoreClass(extra(carried, name), carried, continuing);
         assertNotNull(c, "the continuing output (index 0) retagged alike");
         assertEquals("2", c.klass());
         assertTrue(c.description().contains("carried into the continuing output"), c.description());
         // The arm resolves no continuing output, or another index: no position.
-        assertNull(AikenLeg.refuseMoreClass(extra(carried, name), carried, new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, -1)));
-        assertNull(AikenLeg.refuseMoreClass(extra(carried, name), carried, new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, 1)));
+        assertNull(AikenLeg.refuseMoreClass(extra(carried, name), carried, new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, -1).withSpent("own state", -1)));
+        assertNull(AikenLeg.refuseMoreClass(extra(carried, name), carried, new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, 1).withSpent("own state", -1)));
         // The equal datum inside the continuing output's datum (another path): the family leaves it (the spent datum only,
         // no carry); an edit retagging it there is no position.
         PlutusData nested = ownSpendHolding(v, PlutusData.constr(0, spentDatum));
@@ -1164,5 +1178,37 @@ class AikenLegRawI8Test {
     static RawContexts.Variant everyEqual(int at, int tag) {
         return new RawContexts.Variant("inputs", "inputs " + at + ": resolved datum inner constructor " + tag,
                 (c, k) -> org.julclang.state.testkit.RawContextsExtra.everyEqualRetagged(c, at, tag));
+    }
+
+    // #253 r7 C-kind (the legs' half): the own state's class-2 position, through AikenLeg's refuse-more position and its
+    // ill-typed vectors' position, only where the spent input's token kind is the arm's own kind (RawKindCases).
+    static final java.nio.file.Path KIND_DIR = java.nio.file.Path.of("../julc-state-testkit/src/test/resources/raw-kind");
+
+    @Test
+    void cKind_theLegsOwnStatePosition_onlyWhereTheTokenKindIsTheArmsOwn() {
+        var d = org.julclang.state.testkit.RawKindCases.descriptions(KIND_DIR);
+        var refuseMore = org.julclang.state.testkit.RawKindCases.mismatches(d, (c, x) -> {
+            var arm = org.julclang.state.testkit.RawArm.of(x, null, c.context(), null);
+            var p = AikenLeg.refuseMoreClass(c.variant(), c.context(), arm, org.julclang.state.testkit.LedgerShape.Mintable.of(x));
+            return p == null ? null : p.description();
+        });
+        var illTyped = org.julclang.state.testkit.RawKindCases.mismatches(d, (c, x) -> {
+            var arm = org.julclang.state.testkit.RawArm.of(x, null, c.context(), null);
+            var p = AikenLeg.illTypedPosition("spent datum " + c.variant().name(), c.context(), c.variant().edit().apply(c.context(), k -> k),
+                    arm, org.julclang.state.testkit.LedgerShape.Mintable.of(x));
+            return p == null ? null : p.description();
+        });
+        assertTrue(refuseMore.isEmpty() && illTyped.isEmpty(), "refuse-more:\n" + String.join("\n", refuseMore) + "\nill-typed:\n" + String.join("\n", illTyped));
+    }
+
+    /** The descriptions RawKindCases is judged on are the JuLC build's (examples:dsl), not stale copies. */
+    @Test
+    void cKind_theCopiedDescriptions_areTheBuildsOwn() throws Exception {
+        var m = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (String c : java.util.List.of("Bank", "Counter2", "Coins", "Guild", "Keys")) {
+            var built = java.nio.file.Path.of("../examples/dsl/build/classes/java/main/META-INF/joust/org.julclang.state.examples.dsl." + c + ".json");
+            assertEquals(m.readTree(built.toFile()), m.readTree(KIND_DIR.resolve(c + ".json").toFile()),
+                    c + ": julc-state-testkit/src/test/resources/raw-kind/" + c + ".json is stale; copy it from " + built);
+        }
     }
 }

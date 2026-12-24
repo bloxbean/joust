@@ -74,7 +74,7 @@ public final class RawPositions {
         // instance). Any other input under the out-ref is no position.
         var in = (PlutusData.ConstrData) ins.get(at);
         if (DataKey.of(in.fields().get(0)).equals(DataKey.of(purpose.fields().get(0)))) {
-            if (at != spent || RawArm.ownStateAt(context, at, kinds) == null) return null;
+            if (at != spent || RawArm.ownStateAt(context, at, kinds, arm) == null) return null;
             return new RawI8.Position("2", "D12 class 2: the own state's typed decode", arm.word(), null, 0);
         }
         // #245 r4 (M3): a move's destination (policies.into): the input at the own address holding the own instance token the

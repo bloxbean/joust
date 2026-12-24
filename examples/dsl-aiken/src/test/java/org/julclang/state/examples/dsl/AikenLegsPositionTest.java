@@ -59,7 +59,8 @@ class AikenLegsPositionTest {
                 .orElseThrow(() -> new AssertionError("no " + list + " edit ending " + nameEnd));
     }
 
-    static final RawArm READER = new RawArm("spend0", List.of(READ_REF), List.of(), null, false, false, false, null, -1);
+    // #253 r7 C-kind: an instance-kind arm (RawArm.of takes the kind from the description's call; a hand-built arm states it).
+    static final RawArm READER = new RawArm("spend0", List.of(READ_REF), List.of(), null, false, false, false, null, -1).withSpent("own state", -1);
 
     @Test
     void onlyAnEditInsideTheInlinePayload_atTheInputsIdentity() {
@@ -209,5 +210,18 @@ class AikenLegsPositionTest {
             assertEquals(java.util.Set.of("ledger", "off-ledger"), java.util.Set.copyOf(taken), (offFirst ? "off-ledger first" : "ledger first") + ": both taken");
             assertTrue(done.contains(arm), "the ledger base keeps the arm's own slot");
         }
+    }
+
+    // #253 r7 C-kind (the M1/M2 legs' half): AikenLegs' refuse-more position (the payload-field family; it gives the inner
+    // family none) is the own state's only where the spent input's token kind is the arm's own kind (RawKindCases).
+    @Test
+    void cKind_theOwnStatesPosition_onlyWhereTheTokenKindIsTheArmsOwn() {
+        var d = org.julclang.state.testkit.RawKindCases.descriptions(java.nio.file.Path.of("../../julc-state-testkit/src/test/resources/raw-kind"));
+        var bad = org.julclang.state.testkit.RawKindCases.mismatches(d, (c, x) -> {
+            var arm = RawArm.of(x, null, c.context(), null);
+            var p = AikenLegs.refuseMoreClass(c.variant(), c.context(), arm, org.julclang.state.testkit.LedgerShape.Mintable.of(x));
+            return p == null ? null : p.description();
+        }, org.julclang.state.testkit.RawKindCases.FIELD);
+        org.junit.jupiter.api.Assertions.assertTrue(bad.isEmpty(), String.join("\n", bad));
     }
 }

@@ -135,8 +135,14 @@ final class AikenRawContextGate {
      * {@code RawI8.exception} with the arm's inventory and the complete trace lists.
      */
     static String crossed(RawContexts.Variant v, PlutusData ctx, Program julc, PlutusData params, String klass, List<String> aikenTraces, List<String> julcTraces) {
+        var p = crossedPosition(v, ctx, description(julc), params, klass);
+        return p == null ? null : org.julclang.state.testkit.RawI8.exception(p, inventory(julc, ctx), aikenTraces, julcTraces);
+    }
+
+    /** The position {@link #crossed} admits a both-refuse difference at, on the arm {@code d} names (null: none). */
+    static org.julclang.state.testkit.RawI8.Position crossedPosition(RawContexts.Variant v, PlutusData ctx, com.fasterxml.jackson.databind.JsonNode d,
+                                                                     PlutusData params, String klass) {
         if (klass == null) klass = "D12 class 2: an input's datum";   // only an input position below can take it
-        var d = description(julc);
         if (d == null) return null;
         org.julclang.state.testkit.RawArm arm;
         try {
@@ -145,15 +151,12 @@ final class AikenRawContextGate {
             return null;
         }
         if (arm == null || arm.word() == null) return null;
-        org.julclang.state.testkit.RawI8.Position p;
         if (klass.startsWith("D12 class 4") && !v.name().startsWith("inputs")) {
-            p = new org.julclang.state.testkit.RawI8.Position("4", klass, arm.word(), null, 0);
-        } else {
-            // #253 r7 (the coordinator's ruling (A)): an input's or reference input's position is the legs' one decision
-            // (RawPositions: C231's payload and identity checks; the inner constructor by RawInner), never a coarser one.
-            p = org.julclang.state.testkit.RawPositions.datum(v, ctx, arm, kinds(d));
+            return new org.julclang.state.testkit.RawI8.Position("4", klass, arm.word(), null, 0);
         }
-        return org.julclang.state.testkit.RawI8.exception(p, inventory(julc, ctx), aikenTraces, julcTraces);
+        // #253 r7 (the coordinator's ruling (A)): an input's or reference input's position is the legs' one decision
+        // (RawPositions: C231's payload and identity checks; the inner constructor by RawInner), never a coarser one.
+        return org.julclang.state.testkit.RawPositions.datum(v, ctx, arm, kinds(d));
     }
 
     /**
@@ -360,7 +363,11 @@ final class AikenRawContextGate {
     static String refuseMoreClass(RawContexts.Variant v, PlutusData context, Program julc, PlutusData params) {
         String purpose = purposePosition(v, context);
         if (purpose != null) return purpose;
-        var d = description(julc);
+        return datumPosition(v, context, description(julc), params);
+    }
+
+    /** The datum position of {@link #refuseMoreClass(RawContexts.Variant, PlutusData, Program, PlutusData)} on the arm {@code d} names. */
+    static String datumPosition(RawContexts.Variant v, PlutusData context, com.fasterxml.jackson.databind.JsonNode d, PlutusData params) {
         if (d == null) return null;
         try {
             var arm = org.julclang.state.testkit.RawArm.of(d, params, context, null);

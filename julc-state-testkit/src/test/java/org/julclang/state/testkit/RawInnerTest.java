@@ -56,7 +56,7 @@ class RawInnerTest {
     }
 
     static RawArm arm(int continuing) {
-        return new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, continuing);
+        return new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, continuing).withSpent("own state", -1);
     }
 
     static RawContexts.Variant inner(PlutusData ctx, String name) {

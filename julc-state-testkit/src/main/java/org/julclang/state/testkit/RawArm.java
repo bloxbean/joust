@@ -40,13 +40,34 @@ import java.util.List;
  *   Aiken's {@code objects.shared_state} select it (#253 r5 C196): the first holding exactly one token of the instance
  *   (a shared owned call: the spent object's {@code Holding} field 0; a creation: the redeemer's {@code instance}) under
  *   the own policy, at the state address ({@code x-joust.stakeSelf}: staked to the own script, else no stake credential);
- *   -1 with none.</li>
+ *   -1 with none;</li>
+ *   <li>{@code spentKind}, {@code holdingTag} (#253 r7 C-kind): the state the arm's call spends ({@link #spentKind}): "own
+ *   state" (the instance), "Holding" (an owned object; {@code holdingTag} its type's {@code Holding_<Type>} constructor
+ *   where the contract has several, else -1), or null (no own state's position at the spent input).</li>
  * </ul>
  * {@link #NONE}: an arm with no read, governor or registry (nothing classifies on it).
  */
 public record RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
                      boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
-                     boolean creation, boolean batch, int instanceField, PlutusData migrated, int migratedAt, int sharedAt) {
+                     boolean creation, boolean batch, int instanceField, PlutusData migrated, int migratedAt, int sharedAt,
+                     String spentKind, int holdingTag) {
+
+    /**
+     * #253 r7 C-kind: an arm with no spent kind ({@code spentKind} null: no own state's position at its spent input). The
+     * description-built arm ({@link #of}) has the kind its call's {@code kind} names, {@link #withSpent} sets one.
+     */
+    public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
+                  boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
+                  boolean creation, boolean batch, int instanceField, PlutusData migrated, int migratedAt, int sharedAt) {
+        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, shared, into, creation, batch,
+                instanceField, migrated, migratedAt, sharedAt, null, -1);
+    }
+
+    /** This arm with the spent kind {@code kind} ("own state", "Holding" or null) and the Holding's tag ({@code -1}: any, one owned type). */
+    public RawArm withSpent(String kind, int tag) {
+        return new RawArm(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, shared, into,
+                creation, batch, instanceField, migrated, migratedAt, sharedAt, kind, tag);
+    }
 
     public static final RawArm NONE = new RawArm(null, List.of(), List.of(), null, false, false, false, null, -1, false, false, false, false, -1, null);
 
@@ -195,9 +216,54 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         }
         int migratedAt = migratedAt(description, x, call, params, ins, sc.fields().get(1));
         PlutusData migrated = migratedAt < 0 ? null : ((ConstrData) ins.get(migratedAt)).fields().get(0);
+        String[] spent = purpose == 1 ? spentKind(x, pw, index) : null;
         return new RawArm(word, reads, governors, ov, ret.path("sends").asBoolean(), ret.path("deposits").asBoolean(),
                 pol.path("receives").asBoolean(), ownRef, continuing, shared, pol.path("into").asBoolean(),
-                creation, false, creation ? instanceField : -1, migrated, migratedAt, sharedAt);
+                creation, false, creation ? instanceField : -1, migrated, migratedAt, sharedAt,
+                spent == null ? null : spent[0], spent == null ? -1 : Integer.parseInt(spent[1]));
+    }
+
+    /**
+     * #253 r7 C-kind (the coordinator's ruling): the kind of the state a spend arm's call spends, by the description's calls
+     * under the redeemer's purpose and constructor index ({@code x-joust.actions[].redeemer}, never the name), as
+     * DescriptionWriter.action writes them: {@code action} and {@code destroy} the instance ("own state"),
+     * {@code ownedAction} and {@code ownedDestroy} an owned object ("Holding"), with its type's tag where the contract's
+     * Holding is sealed over several types ({@code x-joust.owned[].multi}: {@code Holding_<Type>}'s constructor), else
+     * {@code -1}. Any other kind (keyed calls, moves, admits, intents), a constructor no call or calls of different kinds
+     * resolve to, or a Holding whose type the description does not resolve: null (no own state's position).
+     */
+    static String[] spentKind(JsonNode x, String pw, BigInteger index) {
+        if (x == null || index == null) return null;
+        java.util.Set<String> kinds = new java.util.HashSet<>(), types = new java.util.HashSet<>();
+        int calls = 0;
+        for (String group : List.of("creations", "actions", "views")) {
+            for (JsonNode a : x.path(group)) {
+                JsonNode rd = a.path("redeemer");
+                if (!rd.path("purpose").asText().equals(pw) || !rd.path("index").asText().equals(index.toString())) continue;
+                calls++;
+                String k = switch (a.path("kind").asText()) {
+                    case "action", "destroy" -> "own state";
+                    case "ownedAction", "ownedDestroy" -> "Holding";
+                    default -> "none";
+                };
+                kinds.add(k);
+                if (k.equals("Holding")) types.add(a.path("owned").asText());
+            }
+        }
+        if (calls == 0 || kinds.size() != 1 || kinds.contains("none")) return null;
+        String kind = kinds.iterator().next();
+        if (kind.equals("own state")) return new String[]{kind, "-1"};
+        if (types.size() != 1) return null;
+        String type = types.iterator().next();
+        JsonNode match = null;
+        int owned = 0;
+        for (JsonNode t : x.path("owned")) {
+            owned++;
+            if (t.path("type").asText().equals(type)) match = t;
+        }
+        if (match == null || !match.path("tag").canConvertToInt()) return null;
+        if (match.path("multi").asBoolean()) return new String[]{kind, String.valueOf(match.path("tag").asInt())};
+        return owned == 1 ? new String[]{kind, "-1"} : null;
     }
 
     /**
@@ -345,12 +411,25 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
      * spent input as resolved ({@link #spentAt}), its output at a script, holding the own state's token by its own script's
      * policy ({@link #ownTokenKind}); the kind, or null.
      */
-    public static String ownStateAt(PlutusData context, int at, LedgerShape.Mintable kinds) {
+    public static String ownStateAt(PlutusData context, int at, LedgerShape.Mintable kinds, RawArm arm) {
         if (at < 0 || at != spentAt(context)) return null;
         var info = (ConstrData) ((ConstrData) context).fields().get(0);
         var in = (ConstrData) ((ListData) info.fields().get(0)).items().get(at);
         if (!(in.fields().get(1) instanceof ConstrData o) || o.fields().size() != 4) return null;
-        return ownTokenKind(o, scriptHash(o), kinds);
+        return ownKind(o, kinds, arm);
+    }
+
+    /**
+     * #253 r7 C-kind: {@code o}'s own-state kind ({@link #ownTokenKind}) where it is {@code arm}'s spent kind
+     * ({@link #spentKind}), and for a Holding of several types, its inline datum under the arm's type's tag; else null.
+     */
+    public static String ownKind(ConstrData o, LedgerShape.Mintable kinds, RawArm arm) {
+        if (arm == null || arm.spentKind() == null) return null;
+        String kind = ownTokenKind(o, scriptHash(o), kinds);
+        if (kind == null || !kind.equals(arm.spentKind())) return null;
+        if (kind.equals("Holding") && arm.holdingTag() >= 0
+                && !(inline(o) instanceof ConstrData d && d.constructorTag().equals(BigInteger.valueOf(arm.holdingTag())))) return null;
+        return kind;
     }
 
     /**

@@ -31,7 +31,7 @@ public final class RawInner {
                                                                        int at, LedgerShape.Mintable kinds) {
         if (whyNot(v, context, arm, at, kinds) != null) return null;
         var o = spentOutput(context, at);
-        String kind = RawArm.ownTokenKind(o, RawArm.scriptHash(o), kinds);
+        String kind = RawArm.ownKind(o, kinds, arm);
         PlutusData edited = v.edit().apply(context, k -> k);
         boolean carried = !RawTranslation.same(edited, retagged(context, at, -1, inlineDatum(spentOutput(edited, at))));
         return new RawI8.Position("2", "D12 class 2: the inner constructor of the " + kind + " (the spent input"
@@ -103,6 +103,9 @@ public final class RawInner {
         if (RawArm.ownTokenKind(o, own, kinds) == null) {
             return "the spent input holds not exactly one own instance or object token (quantity 1) beside only the contract's fungible tokens";
         }
+        // #253 r7 C-kind: the token kind the arm's own call spends (an instance-kind arm the instance's, a Holding arm an
+        // object's under its type's tag); a keyed or unresolved arm: none.
+        if (RawArm.ownKind(o, kinds, arm) == null) return "the spent input's token kind is not the arm's own (" + arm.spentKind() + ")";
         PlutusData d = inlineDatum(o);
         if (!(d instanceof PlutusData.ConstrData dc)) return "the spent input has no inline constructor datum";
         if (!(purpose.fields().size() == 2 && purpose.fields().get(1) instanceof PlutusData.ConstrData sd && sd.constructorTag().equals(BigInteger.ZERO)

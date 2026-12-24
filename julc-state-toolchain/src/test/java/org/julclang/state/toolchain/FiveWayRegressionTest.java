@@ -326,8 +326,9 @@ class FiveWayRegressionTest {
         return new org.julclang.vm.EvalResult.Failure("error", org.julclang.vm.ExBudget.ZERO, List.of(traces));
     }
 
+    // #253 r7 C-kind: an instance-kind arm (RawArm.of takes the kind from the description's call; a hand-built arm states it).
     static final org.julclang.state.testkit.RawArm SPEND0 = new org.julclang.state.testkit.RawArm("spend0", List.of(), List.of(), null, false, false,
-            false, null, -1);
+            false, null, -1).withSpent("own state", -1);
     static final org.julclang.state.testkit.RawI8.Inventory ALL = new org.julclang.state.testkit.RawI8.Inventory(java.util.Set.of("Go: x"));
 
     /** Judges one vector into a gate list of its own (the five-way gate's role, AikenLeg.MISMATCHES): its problem, or null. */

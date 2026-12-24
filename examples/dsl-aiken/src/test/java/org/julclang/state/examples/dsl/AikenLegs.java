@@ -427,7 +427,7 @@ public final class AikenLegs {
             return new org.julclang.state.testkit.RawI8.Position("1/2", "D12 class 1/2: a read state decoded at entry", arm.word(),
                     "#read:" + arm.word() + "." + n, n);
         }
-        return org.julclang.state.testkit.RawArm.ownStateAt(context, at, kinds) != null
+        return org.julclang.state.testkit.RawArm.ownStateAt(context, at, kinds, arm) != null
                 ? new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: the own state's typed decode", arm.word(), null, 0) : null;
     }
 

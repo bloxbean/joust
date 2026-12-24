@@ -653,15 +653,6 @@ final class AikenLeg {
         return org.julclang.state.testkit.RawInner.whyNot(v, context, at);
     }
 
-    /** #253 r6 C215: {@link org.julclang.state.testkit.RawArm#ownTokenKind} (shared by both legs and both datum families). */
-    static String ownTokenKind(PlutusData.ConstrData o, byte[] own, org.julclang.state.testkit.LedgerShape.Mintable kinds) {
-        return org.julclang.state.testkit.RawArm.ownTokenKind(o, own, kinds);
-    }
-
-    static String ownTokenKind(PlutusData.ConstrData o, byte[] own) {
-        return ownTokenKind(o, own, org.julclang.state.testkit.LedgerShape.Mintable.NONE);
-    }
-
     /** What {@code contract}'s policy mints, by its description ({@link #kinds(com.fasterxml.jackson.databind.JsonNode)}). */
     static org.julclang.state.testkit.LedgerShape.Mintable kinds(String contract) {
         return KINDS.computeIfAbsent(contract, c -> {
@@ -3435,7 +3426,7 @@ final class AikenLeg {
                                                                       org.julclang.state.testkit.RawArm arm, org.julclang.state.testkit.LedgerShape.Mintable kinds) {
         if (arm == null || arm.word() == null || !label.startsWith("spent datum")) return null;
         int at = org.julclang.state.testkit.RawArm.spentAt(base);
-        if (at < 0 || org.julclang.state.testkit.RawArm.ownStateAt(base, at, kinds) == null
+        if (at < 0 || org.julclang.state.testkit.RawArm.ownStateAt(base, at, kinds, arm) == null
                 || !org.julclang.state.testkit.RawArm.onlyInlinePayload(base, vector, 0, at)) return null;
         return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: the own state's typed decode", arm.word(), null, 0);
     }
