@@ -24,7 +24,7 @@ import java.util.function.Function;
 /**
  * #253 r7 C-kind (the coordinator's condition on the own state's position): the cases both legs and the processor gate
  * are tested on, over real descriptions (Bank: one owned type; Guild: two, {@code Holding_<Type>} by tag; Keys: keyed
- * types; Counter2: no fungible kind; Coins: a fungible kind). Each is a spend of input 0, holding the own policy's
+ * types; Pool: batched intents; Counter2: no fungible kind; Coins: a fungible kind). Each is a spend of input 0, holding the own policy's
  * tokens {@code held} and the inline datum {@code datum}, under the redeemer constructor {@code index}, with the two
  * datum-edit families at that input: a field of the payload replaced ({@code RawContexts}) and the payload's inner
  * constructor ({@link RawInner#INNER}). {@code position}: whether the own state's class-2 position is expected there.
@@ -103,6 +103,14 @@ public final class RawKindCases {
         add(out, "N5 an instance-only input on a keyedAction arm", "Keys", spend(2, instance, STATE), false);
         add(out, "N5' an instance-only input on a keyedRetire arm", "Keys", spend(5, instance, STATE), false);
         add(out, "N5'' a Holding token on a keyedRemove arm", "Keys", spend(4, held, holding(0)), false);
+        // Pool (batched intents): 3 Batch (x-joust.intents.batch, the instance), 4 InBatch and 5 CancelIntent (an intent's).
+        byte[] intent = StateHarness.fill(29, 0x33);
+        intent[0] = 0x49;
+        add(out, "P5 the instance on the batch arm", "Pool", spend(3, instance, STATE), true);
+        add(out, "N7a a Holding token on the batch arm", "Pool", spend(3, held, holding(0)), false);
+        add(out, "N7b an intent token on the batch arm", "Pool", spend(3, lovelace().merge(token(intent, 1)), STATE), false);
+        add(out, "N7c the instance on the InBatch arm", "Pool", spend(4, instance, STATE), false);
+        add(out, "N7d the instance on the CancelIntent arm", "Pool", spend(5, instance, STATE), false);
         // A redeemer constructor no call resolves to: no kind.
         add(out, "N6 an instance-only input under an unresolved redeemer", "Bank", spend(9, instance, STATE), false);
         return out;

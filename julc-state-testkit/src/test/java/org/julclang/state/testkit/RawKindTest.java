@@ -41,6 +41,20 @@ class RawKindTest {
         assertEquals(1, arm.apply("Guild", 8).holdingTag(), "scrap: Holding_Item");
         for (int keyed : new int[] {1, 2, 4, 5, 6}) assertNull(arm.apply("Keys", keyed).spentKind(), "Keys " + keyed + ": a keyed call");
         assertNull(arm.apply("Bank", 9).spentKind(), "no call under the constructor");
+        assertEquals("own state", arm.apply("Pool", 3).spentKind(), "the batch arm (x-joust.intents.batch, Batch)");
+        assertTrue(arm.apply("Pool", 3).batch());
+        assertNull(arm.apply("Pool", 4).spentKind(), "InBatch");
+        assertNull(arm.apply("Pool", 5).spentKind(), "CancelIntent");
+        // The batch's index with a call under it, or under another constructor name: no kind.
+        var mb = new com.fasterxml.jackson.databind.ObjectMapper();
+        var withCall = mb.readTree("""
+                {"x-joust": {"intents": {"batch": {"constructor": "Batch", "index": 0}}, "actions": [
+                  {"name": "a", "kind": "action", "redeemer": {"purpose": "spend", "index": 0}}]}}""");
+        var renamed = mb.readTree("""
+                {"x-joust": {"intents": {"batch": {"constructor": "Run", "index": 0}}, "actions": []}}""");
+        var ctx0 = RawKindCases.spend(0, org.julclang.ledger.Value.lovelace(java.math.BigInteger.TWO), RawKindCases.holding(0));
+        assertNull(RawArm.of(withCall, null, ctx0, null).spentKind(), "a call under the batch's index");
+        assertNull(RawArm.of(renamed, null, ctx0, null).spentKind(), "the batch's constructor is not Batch");
         // Two calls of different kinds under one constructor; a Holding call whose type the description does not list; a
         // kind DescriptionWriter emits for no spent state's call (a move): no kind.
         var m = new com.fasterxml.jackson.databind.ObjectMapper();

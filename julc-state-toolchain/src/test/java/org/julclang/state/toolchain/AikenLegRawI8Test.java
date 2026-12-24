@@ -514,8 +514,9 @@ class AikenLegRawI8Test {
 
     static RawArm m3arm(boolean creation, boolean batch, boolean shared) {
         // A creation's redeemer names its instance at field 1 (recipe.redeemerFields [seed, instance, ctx]).
+        // #253 r7 C-kind: the batch arm spends the instance (as RawArm.of gives x-joust.intents.batch's Batch); others: no kind.
         return new RawArm(creation ? "mint2" : "spend3", List.of(), List.of(), null, false, false, false, null, -1, shared, false, creation, batch,
-                creation ? 1 : -1);
+                creation ? 1 : -1).withSpent(batch ? "own state" : null, -1);
     }
 
     /** A creation's context: minting under OWN, the instance at reference input 0, another script's token-holding output at 1. */
@@ -564,9 +565,8 @@ class AikenLegRawI8Test {
         assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, m3arm(true, false, false)), "a creation's inputs");
         // Review F49: an own 0x49 intent of another instance is no position.
         assertNull(AikenLeg.refuseMoreClass(edit(ctx, foreign), ctx, m3arm(false, true, false)), "an intent of another instance");
-        // #253 r7 C-kind (the coordinator's ruling): the batch arm is an intents call, no spent kind: the spent instance's
-        // datum is no own state's position on it (before: "the own state's typed decode").
-        assertNull(AikenLeg.refuseMoreClass(edit(ctx, self), ctx, m3arm(false, true, false)), "the batch arm has no spent kind");
+        // #253 r7 C-kind: the batch arm spends the instance ("own state"; RawArm.of: x-joust.intents.batch's Batch).
+        assertEquals("D12 class 2: the own state's typed decode", AikenLeg.refuseMoreClass(edit(ctx, self), ctx, m3arm(false, true, false)).description());
         // An owned call's intent input (objectCall's input 2, an intent whose field 0 is no instance): never.
         PlutusData call = objectCall(DEST);
         assertNull(AikenLeg.refuseMoreClass(edit(call, "inputs 2: resolved datum field replaced by its fields under constructor 1"), call,
@@ -1205,7 +1205,7 @@ class AikenLegRawI8Test {
     @Test
     void cKind_theCopiedDescriptions_areTheBuildsOwn() throws Exception {
         var m = new com.fasterxml.jackson.databind.ObjectMapper();
-        for (String c : java.util.List.of("Bank", "Counter2", "Coins", "Guild", "Keys")) {
+        for (String c : java.util.List.of("Bank", "Counter2", "Coins", "Guild", "Keys", "Pool")) {
             var built = java.nio.file.Path.of("../examples/dsl/build/classes/java/main/META-INF/joust/org.julclang.state.examples.dsl." + c + ".json");
             assertEquals(m.readTree(built.toFile()), m.readTree(KIND_DIR.resolve(c + ".json").toFile()),
                     c + ": julc-state-testkit/src/test/resources/raw-kind/" + c + ".json is stale; copy it from " + built);

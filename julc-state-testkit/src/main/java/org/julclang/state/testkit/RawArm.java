@@ -161,7 +161,10 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         if (call == null) {
             JsonNode b = x == null ? null : x.path("intents").path("batch");
             boolean batch = b != null && !b.isMissingNode() && purpose == 1 && b.path("index").asText().equals(String.valueOf(index));
-            return new RawArm(word, List.of(), List.of(), ov, false, false, false, ownRef, -1, false, false, false, batch, -1);
+            // #253 r7 C-kind: the batch arm's spent kind (the instance); any other unresolved constructor: none.
+            String[] spent = purpose == 1 ? spentKind(x, pw, index) : null;
+            return new RawArm(word, List.of(), List.of(), ov, false, false, false, ownRef, -1, false, false, false, batch, -1, null, -1, -1,
+                    spent == null ? null : spent[0], spent == null ? -1 : Integer.parseInt(spent[1]));
         }
         List<PlutusData> ins = ((ListData) info.fields().get(0)).items(), refs = ((ListData) info.fields().get(1)).items();
         // The own state: the own input's inline datum (a spend), for an authorizedBy naming a state field.
@@ -249,6 +252,15 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
                 kinds.add(k);
                 if (k.equals("Holding")) types.add(a.path("owned").asText());
             }
+        }
+        // #253 r7 C-kind (the batch arm, the coordinator's ruling): the spend constructor x-joust.intents.batch names
+        // (constructor "Batch"), with no call under its index, spends the instance: both validators' Batch arm checks the
+        // instance token and decodes the state (ValidatorGenerator's isInstanceToken(id); AikenValidatorGenerator's
+        // instance.is_instance_token(id), then `expect current: State`). A call under the same index: no kind. InBatch,
+        // CancelIntent and the intent calls: none (they resolve to no call and are not the batch's index).
+        JsonNode batch = x.path("intents").path("batch");
+        if (pw.equals("spend") && batch.isObject() && batch.path("index").asText().equals(index.toString())) {
+            return calls == 0 && batch.path("constructor").asText().equals("Batch") ? new String[]{"own state", "-1"} : null;
         }
         if (calls == 0 || kinds.size() != 1 || kinds.contains("none")) return null;
         String kind = kinds.iterator().next();
