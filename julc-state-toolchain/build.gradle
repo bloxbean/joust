@@ -165,6 +165,8 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
     // failure here too, never a skip (#234 review C13).
     def records = new File(aikenClasses.get().asFile, 'META-INF/joust/onchain')
     def required = joustAikenRequired   // the producer's own predicate (gradle/joust-aiken-required.gradle, #234 review C22)
+    // joust.aiken.required and joust.aiken (-Pjoust.aiken: the compiler AikenSpreadOrderTest uses) reach this JVM through
+    // the module's Test settings above (tasks.withType(Test)), as they reach every test task here.
     // The producer's trace level (review C6 on #242): AikenToolchainParityTest builds phase one as examples:dsl-aiken was
     // built, and checks it against the build records' traceLevel.
     systemProperty 'joust.aiken.traces', (project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false').toString()
