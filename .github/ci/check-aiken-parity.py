@@ -542,16 +542,25 @@ MILESTONE_LEGS = {
     'm4': {'leg': ('aikenLegM4Test', ('AikenLegM4FourWayTest', 'AikenToolchainM4ParityTest')),
            'native': ('aikenLegM4NativeTest', ('AikenLegM4NativeTest',))},
 }
-PROBLEM_LINE = re.compile(r'^\s*\[aiken (?:leg|native) m\d\]\s+(?:RULE 8 GATE|RAW PROBLEM|RULE 8 PROBLEM|UNPAIRED PROBLEM|MISMATCH|FAILED|BROKEN)\b.*$', re.M)
+# #262 C331: RAW UNTRANSLATED (an edit no validator evaluated), RAW COVERAGE (rule 8's arm inventory) and a raw arm
+# MISSING from the coverage report are failures too; on M4, whose leg expects no skipped context, so is an UNTRANSLATED one.
+PROBLEM_LINE = re.compile(r'^\s*\[aiken (?:leg|native) m\d\]\s+(?:RULE 8 GATE|RAW PROBLEM|RULE 8 PROBLEM|UNPAIRED PROBLEM|MISMATCH|FAILED|BROKEN'
+                          r'|RAW UNTRANSLATED|RAW COVERAGE|raw arm MISSING)\b.*$', re.M)
+M4_PROBLEM_LINE = re.compile(r'^\s*\[aiken (?:leg|native) m4\]\s+UNTRANSLATED\b.*$', re.M)
 
 
-def milestone_line(out, pattern, what, problems):
-    """The one line of `out` matching `pattern` (a summary printed once), else a problem and None."""
-    found = list(re.finditer(pattern, out, re.M))
+def milestone_line(out, prefix, pattern, what, problems):
+    """#262 C331: the one line of `out` a summary printed once: every line starting with its identifying `prefix` counts
+    (another build label, a truncated or a malformed copy too), and that one line must match `pattern` whole; else a
+    problem and None."""
+    found = [line for line in out.splitlines() if re.match(prefix, line)]
     if len(found) != 1:
         problems.append(f"{what}: {'missing' if not found else f'printed {len(found)} times'}")
         return None
-    return found[0]
+    m = re.fullmatch(pattern, found[0])
+    if m is None:
+        problems.append(f"{what}: malformed or of another build: {found[0].strip()[:300]}")
+    return m
 
 
 def check_milestone(root, m, traced):
@@ -576,7 +585,7 @@ def check_milestone(root, m, traced):
     native_out = outs.get(spec['native'][1][0], '')
     build = r'traced \(-Pjoust\.traces\)' if traced else r'default'
     tag = re.escape(f'[aiken leg {m}]')
-    ran = milestone_line(leg_out, rf'^\s*{tag} build: {build}; (\d+) four-way tests passed, (\d+) failed, (\d+) aborted, (\d+) skipped\s*$',
+    ran = milestone_line(leg_out, rf'^\s*{tag} build:', rf'\s*{tag} build: {build}; (\d+) four-way tests passed, (\d+) failed, (\d+) aborted, (\d+) skipped\s*$',
                          f"the {m} four-way summary ({'traced' if traced else 'default'} build)", problems)
     if ran:
         passed, f, aborted, sk = (int(ran.group(i)) for i in range(1, 5))
@@ -589,7 +598,7 @@ def check_milestone(root, m, traced):
     for c, n, _a, _r, mm in rows:
         if int(n) == 0 or int(mm):
             problems.append(f"{m} {c}: {n} contexts, {mm} mismatches on the Aiken leg")
-    rule8 = milestone_line(leg_out, rf'^\s*{tag} RULE 8 {m}: (\d+) bases \(.*\), (\d+) edits: (\d+) paired, (\d+) vacuous, (\d+) unpaired, (\d+) untranslated;.*$',
+    rule8 = milestone_line(leg_out, rf'^\s*{tag} RULE 8 m\d+:', rf'\s*{tag} RULE 8 {m}: (\d+) bases \(.*\), (\d+) edits: (\d+) paired, (\d+) vacuous, (\d+) unpaired, (\d+) untranslated;.*$',
                            f"the {m} rule 8 line (RULE 8 {m})", problems)
     edits = 0
     if rule8:
@@ -597,29 +606,29 @@ def check_milestone(root, m, traced):
         if bases == 0 or edits == 0 or paired == 0 or untranslated:
             problems.append(f"{m} rule 8: {bases} bases, {edits} edits, {paired} paired, {untranslated} untranslated")
     if m == 'm3':
-        totals = milestone_line(leg_out, rf'^\s*{tag} rule 8: (\d+) edited contexts of (\d+) contracts, (\d+) accepted by Aiken alone, (\d+) refused by it alone in a refuse-more class\s*$',
+        totals = milestone_line(leg_out, rf'^\s*{tag} rule 8:.*\bedited contexts\b', rf'\s*{tag} rule 8: (\d+) edited contexts of (\d+) contracts, (\d+) accepted by Aiken alone, (\d+) refused by it alone in a refuse-more class\s*$',
                                 "the m3 rule 8 totals line", problems)
         if totals and (int(totals.group(1)) == 0 or int(totals.group(3))):
             problems.append(f"m3 rule 8: {totals.group(1)} edited contexts, {totals.group(3)} accepted by Aiken alone")
     else:
-        totals = milestone_line(leg_out, rf'^\s*{tag} rule 8: (\d+) edited contexts over (\d+) arms, (\d+) of them inside MapClaims; (\d+) in a D12 refuse-more class; (\d+) problems\s*$',
+        totals = milestone_line(leg_out, rf'^\s*{tag} rule 8:.*\bedited contexts\b', rf'\s*{tag} rule 8: (\d+) edited contexts over (\d+) arms, (\d+) of them inside MapClaims; (\d+) in a D12 refuse-more class; (\d+) problems\s*$',
                                 "the m4 rule 8 totals line", problems)
         if totals and (int(totals.group(1)) == 0 or int(totals.group(3)) == 0 or int(totals.group(5))):
             problems.append(f"m4 rule 8: {totals.group(1)} edited contexts, {totals.group(3)} inside MapClaims, {totals.group(5)} problems")
     ntag = re.escape(f'[aiken native {m}]')
-    native = milestone_line(native_out, rf'^\s*{ntag} build: {build}; (\d+) tests passed on the Aiken builds, (\d+) failed, (\d+) aborted, (\d+) skipped; (\d+) tests\' evaluations paired with the JuLC run\s*$',
+    native = milestone_line(native_out, rf'^\s*{ntag} build:', rf'\s*{ntag} build: {build}; (\d+) tests passed on the Aiken builds, (\d+) failed, (\d+) aborted, (\d+) skipped; (\d+) tests\' evaluations paired with the JuLC run\s*$',
                             f"the {m} native summary ({'traced' if traced else 'default'} build)", problems)
     if native:
         passed, f, aborted, sk, paired_tests = (int(native.group(i)) for i in range(1, 6))
         if passed == 0 or f or aborted or sk or paired_tests == 0:
             problems.append(f"{m} native: {passed} passed, {f} failed, {aborted} aborted, {sk} skipped, {paired_tests} tests paired")
-    total = milestone_line(native_out, rf'^\s*{ntag} total: (\d+) evaluations paired \(.*\); mismatches (\d+)\s*$', f"the {m} native total line", problems)
+    total = milestone_line(native_out, rf'^\s*{ntag} total:', rf'\s*{ntag} total: (\d+) evaluations paired \(.*\); mismatches (\d+)\s*$', f"the {m} native total line", problems)
     evaluations = 0
     if total:
         evaluations = int(total.group(1))
         if evaluations == 0 or int(total.group(2)):
             problems.append(f"{m} native: {evaluations} evaluations paired, {total.group(2)} mismatches")
-    for line in PROBLEM_LINE.findall(leg_out + '\n' + native_out):
+    for line in PROBLEM_LINE.findall(leg_out + '\n' + native_out) + (M4_PROBLEM_LINE.findall(leg_out + '\n' + native_out) if m == 'm4' else []):
         problems.append(f"{m}: a problem line: {line.strip()[:300]}")
     return problems, (f"{m} leg ({'traced' if traced else 'default'} build): {contexts} contexts, {edits} rule 8 edits,"
                       f" {evaluations} native evaluations")

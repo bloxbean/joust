@@ -39,7 +39,7 @@ class AikenLegM4FourWayTest {
     /** The test classes that build the M4 contracts of examples/dsl, with the attack suites of those that have one. */
     static final List<Class<?>> CLASSES = List.of(JscV2M4PointsFourWayTest.class, JscV2M1aFourWayTest.class, JscV2M1cFourWayTest.class,
             JscV2M3a2FourWayTest.class, JscV2M3a3FourWayTest.class, JscV2M3MatrixTest.class, JscV2LibraryFiveWayTest.class,
-            JscV2M2cFourWayTest.class, JscV2M3a2AttackTest.class, JscV2M3a3AttackTest.class);
+            JscV2M2cFourWayTest.class, JscV2M3a2AttackTest.class, JscV2M3a3AttackTest.class, JscV2M4BurnLegTest.class);
 
     /** Whether the four-way run below ran (rule 8's results are its by-products). */
     static volatile boolean ran;
@@ -310,19 +310,26 @@ class AikenLegM4FourWayTest {
                     && l.stream().anyMatch(x -> x.endsWith(" a first input whose resolved output is Constr 87 []"))
                     && l.stream().allMatch(x -> x.matches("J[+-]A[+-] a first input .*")), arm + ": the first-input family ran (" + l + ")");
         }
-        // #262 C308: coverage against the arm inventory each M4 contract's description gives (independently of the run):
-        // every arm edited, every applicable list edited under every arm kind.
+        // #262 C308, C329: coverage against the complete arm inventory each M4 contract's description gives (independently
+        // of the run; RawCoverage.inventoryAll, as M3's leg since ADR r34: every redeemer constructor, BurnInstance on the
+        // contracts with no destroy (JscV2M4BurnLegTest) included, an arm whose redeemer is Unit resolved to its single
+        // handler): every arm edited or excluded with a reason (RAW_EXCLUDED: none), every applicable list edited under every
+        // arm kind.
         for (String c : new TreeSet<>(AikenLeg.M4)) {
             try {
-                AikenLeg.RAW_COVERAGE.inventory(c, Files.readString(AikenLeg.descriptionFile(c)));
+                AikenLeg.RAW_COVERAGE.inventoryAll(c, Files.readString(AikenLeg.descriptionFile(c)));
             } catch (java.io.IOException e) {
                 throw new java.io.UncheckedIOException(e);
             }
         }
+        RAW_EXCLUDED.forEach(AikenLeg.RAW_COVERAGE::exclude);
         AikenLeg.RAW_COVERAGE.report("[aiken leg m4]", System.out::println);
         var coverage = AikenLeg.RAW_COVERAGE.problems();
         coverage.forEach(x -> System.out.println("[aiken leg m4]   RAW COVERAGE: " + x));
         assertEquals(List.of(), coverage, "ADR-0026 D10 rule 8 over M4 (coverage per arm and arm kind, against the inventory)");
+        // #262 C329: the complete inventory of the eleven M4 descriptions is 64 arms (61 before C329, without BurnInstance on
+        // Bounds, MapInbox and MapVotes), none excluded.
+        assertEquals(64, AikenLeg.RAW_COVERAGE.expectedArms(), "rule 8 over M4: the complete arm inventory of the M4 descriptions");
         assertEquals(AikenLeg.RAW_COVERAGE.expectedArms(), (int) AikenLeg.RAW_DONE.stream().filter(a -> AikenLeg.M4.contains(a.split(" ")[0])).count(),
                 "rule 8 over M4: the edited arms are the inventory's");
         assertEquals(List.of(), AikenLeg.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential) over M4");
@@ -332,6 +339,13 @@ class AikenLegM4FourWayTest {
             if (!c.equals("Shop")) assertTrue(t[1] > 0, c + " has a BigMap: rule 8 edits inside its MapClaims");
         }
     }
+
+    /**
+     * #262 C329: the arms of the M4 descriptions' complete inventory ({@link org.julclang.state.testkit.RawCoverage#allArms})
+     * no accepted script evaluation can exist for, each with why. None: every M4 arm, BurnInstance on Bounds, MapInbox and
+     * MapVotes included ({@link JscV2M4BurnLegTest}), is edited. An exclusion that is edited fails as stale.
+     */
+    static final java.util.Map<String, String> RAW_EXCLUDED = java.util.Map.of();
 
     /**
      * ADR-0026 D7, I9 (and the coordinator's M4 rule): both backends' script sizes for the M4 contracts, as deployed in a

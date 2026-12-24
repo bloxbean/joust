@@ -597,5 +597,51 @@ class MilestoneLegTest(unittest.TestCase):
                 self.assertTrue(self.run_m(m, native=b), (m, b))
 
 
+    def test_aConflictingOrTruncatedSecondSummary_fails(self):
+        # #262 C331: a candidate summary counts by its identifying prefix, before its format and build label are checked.
+        for m in ('m3', 'm4'):
+            for traced in (False, True):
+                leg, native = self.leg_out(m, traced), self.native_out(m, traced)
+                other_leg, other_native = self.leg_out(m, not traced), self.native_out(m, not traced)
+                first = lambda out, word: next(x for x in out.splitlines() if word in x)
+                bad_leg = [leg + first(other_leg, 'four-way tests passed').replace('0 failed', '1 failed') + '\n',   # the other build's
+                           leg + first(leg, 'four-way tests passed')[:40] + '\n',   # truncated
+                           leg + first(leg, f'RULE 8 {m}:')[:60] + '\n',
+                           leg + first(leg, f'RULE 8 {m}:').replace(f'RULE 8 {m}:', 'RULE 8 m9:') + '\n',   # another leg's label
+                           leg + first(leg, 'edited contexts')[:50] + '\n']
+                bad_native = [native + first(other_native, 'tests passed on the Aiken builds') + '\n',
+                              native + first(native, ' total: ')[:45] + '\n',   # a second, truncated native total
+                              native + first(native, ' total: ').replace('; mismatches 0', '') + '\n']
+                for b in bad_leg:
+                    self.assertTrue(any('printed 2 times' in p for p in self.run_m(m, traced, leg=b)), (m, traced, b))
+                for b in bad_native:
+                    self.assertTrue(any('printed 2 times' in p for p in self.run_m(m, traced, native=b)), (m, traced, b))
+
+    def test_aDuplicateOfEachRequiredSummary_fails(self):
+        for m in ('m3', 'm4'):
+            leg, native = self.leg_out(m), self.native_out(m)
+            for line in leg.splitlines():
+                if 'contexts on both validators' in line:
+                    continue
+                self.assertTrue(any('printed 2 times' in p for p in self.run_m(m, leg=leg + line + '\n')), (m, line))
+            for line in native.splitlines():
+                self.assertTrue(any('printed 2 times' in p for p in self.run_m(m, native=native + line + '\n')), (m, line))
+
+    def test_aRawUntranslatedOrCoverageDiagnostic_fails(self):
+        for m in ('m3', 'm4'):
+            leg = self.leg_out(m)
+            for d in (f'[aiken leg {m}]     RAW UNTRANSLATED Shop SPEND #0 inputs: something\n',
+                      f'[aiken leg {m}]   RAW UNTRANSLATED: Shop SPEND #0 inputs: something\n',
+                      f'[aiken leg {m}]   RAW COVERAGE: rule 8: no edited context for the arm Bounds MINT #1\n',
+                      f'[aiken leg {m}]   raw arm MISSING: Bounds MINT #1\n'):
+                self.assertTrue(any('a problem line' in p for p in self.run_m(m, leg=leg + d)), (m, d))
+        # M4 expects no skipped context; M3 pins its expected ones (gated by its Java test), so only M4's fails here.
+        line = '[aiken leg m4]     UNTRANSLATED Shop [engine:junit-jupiter]/x: reason\n'
+        self.assertTrue(any('a problem line' in p for p in self.run_m('m4', leg=self.leg_out('m4') + line)))
+        self.assertEqual([], self.run_m('m3', leg=self.leg_out('m3') + line.replace('m4', 'm3')))
+        # The coverage report's own lines are no failure.
+        ok = '[aiken leg m4] raw coverage: 64 expected arms of 11 contracts (from their descriptions), 64 covered, 0 excluded, 0 missing\n'
+        self.assertEqual([], self.run_m('m4', leg=self.leg_out('m4') + ok + '[aiken leg m4]   raw arm Bounds MINT #1: 40 edits\n'))
+
 if __name__ == '__main__':
     unittest.main()
