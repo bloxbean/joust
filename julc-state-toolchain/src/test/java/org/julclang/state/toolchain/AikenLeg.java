@@ -887,6 +887,10 @@ final class AikenLeg {
                 } else if (!a.isSuccess() && j.isSuccess()) {
                     OFF_LEDGER_REFUSALS.merge(arm, 1, Integer::sum);
                     OFF_LEDGER_REFUSED.add(where + ": Aiken refuses (traces " + a.traces() + "), JuLC accepts (traces " + j.traces() + ")");
+                    // #262 r4 C328's pattern: a five-way plan pins no off-ledger base, so there the refusal is the plan's own
+                    // problem (its gate, a saved case replayed alone too), never only the aggregate count.
+                    if (PLAN_RAW.get() != null) rawProblem(where + ": the Aiken validator refuses what the JuLC validator accepts, on an off-ledger"
+                            + " base of a generated program (none is pinned; Aiken traces " + a.traces() + ", JuLC traces " + j.traces() + ")");
                 }
                 continue;
             }
