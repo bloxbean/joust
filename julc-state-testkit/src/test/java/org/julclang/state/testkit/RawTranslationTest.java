@@ -568,6 +568,39 @@ class RawTranslationTest {
     }
 
     @Test
+    void c212_aKeyBesideTheRenamedOne_replacedByAnInteger_isCarriedInPlace_notByTheTranslationsReSorting() {
+        // The pins4 harvest's Coins shape (MINT #2, an output's value): lovelace, the own policy JULC (0x19), a policy M
+        // (0x70) and OTHER (0xF0); AIKEN (0xFA) sorts last, so the base pair permutes [_, JULC, M, OTHER] to
+        // [_, M, OTHER, AIKEN]. Each build replaces M by the integer -7 where M stands. The translation of the JuLC edit
+        // re-sorts its byte-string keys in their slots ([_, OTHER, -7, AIKEN]: OTHER moved past the integer); the edit
+        // renamed in place ([_, AIKEN, -7, OTHER]) carried through the base's permutation is the other build's edit.
+        byte[] lovelace = new byte[0], m = StateHarness.fill(28, 0x70);
+        var r = RawTranslation.Renaming.of(JULC, AIKEN);
+        PlutusData jb = one(map(at(lovelace, 5), at(JULC, 1), at(m, 4), at(OTHER, 2)), 0);
+        assertTrue(RawTranslation.same(RawTranslation.translated(jb, r), one(map(at(lovelace, 5), at(m, 4), at(OTHER, 2), at(AIKEN, 1)), 0)));
+        var integer = new PlutusData.Pair(new IntData(BigInteger.valueOf(-7)), new IntData(BigInteger.valueOf(4)));
+        PlutusData jc = one(new MapData(List.of(at(lovelace, 5), at(JULC, 1), integer, at(OTHER, 2))), 0);
+        var right = RawTranslation.classify(jb, null, jc, one(new MapData(List.of(at(lovelace, 5), integer, at(OTHER, 2), at(AIKEN, 1))), 0), r, JULC, null);
+        assertEquals(RawTranslation.Kind.ORDER_DEPENDENT, right.kind(), right.why());
+        // The translation's own form (OTHER re-sorted past the integer) is a pair, as before.
+        var translation = RawTranslation.classify(jb, null, jc, one(new MapData(List.of(at(lovelace, 5), at(OTHER, 2), integer, at(AIKEN, 1))), 0), r, JULC, null);
+        assertEquals(RawTranslation.Kind.PAIRED, translation.kind(), translation.why());
+        // The integer at another place (the entries the renaming does not touch in another relative order): no
+        // permutation of the base pair's.
+        for (var other : List.of(new MapData(List.of(at(lovelace, 5), at(AIKEN, 1), integer, at(OTHER, 2))),
+                new MapData(List.of(integer, at(lovelace, 5), at(OTHER, 2), at(AIKEN, 1))))) {
+            var wrong = RawTranslation.classify(jb, null, jc, one(other, 0), r, JULC, null);
+            assertEquals(RawTranslation.Kind.UNTRANSLATED, wrong.kind(), other + ": " + wrong.why());
+        }
+        // Another value under the integer, or under the renamed key: no transport.
+        var otherValue = new PlutusData.Pair(new IntData(BigInteger.valueOf(-7)), new IntData(BigInteger.valueOf(5)));
+        var w1 = RawTranslation.classify(jb, null, jc, one(new MapData(List.of(at(lovelace, 5), otherValue, at(OTHER, 2), at(AIKEN, 1))), 0), r, JULC, null);
+        assertEquals(RawTranslation.Kind.UNTRANSLATED, w1.kind(), w1.why());
+        var w2 = RawTranslation.classify(jb, null, jc, one(new MapData(List.of(at(lovelace, 5), integer, at(OTHER, 2), at(AIKEN, 3))), 0), r, JULC, null);
+        assertEquals(RawTranslation.Kind.UNTRANSLATED, w2.kind(), w2.why());
+    }
+
+    @Test
     void c221_aConstructorTagBeyondAnInt_isTranslated() {
         PlutusData big = new ConstrData(BigInteger.TWO.pow(33), List.of(new PlutusData.BytesData(JULC)));
         PlutusData t = RawTranslation.translated(big, JULC, AIKEN);

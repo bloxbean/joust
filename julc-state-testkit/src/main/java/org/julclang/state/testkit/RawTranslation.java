@@ -509,12 +509,14 @@ public final class RawTranslation {
      * </ul>
      */
     private static boolean reorderExplained(MapData xs, MapData xb, MapData x, MapData y, Renaming r) {
-        return editExplained(xs, xb, x, y, r) || baseTransported(xb, x, y, r);
+        return editExplained(xs, xb, x, y, r) || baseTransported(xs, xb, y, r);
     }
 
     /**
-     * #253 r7 (the coordinator's ruling on the C212 regression): whether {@code y} (the other build's edit) is {@code x}
-     * (the JuLC edit translated in place) carried position by position through the base pair's permutation: the order
+     * #253 r7 (the coordinator's ruling on the C212 regression): whether {@code y} (the other build's edit) is the JuLC
+     * edit's map {@code xs} renamed in place (each entry's key and value translated, the edit's order kept: never the
+     * translation's re-sorting of the byte-string keys in their slots, which moves an entry the renaming does not
+     * touch past a key of another kind) carried position by position through the base pair's permutation: the order
      * the renaming gives the base map {@code xb}'s keys. The permutation comes from the base alone and must be a
      * bijection: the base's keys distinct, the renaming one to one on them (C211), a renamed key actually crossing another
      * ({@code orderKept} fails), and every entry under a renamed key left as the base has it (the edit changed only
@@ -522,10 +524,19 @@ public final class RawTranslation {
      * the edited entry included. A map one build's edit changed in place (an entry the renaming does not move, edited where the
      * renamed key crosses it) is so explained; the edit is order-dependent (never a pair: each build evaluates its own).
      */
-    private static boolean baseTransported(MapData xb, MapData x, MapData y, Renaming r) {
-        if (xb == null) return false;
+    private static boolean baseTransported(MapData xs, MapData xb, MapData y, Renaming r) {
+        if (xb == null || xs == null) return false;
         int n = xb.entries().size();
-        if (x.entries().size() != n || y.entries().size() != n || n < 2) return false;
+        if (xs.entries().size() != n || y.entries().size() != n || n < 2) return false;
+        // The JuLC edit renamed in place: entry i is the edit's entry i, translated (its nested data as the edit's
+        // translation has it).
+        var inPlace = new ArrayList<PlutusData.Pair>(n);
+        try {
+            for (var e : xs.entries()) inPlace.add(new PlutusData.Pair(translated(e.key(), r, true), translated(e.value(), r, true)));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        var x = new MapData(inPlace);
         if (!renamesAKey(xb, r) || orderKept(xb, r)) return false;
         // The base's keys and their renamed forms, each distinct (a bijection both ways).
         var keys = new java.util.HashSet<DataKey>();
