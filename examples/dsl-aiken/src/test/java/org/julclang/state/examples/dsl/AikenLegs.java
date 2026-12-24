@@ -213,8 +213,8 @@ public final class AikenLegs {
     }
 
     /**
-     * ADR-0026 D10 rule 8 on the scenarios (on unless {@code -Djoust.aiken.raw=false}): each arm's first context both
-     * validators accept is edited ({@link RawContexts}) and both evaluate every edit; the Aiken validator must never accept
+     * ADR-0026 D10 rule 8 on the scenarios (on unless {@code -Djoust.aiken.raw=false}): every distinct context both
+     * validators accept is a base of its arm (RawBases, F56; a mutation run keeps one per arm), edited ({@link RawContexts}) and both evaluate every edit; the Aiken validator must never accept
      * what the JuLC one refuses, and otherwise the verdicts must be equal (D12's refuse-more classes aside). A mutation
      * run evaluates the same edits: a verdict difference on an edit the unmutated scripts agree on is a kill.
      */
@@ -377,9 +377,12 @@ public final class AikenLegs {
         }
         var purpose = (PlutusData.ConstrData) sc.fields().get(2);
         if (!purpose.constructorTag().equals(java.math.BigInteger.ONE)) return null;
-        PlutusData in = ((PlutusData.ListData) info.fields().get(0)).items().get(at);
-        return ((PlutusData.ConstrData) in).fields().get(0).equals(purpose.fields().get(0))
-                ? new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: the own state's typed decode", arm.word(), null, 0) : null;
+        // #253 r6 C215 (as the toolchain's legs, RawArm's shared predicate): only the spent input as both validators resolve
+        // it (the last under the out-ref), at a script, holding the own state's token by its own policy (one instance or
+        // object token, quantity 1; the M1 contracts have no fungible kind), and only its resolved datum edited.
+        if (org.julclang.state.testkit.RawArm.ownStateAt(context, at, false) == null
+                || !org.julclang.state.testkit.RawArm.onlyResolvedDatum(context, v.edit().apply(context, k -> k), at)) return null;
+        return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: the own state's typed decode", arm.word(), null, 0);
     }
 
     /**
@@ -475,6 +478,11 @@ public final class AikenLegs {
             return;
         }
         var renaming = org.julclang.state.testkit.RawTranslation.learn(julcContext, aikenContext, julc.policy(), aikenPolicy);
+        // #253 r6 V642: the M1 contracts' translation renames the script's hash only (no governor, no approval target): any
+        // other learned value is a rule-8 problem until it is reviewed and pinned.
+        if (renaming.pairs().size() != 1 && sink == null) {
+            RAW_PROBLEMS.add(contract + " raw " + arm + ": the translation learned " + (renaming.pairs().size() - 1) + " renamed value(s) besides the hash (V642)");
+        }
         String baseStructural = org.julclang.state.testkit.RawTranslation.checkBase(julcContext, aikenContext, renaming);
         for (int i = 0; i < variants.size(); i++) {
             var v = variants.get(i);
@@ -674,7 +682,7 @@ public final class AikenLegs {
                         aikenContext, testSource(), SEQ.incrementAndGet(), StateHarness.observation());
                 if (sink == null) RUNS.add(run);
                 else sink.runs().add(run);
-                // Rule 8's base is an arm's first accepted context the ledger could hold: never one whose inputs or outputs carry a
+                // Rule 8's bases are an arm's jointly accepted contexts the ledger could hold: never one whose inputs or outputs carry a
                 // negative quantity (#234 V208: a harness-only vector's burn, accepted by the policy while its spend is refused).
                 if (RAW && j.isSuccess() && (sink == null ? a.isSuccess() : mutant.contract().equals(contract)) && ledgerQuantities(julcContext)) {
                     String arm = arm(contract, key, julcContext);

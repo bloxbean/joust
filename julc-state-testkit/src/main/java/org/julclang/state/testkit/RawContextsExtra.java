@@ -65,7 +65,7 @@ public final class RawContextsExtra {
                 int at = i;
                 if (outs.items().get(i) instanceof ConstrData o && o.fields().size() == 4 && o.fields().get(2) instanceof ConstrData d
                         && !d.fields().isEmpty()) {
-                    add(out, "outputs", "outputs " + at + ": datum Constr " + d.tag() + " with a field more", c -> list(c, 2, xs -> {
+                    add(out, "outputs", "outputs " + at + ": datum Constr " + d.constructorTag() + " with a field more", c -> list(c, 2, xs -> {
                         xs.set(at, with(xs.get(at), 2, extra(((ConstrData) xs.get(at)).fields().get(2))));
                         return xs;
                     }));
@@ -84,7 +84,7 @@ public final class RawContextsExtra {
         }
         // The script info (C15), for whatever purpose this context has.
         if (sc.fields().get(2) instanceof ConstrData si) {
-            String kind = "script info (purpose " + si.tag() + ")";
+            String kind = "script info (purpose " + si.constructorTag() + ")";
             add(out, "script info", kind + " with a field more", c -> top(c, 2, x -> extra(x)));
             add(out, "script info", kind + " under an unknown constructor 9", c -> top(c, 2, x -> new ConstrData(9, ((ConstrData) x).fields())));
             for (int i = 0; i < si.fields().size(); i++) {
@@ -125,6 +125,19 @@ public final class RawContextsExtra {
                         if (inner.entries().get(j).key() instanceof ConstrData) {
                             add(out, "votes", "voter " + at + "'s action id " + jj + " with a field more",
                                     c -> mapValue(c, 12, at, v -> mapKeyOf((MapData) v, jj, RawContextsExtra::extra)));
+                        }
+                        // #253 r6 C214 (D12 class 4, ADR-0026 line ~577: each of the voter's votes): the vote itself, with a
+                        // field more and under an unknown constructor; and (r15, V111) a later vote under the same action id,
+                        // malformed alike (each build reads the first under an id).
+                        if (inner.entries().get(j).value() instanceof ConstrData) {
+                            add(out, "votes", "voter " + at + "'s vote " + jj + " with a field more",
+                                    c -> mapValue(c, 12, at, v -> mapValueOf((MapData) v, jj, RawContextsExtra::extra)));
+                            add(out, "votes", "voter " + at + "'s vote " + jj + " under an unknown constructor 3",
+                                    c -> mapValue(c, 12, at, v -> mapValueOf((MapData) v, jj, x -> new ConstrData(3, ((ConstrData) x).fields()))));
+                            add(out, "votes", "voter " + at + "'s action id " + jj + " repeated after it, its vote with a field more",
+                                    c -> mapValue(c, 12, at, v -> repeatedAfter((MapData) v, jj, RawContextsExtra::extra)));
+                            add(out, "votes", "voter " + at + "'s action id " + jj + " repeated after it, its vote under an unknown constructor 3",
+                                    c -> mapValue(c, 12, at, v -> repeatedAfter((MapData) v, jj, x -> new ConstrData(3, ((ConstrData) x).fields()))));
                         }
                     }
                 }
@@ -219,57 +232,123 @@ public final class RawContextsExtra {
      * redeemer's purpose, a withdrawal's credential), as well as a policy.
      */
     private static PlutusData deep(PlutusData key, UnaryOperator<PlutusData> k) {
-        return switch (key) {
-            case BytesData b -> k.apply(b);
-            case ConstrData c -> new ConstrData(c.tag(), c.fields().stream().map(f -> deep(f, k)).toList());
-            case ListData l -> new ListData(l.items().stream().map(f -> deep(f, k)).toList());
-            case MapData m -> new MapData(m.entries().stream().map(e -> new PlutusData.Pair(deep(e.key(), k), deep(e.value(), k))).toList());
-            default -> key;
-        };
+        // #253 r6 C221: stack-safe (an explicit post-order walk) and the full constructor tag.
+        var work = new java.util.ArrayDeque<Object[]>();   // {node, visited}
+        var done = new java.util.ArrayDeque<PlutusData>();
+        work.push(new Object[]{key, false});
+        while (!work.isEmpty()) {
+            Object[] top = work.pop();
+            PlutusData n = (PlutusData) top[0];
+            if (!(Boolean) top[1]) {
+                switch (n) {
+                    case BytesData b -> done.push(k.apply(b));
+                    case ConstrData c -> {
+                        work.push(new Object[]{n, true});
+                        for (int i = c.fields().size() - 1; i >= 0; i--) work.push(new Object[]{c.fields().get(i), false});
+                    }
+                    case ListData l -> {
+                        work.push(new Object[]{n, true});
+                        for (int i = l.items().size() - 1; i >= 0; i--) work.push(new Object[]{l.items().get(i), false});
+                    }
+                    case MapData m -> {
+                        work.push(new Object[]{n, true});
+                        for (int i = m.entries().size() - 1; i >= 0; i--) {
+                            work.push(new Object[]{m.entries().get(i).value(), false});
+                            work.push(new Object[]{m.entries().get(i).key(), false});
+                        }
+                    }
+                    default -> done.push(n);
+                }
+                continue;
+            }
+            switch (n) {
+                case ConstrData c -> done.push(new ConstrData(c.constructorTag(), lastOf(done, c.fields().size())));
+                case ListData l -> done.push(new ListData(lastOf(done, l.items().size())));
+                case MapData m -> {
+                    List<PlutusData> kv = lastOf(done, 2 * m.entries().size());
+                    var es = new ArrayList<PlutusData.Pair>(m.entries().size());
+                    for (int i = 0; i < m.entries().size(); i++) es.add(new PlutusData.Pair(kv.get(2 * i), kv.get(2 * i + 1)));
+                    done.push(new MapData(es));
+                }
+                default -> throw new IllegalStateException("unreachable");
+            }
+        }
+        return done.pop();
+    }
+
+    /** #253 r6 C221: whether {@code c}'s constructor is {@code t} (the full tag: never narrowed to an int). */
+    private static boolean tagIs(ConstrData c, int t) {
+        return c.constructorTag().equals(java.math.BigInteger.valueOf(t));
+    }
+
+    /** The last {@code n} results, in their order. */
+    private static List<PlutusData> lastOf(java.util.ArrayDeque<PlutusData> done, int n) {
+        var out = new ArrayList<PlutusData>(java.util.Collections.nCopies(n, (PlutusData) null));
+        for (int i = n - 1; i >= 0; i--) out.set(i, done.pop());
+        return out;
     }
 
     /** The entry of {@code m} under {@code key} (its first), or a failure: the edited context lacks the listed map's key. */
     private static PlutusData.Pair entry(MapData m, PlutusData key) {
-        for (var e : m.entries()) if (e.key().equals(key)) return e;
+        for (var e : m.entries()) if (RawTranslation.same(e.key(), key)) return e;
         throw new IllegalStateException("the edited map has no entry " + key);
     }
 
     /** {@code d} with the map at {@code path} (from step {@code at}) replaced by {@code edit}, keys renamed by {@code k}. */
     private static PlutusData editAt(PlutusData d, List<Step> path, int at, UnaryOperator<PlutusData> k, UnaryOperator<MapData> edit) {
-        if (at == path.size()) {
-            if (!(d instanceof MapData m)) throw new IllegalStateException("the edited context has no map at the listed path");
-            return edit.apply(m);
-        }
-        Step s = path.get(at);
-        switch (d) {
-            case ConstrData c when s.kind() == 'f' && s.index() < c.fields().size() -> {
-                var fs = new ArrayList<>(c.fields());
-                fs.set(s.index(), editAt(fs.get(s.index()), path, at + 1, k, edit));
-                return new ConstrData(c.tag(), fs);
-            }
-            case ListData l when s.kind() == 'i' && s.index() < l.items().size() -> {
-                var xs = new ArrayList<>(l.items());
-                xs.set(s.index(), editAt(xs.get(s.index()), path, at + 1, k, edit));
-                return new ListData(xs);
-            }
-            case MapData m when s.kind() == 'k' || s.kind() == 'v' -> {
-                PlutusData key = deep(s.key(), k);
-                var es = new ArrayList<PlutusData.Pair>();
-                boolean found = false;
-                for (var e : m.entries()) {
-                    if (!found && e.key().equals(key)) {
-                        found = true;
-                        es.add(s.kind() == 'k' ? new PlutusData.Pair(editAt(e.key(), path, at + 1, k, edit), e.value())
-                                : new PlutusData.Pair(e.key(), editAt(e.value(), path, at + 1, k, edit)));
-                    } else {
-                        es.add(e);
-                    }
+        // #253 r6 C221: stack-safe: down the path recording each node and the place taken, then rebuilt from the map up.
+        var nodes = new ArrayList<PlutusData>();
+        var places = new ArrayList<Integer>();   // the field, item or entry index taken at each step
+        PlutusData n = d;
+        for (int i = at; i < path.size(); i++) {
+            Step s = path.get(i);
+            nodes.add(n);
+            switch (n) {
+                case ConstrData c when s.kind() == 'f' && s.index() < c.fields().size() -> {
+                    places.add(s.index());
+                    n = c.fields().get(s.index());
                 }
-                if (!found) throw new IllegalStateException("the edited context has no map entry " + key + " on the listed path");
-                return new MapData(es);
+                case ListData l when s.kind() == 'i' && s.index() < l.items().size() -> {
+                    places.add(s.index());
+                    n = l.items().get(s.index());
+                }
+                case MapData m when s.kind() == 'k' || s.kind() == 'v' -> {
+                    PlutusData key = deep(s.key(), k);
+                    int hit = -1;
+                    for (int j = 0; j < m.entries().size() && hit < 0; j++) if (RawTranslation.same(m.entries().get(j).key(), key)) hit = j;
+                    if (hit < 0) throw new IllegalStateException("the edited context has no map entry " + key + " on the listed path");
+                    places.add(hit);
+                    n = s.kind() == 'k' ? m.entries().get(hit).key() : m.entries().get(hit).value();
+                }
+                default -> throw new IllegalStateException("the edited context does not have the listed path at step " + i + " (" + s + ")");
             }
-            default -> throw new IllegalStateException("the edited context does not have the listed path at step " + at + " (" + s + ")");
         }
+        if (!(n instanceof MapData target)) throw new IllegalStateException("the edited context has no map at the listed path");
+        PlutusData out = edit.apply(target);
+        for (int i = nodes.size() - 1; i >= 0; i--) {
+            Step s = path.get(at + i);
+            int p = places.get(i);
+            switch (nodes.get(i)) {
+                case ConstrData c -> {
+                    var fs = new ArrayList<>(c.fields());
+                    fs.set(p, out);
+                    out = new ConstrData(c.constructorTag(), fs);
+                }
+                case ListData l -> {
+                    var xs = new ArrayList<>(l.items());
+                    xs.set(p, out);
+                    out = new ListData(xs);
+                }
+                case MapData m -> {
+                    var es = new ArrayList<>(m.entries());
+                    var e = es.get(p);
+                    es.set(p, s.kind() == 'k' ? new PlutusData.Pair(out, e.value()) : new PlutusData.Pair(e.key(), out));
+                    out = new MapData(es);
+                }
+                default -> throw new IllegalStateException("unreachable");
+            }
+        }
+        return out;
     }
 
     private static MapData appended(MapData m, PlutusData.Pair p) {
@@ -306,14 +385,16 @@ public final class RawContextsExtra {
      * input and the script info's datum).
      */
     private static void ownTokenAndDatum(List<RawContexts.Variant> out, ConstrData sc, ConstrData info) {
-        if (!(sc.fields().get(2) instanceof ConstrData si) || si.tag() != 1 || si.fields().isEmpty()) return;
+        if (!(sc.fields().get(2) instanceof ConstrData si) || !tagIs(si, 1) || si.fields().isEmpty()) return;
         if (info.fields().isEmpty() || !(info.fields().get(0) instanceof ListData ins)) return;
         PlutusData ref = si.fields().get(0);
+        // #253 r6 C215: the spent input as both validators resolve it (the last under the out-ref, RawArm.spentAt).
+        int spent = RawArm.spentAt(sc);
         for (int i = 0; i < ins.items().size(); i++) {
-            if (!(ins.items().get(i) instanceof ConstrData in) || in.fields().size() != 2 || !in.fields().get(0).equals(ref)) continue;
+            if (i != spent || !(ins.items().get(i) instanceof ConstrData in) || in.fields().size() != 2 || !RawTranslation.same(in.fields().get(0), ref)) continue;
             if (!(in.fields().get(1) instanceof ConstrData o) || o.fields().size() != 4) return;
             if (!(o.fields().get(0) instanceof ConstrData address) || address.fields().isEmpty()
-                    || !(address.fields().get(0) instanceof ConstrData cred) || cred.tag() != 1 || cred.fields().isEmpty()
+                    || !(address.fields().get(0) instanceof ConstrData cred) || !tagIs(cred, 1) || cred.fields().isEmpty()
                     || !(cred.fields().get(0) instanceof BytesData hash)) return;
             if (o.fields().get(1) instanceof MapData value) {
                 for (var e : value.entries()) {
@@ -330,9 +411,9 @@ public final class RawContextsExtra {
                     }
                 }
             }
-            if (o.fields().get(2) instanceof ConstrData od && od.tag() == 2 && od.fields().size() == 1 && od.fields().get(0) instanceof ConstrData d) {
+            if (o.fields().get(2) instanceof ConstrData od && tagIs(od, 2) && od.fields().size() == 1 && od.fields().get(0) instanceof ConstrData d) {
                 for (int t = 0; t <= 5; t++) {
-                    if (t == d.tag()) continue;
+                    if (tagIs(d, t)) continue;
                     // #253 r5 (the coordinator's ruling on Guild SPEND #1): the spent datum retagged (and the script info's
                     // datum argument), and the resolved continuing output's datum where it equals the spent one (the own state
                     // carried through), read from the context the edit is applied to (#265 C190). No longer every equal datum:
@@ -355,21 +436,21 @@ public final class RawContextsExtra {
         if (!(c instanceof ConstrData sc) || sc.fields().size() != 3 || !(sc.fields().get(0) instanceof ConstrData info)
                 || info.fields().isEmpty() || !(info.fields().get(0) instanceof ListData ins) || at >= ins.items().size()
                 || !(ins.items().get(at) instanceof ConstrData in) || in.fields().size() != 2 || !(in.fields().get(1) instanceof ConstrData o)
-                || o.fields().size() != 4 || !(o.fields().get(2) instanceof ConstrData od) || od.tag() != 2 || od.fields().size() != 1
+                || o.fields().size() != 4 || !(o.fields().get(2) instanceof ConstrData od) || !tagIs(od, 2) || od.fields().size() != 1
                 || !(od.fields().get(0) instanceof ConstrData d)) return c;
         PlutusData r = new ConstrData(tag, d.fields());
         var ofs = new java.util.ArrayList<>(o.fields());
         ofs.set(2, new ConstrData(2, List.of(r)));
         var items = new java.util.ArrayList<>(ins.items());
-        items.set(at, new ConstrData(in.tag(), List.of(in.fields().get(0), new ConstrData(o.tag(), ofs))));
+        items.set(at, new ConstrData(in.constructorTag(), List.of(in.fields().get(0), new ConstrData(o.constructorTag(), ofs))));
         var infs = new java.util.ArrayList<>(info.fields());
         infs.set(0, new ListData(items));
         PlutusData purpose = sc.fields().get(2);
-        if (purpose instanceof ConstrData p && p.tag() == 1 && p.fields().size() == 2 && p.fields().get(1) instanceof ConstrData sd
-                && sd.tag() == 0 && sd.fields().size() == 1 && RawTranslation.same(sd.fields().get(0), d)) {
+        if (purpose instanceof ConstrData p && tagIs(p, 1) && p.fields().size() == 2 && p.fields().get(1) instanceof ConstrData sd
+                && tagIs(sd, 0) && sd.fields().size() == 1 && RawTranslation.same(sd.fields().get(0), d)) {
             purpose = new ConstrData(1, List.of(p.fields().get(0), new ConstrData(0, List.of(r))));
         }
-        return new ConstrData(sc.tag(), List.of(new ConstrData(info.tag(), infs), sc.fields().get(1), purpose));
+        return new ConstrData(sc.constructorTag(), List.of(new ConstrData(info.constructorTag(), infs), sc.fields().get(1), purpose));
     }
 
     /**
@@ -387,25 +468,25 @@ public final class RawContextsExtra {
         if (name == null || info.fields().size() < 3 || !(info.fields().get(2) instanceof ListData outs)) return spent;
         int k = RawArm.indexWith(outs.items(), hash, name);
         if (k < 0 || !(outs.items().get(k) instanceof ConstrData co) || co.fields().size() != 4
-                || !(co.fields().get(2) instanceof ConstrData cd) || cd.tag() != 2 || cd.fields().size() != 1
+                || !(co.fields().get(2) instanceof ConstrData cd) || !tagIs(cd, 2) || cd.fields().size() != 1
                 || !RawTranslation.same(cd.fields().get(0), ((ConstrData) o.fields().get(2)).fields().get(0))) return spent;
         var d = (ConstrData) cd.fields().get(0);
         var cfs = new java.util.ArrayList<>(co.fields());
         cfs.set(2, new ConstrData(2, List.of(new ConstrData(tag, d.fields()))));
         var items = new java.util.ArrayList<>(outs.items());
-        items.set(k, new ConstrData(co.tag(), cfs));
+        items.set(k, new ConstrData(co.constructorTag(), cfs));
         var sc = (ConstrData) spent;
         var sinfo = (ConstrData) sc.fields().get(0);
         var fs = new java.util.ArrayList<>(sinfo.fields());
         fs.set(2, new ListData(items));
-        return new ConstrData(sc.tag(), List.of(new ConstrData(sinfo.tag(), fs), sc.fields().get(1), sc.fields().get(2)));
+        return new ConstrData(sc.constructorTag(), List.of(new ConstrData(sinfo.constructorTag(), fs), sc.fields().get(1), sc.fields().get(2)));
     }
 
     /** The retired family's edit (#253 r5): every datum equal to input {@code at}'s retagged, for the coverage report only. */
     public static PlutusData everyEqualRetagged(PlutusData c, int at, int tag) {
         if (!(c instanceof ConstrData sc) || !(sc.fields().get(0) instanceof ConstrData info) || !(info.fields().get(0) instanceof ListData ins)
                 || at >= ins.items().size() || !(ins.items().get(at) instanceof ConstrData in) || !(in.fields().get(1) instanceof ConstrData o)
-                || o.fields().size() != 4 || !(o.fields().get(2) instanceof ConstrData od) || od.tag() != 2 || !(od.fields().get(0) instanceof ConstrData d)) return c;
+                || o.fields().size() != 4 || !(o.fields().get(2) instanceof ConstrData od) || !tagIs(od, 2) || !(od.fields().get(0) instanceof ConstrData d)) return c;
         return replace(c, d, new ConstrData(tag, d.fields()));
     }
 
@@ -423,7 +504,7 @@ public final class RawContextsExtra {
     /** A cheap test before the exact one: the same kind, and for a constructor the same tag and arity. */
     private static boolean sameShape(PlutusData n, PlutusData from) {
         if (n.getClass() != from.getClass()) return false;
-        return !(n instanceof ConstrData a) || a.tag() == ((ConstrData) from).tag() && a.fields().size() == ((ConstrData) from).fields().size();
+        return !(n instanceof ConstrData a) || a.constructorTag().equals(((ConstrData) from).constructorTag()) && a.fields().size() == ((ConstrData) from).fields().size();
     }
 
     /**
@@ -464,7 +545,7 @@ public final class RawContextsExtra {
                 continue;
             }
             switch (n) {
-                case ConstrData c -> done.push(new ConstrData(c.tag(), popped(done, c.fields().size())));
+                case ConstrData c -> done.push(new ConstrData(c.constructorTag(), popped(done, c.fields().size())));
                 case ListData l -> done.push(new ListData(popped(done, l.items().size())));
                 case MapData m -> {
                     List<PlutusData> kv = popped(done, 2 * m.entries().size());
@@ -505,7 +586,7 @@ public final class RawContextsExtra {
                 String of = i == 0 ? "" : " (inputs " + i + "'s)";
                 var fronts = new java.util.LinkedHashMap<String, java.util.function.UnaryOperator<ConstrData>>();
                 fronts.put("a resolved output short of its reference script" + of,
-                        x -> new ConstrData(0, List.of(OTHER_REF, new ConstrData(x.tag(), x.fields().subList(0, 3)))));
+                        x -> new ConstrData(0, List.of(OTHER_REF, new ConstrData(x.constructorTag(), x.fields().subList(0, 3)))));
                 fronts.put("a resolved output with payment credential tag 2" + of, x -> new ConstrData(0, List.of(OTHER_REF, credentialTag2(x))));
                 fronts.put("a resolved output with datum Constr 3 [32 bytes]" + of, x -> new ConstrData(0, List.of(OTHER_REF, datumTag3(x))));
                 fronts.put("a field more (its resolved output kept)" + of, x -> new ConstrData(0, List.of(OTHER_REF, x, J_INT)));
@@ -545,7 +626,7 @@ public final class RawContextsExtra {
             if (!outs.items().isEmpty() && outs.items().get(0) instanceof ConstrData h && h.fields().size() == 4) {
                 add(out, "outputs", "outputs 0 short of its reference script", c -> list(c, 2, xs -> {
                     var x = (ConstrData) xs.get(0);
-                    return set(xs, 0, new ConstrData(x.tag(), x.fields().subList(0, 3)));
+                    return set(xs, 0, new ConstrData(x.constructorTag(), x.fields().subList(0, 3)));
                 }));
                 add(out, "outputs", "outputs 0 with a field more", c -> list(c, 2, xs -> set(xs, 0, extra(xs.get(0)))));
             }
@@ -595,14 +676,14 @@ public final class RawContextsExtra {
         var c = (ConstrData) d;
         var fs = new ArrayList<>(c.fields());
         fs.add(J_INT);
-        return new ConstrData(c.tag(), fs);
+        return new ConstrData(c.constructorTag(), fs);
     }
 
     static PlutusData with(PlutusData d, int i, PlutusData v) {
         var c = (ConstrData) d;
         var fs = new ArrayList<>(c.fields());
         fs.set(i, v);
-        return new ConstrData(c.tag(), fs);
+        return new ConstrData(c.constructorTag(), fs);
     }
 
     /** The script context with its field {@code i} (0 TxInfo, 1 redeemer, 2 script info) edited. */
@@ -629,6 +710,22 @@ public final class RawContextsExtra {
         return new MapData(es);
     }
 
+    /** {@code m} with entry {@code at}'s value as {@code f} of it. */
+    static PlutusData mapValueOf(MapData m, int at, UnaryOperator<PlutusData> f) {
+        var es = new ArrayList<>(m.entries());
+        var e = es.get(at);
+        es.set(at, new PlutusData.Pair(e.key(), f.apply(e.value())));
+        return new MapData(es);
+    }
+
+    /** {@code m} with entry {@code at} repeated right after it, the repeat's value {@code f} of it (a later entry, same key). */
+    static PlutusData repeatedAfter(MapData m, int at, UnaryOperator<PlutusData> f) {
+        var es = new ArrayList<>(m.entries());
+        var e = es.get(at);
+        es.add(at + 1, new PlutusData.Pair(e.key(), f.apply(e.value())));
+        return new MapData(es);
+    }
+
     static PlutusData mapValue(PlutusData c, int field, int at, UnaryOperator<PlutusData> f) {
         return info(c, field, m -> {
             var es = new ArrayList<>(((MapData) m).entries());
@@ -639,7 +736,7 @@ public final class RawContextsExtra {
     }
 
     static String describe(PlutusData d) {
-        return d instanceof IntData i ? "the integer " + i.value() : d instanceof ConstrData c ? "Constr " + c.tag() + " []" : "a value";
+        return d instanceof IntData i ? "the integer " + i.value() : d instanceof ConstrData c ? "Constr " + c.constructorTag() + " []" : "a value";
     }
 
     static byte[] filled(int n, int b) {

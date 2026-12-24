@@ -124,11 +124,23 @@ public final class RawI8 {
         }
 
         public static Inventory of(JsonNode description, PlutusData context, JsonNode messages, Set<String> programStrings) {
+            return of(description, context, messages, programStrings, java.util.Map.of());
+        }
+
+        /**
+         * #253 r6 C216: {@code purposeConjuncts} the traced names of each purpose handler's generated conjuncts, by purpose
+         * word ({@link #purposeConjuncts(String)}, read from the generated JuLC validator); a purpose arm's conjuncts are
+         * those, intersected with the program's strings (never every program string under the purpose's prefix: a message
+         * that starts the same is not a conjunct). Without them a purpose arm has none.
+         */
+        public static Inventory of(JsonNode description, PlutusData context, JsonNode messages, Set<String> programStrings,
+                                   java.util.Map<String, Set<String>> purposeConjuncts) {
             if (description == null || programStrings == null) return NONE;
             var sc = (PlutusData.ConstrData) context;
             var si = (PlutusData.ConstrData) sc.fields().get(2);
             int purpose = si.constructorTag().intValueExact();
             String pw = purpose < RawArm.WORDS.size() ? RawArm.WORDS.get(purpose) : "purpose" + purpose;
+            Set<String> generated = purposeConjuncts == null ? Set.of() : purposeConjuncts.getOrDefault(pw, Set.of());
             if (!(sc.fields().get(1) instanceof PlutusData.ConstrData r)) {
                 // #253 r5 (D12 class 4's crossed case): a Unit-redeemer purpose arm, the description's one handler for the
                 // purpose (as RawArm resolves it): its checks are its purpose's conjuncts only (the program's strings
@@ -144,7 +156,7 @@ public final class RawI8 {
                 }
                 if (handlers != 1 || !"Unit".equals(only.path("redeemer").path("constructor").asText())) return NONE;
                 var own = new LinkedHashSet<String>();
-                for (String s0 : programStrings) if (s0.startsWith(pw + ": ")) own.add(s0);
+                for (String s0 : generated) if (programStrings.contains(s0)) own.add(s0);   // C216: the generated conjuncts only
                 return new Inventory(own, true);   // for class 4's crossed case only (exception)
             }
             String index = r.constructorTag().toString(), word = pw + index;
@@ -180,11 +192,12 @@ public final class RawI8 {
                 where.add(Character.toLowerCase(constructor.charAt(0)) + constructor.substring(1));   // Adopt: adopt
                 if (constructor.equals("CreateInstance")) where.add("create");
             }
-            if (!pw.equals("spend") && !pw.equals("mint")) where.add(pw);   // withdraw, certify, vote, propose
             var out = new LinkedHashSet<String>();
             for (String s : programStrings) {
                 for (String w : where) if (s.startsWith(w + ": ")) out.add(s);
             }
+            // withdraw, certify, vote, propose: the handler's generated conjuncts (C216), never a prefix.
+            if (!pw.equals("spend") && !pw.equals("mint")) for (String s : generated) if (programStrings.contains(s)) out.add(s);
             // A conjunct of the arm that calls a validator helper (`Tip: settle(tx, ...)`) reaches the helper's own conjuncts
             // (`settle: valueOk`, traced before the caller's): the helper's, and transitively its helpers', are the arm's too.
             var helper = java.util.regex.Pattern.compile("^[A-Za-z_]\\w*: ([A-Za-z_]\\w*)\\(");
@@ -215,6 +228,57 @@ public final class RawI8 {
             }
             return new Inventory(out);
         }
+    }
+
+    /**
+     * #253 r6 C216: per purpose word, the traced names of the conjuncts the generated JuLC validator's handler returns
+     * ({@code public static boolean withdraw|certify|vote|propose(...)}'s last {@code return}: {@code a && b} untraced,
+     * {@code check(a, "certify: a") && ...} traced), as {@code "<word>: <conjunct>"}. A handler whose return is no such
+     * conjunction fails (never an inventory guessed).
+     */
+    public static java.util.Map<String, Set<String>> purposeConjuncts(String validatorSource) {
+        var out = new java.util.TreeMap<String, Set<String>>();
+        for (String pw : List.of("withdraw", "certify", "vote", "propose")) {
+            int at = validatorSource.indexOf("public static boolean " + pw + "(");
+            if (at < 0) continue;
+            int open = validatorSource.indexOf('{', at), depth = 0, end = -1;
+            for (int i = open; i < validatorSource.length(); i++) {
+                char ch = validatorSource.charAt(i);
+                if (ch == '{') depth++;
+                else if (ch == '}' && --depth == 0) {
+                    end = i;
+                    break;
+                }
+            }
+            if (open < 0 || end < 0) throw new IllegalStateException(pw + ": the handler's body does not close");
+            String body = validatorSource.substring(open, end);
+            int ret = body.lastIndexOf("return ");
+            int semi = ret < 0 ? -1 : body.indexOf(';', ret);
+            if (semi < 0) throw new IllegalStateException(pw + ": the handler returns no conjunction");
+            var names = new LinkedHashSet<String>();
+            var traced = java.util.regex.Pattern.compile("check\\((\\w+), \"([^\"]*)\"\\)");
+            String expr = body.substring(ret + "return ".length(), semi).strip();
+            // #253 r6: a handler that returns its method's call alone (an unauthorized propose: `return X.m(params, pi.procedure())`)
+            // has no generated conjunct: its set is empty (no trace of the handler is a conjunct), never guessed.
+            if (!expr.contains("&&") && !expr.contains("||") && expr.matches("[A-Z]\\w*\\.\\w+\\(.*\\)")) {
+                out.put(pw, Set.of());
+                continue;
+            }
+            for (String c : expr.split("&&")) {
+                String t = c.strip();
+                var m = traced.matcher(t);
+                if (m.matches()) {
+                    if (!m.group(2).equals(pw + ": " + m.group(1))) throw new IllegalStateException(pw + ": a conjunct traced as another: " + t);
+                    names.add(m.group(2));
+                } else if (t.matches("[A-Za-z_]\\w*")) {
+                    names.add(pw + ": " + t);
+                } else {
+                    throw new IllegalStateException(pw + ": a conjunct that is not a local: " + t);
+                }
+            }
+            out.put(pw, Set.copyOf(names));
+        }
+        return out;
     }
 
     /** Every string constant {@code program} holds: what it can trace (an iterative walk over its term). */

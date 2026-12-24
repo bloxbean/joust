@@ -52,7 +52,8 @@ NEED = {'AikenParityTest', 'AikenHashFixtureTest', 'AikenMutationTest', 'M1Vecto
 MUTATION = re.compile(r'^\s*\[aiken mutants\] (\d+) mutants, (\d+) killed, (\d+) survived \((\d+) equivalent'
                       r'(?:, (\d+) deferred to aikenLegM3NativeTest as pinned M3-only, (\d+) unexplained)?\), (\d+) did not compile,'
                       r' (\d+) broken runs\s*$', re.M)
-MUTATION_START = re.compile(r'\[aiken mutants\] \d+ mutants, ')
+# #253 r6 C220: the summary's prefix up to 'mutants' and a word boundary, whatever follows (a truncated '300 mutants,').
+MUTATION_START = re.compile(r'\[aiken mutants\] \d+ mutants\b')
 # #253 r5 C198: a deferred survivor's line (AikenMutationTest: "(deferred: pinned M3-only, <reason>)"), reconciled against the
 # pinned list, the one file both runs read.
 DEFERRED_SURVIVOR = re.compile(r'^\s*\[aiken mutants\]   SURVIVED: (.*) \(deferred: pinned M3-only, (.*)\)\s*$', re.M)

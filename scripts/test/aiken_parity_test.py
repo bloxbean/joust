@@ -119,6 +119,7 @@ class ParityTest(unittest.TestCase):
         # an unexplained survivor, fails; so does a bad one before a good one.
         good = MUTANTS.splitlines()[0]
         for extra in ('[aiken mutants] 300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile\n',
+                      '[aiken mutants] 300 mutants,\n', '[aiken mutants] 300 mutants\n',   # #253 r6 C220
                       '[aiken mutants] 300 mutants, 260 killed, 40 survived (39 equivalent, 0 deferred to aikenLegM3NativeTest as pinned M3-only,'
                       ' 1 unexplained), 0 did not compile, 0 broken runs\n'):
             for out in (LEGS + MUTANTS + extra + SITES, LEGS + extra + MUTANTS + SITES):

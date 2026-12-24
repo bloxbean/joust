@@ -100,7 +100,7 @@ public final class RawTranslation {
                 continue;
             }
             switch (n) {
-                case ConstrData c -> done.push(new ConstrData(c.tag(), popped(done, c.fields().size())));
+                case ConstrData c -> done.push(new ConstrData(c.constructorTag(), popped(done, c.fields().size())));   // #253 r6 C221: any tag
                 case ListData l -> done.push(new ListData(popped(done, l.items().size())));
                 case MapData m -> {
                     List<PlutusData> kv = popped(done, 2 * m.entries().size());
@@ -171,13 +171,44 @@ public final class RawTranslation {
         var seen = new LinkedHashMap<String, byte[]>();
         var conflicts = new java.util.HashSet<String>();
         walk(t, otherBase, seen, conflicts);
+        // One-to-one (ADR r35): a value seen renamed two ways is not learned (conflicts); nor are two values renamed to one
+        // (each candidate's target must be no other's, nor the hash's), nor a value renamed to one the JuLC base holds as
+        // itself (the identity maps it there: two values would translate to one). The base check then fails on them.
+        var targets = new java.util.HashMap<String, Integer>();
+        for (byte[] to0 : r.pairs().values()) targets.merge(HexFormat.of().formatHex(to0), 1, Integer::sum);
+        for (var e : seen.entrySet()) {
+            if (!conflicts.contains(e.getKey())) targets.merge(HexFormat.of().formatHex(e.getValue()), 1, Integer::sum);
+        }
+        var held = byteStrings(julcBase);
         var m = new LinkedHashMap<>(r.pairs());
         for (var e : seen.entrySet()) {
             if (conflicts.contains(e.getKey()) || m.containsKey(e.getKey())) continue;
-            if (r.renames(e.getValue()) || seen.containsKey(HexFormat.of().formatHex(e.getValue()))) continue;
+            String target = HexFormat.of().formatHex(e.getValue());
+            if (r.renames(e.getValue()) || seen.containsKey(target)) continue;
+            if (targets.get(target) > 1 || held.contains(target)) continue;
             m.put(e.getKey(), e.getValue());
         }
         return new Renaming(m);
+    }
+
+    /** Every byte string {@code d} holds, map keys included, as hex (an iterative walk). */
+    static java.util.Set<String> byteStrings(PlutusData d0) {
+        var out = new java.util.HashSet<String>();
+        var work = new java.util.ArrayDeque<PlutusData>();
+        work.push(d0);
+        while (!work.isEmpty()) {
+            switch (work.pop()) {
+                case BytesData x -> out.add(HexFormat.of().formatHex(x.value()));
+                case ConstrData x -> x.fields().forEach(work::push);
+                case ListData x -> x.items().forEach(work::push);
+                case MapData x -> x.entries().forEach(e -> {
+                    work.push(e.key());
+                    work.push(e.value());
+                });
+                default -> { }
+            }
+        }
+        return out;
     }
 
     private static void walk(PlutusData a0, PlutusData b0, Map<String, byte[]> seen, java.util.Set<String> conflicts) {
@@ -382,11 +413,22 @@ public final class RawTranslation {
         } catch (IllegalArgumentException e) {
             return new Verdict(Kind.UNTRANSLATED, e.getMessage() + " (the base contexts)");
         }
+        // #253 r6 C211: whether an edit changes its base is decided on the original data, byte for byte, before any key is
+        // renamed (a renaming can make two keys one); the changes are then compared by place.
+        boolean jChanged = !same(julcBase, jc), oChanged = !same(ob, oc);
+        if (!jChanged && !oChanged) return new Verdict(Kind.VACUOUS, "neither edit changes its own base");
         Changes cj = changes(julcBase, jc, r, true), co = changes(ob, oc, r, false);
-        if (cj.paths().isEmpty() && co.paths().isEmpty()) return new Verdict(Kind.VACUOUS, "neither edit changes its own base");
+        if (!jChanged || !oChanged) {
+            return new Verdict(Kind.UNTRANSLATED, "vacuous on one side: the " + (!jChanged ? "JuLC" : "other build's")
+                    + " edit changes nothing of its base, the other's changes " + brief(!jChanged ? co.paths() : cj.paths()));
+        }
+        if (cj.collision() != null) {
+            return new Verdict(Kind.UNTRANSLATED, "the renaming is not one to one on the JuLC edit: two keys of a map (its base's and its edit's) are one renamed, at "
+                    + cj.collision());
+        }
         if (cj.paths().isEmpty() || co.paths().isEmpty()) {
-            return new Verdict(Kind.UNTRANSLATED, "vacuous on one side: the " + (cj.paths().isEmpty() ? "JuLC" : "other build's")
-                    + " edit changes nothing of its base, the other's changes " + brief(cj.paths().isEmpty() ? co.paths() : cj.paths()));
+            return new Verdict(Kind.UNTRANSLATED, "an edit's change is erased by the renaming: the " + (cj.paths().isEmpty() ? "JuLC" : "other build's")
+                    + " edit changes its base, but no place of it compares");
         }
         if (!cj.paths().equals(co.paths())) {
             return new Verdict(Kind.UNTRANSLATED, "the edits change other places of their bases: JuLC " + brief(cj.paths()) + ", the other build "
@@ -400,47 +442,50 @@ public final class RawTranslation {
         String why = checkEdit(jc, oc, r);
         if (why == null) return new Verdict(Kind.PAIRED, null);
         int[] permuted = {0};
-        PlutusData tb;
-        try {
-            tb = translated(julcBase, r);
-        } catch (IllegalArgumentException e) {
-            tb = null;
-        }
-        if (onlyReordered(translated(jc, r, true), oc, tb, r, permuted) && permuted[0] > 0) return new Verdict(Kind.ORDER_DEPENDENT, why);
+        if (onlyReordered(translated(jc, r, true), oc, jc, julcBase, r, permuted) && permuted[0] > 0) return new Verdict(Kind.ORDER_DEPENDENT, why);
         return new Verdict(Kind.UNTRANSLATED, why);
     }
 
     /**
-     * Whether {@code a} and {@code b} are the same data but in maps holding the same entries (by encoding, with their
-     * multiplicities) in another order, each naming a renamed key's replacement with another byte-string key on the other
-     * side of it than of the original, there or in the translated base at the same place ({@code base}, walked alongside
-     * while its shape matches: a key replaced by the edit is named there); {@code permuted} counts them.
+     * Whether {@code a} (the JuLC edit translated in place) and {@code b} (the other build's edit) are the same data but in
+     * maps holding the same entries (by encoding, with their multiplicities) in another order that the translation
+     * explains ({@link #reorderExplained}, #253 r6 C212); {@code permuted} counts them. {@code js} is the JuLC edit and
+     * {@code jb} its base, walked alongside while their shapes match (the original keys at each place).
      */
-    private static boolean onlyReordered(PlutusData a0, PlutusData b0, PlutusData base0, Renaming r, int[] permuted) {
+    private static boolean onlyReordered(PlutusData a0, PlutusData b0, PlutusData js0, PlutusData jb0, Renaming r, int[] permuted) {
         // Stack-safe: an explicit walk. Leaves compare by value; a map pair is accepted whole when equal, or (counted) when it
-        // holds the same entries in another order with a key flipping side; otherwise its entries are walked.
+        // holds the same entries in an order the translation explains; otherwise its entries are walked.
         var work = new java.util.ArrayDeque<PlutusData[]>();
-        work.push(new PlutusData[]{a0, b0, base0});
+        work.push(new PlutusData[]{a0, b0, js0, jb0});
         while (!work.isEmpty()) {
             PlutusData[] p = work.pop();
-            PlutusData a = p[0], b = p[1], base = p[2];
+            PlutusData a = p[0], b = p[1], js = p[2], jb = p[3];
             if (a instanceof MapData x && b instanceof MapData y && x.entries().size() == y.entries().size()) {
                 if (same(a, b)) continue;
-                if ((flips(y, r) || base instanceof MapData bm && flips(bm, r)) && entryCounts(x).equals(entryCounts(y))) {
+                MapData xs = js instanceof MapData m && m.entries().size() == x.entries().size() ? m : null;
+                MapData xb = jb instanceof MapData m ? m : null;
+                if (xs != null && entryCounts(x).equals(entryCounts(y)) && reorderExplained(xs, xb, x, y, r)) {
                     permuted[0]++;
                     continue;
                 }
-                var be = base instanceof MapData bm && bm.entries().size() == x.entries().size() ? bm.entries() : null;
+                var se = xs == null ? null : xs.entries();
+                var be = xb != null && xb.entries().size() == x.entries().size() ? xb.entries() : null;
                 for (int i = x.entries().size() - 1; i >= 0; i--) {
-                    work.push(new PlutusData[]{x.entries().get(i).value(), y.entries().get(i).value(), be == null ? null : be.get(i).value()});
-                    work.push(new PlutusData[]{x.entries().get(i).key(), y.entries().get(i).key(), be == null ? null : be.get(i).key()});
+                    work.push(new PlutusData[]{x.entries().get(i).value(), y.entries().get(i).value(), se == null ? null : se.get(i).value(), be == null ? null : be.get(i).value()});
+                    work.push(new PlutusData[]{x.entries().get(i).key(), y.entries().get(i).key(), se == null ? null : se.get(i).key(), be == null ? null : be.get(i).key()});
                 }
             } else if (a instanceof ConstrData x && b instanceof ConstrData y && x.constructorTag().equals(y.constructorTag()) && x.fields().size() == y.fields().size()) {
-                var bf = base instanceof ConstrData bc && bc.fields().size() == x.fields().size() ? bc.fields() : null;
-                for (int i = x.fields().size() - 1; i >= 0; i--) work.push(new PlutusData[]{x.fields().get(i), y.fields().get(i), bf == null ? null : bf.get(i)});
+                var sf = js instanceof ConstrData c && c.fields().size() == x.fields().size() ? c.fields() : null;
+                var bf = jb instanceof ConstrData c && c.fields().size() == x.fields().size() ? c.fields() : null;
+                for (int i = x.fields().size() - 1; i >= 0; i--) {
+                    work.push(new PlutusData[]{x.fields().get(i), y.fields().get(i), sf == null ? null : sf.get(i), bf == null ? null : bf.get(i)});
+                }
             } else if (a instanceof ListData x && b instanceof ListData y && x.items().size() == y.items().size()) {
-                var bi = base instanceof ListData bl && bl.items().size() == x.items().size() ? bl.items() : null;
-                for (int i = x.items().size() - 1; i >= 0; i--) work.push(new PlutusData[]{x.items().get(i), y.items().get(i), bi == null ? null : bi.get(i)});
+                var si = js instanceof ListData l && l.items().size() == x.items().size() ? l.items() : null;
+                var bi = jb instanceof ListData l && l.items().size() == x.items().size() ? l.items() : null;
+                for (int i = x.items().size() - 1; i >= 0; i--) {
+                    work.push(new PlutusData[]{x.items().get(i), y.items().get(i), si == null ? null : si.get(i), bi == null ? null : bi.get(i)});
+                }
             } else if (!same(a, b)) {
                 return false;   // leaves (or shapes) that differ
             }
@@ -448,19 +493,77 @@ public final class RawTranslation {
         return true;
     }
 
-    /** Whether {@code m} holds a renamed key's replacement with another byte-string key on the other side of it than of the original. */
-    private static boolean flips(MapData m, Renaming r) {
-        for (var e : r.pairs().entrySet()) {
-            byte[] f = HexFormat.of().parseHex(e.getKey()), t = e.getValue();
-            boolean holds = false;
-            for (var p : m.entries()) holds |= p.key() instanceof BytesData b && Arrays.equals(b.value(), t);
-            if (!holds) continue;
-            for (var p : m.entries()) {
-                if (!(p.key() instanceof BytesData b) || Arrays.equals(b.value(), t)) continue;
-                if (Integer.signum(Arrays.compareUnsigned(f, b.value())) != Integer.signum(Arrays.compareUnsigned(t, b.value()))) return true;
+    /**
+     * #253 r6 C212: whether the other build's map {@code y} holds the entries of the translated JuLC map {@code x} (the JuLC
+     * edit's map {@code xs} renamed in place) in an order the translation explains, decided on corresponding original and
+     * translated keys:
+     * <ul>
+     * <li>the JuLC map holds a renamed key that sorts on the other side of another of its byte-string keys than its
+     * replacement does of that key's replacement (an inversion of an actual pair of keys, {@link #orderKept}); and every
+     * entry not under a renamed key's replacement stands in the same relative order in both (only the renamed entries
+     * move); or</li>
+     * <li>the JuLC map holds no renamed key, its base ({@code xb}) holds one with such an inversion, the edit replaced only
+     * entries under the base's renamed keys, in place (every other entry is the base's, at its place), and {@code y} is
+     * {@code x} permuted exactly as the translation permutes the base's entries (the replaced entries keep the
+     * correspondence of the entries they replace).</li>
+     * </ul>
+     */
+    private static boolean reorderExplained(MapData xs, MapData xb, MapData x, MapData y, Renaming r) {
+        if (renamesAKey(xs, r)) {
+            if (orderKept(xs, r)) return false;   // no actual pair of keys inverts
+            var moved = new java.util.HashSet<String>();
+            for (var e : xs.entries()) {
+                if (e.key() instanceof BytesData b && r.renames(b.value())) moved.add(HexFormat.of().formatHex(r.apply(b.value())));
+            }
+            return others(x, moved).equals(others(y, moved));
+        }
+        if (xb == null || xb.entries().size() != xs.entries().size() || !renamesAKey(xb, r) || orderKept(xb, r)) return false;
+        for (int i = 0; i < xs.entries().size(); i++) {
+            var be = xb.entries().get(i);
+            boolean renamed = be.key() instanceof BytesData b && r.renames(b.value());
+            if (!renamed && !same(new ConstrData(0, List.of(be.key(), be.value())), new ConstrData(0, List.of(xs.entries().get(i).key(), xs.entries().get(i).value())))) {
+                return false;   // the edit changed an entry the translation does not move
             }
         }
-        return false;
+        // The translation's permutation of the base's entries: in place (lenient) to translated (strict), by entry and occurrence.
+        PlutusData strict;
+        try {
+            strict = translated(xb, r);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        // The base's entries renamed in their places (each key and value translated, the map's order kept).
+        var inPlace = new ArrayList<PlutusData.Pair>();
+        try {
+            for (var e : xb.entries()) inPlace.add(new PlutusData.Pair(translated(e.key(), r), translated(e.value(), r)));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        var placed = new MapData(inPlace);
+        var at = new java.util.HashMap<DataKey, java.util.ArrayDeque<Integer>>();
+        var se = ((MapData) strict).entries();
+        for (int j = 0; j < se.size(); j++) at.computeIfAbsent(entryKey(se.get(j)), k -> new java.util.ArrayDeque<>()).add(j);
+        var out = new ArrayList<PlutusData.Pair>(java.util.Collections.nCopies(x.entries().size(), (PlutusData.Pair) null));
+        for (int i = 0; i < placed.entries().size(); i++) {
+            var q = at.get(entryKey(placed.entries().get(i)));
+            if (q == null || q.isEmpty()) return false;
+            out.set(q.poll(), x.entries().get(i));
+        }
+        return same(new MapData(out), y);
+    }
+
+    private static DataKey entryKey(PlutusData.Pair e) {
+        return DataKey.of(new ConstrData(0, List.of(e.key(), e.value())));
+    }
+
+    /** {@code m}'s entries, in order, but those under a byte-string key in {@code moved} (hex). */
+    private static List<DataKey> others(MapData m, java.util.Set<String> moved) {
+        var out = new ArrayList<DataKey>();
+        for (var e : m.entries()) {
+            if (e.key() instanceof BytesData b && moved.contains(HexFormat.of().formatHex(b.value()))) continue;
+            out.add(entryKey(e));
+        }
+        return out;
     }
 
     private static Map<DataKey, Integer> entryCounts(MapData m) {
@@ -539,7 +642,11 @@ public final class RawTranslation {
      * entries both hold stand in another order. {@code reorderedResorted}: the first such map that {@link #translatedMap}
      * would translate by re-sorting (JuLC's side only).
      */
-    public record Changes(java.util.SortedSet<String> paths, String reorderedResorted) {}
+    public record Changes(java.util.SortedSet<String> paths, String reorderedResorted, String collision) {
+        public Changes(java.util.SortedSet<String> paths, String reorderedResorted) {
+            this(paths, reorderedResorted, null);
+        }
+    }
 
     /** A pair of nodes on a walk, with its parent and the step to it: the path is written out on demand. */
     private record Frame(PlutusData a, PlutusData b, Frame parent, String step) {
@@ -554,7 +661,7 @@ public final class RawTranslation {
 
     public static Changes changes(PlutusData base, PlutusData edit, Renaming r, boolean renameKeys) {
         var out = new java.util.TreeSet<String>();
-        String resorted = null;
+        String resorted = null, collision = null;
         // Paths by parent pointers, written out only where a change is recorded (a 100,000-level datum: linear, not quadratic).
         var work = new java.util.ArrayDeque<Frame>();
         work.push(new Frame(base, edit, null, null));
@@ -569,6 +676,9 @@ public final class RawTranslation {
                 else for (int i = 0; i < x.items().size(); i++) work.push(new Frame(x.items().get(i), y.items().get(i), p, "/i" + i));
             } else if (a instanceof MapData x && b instanceof MapData y) {
                 List<String> ka = entryNames(x, r, renameKeys), kb = entryNames(y, r, renameKeys);
+                // #253 r6 C211: the entries keep their source keys' identity: two keys of the base's and the edit's map
+                // one when renamed is no translation of the map (a replaced key would name the entry it replaced).
+                if (renameKeys && collision == null && collides(x, y, r)) collision = p.path().isEmpty() ? "/" : p.path();
                 var inA = new java.util.HashMap<String, Integer>();
                 for (int i = 0; i < ka.size(); i++) inA.put(ka.get(i), i);
                 var inB = new java.util.HashMap<String, Integer>();
@@ -594,7 +704,22 @@ public final class RawTranslation {
                 out.add(p.path() + "/node");
             }
         }
-        return new Changes(out, resorted);
+        return new Changes(out, resorted, collision);
+    }
+
+    /**
+     * Whether two different keys of the maps {@code a} and {@code b} (a base's and its edit's, at one place) are one when
+     * renamed by {@code r}: a key the edit replaced would then name the entry it replaced.
+     */
+    private static boolean collides(MapData a, MapData b, Renaming r) {
+        var sources = new java.util.HashSet<DataKey>();
+        var renamed = new java.util.HashSet<DataKey>();
+        for (MapData m : List.of(a, b)) {
+            for (var e : m.entries()) {
+                if (sources.add(DataKey.of(e.key()))) renamed.add(DataKey.of(translated(e.key(), r, true)));
+            }
+        }
+        return sources.size() != renamed.size();
     }
 
     /** A map's entries named by key (renamed by {@code r} when {@code rename}) and occurrence: {@code <key hex>#n}. */

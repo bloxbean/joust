@@ -154,7 +154,7 @@ class AikenLegM3FourWayTest {
         AikenLeg.REFUSE_MORE.forEach(m -> System.out.println("[aiken leg m3]   REFUSE-MORE (D12, stated by the test) " + m));
         AikenLeg.UNTRACED.forEach(m -> System.out.println("[aiken leg m3]   I8 EXCEPTION (D12, stated by the test) " + m));
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
-        // #253, ADR-0026 D10 rule 8 over M3: every edit of each arm's first accepted context, on both validators.
+        // #253, ADR-0026 D10 rule 8 over M3: every edit of each arm's every jointly accepted base (RawBases, F56), on both validators.
         var raw = new TreeMap<String, int[]>();
         AikenLeg.RAW_TALLY.forEach((k, t) -> {
             String c = k.substring(0, k.indexOf('\t'));
@@ -192,7 +192,7 @@ class AikenLegM3FourWayTest {
             RAW_EXCLUDED.forEach(AikenLeg.RAW_COVERAGE::exclude);
             AikenLeg.RAW_COVERAGE.report("[aiken leg m3]", System.out::println);
             AikenLeg.RAW_UNTRANSLATED.forEach(x -> System.out.println("[aiken leg m3]   RAW UNTRANSLATED: " + x));
-            new java.util.TreeSet<>(AikenLeg.LEARNED).forEach(x -> System.out.println("[aiken leg m3]   RAW LEARNED RENAMING: " + x));
+            AikenLeg.learnedPinLines(AikenLeg.unpairedLeg("m3")).forEach(x -> System.out.println("[aiken leg m3]   RAW LEARNED PIN\t" + x));
             var gate = new java.util.ArrayList<>(rawGate(AikenLeg.RAW_COVERAGE, List.copyOf(AikenLeg.RAW_UNTRANSLATED), AikenLeg.RAW_PROBLEMS.stream().sorted().toList(),
                     all[2], AikenLeg.M3_RAW_CONTRACTS, AikenLeg.M3));
             // #253 r5: the order-dependent edits, on their own line, never rule-8 pairs (one way, pinned per contract and family).
@@ -206,6 +206,7 @@ class AikenLegM3FourWayTest {
             AikenLeg.RETIRED.forEach((k, n) -> System.out.println("[aiken leg m3]   INNER RETIRED " + k + ": " + n[0] + " alike, " + n[1] + " retagged more"));
             AikenLeg.VALUE_FAMILIES.forEach((k, n) -> System.out.println("[aiken leg m3]   VALUE FAMILY " + k.replace("\t", " | ") + ": " + n[0] + " paired, " + n[1] + " order-dependent"));
             gate.addAll(AikenLeg.unpairedProblems(AikenLeg.unpairedLeg("m3")));
+            gate.addAll(AikenLeg.learnedProblems(AikenLeg.unpairedLeg("m3")));
             gate.forEach(x -> System.out.println("[aiken leg m3]   RULE 8 GATE: " + x));
             assertEquals(List.of(), gate, "rule 8 over M3");
         }

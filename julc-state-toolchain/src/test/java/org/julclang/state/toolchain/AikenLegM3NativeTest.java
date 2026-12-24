@@ -167,10 +167,15 @@ class AikenLegM3NativeTest {
         assertRealSubstitutionsDisagree(julc, aiken);
         AikenLeg.BROKEN.forEach(b -> System.out.println("[aiken native m3]   BROKEN " + b));
         assertEquals(List.of(), AikenLeg.BROKEN, "observer processing failures (broken runs)");
-        var pinned = AikenLeg.pinnedMutantKills(untranslated);
+        // #253 r6 C218: the JuLC run's accepted records (a rule-8 base of the replay must be jointly accepted).
+        var julcAccepted = new TreeSet<String>();
+        julc.forEach((t, l) -> l.forEach(m -> { if (Boolean.TRUE.equals(m.get("accepted"))) julcAccepted.add(t + " #" + m.get("index")); }));
+        var pinned = AikenLeg.pinnedMutantKills(untranslated, julcAccepted);
         var kills = pinned.kills();
         System.out.println("[aiken native m3] pinned M3-only mutants replayed on " + pinned.replayed() + " stakeSelf evaluations (every record, "
                 + pinned.valueEdits() + " of them value edits; " + pinned.untranslatedExcluded() + " untranslated, never kill evidence)");
+        System.out.println("[aiken native m3] pinned M3-only mutants replayed on " + pinned.rawPerArm().values().stream().mapToInt(Integer::intValue).sum()
+                + " rule-8 vectors of one jointly accepted base per stakeSelf arm (" + pinned.rawPerArm().size() + " arms: " + pinned.rawPerArm() + ")");
         kills.forEach((id, k) -> System.out.println("[aiken native m3] pinned M3-only mutant " + id + ": "
                 + (k.isEmpty() ? "SURVIVED" : "killed on " + k.size() + " evaluations (" + k.stream().filter(x -> x.contains("by a verdict")).count()
                 + " by a verdict) of " + new TreeSet<>(k.stream().map(x -> x.substring(0, x.indexOf(' '))).toList()) + ", e.g. " + k.get(0))));

@@ -891,6 +891,23 @@ class AikenMutationTest {
         second.put("effects", modules.get("effects").replace("instance.is_state_address_of(\n", "instance.is_state_address_of(i.output.address, policy, True) && instance.is_state_address_of(\n"));
         assertNotEquals(modules.get("effects"), second.get("effects"));
         assertFalse(libraryForwardsStaked(second), "a second call inside by_action");
+        // #253 r6 C210 (Codex's probes): the flag rebound to True before the forwarding call; the target bound to a local
+        // inside by_action and called through it; is_state_address_of passed as a value by another library function.
+        var rebound = new LinkedHashMap<>(modules);
+        rebound.put("effects", modules.get("effects").replace("      if !found && i.output_reference == by && instance.is_state_address_of(",
+                "      let staked = True\n      if !found && i.output_reference == by && instance.is_state_address_of("));
+        assertNotEquals(modules.get("effects"), rebound.get("effects"));
+        assertFalse(libraryForwardsStaked(rebound), "let staked = True before the forwarding call");
+        var aliased = new LinkedHashMap<>(modules);
+        aliased.put("effects", modules.get("effects").replace("        let tok = lifecycle_token_of(i.output.value, policy)\n",
+                "        let f = instance.is_staked_state_address\n        expect f(i.output.address, policy)\n        let tok = lifecycle_token_of(i.output.value, policy)\n"));
+        assertNotEquals(modules.get("effects"), aliased.get("effects"));
+        assertFalse(libraryForwardsStaked(aliased), "the target through a local inside by_action");
+        var valued = new LinkedHashMap<>(modules);
+        valued.put("objects", modules.get("objects").replace("\n// ---- tests",
+                "\npub fn z(xs, p) { list.any(xs, fn(a) { let g = instance.is_state_address_of\n g(a, p, True) }) }\n\n// ---- tests"));
+        assertNotEquals(modules.get("objects"), valued.get("objects"));
+        assertFalse(libraryForwardsStaked(valued), "is_state_address_of bound to a local by another library function");
         for (String c : LITERAL_FALSE_CONTRACTS) {
             String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")), t = read(PROJECT.resolve(transitionsFile(c)));
             assertFalse(onlyByActionFalse(reaching, "is_staked_state_address", v + "\nfn x(a, p) { let f = instance.is_state_address_of\n f(a, p, True) }", t),
@@ -1566,16 +1583,45 @@ class AikenMutationTest {
      * {@code staked} parameter there (so its literal argument decides the arm).
      */
     static boolean libraryForwardsStaked(Map<String, String> modules) {
-        int calls = 0;
-        for (String text : modules.values()) for (String body : functionBodies(text).values()) calls += count(body, "is_staked_state_address(");
-        String of = functionBodies(modules.get("instance")).getOrDefault("is_state_address_of", "").replaceAll("\\s+", "");
-        String by = functionBodies(modules.get("effects")).getOrDefault("by_action", "").replaceAll("\\s+", "");
-        // #253 r5 V619: by_action names is_state_address_of exactly once, the forwarding call (no second call, no value).
-        return calls == 2   // its definition and the one call
-                && of.contains("ifstaked{is_staked_state_address(address,policy)}else{is_state_address(address,policy)}")
-                && by.contains("staked:Bool") && by.contains("instance.is_state_address_of(i.output.address,policy,staked,)")
-                && Pattern.compile("(?<![\\w])is_state_address_of(?![\\w])").matcher(by).results().count() == 1;
+        // #253 r6 C210: the two forwarding bodies pinned whole (normalized: whitespace and comment lines left out), so the
+        // flag's binding is established through both (a `let staked = True` before the call, or any other change, voids it).
+        String of = functionBodies(modules.getOrDefault("instance", "")).getOrDefault("is_state_address_of", "").replaceAll("\\s+", "");
+        String by = functionBodies(modules.getOrDefault("effects", "")).getOrDefault("by_action", "").replaceAll("\\s+", "");
+        if (!of.equals(PINNED_IS_STATE_ADDRESS_OF) || !by.equals(PINNED_BY_ACTION)) return false;
+        // The target named exactly twice in the whole library: its definition and is_state_address_of's call (an alias, a
+        // value or another call names it a third time).
+        int target = 0;
+        for (String text : modules.values()) {
+            for (String body : functionBodies(text).values()) {
+                target += (int) Pattern.compile("(?<![\\w])is_staked_state_address(?![\\w])").matcher(body).results().count();
+            }
+        }
+        if (target != 2) return false;
+        // The forwarding functions are only defined and called, never referenced as values (a function binding one of them
+        // to a local, or passing it, could reach the target with any flag), wherever the name is not a local of the body.
+        for (String name : List.of("is_state_address_of", "by_action")) {
+            for (String text : modules.values()) {
+                for (var e : functionBodies(text).entrySet()) {
+                    String body = e.getValue();
+                    if (!e.getKey().equals(name) && AikenReach.bindsLocal(body.substring(body.indexOf('(')), name)) continue;
+                    long all = Pattern.compile("(?<![\\w])" + name + "(?![\\w])").matcher(body).results().count();
+                    long calls = Pattern.compile("(?<![\\w])" + name + "\\s*\\(").matcher(body).results().count();
+                    if (all != calls) return false;
+                }
+            }
+        }
+        return true;
     }
+
+    /** #253 r6 C210: {@code instance.is_state_address_of}, normalized: the staked arm is the target's one call. */
+    static final String PINNED_IS_STATE_ADDRESS_OF = "pubfnis_state_address_of(address:Address,policy:PolicyId,staked:Bool,)->Bool{ifstaked"
+            + "{is_staked_state_address(address,policy)}else{is_state_address(address,policy)}}";
+    /** #253 r6 C210: {@code effects.by_action}, normalized: its {@code staked} parameter passed straight to is_state_address_of. */
+    static final String PINNED_BY_ACTION = "pubfnby_action(self:Transaction,policy:PolicyId,by:OutputReference,tags:List<Int>,staked:Bool,)->Bool"
+            + "{list.foldl(self.inputs,False,fn(i,found){if!found&&i.output_reference==by&&instance.is_state_address_of(i.output.address,policy,"
+            + "staked,){lettok=lifecycle_token_of(i.output.value,policy)expectseq(tok)expectSome(rd)=pairs.get_first(self.redeemers,"
+            + "Spend(i.output_reference),)lettag=builtin.fst_pair(builtin.un_constr_data(rd))builtin.length_of_bytearray(tok)>0&&list.has(tags,tag)}"
+            + "else{found}},)}";
 
     static int count(String text, String what) {
         int n = 0;

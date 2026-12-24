@@ -452,7 +452,7 @@ class M1RefusalsAikenTest {
     // #234 final pass V208 (ADR-0026 r14): #pay is a DEAD kind, payout.paid's positive-amount check masking every
     // instance, and each instance is still a confirmed member of a group killed by a verdict. One vector per group, each in
     // a method of its own (a group mutant killed by an earlier vector of a method ends that method), named after the
-    // contract's scenario methods (each arm's first accepted context, rule 8's base and the budget input, stays theirs:
+    // contract's scenario methods (each arm's accepted contexts, rule 8's bases and the budget input, stay theirs:
     // a refused destroy's burn can be accepted by the policy). A destroy that pays
     // the balance is refused with it negative: the state input holds negative lovelace, a context the ledger refuses and
     // the harness allows; a build without #pay and payout.paid's check pays -B, which the outputs cover. A payout of a
