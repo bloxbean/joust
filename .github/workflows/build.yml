@@ -246,7 +246,10 @@ jobs:
           ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM3Test :julc-state-toolchain:aikenLegM3NativeTest -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
           mkdir -p "$RUNNER_TEMP/aiken-leg-m3" && cp -r julc-state-toolchain/build/test-results/aikenLegM3Test "$RUNNER_TEMP/aiken-leg-m3/untraced"
           cp -r julc-state-toolchain/build/test-results/aikenLegM3NativeTest "$RUNNER_TEMP/aiken-leg-m3/untraced-native"
+          # #253 r7 (C218): the native pass ran, paired, and listed exactly the reviewed undescribed constructors.
+          python3 .github/ci/check-aiken-parity.py --m3-native "$RUNNER_TEMP/aiken-leg-m3/untraced-native"
           ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM3Test :julc-state-toolchain:aikenLegM3NativeTest -Pjoust.traces -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --m3-native julc-state-toolchain/build/test-results/aikenLegM3NativeTest
 
       - name: Upload the test results
         if: always()

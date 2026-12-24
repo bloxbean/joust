@@ -22,6 +22,8 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigInteger;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -1210,5 +1212,39 @@ class AikenLegRawI8Test {
             assertEquals(m.readTree(built.toFile()), m.readTree(KIND_DIR.resolve(c + ".json").toFile()),
                     c + ": julc-state-testkit/src/test/resources/raw-kind/" + c + ".json is stale; copy it from " + built);
         }
+    }
+
+    // #253 r7 (C218's gate): an evaluated redeemer constructor no description arm names, refused by both validators, has no
+    // rule-8 base by construction and is listed apart; a described one, or one either validator accepts, stays a problem.
+    @Test
+    void c218_anUndescribedConstructorRefusedByBoth_isListed_notAProblem() {
+        PlutusData ctx = PlutusData.constr(0, PlutusData.constr(0), PlutusData.constr(1, PlutusData.integer(74)), PlutusData.constr(2));
+        var refused = new AikenLeg.StakedEvaluation("t", 0, "X", "WITHDRAW", null, ctx, false, List.of());
+        java.util.function.Function<AikenLeg.StakedEvaluation, org.julclang.core.Program> none = e -> { throw new AssertionError("no base, no evaluation"); };
+        var r = AikenLeg.rawVectors(List.of(refused), Map.of(), Set.of(), none, c -> Set.of("WITHDRAW #0"));
+        assertEquals(List.of(), r.problems());
+        assertEquals(List.of("X WITHDRAW #1"), r.undescribed());
+        // Described: a problem.
+        assertEquals(1, AikenLeg.rawVectors(List.of(refused), Map.of(), Set.of(), none, c -> Set.of("WITHDRAW #0", "WITHDRAW #1")).problems().size());
+        // No description known: a problem.
+        assertEquals(1, AikenLeg.rawVectors(List.of(refused), Map.of(), Set.of(), none, c -> null).problems().size());
+        assertEquals(1, AikenLeg.rawVectors(List.of(refused), Map.of(), Set.of(), none).problems().size());
+        // Accepted by Aiken, or by the JuLC run: a problem.
+        var accepted = new AikenLeg.StakedEvaluation("t", 0, "X", "WITHDRAW", null, ctx, true, List.of());
+        assertEquals(1, AikenLeg.rawVectors(List.of(accepted), Map.of(), Set.of(), none, c -> Set.of("WITHDRAW #0")).problems().size());
+        assertEquals(1, AikenLeg.rawVectors(List.of(refused), Map.of(), Set.of(refused.at()), none, c -> Set.of("WITHDRAW #0")).problems().size());
+    }
+
+    // #253 r7: the native pass's JuLC records, missing or empty, fail (never skip).
+    @Test
+    void theNativePass_failsWithoutTheJulcRunsRecords() throws Exception {
+        var dir = java.nio.file.Files.createTempDirectory("julc-records");
+        var f = dir.resolve("julc.jsonl");
+        assertTrue(assertThrows(IllegalStateException.class, () -> AikenLeg.julcRecords(f)).getMessage().contains("missing"));
+        assertThrows(IllegalStateException.class, () -> AikenLeg.julcRecords(null));
+        java.nio.file.Files.writeString(f, "\n  \n");
+        assertTrue(assertThrows(IllegalStateException.class, () -> AikenLeg.julcRecords(f)).getMessage().contains("no record"));
+        java.nio.file.Files.writeString(f, "{\"test\": \"t\"}\n\n");
+        assertEquals(1, AikenLeg.julcRecords(f).size());
     }
 }

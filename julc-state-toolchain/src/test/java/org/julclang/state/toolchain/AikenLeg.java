@@ -4497,6 +4497,17 @@ final class AikenLeg {
         if (difference != null) throw new VerdictFailure("ADR-0026 verdict and trace equality (four-way Aiken leg, M3): " + difference);
     }
 
+    /**
+     * #253 r7 (the coordinator: a missing input fails, never skips): the JuLC run's records ({@code aikenLegM3Test}'s
+     * {@code julc.jsonl}) the native pass pairs with, its non-blank lines; a missing file or one without a record fails.
+     */
+    static List<String> julcRecords(Path file) throws IOException {
+        if (file == null || !Files.isRegularFile(file)) throw new IllegalStateException("the JuLC run's records (aikenLegM3Test) are missing: " + file);
+        var lines = Files.readAllLines(file).stream().filter(l -> !l.isBlank()).toList();
+        if (lines.isEmpty()) throw new IllegalStateException("the JuLC run's records (aikenLegM3Test) hold no record: " + file);
+        return lines;
+    }
+
     /** The native pass's evaluations of the stakeSelf contracts, for {@link #pinnedMutantKills}. */
     static final List<StakedEvaluation> STAKED = java.util.Collections.synchronizedList(new ArrayList<>());
 
@@ -4515,21 +4526,43 @@ final class AikenLeg {
      * index accepted, {@code julcAccepted}); every RawContexts and RawContextsExtra edit of it is evaluated on the unmutated
      * script ({@code base}) and becomes a replayed evaluation of test {@code rule 8 <test> #<index>}. Rule 8's parity of these
      * edits is the four-way leg's (every base); here they are kill evidence only. {@code problems} receives each arm with a
-     * native evaluation and no jointly accepted base, and each base no family edits.
+     * native evaluation and no jointly accepted base, and each base no family edits. One exception, {@code undescribed}: a
+     * redeemer constructor the contract's description names no arm for ({@code described}: RawCoverage.allArms, e.g. an
+     * attack's "Rewards under constructor 1"), each of whose evaluations both validators refuse, has no base by construction
+     * and is listed there, not as a problem; one either validator accepts is a problem.
      */
-    record RawVectors(List<StakedEvaluation> vectors, java.util.SortedMap<String, Integer> perArm, List<String> problems) { }
+    record RawVectors(List<StakedEvaluation> vectors, java.util.SortedMap<String, Integer> perArm, List<String> problems, List<String> undescribed) { }
 
     static RawVectors rawVectors(List<StakedEvaluation> evals, Map<String, StakedEvaluation> bases, Set<String> julcAccepted,
                                  java.util.function.Function<StakedEvaluation, Program> base) {
+        return rawVectors(evals, bases, julcAccepted, base, c -> null);
+    }
+
+    static RawVectors rawVectors(List<StakedEvaluation> evals, Map<String, StakedEvaluation> bases, Set<String> julcAccepted,
+                                 java.util.function.Function<StakedEvaluation, Program> base,
+                                 java.util.function.Function<String, Set<String>> described) {
         var arms = new java.util.TreeSet<String>();
-        for (var e : evals) if (!e.key().contains(" / ")) arms.add(arm(e.contract(), e.key(), e.context()));
+        var accepted = new java.util.HashSet<String>();
+        for (var e : evals) {
+            if (e.key().contains(" / ")) continue;
+            String a = arm(e.contract(), e.key(), e.context());
+            arms.add(a);
+            if (e.accepted() || julcAccepted.contains(e.at())) accepted.add(a);
+        }
         var vectors = new ArrayList<StakedEvaluation>();
         var perArm = new TreeMap<String, Integer>();
         var problems = new ArrayList<String>();
+        var undescribed = new ArrayList<String>();
         for (String arm : arms) {
             var b = bases.get(arm);
             if (b == null) {
-                problems.add(arm + ": no accepted native ledger context (no rule-8 base)");
+                String contract = arm.substring(0, arm.indexOf(' '));
+                Set<String> named = described.apply(contract);
+                if (named != null && !named.contains(arm.substring(contract.length() + 1)) && !accepted.contains(arm)) {
+                    undescribed.add(arm);
+                } else {
+                    problems.add(arm + ": no accepted native ledger context (no rule-8 base)");
+                }
                 continue;
             }
             if (!julcAccepted.contains(b.at())) {
@@ -4550,7 +4583,7 @@ final class AikenLeg {
             if (n == 0) problems.add(arm + ": no family edits its base " + b.at());
             perArm.put(arm, n);
         }
-        return new RawVectors(vectors, perArm, problems);
+        return new RawVectors(vectors, perArm, problems, undescribed);
     }
 
     /**
@@ -4688,8 +4721,19 @@ final class AikenLeg {
         // #253 r6 C218: one base per stakeSelf arm, its rule-8 vectors replayed too (their coverage checked here, apart from
         // the native records' above).
         Map<String, StakedEvaluation> bases = Map.copyOf(STAKED_BASES);
-        var raw = rawVectors(evals, bases, julcAccepted, base);
+        var raw = rawVectors(evals, bases, julcAccepted, base, c -> {
+            try {
+                return org.julclang.state.testkit.RawCoverage.allArms(Files.readString(descriptionFile(c)));
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
         if (!raw.problems().isEmpty()) throw new IllegalStateException("the pinned replay's rule-8 vectors do not cover the stakeSelf arms: " + raw.problems());
+        // #253 r7 (the coordinator's (a)): the listed constructors, one line each, matched as an exact set by
+        // check-aiken-parity.py --m3-native (a new one needs review); every described arm has its base (perArm).
+        System.out.println("[aiken native m3] C218: rule-8 vectors on " + raw.perArm().size() + " stakeSelf arms " + raw.perArm() + ", "
+                + raw.undescribed().size() + " undescribed constructors");
+        raw.undescribed().forEach(u -> System.out.println("[aiken native m3] C218 UNDESCRIBED CONSTRUCTOR\t" + u));
         var natives = evals;
         evals = new ArrayList<>(evals);
         evals.addAll(raw.vectors());

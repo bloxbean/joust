@@ -57,7 +57,7 @@ class AikenLegM3NativeTest {
         if (Boolean.getBoolean("joust.aiken.required")) assertTrue(AikenLeg.onM3() && AikenLeg.NATIVE, "-Pjoust.aiken.required: the native pass must run");
         assumeTrue(AikenLeg.onM3() && AikenLeg.NATIVE, "the native pass runs in aikenLegM3NativeTest");
         Path julcFile = Path.of(Objects.requireNonNull(AikenLeg.RECORDS, "joust.aiken.leg.records")).resolve("julc.jsonl");
-        assertTrue(Files.exists(julcFile), "the JuLC run's records (aikenLegM3Test) at " + julcFile);
+        var julcLines = AikenLeg.julcRecords(julcFile);   // #253 r7: missing or empty fails (never skips)
         var request = LauncherDiscoveryRequestBuilder.request();
         for (Class<?> c : AikenLegM3FourWayTest.CLASSES) request.selectors(selectClass(c));
         var summary = new SummaryGeneratingListener();
@@ -101,8 +101,7 @@ class AikenLegM3NativeTest {
 
         var mapper = new ObjectMapper();
         Map<String, List<Map<String, Object>>> julc = new LinkedHashMap<>(), aiken = new LinkedHashMap<>();
-        for (String line : Files.readAllLines(julcFile)) {
-            if (line.isBlank()) continue;
+        for (String line : julcLines) {
             Map<String, Object> m = mapper.readValue(line, Map.class);
             julc.computeIfAbsent((String) m.get("test"), k -> new ArrayList<>()).add(m);
         }
