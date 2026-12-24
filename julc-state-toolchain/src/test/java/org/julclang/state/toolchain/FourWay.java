@@ -3572,7 +3572,8 @@ final class FourWay {
                 throw new IllegalStateException(e);
             }
             if (hostile != null) {
-                var v = eval(hostile);
+                var h0 = hostile;
+                var v = org.julclang.state.testkit.LedgerShape.underAttack(what.startsWith("a state UTxO") ? "otherKind" : "burnRedeemerCreate", () -> eval(h0));
                 assertFalse(v.accepted(), name + "." + method + ": " + what + " accepted\n" + v);
                 attacksRejected++;
             }

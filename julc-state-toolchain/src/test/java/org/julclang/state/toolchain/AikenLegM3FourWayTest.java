@@ -211,7 +211,10 @@ class AikenLegM3FourWayTest {
             gate.addAll(AikenLeg.learnedProblems(AikenLeg.unpairedLeg("m3")));
             // #245 r7: the off-ledger bases (LedgerShape.unmintable), compared on verdicts only, pinned per leg and build.
             AikenLeg.offLedgerRows("m3").forEach(r -> System.out.println("[aiken leg m3]   OFF-LEDGER PIN\t" + r));
+            new java.util.TreeSet<>(AikenLeg.OFF_LEDGER_REFUSED).forEach(r -> System.out.println("[aiken leg m3]   OFF-LEDGER REFUSED " + r));
             gate.addAll(AikenLeg.offLedgerProblems("m3"));
+            // #245 r7 (the coordinator's ruling): every excluded name proved unmintable on both builds, the proofs pinned.
+            gate.addAll(AikenLeg.mintProofs("m3", x -> System.out.println("[aiken leg m3]   " + x)));
             gate.forEach(x -> System.out.println("[aiken leg m3]   RULE 8 GATE: " + x));
             assertEquals(List.of(), gate, "rule 8 over M3");
         }

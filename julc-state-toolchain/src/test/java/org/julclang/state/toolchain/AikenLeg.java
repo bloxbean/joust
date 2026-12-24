@@ -443,6 +443,33 @@ final class AikenLeg {
     }
     /** #245 r7: each off-ledger base's edits the Aiken validator alone refuses (counted and pinned, never admitted). */
     static final Map<String, Integer> OFF_LEDGER_REFUSALS = new ConcurrentHashMap<>();
+    /** #245 r7: each off-ledger base's edits (no rule-8 edits), and its Aiken-only refusals in full (both complete traces). */
+    static final Map<String, Integer> OFF_LEDGER_EDITS = new ConcurrentHashMap<>();
+    static final Set<String> OFF_LEDGER_REFUSED = ConcurrentHashMap.newKeySet();
+
+    /** #245 r7: each MINT arm's first ledger-shaped base and each contract's description, for {@link org.julclang.state.testkit.MintProof}. */
+    static final Map<String, org.julclang.state.testkit.MintProof.Probe> MINT_PROBES = new ConcurrentHashMap<>();
+    static final Map<String, com.fasterxml.jackson.databind.JsonNode> MINT_DESCRIPTIONS = new ConcurrentHashMap<>();
+
+    /** #245 r7: the leg's proof that every name an off-ledger base excludes is unmintable (MintProof). */
+    static List<String> mintProofs(String leg, java.util.function.Consumer<String> print) {
+        String build = offLedgerBuild(leg);
+        var proved = new java.util.TreeSet<String>();
+        var bases = new java.util.TreeMap<String, String>();   // F56: an arm's off-ledger bases, each reason
+        OFF_LEDGER_BASES.forEach((arm, why) -> bases.put(arm, String.join("; ", why)));
+        var problems = new ArrayList<>(org.julclang.state.testkit.MintProof.problems(leg, build, bases, MINT_PROBES, MINT_DESCRIPTIONS::get,
+                print, proved));
+        print.accept("MINT PROOFS " + leg + " " + build + ": " + proved.size() + " proofs");
+        proved.forEach(r -> print.accept("MINT PROOF PIN\t" + r));
+        try (var in = AikenLeg.class.getResourceAsStream("/aiken-offledger.tsv")) {
+            if (in == null) return List.of("mint proofs: no /aiken-offledger.tsv on the class path");
+            problems.addAll(org.julclang.state.testkit.MintProof.pinProblems(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8),
+                    leg, build, proved));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return problems;
+    }
 
     /**
      * #245 r7: the off-ledger bases of this run, as pin rows ({@code leg, build, arm, off-ledger bases, their Aiken-only
@@ -1499,7 +1526,7 @@ final class AikenLeg {
      * {@code fungible}: whether the contract mints fungible tokens by action (ruling A: the refuse-more positions and the
      * I8 exceptions alike; {@link #fungibleKind}).
      * <p>#245 r7: {@code offLedger} non-null names why the base is one the ledger could not hold
-     * ({@link org.julclang.state.testkit.LedgerShape#unmintable}): its edits are compared on verdicts only.
+     * ({@link org.julclang.state.testkit.LedgerShape#offLedger}): its edits are compared on verdicts only.
      */
     private static void raw(String contract, String arm, Script aiken, Script built, Program julc, PlutusData julcContext,
                             byte[] julcPolicy, Mutant mutant, ContractSpec<?> spec, Object params,
@@ -1508,6 +1535,10 @@ final class AikenLeg {
                             String offLedger) {
         if (mutant == null && offLedger != null) offLedgerBase(arm, offLedger);
         PlutusData aikenContext = translate.apply(aiken.policy());
+        if (mutant == null && offLedger == null && ((PlutusData.ConstrData) julcContext).fields().get(2) instanceof PlutusData.ConstrData si0
+                && si0.constructorTag().signum() == 0) {
+            MINT_PROBES.putIfAbsent(arm, new org.julclang.state.testkit.MintProof.Probe(julc, aiken.program(), julcContext, aikenContext, julcPolicy, aiken.policy()));
+        }
         PlutusData builtContext = aiken == built ? aikenContext : translate.apply(built.policy());
         var rename = RawContexts.renaming(julcPolicy, aiken.policy());
         var renameBuilt = RawContexts.renaming(julcPolicy, built.policy());
@@ -1644,6 +1675,21 @@ final class AikenLeg {
             PlutusData jcf = jc, acf = ac;
             EvalResult j = ValidatorTest.evaluate(julc, jcf), a = ValidatorTest.evaluate(aiken.program(), acf);
             rawBase(bk, () -> j, () -> a, false);   // the same operation as the mutation runs' (one complete entry)
+            if (offLedger != null) {
+                // #245 r7 (the coordinator's ruling on Settle SPEND #4): a base the ledger could not hold (LedgerShape.unmintable)
+                // keeps the verdict comparison: an Aiken-only acceptance is an I2 problem; an Aiken-only refusal is counted
+                // (pinned per leg and build), never admitted; traces are not compared. Its edits are no rule-8 edits: no
+                // tally, no coverage (an arm needs a ledger-shaped base).
+                String where = arm + " [" + v.list() + ": " + v.name() + "]";
+                OFF_LEDGER_EDITS.merge(arm, 1, Integer::sum);
+                if (a.isSuccess() && !j.isSuccess()) {
+                    rawProblem(where + ": the Aiken validator ACCEPTS what the JuLC validator refuses, on an off-ledger base (JuLC traces " + j.traces() + ")");
+                } else if (!a.isSuccess() && j.isSuccess()) {
+                    OFF_LEDGER_REFUSALS.merge(arm, 1, Integer::sum);
+                    OFF_LEDGER_REFUSED.add(where + ": Aiken refuses (traces " + a.traces() + "), JuLC accepts (traces " + j.traces() + ")");
+                }
+                continue;
+            }
             PlanRaw plan = PLAN_RAW.get();
             if (plan != null) plan.edits.incrementAndGet();
             int[] t = RAW_TALLY.computeIfAbsent(contract + "\t" + v.list(), k -> new int[4]);
@@ -1674,17 +1720,6 @@ final class AikenLeg {
                 }
             }
             String what = arm + " [" + v.list() + ": " + v.name() + "]";
-            if (offLedger != null) {
-                // #245 r7 (the coordinator's ruling on Settle SPEND #4): a base the ledger could not hold (LedgerShape.unmintable)
-                // keeps the verdict comparison: an Aiken-only acceptance is an I2 problem; an Aiken-only refusal is counted
-                // (pinned per leg and build), never admitted; traces are not compared.
-                if (a.isSuccess() && !j.isSuccess()) {
-                    rawProblem(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses, on an off-ledger base (JuLC traces " + j.traces() + ")");
-                } else if (!a.isSuccess() && j.isSuccess()) {
-                    OFF_LEDGER_REFUSALS.merge(arm, 1, Integer::sum);
-                }
-                continue;
-            }
             var innerFamily = INNER.matcher(v.name());
             if (mutant == null && innerFamily.matches()) {
                 boolean only = innerFamily.group(2) != null;
@@ -2587,7 +2622,8 @@ final class AikenLeg {
                 // #245 r7: a context the ledger could not hold (an own-policy token the policy cannot mint) is no base: each
                 // distinct one is an off-ledger base of the arm, compared on verdicts only.
                 boolean ledger = RAW && ordered && ledgerQuantities(julcContext);
-                String off = ledger ? org.julclang.state.testkit.LedgerShape.unmintable(description(contract, null), julcContext) : null;
+                String off = ledger ? org.julclang.state.testkit.LedgerShape.offLedger(description(contract, null), julcContext) : null;
+                if (ledger) MINT_DESCRIPTIONS.putIfAbsent(contract, description(contract, null));
                 if (ledger && off == null) baseCandidate(arm, julcContext);   // F56
                 // F56 (the coordinator's ruling): every distinct jointly accepted context of the arm is a base (RawBases).
                 if (ledger && (off == null ? RAW_BASES.take(arm, julcContext) : OFF_LEDGER_TAKEN.take(arm, julcContext))) {
@@ -3371,7 +3407,8 @@ final class AikenLeg {
                     // #245 r7: a context the ledger could not hold (an own-policy token the policy cannot mint) is no base: each
                     // distinct one is an off-ledger base of the arm, compared on verdicts only.
                     boolean generated = GENERATED.equals(contract);
-                    String off = org.julclang.state.testkit.LedgerShape.unmintable(description(f, contract), julcContext);
+                    String off = org.julclang.state.testkit.LedgerShape.offLedger(description(f, contract), julcContext);
+                    MINT_DESCRIPTIONS.putIfAbsent(rawIdentity(contract, program), description(f, contract));
                     if (off != null) {
                         if (generated ? OFF_LEDGER_DONE.add(arm) : OFF_LEDGER_TAKEN.take(arm, julcContext)) {
                             OFF_LEDGER_DONE.add(arm);

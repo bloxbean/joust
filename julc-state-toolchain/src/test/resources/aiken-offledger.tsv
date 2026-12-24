@@ -1,63 +1,164 @@
 # #245 r7: rule 8's off-ledger bases (LedgerShape.unmintable), pinned exactly per leg and build: leg, build, arm,
 # its edits the Aiken validator alone refuses, whether the arm has a ledger-shaped base too, why. Each leg prints them as
 # OFF-LEDGER PIN lines; a new, changed or vanished row fails until reviewed.
-m1m2	default	Coins MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
-m1m2	default	Coins MINT #2	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
-m1m2	default	Coins SPEND #2	1	a ledger base too	outputs 0 holds the own policy's token 4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
-m1m2	default	Coins SPEND #3	0	a ledger base too	outputs 0 holds the own policy's token 4b33333333333333333333333333333333333333333333333333333333, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
-m1m2	default	Council MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Counter2 MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Crowdfund MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Dex MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
-m1m2	default	Dex MINT #2	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
-m1m2	default	Escrow MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Inbox MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+# mint-proof rows (#245 r7, MintProof): mint-proof, leg, build, arm, Lifecycle constructor, the excluded name (hex): each proof that it is unmintable on both builds.
+m1m2	default	Coins MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
+m1m2	default	Coins MINT #2	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
+m1m2	default	Council MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Counter2 MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Crowdfund MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Dex MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
+m1m2	default	Dex MINT #2	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
+m1m2	default	Escrow MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Inbox MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
 m1m2	default	Inbox SPEND #5	1	a ledger base too	inputs 2 holds the own policy's token 6a, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Kiosk MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Oracle MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Pledges MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Pot MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Kiosk MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Oracle MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Pledges MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Pot MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
 m1m2	default	Pot SPEND #2	1	a ledger base too	inputs 2 holds the own policy's token 6a, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Settle SPEND #4	0	no ledger base	inputs 0 holds the own policy's token 636f696e, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Stall MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Settle SPEND #4	0	a ledger base too	inputs 0 holds the own policy's token 636f696e, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Stall MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
 m1m2	default	Stall SPEND #1	1	a ledger base too	inputs 2 holds the own policy's token 6a, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Tipper MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Tipper MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
 m1m2	default	Tipper SPEND #2	1	a ledger base too	inputs 2 holds the own policy's token 6a, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Tips MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Tips MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
 m1m2	default	Tips SPEND #2	1	a ledger base too	inputs 2 holds the own policy's token 6a, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Treasury MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Vault MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Vectors MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	default	Wards MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Treasury MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Vault MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Vectors MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	default	Wards MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
 m1m2	default	Wards SPEND #5	1	a ledger base too	inputs 2 holds the own policy's token 6a, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
 m1m2	default	Wards SPEND #6	1	a ledger base too	inputs 2 holds the own policy's token 6a, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Coins MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
-m1m2	traced	Coins MINT #2	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
-m1m2	traced	Coins SPEND #2	1	a ledger base too	outputs 0 holds the own policy's token 4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
-m1m2	traced	Coins SPEND #3	0	a ledger base too	outputs 0 holds the own policy's token 4b33333333333333333333333333333333333333333333333333333333, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
-m1m2	traced	Council MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Counter2 MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Crowdfund MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Dex MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
-m1m2	traced	Dex MINT #2	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
-m1m2	traced	Escrow MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Inbox MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Coins MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
+m1m2	traced	Coins MINT #2	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
+m1m2	traced	Council MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Counter2 MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Crowdfund MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Dex MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
+m1m2	traced	Dex MINT #2	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=true])
+m1m2	traced	Escrow MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Inbox MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
 m1m2	traced	Inbox SPEND #5	1	a ledger base too	inputs 2 holds the own policy's token 6a, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Kiosk MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Oracle MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Pledges MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Pot MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Kiosk MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Oracle MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Pledges MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Pot MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
 m1m2	traced	Pot SPEND #2	1	a ledger base too	inputs 2 holds the own policy's token 6a, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Settle SPEND #4	0	no ledger base	inputs 0 holds the own policy's token 636f696e, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Stall MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Settle SPEND #4	0	a ledger base too	inputs 0 holds the own policy's token 636f696e, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Stall MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
 m1m2	traced	Stall SPEND #1	1	a ledger base too	inputs 2 holds the own policy's token 6a, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Tipper MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Tipper MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
 m1m2	traced	Tipper SPEND #2	1	a ledger base too	inputs 2 holds the own policy's token 6a, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Tips MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Tips MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
 m1m2	traced	Tips SPEND #2	1	a ledger base too	inputs 2 holds the own policy's token 6a, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Treasury MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Vault MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Vectors MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
-m1m2	traced	Wards MINT #1	0	a ledger base too	inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Treasury MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Vault MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Vectors MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+m1m2	traced	Wards MINT #1	0	a ledger base too	attack otherKind on a contract with no owned type: inputs 0 holds the own policy's token 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
 m1m2	traced	Wards SPEND #5	1	a ledger base too	inputs 2 holds the own policy's token 6a, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
 m1m2	traced	Wards SPEND #6	1	a ledger base too	inputs 2 holds the own policy's token 6a, which the policy cannot mint (Mintable[owned=false, intents=false, keyed=false, fungible=false])
+mint-proof	m1m2	default	Coins MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Coins MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Coins MINT #2	ByAction	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Council MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Council MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Counter2 MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Counter2 MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Crowdfund MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Crowdfund MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Dex MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Dex MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Dex MINT #2	ByAction	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Escrow MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Escrow MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Inbox MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Inbox MINT #0	CreateInstance	6a
+mint-proof	m1m2	default	Inbox MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Inbox MINT #1	BurnInstance	6a
+mint-proof	m1m2	default	Kiosk MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Kiosk MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Oracle MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Oracle MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Pledges MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Pledges MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Pot MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Pot MINT #0	CreateInstance	6a
+mint-proof	m1m2	default	Pot MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Pot MINT #1	BurnInstance	6a
+mint-proof	m1m2	default	Settle MINT #0	CreateInstance	636f696e
+mint-proof	m1m2	default	Settle MINT #1	BurnInstance	636f696e
+mint-proof	m1m2	default	Stall MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Stall MINT #0	CreateInstance	6a
+mint-proof	m1m2	default	Stall MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Stall MINT #1	BurnInstance	6a
+mint-proof	m1m2	default	Tipper MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Tipper MINT #0	CreateInstance	6a
+mint-proof	m1m2	default	Tipper MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Tipper MINT #1	BurnInstance	6a
+mint-proof	m1m2	default	Tips MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Tips MINT #0	CreateInstance	6a
+mint-proof	m1m2	default	Tips MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Tips MINT #1	BurnInstance	6a
+mint-proof	m1m2	default	Treasury MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Treasury MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Vault MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Vault MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Vectors MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Vectors MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Wards MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Wards MINT #0	CreateInstance	6a
+mint-proof	m1m2	default	Wards MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	default	Wards MINT #1	BurnInstance	6a
+mint-proof	m1m2	traced	Coins MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Coins MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Coins MINT #2	ByAction	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Council MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Council MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Counter2 MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Counter2 MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Crowdfund MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Crowdfund MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Dex MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Dex MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Dex MINT #2	ByAction	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Escrow MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Escrow MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Inbox MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Inbox MINT #0	CreateInstance	6a
+mint-proof	m1m2	traced	Inbox MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Inbox MINT #1	BurnInstance	6a
+mint-proof	m1m2	traced	Kiosk MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Kiosk MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Oracle MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Oracle MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Pledges MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Pledges MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Pot MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Pot MINT #0	CreateInstance	6a
+mint-proof	m1m2	traced	Pot MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Pot MINT #1	BurnInstance	6a
+mint-proof	m1m2	traced	Settle MINT #0	CreateInstance	636f696e
+mint-proof	m1m2	traced	Settle MINT #1	BurnInstance	636f696e
+mint-proof	m1m2	traced	Stall MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Stall MINT #0	CreateInstance	6a
+mint-proof	m1m2	traced	Stall MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Stall MINT #1	BurnInstance	6a
+mint-proof	m1m2	traced	Tipper MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Tipper MINT #0	CreateInstance	6a
+mint-proof	m1m2	traced	Tipper MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Tipper MINT #1	BurnInstance	6a
+mint-proof	m1m2	traced	Tips MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Tips MINT #0	CreateInstance	6a
+mint-proof	m1m2	traced	Tips MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Tips MINT #1	BurnInstance	6a
+mint-proof	m1m2	traced	Treasury MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Treasury MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Vault MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Vault MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Vectors MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Vectors MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Wards MINT #0	CreateInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Wards MINT #0	CreateInstance	6a
+mint-proof	m1m2	traced	Wards MINT #1	BurnInstance	4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f
+mint-proof	m1m2	traced	Wards MINT #1	BurnInstance	6a

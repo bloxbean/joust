@@ -512,7 +512,6 @@ class AikenParityTest {
             });
             int edits = perList.values().stream().mapToInt(t -> t[0]).sum();
             var allArms = new java.util.TreeSet<>(AikenLegs.RAW_DONE);
-            allArms.addAll(AikenLegs.OFF_LEDGER_DONE);   // #245 r7: an arm edited only on an off-ledger base is edited too
             System.out.println("[aiken parity] raw: " + edits + " edited contexts over " + allArms.size() + " arms of " + perContract.size()
                     + " contracts; " + perList.values().stream().mapToInt(t -> t[2]).sum() + " accepted by the Aiken validator alone; "
                     + AikenLegs.RAW_REFUSE_MORE.size() + " refused by it alone in a D12 refuse-more class; " + AikenLegs.RAW_PROBLEMS.size() + " problems");
@@ -527,7 +526,10 @@ class AikenParityTest {
             AikenLegs.RAW_I8_EXCEPTIONS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   raw I8 exception: " + x));
             // #245 r7: the off-ledger bases (LedgerShape.unmintable: compared on verdicts only), each pinned exactly per build.
             AikenLegs.offLedgerRows("dsl-aiken").forEach(r -> System.out.println("[aiken parity]   OFF-LEDGER PIN\t" + r));
+            new java.util.TreeSet<>(AikenLegs.OFF_LEDGER_REFUSED).forEach(r -> System.out.println("[aiken parity]   OFF-LEDGER REFUSED " + r));
             AikenLegs.RAW_PROBLEMS.addAll(AikenLegs.offLedgerProblems("dsl-aiken"));
+            // #245 r7: every name an off-ledger base excludes, proved unmintable on every MINT arm of its contract, both builds.
+            AikenLegs.RAW_PROBLEMS.addAll(AikenLegs.mintProofs("dsl-aiken", x -> System.out.println("[aiken parity]   " + x)));
             AikenLegs.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   RAW PROBLEM: " + x));
             for (String l : org.julclang.state.testkit.RawCoverage.REQUIRED) {
                 assertTrue(perList.containsKey(l) && perList.get(l)[0] > 0, "rule 8: no edited context for " + l);
