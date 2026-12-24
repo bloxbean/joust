@@ -3578,7 +3578,10 @@ final class FourWay {
                 attacksRejected++;
             }
             for (var e : ledgerImpossible(tx).entrySet()) {
-                var v = eval(e.getValue());
+                // #245 r8: an off-ledger base such a vector yields (the instance token renamed to 30 bytes, accepted by both
+                // policies' burn arms while the spend refuses) is attributed to it in its pin row (LedgerShape.offLedger).
+                var t0 = e.getValue();
+                var v = org.julclang.state.testkit.LedgerShape.underAttack("ledgerImpossible (" + e.getKey() + ")", () -> eval(t0));
                 assertFalse(v.accepted(), name + "." + method + ": " + e.getKey() + " accepted\n" + v);
                 attacksRejected++;
             }

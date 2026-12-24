@@ -361,14 +361,12 @@ public final class RawContextsExtra {
     static final String[] KINDS = {"an instance's", "an object's", "an intent's", "a key's"};
 
     static int kindOf(byte[] name) {
-        if (name.length == 32) return 0;
-        if (name.length != 29) return -1;
-        return switch (name[0]) {
-            case 0x4F -> 1;
-            case 0x49 -> 2;
-            case 0x4B -> 3;
-            default -> -1;
-        };
+        // #245 r8: by the one table of token kinds (TokenNames).
+        if (TokenNames.instance(name)) return 0;
+        if (TokenNames.object(name)) return 1;
+        if (TokenNames.intent(name)) return 2;
+        if (TokenNames.keyedPrefix(name)) return 3;
+        return -1;
     }
 
     static byte[] nameOfKind(int k) {

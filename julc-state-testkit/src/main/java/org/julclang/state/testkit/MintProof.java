@@ -18,7 +18,6 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.regex.Pattern;
 
 /**
  * #245 r7 (the coordinator's ruling on the off-ledger bases): the proof, on both builds, that every token name an
@@ -43,29 +42,16 @@ public final class MintProof {
     public record Probe(Program julc, Program aiken, PlutusData julcContext, PlutusData aikenContext, byte[] julcPolicy, byte[] aikenPolicy) {
     }
 
-    private static final Pattern NAME = Pattern.compile("holds the own policy's token ([0-9a-f]*),");
-
     /**
-     * The problems of the proof over a leg's off-ledger bases ({@code arm -> why}, the arm named
-     * {@code "<Contract> <PURPOSE> #<k>"}), its MINT probes ({@code "<Contract> MINT #<k>" -> Probe}) and its contracts'
-     * descriptions. Each probe that holds is passed to {@code print}, with both complete trace lists.
+     * The problems of the proof over the names a leg's off-ledger contexts excluded ({@code contract -> hex names}: every
+     * name, #245 r8 C234, not one per arm), its MINT probes ({@code "<Contract> MINT #<k>" -> Probe}) and its contracts'
+     * descriptions. Each probe that holds is passed to {@code print}, with both complete trace lists, and is a pin row in
+     * {@code proved} ({@code mint-proof, leg, build, arm, constructor, name}), compared with the pins ({@link #pinProblems}).
      */
-    public static List<String> problems(String leg, Map<String, String> offLedgerBases, Map<String, Probe> probes,
-                                        Function<String, JsonNode> descriptions, Consumer<String> print) {
-        return problems(leg, "", offLedgerBases, probes, descriptions, print, new ArrayList<>());
-    }
-
-    /**
-     * The same, gated (the coordinator's ruling): every proof that holds is a pin row in {@code proved}
-     * ({@code mint-proof, leg, build, arm, constructor, name}), to be compared with the pins ({@link #pinProblems}).
-     */
-    public static List<String> problems(String leg, String build, Map<String, String> offLedgerBases, Map<String, Probe> probes,
+    public static List<String> problems(String leg, String build, Map<String, ? extends java.util.Collection<String>> excluded, Map<String, Probe> probes,
                                         Function<String, JsonNode> descriptions, Consumer<String> print, java.util.Collection<String> proved) {
         var names = new TreeMap<String, TreeSet<String>>();
-        offLedgerBases.forEach((arm, why) -> {
-            var m = NAME.matcher(why);
-            if (m.find()) names.computeIfAbsent(arm.substring(0, arm.indexOf(' ')), k -> new TreeSet<>()).add(m.group(1));
-        });
+        excluded.forEach((contract, hexes) -> names.computeIfAbsent(contract, k -> new TreeSet<>()).addAll(hexes));
         var problems = new ArrayList<String>();
         names.forEach((contract, hexes) -> {
             JsonNode d = descriptions.apply(contract);

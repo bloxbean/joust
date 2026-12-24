@@ -160,19 +160,20 @@ final class AikenRawContextGate {
             // The toolchain's class-2 positions on an input (AikenLeg.refuseMoreClass): the own state at the resolved spent
             // input, or a migrate's adopted prior (at the previous version's address, so not this gate's coarse class).
             int at = Integer.parseInt(m.group(2));
-            boolean own = org.julclang.state.testkit.RawArm.ownStateAt(ctx, at, fungibleKind(d)) != null;
+            boolean own = org.julclang.state.testkit.RawArm.ownStateAt(ctx, at, kinds(d)) != null;
             boolean prior = arm.migrated() != null && arm.migratedAt() == at;
             if (own || prior) p = new org.julclang.state.testkit.RawI8.Position("2", klass, arm.word(), null, 0);
         }
         return org.julclang.state.testkit.RawI8.exception(p, inventory(julc, ctx), aikenTraces, julcTraces);
     }
 
-    /** Whether the description's Lifecycle mints by action (ADR-0007 D4; as the toolchain's AikenLeg.fungibleKind). */
-    static boolean fungibleKind(com.fasterxml.jackson.databind.JsonNode d) {
-        var x = d.path("x-joust");
-        String validator = x.path("package").asText() + "." + x.path("validator").asText();
-        for (var k : d.path("definitions").path(validator + ".Lifecycle").path("anyOf")) if (k.path("title").asText().equals("ByAction")) return true;
-        return false;
+    /**
+     * What the description's policy mints (#245 r8 C237: {@link org.julclang.state.testkit.LedgerShape.Mintable#of}, the
+     * legs' one reading: its fungible kind, and a 0x4B name reserved only where it has a keyed type), none when unknown.
+     */
+    static org.julclang.state.testkit.LedgerShape.Mintable kinds(com.fasterxml.jackson.databind.JsonNode d) {
+        var k = org.julclang.state.testkit.LedgerShape.Mintable.of(d);
+        return k == null ? org.julclang.state.testkit.LedgerShape.Mintable.NONE : k;
     }
 
     static EvalResult evaluate(Program p, PlutusData ctx) {

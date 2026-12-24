@@ -307,19 +307,17 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         return at;
     }
 
-    /** Reserved kinds by name (CLAUDE.md, ADR-0016): instance 32 bytes; object 0x4F, intent 0x49, keyed 0x4B, 29 bytes. */
-    public static boolean reservedName(byte[] b) {
-        return b.length == 32 || b.length == 29 && (b[0] == 0x4F || b[0] == 0x49 || b[0] == 0x4B);
-    }
 
     /**
-     * #253 r6 C215 (shared by both datum families and both legs): "own state" or "Holding": the own-policy tokens of
-     * {@code o} are exactly one instance token (32 bytes) or one object token (0x4F, 29 bytes), quantity 1. Ruling A (#253
-     * r5): beside an instance token (and no 0x4F, 0x49 or 0x4B token), further own-policy tokens are allowed when the
-     * contract has a fungible kind ({@code fungibleKind}: its Lifecycle mints by action), each of a name no reserved kind's
-     * rule matches ({@link #reservedName}), of a positive quantity. Else null.
+     * #253 r6 C215 (shared by both datum families and both legs): "own state" or "Holding": the own-policy tokens of {@code o} are exactly one
+     * instance token (32 bytes) or one object token (0x4F, 29 bytes), quantity 1. Ruling A (#253 r5): beside an instance
+     * token (and no 0x4F, 0x49 or 0x4B token), further own-policy tokens are allowed when the contract has a fungible kind
+     * ({@code kinds.fungible()}: its Lifecycle mints by action), each of a name no reserved kind's rule of the contract
+     * matches ({@link TokenNames#reserved}: #245 r8 C237, a 0x4B name is reserved only in a keyed contract), of a positive
+     * quantity. Else null.
      */
-    public static String ownTokenKind(ConstrData o, byte[] own, boolean fungibleKind) {
+    public static String ownTokenKind(ConstrData o, byte[] own, LedgerShape.Mintable kinds) {
+        boolean fungibleKind = kinds != null && kinds.fungible(), keyed = kinds != null && kinds.keyed();
         if (own == null || o.fields().size() != 4 || !(o.fields().get(1) instanceof MapData value)) return null;
         int instances = 0, objects = 0, fungible = 0, other = 0;
         for (var e : value.entries()) {
@@ -329,9 +327,9 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
                 if (!(t.key() instanceof BytesData n) || !(t.value() instanceof PlutusData.IntData q)) return null;
                 byte[] b = n.value();
                 boolean one = q.value().equals(BigInteger.ONE);
-                if (b.length == 32 && one) instances++;
-                else if (b.length == 29 && b[0] == 0x4F && one) objects++;
-                else if (!reservedName(b) && q.value().signum() > 0) fungible++;
+                if (TokenNames.instance(b) && one) instances++;
+                else if (TokenNames.object(b) && one) objects++;
+                else if (!TokenNames.reserved(b, keyed) && q.value().signum() > 0) fungible++;
                 else other++;
             }
         }
@@ -347,12 +345,12 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
      * spent input as resolved ({@link #spentAt}), its output at a script, holding the own state's token by its own script's
      * policy ({@link #ownTokenKind}); the kind, or null.
      */
-    public static String ownStateAt(PlutusData context, int at, boolean fungibleKind) {
+    public static String ownStateAt(PlutusData context, int at, LedgerShape.Mintable kinds) {
         if (at < 0 || at != spentAt(context)) return null;
         var info = (ConstrData) ((ConstrData) context).fields().get(0);
         var in = (ConstrData) ((ListData) info.fields().get(0)).items().get(at);
         if (!(in.fields().get(1) instanceof ConstrData o) || o.fields().size() != 4) return null;
-        return ownTokenKind(o, scriptHash(o), fungibleKind);
+        return ownTokenKind(o, scriptHash(o), kinds);
     }
 
     /**
@@ -395,7 +393,8 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
     /**
      * #245 r7 C231: the read number (from 1) of reference input {@code at} on {@code arm}, or 0: its out-ref is the one a
      * read of the arm resolves to ({@link #reads}), it is the only reference input under that out-ref, and its output is at
-     * a script holding a 32-byte instance token of that script's policy (the read state's identity).
+     * a script whose token map under that script's policy is exactly one instance token, quantity 1 (the read state's
+     * identity: #245 r8 C233, {@link TokenNames#exactInstance}, as {@code foreignState} and {@code reads.ak} match it).
      */
     public static int readAt(PlutusData context, int at, RawArm arm) {
         if (arm == null || at < 0 || !(context instanceof ConstrData sc) || sc.fields().size() != 3 || !(sc.fields().get(0) instanceof ConstrData info)
@@ -409,7 +408,7 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
             if (i != at && refs.items().get(i) instanceof ConstrData r && r.fields().size() == 2 && same(r.fields().get(0), ri.fields().get(0))) return 0;
         }
         byte[] script = scriptHash(o);
-        return script != null && holdsInstance(o, script) ? n : 0;
+        return script != null && TokenNames.exactInstance(o, script) != null ? n : 0;
     }
 
     public static boolean holdsInstance(ConstrData txOut, byte[] policy) {
@@ -422,7 +421,7 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         for (var p : v.entries()) {
             if (p.key() instanceof BytesData k && Arrays.equals(k.value(), policy) && p.value() instanceof MapData ts) {
                 for (var t : ts.entries()) {
-                    if (t.key() instanceof BytesData n && n.value().length == 29 && n.value()[0] == 0x49) return true;
+                    if (t.key() instanceof BytesData n && TokenNames.intent(n.value())) return true;
                 }
             }
         }
@@ -434,7 +433,7 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         if (!(txOut.fields().get(1) instanceof MapData v)) return null;
         for (var p : v.entries()) {
             if (p.key() instanceof BytesData k && Arrays.equals(k.value(), policy) && p.value() instanceof MapData ts) {
-                for (var t : ts.entries()) if (t.key() instanceof BytesData n && n.value().length == 32) return n.value();
+                for (var t : ts.entries()) if (t.key() instanceof BytesData n && TokenNames.instance(n.value())) return n.value();
             }
         }
         return null;
@@ -466,30 +465,28 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         return Arrays.equals(scriptHash(o), previous.value()) && holdsOnlyInstance(o, previous.value()) ? last : -1;
     }
 
-    /** Whether a TxOut's value holds exactly one token of {@code policy} (its first entry for it), 32 bytes, quantity 1. */
+    /**
+     * Whether a TxOut's value holds exactly one token of {@code policy} (its first entry for it), 32 bytes, quantity 1
+     * ({@link TokenNames#exactInstance}, the read state's identity too: #245 r8).
+     */
     static boolean holdsOnlyInstance(ConstrData txOut, byte[] policy) {
-        if (!(txOut.fields().get(1) instanceof MapData v)) return false;
-        for (var p : v.entries()) {
-            if (p.key() instanceof BytesData k && Arrays.equals(k.value(), policy)) {
-                return p.value() instanceof MapData ts && ts.entries().size() == 1 && ts.entries().get(0).key() instanceof BytesData n
-                        && n.value().length == 32 && ts.entries().get(0).value() instanceof PlutusData.IntData q && q.value().equals(BigInteger.ONE);
-            }
-        }
-        return false;
+        return TokenNames.exactInstance(txOut, policy) != null;
     }
 
-    /** The out-ref of the reference input at the instance's script address holding its token ({@code Constr 0 [policy, id]}). */
+    /**
+     * The out-ref of the reference input a read of the instance ({@code Constr 0 [policy, id]}) resolves to, as both
+     * validators resolve it: the first at the instance's script address whose token map under its policy is exactly
+     * {@code {id: 1}} (#245 r8 C233: {@code foreignState}, {@code reads.ak}; {@link TokenNames#holdsExactly}). An input
+     * holding the token twice, or beside another name of the policy, is no read state (and a decoy before the real one is
+     * passed over, as the validators pass over it).
+     */
     static PlutusData readInput(List<PlutusData> refs, PlutusData instance) {
         if (!(instance instanceof ConstrData fi) || fi.fields().size() != 2 || !(fi.fields().get(0) instanceof BytesData pol)
                 || !(fi.fields().get(1) instanceof BytesData id)) return null;
         for (PlutusData r : refs) {
             var c = (ConstrData) r;
-            var o = (ConstrData) c.fields().get(1);
-            if (!Arrays.equals(scriptHash(o), pol.value()) || !(o.fields().get(1) instanceof MapData v)) continue;
-            for (var p : v.entries()) {
-                if (!(p.key() instanceof BytesData k) || !Arrays.equals(k.value(), pol.value()) || !(p.value() instanceof MapData ts)) continue;
-                for (var t : ts.entries()) if (t.key() instanceof BytesData n && Arrays.equals(n.value(), id.value())) return c.fields().get(0);
-            }
+            if (!(c.fields().get(1) instanceof ConstrData o) || o.fields().size() != 4) continue;
+            if (Arrays.equals(scriptHash(o), pol.value()) && TokenNames.holdsExactly(o, pol.value(), id.value())) return c.fields().get(0);
         }
         return null;
     }

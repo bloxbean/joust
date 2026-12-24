@@ -52,7 +52,8 @@ public final class LedgerShape {
     /**
      * {@link #unmintable}, attributed to the attack being evaluated: {@code otherKind} (the instance token renamed to an
      * object token, 0x4F, which a contract with no owned type cannot mint) as "attack otherKind on a contract with no owned
-     * type: ..."; another attack as "attack NAME: ...".
+     * type: ..."; another attack as "attack NAME: ..." (#245 r8: FourWay's ledger-impossible vectors as
+     * "attack ledgerImpossible (VECTOR): ...").
      */
     public static String offLedger(JsonNode description, PlutusData context) {
         String off = unmintable(description, context);
@@ -96,16 +97,17 @@ public final class LedgerShape {
             return (n.isArray() || n.isObject()) && !n.isEmpty();
         }
 
-        /** Whether the policy can mint a token named {@code b}. */
+        /** Whether the policy can mint a token named {@code b} ({@link TokenNames#mintable}, the one place for it). */
         public boolean mints(byte[] b) {
-            if (b.length == 32) return true;
-            if (b.length == 29 && b[0] == 0x4F) return owned;
-            if (b.length == 29 && b[0] == 0x49) return intents;
-            if (b.length == 29 && b[0] == 0x4B) return keyed || fungible;
-            // A fungible kind mints by action any name ValueAdapter.mintable admits (both validators' twin): at most 32
-            // bytes, no instance (32 bytes) and no object or intent kind (0x4F, 0x49 at 29 bytes). 0x4B is reserved only in
-            // keyed contracts (CLAUDE.md, ADR-0016), so a fungible contract without a keyed type can mint a 0x4B name.
-            return fungible && b.length <= 32 && !(b.length == 29 && (b[0] == 0x4F || b[0] == 0x49));
+            return TokenNames.mintable(b, this);
+        }
+
+        /** A contract that mints its instance token alone (no owned, intent, keyed or fungible kind). */
+        public static final Mintable NONE = new Mintable(false, false, false, false);
+
+        /** A fungible kind (a Lifecycle that mints by action) or none, without an owned, intent or keyed type. */
+        public static Mintable fungibleOnly(boolean fungible) {
+            return new Mintable(false, false, false, fungible);
         }
     }
 
@@ -126,17 +128,38 @@ public final class LedgerShape {
 
     /**
      * #245 r7: why {@code context} is no base the ledger could hold (the first token of its own policy, at an input, a
-     * reference input or an output, that the policy cannot mint, by {@code description}), or null.
+     * reference input or an output, that the policy cannot mint, by {@code description}), or null. #245 r8 C234: every such
+     * name is {@link #unmintableNames}; the reason names the first, and how many more there are.
      */
     public static String unmintable(JsonNode description, PlutusData context) {
+        var all = excluded(description, context);
+        if (all.isEmpty()) return null;
+        String[] first = all.get(0);
+        long more = all.stream().map(x -> x[2]).distinct().count() - 1;
+        return first[0] + " holds the own policy's token " + first[2] + ", which the policy cannot mint (" + Mintable.of(description) + ")"
+                + (more > 0 ? "; and " + more + " more such name" + (more > 1 ? "s" : "") : "");
+    }
+
+    /**
+     * #245 r8 C234: every distinct own-policy token name (hex) of {@code context} that the policy cannot mint, by
+     * {@code description}, in the order first held (inputs, reference inputs, outputs); empty when none or unknown.
+     */
+    public static List<String> unmintableNames(JsonNode description, PlutusData context) {
+        var out = new java.util.LinkedHashSet<String>();
+        for (String[] x : excluded(description, context)) out.add(x[2]);
+        return List.copyOf(out);
+    }
+
+    /** Each own-policy token of {@code context} the policy cannot mint: {where, list, hex name}. */
+    private static List<String[]> excluded(JsonNode description, PlutusData context) {
+        var out = new ArrayList<String[]>();
         Mintable m = Mintable.of(description);
         byte[] own = ownPolicy(context);
-        if (m == null || own == null) return null;
+        if (m == null || own == null) return out;
         var info = (ConstrData) ((ConstrData) context).fields().get(0);
         String[] lists = {"inputs", "reference inputs", "outputs"};
-        int[] fields = {0, 1, 2};
         for (int l = 0; l < lists.length; l++) {
-            List<PlutusData> xs = ((ListData) info.fields().get(fields[l])).items();
+            List<PlutusData> xs = ((ListData) info.fields().get(l)).items();
             for (int i = 0; i < xs.size(); i++) {
                 PlutusData o = l == 2 ? xs.get(i) : ((ConstrData) xs.get(i)).fields().get(1);
                 if (!(o instanceof ConstrData t) || t.fields().size() != 4 || !(t.fields().get(1) instanceof MapData value)) continue;
@@ -144,14 +167,22 @@ public final class LedgerShape {
                     if (!(p.key() instanceof BytesData k) || !Arrays.equals(k.value(), own) || !(p.value() instanceof MapData ts)) continue;
                     for (var e : ts.entries()) {
                         if (e.key() instanceof BytesData n && !m.mints(n.value())) {
-                            return lists[l] + " " + i + " holds the own policy's token " + java.util.HexFormat.of().formatHex(n.value())
-                                    + ", which the policy cannot mint (" + m + ")";
+                            out.add(new String[]{lists[l] + " " + i, lists[l], java.util.HexFormat.of().formatHex(n.value())});
                         }
                     }
                 }
             }
         }
-        return null;
+        return out;
+    }
+
+    /**
+     * #245 r8 C236: the slot a mutation run's rule-8 base takes on {@code arm}: a ledger-shaped context the arm's own
+     * ({@code arm}), an off-ledger one ({@code off}: why) a slot of its own, so an off-ledger context arriving first never
+     * takes the ledger base's place, whatever the order.
+     */
+    public static String mutationSlot(String arm, String off) {
+        return off == null ? arm : arm + " (off-ledger)";
     }
 
     /** The ledger's script info arities by constructor: Minting 1, Spending 2, Rewarding 1, Certifying 2, Voting 1, Proposing 2. */

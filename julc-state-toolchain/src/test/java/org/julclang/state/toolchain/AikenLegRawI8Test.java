@@ -1073,21 +1073,30 @@ class AikenLegRawI8Test {
         Value lovelace = Value.lovelace(BigInteger.valueOf(2_000_000));
         // Positive: the instance plus a fungible token (4 bytes, quantity 10), on a contract with a fungible kind.
         PlutusData gold = ownSpendHolding(lovelace.merge(own(ID, 1)).merge(own("GOLD".getBytes(), 10)), next);
-        var c = AikenLeg.refuseMoreClass(extra(gold, name), gold, arm, true);
+        var fungible = new org.julclang.state.testkit.LedgerShape.Mintable(false, false, false, true);
+        var keyedFungible = new org.julclang.state.testkit.LedgerShape.Mintable(false, false, true, true);
+        var c = AikenLeg.refuseMoreClass(extra(gold, name), gold, arm, fungible);
         assertNotNull(c);
         assertEquals("2", c.klass());
         assertTrue(c.description().contains("own state"), c.description());
         // The same without a fungible kind (no ByAction): no position.
-        assertNull(AikenLeg.refuseMoreClass(extra(gold, name), gold, arm, false), "no fungible kind");
+        assertNull(AikenLeg.refuseMoreClass(extra(gold, name), gold, arm, org.julclang.state.testkit.LedgerShape.Mintable.NONE), "no fungible kind");
         assertNull(AikenLeg.refuseMoreClass(extra(gold, name), gold, arm), "the default: no fungible kind");
-        // Negative: a second 32-byte token; an object (0x4F), intent (0x49) or keyed (0x4B) token beside the instance.
+        // Negative: a second 32-byte token; an object (0x4F) or intent (0x49) token beside the instance; a keyed (0x4B)
+        // token in a contract with a keyed type (#245 r8 C237: reserved there only).
         for (byte[] other : List.of(StateHarness.fill(32, 0x77), named(29, 0x4F), named(29, 0x49), named(29, 0x4B))) {
             PlutusData ctx = ownSpendHolding(lovelace.merge(own(ID, 1)).merge(own(other, 1)), next);
-            assertNull(AikenLeg.refuseMoreClass(extra(ctx, name), ctx, arm, true), other.length + " bytes, 0x" + Integer.toHexString(other[0] & 0xff));
+            assertNull(AikenLeg.refuseMoreClass(extra(ctx, name), ctx, arm, keyedFungible), other.length + " bytes, 0x" + Integer.toHexString(other[0] & 0xff));
+            if (other[0] != 0x4B) {
+                assertNull(AikenLeg.refuseMoreClass(extra(ctx, name), ctx, arm, fungible), other.length + " bytes, 0x" + Integer.toHexString(other[0] & 0xff));
+            }
         }
+        // #245 r8 C237: a 0x4B name beside the instance is a fungible kind's in a contract without a keyed type.
+        PlutusData k4b = ownSpendHolding(lovelace.merge(own(ID, 1)).merge(own(named(29, 0x4B), 1)), next);
+        assertEquals("2", AikenLeg.refuseMoreClass(extra(k4b, name), k4b, arm, fungible).klass(), "a fungible 0x4B name");
         // An object token beside a fungible token: the extension is the instance's only.
         PlutusData obj = ownSpendHolding(lovelace.merge(own(named(29, 0x4F), 1)).merge(own("GOLD".getBytes(), 10)), next);
-        assertNull(AikenLeg.refuseMoreClass(extra(obj, name), obj, arm, true), "an object beside a fungible token");
+        assertNull(AikenLeg.refuseMoreClass(extra(obj, name), obj, arm, fungible), "an object beside a fungible token");
     }
 
     @Test
