@@ -520,7 +520,7 @@ final class AikenLeg {
      * reference input's datum is no position.
      */
     /** RawContextsExtra's inner-constructor family names (both: every equal datum retagged, or the spent input's only). */
-    static final java.util.regex.Pattern INNER = java.util.regex.Pattern.compile("^inputs (\\d+): resolved datum inner constructor \\d+( \\(the spent input only\\))?$");
+    static final java.util.regex.Pattern INNER = org.julclang.state.testkit.RawInner.INNER;
 
     static org.julclang.state.testkit.RawI8.Position refuseMoreClass(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm) {
         return refuseMoreClass(v, context, arm, org.julclang.state.testkit.LedgerShape.Mintable.NONE);
@@ -706,118 +706,28 @@ final class AikenLeg {
         return missing;
     }
 
-    /**
-     * #253 r5, the coordinator's ruling 4 (D12 class 2): the resolved datum under another constructor, admitted only at the
-     * arm's own state as the validator resolves it: on a spend, the spent input (the script info's out-ref, at this index),
-     * at the own script, holding the own state's token ({@link #ownTokenKind}: an instance's or an object's, quantity 1).
-     * The edited context must be exactly the base with that input's inline datum {@code d} retagged to {@code r} (the same
-     * fields, another constructor), the script info's datum argument with it, and (ruling B) at most one more position: the
-     * arm's resolved continuing output ({@link org.julclang.state.testkit.RawArm#continuing}, the exact index) whose base
-     * inline datum is {@code d} itself, retagged to {@code r} (the same retag at the same path: the own state carried
-     * through by the method). Anything else: null ({@link #innerWhyNot} says why).
-     */
+
+    /** #253 r5 ruling 4 and ruling B: {@link org.julclang.state.testkit.RawInner#position} (shared with the processor gate). */
     static org.julclang.state.testkit.RawI8.Position innerConstructor(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm,
                                                                        int at, org.julclang.state.testkit.LedgerShape.Mintable kinds) {
-        if (innerWhyNot(v, context, arm, at, kinds) != null) return null;
-        var o = spentOutput(context, at);
-        String kind = ownTokenKind(o, org.julclang.state.testkit.RawArm.scriptHash(o), kinds);
-        PlutusData edited = v.edit().apply(context, k -> k);
-        boolean carried = !same(edited, retagged(context, at, -1, inlineDatum(spentOutput(edited, at))));
-        return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: the inner constructor of the " + kind + " (the spent input"
-                + (carried ? ", carried into the continuing output" : "") + ")", arm.word(), null, 0);
+        return org.julclang.state.testkit.RawInner.position(v, context, arm, at, kinds);
     }
 
     static org.julclang.state.testkit.RawI8.Position innerConstructor(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm, int at) {
-        return innerConstructor(v, context, arm, at, org.julclang.state.testkit.LedgerShape.Mintable.NONE);
+        return org.julclang.state.testkit.RawInner.position(v, context, arm, at);
     }
 
-    private static PlutusData.ConstrData spentOutput(PlutusData context, int at) {
-        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
-        return (PlutusData.ConstrData) ((PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(0)).items().get(at)).fields().get(1);
-    }
-
-    /** An output's inline datum, or null. */
-    private static PlutusData inlineDatum(PlutusData.ConstrData o) {
-        return o.fields().size() == 4 && o.fields().get(2) instanceof PlutusData.ConstrData od && od.constructorTag().equals(BigInteger.TWO)
-                && od.fields().size() == 1 ? od.fields().get(0) : null;
-    }
-
-    private static PlutusData.ConstrData withInlineDatum(PlutusData.ConstrData o, PlutusData d) {
-        var fs = new ArrayList<>(o.fields());
-        fs.set(2, new PlutusData.ConstrData(2, List.of(d)));
-        return new PlutusData.ConstrData(o.constructorTag().intValueExact(), fs);
-    }
-
-    /**
-     * The base {@code context} with input {@code at}'s inline datum and the script info's datum argument as {@code r}, and
-     * output {@code out}'s inline datum too when {@code out >= 0}.
-     */
     static PlutusData retagged(PlutusData context, int at, int out, PlutusData r) {
-        var sc = (PlutusData.ConstrData) context;
-        var info = (PlutusData.ConstrData) sc.fields().get(0);
-        var ins = new ArrayList<>(((PlutusData.ListData) info.fields().get(0)).items());
-        var in = (PlutusData.ConstrData) ins.get(at);
-        var o = (PlutusData.ConstrData) in.fields().get(1);
-        PlutusData to = java.util.Objects.requireNonNull(r);
-        ins.set(at, new PlutusData.ConstrData(in.constructorTag().intValueExact(), List.of(in.fields().get(0), withInlineDatum(o, to))));
-        var fs = new ArrayList<>(info.fields());
-        fs.set(0, new PlutusData.ListData(ins));
-        if (out >= 0) {
-            var outs = new ArrayList<>(((PlutusData.ListData) info.fields().get(2)).items());
-            outs.set(out, withInlineDatum((PlutusData.ConstrData) outs.get(out), to));
-            fs.set(2, new PlutusData.ListData(outs));
-        }
-        var purpose = (PlutusData.ConstrData) sc.fields().get(2);
-        var pf = new ArrayList<>(purpose.fields());
-        pf.set(1, new PlutusData.ConstrData(0, List.of(to)));
-        return new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(info.constructorTag().intValueExact(), fs), sc.fields().get(1),
-                new PlutusData.ConstrData(purpose.constructorTag().intValueExact(), pf)));
+        return org.julclang.state.testkit.RawInner.retagged(context, at, out, r);
     }
 
-    /** Why ruling 4 does not admit the edit (null: it does); reported with an unclassified refusal. */
+    /** Why ruling 4 does not admit the edit (null: it does): {@link org.julclang.state.testkit.RawInner#whyNot}. */
     static String innerWhyNot(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm, int at, org.julclang.state.testkit.LedgerShape.Mintable kinds) {
-        var sc = (PlutusData.ConstrData) context;
-        var info = (PlutusData.ConstrData) sc.fields().get(0);
-        var purpose = (PlutusData.ConstrData) sc.fields().get(2);
-        if (!purpose.constructorTag().equals(BigInteger.ONE)) return "not a spend";
-        List<PlutusData> ins = ((PlutusData.ListData) info.fields().get(0)).items();
-        if (at >= ins.size()) return "no input " + at;
-        var in = (PlutusData.ConstrData) ins.get(at);
-        if (!same(in.fields().get(0), purpose.fields().get(0))) return "not the spent input";
-        // #253 r6 C215: the spent input as both validators resolve it (the last under the out-ref), never an earlier duplicate.
-        if (at != org.julclang.state.testkit.RawArm.spentAt(context)) return "not the spent input as resolved (an earlier input under the same out-ref)";
-        var o = (PlutusData.ConstrData) in.fields().get(1);
-        byte[] own = org.julclang.state.testkit.RawArm.scriptHash(o);
-        if (own == null) return "not at a script";
-        if (ownTokenKind(o, own, kinds) == null) {
-            return "the spent input holds not exactly one own instance or object token (quantity 1) beside only the contract's fungible tokens";
-        }
-        PlutusData d = inlineDatum(o);
-        if (!(d instanceof PlutusData.ConstrData dc)) return "the spent input has no inline constructor datum";
-        if (!(purpose.fields().size() == 2 && purpose.fields().get(1) instanceof PlutusData.ConstrData sd && sd.constructorTag().equals(BigInteger.ZERO)
-                && sd.fields().size() == 1 && same(sd.fields().get(0), d))) return "the script info's datum is not the spent input's";
-        PlutusData edited = v.edit().apply(context, k -> k);
-        var ei = (PlutusData.ConstrData) ((PlutusData.ConstrData) edited).fields().get(0);
-        var eo = (PlutusData.ConstrData) ((PlutusData.ConstrData) ((PlutusData.ListData) ei.fields().get(0)).items().get(at)).fields().get(1);
-        if (!(inlineDatum(eo) instanceof PlutusData.ConstrData r) || r.constructorTag().equals(dc.constructorTag())
-                || !same(new PlutusData.ListData(r.fields()), new PlutusData.ListData(dc.fields()))) return "the spent datum is not retagged";
-        if (same(edited, retagged(context, at, -1, r))) return null;
-        // Ruling B: the only other position is the arm's resolved continuing output, whose base datum is d, retagged alike.
-        int out = arm.continuing();
-        if (out < 0) return "the edit changes another position too, and the arm resolves no continuing output (first: "
-                + org.julclang.state.testkit.RawTranslation.difference(retagged(context, at, -1, r), edited, "") + ")";
-        var outs = ((PlutusData.ListData) info.fields().get(2)).items();
-        if (out >= outs.size() || !same(inlineDatum((PlutusData.ConstrData) outs.get(out)), d)) {
-            return "the edit changes another position too, not the continuing output's datum equal to the spent one (first: "
-                    + org.julclang.state.testkit.RawTranslation.difference(retagged(context, at, -1, r), edited, "") + ")";
-        }
-        if (same(edited, retagged(context, at, out, r))) return null;
-        return "the edit changes a position besides the spent and continuing datums (first: "
-                + org.julclang.state.testkit.RawTranslation.difference(retagged(context, at, out, r), edited, "") + ")";
+        return org.julclang.state.testkit.RawInner.whyNot(v, context, arm, at, kinds);
     }
 
     static String innerWhyNot(RawContexts.Variant v, PlutusData context, int at) {
-        return innerWhyNot(v, context, org.julclang.state.testkit.RawArm.NONE, at, org.julclang.state.testkit.LedgerShape.Mintable.NONE);
+        return org.julclang.state.testkit.RawInner.whyNot(v, context, at);
     }
 
     /** #253 r6 C215: {@link org.julclang.state.testkit.RawArm#ownTokenKind} (shared by both legs and both datum families). */

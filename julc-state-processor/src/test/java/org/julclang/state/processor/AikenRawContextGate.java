@@ -146,6 +146,12 @@ final class AikenRawContextGate {
         }
         if (arm == null || arm.word() == null) return null;
         org.julclang.state.testkit.RawI8.Position p = null;
+        // #245 r8: the inner constructor of the own state, by the legs' one position (ruling 4 and ruling B: RawInner).
+        var inner = org.julclang.state.testkit.RawInner.INNER.matcher(v.name());
+        if (inner.matches()) {
+            p = org.julclang.state.testkit.RawInner.position(v, ctx, arm, Integer.parseInt(inner.group(1)), kinds(d));
+            return org.julclang.state.testkit.RawI8.exception(p, inventory(julc, ctx), aikenTraces, julcTraces);
+        }
         var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum .*$").matcher(v.name());
         // #245 r7 C231: an input's or reference input's position only for an edit inside its inline state payload.
         boolean payload = m.matches() && org.julclang.state.testkit.RawArm.onlyInlinePayload(ctx, v.edit().apply(ctx, k -> k),
@@ -300,7 +306,7 @@ final class AikenRawContextGate {
                 equal++;
                 // #253 r6 (#262 C324): equal verdicts need equal complete ordered trace lists, accepted or refused.
                 String d = traces ? traceDifference(jr, ar) : null;
-                String x = d == null || j ? null : crossed(v, ctx, julc, params, refuseMoreClass(v, ctx), ar.traces(), jr.traces());
+                String x = d == null || j ? null : crossed(v, ctx, julc, params, refuseMoreClass(v, ctx, julc, params), ar.traces(), jr.traces());
                 if (x != null) {
                     crossedCases++;
                     synchronized (tt) {
@@ -314,7 +320,7 @@ final class AikenRawContextGate {
                 aikenAccepts++;
                 problems.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (I2; JuLC: "
                         + (jr instanceof EvalResult.Failure f ? f.error() + ", traces " + f.traces() : jr) + ")");
-            } else if (refuseMoreClass(v, ctx) != null && refusedAtEntry(v, ctx, julc, params, refuseMoreClass(v, ctx), ar.traces())) {
+            } else if (refuseMoreClass(v, ctx, julc, params) != null && refusedAtEntry(v, ctx, julc, params, refuseMoreClass(v, ctx, julc, params), ar.traces())) {
                 refuseMore++;
             } else {
                 unclassified++;
@@ -344,6 +350,28 @@ final class AikenRawContextGate {
      *   script address holding a token of the policy was written by this validator from typed values.</li>
      * </ul>
      */
+    /**
+     * #245 r8: {@link #refuseMoreClass(RawContexts.Variant, PlutusData)}, with the inner constructor of the own state judged
+     * by the legs' one position (ruling 4 and ruling B, {@link org.julclang.state.testkit.RawInner#position}) on the arm
+     * {@code julc}'s description names: the spent input as resolved, holding the own state's token, the edit exactly that
+     * input's datum retagged (with the script info's datum argument) and at most the arm's continuing output alike. No
+     * description, no arm: no position.
+     */
+    static String refuseMoreClass(RawContexts.Variant v, PlutusData context, Program julc, PlutusData params) {
+        var inner = org.julclang.state.testkit.RawInner.INNER.matcher(v.name());
+        if (!inner.matches()) return refuseMoreClass(v, context);
+        var d = description(julc);
+        if (d == null) return null;
+        try {
+            var arm = org.julclang.state.testkit.RawArm.of(d, params, context, null);
+            if (arm == null || arm.word() == null) return null;
+            var p = org.julclang.state.testkit.RawInner.position(v, context, arm, Integer.parseInt(inner.group(1)), kinds(d));
+            return p == null ? null : p.description();
+        } catch (RuntimeException e) {
+            return null;   // fail closed: no position
+        }
+    }
+
     static String refuseMoreClass(RawContexts.Variant v, PlutusData context) {
         var sc0 = (PlutusData.ConstrData) context;
         // D12 class 4 (#244 r3 V105's positions): what the ledger builds for a Publish, Vote or Propose purpose, decoded by the
