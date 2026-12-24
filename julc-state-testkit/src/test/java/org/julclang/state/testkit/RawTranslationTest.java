@@ -307,6 +307,65 @@ class RawTranslationTest {
         assertEquals(RawTranslation.Kind.ORDER_DEPENDENT, classified(j, a, variant(j, own + " key replaced by an integer")).kind());
     }
 
+    /** {@code v} on {@code j}, against {@code other} (the other build's edited context, as the test builds it). */
+    static RawTranslation.Verdict classifiedAgainst(PlutusData j, PlutusData a, RawContexts.Variant v, PlutusData other) {
+        var r = RawTranslation.learn(j, a, JULC, AIKEN);
+        return RawTranslation.classify(j, RawTranslation.checkBase(j, a, r), v.edit().apply(j, k -> k), other, r, JULC, v.edit());
+    }
+
+    /**
+     * #253 r7 (the C212 regression, the coordinator's ruling): a key the renamed one crosses (OTHER, 0xF0…, between the
+     * JuLC policy 0x19… and the other build's 0xFA…), itself edited in place (its key replaced by an integer), is the
+     * same edit carried through the base pair's permutation: order-dependent (never a pair). Before the fix C212's
+     * explanation by the edit failed (the edit map renames a key, but nothing it holds crosses it) and the edit was
+     * untranslated. Negatives stay untranslated: the other build's edit at another place, with another value, with an
+     * extra entry, a base where no key crosses the renamed one, and the replaced key's type changed (bytes of the same
+     * number instead of the integer).
+     */
+    @Test
+    void aKeyTheRenamedOneCrosses_editedInPlace_isOrderDependent_byTheBasesPermutation() {
+        PlutusData j = burnPlusOtherMint(), a = RawTranslation.translated(j, JULC, AIKEN);
+        var v = variant(j, "mint: value: policy " + HexFormat.of().formatHex(OTHER).substring(0, 8) + "… key replaced by an integer");
+        PlutusData ok = v.edit().apply(a, RawContexts.renaming(JULC, AIKEN));
+        MapData m = mintOf(ok);
+        assertEquals(2, m.entries().size());
+        assertInstanceOf(IntData.class, m.entries().get(0).key(), "the other build's edit: the integer first (OTHER sorts before AIKEN)");
+        var verdict = classifiedAgainst(j, a, v, ok);
+        assertEquals(RawTranslation.Kind.ORDER_DEPENDENT, verdict.kind(), verdict.why());
+
+        var integer = m.entries().get(0);
+        var aiken = m.entries().get(1);
+        BigInteger n = ((IntData) integer.key()).value();
+        // At another place: the other build replaced the AIKEN key instead (OTHER kept).
+        var otherPlace = withMint(ok, new MapData(List.of(new PlutusData.Pair(new PlutusData.BytesData(OTHER), integer.value()),
+                new PlutusData.Pair(new IntData(n), aiken.value()))));
+        // Another value under the replaced key.
+        var otherValue = withMint(ok, new MapData(List.of(new PlutusData.Pair(integer.key(), new MapData(List.of(
+                new PlutusData.Pair(new PlutusData.BytesData(NEW), new IntData(BigInteger.TWO))))), aiken)));
+        // An extra entry.
+        var extra = withMint(ok, new MapData(List.of(integer, aiken, new PlutusData.Pair(new IntData(n.add(BigInteger.ONE)), integer.value()))));
+        // The replaced key's type: bytes of the same number.
+        var bytesKey = withMint(ok, new MapData(List.of(new PlutusData.Pair(new PlutusData.BytesData(n.toByteArray()), integer.value()), aiken)));
+        for (var c : List.of(otherPlace, otherValue, extra, bytesKey)) {
+            var w = classifiedAgainst(j, a, v, c);
+            assertEquals(RawTranslation.Kind.UNTRANSLATED, w.kind(), mintOf(c) + ": " + w.why());
+        }
+        // A base where no key crosses the renamed one (a policy before both): the edit in place is a pair; the other build's
+        // edit in another order is explained by nothing.
+        byte[] low = StateHarness.fill(28, 0x05);
+        MapData lowMint = new MapData(List.of(
+                new PlutusData.Pair(new PlutusData.BytesData(low), new MapData(List.of(new PlutusData.Pair(new PlutusData.BytesData(NEW), new IntData(BigInteger.ONE))))),
+                new PlutusData.Pair(new PlutusData.BytesData(JULC), new MapData(List.of(new PlutusData.Pair(new PlutusData.BytesData(OLD), new IntData(BigInteger.ONE.negate())))))));
+        PlutusData jl = withMint(j, lowMint), al = RawTranslation.translated(jl, JULC, AIKEN);
+        var vl = variant(jl, "mint: value: policy " + HexFormat.of().formatHex(low).substring(0, 8) + "… key replaced by an integer");
+        PlutusData okl = vl.edit().apply(al, RawContexts.renaming(JULC, AIKEN));
+        assertEquals(RawTranslation.Kind.PAIRED, classifiedAgainst(jl, al, vl, okl).kind(), "no key crosses: the edit in place is a pair");
+        var ml = mintOf(okl).entries();
+        var swapped = withMint(okl, new MapData(List.of(ml.get(1), ml.get(0))));
+        var w = classifiedAgainst(jl, al, vl, swapped);
+        assertEquals(RawTranslation.Kind.UNTRANSLATED, w.kind(), "no inversion in the base: " + w.why());
+    }
+
     @Test
     void aMisIndexedFamily_isUntranslated_notOrderDependent() {
         // The pre-#262 family on the upgrade shape: the JuLC edit adds {OLD: 0} to the own burn map, the other build's to the

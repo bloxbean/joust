@@ -230,6 +230,13 @@ jobs:
           ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*FiveWayFuzzTest' --tests '*FiveWayRegressionTest' --tests '*AikenToolchainCorpusParityTest' --tests '*AikenToolchainPhasesTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
           python3 .github/ci/check-aiken-parity.py --five-way
 
+      # #253 C212's regression (reorderExplained): rule 8 on generated programs alone, and again after the classes that ran
+      # before it in a full module run, so a result that holds only in one order fails here.
+      - name: Rule 8 on generated programs, independent of the classes run before it
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*AikenLegGeneratedRawTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*AikenLegGeneratedRawOrderTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
       # ADR-0026 M3c: the M3 contracts' four-way tests with the Aiken validator as a further leg (verdicts; refusals' keys,
       # whole trace lists in the traced build; budgets), their size table on both backends, and the toolchain's two phases
       # against examples:dsl-aiken-m3's Gradle build, untraced and traced, with the compiler required. #253 V601: then the

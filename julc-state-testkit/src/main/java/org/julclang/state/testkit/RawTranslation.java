@@ -509,6 +509,79 @@ public final class RawTranslation {
      * </ul>
      */
     private static boolean reorderExplained(MapData xs, MapData xb, MapData x, MapData y, Renaming r) {
+        return editExplained(xs, xb, x, y, r) || baseTransported(xb, x, y, r);
+    }
+
+    /**
+     * #253 r7 (the coordinator's ruling on the C212 regression): whether {@code y} (the other build's edit) is {@code x}
+     * (the JuLC edit translated in place) carried position by position through the base pair's permutation: the order
+     * the renaming gives the base map {@code xb}'s keys. The permutation comes from the base alone and must be a
+     * bijection: the base's keys distinct, the renaming one to one on them (C211), a renamed key actually crossing another
+     * ({@code orderKept} fails), and every entry under a renamed key left as the base has it (the edit changed only
+     * entries the renaming does not touch). The carried edit must equal {@code y} exactly: every key, value and place,
+     * the edited entry included. A map one build's edit changed in place (an entry the renaming does not move, edited where the
+     * renamed key crosses it) is so explained; the edit is order-dependent (never a pair: each build evaluates its own).
+     */
+    private static boolean baseTransported(MapData xb, MapData x, MapData y, Renaming r) {
+        if (xb == null) return false;
+        int n = xb.entries().size();
+        if (x.entries().size() != n || y.entries().size() != n || n < 2) return false;
+        if (!renamesAKey(xb, r) || orderKept(xb, r)) return false;
+        // The base's keys and their renamed forms, each distinct (a bijection both ways).
+        var keys = new java.util.HashSet<DataKey>();
+        var renamed = new java.util.HashMap<DataKey, Integer>();
+        var renamedKeys = new ArrayList<PlutusData>();
+        for (int i = 0; i < n; i++) {
+            PlutusData k = xb.entries().get(i).key();
+            if (!keys.add(DataKey.of(k))) return false;   // a duplicate key: no permutation
+            PlutusData t;
+            try {
+                t = translated(k, r);
+            } catch (IllegalArgumentException e) {
+                return false;
+            }
+            if (renamed.put(DataKey.of(t), i) != null) return false;   // two keys renamed to one
+            renamedKeys.add(t);
+        }
+        // The renamed base sorted as the ledger sorts it (strict translation): each renamed key's place.
+        PlutusData strict;
+        try {
+            strict = translated(xb, r);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        var se = ((MapData) strict).entries();
+        if (se.size() != n) return false;
+        int[] place = new int[n];
+        var seen = new boolean[n];
+        for (int j = 0; j < n; j++) {
+            Integer i = renamed.get(DataKey.of(se.get(j).key()));
+            if (i == null || seen[i]) return false;
+            seen[i] = true;
+            place[i] = j;
+        }
+        // The entries that carry the permutation (under a renamed key) are the base's, untouched by the edit (in place,
+        // renamed): the permutation is anchored by them. An edit that replaced one (Codex's whole-map case, C212) has
+        // nothing left to carry it and is no transport.
+        for (int i = 0; i < n; i++) {
+            var be = xb.entries().get(i);
+            if (!(be.key() instanceof BytesData b && r.renames(b.value()))) continue;
+            PlutusData expected;
+            try {
+                expected = new ConstrData(0, List.of(translated(be.key(), r), translated(be.value(), r)));
+            } catch (IllegalArgumentException e) {
+                return false;
+            }
+            var xe = x.entries().get(i);
+            if (!same(expected, new ConstrData(0, List.of(xe.key(), xe.value())))) return false;
+        }
+        var out = new ArrayList<PlutusData.Pair>(java.util.Collections.nCopies(n, (PlutusData.Pair) null));
+        for (int i = 0; i < n; i++) out.set(place[i], x.entries().get(i));
+        return same(new MapData(out), y);
+    }
+
+    /** C212's explanation by the edit (a renamed key of the edit crossing another) or, without one, by the base's unchanged entries. */
+    private static boolean editExplained(MapData xs, MapData xb, MapData x, MapData y, Renaming r) {
         if (renamesAKey(xs, r)) {
             if (orderKept(xs, r)) return false;   // no actual pair of keys inverts
             var moved = new java.util.HashSet<String>();
