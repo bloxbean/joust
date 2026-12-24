@@ -66,6 +66,8 @@ class AikenLegM3FourWayTest {
     static final Set<String> TRACED_OVER_BOUND = Set.of("Mix");
 
     @Test
+    // #253 CI 51538173600: past the module's 10-minute default on CI's runner (410 s here); this method alone gets more.
+    @org.junit.jupiter.api.Timeout(value = 60, unit = java.util.concurrent.TimeUnit.MINUTES)
     void theFourWayVectorsOfTheM3ContractsAgreeWithTheAikenValidators() {
         if (Boolean.getBoolean("joust.aiken.required")) assertTrue(AikenLeg.onM3(), "-Pjoust.aiken.required: the M3 Aiken leg must run");
         assumeTrue(AikenLeg.onM3(), "the M3 Aiken leg runs in aikenLegM3Test (joust.aiken.leg.m3classes)");

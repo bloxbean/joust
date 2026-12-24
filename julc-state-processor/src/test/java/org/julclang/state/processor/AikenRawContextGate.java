@@ -311,7 +311,7 @@ final class AikenRawContextGate {
                 aikenAccepts++;
                 problems.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (I2; JuLC: "
                         + (jr instanceof EvalResult.Failure f ? f.error() + ", traces " + f.traces() : jr) + ")");
-            } else if (refuseMoreClass(v, ctx) != null && refusedAtEntry(refuseMoreClass(v, ctx), ar.traces())) {
+            } else if (refuseMoreClass(v, ctx) != null && refusedAtEntry(v, ctx, julc, params, refuseMoreClass(v, ctx), ar.traces())) {
                 refuseMore++;
             } else {
                 unclassified++;
@@ -443,10 +443,30 @@ final class AikenRawContextGate {
      * the position's entry: untraced for every class; for a read state (class 1/2) also its one entry key alone
      * ({@code #read:<word>.<n>}). A traced downstream Aiken refusal at an otherwise eligible position is no refuse-more.
      */
-    static boolean refusedAtEntry(String klass, List<String> aikenTraces) {
-        List<String> a = aikenTraces == null ? List.of() : aikenTraces;
-        if (a.isEmpty()) return true;
-        return klass.startsWith("D12 class 1/2") && a.size() == 1 && a.get(0).matches("#read:\\w+\\.\\d+");
+    static boolean refusedAtEntry(RawContexts.Variant v, PlutusData ctx, Program julc, PlutusData params, String klass, List<String> aikenTraces) {
+        // RawI8.refuseMore, the legs' one decision: the position's class, and for a read (class 1/2) its entry key as the
+        // evaluated arm names it (RawArm over the build's description; without one, no key: untraced only).
+        String k = klass.startsWith("D12 class 1/2") ? "1/2" : klass.startsWith("D12 class 4") ? "4" : "2";
+        String word = arm(ctx), entry = null;
+        int n = 0;
+        var m = java.util.regex.Pattern.compile("^reference inputs (\\d+): .*$").matcher(v.name());
+        var d = description(julc);
+        if (k.equals("1/2") && m.matches() && d != null) {
+            try {
+                var a = org.julclang.state.testkit.RawArm.of(d, params, ctx, null);
+                var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) ctx).fields().get(0);
+                PlutusData ref = ((PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(1)).items().get(Integer.parseInt(m.group(1)))).fields().get(0);
+                n = a.word() == null ? 0 : a.reads().indexOf(ref) + 1;
+                if (n > 0) {
+                    word = a.word();
+                    entry = "#read:" + word + "." + n;
+                }
+            } catch (RuntimeException e) {
+                entry = null;   // no key: untraced only
+            }
+        }
+        var p = new org.julclang.state.testkit.RawI8.Position(k, klass, word, entry, n);
+        return org.julclang.state.testkit.RawI8.refuseMore(p, aikenTraces) != null;
     }
 
     /** The own script's payment credential: the spent input's (a spend), else the policy as a script credential. */
