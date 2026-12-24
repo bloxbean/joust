@@ -75,8 +75,9 @@ public final class RawI8 {
      * validator fails at the position's entry: untraced (classes 2 and 3), or untraced or with the read's own entry key
      * alone (class 1/2); and JuLC refuses later, by a check attributable to that arm: its last trace is a check's message
      * (no {@code #} key), or a key of the same arm ({@code #<kind>:<word>.<n>}; for a read, only a later read's,
-     * {@code n > readNo}). A key of another arm (a {@code #params:mint0.0} on a spend), an unrelated prefix, JuLC untraced, or
-     * no position is no exception.
+     * {@code n > readNo}). Class 4 (D12's crossed case for a malformed ledger-built purpose value, r12/r29): Aiken untraced and
+     * every JuLC trace a conjunct of the arm's purpose ({@link #purposeConjuncts}). A key of another arm (a
+     * {@code #params:mint0.0} on a spend), an unrelated prefix, JuLC untraced, or no position is no exception.
      */
     public static String exception(Position p, Inventory arm, List<String> aikenTraces, List<String> julcTraces) {
         if (p == null || arm == null) return null;
@@ -85,8 +86,14 @@ public final class RawI8 {
         // #245 r5 C123: the complete sequence is the arm's: each trace one of its checks (another arm's message, a read the
         // arm does not make, a check no build of the arm has: no exception).
         if (!arm.checks().containsAll(j)) return null;
+        // A Unit-redeemer purpose arm's inventory serves class 4's crossed case alone (the coordinator's ruling, #253 r5).
+        if (arm.unitPurpose() && !"4".equals(p.klass())) return null;
         boolean entry = switch (p.klass()) {
             case "2", "3" -> a.isEmpty();
+            // ADR-0026 D12's class-4 crossed case (r12, r29): "a malformed ledger-built purpose value on a transaction JuLC
+            // refuses later with a key (e.g. certify: allowed); Aiken's typed decode refuses first, untraced". Aiken untraced,
+            // and every JuLC trace a conjunct of the arm's own purpose (its inventory holds them, from the generated code).
+            case "4" -> a.isEmpty() && purposeConjuncts(p, j);
             case "1/2" -> (a.isEmpty() || a.equals(List.of(p.entryKey()))) && !j.contains(p.entryKey());   // JuLC passed that read
             default -> false;
         };
@@ -104,11 +111,16 @@ public final class RawI8 {
      * migration's {@code adopt}), or a conjunct of a validator helper one of those calls ({@code <helper>: <conjunct>}, as
  * {@code settle: valueOk} for {@code Tip: settle(...)}; transitively). {@link #NONE}: no check (no exception on the arm).
      */
-    public record Inventory(Set<String> checks) {
+    public record Inventory(Set<String> checks, boolean unitPurpose) {
         public static final Inventory NONE = new Inventory(Set.of());
 
         public Inventory {
             checks = Set.copyOf(checks);
+        }
+
+        /** An arm's checks (a decoded redeemer's arm). */
+        public Inventory(Set<String> checks) {
+            this(checks, false);
         }
 
         public static Inventory of(JsonNode description, PlutusData context, JsonNode messages, Set<String> programStrings) {
@@ -117,7 +129,24 @@ public final class RawI8 {
             var si = (PlutusData.ConstrData) sc.fields().get(2);
             int purpose = si.constructorTag().intValueExact();
             String pw = purpose < RawArm.WORDS.size() ? RawArm.WORDS.get(purpose) : "purpose" + purpose;
-            if (!(sc.fields().get(1) instanceof PlutusData.ConstrData r)) return NONE;
+            if (!(sc.fields().get(1) instanceof PlutusData.ConstrData r)) {
+                // #253 r5 (D12 class 4's crossed case): a Unit-redeemer purpose arm, the description's one handler for the
+                // purpose (as RawArm resolves it): its checks are its purpose's conjuncts only (the program's strings
+                // "<purpose>: ..."), no method message and no helper's. Anything else: no check.
+                if (purpose < 2) return NONE;
+                String dp = purpose == 3 ? "publish" : pw;
+                JsonNode only = null;
+                int handlers = 0;
+                for (JsonNode h : description.path("x-joust").path("purposes")) {
+                    if (!h.path("redeemer").path("purpose").asText().equals(dp)) continue;
+                    handlers++;
+                    only = h;
+                }
+                if (handlers != 1 || !"Unit".equals(only.path("redeemer").path("constructor").asText())) return NONE;
+                var own = new LinkedHashSet<String>();
+                for (String s0 : programStrings) if (s0.startsWith(pw + ": ")) own.add(s0);
+                return new Inventory(own, true);   // for class 4's crossed case only (exception)
+            }
             String index = r.constructorTag().toString(), word = pw + index;
             JsonNode x = description.path("x-joust");
             JsonNode call = null;
@@ -218,6 +247,14 @@ public final class RawI8 {
     }
 
     /** Whether JuLC's last refusal {@code key} is a check of {@code p}'s arm after the position's entry. */
+    /** Whether every trace of {@code j} is a conjunct of {@code p}'s purpose ({@code <purpose word>: ...}; never spend or mint). */
+    static boolean purposeConjuncts(Position p, List<String> j) {
+        String pw = p.word().replaceAll("\\d+$", "");
+        if (pw.isEmpty() || pw.equals("spend") || pw.equals("mint")) return false;
+        for (String k : j) if (k == null || !k.startsWith(pw + ": ")) return false;
+        return true;
+    }
+
     static boolean laterOnArm(Position p, String key) {
         var m = KEY.matcher(key);
         if (!m.matches()) return !key.startsWith("#");   // a check's message (a require of the arm's code)

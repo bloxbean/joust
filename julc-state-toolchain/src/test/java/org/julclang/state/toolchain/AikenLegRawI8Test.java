@@ -633,6 +633,64 @@ class AikenLegRawI8Test {
     }
 
     @Test
+    void classFourCrossedCase_aCertificateWithAFieldMore_JulcRefusingLaterByItsPurposeConjunct() {
+        // #253 r5 (the coordinator's ruling: ADR-0026 D12's class-4 crossed case, r12/r29): Steward CERTIFY's shape. Aiken's
+        // typed decode of the certificate refuses untraced; JuLC refuses later, by the purpose's own conjunct.
+        PlutusData cert = PlutusData.constr(0, CRED);
+        PlutusData ctx = withPurpose(context(), PlutusData.constr(3, PlutusData.integer(0), cert), PlutusData.integer(5), null);
+        String handlers = unitHandler("publish", 0);
+        RawArm arm = purposeArm(ctx, handlers);
+        // The Unit arm's inventory: the program's "certify: ..." strings only (no method message, no helper, no other arm's).
+        var strings = java.util.Set.of("certify: authorized_0", "certify: allowed", "withdraw: authorized_0", "Tip: settle(tx)",
+                "settle: valueOk", "#memo:spend0.1");
+        RawI8.Inventory inventory = RawI8.Inventory.of(description(handlers), ctx, null, strings);
+        assertEquals(java.util.Set.of("certify: authorized_0", "certify: allowed"), inventory.checks());
+        var edit = extra(ctx, "script info (purpose 3): field 1 with a field more");
+        PlutusData edited = ctx;   // the leg classifies on the base (AikenLeg.raw: i8Exception(v, julcContext, ...))
+        // Admitted: the exact class-4 position, Aiken untraced, every JuLC trace the purpose's conjunct.
+        assertNotNull(AikenLeg.i8Exception(edit, edited, arm, inventory, List.of(), List.of("certify: authorized_0")));
+        assertNotNull(AikenLeg.i8Exception(edit, edited, arm, inventory, List.of(), List.of("certify: allowed", "certify: authorized_0")));
+        // A JuLC key outside the purpose's inventory: another purpose's conjunct, a helper's, a message key.
+        assertNull(AikenLeg.i8Exception(edit, edited, arm, inventory, List.of(), List.of("withdraw: authorized_0")));
+        assertNull(AikenLeg.i8Exception(edit, edited, arm, inventory, List.of(), List.of("settle: valueOk")));
+        assertNull(AikenLeg.i8Exception(edit, edited, arm, inventory, List.of(), List.of("certify: authorized_0", "#memo:spend0.1")));
+        assertNull(AikenLeg.i8Exception(edit, edited, arm, inventory, List.of(), List.of("certify: not in the program")));
+        // Even in the inventory, a trace that is not the purpose's conjunct is refused (the class-4 rule's own check).
+        var wide = new RawI8.Inventory(java.util.Set.of("certify: authorized_0", "Tip: settle(tx)"));
+        assertNull(AikenLeg.i8Exception(edit, edited, arm, wide, List.of(), List.of("Tip: settle(tx)")));
+        // Aiken refusing traced: refused.
+        assertNull(AikenLeg.i8Exception(edit, edited, arm, inventory, List.of("certify: authorized_0"), List.of("certify: allowed")));
+        assertNull(AikenLeg.i8Exception(edit, edited, arm, inventory, List.of("#memo:spend0.1"), List.of("certify: authorized_0")));
+        // JuLC untraced: refused.
+        assertNull(AikenLeg.i8Exception(edit, edited, arm, inventory, List.of(), List.of()));
+        // The same edit at a non-class-4 position (a vote's arm: no position), and another family at this arm: refused.
+        RawArm voteArm = new RawArm("vote0", List.of(), List.of(), null, false, false, false, null, -1);
+        assertNull(AikenLeg.i8Exception(edit, edited, voteArm, inventory, List.of(), List.of("certify: authorized_0")));
+        var whole = extra(ctx, "script info (purpose 3) with a field more");
+        assertNull(AikenLeg.i8Exception(whole, ctx, arm, inventory, List.of(), List.of("certify: authorized_0")));
+        // The Unit arm's inventory serves class 4 alone: the same traces at a class-2 position are no exception.
+        var own = new RawI8.Position("2", "D12 class 2: the own state's typed decode", "certify0", null, 0);
+        assertNull(RawI8.exception(own, inventory, List.of(), List.of("certify: authorized_0")));
+        // Two handlers of the purpose: no Unit arm, no inventory.
+        assertEquals(java.util.Set.of(), RawI8.Inventory.of(description(handlers + ", " + unitHandler("publish", 1)), ctx, null, strings).checks());
+        // The well-typed control: an edit that leaves the certificate well typed (a signatory's) is at no position; and
+        // refusals alike are no difference.
+        var control = RawContexts.variants(ctx).stream().filter(v -> v.list().equals("signatories")).findFirst().orElseThrow();
+        assertNull(AikenLeg.refuseMoreClass(control, ctx, arm));
+        assertNull(AikenLeg.i8Exception(control, ctx, arm, inventory, List.of(), List.of("certify: authorized_0")));
+        assertNull(AikenLeg.i8Exception(edit, edited, arm, inventory, List.of("certify: authorized_0"), List.of("certify: authorized_0")));
+    }
+
+    static com.fasterxml.jackson.databind.JsonNode description(String purposes) {
+        try {
+            return new com.fasterxml.jackson.databind.ObjectMapper().readTree(
+                    "{\"x-joust\": {\"views\": [], \"creations\": [], \"actions\": [], \"purposes\": [" + purposes + "]}}");
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    @Test
     void ruling2_aProposalWithAFieldMore_onlyTheProposingPurposesField1() {
         PlutusData proposal = PlutusData.constr(0, PlutusData.integer(0), PlutusData.constr(0, CRED), PlutusData.constr(6));
         PlutusData ctx = withPurpose(context(), PlutusData.constr(5, PlutusData.integer(0), proposal), PlutusData.integer(5), null);
