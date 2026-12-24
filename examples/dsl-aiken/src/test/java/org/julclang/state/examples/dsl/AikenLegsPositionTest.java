@@ -100,7 +100,8 @@ class AikenLegsPositionTest {
      * or an output holds a token of the own policy that the policy cannot mint, by the contract's description. Settle's
      * ownHeld base (the instance token beside the own policy's {@code coin}; Settle mints no fungible kind) is excluded;
      * the same base with only the instance token stays a base; Coins (a fungible kind) may hold its coin; an object token
-     * (0x4F) on a contract with no owned type is unmintable; another policy's tokens never count.
+     * (0x4F) on a contract with no owned type is unmintable; a 0x4B name is a fungible kind's (reserved only when keyed);
+     * another policy's tokens never count.
      */
     @Test
     void offLedger_anOwnPolicyTokenThePolicyCannotMint() throws Exception {
@@ -118,6 +119,12 @@ class AikenLegsPositionTest {
         var withObject = context(token(OWN, ID).merge(Value.singleton(new PolicyId(OWN), new TokenName(object), BigInteger.ONE)), token(READ, READ_ID));
         assertNotNull(org.julclang.state.testkit.LedgerShape.unmintable(settle, withObject), "no owned type: no object token");
         assertNotNull(org.julclang.state.testkit.LedgerShape.unmintable(description("Coins"), withObject), "nor a fungible name");
+        // A 0x4B name (29 bytes) is reserved only in keyed contracts: Coins (fungible, no keyed type) mints it by action
+        // (ValueAdapter.mintable); Settle (neither) cannot.
+        byte[] keyedName = StateHarness.fill(29, 0x4B);
+        var withKeyed = context(token(OWN, ID).merge(Value.singleton(new PolicyId(OWN), new TokenName(keyedName), BigInteger.ONE)), token(READ, READ_ID));
+        assertNull(org.julclang.state.testkit.LedgerShape.unmintable(description("Coins"), withKeyed), "Coins mints a 0x4B name by action");
+        assertNotNull(org.julclang.state.testkit.LedgerShape.unmintable(settle, withKeyed), "Settle mints none");
         var foreign = context(token(OWN, ID).merge(Value.singleton(new PolicyId(StateHarness.fill(28, 0x33)), new TokenName(coin), BigInteger.ONE)),
                 token(READ, READ_ID));
         assertNull(org.julclang.state.testkit.LedgerShape.unmintable(settle, foreign), "another policy's token");

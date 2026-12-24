@@ -202,6 +202,10 @@ class AikenProbeFourWayTest {
         byte[] own = f.harness.policy();
         ValueV ownHeld = vv(own, COIN, n(5));
         ok(f.check("give", s, List.of(COIN, n(3)), with(f, CALLER, 0, 3_000_000, none, ownHeld), CALLER));
+        // #245 r7 (the coordinator's ruling): give's ledger-shaped base. Settle's policy mints nothing but its instance, so
+        // the instance can hold none of its own tokens: a give of 0 (value.asset of a zero quantity is the empty value) is
+        // the one give the ledger admits.
+        ok(f.check("give", s, List.of(COIN, n(0)), with(f, CALLER, 0, 3_000_000, none, none), CALLER));
         for (List<Object> bad : List.<List<Object>>of(List.of(Bytes.of(prefixed(29, 0x4F)), n(1)), List.of(Bytes.of(f.harness.instanceId()), n(1)),
                 List.of(COIN, n(-1)))) {
             refused(f, "give", s, bad, with(f, CALLER, 0, 3_000_000, none, ownHeld), CALLER, "domain:send");

@@ -74,7 +74,11 @@ class M1RefusalsAikenTest {
      */
     static <S> void kinds(StateHarness<S> h, TxModel tx, StateHarness.Live<S> live, S next, String what) {
         h.assertAccepted(tx);
-        h.assertRejected(otherKind(h, tx, live, next), what + ": a token of the policy that is not an instance token");
+        // #245 r7: its evaluations are attributed (LedgerShape.ATTACK) in an off-ledger base's pin row.
+        org.julclang.state.testkit.LedgerShape.underAttack("otherKind", () -> {
+            h.assertRejected(otherKind(h, tx, live, next), what + ": a token of the policy that is not an instance token");
+            return null;
+        });
         ledgerImpossible(h, tx).forEach((how, t) -> h.assertRejected(t, what + ": " + how));
     }
 

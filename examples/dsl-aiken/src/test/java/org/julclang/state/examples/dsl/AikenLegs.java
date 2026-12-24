@@ -273,7 +273,7 @@ public final class AikenLegs {
         return org.julclang.state.testkit.RawArm.of(d, p, julcContext, null);
     }
 
-    private static com.fasterxml.jackson.databind.JsonNode description(String contract) {
+    static com.fasterxml.jackson.databind.JsonNode description(String contract) {
         return DESCRIPTIONS.computeIfAbsent(contract, c -> {
             try {
                 return new com.fasterxml.jackson.databind.ObjectMapper().readTree(java.nio.file.Files.readString(
@@ -351,6 +351,29 @@ public final class AikenLegs {
     static final java.util.Set<String> OFF_LEDGER_DONE = ConcurrentHashMap.newKeySet();
     static final Map<String, String> OFF_LEDGER_BASES = new ConcurrentHashMap<>();
     static final Map<String, Integer> OFF_LEDGER_REFUSALS = new ConcurrentHashMap<>();
+    /** #245 r7: each off-ledger base's edits (no rule-8 edits), and its Aiken-only refusals in full (both complete traces). */
+    static final Map<String, Integer> OFF_LEDGER_EDITS = new ConcurrentHashMap<>();
+    static final java.util.Set<String> OFF_LEDGER_REFUSED = ConcurrentHashMap.newKeySet();
+    /** #245 r7: each MINT arm's first ledger-shaped base, for {@link org.julclang.state.testkit.MintProof}. */
+    static final Map<String, org.julclang.state.testkit.MintProof.Probe> MINT_PROBES = new ConcurrentHashMap<>();
+
+    /** #245 r7: the leg's proof that every name an off-ledger base excludes is unmintable (MintProof). */
+    static List<String> mintProofs(String leg, java.util.function.Consumer<String> print) {
+        String build = TRACES ? "traced" : "default";
+        var proved = new java.util.TreeSet<String>();
+        var problems = new ArrayList<>(org.julclang.state.testkit.MintProof.problems(leg, build, OFF_LEDGER_BASES, MINT_PROBES, AikenLegs::description,
+                print, proved));
+        print.accept("MINT PROOFS " + leg + " " + build + ": " + proved.size() + " proofs");
+        proved.forEach(r -> print.accept("MINT PROOF PIN\t" + r));
+        try (var in = AikenLegs.class.getResourceAsStream("/aiken-offledger.tsv")) {
+            if (in == null) return List.of("mint proofs: no /aiken-offledger.tsv on the class path");
+            problems.addAll(org.julclang.state.testkit.MintProof.pinProblems(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8),
+                    leg, build, proved));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return problems;
+    }
 
     /** #245 r7: this run's off-ledger bases as pin rows ({@code leg, build, arm, Aiken-only refusals, whether the arm has a ledger-shaped base too, why}), sorted. */
     static List<String> offLedgerRows(String leg) {
@@ -467,6 +490,10 @@ public final class AikenLegs {
     private static void raw(String contract, String arm, String call, Leg julc, PlutusData julcContext, Program aiken, byte[] aikenPolicy,
                             PlutusData aikenContext, ContractSpec<?> spec, Object params, Sink sink, Mutant mutant, String offLedger) {
         if (sink == null && offLedger != null) OFF_LEDGER_BASES.put(arm, offLedger);
+        if (sink == null && offLedger == null && ((PlutusData.ConstrData) julcContext).fields().get(2) instanceof PlutusData.ConstrData si0
+                && si0.constructorTag().signum() == 0) {
+            MINT_PROBES.putIfAbsent(arm, new org.julclang.state.testkit.MintProof.Probe(julc.program(), aiken, julcContext, aikenContext, julc.policy(), aikenPolicy));
+        }
         var variants = RawContexts.variants(julcContext);
         var rename = RawContexts.renaming(julc.policy(), aikenPolicy);
         Leg unmutated = sink == null ? null : leg(spec, params);
@@ -534,6 +561,20 @@ public final class AikenLegs {
                 continue;
             }
             RawBase b = rawBase(key, () -> ValidatorTest.evaluate(julc.program(), jc), () -> ValidatorTest.evaluate(aiken, ac), false);
+            if (offLedger != null) {
+                // #245 r7 (the coordinator's ruling): an off-ledger base keeps the verdict comparison; an Aiken-only refusal is
+                // counted (pinned per build), never admitted; traces are not compared. Its edits are no rule-8 edits: no tally,
+                // no coverage (an arm needs a ledger-shaped base).
+                OFF_LEDGER_EDITS.merge(arm, 1, Integer::sum);
+                if (b.aiken() && !b.julc()) {
+                    RAW_PROBLEMS.add(vector + ": the Aiken validator ACCEPTS what the JuLC validator refuses, on an off-ledger base (JuLC traces "
+                            + b.julcTraces() + ")");
+                } else if (!b.aiken() && b.julc()) {
+                    OFF_LEDGER_REFUSALS.merge(arm, 1, Integer::sum);
+                    OFF_LEDGER_REFUSED.add(vector + ": Aiken refuses (traces " + b.aikenTraces() + "), JuLC accepts (traces " + b.julcTraces() + ")");
+                }
+                continue;
+            }
             int[] t = RAW_TALLY.computeIfAbsent(contract + "\t" + v.list(), k -> new int[4]);
             synchronized (t) {
                 t[0]++;
@@ -541,17 +582,6 @@ public final class AikenLegs {
                 else t[b.aiken() ? 2 : 3]++;
             }
             rawCoverage(contract, arm, v.list());
-            if (offLedger != null) {
-                // #245 r7 (the coordinator's ruling): an off-ledger base keeps the verdict comparison; an Aiken-only refusal is
-                // counted (pinned per build), never admitted; traces are not compared.
-                if (b.aiken() && !b.julc()) {
-                    RAW_PROBLEMS.add(vector + ": the Aiken validator ACCEPTS what the JuLC validator refuses, on an off-ledger base (JuLC traces "
-                            + b.julcTraces() + ")");
-                } else if (!b.aiken() && b.julc()) {
-                    OFF_LEDGER_REFUSALS.merge(arm, 1, Integer::sum);
-                }
-                continue;
-            }
             if (b.aiken() && b.julc() && !org.julclang.state.testkit.RawI8.same(b.aikenTraces(), b.julcTraces())) {
                 // #253 r6 C217: both accept with the same complete trace lists (as the leg's own evaluations compare them).
                 RAW_PROBLEMS.add(vector + ": both accept, with different trace lists (Aiken " + b.aikenTraces() + ", JuLC " + b.julcTraces() + ")");
@@ -678,7 +708,7 @@ public final class AikenLegs {
                     String arm = arm(contract, key, julcContext);
                     // #245 r7: a base the ledger could not hold (an own-policy token the policy cannot mint) is the arm's
                     // off-ledger base, compared on verdicts only; the arm's rule-8 base is a ledger-shaped one.
-                    String off = sink == null ? org.julclang.state.testkit.LedgerShape.unmintable(description(contract), julcContext) : null;
+                    String off = sink == null ? org.julclang.state.testkit.LedgerShape.offLedger(description(contract), julcContext) : null;
                     if (sink == null ? (off == null ? RAW_DONE.add(arm) : OFF_LEDGER_DONE.add(arm)) : sink.rawDone().add(arm)) {
                         Runnable r = () -> raw(contract, arm, run.call(), julc, julcContext, aiken.program(), aikenPolicy, aikenContext, spec, params, sink,
                                 mutant, off);

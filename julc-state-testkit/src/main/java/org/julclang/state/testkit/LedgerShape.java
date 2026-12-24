@@ -21,13 +21,42 @@ import java.util.List;
  *   <li>{@link #unmintable} (#245 r7): no input, reference input or output holds a token of the contract's own policy that
  *   the policy cannot mint, by the contract's description: its instance token (32 bytes), and where the contract has them
  *   its owned objects ({@code 0x4F}), intents ({@code 0x49}) and keyed objects ({@code 0x4B}) (29 bytes each), and its
- *   fungible tokens (a Lifecycle that mints by action: any name no reserved kind's rule matches).</li>
+ *   fungible tokens (a Lifecycle that mints by action: any name {@code ValueAdapter.mintable} admits, 0x4B included).</li>
  * </ul>
  * A base that fails {@link #unmintable} keeps every edit's verdict comparison (an Aiken-only acceptance is an I2 problem);
  * its Aiken-only refusals are counted and pinned, never admitted, and its traces are not compared (the legs' rule).
  */
 public final class LedgerShape {
     private LedgerShape() {
+    }
+
+    /**
+     * #245 r7 (the coordinator's ruling, option a): the attack the calling thread is evaluating, or null. A test sets it
+     * around a hostile transaction ({@link #underAttack}) so that an off-ledger base it yields is attributed in its pin row.
+     */
+    public static final ThreadLocal<String> ATTACK = new ThreadLocal<>();
+
+    /** {@code run} with {@link #ATTACK} set to {@code name}, restored after it. */
+    public static <T> T underAttack(String name, java.util.function.Supplier<T> run) {
+        String before = ATTACK.get();
+        ATTACK.set(name);
+        try {
+            return run.get();
+        } finally {
+            ATTACK.set(before);
+        }
+    }
+
+    /**
+     * {@link #unmintable}, attributed to the attack being evaluated: {@code otherKind} (the instance token renamed to an
+     * object token, 0x4F, which a contract with no owned type cannot mint) as "attack otherKind on a contract with no owned
+     * type: ..."; another attack as "attack NAME: ...".
+     */
+    public static String offLedger(JsonNode description, PlutusData context) {
+        String off = unmintable(description, context);
+        String attack = ATTACK.get();
+        if (off == null || attack == null) return off;
+        return "attack " + attack + (attack.equals("otherKind") ? " on a contract with no owned type" : "") + ": " + off;
     }
 
     /** Whether every quantity of every input's and output's value in {@code context} is non-negative (as the ledger requires). */
@@ -70,8 +99,11 @@ public final class LedgerShape {
             if (b.length == 32) return true;
             if (b.length == 29 && b[0] == 0x4F) return owned;
             if (b.length == 29 && b[0] == 0x49) return intents;
-            if (b.length == 29 && b[0] == 0x4B) return keyed;
-            return fungible && !RawArm.reservedName(b);
+            if (b.length == 29 && b[0] == 0x4B) return keyed || fungible;
+            // A fungible kind mints by action any name ValueAdapter.mintable admits (both validators' twin): at most 32
+            // bytes, no instance (32 bytes) and no object or intent kind (0x4F, 0x49 at 29 bytes). 0x4B is reserved only in
+            // keyed contracts (CLAUDE.md, ADR-0016), so a fungible contract without a keyed type can mint a 0x4B name.
+            return fungible && b.length <= 32 && !(b.length == 29 && (b[0] == 0x4F || b[0] == 0x49));
         }
     }
 
@@ -118,5 +150,70 @@ public final class LedgerShape {
             }
         }
         return null;
+    }
+
+    /** The number of the description's Lifecycle constructors (its MINT arms {@code #0..#n-1}); 0 when unknown. */
+    public static int lifecycleArms(JsonNode description) {
+        if (description == null) return 0;
+        JsonNode x = description.path("x-joust");
+        String validator = x.path("package").asText() + "." + x.path("validator").asText();
+        return description.path("definitions").path(validator + ".Lifecycle").path("anyOf").size();
+    }
+
+    /**
+     * #245 r7 (the coordinator's proof of unmintability): {@code ctx} (a mint's context) minting one more {@code name} under
+     * {@code policy}, the token paid to a new key output (2 ADA beside it), so the transaction still balances. The mint's
+     * and the output value's token maps keep their canonical order.
+     */
+    public static PlutusData minting(PlutusData ctx, byte[] policy, byte[] name) {
+        return paying(ctx, policy, name);
+    }
+
+    /**
+     * {@code ctx} with a new key output of 2 ADA only: the control of {@link #minting} (the same transaction without the
+     * mint), so a refusal of the mint is the mint's.
+     */
+    public static PlutusData paying(PlutusData ctx) {
+        return paying(ctx, null, null);
+    }
+
+    private static PlutusData paying(PlutusData ctx, byte[] policy, byte[] name) {
+        var sc = (ConstrData) ctx;
+        var info = (ConstrData) sc.fields().get(0);
+        var fs = new ArrayList<>(info.fields());
+        if (name != null) fs.set(4, plus((MapData) fs.get(4), policy, name, BigInteger.ONE));
+        var outs = new ArrayList<>(((ListData) fs.get(2)).items());
+        var address = new ConstrData(BigInteger.ZERO, List.of(new ConstrData(BigInteger.ZERO, List.of(new BytesData(new byte[28]))),
+                new ConstrData(BigInteger.ONE, List.of())));
+        var ada = new MapData(List.of(new PlutusData.Pair(new BytesData(new byte[0]), new MapData(List.of(
+                new PlutusData.Pair(new BytesData(new byte[0]), new IntData(BigInteger.valueOf(2_000_000))))))));
+        outs.add(new ConstrData(BigInteger.ZERO, List.of(address, name == null ? ada : plus(ada, policy, name, BigInteger.ONE),
+                new ConstrData(BigInteger.ZERO, List.of()), new ConstrData(BigInteger.ONE, List.of()))));
+        fs.set(2, new ListData(outs));
+        return new ConstrData(sc.constructorTag(), List.of(new ConstrData(info.constructorTag(), fs), sc.fields().get(1), sc.fields().get(2)));
+    }
+
+    /** {@code value} (a ledger Value's map) with {@code q} more of {@code (policy, name)}, keys in canonical order. */
+    static MapData plus(MapData value, byte[] policy, byte[] name, BigInteger q) {
+        var entries = new ArrayList<>(value.entries());
+        for (int i = 0; i < entries.size(); i++) {
+            if (entries.get(i).key() instanceof BytesData p && Arrays.equals(p.value(), policy)) {
+                var ts = new ArrayList<>(((MapData) entries.get(i).value()).entries());
+                boolean found = false;
+                for (int k = 0; k < ts.size(); k++) {
+                    if (ts.get(k).key() instanceof BytesData n && Arrays.equals(n.value(), name)) {
+                        ts.set(k, new PlutusData.Pair(n, new IntData(((IntData) ts.get(k).value()).value().add(q))));
+                        found = true;
+                    }
+                }
+                if (!found) ts.add(new PlutusData.Pair(new BytesData(name), new IntData(q)));
+                ts.sort((x, y) -> Arrays.compareUnsigned(((BytesData) x.key()).value(), ((BytesData) y.key()).value()));
+                entries.set(i, new PlutusData.Pair(p, new MapData(ts)));
+                return new MapData(entries);
+            }
+        }
+        entries.add(new PlutusData.Pair(new BytesData(policy), new MapData(List.of(new PlutusData.Pair(new BytesData(name), new IntData(q))))));
+        entries.sort((x, y) -> Arrays.compareUnsigned(((BytesData) x.key()).value(), ((BytesData) y.key()).value()));
+        return new MapData(entries);
     }
 }
