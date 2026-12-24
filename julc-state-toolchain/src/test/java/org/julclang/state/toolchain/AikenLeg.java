@@ -1167,10 +1167,49 @@ final class AikenLeg {
         return v.list() + ": " + v.name().replaceAll("[0-9a-f]{8}…", "<policy>");
     }
 
+    /**
+     * #262 r4 C328 (Codex; the coordinator's ruling): a regression's forcing of the unpaired path, {aiken, julc}: every
+     * edit the classification pairs becomes order-dependent and is judged on these results (never recorded in the
+     * aggregate counts or pins). Null otherwise.
+     */
+    static final ThreadLocal<EvalResult[]> UNPAIRED_FORCED = new ThreadLocal<>();
+
+    /**
+     * An unpaired edit's verdicts and traces judged (#253 r5; ADR r34 F58): its problem, or null. Aiken accepting where
+     * JuLC refuses is a STOP; a refusal by Aiken alone, an acceptance by both with other complete traces, or refusals by
+     * both with other complete traces are differences until ruled on. #262 r4 C328: every one is a rule-8 problem where
+     * it is found ({@link #rawProblem}: the plan's own gate, or the leg's), beside the aggregate lists.
+     */
+    static String unpairedJudged(String what, EvalResult a, EvalResult j) {
+        if (a.isSuccess() && !j.isSuccess()) {
+            return "STOP: " + what + ": the Aiken validator ACCEPTS its own edit where the JuLC validator refuses its own (unpaired;"
+                    + " JuLC traces " + j.traces() + ")";
+        } else if (a.isSuccess() != j.isSuccess()) {
+            return what + ": the Aiken validator refuses its own edit where the JuLC validator accepts its own (unpaired;"
+                    + " Aiken traces " + a.traces() + ")";
+        } else if (a.isSuccess()) {
+            // #253 ADR r34 F58: D12's by-key entry promises equal verdicts and traces: an acceptance by both with other traces.
+            return acceptedTraces(what + " (unpaired)", a.traces(), j.traces());
+        } else if (!org.julclang.state.testkit.RawI8.same(a.traces(), j.traces())) {
+            return what + ": both refuse their own edits, naming different checks (unpaired; Aiken " + a.traces() + ", JuLC "
+                    + j.traces() + ")";
+        }
+        return null;
+    }
+
     private static void unpaired(String contract, String arm, RawContexts.Variant v, Program julc, PlutusData julcBase, PlutusData jc,
                                  Program aiken, PlutusData ac, org.julclang.state.testkit.RawTranslation.Renaming r) {
-        EvalResult j = ValidatorTest.evaluate(julc, jc), a = ValidatorTest.evaluate(aiken, ac);
+        EvalResult[] forced = UNPAIRED_FORCED.get();
+        EvalResult j = forced != null ? forced[1] : ValidatorTest.evaluate(julc, jc), a = forced != null ? forced[0] : ValidatorTest.evaluate(aiken, ac);
         String what = arm + " [" + v.list() + ": " + v.name() + "]";
+        String problem = unpairedJudged(what, a, j);
+        // #262 r4 C328: returned where it is found, as a paired edit's problem is (a five-way plan's gate included).
+        if (problem != null) rawProblem(problem);
+        if (forced != null) return;   // a regression's: no count, no pin
+        if (problem != null) {
+            if (problem.startsWith("STOP: ")) UNPAIRED_ACCEPTS.add(problem.substring("STOP: ".length()));
+            else UNPAIRED_DIFFER.add(problem);
+        }
         String identity = unpairedIdentity(contract, arm, v, julcBase, jc, r);
         int[] n = UNPAIRED.computeIfAbsent(identity, k -> new int[1]);
         synchronized (n) {
@@ -1179,20 +1218,6 @@ final class AikenLeg {
         int[] e = UNPAIRED_EDITS.computeIfAbsent(unpairedEdit(julcBase, jc, ac, identity), k -> new int[1]);
         synchronized (e) {
             e[0]++;
-        }
-        if (a.isSuccess() && !j.isSuccess()) {
-            UNPAIRED_ACCEPTS.add(what + ": the Aiken validator ACCEPTS its own edit where the JuLC validator refuses its own (unpaired;"
-                    + " JuLC traces " + j.traces() + ")");
-        } else if (a.isSuccess() != j.isSuccess()) {
-            UNPAIRED_DIFFER.add(what + ": the Aiken validator refuses its own edit where the JuLC validator accepts its own (unpaired;"
-                    + " Aiken traces " + a.traces() + ")");
-        } else if (a.isSuccess()) {
-            // #253 ADR r34 F58: D12's by-key entry promises equal verdicts and traces: an acceptance by both with other traces.
-            String t = acceptedTraces(what + " (unpaired)", a.traces(), j.traces());
-            if (t != null) UNPAIRED_DIFFER.add(t);
-        } else if (!org.julclang.state.testkit.RawI8.same(a.traces(), j.traces())) {
-            UNPAIRED_DIFFER.add(what + ": both refuse their own edits, naming different checks (unpaired; Aiken " + a.traces() + ", JuLC "
-                    + j.traces() + ")");
         }
     }
 
@@ -1596,6 +1621,10 @@ final class AikenLeg {
                             || mutant != null ? vb
                             : new org.julclang.state.testkit.RawTranslation.Verdict(org.julclang.state.testkit.RawTranslation.Kind.UNTRANSLATED, "the built context's pair is " + vb.kind() + " beside a paired one: " + vb.why());
                 }
+                if (mutant == null && UNPAIRED_FORCED.get() != null && verdict.kind() == org.julclang.state.testkit.RawTranslation.Kind.PAIRED) {
+                    verdict = new org.julclang.state.testkit.RawTranslation.Verdict(org.julclang.state.testkit.RawTranslation.Kind.ORDER_DEPENDENT,
+                            "forced order-dependent (the C328 regression)");
+                }
                 if (mutant == null) RAW_CLASSIFIED.incrementAndGet();
                 if (verdict.kind() == org.julclang.state.testkit.RawTranslation.Kind.UNTRANSLATED) throw new IllegalArgumentException(verdict.why());
             } catch (IllegalArgumentException leak) {
@@ -1687,6 +1716,10 @@ final class AikenLeg {
                 } else if (!a.isSuccess() && j.isSuccess()) {
                     OFF_LEDGER_REFUSALS.merge(arm, 1, Integer::sum);
                     OFF_LEDGER_REFUSED.add(where + ": Aiken refuses (traces " + a.traces() + "), JuLC accepts (traces " + j.traces() + ")");
+                    // #262 r4 C328's pattern: a five-way plan pins no off-ledger base, so there the refusal is the plan's own
+                    // problem (its gate, a saved case replayed alone too), never only the aggregate count.
+                    if (PLAN_RAW.get() != null) rawProblem(where + ": the Aiken validator refuses what the JuLC validator accepts, on an off-ledger"
+                            + " base of a generated program (none is pinned; Aiken traces " + a.traces() + ", JuLC traces " + j.traces() + ")");
                 }
                 continue;
             }

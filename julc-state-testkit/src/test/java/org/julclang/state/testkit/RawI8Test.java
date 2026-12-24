@@ -42,6 +42,17 @@ class RawI8Test {
         assertNull(RawI8.refuseMore(READ, List.of("Buy: fresh")));
         assertNull(RawI8.refuseMore(OWN, List.of("#read:spend0.1")), "an entry key at a class-2 position");
         assertNull(RawI8.refuseMore(null, List.of()), "no position");
+        // #262 r4 C330: the entry key is compared as the complete string, alone: a multi-line key, a key with changed
+        // whitespace, the key twice or beside an empty trace is no entry (only the exact singleton and the empty list are).
+        assertNull(RawI8.refuseMore(READ, List.of("#read:spend0.1\nStamp: continues")), "a multi-line key");
+        assertNull(RawI8.refuseMore(READ, List.of("#read:spend0.1 ")), "trailing whitespace");
+        assertNull(RawI8.refuseMore(READ, List.of(" #read:spend0.1")), "leading whitespace");
+        assertNull(RawI8.refuseMore(READ, List.of("#read: spend0.1")), "inner whitespace");
+        assertNull(RawI8.refuseMore(READ, List.of("#read:spend0.1", "#read:spend0.1")), "the key twice");
+        assertNull(RawI8.refuseMore(READ, List.of("#read:spend0.1", "")), "the key and an empty trace");
+        assertNull(RawI8.refuseMore(READ, List.of("")), "one empty trace is a trace");
+        assertNull(RawI8.refuseMore(OWN, List.of("")), "one empty trace at class 2 too");
+        assertNotNull(RawI8.refuseMore(READ, List.of()), "the empty list");
     }
 
     @Test

@@ -327,6 +327,93 @@ class FiveWayRegressionTest {
         assertNotNull(gate("spent datum: under constructor 1", base, wrapper, refuses(), accepts()), "a wrapper edit");
     }
 
+    /**
+     * #262 r4 C328 (Codex): an order-dependent edit's disagreement is a rule-8 problem where it is found, never only an
+     * aggregate list's. Judged: Aiken accepting alone (a STOP), refusing alone, both accepting with other complete traces,
+     * both refusing with other ones; equal verdicts and traces are none. Then a saved plan replayed through the five-way
+     * gate with its edits forced order-dependent ({@link AikenLeg#UNPAIRED_FORCED}): each disagreement, in both verdict
+     * directions, fails the plan's own gate; agreement passes it.
+     */
+    @org.junit.jupiter.api.Test
+    void anOrderDependentEditsDisagreement_failsThePlansGate_inBothDirections() throws Exception {
+        assertTrue(AikenLeg.unpairedJudged("C SPEND #0 [inputs: x]", accepts(), refuses("Go: x")).startsWith("STOP: "), "Aiken accepts alone");
+        assertNotNull(AikenLeg.unpairedJudged("C SPEND #0 [inputs: x]", refuses(), accepts()), "Aiken refuses alone");
+        assertNotNull(AikenLeg.unpairedJudged("C SPEND #0 [inputs: x]", accepts("a"), accepts("b")), "both accept, other traces");
+        assertNotNull(AikenLeg.unpairedJudged("C SPEND #0 [inputs: x]", refuses("Go: x"), refuses("Go: y")), "both refuse, other traces");
+        assertNull(AikenLeg.unpairedJudged("C SPEND #0 [inputs: x]", accepts("a"), accepts("a")));
+        assertNull(AikenLeg.unpairedJudged("C SPEND #0 [inputs: x]", refuses("Go: x"), refuses("Go: x")));
+        // Outside a plan, the leg's own list (RAW_PROBLEMS, which every fixed leg asserts empty) gets it.
+        var plan = new AikenLeg.PlanRaw();
+        AikenLeg.PLAN_RAW.set(plan);
+        try {
+            AikenLeg.rawProblem(AikenLeg.unpairedJudged("C SPEND #0 [inputs: x]", accepts(), refuses()));
+        } finally {
+            AikenLeg.PLAN_RAW.remove();
+        }
+        assertEquals(1, plan.problems.size(), "into the plan's own problems");
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> FiveWayFuzzTest.gate(new org.julclang.state.testkit.Untranslated(), plan));
+
+        // A saved plan, replayed through the five-way gate.
+        org.junit.jupiter.api.Assumptions.assumeFalse(GeneratedContracts.AIKEN_OFF, "the five-way Aiken leg is off (joust.aiken.fiveway=false)");
+        org.junit.jupiter.api.Assumptions.assumeTrue(AikenTestCompiler.find() != null, "no pinned Aiken compiler (under required, find() fails)");
+        org.junit.jupiter.api.Assumptions.assumeTrue(AikenLeg.RAW, "rule 8 is off");
+        // A saved plan whose accepted contexts reach rule 8 (its arms' raw edits classified).
+        var p = PlanCodec.read(Files.readString(DIR.resolve("open-action-unsigned.plan")));
+        assertNotNull(GeneratedContracts.built(p).aikenProgram(), "the saved plan has the Aiken leg");
+        var cases = new java.util.LinkedHashMap<String, org.julclang.vm.EvalResult[]>();
+        cases.put("Aiken accepts alone", new org.julclang.vm.EvalResult[]{accepts(), refuses("Go: x")});
+        cases.put("Aiken refuses alone", new org.julclang.vm.EvalResult[]{refuses(), accepts()});
+        cases.put("both accept, other traces", new org.julclang.vm.EvalResult[]{accepts("a"), accepts("b")});
+        cases.put("both refuse, other traces", new org.julclang.vm.EvalResult[]{refuses("Go: x"), refuses("Go: y")});
+        List<String> before = List.copyOf(AikenLeg.RAW_PROBLEMS);
+        List<Path> reproducers = reproducers();
+        FiveWayFuzzTest.NO_REPRODUCER.set(true);
+        try {
+            for (var c : cases.entrySet()) {
+                AikenLeg.UNPAIRED_FORCED.set(c.getValue());
+                Throwable thrown;
+                // Rule 8 runs once per generated program and arm (RAW_DONE): each replay takes the plan's arms again.
+                retake();
+                try {
+                    thrown = org.junit.jupiter.api.Assertions.assertThrows(Throwable.class, () -> FiveWayFuzzTest.run(p, new org.julclang.state.testkit.Untranslated()),
+                            c.getKey() + ": the plan's gate fails");
+                } finally {
+                    AikenLeg.UNPAIRED_FORCED.remove();
+                }
+                assertTrue(String.valueOf(thrown.getMessage()).contains("unpaired"), c.getKey() + ": " + thrown.getMessage());
+            }
+            AikenLeg.UNPAIRED_FORCED.set(new org.julclang.vm.EvalResult[]{refuses("Go: x"), refuses("Go: x")});
+            retake();
+            long classified = AikenLeg.RAW_CLASSIFIED.get();
+            try {
+                FiveWayFuzzTest.run(p, new org.julclang.state.testkit.Untranslated());   // agreement: the gate passes
+            } finally {
+                AikenLeg.UNPAIRED_FORCED.remove();
+            }
+            assertTrue(AikenLeg.RAW_CLASSIFIED.get() > classified, "the replay reached rule 8 (its edits forced order-dependent)");
+        } finally {
+            FiveWayFuzzTest.NO_REPRODUCER.remove();
+            AikenLeg.RAW_DONE.addAll(RETAKEN);
+            RETAKEN.clear();
+            // The deliberate problems are this test's: the five-way report's list is restored.
+            synchronized (AikenLeg.RAW_PROBLEMS) {
+                AikenLeg.RAW_PROBLEMS.clear();
+                AikenLeg.RAW_PROBLEMS.addAll(before);
+            }
+        }
+        assertEquals(reproducers, reproducers(), "the deliberate failures wrote no reproducer under build/fuzz");
+    }
+
+    /** The generated programs' arms {@link #retake} released, restored after the test. */
+    static final java.util.Set<String> RETAKEN = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Releases every generated program's taken arm (RAW_DONE), so that a replay of a saved plan reaches rule 8 again. */
+    static void retake() {
+        for (String arm : List.copyOf(AikenLeg.RAW_DONE)) {
+            if (arm.startsWith(AikenLeg.GENERATED) && AikenLeg.RAW_DONE.remove(arm)) RETAKEN.add(arm);
+        }
+    }
+
     static java.util.Map<String, long[]> deepCopy(java.util.Map<String, long[]> m) {
         var out = new java.util.HashMap<String, long[]>();
         m.forEach((k, v) -> out.put(k, v.clone()));
