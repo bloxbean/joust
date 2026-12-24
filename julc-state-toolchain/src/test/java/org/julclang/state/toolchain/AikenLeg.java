@@ -242,19 +242,7 @@ final class AikenLeg {
 
     /** Whether every quantity of every input's and output's value in {@code context} is non-negative (as the ledger requires). */
     static boolean ledgerQuantities(PlutusData context) {
-        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
-        var outs = new ArrayList<PlutusData>();
-        for (PlutusData in : ((PlutusData.ListData) info.fields().get(0)).items()) outs.add(((PlutusData.ConstrData) in).fields().get(1));
-        outs.addAll(((PlutusData.ListData) info.fields().get(2)).items());
-        for (PlutusData o : outs) {
-            var value = (PlutusData.MapData) ((PlutusData.ConstrData) o).fields().get(1);
-            for (var policy : value.entries()) {
-                for (var q : ((PlutusData.MapData) policy.value()).entries()) {
-                    if (((PlutusData.IntData) q.value()).value().signum() < 0) return false;
-                }
-            }
-        }
-        return true;
+        return org.julclang.state.testkit.LedgerShape.quantities(context);   // #245 r7: the one place for the ledger's shape
     }
 
     /** Group confirmation (rule 3): each unconfirmed member's "all but" script evaluated on a group kill vector. */
@@ -404,6 +392,46 @@ final class AikenLeg {
         }
         return base;
     }
+    /** #245 r7: the arms with an off-ledger base (LedgerShape.unmintable), each base once, and why. */
+    static final Set<String> OFF_LEDGER_DONE = ConcurrentHashMap.newKeySet();
+    static final Map<String, String> OFF_LEDGER_BASES = new ConcurrentHashMap<>();
+    /** #245 r7: each off-ledger base's edits the Aiken validator alone refuses (counted and pinned, never admitted). */
+    static final Map<String, Integer> OFF_LEDGER_REFUSALS = new ConcurrentHashMap<>();
+
+    /**
+     * #245 r7: the off-ledger bases of this run, as pin rows ({@code leg, build, arm, Aiken-only refusals, whether the arm has a ledger-shaped base too, why}), sorted;
+     * {@code leg} names the gate's leg, the build its trace setting.
+     */
+    static List<String> offLedgerRows(String leg) {
+        var rows = new java.util.TreeSet<String>();
+        OFF_LEDGER_BASES.forEach((arm, why) -> rows.add(leg + "\t" + (TRACES ? "traced" : "default") + "\t" + arm + "\t"
+                + OFF_LEDGER_REFUSALS.getOrDefault(arm, 0) + "\t" + (RAW_DONE.contains(arm) ? "a ledger base too" : "no ledger base") + "\t" + why));
+        return List.copyOf(rows);
+    }
+
+    /**
+     * #245 r7: the problems of this run's off-ledger bases against {@code /aiken-offledger.tsv}'s pins for {@code leg} and
+     * this build: exactly the pinned rows (a new base, a changed count or reason, a pinned row gone: each fails until reviewed).
+     */
+    static List<String> offLedgerProblems(String leg) {
+        String build = TRACES ? "traced" : "default";
+        var pinned = new java.util.TreeSet<String>();
+        try (var in = AikenLeg.class.getResourceAsStream("/aiken-offledger.tsv")) {
+            if (in == null) return List.of("off-ledger pins: no /aiken-offledger.tsv on the class path");
+            for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                if (line.isBlank() || line.startsWith("#")) continue;
+                if (line.startsWith(leg + "\t" + build + "\t")) pinned.add(line);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        var actual = new java.util.TreeSet<>(offLedgerRows(leg));
+        var out = new ArrayList<String>();
+        for (String r : actual) if (!pinned.contains(r)) out.add("an off-ledger base not pinned: " + r.replace('\t', ' '));
+        for (String r : pinned) if (!actual.contains(r)) out.add("a pinned off-ledger base not seen: " + r.replace('\t', ' '));
+        return out;
+    }
+
     /** Rule 8's coverage per arm and arm kind, against the contracts' arm inventory (#234 final pass D44). */
     static final org.julclang.state.testkit.RawCoverage RAW_COVERAGE = new org.julclang.state.testkit.RawCoverage();
 
@@ -737,7 +765,9 @@ final class AikenLeg {
 
     private static void raw(String contract, String arm, Script aiken, Script built, Program julc, PlutusData julcContext,
                             byte[] julcPolicy, Mutant mutant, ContractSpec<?> spec, Object params, OwnRefs refs,
-                            org.julclang.state.testkit.RawArm armFacts, org.julclang.state.testkit.RawI8.Inventory inventory, boolean fungible) {
+                            org.julclang.state.testkit.RawArm armFacts, org.julclang.state.testkit.RawI8.Inventory inventory, boolean fungible,
+                            String offLedger) {
+        if (mutant == null && offLedger != null) OFF_LEDGER_BASES.put(arm, offLedger);
         PlutusData aikenContext = forBuild(julcContext, julcPolicy, aiken.policy(), refs);
         PlutusData builtContext = aiken == built ? aikenContext
                 : forBuild(julcContext, julcPolicy, built.policy(), refs);
@@ -846,6 +876,17 @@ final class AikenLeg {
                 }
             }
             String what = arm + " [" + v.list() + ": " + v.name() + "]";
+            if (offLedger != null) {
+                // #245 r7 (the coordinator's ruling on Settle SPEND #4): a base the ledger could not hold (LedgerShape.unmintable)
+                // keeps the verdict comparison: an Aiken-only acceptance is an I2 problem; an Aiken-only refusal is counted
+                // (pinned per leg and build), never admitted; traces are not compared.
+                if (a.isSuccess() && !j.isSuccess()) {
+                    rawProblem(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses, on an off-ledger base (JuLC traces " + j.traces() + ")");
+                } else if (!a.isSuccess() && j.isSuccess()) {
+                    OFF_LEDGER_REFUSALS.merge(arm, 1, Integer::sum);
+                }
+                continue;
+            }
             if (a.isSuccess() && j.isSuccess()) {
                 // #253 r6 C217 (C199's rule, here at its origin): both accept with the same complete trace lists.
                 String diff = acceptedTraces(what, a.traces(), j.traces());
@@ -1669,7 +1710,7 @@ final class AikenLeg {
                         Program jp = f.harness.program();
                         var spec = f.spec;
                         if (mutant.rawDone().add(arm)) mutant.rawPending().add(() -> raw(contract, arm, aiken, built, jp, julcContext, julcPolicy, mutant, spec, params, refs, rawArm(f, contract, params, julcContext),
-                                org.julclang.state.testkit.RawI8.Inventory.NONE, fungibleKind(description(f, contract))));   // a mutation run classifies nothing (its base does)
+                                org.julclang.state.testkit.RawI8.Inventory.NONE, fungibleKind(description(f, contract)), null));   // a mutation run classifies nothing (its base does)
                     }
                     break observe;
                 }
@@ -1686,8 +1727,12 @@ final class AikenLeg {
                     // observed as GENERATED): two programs with the same purpose and constructor each reach rule 8, and their
                     // baselines (RawKey, by arm) never mix.
                     String arm = arm(rawIdentity(contract, program), key, julcContext);
-                    if (RAW_DONE.add(arm)) raw(contract, arm, aiken, built, f.harness.program(), julcContext, julcPolicy, null, f.spec, params, refs,
-                            rawArm(f, contract, params, julcContext), rawInventory(f, contract, julcContext), fungibleKind(description(f, contract)));
+                    // #245 r7: a base the ledger could not hold (an own-policy token the policy cannot mint) is the arm's
+                    // off-ledger base, compared on verdicts only; the arm's rule-8 base is a ledger-shaped one.
+                    String off = org.julclang.state.testkit.LedgerShape.unmintable(description(f, contract), julcContext);
+                    if (off == null ? RAW_DONE.add(arm) : OFF_LEDGER_DONE.add(arm)) raw(contract, arm, aiken, built, f.harness.program(), julcContext,
+                            julcPolicy, null, f.spec, params, refs, rawArm(f, contract, params, julcContext), rawInventory(f, contract, julcContext),
+                            fungibleKind(description(f, contract)), off);
                 }
                 int[] t = TALLY.computeIfAbsent(contract, k -> new int[4]);
                 synchronized (t) {

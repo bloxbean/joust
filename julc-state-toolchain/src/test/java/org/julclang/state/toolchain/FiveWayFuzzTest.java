@@ -152,6 +152,9 @@ class FiveWayFuzzTest {
         assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(skips, AikenLeg.EXPECTED_UNTRANSLATED),
                 "contexts the five-way Aiken leg could not compare (the retargeting refuses them)");
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
+        // #245 r7: the generated programs' off-ledger bases, pinned like the legs' (none is pinned: any fails).
+        AikenLeg.offLedgerRows("five-way").forEach(r -> System.out.println("[five-way aiken]   OFF-LEDGER PIN\t" + r));
+        AikenLeg.offLedgerProblems("five-way").forEach(AikenLeg::rawProblem);
         // #245 r5 C126: every plan gates its own raw problems; the aggregate lists them too (none expected).
         AikenLeg.RAW_PROBLEMS.forEach(x -> System.out.println("[five-way aiken]   RAW PROBLEM " + x));
         assertEquals(List.of(), List.copyOf(AikenLeg.RAW_PROBLEMS), "ADR-0026 D10 rule 8 on the generated programs' raw edits");

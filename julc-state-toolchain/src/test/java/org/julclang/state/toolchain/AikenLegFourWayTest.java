@@ -182,7 +182,9 @@ class AikenLegFourWayTest {
         });
         int total = perList.values().stream().mapToInt(t -> t[0]).sum();
         int aikenOnly = perList.values().stream().mapToInt(t -> t[2]).sum();
-        long arms = AikenLeg.RAW_DONE.size();
+        var allArms = new java.util.TreeSet<>(AikenLeg.RAW_DONE);
+        allArms.addAll(AikenLeg.OFF_LEDGER_DONE);   // #245 r7: an arm edited only on an off-ledger base is edited too
+        long arms = allArms.size();
         System.out.println("[aiken leg] raw: " + total + " edited contexts over " + arms + " arms of " + perContract.size() + " contracts; "
                 + aikenOnly + " accepted by the Aiken validator alone; " + AikenLeg.RAW_REFUSE_MORE.size() + " refused by it alone in a D12"
                 + " refuse-more class; " + AikenLeg.RAW_PROBLEMS.size() + " problems");
@@ -213,6 +215,9 @@ class AikenLegFourWayTest {
         System.out.println("[aiken leg] raw I8 (#245 C86): " + AikenLeg.RAW_SAME_REFUSAL.get() + " edits both refuse naming the same check, "
                 + AikenLeg.RAW_I8_EXCEPTIONS.size() + " a D12 I8 exception");
         AikenLeg.RAW_I8_EXCEPTIONS.stream().sorted().forEach(x -> System.out.println("[aiken leg]   raw I8 exception: " + x));
+        // #245 r7: the off-ledger bases (LedgerShape.unmintable: compared on verdicts only), each pinned exactly per build.
+        AikenLeg.offLedgerRows("m1m2").forEach(r -> System.out.println("[aiken leg]   OFF-LEDGER PIN\t" + r));
+        AikenLeg.offLedgerProblems("m1m2").forEach(AikenLeg::rawProblem);
         AikenLeg.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken leg]   RAW PROBLEM: " + x));
         for (String l : RAW_REQUIRED) {
             int[] t = perList.get(l);

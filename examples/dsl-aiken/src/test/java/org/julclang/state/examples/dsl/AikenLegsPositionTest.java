@@ -89,4 +89,38 @@ class AikenLegsPositionTest {
         var two = context(ADA.merge(Value.singleton(new PolicyId(OWN), new TokenName(ID), BigInteger.TWO)), token(READ, READ_ID));
         assertNull(AikenLegs.refuseMoreClass(variant(two, "inputs", PAYLOAD), two, READER), "quantity 2");
     }
+
+    static com.fasterxml.jackson.databind.JsonNode description(String contract) throws java.io.IOException {
+        return new com.fasterxml.jackson.databind.ObjectMapper().readTree(java.nio.file.Files.readString(
+                AikenLegs.AIKEN_CLASSES.resolve("META-INF/joust/org.julclang.state.examples.dsl." + contract + ".json")));
+    }
+
+    /**
+     * #245 r7 (the coordinator's ruling on Settle SPEND #4): a base is off-ledger for rule 8 when an input, a reference input
+     * or an output holds a token of the own policy that the policy cannot mint, by the contract's description. Settle's
+     * ownHeld base (the instance token beside the own policy's {@code coin}; Settle mints no fungible kind) is excluded;
+     * the same base with only the instance token stays a base; Coins (a fungible kind) may hold its coin; an object token
+     * (0x4F) on a contract with no owned type is unmintable; another policy's tokens never count.
+     */
+    @Test
+    void offLedger_anOwnPolicyTokenThePolicyCannotMint() throws Exception {
+        var settle = description("Settle");
+        byte[] coin = "coin".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        var ownHeld = context(ADA.merge(Value.singleton(new PolicyId(OWN), new TokenName(ID), BigInteger.ONE))
+                .merge(Value.singleton(new PolicyId(OWN), new TokenName(coin), BigInteger.valueOf(5))), token(READ, READ_ID));
+        String why = org.julclang.state.testkit.LedgerShape.unmintable(settle, ownHeld);
+        assertNotNull(why, "Settle's ownHeld base");
+        assertTrue(why.startsWith("inputs 0 holds the own policy's token 636f696e"), why);
+        var instanceOnly = context(token(OWN, ID), token(READ, READ_ID));
+        assertNull(org.julclang.state.testkit.LedgerShape.unmintable(settle, instanceOnly), "the instance token alone: a base");
+        assertNull(org.julclang.state.testkit.LedgerShape.unmintable(description("Coins"), ownHeld), "a fungible kind mints its coin");
+        byte[] object = StateHarness.fill(29, 0x4F);
+        var withObject = context(token(OWN, ID).merge(Value.singleton(new PolicyId(OWN), new TokenName(object), BigInteger.ONE)), token(READ, READ_ID));
+        assertNotNull(org.julclang.state.testkit.LedgerShape.unmintable(settle, withObject), "no owned type: no object token");
+        assertNotNull(org.julclang.state.testkit.LedgerShape.unmintable(description("Coins"), withObject), "nor a fungible name");
+        var foreign = context(token(OWN, ID).merge(Value.singleton(new PolicyId(StateHarness.fill(28, 0x33)), new TokenName(coin), BigInteger.ONE)),
+                token(READ, READ_ID));
+        assertNull(org.julclang.state.testkit.LedgerShape.unmintable(settle, foreign), "another policy's token");
+        assertNull(org.julclang.state.testkit.LedgerShape.unmintable(null, ownHeld), "no description: nothing judged");
+    }
 }

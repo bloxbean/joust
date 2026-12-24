@@ -511,7 +511,9 @@ class AikenParityTest {
                 }
             });
             int edits = perList.values().stream().mapToInt(t -> t[0]).sum();
-            System.out.println("[aiken parity] raw: " + edits + " edited contexts over " + AikenLegs.RAW_DONE.size() + " arms of " + perContract.size()
+            var allArms = new java.util.TreeSet<>(AikenLegs.RAW_DONE);
+            allArms.addAll(AikenLegs.OFF_LEDGER_DONE);   // #245 r7: an arm edited only on an off-ledger base is edited too
+            System.out.println("[aiken parity] raw: " + edits + " edited contexts over " + allArms.size() + " arms of " + perContract.size()
                     + " contracts; " + perList.values().stream().mapToInt(t -> t[2]).sum() + " accepted by the Aiken validator alone; "
                     + AikenLegs.RAW_REFUSE_MORE.size() + " refused by it alone in a D12 refuse-more class; " + AikenLegs.RAW_PROBLEMS.size() + " problems");
             perList.forEach((l, t) -> System.out.println("[aiken parity]   raw list " + l + ": " + t[0] + " edits, " + t[1] + " equal, " + t[2]
@@ -521,6 +523,9 @@ class AikenParityTest {
             System.out.println("[aiken parity] raw I8 (#245 C86): " + AikenLegs.RAW_SAME_REFUSAL.get() + " edits both refuse naming the same check, "
                     + AikenLegs.RAW_I8_EXCEPTIONS.size() + " a D12 I8 exception");
             AikenLegs.RAW_I8_EXCEPTIONS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   raw I8 exception: " + x));
+            // #245 r7: the off-ledger bases (LedgerShape.unmintable: compared on verdicts only), each pinned exactly per build.
+            AikenLegs.offLedgerRows("dsl-aiken").forEach(r -> System.out.println("[aiken parity]   OFF-LEDGER PIN\t" + r));
+            AikenLegs.RAW_PROBLEMS.addAll(AikenLegs.offLedgerProblems("dsl-aiken"));
             AikenLegs.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   RAW PROBLEM: " + x));
             for (String l : org.julclang.state.testkit.RawCoverage.REQUIRED) {
                 assertTrue(perList.containsKey(l) && perList.get(l)[0] > 0, "rule 8: no edited context for " + l);
@@ -539,7 +544,7 @@ class AikenParityTest {
             var coverage = AikenLegs.RAW_COVERAGE.problems();
             coverage.forEach(x -> System.out.println("[aiken parity]   RAW COVERAGE: " + x));
             assertEquals(List.of(), coverage, "ADR-0026 D10 rule 8 (coverage per arm and arm kind)");
-            assertEquals(AikenLegs.RAW_COVERAGE.expectedArms(), AikenLegs.RAW_DONE.size(), "rule 8: the edited arms are the inventory's");
+            assertEquals(AikenLegs.RAW_COVERAGE.expectedArms(), allArms.size(), "rule 8: the edited arms are the inventory's");
             AikenLegs.RAW_UNTRANSLATED.forEach(x -> System.out.println("[aiken parity]   RAW UNTRANSLATED: " + x));
             assertEquals(List.of(), List.copyOf(AikenLegs.RAW_UNTRANSLATED), "#245 r4: a raw edit carried the other build's script hash (untranslated)");
             assertEquals(List.of(), AikenLegs.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential)");
