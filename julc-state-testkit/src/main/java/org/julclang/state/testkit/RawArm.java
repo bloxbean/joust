@@ -196,7 +196,7 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
     }
 
     public static PlutusData inline(ConstrData txOut) {
-        return txOut.fields().size() > 2 && txOut.fields().get(2) instanceof ConstrData d && d.constructorTag().intValueExact() == 2
+        return txOut.fields().size() > 2 && txOut.fields().get(2) instanceof ConstrData d && d.constructorTag().equals(BigInteger.TWO)
                 && d.fields().size() == 1 ? d.fields().get(0) : null;
     }
 
@@ -205,6 +205,132 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         if (!(txOut.fields().get(0) instanceof ConstrData a) || a.fields().isEmpty() || !(a.fields().get(0) instanceof ConstrData pc)
                 || !pc.constructorTag().equals(BigInteger.ONE) || pc.fields().size() != 1 || !(pc.fields().get(0) instanceof BytesData h)) return null;
         return h.value();
+    }
+
+    /** Whether two data are the same bytes (DataKey: exact and stack-safe). */
+    static boolean same(PlutusData a, PlutusData b) {
+        return DataKey.of(a).equals(DataKey.of(b));
+    }
+
+    /**
+     * #253 r6 C215: the spent input's index as both validators resolve it: on a spend, the last input under the script
+     * info's out-ref (JuLC's {@code spentOutput} loop and Aiken's {@code purposes.spent_output} keep the last match); -1 on
+     * another purpose or with none.
+     */
+    public static int spentAt(PlutusData context) {
+        if (!(context instanceof ConstrData sc) || sc.fields().size() != 3 || !(sc.fields().get(2) instanceof ConstrData si)
+                || !si.constructorTag().equals(BigInteger.ONE) || si.fields().isEmpty() || !(sc.fields().get(0) instanceof ConstrData info)
+                || info.fields().isEmpty() || !(info.fields().get(0) instanceof ListData ins)) return -1;
+        int at = -1;
+        for (int i = 0; i < ins.items().size(); i++) {
+            if (ins.items().get(i) instanceof ConstrData in && in.fields().size() == 2 && same(in.fields().get(0), si.fields().get(0))) at = i;
+        }
+        return at;
+    }
+
+    /** Reserved kinds by name (CLAUDE.md, ADR-0016): instance 32 bytes; object 0x4F, intent 0x49, keyed 0x4B, 29 bytes. */
+    public static boolean reservedName(byte[] b) {
+        return b.length == 32 || b.length == 29 && (b[0] == 0x4F || b[0] == 0x49 || b[0] == 0x4B);
+    }
+
+    /**
+     * #253 r6 C215 (shared by both legs): "own state" or "Holding": the own-policy tokens of {@code o} are exactly one
+     * instance token (32 bytes) or one object token (0x4F, 29 bytes), quantity 1. Ruling A (#253 r5): beside an instance
+     * token (and no 0x4F, 0x49 or 0x4B token), further own-policy tokens are allowed when the contract has a fungible kind
+     * ({@code fungibleKind}: its Lifecycle mints by action), each of a name no reserved kind's rule matches
+     * ({@link #reservedName}), of a positive quantity. Else null.
+     */
+    public static String ownTokenKind(ConstrData o, byte[] own, boolean fungibleKind) {
+        if (own == null || o.fields().size() != 4 || !(o.fields().get(1) instanceof MapData value)) return null;
+        int instances = 0, objects = 0, fungible = 0, other = 0;
+        for (var e : value.entries()) {
+            if (!(e.key() instanceof BytesData p) || !Arrays.equals(p.value(), own)) continue;
+            if (!(e.value() instanceof MapData ts)) return null;
+            for (var t : ts.entries()) {
+                if (!(t.key() instanceof BytesData n) || !(t.value() instanceof PlutusData.IntData q)) return null;
+                byte[] b = n.value();
+                boolean one = q.value().equals(BigInteger.ONE);
+                if (b.length == 32 && one) instances++;
+                else if (b.length == 29 && b[0] == 0x4F && one) objects++;
+                else if (!reservedName(b) && q.value().signum() > 0) fungible++;
+                else other++;
+            }
+        }
+        if (other > 0) return null;
+        if (instances == 1 && objects == 0 && fungible == 0) return "own state";
+        if (instances == 0 && objects == 1 && fungible == 0) return "Holding";
+        if (instances == 1 && objects == 0 && fungibleKind) return "own state";
+        return null;
+    }
+
+    /**
+     * #253 r6 C215: the own state's datum position of a spend's context: input {@code at} is the spent input as resolved
+     * ({@link #spentAt}), its output at a script, holding the own state's token by its own script's policy
+     * ({@link #ownTokenKind}); the kind, or null.
+     */
+    public static String ownStateAt(PlutusData context, int at, boolean fungibleKind) {
+        if (at < 0 || at != spentAt(context)) return null;
+        var info = (ConstrData) ((ConstrData) context).fields().get(0);
+        var in = (ConstrData) ((ListData) info.fields().get(0)).items().get(at);
+        if (!(in.fields().get(1) instanceof ConstrData o) || o.fields().size() != 4) return null;
+        return ownTokenKind(o, scriptHash(o), fungibleKind);
+    }
+
+    /**
+     * #245 r7 C231: whether {@code edited} is {@code base} with only the inline state payload of entry {@code at} of the
+     * tx info's list {@code list} (0: the inputs, 1: the reference inputs) changed. That entry's resolved datum is an
+     * {@code InlineDatum} (constructor 2, one field) in both, the payloads differ, and nothing else in the context differs,
+     * save a spend's script info datum argument where the base's is that payload: unchanged, or {@code Some} of the edited
+     * payload. An edit of the {@code OutputDatum} wrapper (its constructor, a datum hash, its field count) is never one:
+     * D12 admits typed decodes of a state, not malformed ledger wrappers.
+     */
+    public static boolean onlyInlinePayload(PlutusData base, PlutusData edited, int list, int at) {
+        if (list != 0 && list != 1 || at < 0) return false;
+        if (!(base instanceof ConstrData sc) || !(edited instanceof ConstrData ec) || sc.fields().size() != 3 || ec.fields().size() != 3) return false;
+        if (!(sc.fields().get(0) instanceof ConstrData info) || info.fields().size() <= list || !(info.fields().get(list) instanceof ListData xs)
+                || at >= xs.items().size() || !(xs.items().get(at) instanceof ConstrData in) || in.fields().size() != 2
+                || !(in.fields().get(1) instanceof ConstrData o) || o.fields().size() != 4) return false;
+        if (!(ec.fields().get(0) instanceof ConstrData ei) || ei.fields().size() <= list || !(ei.fields().get(list) instanceof ListData exs)
+                || at >= exs.items().size() || !(exs.items().get(at) instanceof ConstrData ein) || ein.fields().size() != 2
+                || !(ein.fields().get(1) instanceof ConstrData eo) || eo.fields().size() != 4) return false;
+        PlutusData payload = inline(o), edit = inline(eo);
+        if (payload == null || edit == null || same(payload, edit)) return false;
+        var items = new ArrayList<>(xs.items());
+        var ofs = new ArrayList<>(o.fields());
+        ofs.set(2, eo.fields().get(2));
+        items.set(at, new ConstrData(in.constructorTag(), List.of(in.fields().get(0), new ConstrData(o.constructorTag(), ofs))));
+        var fs = new ArrayList<>(info.fields());
+        fs.set(list, new ListData(items));
+        var rebuilt = new ConstrData(info.constructorTag(), fs);
+        if (same(new ConstrData(sc.constructorTag(), List.of(rebuilt, sc.fields().get(1), sc.fields().get(2))), edited)) return true;
+        // A spend whose script info datum argument (field 1: Some(datum)) is the edited input's payload: the argument edited alike.
+        if (list == 0 && sc.fields().get(2) instanceof ConstrData p && p.constructorTag().equals(BigInteger.ONE) && p.fields().size() == 2
+                && p.fields().get(1) instanceof ConstrData sd && sd.constructorTag().signum() == 0 && sd.fields().size() == 1
+                && same(sd.fields().get(0), payload)) {
+            var purpose = new ConstrData(p.constructorTag(), List.of(p.fields().get(0), new ConstrData(sd.constructorTag(), List.of(edit))));
+            return same(new ConstrData(sc.constructorTag(), List.of(rebuilt, sc.fields().get(1), purpose)), edited);
+        }
+        return false;
+    }
+
+    /**
+     * #245 r7 C231: the read number (from 1) of reference input {@code at} on {@code arm}, or 0: its out-ref is the one a
+     * read of the arm resolves to ({@link #reads}), it is the only reference input under that out-ref, and its output is at
+     * a script holding a 32-byte instance token of that script's policy (the read state's identity).
+     */
+    public static int readAt(PlutusData context, int at, RawArm arm) {
+        if (arm == null || at < 0 || !(context instanceof ConstrData sc) || sc.fields().size() != 3 || !(sc.fields().get(0) instanceof ConstrData info)
+                || info.fields().size() < 2 || !(info.fields().get(1) instanceof ListData refs) || at >= refs.items().size()
+                || !(refs.items().get(at) instanceof ConstrData ri) || ri.fields().size() != 2 || !(ri.fields().get(1) instanceof ConstrData o)
+                || o.fields().size() != 4) return 0;
+        int n = 0;
+        for (int i = 0; i < arm.reads().size() && n == 0; i++) if (arm.reads().get(i) != null && same(arm.reads().get(i), ri.fields().get(0))) n = i + 1;
+        if (n == 0) return 0;
+        for (int i = 0; i < refs.items().size(); i++) {
+            if (i != at && refs.items().get(i) instanceof ConstrData r && r.fields().size() == 2 && same(r.fields().get(0), ri.fields().get(0))) return 0;
+        }
+        byte[] script = scriptHash(o);
+        return script != null && holdsInstance(o, script) ? n : 0;
     }
 
     public static boolean holdsInstance(ConstrData txOut, byte[] policy) {

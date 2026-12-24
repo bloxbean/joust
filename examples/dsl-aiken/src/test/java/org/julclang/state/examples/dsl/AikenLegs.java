@@ -239,7 +239,13 @@ public final class AikenLegs {
      */
     static String i8Exception(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm,
                               org.julclang.state.testkit.RawI8.Inventory inventory, List<String> aikenTraces, List<String> julcTraces) {
-        return org.julclang.state.testkit.RawI8.exception(refuseMoreClass(v, context, arm), inventory, aikenTraces, julcTraces);
+        return i8Exception(v, context, arm, false, inventory, aikenTraces, julcTraces);
+    }
+
+    /** The same on a contract with a fungible kind or not ({@code fungibleKind}, {@link #refuseMoreClass}). */
+    static String i8Exception(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm, boolean fungibleKind,
+                              org.julclang.state.testkit.RawI8.Inventory inventory, List<String> aikenTraces, List<String> julcTraces) {
+        return org.julclang.state.testkit.RawI8.exception(refuseMoreClass(v, context, arm, fungibleKind), inventory, aikenTraces, julcTraces);
     }
 
     private static final Map<Program, java.util.Set<String>> PROGRAM_STRINGS = java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
@@ -357,26 +363,43 @@ public final class AikenLegs {
      * D12's refuse-more classes an edit can reach, established on the evaluated arm (#245 r4 C118): the own input's datum
      * (class 2), or the datum of the reference input a read state of the arm resolves to (class 1/2, its entry key
      * {@code #read:<word>.<n>}). Any other datum is no position.
+     * <p>#245 r7 C231: only an edit inside the inline state payload ({@link org.julclang.state.testkit.RawArm#onlyInlinePayload};
+     * never the {@code OutputDatum} wrapper), at the input's identity: the spent input as both validators resolve it, at a
+     * script holding the own state's token ({@link org.julclang.state.testkit.RawArm#ownStateAt}), or the read's reference
+     * input at a script holding its instance token ({@link org.julclang.state.testkit.RawArm#readAt}).
      */
     static org.julclang.state.testkit.RawI8.Position refuseMoreClass(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm) {
+        return refuseMoreClass(v, context, arm, false);
+    }
+
+    /** The same, {@code fungibleKind} whether the contract mints fungible tokens by action ({@link #fungibleKind}). */
+    static org.julclang.state.testkit.RawI8.Position refuseMoreClass(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm,
+                                                                     boolean fungibleKind) {
         if (arm == null || arm.word() == null) return null;
-        var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag 3|field replaced by .*)$").matcher(v.name());
+        var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum field replaced by .*$").matcher(v.name());
         if (!m.matches()) return null;
-        var sc = (PlutusData.ConstrData) context;
-        var info = (PlutusData.ConstrData) sc.fields().get(0);
         int at = Integer.parseInt(m.group(2));
-        if (m.group(1).equals("reference inputs")) {
-            PlutusData ref = ((PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(1)).items().get(at)).fields().get(0);
-            int n = arm.reads().indexOf(ref) + 1;
+        boolean reference = m.group(1).equals("reference inputs");
+        if (!org.julclang.state.testkit.RawArm.onlyInlinePayload(context, v.edit().apply(context, k -> k), reference ? 1 : 0, at)) return null;
+        if (reference) {
+            int n = org.julclang.state.testkit.RawArm.readAt(context, at, arm);
             if (n == 0) return null;
             return new org.julclang.state.testkit.RawI8.Position("1/2", "D12 class 1/2: a read state decoded at entry", arm.word(),
                     "#read:" + arm.word() + "." + n, n);
         }
-        var purpose = (PlutusData.ConstrData) sc.fields().get(2);
-        if (!purpose.constructorTag().equals(java.math.BigInteger.ONE)) return null;
-        PlutusData in = ((PlutusData.ListData) info.fields().get(0)).items().get(at);
-        return ((PlutusData.ConstrData) in).fields().get(0).equals(purpose.fields().get(0))
+        return org.julclang.state.testkit.RawArm.ownStateAt(context, at, fungibleKind) != null
                 ? new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: the own state's typed decode", arm.word(), null, 0) : null;
+    }
+
+    /** Whether {@code contract}'s description mints fungible tokens by action (its Lifecycle has ByAction; ADR-0007 D4). */
+    static boolean fungibleKind(String contract) {
+        var d = description(contract);
+        var x = d.path("x-joust");
+        String validator = x.path("package").asText() + "." + x.path("validator").asText();
+        for (var k : d.path("definitions").path(validator + ".Lifecycle").path("anyOf")) {
+            if (k.path("title").asText().equals("ByAction")) return true;
+        }
+        return false;
     }
 
     /**
@@ -504,7 +527,7 @@ public final class AikenLegs {
                 RAW_PROBLEMS.add(vector + ": the Aiken validator ACCEPTS what the JuLC validator refuses (JuLC traces " + b.julcTraces() + ")");
             } else if (!b.aiken() && b.julc()) {
                 // #262 r3 V1010 (C324): a D12 position and an untraced Aiken refusal at its entry (the shared decision).
-                var c = org.julclang.state.testkit.RawI8.refuseMore(refuseMoreClass(v, julcContext, rawArm(contract, params, julcContext)), b.aikenTraces());
+                var c = org.julclang.state.testkit.RawI8.refuseMore(refuseMoreClass(v, julcContext, rawArm(contract, params, julcContext), fungibleKind(contract)), b.aikenTraces());
                 if (c == null) RAW_PROBLEMS.add(vector + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + b.aikenTraces() + ")");
                 else RAW_REFUSE_MORE.add(vector + " (" + c + ")");
             } else if (!b.aiken()) {
@@ -515,7 +538,7 @@ public final class AikenLegs {
                 if (org.julclang.state.testkit.RawI8.same(b.aikenTraces(), b.julcTraces())) {
                     RAW_SAME_REFUSAL.incrementAndGet();
                 } else {
-                    String x = i8Exception(v, julcContext, rawArm(contract, params, julcContext), rawInventory(contract, julc.program(), julcContext),
+                    String x = i8Exception(v, julcContext, rawArm(contract, params, julcContext), fungibleKind(contract), rawInventory(contract, julc.program(), julcContext),
                             b.aikenTraces(), b.julcTraces());
                     if (x == null) RAW_PROBLEMS.add(vector + ": both refuse, naming different checks (I8): Aiken " + b.aikenTraces() + ", JuLC "
                             + b.julcTraces());

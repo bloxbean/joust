@@ -230,6 +230,103 @@ class FiveWayRegressionTest {
         assertTrue(negative.stream().anyMatch(x -> x.contains("a negative ill-typed vector count")), negative.toString());
     }
 
+    // ------------------------------------------------------------------ #245 r7 C230: ill-typed vectors, judged as rule 8 judges
+
+    static final byte[] OWN = org.julclang.state.testkit.StateHarness.fill(28, 0xD0), ID = org.julclang.state.testkit.StateHarness.fill(32, 0x11);
+    static final org.julclang.core.PlutusData STATE = org.julclang.core.PlutusData.constr(0, org.julclang.core.PlutusData.integer(7),
+            org.julclang.core.PlutusData.integer(8));
+    static final org.julclang.core.PlutusData OWN_REF = org.julclang.core.PlutusData.constr(0,
+            org.julclang.core.PlutusData.bytes(new byte[32]), org.julclang.core.PlutusData.integer(0));
+
+    /** A spend of the own input (at the OWN script, holding {@code value}) under constructor 0, its state continuing to output 0. */
+    static org.julclang.core.PlutusData spendOf(org.julclang.ledger.Value value) {
+        var ownRef = new org.julclang.ledger.TxOutRef(new org.julclang.ledger.TxId(new byte[32]), java.math.BigInteger.ZERO);
+        var own = new org.julclang.ledger.TxOut(new org.julclang.ledger.Address(new org.julclang.ledger.Credential.ScriptCredential(
+                new org.julclang.ledger.ScriptHash(OWN)), java.util.Optional.empty()), value, new org.julclang.ledger.OutputDatum.OutputDatumInline(STATE),
+                java.util.Optional.empty());
+        return org.julclang.testkit.ScriptContextTestBuilder.spending(ownRef, STATE).redeemer(org.julclang.core.PlutusData.constr(0))
+                .input(new org.julclang.ledger.TxInInfo(ownRef, own)).output(own).buildPlutusData();
+    }
+
+    static org.julclang.ledger.Value instance() {
+        return org.julclang.ledger.Value.lovelace(java.math.BigInteger.valueOf(2_000_000)).merge(org.julclang.ledger.Value.singleton(
+                new org.julclang.ledger.PolicyId(OWN), new org.julclang.ledger.TokenName(ID), java.math.BigInteger.ONE));
+    }
+
+    static org.julclang.vm.EvalResult accepts(String... traces) {
+        return new org.julclang.vm.EvalResult.Success(new org.julclang.core.Term.Const(org.julclang.core.Constant.unit()), org.julclang.vm.ExBudget.ZERO, List.of(traces));
+    }
+
+    static org.julclang.vm.EvalResult refuses(String... traces) {
+        return new org.julclang.vm.EvalResult.Failure("error", org.julclang.vm.ExBudget.ZERO, List.of(traces));
+    }
+
+    static final org.julclang.state.testkit.RawArm SPEND0 = new org.julclang.state.testkit.RawArm("spend0", List.of(), List.of(), null, false, false,
+            false, null, -1);
+    static final org.julclang.state.testkit.RawI8.Inventory ALL = new org.julclang.state.testkit.RawI8.Inventory(java.util.Set.of("Go: x"));
+
+    /** Judges one vector into a gate list of its own (the five-way gate's role, AikenLeg.MISMATCHES): its problem, or null. */
+    static String gate(String label, org.julclang.core.PlutusData base, org.julclang.core.PlutusData vector, org.julclang.vm.EvalResult a,
+                       org.julclang.vm.EvalResult j) {
+        var gate = new java.util.ArrayList<String>();
+        var arm = new AikenLeg.IllTypedArm(SPEND0, () -> ALL, false);
+        try {
+            AikenLeg.judge("C", label, base, vector, a, j, arm, gate);
+        } catch (AssertionError e) {
+            assertEquals(1, gate.size(), "a problem lands in the gate, once");
+            assertTrue(e.getMessage().contains(gate.get(0)), e.getMessage());
+            return gate.get(0);
+        }
+        assertEquals(List.of(), gate);
+        return null;
+    }
+
+    /**
+     * #245 r7 C230 (Codex's injected pairs): the ill-typed vectors are judged by the shared decisions rule 8 applies
+     * (RawI8.same, refuseMore, exception), each problem into the five-way gate: a traced Aiken refusal of an output datum's
+     * vector JuLC accepts, two acceptances with different multi-line traces, and two refusals with unrelated traces are
+     * problems; the spent datum's vector is admitted only at its D12 position (the spent input holding the own instance
+     * token, the edit inside the inline payload), untraced at the entry, or as its crossed case.
+     */
+    @org.junit.jupiter.api.Test
+    void illTypedVectors_judgedByTheSharedDecisions_intoTheFiveWayGate() {
+        var base = spendOf(instance());
+        var bad = org.julclang.core.PlutusData.constr(1, org.julclang.core.PlutusData.integer(7), org.julclang.core.PlutusData.integer(8));
+        var spent = AikenLeg.spent(base, OWN_REF, STATE, bad);
+        var info = (org.julclang.core.PlutusData.ConstrData) ((org.julclang.core.PlutusData.ConstrData) base).fields().get(0);
+        var outs = new java.util.ArrayList<>(((org.julclang.core.PlutusData.ListData) info.fields().get(2)).items());
+        var o = (org.julclang.core.PlutusData.ConstrData) outs.get(0);
+        outs.set(0, AikenLeg.with(o, 2, org.julclang.core.PlutusData.constr(2, bad)));
+        var output = AikenLeg.with(base, 0, AikenLeg.with(info, 2, new org.julclang.core.PlutusData.ListData(outs)));
+        // Codex's three pairs.
+        assertNotNull(gate("output 0 datum: [0] under constructor 1", base, output, refuses("Go: x"), accepts()), "a traced Aiken-only refusal");
+        assertNotNull(gate("redeemer: under constructor 1", base, base, accepts("a\nline two"), accepts("a\nline three")), "different multi-line traces");
+        assertNotNull(gate("spent datum: under constructor 1", base, spent, refuses("#params:mint0.0"), refuses("Go: x")), "unrelated refusals");
+        // Equal verdicts with equal complete traces: no problem.
+        assertNull(gate("redeemer: under constructor 1", base, base, accepts("a\nline two"), accepts("a\nline two")));
+        assertNull(gate("redeemer: under constructor 1", base, base, refuses("Go: x"), refuses("Go: x")));
+        // I2: never admitted.
+        assertNotNull(gate("spent datum: under constructor 1", base, spent, accepts(), refuses("Go: x")));
+        // The spent datum's D12 position: untraced at the entry (refuse-more), or the crossed case (JuLC later, by the arm's check).
+        assertNull(gate("spent datum: under constructor 1", base, spent, refuses(), accepts()));
+        assertNull(gate("spent datum: under constructor 1", base, spent, refuses(), refuses("Go: x")));
+        assertNotNull(gate("spent datum: under constructor 1", base, spent, refuses("Go: x"), accepts()), "a traced Aiken refusal is past the entry");
+        assertNotNull(gate("spent datum: under constructor 1", base, spent, refuses(), refuses("Elsewhere: y")), "not the arm's check");
+        // No position: the redeemer's, an output's or the params' vectors; and a spent input without the own instance token (C231).
+        assertNotNull(gate("redeemer: under constructor 1", base, base, refuses(), accepts()));
+        assertNotNull(gate("output 0 datum: [0] under constructor 1", base, output, refuses(), accepts()));
+        assertNotNull(gate("params: [0] under constructor 1", base, base, refuses(), accepts()));
+        var lovelace = spendOf(org.julclang.ledger.Value.lovelace(java.math.BigInteger.valueOf(2_000_000)));
+        assertNotNull(gate("spent datum: under constructor 1", lovelace, AikenLeg.spent(lovelace, OWN_REF, STATE, bad), refuses(), accepts()),
+                "a lovelace-only spent input holds no own state");
+        // C231: the wrapper (OutputDatum under constructor 3), the payload untouched, is no position.
+        var in = (org.julclang.core.PlutusData.ConstrData) ((org.julclang.core.PlutusData.ListData) info.fields().get(0)).items().get(0);
+        var io = (org.julclang.core.PlutusData.ConstrData) in.fields().get(1);
+        var wrapper = AikenLeg.with(base, 0, AikenLeg.with(info, 0, new org.julclang.core.PlutusData.ListData(List.of(AikenLeg.with(in, 1,
+                AikenLeg.with(io, 2, org.julclang.core.PlutusData.constr(3, STATE)))))));
+        assertNotNull(gate("spent datum: under constructor 1", base, wrapper, refuses(), accepts()), "a wrapper edit");
+    }
+
     static java.util.Map<String, long[]> deepCopy(java.util.Map<String, long[]> m) {
         var out = new java.util.HashMap<String, long[]>();
         m.forEach((k, v) -> out.put(k, v.clone()));

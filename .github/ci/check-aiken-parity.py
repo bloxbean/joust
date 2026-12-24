@@ -31,7 +31,7 @@ the four-way leg's lines. Rule 9 (the static reader allow-list): its line is the
 
 With --milestone-exit (F22): no pending list (`d10-pending*.txt`, anywhere but build and node_modules) has an entry.
 
-    check-aiken-parity.py [--traced] [--no-mutants] [--m2] [--root DIR]
+    check-aiken-parity.py [--traced] [--no-mutants] [--m2 | --m1] [--root DIR]
     check-aiken-parity.py --milestone-exit [--root DIR]
     check-aiken-parity.py --leg [--root DIR]
     check-aiken-parity.py --five-way [--root DIR]
@@ -59,6 +59,11 @@ D10 = re.compile(r'\[aiken mutants\] D10: (\d+) killed by a verdict, (\d+) by a 
                  r' unit test alone \(F21 boundary\); (\d+) group mutants, (\d+) killed by a verdict')
 D10_PROBLEM = re.compile(r'D10 PROBLEM: (.*)')
 SCOPE = re.compile(r'\[aiken mutants\] scope: (M1\+M2|M1)\b')
+# #245 r7 C232: the mutation test, and in the M1-only run (no -Pjoust.aiken.mutantsM2) the only tests that may skip: the
+# two that check what only the M2 corpus reaches (each assumes M2).
+MUTATION_TEST = 'org.julclang.state.examples.dsl.AikenMutationTest'
+MUTATION_CASE = 'everyAikenCheckIsKilledBySomeScenario()'
+M1_MAY_SKIP = {'AikenMutationTest.typedOnlyAddressHelpers_takeOnlyDecodedInputs()', 'AikenMutationTest.adapterReachability_crossesSupportModules()'}
 BASELINE = re.compile(r'\[aiken mutants\] four-way scenarios \(toolchain\), unmutated: (.*)$', re.M)
 BASELINE_ROW = re.compile(r'(\w+) (\d+) tests/(\d+) evaluations')
 # ADR-0026 D10 rule 8 (r6): the raw-context differential's summary, per list, and its problems.
@@ -189,8 +194,9 @@ def check_untranslated(out, who):
     return problems
 
 
-def check_parity(root, traced=False, mutants=True, m2=False):
-    """The problems of examples:dsl-aiken's run, and a one-line summary."""
+def check_parity(root, traced=False, mutants=True, m2=False, m1=False):
+    """The problems of examples:dsl-aiken's run, and a one-line summary. With m1 (#245 r7 C232), the M1 mutants alone: the
+    mutation test ran and passed in scope M1, and only the M2-only checks (M1_MAY_SKIP) skipped."""
     try:
         s = suites(os.path.join(root, 'examples/dsl-aiken/build/test-results/test'))
     except ValueError as e:
@@ -199,7 +205,8 @@ def check_parity(root, traced=False, mutants=True, m2=False):
     tests = sum(t for t, _, _, _ in s.values())
     failed = sum(f for _, f, _, _ in s.values())
     out = ''.join(o for _, _, _, o in s.values())
-    skipped = [f"{simple(c)}.{n}" for c, (_, _, sk, _) in s.items() for n in sk if not (simple(c) == 'AikenMutationTest' and not mutants)]
+    skipped = [f"{simple(c)}.{n}" for c, (_, _, sk, _) in s.items() for n in sk if not (simple(c) == 'AikenMutationTest' and not mutants)
+               and not (m1 and f"{simple(c)}.{n}" in M1_MAY_SKIP)]
     if tests == 0 or failed:
         problems.append(f"{failed} failed of {tests}")
     if skipped:
@@ -281,6 +288,15 @@ def check_parity(root, traced=False, mutants=True, m2=False):
         for p in D10_PROBLEM.finditer(out):
             problems.append("D10: " + p.group(1).strip())
         scope = SCOPE.search(out)
+        # #245 r7 C232: the mutation test itself ran and passed (an assumption may skip it: -PaikenMutants=false).
+        state = testcases(os.path.join(root, 'examples/dsl-aiken/build/test-results/test'), MUTATION_TEST).get(MUTATION_CASE)
+        if state != 'ran':
+            problems.append(f"AikenMutationTest.{MUTATION_CASE} did not run and pass ({state or 'not reported'})")
+        if m1:
+            scopes = SCOPE.findall(out)
+            if scopes != ['M1']:
+                problems.append(f"the M1 mutants did not run alone (scope lines: {scopes or 'none'}; expected one 'scope: M1')")
+            summary += "; scope: M1"
         if m2:
             if not scope or scope.group(1) != 'M1+M2':
                 problems.append("the M2 mutants did not run (-Pjoust.aiken.mutantsM2: no 'scope: M1+M2' line)")
@@ -311,7 +327,9 @@ FIVE_WAY_REGRESSION_MAY_SKIP = {'writeAControlPlan()'}
 FIVE_WAY_REGRESSION_MUST_RUN = ('aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()',
                                 'savedReplays_neverCountAsGeneratedSeedCoverage()',
                                 'overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()',
-                                'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()')
+                                'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()',
+                                # #245 r7 C230: the ill-typed vectors judged by the shared decisions, into the five-way gate.
+                                'illTypedVectors_judgedByTheSharedDecisions_intoTheFiveWayGate()')
 CORPUS_ROW = re.compile(r'\[M2c toolchain corpus traces=(true|false)\] (\d+) contracts')
 
 
@@ -485,7 +503,11 @@ def main(argv):
     elif '--five-way' in argv:
         problems, summary = check_five_way(root)
     else:
-        problems, summary = check_parity(root, traced='--traced' in argv, mutants='--no-mutants' not in argv, m2='--m2' in argv)
+        if '--m1' in argv and ('--m2' in argv or '--no-mutants' in argv):
+            print("::error::--m1 is the M1 mutants alone: not with --m2 or --no-mutants")
+            return 1
+        problems, summary = check_parity(root, traced='--traced' in argv, mutants='--no-mutants' not in argv, m2='--m2' in argv,
+                                         m1='--m1' in argv)
     print(summary)
     if problems:
         print("::error::" + "; ".join(problems))
