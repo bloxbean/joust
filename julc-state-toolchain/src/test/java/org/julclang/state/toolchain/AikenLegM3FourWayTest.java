@@ -209,6 +209,9 @@ class AikenLegM3FourWayTest {
             AikenLeg.VALUE_FAMILIES.forEach((k, n) -> System.out.println("[aiken leg m3]   VALUE FAMILY " + k.replace("\t", " | ") + ": " + n[0] + " paired, " + n[1] + " order-dependent"));
             gate.addAll(AikenLeg.unpairedProblems(AikenLeg.unpairedLeg("m3")));
             gate.addAll(AikenLeg.learnedProblems(AikenLeg.unpairedLeg("m3")));
+            // #245 r7: the off-ledger bases (LedgerShape.unmintable), compared on verdicts only, pinned per leg and build.
+            AikenLeg.offLedgerRows("m3").forEach(r -> System.out.println("[aiken leg m3]   OFF-LEDGER PIN\t" + r));
+            gate.addAll(AikenLeg.offLedgerProblems("m3"));
             gate.forEach(x -> System.out.println("[aiken leg m3]   RULE 8 GATE: " + x));
             assertEquals(List.of(), gate, "rule 8 over M3");
         }

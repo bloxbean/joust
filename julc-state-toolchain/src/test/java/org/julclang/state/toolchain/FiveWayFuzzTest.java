@@ -137,6 +137,8 @@ class FiveWayFuzzTest {
                 + "; mismatches " + AikenLeg.MISMATCHES.size());
         System.out.println("[five-way aiken] ill-typed vectors " + new java.util.TreeMap<>(AikenLeg.ILL_TYPED));
         new java.util.TreeMap<>(AikenLeg.ILL_TYPED_BY_PLACE).forEach((k, n) -> System.out.println("[five-way aiken]   " + k + ": " + n));
+        // #245 r7 C230: the vectors admitted at a D12 position (refuse-more at the entry, or a crossed case), by place.
+        new java.util.TreeMap<>(AikenLeg.ILL_TYPED_ADMITTED).forEach((k, n) -> System.out.println("[five-way aiken]   admitted " + k + ": " + n));
         long savedContexts = SAVED_RUNS.values().stream().mapToLong(r -> r[0]).sum();
         System.out.println("[five-way aiken] saved cases (not seed coverage): " + SAVED_RUNS.size() + " programs, " + savedContexts
                 + " contexts; other ill-typed vectors " + AikenLeg.ILL_TYPED_OTHER.values().stream().mapToLong(Integer::longValue).sum()
@@ -150,6 +152,9 @@ class FiveWayFuzzTest {
         assertEquals(List.of(), org.julclang.state.testkit.Untranslated.problems(skips, AikenLeg.EXPECTED_UNTRANSLATED),
                 "contexts the five-way Aiken leg could not compare (the retargeting refuses them)");
         assertEquals(List.of(), AikenLeg.MISMATCHES, "the Aiken validator disagrees with the JuLC validator");
+        // #245 r7: the generated programs' off-ledger bases, pinned like the legs' (none is pinned: any fails).
+        AikenLeg.offLedgerRows("five-way").forEach(r -> System.out.println("[five-way aiken]   OFF-LEDGER PIN\t" + r));
+        AikenLeg.offLedgerProblems("five-way").forEach(AikenLeg::rawProblem);
         // #245 r5 C126: every plan gates its own raw problems; the aggregate lists them too (none expected).
         AikenLeg.RAW_PROBLEMS.forEach(x -> System.out.println("[five-way aiken]   RAW PROBLEM " + x));
         assertEquals(List.of(), List.copyOf(AikenLeg.RAW_PROBLEMS), "ADR-0026 D10 rule 8 on the generated programs' raw edits");

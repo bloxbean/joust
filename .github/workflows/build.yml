@@ -196,6 +196,11 @@ jobs:
         timeout-minutes: 120
         run: ./gradlew --no-watch-fs :examples:dsl-aiken:check -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
+      # #245 r7 C232: the M1 run's XML gate: the mutation test ran and passed in scope M1 (an assumption can skip it), and
+      # only the two M2-only checks skipped.
+      - name: Check that the M1 mutants ran alone
+        run: python3 .github/ci/check-aiken-parity.py --m1
+
       - name: Keep the M1-mutants results
         if: always()
         run: mkdir -p "$RUNNER_TEMP/dsl-aiken" && cp -r examples/dsl-aiken/build/test-results/test "$RUNNER_TEMP/dsl-aiken/m1-mutants" || true

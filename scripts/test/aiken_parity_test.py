@@ -63,19 +63,48 @@ def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None, ca
 
 
 class ParityTest(unittest.TestCase):
-    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS + SITES, m2=False):
+    # #245 r7 C232: the mutation test's own case, which must have run and passed in a run with mutants.
+    MUTATION_CASES = {'everyAikenCheckIsKilledBySomeScenario()': 'ran', 'literalFalseProof_holdsOnCoinsAndDex_andOnNothingElse()': 'ran'}
+
+    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS + SITES, m2=False, m1=False):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'examples/dsl-aiken/build/test-results/test'
             d.mkdir(parents=True)
             for name in check.NEED:
-                kw = (overrides or {}).get(name, {})
+                kw = (overrides or {}).get(name, {} if name != 'AikenMutationTest' else {'cases': self.MUTATION_CASES})
                 if kw is None:
                     continue
-                suite(d, name, out=out if name == 'AikenParityTest' else '', **kw)
+                suite(d, 'state.examples.dsl.' + name if name == 'AikenMutationTest' else name, out=out if name == 'AikenParityTest' else '', **kw)
             pins = Path(root) / check.PINNED_M3
             pins.parent.mkdir(parents=True)
             pins.write_text('# pins\n' + ''.join(f'{i}\t{r}\n' for i, r in PINS))
-            return check.check_parity(root, traced=traced, mutants=mutants, m2=m2)[0]
+            return check.check_parity(root, traced=traced, mutants=mutants, m2=m2, m1=m1)[0]
+
+    def test_theM1OnlyRun_needsTheMutationTest_scopeM1_andOnlyTheM2OnlySkips(self):
+        # #245 r7 C232 (Codex): the M1-only step's gate: everyAikenCheckIsKilledBySomeScenario ran and passed, the run
+        # printed one 'scope: M1' line, and only the two M2-only checks skipped.
+        m1 = '[aiken mutants] scope: M1, 23 contracts (0 on the toolchain\'s four-way tests), 9 support modules\n'
+        m2only = dict(self.MUTATION_CASES, **{'typedOnlyAddressHelpers_takeOnlyDecodedInputs()': 'skipped',
+                                              'adapterReachability_crossesSupportModules()': 'skipped'})
+        ok = {'AikenMutationTest': {'cases': m2only}}
+        self.assertEqual([], self.run_with(ok, out=LEGS + MUTANTS + SITES + m1, m1=True))
+        # Without --m1 those skips fail (the M2 runs skip nothing).
+        self.assertTrue(any('skipped' in p for p in self.run_with(ok, out=LEGS + MUTANTS + SITES + m1)))
+        # The scope: missing, M1+M2, or two lines.
+        self.assertTrue(any('scope lines' in p for p in self.run_with(ok, m1=True)))
+        both = '[aiken mutants] scope: M1+M2, 39 contracts, 16 support modules\n'
+        self.assertTrue(any('scope lines' in p for p in self.run_with(ok, out=LEGS + MUTANTS + SITES + both, m1=True)))
+        self.assertTrue(any('scope lines' in p for p in self.run_with(ok, out=LEGS + MUTANTS + SITES + m1 + m1, m1=True)))
+        # The mutation test skipped by its assumption, failed, or missing.
+        for state in ('skipped', 'failed'):
+            cases = dict(m2only, **{'everyAikenCheckIsKilledBySomeScenario()': state})
+            self.assertTrue(any('everyAikenCheckIsKilledBySomeScenario() did not run and pass' in p
+                                for p in self.run_with({'AikenMutationTest': {'cases': cases}}, out=LEGS + MUTANTS + SITES + m1, m1=True)), state)
+        gone = {k: v for k, v in m2only.items() if not k.startswith('every')}
+        self.assertTrue(any('not reported' in p for p in self.run_with({'AikenMutationTest': {'cases': gone}}, out=LEGS + MUTANTS + SITES + m1, m1=True)))
+        # Another test's skip is still a problem in the M1 run.
+        other = dict(m2only, **{'somethingElse()': 'skipped'})
+        self.assertTrue(any('somethingElse' in p for p in self.run_with({'AikenMutationTest': {'cases': other}}, out=LEGS + MUTANTS + SITES + m1, m1=True)))
 
     def test_aCompleteRun_passes(self):
         self.assertEqual([], self.run_with())
@@ -379,6 +408,7 @@ class FiveWayTest(unittest.TestCase):
                   'savedReplays_neverCountAsGeneratedSeedCoverage()': 'ran',
                   'overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()': 'ran',
                   'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()': 'ran',
+                  'illTypedVectors_judgedByTheSharedDecisions_intoTheFiveWayGate()': 'ran',
                   '[1] plan=control-seed-11.plan': 'ran'}
 
     def five(self, line=LINE, corpus=CORPUS, drop=(), untr=UNTR, regression=REGRESSION, **kw):
@@ -460,7 +490,9 @@ class FiveWayTest(unittest.TestCase):
         c171 = dict(self.REGRESSION, **{'savedReplays_neverCountAsGeneratedSeedCoverage()': 'skipped'})
         self.assertTrue(any('savedReplays_neverCountAsGeneratedSeedCoverage() did not run' in p for p in self.five(regression=c171)))
         # #242 r13: the C200 and C202 regressions must have run too (skipped or missing fails).
-        for must in ('overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()', 'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()'):
+        # #245 r7 C230: and the ill-typed vectors' judging regression.
+        for must in ('overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()', 'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()',
+                     'illTypedVectors_judgedByTheSharedDecisions_intoTheFiveWayGate()'):
             self.assertTrue(any(must + ' did not run' in p for p in self.five(regression=dict(self.REGRESSION, **{must: 'skipped'}))), must)
             gone = {k: v for k, v in self.REGRESSION.items() if k != must}
             self.assertTrue(any(must + ' did not run' in p for p in self.five(regression=gone)), must)

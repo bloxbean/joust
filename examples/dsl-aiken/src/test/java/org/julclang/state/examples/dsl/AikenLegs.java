@@ -242,7 +242,13 @@ public final class AikenLegs {
      */
     static String i8Exception(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm,
                               org.julclang.state.testkit.RawI8.Inventory inventory, List<String> aikenTraces, List<String> julcTraces) {
-        return org.julclang.state.testkit.RawI8.exception(refuseMoreClass(v, context, arm), inventory, aikenTraces, julcTraces);
+        return i8Exception(v, context, arm, false, inventory, aikenTraces, julcTraces);
+    }
+
+    /** The same on a contract with a fungible kind or not ({@code fungibleKind}, {@link #refuseMoreClass}). */
+    static String i8Exception(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm, boolean fungibleKind,
+                              org.julclang.state.testkit.RawI8.Inventory inventory, List<String> aikenTraces, List<String> julcTraces) {
+        return org.julclang.state.testkit.RawI8.exception(refuseMoreClass(v, context, arm, fungibleKind), inventory, aikenTraces, julcTraces);
     }
 
     private static final Map<Program, java.util.Set<String>> PROGRAM_STRINGS = java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
@@ -341,48 +347,97 @@ public final class AikenLegs {
 
     /** Whether every quantity of every input's and output's value in {@code context} is non-negative (as the ledger requires). */
     static boolean ledgerQuantities(PlutusData context) {
-        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
-        var outs = new java.util.ArrayList<PlutusData>();
-        for (PlutusData in : ((PlutusData.ListData) info.fields().get(0)).items()) outs.add(((PlutusData.ConstrData) in).fields().get(1));
-        outs.addAll(((PlutusData.ListData) info.fields().get(2)).items());
-        for (PlutusData o : outs) {
-            var value = (PlutusData.MapData) ((PlutusData.ConstrData) o).fields().get(1);
-            for (var policy : value.entries()) {
-                for (var q : ((PlutusData.MapData) policy.value()).entries()) {
-                    if (((PlutusData.IntData) q.value()).value().signum() < 0) return false;
-                }
+        return org.julclang.state.testkit.LedgerShape.quantities(context);   // #245 r7: the one place for the ledger's shape
+    }
+
+    /**
+     * #245 r7: the arms with an off-ledger base (LedgerShape.unmintable); as F56 takes every distinct ledger context, every
+     * distinct off-ledger context of an arm is one of its off-ledger bases ({@link #OFF_LEDGER_TAKEN}); per arm, the bases'
+     * count, why (each distinct reason) and their Aiken-only refusals.
+     */
+    static final java.util.Set<String> OFF_LEDGER_DONE = ConcurrentHashMap.newKeySet();
+    static final org.julclang.state.testkit.RawBases.Taken OFF_LEDGER_TAKEN = new org.julclang.state.testkit.RawBases.Taken();
+    static final Map<String, java.util.Set<String>> OFF_LEDGER_BASES = new ConcurrentHashMap<>();
+    static final Map<String, Integer> OFF_LEDGER_COUNT = new ConcurrentHashMap<>();
+    static final Map<String, Integer> OFF_LEDGER_REFUSALS = new ConcurrentHashMap<>();
+
+    static void offLedgerBase(String arm, String why) {
+        OFF_LEDGER_BASES.computeIfAbsent(arm, k -> new java.util.concurrent.ConcurrentSkipListSet<>()).add(why);
+        OFF_LEDGER_COUNT.merge(arm, 1, Integer::sum);
+    }
+
+    /**
+     * #245 r7: this run's off-ledger bases as pin rows ({@code leg, build, arm, off-ledger bases, their Aiken-only refusals,
+     * whether the arm has a ledger-shaped base too, why: each distinct reason, sorted, "; "-joined}), sorted.
+     */
+    static List<String> offLedgerRows(String leg) {
+        var rows = new java.util.TreeSet<String>();
+        OFF_LEDGER_BASES.forEach((arm, why) -> rows.add(leg + "\t" + (TRACES ? "traced" : "default") + "\t" + arm + "\t"
+                + OFF_LEDGER_COUNT.getOrDefault(arm, 0) + "\t" + OFF_LEDGER_REFUSALS.getOrDefault(arm, 0) + "\t"
+                + (RAW_DONE.contains(arm) ? "a ledger base too" : "no ledger base") + "\t" + String.join("; ", why)));
+        return List.copyOf(rows);
+    }
+
+    /** #245 r7: the problems of this run's off-ledger bases against {@code /aiken-offledger.tsv}'s pins for {@code leg} and this build. */
+    static List<String> offLedgerProblems(String leg) {
+        String build = TRACES ? "traced" : "default";
+        var pinned = new java.util.TreeSet<String>();
+        try (var in = AikenLegs.class.getResourceAsStream("/aiken-offledger.tsv")) {
+            if (in == null) return List.of("off-ledger pins: no /aiken-offledger.tsv on the class path");
+            for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                if (!line.isBlank() && !line.startsWith("#") && line.startsWith(leg + "\t" + build + "\t")) pinned.add(line);
             }
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
         }
-        return true;
+        var actual = new java.util.TreeSet<>(offLedgerRows(leg));
+        var out = new java.util.ArrayList<String>();
+        for (String r : actual) if (!pinned.contains(r)) out.add("an off-ledger base not pinned: " + r.replace('\t', ' '));
+        for (String r : pinned) if (!actual.contains(r)) out.add("a pinned off-ledger base not seen: " + r.replace('\t', ' '));
+        return out;
     }
 
     /**
      * D12's refuse-more classes an edit can reach, established on the evaluated arm (#245 r4 C118): the own input's datum
      * (class 2), or the datum of the reference input a read state of the arm resolves to (class 1/2, its entry key
      * {@code #read:<word>.<n>}). Any other datum is no position.
+     * <p>#245 r7 C231: only an edit inside the inline state payload ({@link org.julclang.state.testkit.RawArm#onlyInlinePayload};
+     * never the {@code OutputDatum} wrapper), at the input's identity: the spent input as both validators resolve it, at a
+     * script holding the own state's token ({@link org.julclang.state.testkit.RawArm#ownStateAt}), or the read's reference
+     * input at a script holding its instance token ({@link org.julclang.state.testkit.RawArm#readAt}).
      */
     static org.julclang.state.testkit.RawI8.Position refuseMoreClass(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm) {
+        return refuseMoreClass(v, context, arm, false);
+    }
+
+    /** The same, {@code fungibleKind} whether the contract mints fungible tokens by action ({@link #fungibleKind}). */
+    static org.julclang.state.testkit.RawI8.Position refuseMoreClass(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm,
+                                                                     boolean fungibleKind) {
         if (arm == null || arm.word() == null) return null;
-        var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag 3|field replaced by .*)$").matcher(v.name());
+        var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum field replaced by .*$").matcher(v.name());
         if (!m.matches()) return null;
-        var sc = (PlutusData.ConstrData) context;
-        var info = (PlutusData.ConstrData) sc.fields().get(0);
         int at = Integer.parseInt(m.group(2));
-        if (m.group(1).equals("reference inputs")) {
-            PlutusData ref = ((PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(1)).items().get(at)).fields().get(0);
-            int n = arm.reads().indexOf(ref) + 1;
+        boolean reference = m.group(1).equals("reference inputs");
+        if (!org.julclang.state.testkit.RawArm.onlyInlinePayload(context, v.edit().apply(context, k -> k), reference ? 1 : 0, at)) return null;
+        if (reference) {
+            int n = org.julclang.state.testkit.RawArm.readAt(context, at, arm);
             if (n == 0) return null;
             return new org.julclang.state.testkit.RawI8.Position("1/2", "D12 class 1/2: a read state decoded at entry", arm.word(),
                     "#read:" + arm.word() + "." + n, n);
         }
-        var purpose = (PlutusData.ConstrData) sc.fields().get(2);
-        if (!purpose.constructorTag().equals(java.math.BigInteger.ONE)) return null;
-        // #253 r6 C215 (as the toolchain's legs, RawArm's shared predicate): only the spent input as both validators resolve
-        // it (the last under the out-ref), at a script, holding the own state's token by its own policy (one instance or
-        // object token, quantity 1; the M1 contracts have no fungible kind), and only its resolved datum edited.
-        if (org.julclang.state.testkit.RawArm.ownStateAt(context, at, false) == null
-                || !org.julclang.state.testkit.RawArm.onlyResolvedDatum(context, v.edit().apply(context, k -> k), at)) return null;
-        return new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: the own state's typed decode", arm.word(), null, 0);
+        return org.julclang.state.testkit.RawArm.ownStateAt(context, at, fungibleKind) != null
+                ? new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: the own state's typed decode", arm.word(), null, 0) : null;
+    }
+
+    /** Whether {@code contract}'s description mints fungible tokens by action (its Lifecycle has ByAction; ADR-0007 D4). */
+    static boolean fungibleKind(String contract) {
+        var d = description(contract);
+        var x = d.path("x-joust");
+        String validator = x.path("package").asText() + "." + x.path("validator").asText();
+        for (var k : d.path("definitions").path(validator + ".Lifecycle").path("anyOf")) {
+            if (k.path("title").asText().equals("ByAction")) return true;
+        }
+        return false;
     }
 
     /**
@@ -464,7 +519,8 @@ public final class AikenLegs {
     }
 
     private static void raw(String contract, String arm, String call, Leg julc, PlutusData julcContext, Program aiken, byte[] aikenPolicy,
-                            PlutusData aikenContext, ContractSpec<?> spec, Object params, Sink sink, Mutant mutant) {
+                            PlutusData aikenContext, ContractSpec<?> spec, Object params, Sink sink, Mutant mutant, String offLedger) {
+        if (sink == null && offLedger != null) offLedgerBase(arm, offLedger);
         var variants = RawContexts.variants(julcContext);
         var rename = RawContexts.renaming(julc.policy(), aikenPolicy);
         Leg unmutated = sink == null ? null : leg(spec, params);
@@ -566,6 +622,17 @@ public final class AikenLegs {
                 else t[b.aiken() ? 2 : 3]++;
             }
             rawCoverage(contract, arm, v.list());
+            if (offLedger != null) {
+                // #245 r7 (the coordinator's ruling): an off-ledger base keeps the verdict comparison; an Aiken-only refusal is
+                // counted (pinned per build), never admitted; traces are not compared.
+                if (b.aiken() && !b.julc()) {
+                    RAW_PROBLEMS.add(vector + ": the Aiken validator ACCEPTS what the JuLC validator refuses, on an off-ledger base (JuLC traces "
+                            + b.julcTraces() + ")");
+                } else if (!b.aiken() && b.julc()) {
+                    OFF_LEDGER_REFUSALS.merge(arm, 1, Integer::sum);
+                }
+                continue;
+            }
             if (b.aiken() && b.julc() && !org.julclang.state.testkit.RawI8.same(b.aikenTraces(), b.julcTraces())) {
                 // #253 r6 C217: both accept with the same complete trace lists (as the leg's own evaluations compare them).
                 RAW_PROBLEMS.add(vector + ": both accept, with different trace lists (Aiken " + b.aikenTraces() + ", JuLC " + b.julcTraces() + ")");
@@ -573,7 +640,7 @@ public final class AikenLegs {
                 RAW_PROBLEMS.add(vector + ": the Aiken validator ACCEPTS what the JuLC validator refuses (JuLC traces " + b.julcTraces() + ")");
             } else if (!b.aiken() && b.julc()) {
                 // #262 r3 V1010 (C324): a D12 position and an untraced Aiken refusal at its entry (the shared decision).
-                var c = org.julclang.state.testkit.RawI8.refuseMore(refuseMoreClass(v, julcContext, rawArm(contract, params, julcContext)), b.aikenTraces());
+                var c = org.julclang.state.testkit.RawI8.refuseMore(refuseMoreClass(v, julcContext, rawArm(contract, params, julcContext), fungibleKind(contract)), b.aikenTraces());
                 if (c == null) RAW_PROBLEMS.add(vector + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + b.aikenTraces() + ")");
                 else RAW_REFUSE_MORE.add(vector + " (" + c + ")");
             } else if (!b.aiken()) {
@@ -584,7 +651,7 @@ public final class AikenLegs {
                 if (org.julclang.state.testkit.RawI8.same(b.aikenTraces(), b.julcTraces())) {
                     RAW_SAME_REFUSAL.incrementAndGet();
                 } else {
-                    String x = i8Exception(v, julcContext, rawArm(contract, params, julcContext), rawInventory(contract, julc.program(), julcContext),
+                    String x = i8Exception(v, julcContext, rawArm(contract, params, julcContext), fungibleKind(contract), rawInventory(contract, julc.program(), julcContext),
                             b.aikenTraces(), b.julcTraces());
                     if (x == null) RAW_PROBLEMS.add(vector + ": both refuse, naming different checks (I8): Aiken " + b.aikenTraces() + ", JuLC "
                             + b.julcTraces());
@@ -690,16 +757,20 @@ public final class AikenLegs {
                 // negative quantity (#234 V208: a harness-only vector's burn, accepted by the policy while its spend is refused).
                 if (RAW && j.isSuccess() && (sink == null ? a.isSuccess() : mutant.contract().equals(contract)) && ledgerQuantities(julcContext)) {
                     String arm = arm(contract, key, julcContext);
-                    if (sink == null) BASES.computeIfAbsent(arm, k -> ConcurrentHashMap.newKeySet()).add(org.julclang.state.testkit.DataKey.of(julcContext));
                     // F56 (the coordinator's ruling): unmutated, every distinct jointly accepted context of the arm is a base;
                     // a mutation run keeps one per arm (RawBases.MUTATION_BASES_PER_ARM).
-                    if (sink == null ? RAW_BASES.take(arm, julcContext) : sink.rawDone().add(arm)) {
-                        if (sink == null) RAW_DONE.add(arm);
-                        Runnable r = () -> raw(contract, arm, run.call(), julc, julcContext, aiken.program(), aikenPolicy, aikenContext, spec, params, sink, mutant);
+                    // #245 r7: a context the ledger could not hold (an own-policy token the policy cannot mint) is no base: each
+                    // distinct one is an off-ledger base of the arm, compared on verdicts only.
+                    String off = sink == null ? org.julclang.state.testkit.LedgerShape.unmintable(description(contract), julcContext) : null;
+                    if (sink == null && off == null) BASES.computeIfAbsent(arm, k -> ConcurrentHashMap.newKeySet()).add(org.julclang.state.testkit.DataKey.of(julcContext));
+                    if (sink == null ? (off == null ? RAW_BASES.take(arm, julcContext) : OFF_LEDGER_TAKEN.take(arm, julcContext)) : sink.rawDone().add(arm)) {
+                        if (sink == null) (off == null ? RAW_DONE : OFF_LEDGER_DONE).add(arm);
+                        Runnable r = () -> raw(contract, arm, run.call(), julc, julcContext, aiken.program(), aikenPolicy, aikenContext, spec, params, sink,
+                                mutant, off);
                         if (sink == null) {
                             long t0 = System.nanoTime();
                             r.run();
-                            RAW_NANOS.merge(arm, System.nanoTime() - t0, Long::sum);
+                            if (off == null) RAW_NANOS.merge(arm, System.nanoTime() - t0, Long::sum);
                         } else {
                             sink.rawPending().add(r);
                         }

@@ -147,14 +147,16 @@ final class AikenRawContextGate {
         if (arm == null || arm.word() == null) return null;
         org.julclang.state.testkit.RawI8.Position p = null;
         var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum .*$").matcher(v.name());
+        // #245 r7 C231: an input's or reference input's position only for an edit inside its inline state payload.
+        boolean payload = m.matches() && org.julclang.state.testkit.RawArm.onlyInlinePayload(ctx, v.edit().apply(ctx, k -> k),
+                m.group(1).equals("reference inputs") ? 1 : 0, Integer.parseInt(m.group(2)));
         if (klass.startsWith("D12 class 4") && !v.name().startsWith("inputs")) {
             p = new org.julclang.state.testkit.RawI8.Position("4", klass, arm.word(), null, 0);
-        } else if (m.matches() && m.group(1).equals("reference inputs") && klass.startsWith("D12 class 1/2")) {
-            var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) ctx).fields().get(0);
-            PlutusData ref = ((PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(1)).items().get(Integer.parseInt(m.group(2)))).fields().get(0);
-            int n = arm.reads().indexOf(ref) + 1;
+        } else if (payload && m.group(1).equals("reference inputs") && klass.startsWith("D12 class 1/2")) {
+            // #245 r7 C231: the read's identity (RawArm.readAt: its out-ref, unique, at a script holding its instance token).
+            int n = org.julclang.state.testkit.RawArm.readAt(ctx, Integer.parseInt(m.group(2)), arm);
             if (n > 0) p = new org.julclang.state.testkit.RawI8.Position("1/2", klass, arm.word(), "#read:" + arm.word() + "." + n, n);
-        } else if (m.matches() && m.group(1).equals("inputs")) {
+        } else if (payload && m.group(1).equals("inputs")) {
             // The toolchain's class-2 positions on an input (AikenLeg.refuseMoreClass): the own state at the resolved spent
             // input, or a migrate's adopted prior (at the previous version's address, so not this gate's coarse class).
             int at = Integer.parseInt(m.group(2));
@@ -267,7 +269,7 @@ final class AikenRawContextGate {
         // #253 r6 (the coordinator's ruling): rule 8's trace comparison needs a ledger-shaped base (the script info at the
         // ledger's arity; a spend's datum argument the spent input's datum). Another base is counted and printed, and its
         // edits keep the verdict comparison only.
-        String offLedger = offLedger(ctx);
+        String offLedger = offLedger(ctx, julc);
         // The pair is of one build identity ({@link #LAST}): its traces compare.
         boolean traces = offLedger == null;
         int[] tt = TRACE_TALLY.computeIfAbsent(test, k -> new int[3]);
@@ -367,6 +369,10 @@ final class AikenRawContextGate {
         var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag \\d+|inner constructor \\d+(?: \\(the spent input only\\))?|field replaced by .*)$")
                 .matcher(v.name());
         if (!m.matches()) return null;
+        // #245 r7 C231 (the legs' rule, here too): a datum position is an edit inside the inline state payload only
+        // (RawArm.onlyInlinePayload): the OutputDatum wrapper's edits (its constructor, a datum hash) are never one.
+        if (!org.julclang.state.testkit.RawArm.onlyInlinePayload(context, v.edit().apply(context, k -> k),
+                m.group(1).equals("reference inputs") ? 1 : 0, Integer.parseInt(m.group(2)))) return null;
         if (m.group(1).equals("reference inputs")) return "D12 class 1/2: a read state decoded at entry";
         var sc = (PlutusData.ConstrData) context;
         var info = (PlutusData.ConstrData) sc.fields().get(0);
@@ -401,38 +407,15 @@ final class AikenRawContextGate {
     /** #253 r6: the off-ledger bases (verdicts only), for the report. */
     static final List<String> OFF_LEDGER = Collections.synchronizedList(new ArrayList<>());
 
-    /** The ledger's script info arities by constructor: Minting 1, Spending 2, Rewarding 1, Certifying 2, Voting 1, Proposing 2. */
-    private static final int[] SCRIPT_INFO_ARITY = {1, 2, 1, 2, 1, 2};
-
     /**
-     * #253 r6 (the coordinator's ruling): why {@code ctx} is no ledger-shaped base, or null: its script info is not at the
-     * ledger's arity (a known constructor), or a spend's datum argument is not the spent input's (the last input under the
-     * out-ref): Some(its inline datum) for an inline datum, None for no datum (a datum hash: Some of any datum).
+     * #253 r6 (the coordinator's ruling), #245 r7: why the base {@code ctx} of {@code julc} is no ledger-shaped one, or null:
+     * the legs' one predicate ({@link org.julclang.state.testkit.LedgerShape}): the script info at the ledger's arity with a
+     * spend's datum argument the spent input's datum ({@code scriptInfo}), and no own-policy token the policy cannot mint,
+     * by the build's description ({@code unmintable}; without a description, not judged).
      */
-    static String offLedger(PlutusData ctx) {
-        if (!(ctx instanceof PlutusData.ConstrData sc) || sc.fields().size() != 3 || !(sc.fields().get(2) instanceof PlutusData.ConstrData si)) {
-            return "not a script context";
-        }
-        int tag = si.constructorTag().signum() < 0 || si.constructorTag().bitLength() > 31 ? -1 : si.constructorTag().intValue();
-        if (tag < 0 || tag >= SCRIPT_INFO_ARITY.length || si.fields().size() != SCRIPT_INFO_ARITY[tag]) {
-            return "script info constructor " + si.constructorTag() + " with " + si.fields().size() + " fields (not the ledger's arity)";
-        }
-        if (tag != 1) return null;
-        int at = org.julclang.state.testkit.RawArm.spentAt(ctx);
-        if (at < 0) return "a spend of no input";
-        var info = (PlutusData.ConstrData) sc.fields().get(0);
-        var in = (PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(0)).items().get(at);
-        var o = (PlutusData.ConstrData) in.fields().get(1);
-        PlutusData datumArg = si.fields().get(1);
-        if (!(o.fields().get(2) instanceof PlutusData.ConstrData od)) return "the spent input's datum is not an output datum";
-        boolean ok = switch (od.constructorTag().intValue()) {
-            case 0 -> datumArg instanceof PlutusData.ConstrData a && a.constructorTag().equals(java.math.BigInteger.ONE) && a.fields().isEmpty();
-            case 1 -> datumArg instanceof PlutusData.ConstrData a && a.constructorTag().signum() == 0 && a.fields().size() == 1;
-            case 2 -> datumArg instanceof PlutusData.ConstrData a && a.constructorTag().signum() == 0 && a.fields().size() == 1
-                    && org.julclang.state.testkit.RawTranslation.same(a.fields().get(0), od.fields().get(0));
-            default -> false;
-        };
-        return ok ? null : "a spend whose datum argument is not the spent input's datum";
+    static String offLedger(PlutusData ctx, Program julc) {
+        String shape = org.julclang.state.testkit.LedgerShape.scriptInfo(ctx);
+        return shape != null ? shape : org.julclang.state.testkit.LedgerShape.unmintable(description(julc), ctx);
     }
 
     /** #253 r6: the crossed cases admitted (RawI8.exception), for the report. */
@@ -454,9 +437,8 @@ final class AikenRawContextGate {
         if (k.equals("1/2") && m.matches() && d != null) {
             try {
                 var a = org.julclang.state.testkit.RawArm.of(d, params, ctx, null);
-                var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) ctx).fields().get(0);
-                PlutusData ref = ((PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(1)).items().get(Integer.parseInt(m.group(1)))).fields().get(0);
-                n = a.word() == null ? 0 : a.reads().indexOf(ref) + 1;
+                // #245 r7 C231: the read's identity, as the legs establish it (RawArm.readAt).
+                n = a.word() == null ? 0 : org.julclang.state.testkit.RawArm.readAt(ctx, Integer.parseInt(m.group(1)), a);
                 if (n > 0) {
                     word = a.word();
                     entry = "#read:" + word + "." + n;

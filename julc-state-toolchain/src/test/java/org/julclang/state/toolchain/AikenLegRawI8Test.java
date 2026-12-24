@@ -45,30 +45,45 @@ class AikenLegRawI8Test {
         return context(Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(OWN), new TokenName(ID), BigInteger.ONE)), false);
     }
 
-    /**
-     * A spend of the own input holding {@code value} (#253 r6 C215: the own state holds its instance token, ID), reading
-     * a reference input; {@code duplicate}: an earlier input under the same out-ref (lovelace only) before it.
-     */
+    /** The read state's value: its instance token (a 32-byte name under its own script's policy, READ). */
+    static Value readValue() {
+        return Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(READ), new TokenName(READ_ID), BigInteger.ONE));
+    }
+
+    static final byte[] READ_ID = StateHarness.fill(32, 0x21);
+
+    /** The same, the read state holding its instance token ({@link #readValue}). */
     static PlutusData context(Value value, boolean duplicate) {
+        return context(value, readValue(), duplicate);
+    }
+
+    /** The same, without a duplicate. */
+    static PlutusData context(Value value, Value read) {
+        return context(value, read, false);
+    }
+
+    /**
+     * A spend of the own input holding {@code value} (#245 r7 C231, #253 r6 C215: the own state holds its instance token,
+     * ID), reading a reference input holding {@code read} (the read state's instance token); {@code duplicate}: an earlier
+     * input under the same out-ref before it.
+     */
+    static PlutusData context(Value value, Value read, boolean duplicate) {
         var ownRef = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);
         var readRef = new TxOutRef(new TxId(StateHarness.fill(32, 0x01)), BigInteger.ONE);
         PlutusData state = PlutusData.constr(0, PlutusData.integer(7));
         var own = new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(OWN)), Optional.empty()),
                 value, new OutputDatum.OutputDatumInline(state), Optional.empty());
+        var r = new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(READ)), Optional.empty()),
+                read, new OutputDatum.OutputDatumInline(state), Optional.empty());
         if (duplicate) {
             var earlier = new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(OWN)), Optional.empty()),
                     Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(OWN), new TokenName(ID), BigInteger.ONE)),
                     new OutputDatum.OutputDatumInline(state), Optional.empty());
             return ScriptContextTestBuilder.spending(ownRef, state).redeemer(PlutusData.constr(0)).input(new TxInInfo(ownRef, earlier))
-                    .input(new TxInInfo(ownRef, own)).referenceInput(new TxInInfo(readRef, read(state))).output(own).buildPlutusData();
+                    .input(new TxInInfo(ownRef, own)).referenceInput(new TxInInfo(readRef, r)).output(own).buildPlutusData();
         }
         return ScriptContextTestBuilder.spending(ownRef, state).redeemer(PlutusData.constr(0)).input(new TxInInfo(ownRef, own))
-                .referenceInput(new TxInInfo(readRef, read(state))).output(own).buildPlutusData();
-    }
-
-    static TxOut read(PlutusData state) {
-        return new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(READ)), Optional.empty()),
-                Value.lovelace(BigInteger.valueOf(2_000_000)), new OutputDatum.OutputDatumInline(state), Optional.empty());
+                .referenceInput(new TxInInfo(readRef, r)).output(own).buildPlutusData();
     }
 
     static RawContexts.Variant variant(String list, String nameEnd) {
@@ -302,7 +317,7 @@ class AikenLegRawI8Test {
             return new PlutusData.ConstrData(e.constructorTag(), List.of(new PlutusData.ConstrData(info.constructorTag(), fs), e.fields().get(1), e.fields().get(2)));
         });
         assertNull(AikenLeg.refuseMoreClass(more, context(), reader()), "the datum and another field of the input edited");
-        assertTrue(RawArm.onlyResolvedDatum(context(), v.edit().apply(context(), k -> k), 0));
+        assertTrue(RawArm.onlyInlinePayload(context(), v.edit().apply(context(), k -> k), 0, 0));
     }
 
     @Test
@@ -609,6 +624,43 @@ class AikenLegRawI8Test {
                 .input(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x06)), BigInteger.ZERO), at.apply(i1, mine)))
                 .input(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x07)), BigInteger.ZERO), at.apply(i2, theirs)))
                 .output(at.apply(ID, state)).buildPlutusData();
+    }
+
+    /**
+     * #245 r7 C231 (Codex): D12's datum positions are edits inside the inline state payload, at the input's identity. The
+     * OutputDatum wrapper's edit ({@code resolved datum tag 3}: the payload untouched) is no position for the spent input
+     * (class 2) or a read's reference input (class 1/2); nor is a payload edit at an input without the state's token (the
+     * spent input lovelace only, the read's reference input without its instance token); the positive controls classify.
+     */
+    @Test
+    void c231_onlyAnEditInsideTheInlinePayload_atTheInputsIdentity() {
+        String payload = "datum field replaced by its fields under constructor 1";
+        assertEquals("2", AikenLeg.refuseMoreClass(variant("inputs", payload), context(), reader()).klass());
+        assertEquals("1/2", AikenLeg.refuseMoreClass(variant("reference inputs", payload), context(), reader()).klass());
+        // The wrapper only: OutputDatum's constructor 3, its payload kept.
+        for (String list : List.of("inputs", "reference inputs")) {
+            var v = variant(list, "resolved datum tag 3");
+            assertNull(AikenLeg.refuseMoreClass(v, context(), reader()), list + ": a wrapper edit");
+            assertNull(AikenLeg.i8Exception(v, context(), reader(), ALL, List.of(), List.of("Stamp: continues")), list + ": a wrapper edit");
+            assertFalse(RawArm.onlyInlinePayload(context(), v.edit().apply(context(), k -> k), list.equals("inputs") ? 0 : 1, 0), list);
+        }
+        // A missing token: the spent input lovelace only; the read's reference input without its instance token.
+        Value ada = Value.lovelace(BigInteger.valueOf(2_000_000));
+        var noOwn = context(ada, readValue());
+        var noRead = context(ada.merge(Value.singleton(new PolicyId(OWN), new TokenName(ID), BigInteger.ONE)), ada);
+        java.util.function.BiFunction<PlutusData, String, RawContexts.Variant> in = (ctx, list) -> RawContexts.variants(ctx).stream()
+                .filter(v -> v.list().equals(list) && v.name().endsWith(payload)).findFirst().orElseThrow();
+        assertNull(AikenLeg.refuseMoreClass(in.apply(noOwn, "inputs"), noOwn, reader()), "the spent input holds no own state token");
+        assertNull(AikenLeg.refuseMoreClass(in.apply(noRead, "reference inputs"), noRead, reader()), "the read's input holds no instance token");
+        assertEquals("1/2", AikenLeg.refuseMoreClass(in.apply(noOwn, "reference inputs"), noOwn, reader()).klass(), "the read still classifies");
+        assertEquals("2", AikenLeg.refuseMoreClass(in.apply(noRead, "inputs"), noRead, reader()).klass(), "the own state still classifies");
+        // A payload edit with more of the context changed (the input's value too) is no position.
+        var v = variant("inputs", payload);
+        var more = new RawContexts.Variant(v.list(), v.name(), (c, k) -> {
+            var e = (PlutusData.ConstrData) v.edit().apply(c, k);
+            return AikenLeg.with(e, 1, PlutusData.constr(9));
+        });
+        assertNull(AikenLeg.refuseMoreClass(more, context(), reader()), "the redeemer edited too");
     }
 
     @Test

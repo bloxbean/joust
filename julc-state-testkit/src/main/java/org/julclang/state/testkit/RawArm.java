@@ -275,7 +275,7 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
     }
 
     public static PlutusData inline(ConstrData txOut) {
-        return txOut.fields().size() > 2 && txOut.fields().get(2) instanceof ConstrData d && d.constructorTag().intValueExact() == 2
+        return txOut.fields().size() > 2 && txOut.fields().get(2) instanceof ConstrData d && d.constructorTag().equals(BigInteger.TWO)
                 && d.fields().size() == 1 ? d.fields().get(0) : null;
     }
 
@@ -284,6 +284,11 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         if (!(txOut.fields().get(0) instanceof ConstrData a) || a.fields().isEmpty() || !(a.fields().get(0) instanceof ConstrData pc)
                 || !pc.constructorTag().equals(BigInteger.ONE) || pc.fields().size() != 1 || !(pc.fields().get(0) instanceof BytesData h)) return null;
         return h.value();
+    }
+
+    /** Whether two data are the same bytes (DataKey: exact and stack-safe). */
+    static boolean same(PlutusData a, PlutusData b) {
+        return RawTranslation.same(a, b);
     }
 
     /**
@@ -351,31 +356,60 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
     }
 
     /**
-     * #253 r6 C215: whether {@code edited} is {@code base} with only input {@code at}'s resolved datum (its output's field
-     * 2) changed, and the script info's datum argument where the base's is that input's (the families edit no more).
+     * #245 r7 C231: whether {@code edited} is {@code base} with only the inline state payload of entry {@code at} of the
+     * tx info's list {@code list} (0: the inputs, 1: the reference inputs) changed. That entry's resolved datum is an
+     * {@code InlineDatum} (constructor 2, one field) in both, the payloads differ, and nothing else in the context differs,
+     * save a spend's script info datum argument where the base's is that payload: unchanged, or {@code Some} of the edited
+     * payload. An edit of the {@code OutputDatum} wrapper (its constructor, a datum hash, its field count) is never one:
+     * D12 admits typed decodes of a state, not malformed ledger wrappers.
      */
-    public static boolean onlyResolvedDatum(PlutusData base, PlutusData edited, int at) {
+    public static boolean onlyInlinePayload(PlutusData base, PlutusData edited, int list, int at) {
+        if (list != 0 && list != 1 || at < 0) return false;
         if (!(base instanceof ConstrData sc) || !(edited instanceof ConstrData ec) || sc.fields().size() != 3 || ec.fields().size() != 3) return false;
-        if (!(ec.fields().get(0) instanceof ConstrData ei) || !(ei.fields().get(0) instanceof ListData eins) || at >= eins.items().size()
-                || !(eins.items().get(at) instanceof ConstrData ein) || ein.fields().size() != 2 || !(ein.fields().get(1) instanceof ConstrData eo)
-                || eo.fields().size() != 4) return false;
-        var info = (ConstrData) sc.fields().get(0);
-        var ins = new java.util.ArrayList<>(((ListData) info.fields().get(0)).items());
-        if (at >= ins.size() || !(ins.get(at) instanceof ConstrData in) || in.fields().size() != 2 || !(in.fields().get(1) instanceof ConstrData o)
-                || o.fields().size() != 4) return false;
-        var ofs = new java.util.ArrayList<>(o.fields());
+        if (!(sc.fields().get(0) instanceof ConstrData info) || info.fields().size() <= list || !(info.fields().get(list) instanceof ListData xs)
+                || at >= xs.items().size() || !(xs.items().get(at) instanceof ConstrData in) || in.fields().size() != 2
+                || !(in.fields().get(1) instanceof ConstrData o) || o.fields().size() != 4) return false;
+        if (!(ec.fields().get(0) instanceof ConstrData ei) || ei.fields().size() <= list || !(ei.fields().get(list) instanceof ListData exs)
+                || at >= exs.items().size() || !(exs.items().get(at) instanceof ConstrData ein) || ein.fields().size() != 2
+                || !(ein.fields().get(1) instanceof ConstrData eo) || eo.fields().size() != 4) return false;
+        PlutusData payload = inline(o), edit = inline(eo);
+        if (payload == null || edit == null || same(payload, edit)) return false;
+        var items = new ArrayList<>(xs.items());
+        var ofs = new ArrayList<>(o.fields());
         ofs.set(2, eo.fields().get(2));
-        ins.set(at, new ConstrData(in.constructorTag(), List.of(in.fields().get(0), new ConstrData(o.constructorTag(), ofs))));
-        var fs = new java.util.ArrayList<>(info.fields());
-        fs.set(0, new ListData(ins));
-        PlutusData purpose = sc.fields().get(2);
-        // The script info's datum argument (a spend's field 1: Some(datum)) as the edit leaves it, where the base's is the input's.
-        if (purpose instanceof ConstrData p && p.fields().size() == 2 && ec.fields().get(2) instanceof ConstrData ep && ep.fields().size() == 2
-                && p.fields().get(1) instanceof ConstrData sd && sd.fields().size() == 1 && o.fields().get(2) instanceof ConstrData od
-                && od.fields().size() == 1 && RawTranslation.same(sd.fields().get(0), od.fields().get(0))) {
-            purpose = new ConstrData(p.constructorTag(), List.of(p.fields().get(0), ep.fields().get(1)));
+        items.set(at, new ConstrData(in.constructorTag(), List.of(in.fields().get(0), new ConstrData(o.constructorTag(), ofs))));
+        var fs = new ArrayList<>(info.fields());
+        fs.set(list, new ListData(items));
+        var rebuilt = new ConstrData(info.constructorTag(), fs);
+        if (same(new ConstrData(sc.constructorTag(), List.of(rebuilt, sc.fields().get(1), sc.fields().get(2))), edited)) return true;
+        // A spend whose script info datum argument (field 1: Some(datum)) is the edited input's payload: the argument edited alike.
+        if (list == 0 && sc.fields().get(2) instanceof ConstrData p && p.constructorTag().equals(BigInteger.ONE) && p.fields().size() == 2
+                && p.fields().get(1) instanceof ConstrData sd && sd.constructorTag().signum() == 0 && sd.fields().size() == 1
+                && same(sd.fields().get(0), payload)) {
+            var purpose = new ConstrData(p.constructorTag(), List.of(p.fields().get(0), new ConstrData(sd.constructorTag(), List.of(edit))));
+            return same(new ConstrData(sc.constructorTag(), List.of(rebuilt, sc.fields().get(1), purpose)), edited);
         }
-        return RawTranslation.same(new ConstrData(sc.constructorTag(), List.of(new ConstrData(info.constructorTag(), fs), sc.fields().get(1), purpose)), edited);
+        return false;
+    }
+
+    /**
+     * #245 r7 C231: the read number (from 1) of reference input {@code at} on {@code arm}, or 0: its out-ref is the one a
+     * read of the arm resolves to ({@link #reads}), it is the only reference input under that out-ref, and its output is at
+     * a script holding a 32-byte instance token of that script's policy (the read state's identity).
+     */
+    public static int readAt(PlutusData context, int at, RawArm arm) {
+        if (arm == null || at < 0 || !(context instanceof ConstrData sc) || sc.fields().size() != 3 || !(sc.fields().get(0) instanceof ConstrData info)
+                || info.fields().size() < 2 || !(info.fields().get(1) instanceof ListData refs) || at >= refs.items().size()
+                || !(refs.items().get(at) instanceof ConstrData ri) || ri.fields().size() != 2 || !(ri.fields().get(1) instanceof ConstrData o)
+                || o.fields().size() != 4) return 0;
+        int n = 0;
+        for (int i = 0; i < arm.reads().size() && n == 0; i++) if (arm.reads().get(i) != null && same(arm.reads().get(i), ri.fields().get(0))) n = i + 1;
+        if (n == 0) return 0;
+        for (int i = 0; i < refs.items().size(); i++) {
+            if (i != at && refs.items().get(i) instanceof ConstrData r && r.fields().size() == 2 && same(r.fields().get(0), ri.fields().get(0))) return 0;
+        }
+        byte[] script = scriptHash(o);
+        return script != null && holdsInstance(o, script) ? n : 0;
     }
 
     public static boolean holdsInstance(ConstrData txOut, byte[] policy) {
