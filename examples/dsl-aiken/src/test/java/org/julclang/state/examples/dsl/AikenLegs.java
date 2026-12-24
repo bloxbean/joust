@@ -566,10 +566,14 @@ public final class AikenLegs {
                 else t[b.aiken() ? 2 : 3]++;
             }
             rawCoverage(contract, arm, v.list());
-            if (b.aiken() && !b.julc()) {
+            if (b.aiken() && b.julc() && !org.julclang.state.testkit.RawI8.same(b.aikenTraces(), b.julcTraces())) {
+                // #253 r6 C217: both accept with the same complete trace lists (as the leg's own evaluations compare them).
+                RAW_PROBLEMS.add(vector + ": both accept, with different trace lists (Aiken " + b.aikenTraces() + ", JuLC " + b.julcTraces() + ")");
+            } else if (b.aiken() && !b.julc()) {
                 RAW_PROBLEMS.add(vector + ": the Aiken validator ACCEPTS what the JuLC validator refuses (JuLC traces " + b.julcTraces() + ")");
             } else if (!b.aiken() && b.julc()) {
-                var c = refuseMoreClass(v, julcContext, rawArm(contract, params, julcContext));
+                // #262 r3 V1010 (C324): a D12 position and an untraced Aiken refusal at its entry (the shared decision).
+                var c = org.julclang.state.testkit.RawI8.refuseMore(refuseMoreClass(v, julcContext, rawArm(contract, params, julcContext)), b.aikenTraces());
                 if (c == null) RAW_PROBLEMS.add(vector + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + b.aikenTraces() + ")");
                 else RAW_REFUSE_MORE.add(vector + " (" + c + ")");
             } else if (!b.aiken()) {

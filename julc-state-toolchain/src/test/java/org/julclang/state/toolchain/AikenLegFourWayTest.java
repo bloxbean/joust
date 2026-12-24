@@ -223,7 +223,7 @@ class AikenLegFourWayTest {
         // required list edited under every arm kind.
         for (String c : COVERED) {
             try {
-                AikenLeg.RAW_COVERAGE.inventory(c, java.nio.file.Files.readString(AikenLeg.descriptionFile(c)));
+                AikenLeg.RAW_COVERAGE.inventoryAll(c, java.nio.file.Files.readString(AikenLeg.descriptionFile(c)));
             } catch (java.io.IOException e) {
                 throw new java.io.UncheckedIOException(e);
             }

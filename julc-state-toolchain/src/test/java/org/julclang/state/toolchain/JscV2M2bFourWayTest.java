@@ -331,6 +331,8 @@ class JscV2M2bFourWayTest {
         var f = LEGS.get("Ratio");
         Rec s = rec("State", n(0), n(1));
         ok(f.check("init", null, List.of(), null, OWNER));
+        // #253 r6 C219: BurnInstance (MINT #1: no destroy, so onlyBurns), an arm of the all-constructor inventory.
+        f.burnTheInstance(s, OWNER);
         ok(f.check("set", s, List.of(n(5), n(2)), null, OWNER));
         f.invariantRefused("invariant:ratio", "set", s, List.of(n(5), n(0)), null, OWNER);
         f.as(List.of(), null).mutants("set", s, List.of(n(5), n(2)), null, OWNER);   // no key need sign: set reads no Ctx

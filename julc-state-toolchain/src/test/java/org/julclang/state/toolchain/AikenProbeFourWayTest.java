@@ -131,6 +131,8 @@ class AikenProbeFourWayTest {
         Bytes p = Bytes.of(P), q = Bytes.of(Q);
         ValueV kept = vv(P, A, n(1), Q, A, n(1), Q, B, n(1));
         Rec s = settle(kept);
+        // #253 r6 C219: BurnInstance (MINT #1: no destroy, so onlyBurns), an arm of the all-constructor inventory.
+        f.burnTheInstance(s, OWNER);
 
         // init stores {p: {a: 1}, q: {a: 1, b: x}}, a negative x too.
         ok(f.check("init", null, List.of(p, q, A, B, n(1)), with(f, OWNER, 0, 0, none, none), OWNER));
@@ -290,6 +292,8 @@ class AikenProbeFourWayTest {
         var hashed = staked(CALLER);
         // The init's arguments are checked inputs: a pointer is refused there.
         ok(f.check("init", null, List.of(hashed, hashed), at(OWNER, 0, 0), OWNER));
+        // #253 r6 C219: BurnInstance (MINT #1: no destroy, so onlyBurns), an arm of the all-constructor inventory.
+        f.burnTheInstance(addrs(hashed, hashed), OWNER);
         refused(f, "init", null, List.of(p123, hashed), at(OWNER, 0, 0), OWNER, "input:a");
         refused(f, "init", null, List.of(hashed, p123), at(OWNER, 0, 0), OWNER, "input:b");
         // Two pointers: equal (same_pointer, true), and different at the certificate index (same_pointer, false).
@@ -333,6 +337,8 @@ class AikenProbeFourWayTest {
         var f = LEGS.get("Booth");
         Rec booth = rec("State", Bytes.of(OWNER), n(0));
         ok(f.check("init", null, List.of(), at(OWNER, 0, 0), OWNER));
+        // #253 r6 C219: BurnInstance (MINT #1: no destroy, so onlyBurns), an arm of the all-constructor inventory.
+        f.burnTheInstance(booth, OWNER);
         // feeBps 500: a price of 20 or more pays a fee of at least 1; under 20 the fee rounds to 0.
         ok(f.check("sell", booth, List.of(n(10_000_000)), at(CALLER, 10_000_000, 0), CALLER));
         ok(f.check("sell", booth, List.of(n(20)), at(CALLER, 20, 0), CALLER));
