@@ -74,8 +74,16 @@ class M1RefusalsAikenTest {
      */
     static <S> void kinds(StateHarness<S> h, TxModel tx, StateHarness.Live<S> live, S next, String what) {
         h.assertAccepted(tx);
-        h.assertRejected(otherKind(h, tx, live, next), what + ": a token of the policy that is not an instance token");
-        ledgerImpossible(h, tx).forEach((how, t) -> h.assertRejected(t, what + ": " + how));
+        // #245 r7: its evaluations are attributed (LedgerShape.ATTACK) in an off-ledger base's pin row.
+        org.julclang.state.testkit.LedgerShape.underAttack("otherKind", () -> {
+            h.assertRejected(otherKind(h, tx, live, next), what + ": a token of the policy that is not an instance token");
+            return null;
+        });
+        // #245 r8: an off-ledger base a ledger-impossible vector yields is attributed to it too.
+        ledgerImpossible(h, tx).forEach((how, t) -> org.julclang.state.testkit.LedgerShape.underAttack("ledgerImpossible (" + how + ")", () -> {
+            h.assertRejected(t, what + ": " + how);
+            return null;
+        }));
     }
 
     /**
@@ -86,7 +94,10 @@ class M1RefusalsAikenTest {
         TxModel t = create.copy();
         t.mintRedeemer = StateHarness.data(burn);
         h.assertRejected(t, "the burn redeemer mints");
-        ledgerImpossible(h, create).forEach((how, x) -> h.assertRejected(x, "the create: " + how));
+        ledgerImpossible(h, create).forEach((how, x) -> org.julclang.state.testkit.LedgerShape.underAttack("ledgerImpossible (" + how + ")", () -> {
+            h.assertRejected(x, "the create: " + how);
+            return null;
+        }));
     }
 
     /**
@@ -395,6 +406,32 @@ class M1RefusalsAikenTest {
 
     // ------------------------------------------------------------------ Guards and Branches: no destroy
 
+    /**
+     * #253 r6 C219 (V616's all-constructor inventory): BurnInstance (onlyBurns) on a contract with no destroy. The MINT
+     * script accepts a context burning the instance token (-1) while the state input's spend (any redeemer: no arm continues
+     * nothing) is refused; rule 8 edits each script evaluation both validators accept, so the MINT arm is edited. Burning
+     * two under BurnInstance is refused by the MINT script.
+     */
+    static <S> void burnTheInstance(StateHarness<S> h, S state, Object burnInstance) {
+        var live = h.live(state, n(3_000_000));
+        var tx = new org.julclang.state.testkit.TxModel(org.julclang.state.testkit.TxModel.Kind.DESTROY);
+        tx.token = h.instanceId();
+        tx.inputs.add(new org.julclang.ledger.TxInInfo(live.ref(), h.stateOut(state, live.lovelace())));
+        tx.spendRedeemers.put(live.ref(), org.julclang.core.PlutusData.constr(0));
+        var policy = new org.julclang.ledger.PolicyId(h.policy());
+        tx.mint = org.julclang.ledger.Value.singleton(policy, new org.julclang.ledger.TokenName(h.instanceId()), BigInteger.ONE.negate());
+        tx.mintRedeemer = StateHarness.data(burnInstance);
+        tx.outputs.add(new org.julclang.ledger.TxOut(StateHarness.pkhAddress(OWNER), org.julclang.ledger.Value.lovelace(live.lovelace()),
+                new org.julclang.ledger.OutputDatum.NoOutputDatum(), java.util.Optional.empty()));
+        tx.signers.add(OWNER);
+        var v = h.evaluate(tx);
+        assertTrue(v.results().get("MINT").isSuccess(), "the burn alone: " + v);
+        assertFalse(v.spend(live.ref()).isSuccess(), "the spend: " + v);
+        var two = tx.copy();
+        two.mint = org.julclang.ledger.Value.singleton(policy, new org.julclang.ledger.TokenName(h.instanceId()), BigInteger.TWO.negate());
+        assertFalse(h.evaluate(two).results().get("MINT").isSuccess(), "burning two");
+    }
+
     final StateHarness<Guards.State> guards = AikenLegs.of(GuardsClient.SPEC);
 
     @Test
@@ -403,6 +440,7 @@ class M1RefusalsAikenTest {
         var create = guards.create(new GuardsValidator.CreateInstance(guards.seed(), c0), Guards.init(c0), c0);
         guards.assertAccepted(create);
         mintUnderTheBurnRedeemer(guards, create, new GuardsValidator.BurnInstance());
+        burnTheInstance(guards, new Guards.State(OWNER, n(10)), new GuardsValidator.BurnInstance());   // #253 r6 C219
         var s = new Guards.State(OWNER, n(10));
         var live = guards.live(s, BigInteger.ZERO);
         kinds(guards, guards.act(live, new GuardsValidator.Set(n(4)), Guards.set(s, n(4)), null, null), live, Guards.set(s, n(4)), "set");
@@ -417,6 +455,7 @@ class M1RefusalsAikenTest {
         var create = branches.create(new BranchesValidator.CreateInstance(branches.seed(), c0), Branches.init(c0), c0);
         branches.assertAccepted(create);
         mintUnderTheBurnRedeemer(branches, create, new BranchesValidator.BurnInstance());
+        burnTheInstance(branches, new Branches.State(OWNER, n(0)), new BranchesValidator.BurnInstance());   // #253 r6 C219
         var s = new Branches.State(OWNER, n(0));
         var live = branches.live(s, n(20_000_000));
         var o = Branches.settle(s, ANN, n(1));
@@ -452,7 +491,7 @@ class M1RefusalsAikenTest {
     // #234 final pass V208 (ADR-0026 r14): #pay is a DEAD kind, payout.paid's positive-amount check masking every
     // instance, and each instance is still a confirmed member of a group killed by a verdict. One vector per group, each in
     // a method of its own (a group mutant killed by an earlier vector of a method ends that method), named after the
-    // contract's scenario methods (each arm's first accepted context, rule 8's base and the budget input, stays theirs:
+    // contract's scenario methods (each arm's accepted contexts, rule 8's bases and the budget input, stay theirs:
     // a refused destroy's burn can be accepted by the policy). A destroy that pays
     // the balance is refused with it negative: the state input holds negative lovelace, a context the ledger refuses and
     // the harness allows; a build without #pay and payout.paid's check pays -B, which the outputs cover. A payout of a

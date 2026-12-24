@@ -213,8 +213,8 @@ public final class AikenLegs {
     }
 
     /**
-     * ADR-0026 D10 rule 8 on the scenarios (on unless {@code -Djoust.aiken.raw=false}): each arm's first context both
-     * validators accept is edited ({@link RawContexts}) and both evaluate every edit; the Aiken validator must never accept
+     * ADR-0026 D10 rule 8 on the scenarios (on unless {@code -Djoust.aiken.raw=false}): every distinct context both
+     * validators accept is a base of its arm (RawBases, F56; a mutation run keeps one per arm), edited ({@link RawContexts}) and both evaluate every edit; the Aiken validator must never accept
      * what the JuLC one refuses, and otherwise the verdicts must be equal (D12's refuse-more classes aside). A mutation
      * run evaluates the same edits: a verdict difference on an edit the unmutated scripts agree on is a kill.
      */
@@ -242,7 +242,13 @@ public final class AikenLegs {
      */
     static String i8Exception(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm,
                               org.julclang.state.testkit.RawI8.Inventory inventory, List<String> aikenTraces, List<String> julcTraces) {
-        return org.julclang.state.testkit.RawI8.exception(refuseMoreClass(v, context, arm), inventory, aikenTraces, julcTraces);
+        return i8Exception(v, context, arm, org.julclang.state.testkit.LedgerShape.Mintable.NONE, inventory, aikenTraces, julcTraces);
+    }
+
+    /** The same on a contract of {@code kinds} ({@link #refuseMoreClass}). */
+    static String i8Exception(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm, org.julclang.state.testkit.LedgerShape.Mintable kinds,
+                              org.julclang.state.testkit.RawI8.Inventory inventory, List<String> aikenTraces, List<String> julcTraces) {
+        return org.julclang.state.testkit.RawI8.exception(refuseMoreClass(v, context, arm, kinds), inventory, aikenTraces, julcTraces);
     }
 
     private static final Map<Program, java.util.Set<String>> PROGRAM_STRINGS = java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
@@ -270,7 +276,7 @@ public final class AikenLegs {
         return org.julclang.state.testkit.RawArm.of(d, p, julcContext, null);
     }
 
-    private static com.fasterxml.jackson.databind.JsonNode description(String contract) {
+    static com.fasterxml.jackson.databind.JsonNode description(String contract) {
         return DESCRIPTIONS.computeIfAbsent(contract, c -> {
             try {
                 return new com.fasterxml.jackson.databind.ObjectMapper().readTree(java.nio.file.Files.readString(
@@ -341,35 +347,94 @@ public final class AikenLegs {
 
     /** Whether every quantity of every input's and output's value in {@code context} is non-negative (as the ledger requires). */
     static boolean ledgerQuantities(PlutusData context) {
-        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0);
-        var outs = new java.util.ArrayList<PlutusData>();
-        for (PlutusData in : ((PlutusData.ListData) info.fields().get(0)).items()) outs.add(((PlutusData.ConstrData) in).fields().get(1));
-        outs.addAll(((PlutusData.ListData) info.fields().get(2)).items());
-        for (PlutusData o : outs) {
-            var value = (PlutusData.MapData) ((PlutusData.ConstrData) o).fields().get(1);
-            for (var policy : value.entries()) {
-                for (var q : ((PlutusData.MapData) policy.value()).entries()) {
-                    if (((PlutusData.IntData) q.value()).value().signum() < 0) return false;
-                }
-            }
-        }
-        return true;
+        return org.julclang.state.testkit.LedgerShape.quantities(context);   // #245 r7: the one place for the ledger's shape
     }
 
     /**
-     * D12's refuse-more classes an edit can reach, established on the evaluated arm (#245 r4 C118): the testkit's one
-     * definition, m3c's exact-position classifier ({@link org.julclang.state.testkit.RawContextsD12#position}, #262 C317).
-     * On the M1 arms it reduces to the own input's datum (class 2) and the datum of the reference input a read state of the
-     * arm resolves to (class 1/2, its entry key {@code #read:<word>.<n>}). Any other datum is no position.
+     * #245 r7: the arms with an off-ledger base (LedgerShape.unmintable); as F56 takes every distinct ledger context, every
+     * distinct off-ledger context of an arm is one of its off-ledger bases; #245 r8 C234: every name one excludes is
+     * collected for the mint proofs ({@link org.julclang.state.testkit.OffLedgerBases}). Per arm, the bases' count, why
+     * (each distinct reason) and their Aiken-only refusals.
      */
-    static org.julclang.state.testkit.RawI8.Position refuseMoreClass(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm) {
-        return org.julclang.state.testkit.RawContextsD12.position(v, context, arm, false);
+    static final java.util.Set<String> OFF_LEDGER_DONE = ConcurrentHashMap.newKeySet();
+    static final org.julclang.state.testkit.OffLedgerBases OFF_LEDGER = new org.julclang.state.testkit.OffLedgerBases();
+    static final Map<String, Integer> OFF_LEDGER_REFUSALS = new ConcurrentHashMap<>();
+    /** #245 r7: each off-ledger base's edits (no rule-8 edits), and its Aiken-only refusals in full (both complete traces). */
+    static final Map<String, Integer> OFF_LEDGER_EDITS = new ConcurrentHashMap<>();
+    static final java.util.Set<String> OFF_LEDGER_REFUSED = ConcurrentHashMap.newKeySet();
+    /** #245 r7: each MINT arm's first ledger-shaped base, for {@link org.julclang.state.testkit.MintProof}. */
+    static final Map<String, org.julclang.state.testkit.MintProof.Probe> MINT_PROBES = new ConcurrentHashMap<>();
+
+    /** #245 r7: the leg's proof that every name an off-ledger base excludes is unmintable (MintProof). */
+    static List<String> mintProofs(String leg, java.util.function.Consumer<String> print) {
+        String build = TRACES ? "traced" : "default";
+        var proved = new java.util.TreeSet<String>();
+        var problems = new ArrayList<>(org.julclang.state.testkit.MintProof.problems(leg, build, OFF_LEDGER.names(), MINT_PROBES, AikenLegs::description,
+                print, proved));
+        print.accept("MINT PROOFS " + leg + " " + build + ": " + proved.size() + " proofs");
+        proved.forEach(r -> print.accept("MINT PROOF PIN\t" + r));
+        try (var in = AikenLegs.class.getResourceAsStream("/aiken-offledger.tsv")) {
+            if (in == null) return List.of("mint proofs: no /aiken-offledger.tsv on the class path");
+            problems.addAll(org.julclang.state.testkit.MintProof.pinProblems(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8),
+                    leg, build, proved));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return problems;
     }
 
-    /** The same on {@code contract}'s arm, with its fungible kind (ruling A: Coins and Dex mint by action). */
-    static org.julclang.state.testkit.RawI8.Position refuseMoreClass(String contract, RawContexts.Variant v, PlutusData context,
-                                                                     org.julclang.state.testkit.RawArm arm) {
-        return org.julclang.state.testkit.RawContextsD12.position(v, context, arm, org.julclang.state.testkit.RawContextsD12.fungibleKind(description(contract)));
+    /** #245 r7, r8 C234: this run's off-ledger bases as pin rows ({@link org.julclang.state.testkit.OffLedgerBases#rows}). */
+    static List<String> offLedgerRows(String leg) {
+        return OFF_LEDGER.rows(leg, TRACES ? "traced" : "default", OFF_LEDGER_REFUSALS, RAW_DONE::contains);
+    }
+
+    /** #245 r7: the problems of this run's off-ledger bases against {@code /aiken-offledger.tsv}'s pins for {@code leg} and this build. */
+    static List<String> offLedgerProblems(String leg) {
+        try (var in = AikenLegs.class.getResourceAsStream("/aiken-offledger.tsv")) {
+            if (in == null) return List.of("off-ledger pins: no /aiken-offledger.tsv on the class path");
+            return org.julclang.state.testkit.OffLedgerBases.problems(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8), leg,
+                    TRACES ? "traced" : "default", offLedgerRows(leg));
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * D12's refuse-more classes an edit can reach, established on the evaluated arm (#245 r4 C118): the own input's datum
+     * (class 2), or the datum of the reference input a read state of the arm resolves to (class 1/2, its entry key
+     * {@code #read:<word>.<n>}). Any other datum is no position.
+     * <p>#245 r7 C231: only an edit inside the inline state payload ({@link org.julclang.state.testkit.RawArm#onlyInlinePayload};
+     * never the {@code OutputDatum} wrapper), at the input's identity: the spent input as both validators resolve it, at a
+     * script holding the own state's token ({@link org.julclang.state.testkit.RawArm#ownStateAt}), or the read's reference
+     * input at a script holding its instance token ({@link org.julclang.state.testkit.RawArm#readAt}).
+     */
+    static org.julclang.state.testkit.RawI8.Position refuseMoreClass(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm) {
+        return refuseMoreClass(v, context, arm, org.julclang.state.testkit.LedgerShape.Mintable.NONE);
+    }
+
+    /** The same on a contract of {@code kinds} ({@link #kinds}; #245 r8 C237: a 0x4B name is reserved only in a keyed one). */
+    static org.julclang.state.testkit.RawI8.Position refuseMoreClass(RawContexts.Variant v, PlutusData context, org.julclang.state.testkit.RawArm arm,
+                                                                     org.julclang.state.testkit.LedgerShape.Mintable kinds) {
+        if (arm == null || arm.word() == null) return null;
+        var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum field replaced by .*$").matcher(v.name());
+        if (!m.matches()) return null;
+        int at = Integer.parseInt(m.group(2));
+        boolean reference = m.group(1).equals("reference inputs");
+        if (!org.julclang.state.testkit.RawArm.onlyInlinePayload(context, v.edit().apply(context, k -> k), reference ? 1 : 0, at)) return null;
+        if (reference) {
+            int n = org.julclang.state.testkit.RawArm.readAt(context, at, arm);
+            if (n == 0) return null;
+            return new org.julclang.state.testkit.RawI8.Position("1/2", "D12 class 1/2: a read state decoded at entry", arm.word(),
+                    "#read:" + arm.word() + "." + n, n);
+        }
+        return org.julclang.state.testkit.RawArm.ownStateAt(context, at, kinds, arm) != null
+                ? new org.julclang.state.testkit.RawI8.Position("2", "D12 class 2: the own state's typed decode", arm.word(), null, 0) : null;
+    }
+
+    /** What {@code contract}'s policy mints, by its description ({@link org.julclang.state.testkit.LedgerShape.Mintable#of}; #245 r8 C237). */
+    static org.julclang.state.testkit.LedgerShape.Mintable kinds(String contract) {
+        var k = org.julclang.state.testkit.LedgerShape.Mintable.of(description(contract));
+        return k == null ? org.julclang.state.testkit.LedgerShape.Mintable.NONE : k;
     }
 
     /**
@@ -451,7 +516,11 @@ public final class AikenLegs {
     }
 
     private static void raw(String contract, String arm, String call, Leg julc, PlutusData julcContext, Program aiken, byte[] aikenPolicy,
-                            PlutusData aikenContext, ContractSpec<?> spec, Object params, Sink sink, Mutant mutant) {
+                            PlutusData aikenContext, ContractSpec<?> spec, Object params, Sink sink, Mutant mutant, String offLedger) {
+        if (sink == null && offLedger == null && ((PlutusData.ConstrData) julcContext).fields().get(2) instanceof PlutusData.ConstrData si0
+                && si0.constructorTag().signum() == 0) {
+            MINT_PROBES.putIfAbsent(arm, new org.julclang.state.testkit.MintProof.Probe(julc.program(), aiken, julcContext, aikenContext, julc.policy(), aikenPolicy));
+        }
         var variants = RawContexts.variants(julcContext);
         var rename = RawContexts.renaming(julc.policy(), aikenPolicy);
         Leg unmutated = sink == null ? null : leg(spec, params);
@@ -465,6 +534,11 @@ public final class AikenLegs {
             return;
         }
         var renaming = org.julclang.state.testkit.RawTranslation.learn(julcContext, aikenContext, julc.policy(), aikenPolicy);
+        // #253 r6 V642: the M1 contracts' translation renames the script's hash only (no governor, no approval target): any
+        // other learned value is a rule-8 problem until it is reviewed and pinned.
+        if (renaming.pairs().size() != 1 && sink == null) {
+            RAW_PROBLEMS.add(contract + " raw " + arm + ": the translation learned " + (renaming.pairs().size() - 1) + " renamed value(s) besides the hash (V642)");
+        }
         String baseStructural = org.julclang.state.testkit.RawTranslation.checkBase(julcContext, aikenContext, renaming);
         for (int i = 0; i < variants.size(); i++) {
             var v = variants.get(i);
@@ -541,6 +615,20 @@ public final class AikenLegs {
                 continue;
             }
             RawBase b = rawBase(key, () -> ValidatorTest.evaluate(julc.program(), jc), () -> ValidatorTest.evaluate(aiken, ac), false);
+            if (offLedger != null) {
+                // #245 r7 (the coordinator's ruling): an off-ledger base keeps the verdict comparison; an Aiken-only refusal is
+                // counted (pinned per build), never admitted; traces are not compared. Its edits are no rule-8 edits: no tally,
+                // no coverage (an arm needs a ledger-shaped base).
+                OFF_LEDGER_EDITS.merge(arm, 1, Integer::sum);
+                if (b.aiken() && !b.julc()) {
+                    RAW_PROBLEMS.add(vector + ": the Aiken validator ACCEPTS what the JuLC validator refuses, on an off-ledger base (JuLC traces "
+                            + b.julcTraces() + ")");
+                } else if (!b.aiken() && b.julc()) {
+                    OFF_LEDGER_REFUSALS.merge(arm, 1, Integer::sum);
+                    OFF_LEDGER_REFUSED.add(vector + ": Aiken refuses (traces " + b.aikenTraces() + "), JuLC accepts (traces " + b.julcTraces() + ")");
+                }
+                continue;
+            }
             int[] t = RAW_TALLY.computeIfAbsent(contract + "\t" + v.list(), k -> new int[4]);
             synchronized (t) {
                 t[0]++;
@@ -548,20 +636,29 @@ public final class AikenLegs {
                 else t[b.aiken() ? 2 : 3]++;
             }
             rawCoverage(contract, arm, v.list());
-            // #262 C324: the one verdict-and-trace decision every rule 8 gate shares (RawVerdict): both accept with equal
-            // complete trace lists; both refuse with the same checks or an I8 exception D12 lists; a refuse-more only at an
-            // exact D12 position with its entry failure.
-            var armFacts = rawArm(contract, params, julcContext);
-            var position = b.julc() && b.aiken() ? null : refuseMoreClass(contract, v, julcContext, armFacts);
-            var inventory = b.julc() || b.aiken() ? org.julclang.state.testkit.RawI8.Inventory.NONE : rawInventory(contract, julc.program(), julcContext);
-            var decision = org.julclang.state.testkit.RawVerdict.decide(vector, b.julc(), b.julcTraces(), b.aiken(), b.aikenTraces(), position, inventory);
-            switch (decision.kind()) {
-                case PROBLEM -> RAW_PROBLEMS.add(decision.detail());
-                case REFUSE_MORE -> RAW_REFUSE_MORE.add(vector + " (" + decision.detail() + ")");
-                case I8_EXCEPTION -> RAW_I8_EXCEPTIONS.add(vector + " (" + decision.detail() + "; Aiken " + refusalKey(b.aikenTraces()) + ", JuLC "
-                        + refusalKey(b.julcTraces()) + ")");
-                case AGREE -> {
-                    if (!b.aiken()) RAW_SAME_REFUSAL.incrementAndGet();
+            if (b.aiken() && b.julc() && !org.julclang.state.testkit.RawI8.same(b.aikenTraces(), b.julcTraces())) {
+                // #253 r6 C217: both accept with the same complete trace lists (as the leg's own evaluations compare them).
+                RAW_PROBLEMS.add(vector + ": both accept, with different trace lists (Aiken " + b.aikenTraces() + ", JuLC " + b.julcTraces() + ")");
+            } else if (b.aiken() && !b.julc()) {
+                RAW_PROBLEMS.add(vector + ": the Aiken validator ACCEPTS what the JuLC validator refuses (JuLC traces " + b.julcTraces() + ")");
+            } else if (!b.aiken() && b.julc()) {
+                // #262 r3 V1010 (C324): a D12 position and an untraced Aiken refusal at its entry (the shared decision).
+                var c = org.julclang.state.testkit.RawI8.refuseMore(refuseMoreClass(v, julcContext, rawArm(contract, params, julcContext), kinds(contract)), b.aikenTraces());
+                if (c == null) RAW_PROBLEMS.add(vector + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + b.aikenTraces() + ")");
+                else RAW_REFUSE_MORE.add(vector + " (" + c + ")");
+            } else if (!b.aiken()) {
+                // I8 on ill-typed data (#245 C86): where both refuse, the refusals name the same check (in both builds: the
+                // keys are kept, D7), or the difference is one D12 lists.
+                // #245 r3 C108: the complete ordered lists (the shared comparator), never the last trace alone.
+                String ak = refusalKey(b.aikenTraces()), jk = refusalKey(b.julcTraces());
+                if (org.julclang.state.testkit.RawI8.same(b.aikenTraces(), b.julcTraces())) {
+                    RAW_SAME_REFUSAL.incrementAndGet();
+                } else {
+                    String x = i8Exception(v, julcContext, rawArm(contract, params, julcContext), kinds(contract), rawInventory(contract, julc.program(), julcContext),
+                            b.aikenTraces(), b.julcTraces());
+                    if (x == null) RAW_PROBLEMS.add(vector + ": both refuse, naming different checks (I8): Aiken " + b.aikenTraces() + ", JuLC "
+                            + b.julcTraces());
+                    else RAW_I8_EXCEPTIONS.add(vector + " (" + x + "; Aiken " + ak + ", JuLC " + jk + ")");
                 }
             }
         }
@@ -659,20 +756,30 @@ public final class AikenLegs {
                         aikenContext, testSource(), SEQ.incrementAndGet(), StateHarness.observation());
                 if (sink == null) RUNS.add(run);
                 else sink.runs().add(run);
-                // Rule 8's base is an arm's first accepted context the ledger could hold: never one whose inputs or outputs carry a
+                // Rule 8's bases are an arm's jointly accepted contexts the ledger could hold: never one whose inputs or outputs carry a
                 // negative quantity (#234 V208: a harness-only vector's burn, accepted by the policy while its spend is refused).
                 if (RAW && j.isSuccess() && (sink == null ? a.isSuccess() : mutant.contract().equals(contract)) && ledgerQuantities(julcContext)) {
                     String arm = arm(contract, key, julcContext);
-                    if (sink == null) BASES.computeIfAbsent(arm, k -> ConcurrentHashMap.newKeySet()).add(org.julclang.state.testkit.DataKey.of(julcContext));
                     // F56 (the coordinator's ruling): unmutated, every distinct jointly accepted context of the arm is a base;
                     // a mutation run keeps one per arm (RawBases.MUTATION_BASES_PER_ARM).
-                    if (sink == null ? RAW_BASES.take(arm, julcContext) : sink.rawDone().add(arm)) {
-                        if (sink == null) RAW_DONE.add(arm);
-                        Runnable r = () -> raw(contract, arm, run.call(), julc, julcContext, aiken.program(), aikenPolicy, aikenContext, spec, params, sink, mutant);
+                    // #245 r7: a context the ledger could not hold (an own-policy token the policy cannot mint) is no base: each
+                    // distinct one is an off-ledger base of the arm, compared on verdicts only.
+                    // #245 r8 C236: the ledger shape decides a mutation run's slot too (an off-ledger context has its own,
+                    // LedgerShape.mutationSlot: it never takes the ledger base's place, in either order). C234: every name an
+                    // off-ledger context excludes is collected for the proofs.
+                    String off = org.julclang.state.testkit.LedgerShape.offLedger(description(contract), julcContext);
+                    if (sink == null && off == null) BASES.computeIfAbsent(arm, k -> ConcurrentHashMap.newKeySet()).add(org.julclang.state.testkit.DataKey.of(julcContext));
+                    boolean take = sink != null ? sink.rawDone().add(org.julclang.state.testkit.LedgerShape.mutationSlot(arm, off))
+                            : off == null ? RAW_BASES.take(arm, julcContext)
+                            : OFF_LEDGER.take(contract, arm, julcContext, off, org.julclang.state.testkit.LedgerShape.unmintableNames(description(contract), julcContext));
+                    if (take) {
+                        if (sink == null) (off == null ? RAW_DONE : OFF_LEDGER_DONE).add(arm);
+                        Runnable r = () -> raw(contract, arm, run.call(), julc, julcContext, aiken.program(), aikenPolicy, aikenContext, spec, params, sink,
+                                mutant, off);
                         if (sink == null) {
                             long t0 = System.nanoTime();
                             r.run();
-                            RAW_NANOS.merge(arm, System.nanoTime() - t0, Long::sum);
+                            if (off == null) RAW_NANOS.merge(arm, System.nanoTime() - t0, Long::sum);
                         } else {
                             sink.rawPending().add(r);
                         }

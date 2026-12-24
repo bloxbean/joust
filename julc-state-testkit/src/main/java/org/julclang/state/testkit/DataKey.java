@@ -85,6 +85,18 @@ public final class DataKey {
         out.write(n);
     }
 
+    /**
+     * #253 r6 C213: the full SHA-256 of {@code d}'s exact encoding ({@link #encode}: stack-safe, injective), as hex. No
+     * truncation and no fallback: any depth has one.
+     */
+    public static String digest(PlutusData d) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(encode(d)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** The encoding's length in bytes. */
     public int size() {
         return bytes.length;

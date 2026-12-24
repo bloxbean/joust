@@ -162,7 +162,7 @@ m1m2	Tips	SPEND #2	inputs: inputs 0: resolved value: policy <policy> key replace
 m1m2	Tips	SPEND #2	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c<own>#0}-	2
 m1m2	Tips	SPEND #2	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c70707070707070707070707070707070707070707070707070707070#1}+	2
 m1m2	Tips	SPEND #2	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c<own>#1}+	2
-m1m2	#edits	1c308c7b70c87d94faba62796ce44b4474867496cbd1b7797d242126cbcd7738	4822
+m1m2	#edits	6d52cf5102e9b18ae936f8db7890403843eeec79e99cc1b726bb5ee72a02708b	4822
 m3	CounterV1	MINT #1	maps: map #11 (2 entries): its first key repeated last, same value	/f0/f4/{581c<own>#1}+	1
 m3	CounterV1	MINT #1	maps: map #5 (2 entries): its first key repeated last, same value	/f0/f4/{581c<own>#1}+	1
 m3	CounterV1	MINT #1	maps: map #8 (2 entries): its first key repeated last, same value	/f0/f4/{581c<own>#1}+	24
@@ -265,7 +265,7 @@ m3	TallyV1	SPEND #3	mint: value: policy <policy> key replaced by an integer	/f0/
 m3	TallyV1	SPEND #3	mint: value: policy <policy> key replaced by an integer	/f0/f4/{26#0}+, /f0/f4/{581c<script TallyV2>#0}-	9
 m3	TallyV1	SPEND #3	mint: value: policy <policy> repeated	/f0/f4/{581c<own>#1}+	9
 m3	TallyV1	SPEND #3	mint: value: policy <policy> repeated	/f0/f4/{581c<script TallyV2>#1}+	9
-m3	#edits	a95f6324da5167374f3f038e996a4605cf6a0fb5a38d2e44b253a3670f10e5cb	464
+m3	#edits	d78b6256c1373712a45b743d051764225cb1e4bcf5abe7017c3c23fcb599a7c4	464
 m3-traced	CounterV1	MINT #1	maps: map #11 (2 entries): its first key repeated last, same value	/f0/f4/{581c<script CounterV2>#1}+	1
 m3-traced	CounterV1	MINT #1	maps: map #5 (2 entries): its first key repeated last, same value	/f0/f4/{581c<script CounterV2>#1}+	1
 m3-traced	CounterV1	MINT #1	maps: map #8 (2 entries): its first key repeated last, same value	/f0/f4/{581c5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f#1}+	1
@@ -388,7 +388,7 @@ m3-traced	StakedDesk	SPEND #2	outputs: outputs 0 value: policy <policy> key repl
 m3-traced	StakedDesk	SPEND #2	outputs: outputs 0 value: policy <policy> key replaced by an integer	/f0/f2/i0/f1/{26#0}+, /f0/f2/i0/f1/{581c<own>#0}-	1
 m3-traced	StakedDesk	SPEND #2	outputs: outputs 0 value: policy <policy> repeated	/f0/f2/i0/f1/{581c70707070707070707070707070707070707070707070707070707070#1}+	1
 m3-traced	StakedDesk	SPEND #2	outputs: outputs 0 value: policy <policy> repeated	/f0/f2/i0/f1/{581c<own>#1}+	1
-m3-traced	#edits	53654b999c340df500385ab4bce39c17d288b15a152f59ad0418b04df6ce974b	619
+m3-traced	#edits	a845dce0b2f53869aafb1726bf121ceaf06daefbecd908893012e95589255e22	619
 m1m2-traced	Coins	MINT #2	outputs: outputs 0 value: policy (lovelace) repeated	/f0/f2/i0/f1/{40#1}+	10
 m1m2-traced	Coins	MINT #2	outputs: outputs 0 value: policy <policy> key replaced by an integer	/f0/f2/i0/f1/{26#0}+, /f0/f2/i0/f1/{581c<own>#0}-	10
 m1m2-traced	Coins	MINT #2	outputs: outputs 0 value: policy <policy> key replaced by an integer	/f0/f2/i0/f1/{26#0}+, /f0/f2/i0/f1/{581cd0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0#0}-	10
@@ -508,7 +508,7 @@ m1m2-traced	Tips	SPEND #2	inputs: inputs 0: resolved value: policy <policy> key 
 m1m2-traced	Tips	SPEND #2	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c<own>#0}-	2
 m1m2-traced	Tips	SPEND #2	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c70707070707070707070707070707070707070707070707070707070#1}+	2
 m1m2-traced	Tips	SPEND #2	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c<own>#1}+	2
-m1m2-traced	#edits	9f76020e096533befbaf30399798ecd594a8e399700ddb0c3324cd864691fdf9	2138
+m1m2-traced	#edits	57e75ddf8d272a915eaf2255ddc2c90023d60224a04636c3c3e0e7bdfc8b9300	2138
 m4	Locker	MINT #1	inputs: inputs 0: resolved value: policy (lovelace) repeated	/f0/f0/i0/f1/f1/{40#1}+	1
 m4	Locker	MINT #1	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#0}-	1
 m4	Locker	MINT #1	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c<own>#0}-	1
@@ -540,7 +540,7 @@ m4	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> key replaced by an 
 m4	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> key replaced by an integer	/f0/f2/i0/f1/{26#0}+, /f0/f2/i0/f1/{581c<own>#0}-	2
 m4	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> repeated	/f0/f2/i0/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#1}+	2
 m4	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> repeated	/f0/f2/i0/f1/{581c<own>#1}+	2
-m4	#edits	ce8d3cf741a488b4b124d975c31bf640a4f9a4c84e9c8d283cda277cda6ce135	48
+m4	#edits	a21076a62387b42e091a008b6bbb324ae0e5742b0c37638ea59fc72fe18d82fc	48
 m4-traced	Locker	MINT #1	inputs: inputs 0: resolved value: policy (lovelace) repeated	/f0/f0/i0/f1/f1/{40#1}+	1
 m4-traced	Locker	MINT #1	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#0}-	1
 m4-traced	Locker	MINT #1	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c<own>#0}-	1
@@ -572,4 +572,4 @@ m4-traced	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> key replaced
 m4-traced	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> key replaced by an integer	/f0/f2/i0/f1/{26#0}+, /f0/f2/i0/f1/{581c<own>#0}-	2
 m4-traced	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> repeated	/f0/f2/i0/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#1}+	2
 m4-traced	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> repeated	/f0/f2/i0/f1/{581c<own>#1}+	2
-m4-traced	#edits	05af6cc2f0d72e75a6111f988824ff8baa5dc32407edfb2359b6e76a352204ba	48
+m4-traced	#edits	8b7c803e75f31ecbbd3589aaea171efd8a003431f687a5eb5d11d1d0b75cf120	48

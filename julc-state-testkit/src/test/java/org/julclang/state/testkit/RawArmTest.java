@@ -243,13 +243,11 @@ class RawArmTest {
         assertEquals(PlutusData.constr(1, PlutusData.bytes(OV)), arm.outputVerifier());
         assertTrue(arm.receives() && arm.depositsOut() && !arm.sends() && arm.readsRegistry());
         assertEquals(1, arm.continuing(), "the output at the own address holding the instance");
-        // Another redeemer constructor: an arm the description does not list reads nothing, and (#262 C323, fail closed) has
-        // no word, so no datum, registry or read position; without a description, the same.
+        // Another redeemer constructor: an arm the description does not list reads nothing.
         PlutusData other = ScriptContextTestBuilder.spending(ownRef, state).redeemer(PlutusData.constr(4))
                 .input(new TxInInfo(ownRef, at(OWN, OWN, ID, state))).buildPlutusData();
         var none = RawArm.of(d, params, other, null);
-        assertNull(none.word());
-        assertNull(RawArm.of(null, params, ctx, OV).word(), "no description: no word");
+        assertEquals("spend4", none.word());
         assertEquals(List.of(), none.reads());
         assertEquals(List.of(), none.governors());
         assertFalse(none.readsRegistry());
@@ -258,5 +256,88 @@ class RawArmTest {
                 .input(new TxInInfo(ownRef, at(OWN, OWN, ID, state)))
                 .referenceInput(new TxInInfo(decoyRef, at(ORACLE, ORACLE, StateHarness.fill(32, 0x99), oracleState))).buildPlutusData();
         assertEquals(java.util.Collections.singletonList(null), RawArm.of(d, params, missing, null).reads());
+    }
+
+    /** A TxOut at {@code script} holding 2 ada and {@code tokens} (name, quantity pairs) of {@code policy}. */
+    static TxOut holding(byte[] script, byte[] policy, PlutusData datum, Object... tokens) {
+        Value v = Value.lovelace(BigInteger.valueOf(2_000_000));
+        for (int i = 0; i < tokens.length; i += 2) {
+            v = v.merge(Value.singleton(new PolicyId(policy), new TokenName((byte[]) tokens[i]), BigInteger.valueOf((Integer) tokens[i + 1])));
+        }
+        return new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(script)), Optional.empty()), v,
+                new OutputDatum.OutputDatumInline(datum), Optional.empty());
+    }
+
+    /**
+     * #245 r8 C233 (Codex): a read state is the reference input whose token map under the read's policy is exactly the
+     * instance token, quantity 1 ({@code foreignState}, {@code reads.ak}): in resolution ({@link RawArm#readInput}, the
+     * arm's reads) and in the position check ({@link RawArm#readAt}) alike. Quantity two, a second name of the policy, or
+     * a decoy before the real one (that holds the instance with another name): none is the read; the real one after the
+     * decoy is.
+     */
+    @Test
+    void aReadState_isTheExactSingletonInstanceMap_inResolutionAndPosition() throws Exception {
+        var d = new ObjectMapper().readTree(DESCRIPTION);
+        PlutusData keeper = PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(28, 0x01)));
+        PlutusData state = PlutusData.constr(0, PlutusData.bytes(new byte[28]), keeper);
+        PlutusData params = PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(ORACLE), PlutusData.bytes(ORACLE_ID)),
+                PlutusData.constr(1, PlutusData.bytes(GOV)));
+        PlutusData oracleState = PlutusData.constr(0, PlutusData.integer(5));
+        var ownRef = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);
+        var decoyRef = new TxOutRef(new TxId(StateHarness.fill(32, 0x03)), BigInteger.ZERO);
+        var readRef = new TxOutRef(new TxId(StateHarness.fill(32, 0x01)), BigInteger.ONE);
+        PlutusData readOut = PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(32, 0x01)), PlutusData.integer(1));
+        byte[] other = StateHarness.fill(5, 0x77);
+        java.util.function.Function<TxOut[], PlutusData> ctx = refs -> {
+            var b = ScriptContextTestBuilder.spending(ownRef, state).redeemer(PlutusData.constr(0)).input(new TxInInfo(ownRef, at(OWN, OWN, ID, state)));
+            if (refs.length == 2) b = b.referenceInput(new TxInInfo(decoyRef, refs[0]));
+            return b.referenceInput(new TxInInfo(readRef, refs[refs.length - 1])).output(at(OWN, OWN, ID, state)).buildPlutusData();
+        };
+        TxOut exact = holding(ORACLE, ORACLE, oracleState, ORACLE_ID, 1);
+        var cases = new java.util.LinkedHashMap<String, TxOut>();
+        cases.put("quantity two", holding(ORACLE, ORACLE, oracleState, ORACLE_ID, 2));
+        cases.put("two names", holding(ORACLE, ORACLE, oracleState, ORACLE_ID, 1, other, 1));
+        cases.put("two instance names", holding(ORACLE, ORACLE, oracleState, ORACLE_ID, 1, StateHarness.fill(32, 0x23), 1));
+        PlutusData good = ctx.apply(new TxOut[]{exact});
+        RawArm armGood = RawArm.of(d, params, good, null);
+        assertEquals(List.of(readOut), armGood.reads(), "the exact singleton is the read");
+        assertEquals(1, RawArm.readAt(good, 0, armGood), "and its position");
+        for (var c : cases.entrySet()) {
+            PlutusData bad = ctx.apply(new TxOut[]{c.getValue()});
+            assertEquals(java.util.Collections.singletonList(null), RawArm.of(d, params, bad, null).reads(), c.getKey() + ": no read state");
+            assertEquals(0, RawArm.readAt(bad, 0, armGood), c.getKey() + ": no read position (even for an arm that reads its out-ref)");
+            // A decoy before the real one: the real one is the read, at its own position; the decoy's position is none.
+            PlutusData decoyed = ctx.apply(new TxOut[]{c.getValue(), exact});
+            RawArm arm = RawArm.of(d, params, decoyed, null);
+            assertEquals(List.of(readOut), arm.reads(), c.getKey() + ": the decoy is passed over");
+            assertEquals(1, RawArm.readAt(decoyed, 1, arm), c.getKey() + ": the real read's position");
+            assertEquals(0, RawArm.readAt(decoyed, 0, arm), c.getKey() + ": the decoy's position is none");
+        }
+    }
+
+    /**
+     * #245 r8 C237 (Codex): a 29-byte 0x4B name is a keyed object's only in a contract with a keyed type. Beside the
+     * instance token it is an ordinary fungible name in a fungible contract without one ("own state"), and a reserved kind
+     * in a keyed contract (no own state); a 0x4F or 0x49 name is reserved in both.
+     */
+    @Test
+    void a0x4BName_isReservedOnlyInAKeyedContract() {
+        byte[] k = StateHarness.fill(29, 0x5C);
+        k[0] = 0x4B;
+        var fungible = new LedgerShape.Mintable(false, false, false, true);
+        var keyedFungible = new LedgerShape.Mintable(false, false, true, true);
+        var o = (PlutusData.ConstrData) holding(OWN, OWN, PlutusData.constr(0), ID, 1, k, 3).toPlutusData();
+        assertEquals("own state", RawArm.ownTokenKind(o, OWN, fungible), "a fungible 0x4B name beside the instance");
+        assertNull(RawArm.ownTokenKind(o, OWN, keyedFungible), "a keyed object's name beside the instance");
+        assertNull(RawArm.ownTokenKind(o, OWN, LedgerShape.Mintable.NONE), "no fungible kind: no other name");
+        for (int first : new int[]{0x4F, 0x49}) {
+            byte[] r = StateHarness.fill(29, 0x5C);
+            r[0] = (byte) first;
+            var x = (PlutusData.ConstrData) holding(OWN, OWN, PlutusData.constr(0), ID, 1, r, 3).toPlutusData();
+            assertNull(RawArm.ownTokenKind(x, OWN, fungible), Integer.toHexString(first) + " is reserved");
+        }
+        assertTrue(TokenNames.mintable(k, fungible) && !TokenNames.reserved(k, false));
+        assertTrue(TokenNames.mintable(k, keyedFungible) && TokenNames.reserved(k, true), "a keyed contract mints it as a keyed object");
+        assertFalse(TokenNames.mintable(k, LedgerShape.Mintable.NONE));
     }
 }

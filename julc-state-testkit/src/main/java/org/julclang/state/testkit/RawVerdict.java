@@ -3,17 +3,16 @@ package org.julclang.state.testkit;
 import java.util.List;
 
 /**
- * #262 C324: rule 8's verdict-and-trace decision on one paired edit (ADR-0026 D10 rule 8 r34, "Verdicts on pairs"),
- * shared by every rule 8 gate (julc-state-toolchain's AikenLeg on every leg and on generated programs, examples:dsl-aiken's
- * AikenLegs and the processor's AikenRawContextGate), as the position classifier is ({@link RawContextsD12}):
+ * #262 C324: rule 8's verdict-and-trace decision on one paired edit (ADR-0026 D10 rule 8 r34, "Verdicts on pairs"), on
+ * the edit's D12 position as the leg's classifier gives it (julc-state-toolchain's {@code AikenLeg.refuseMoreClass}: class 3
+ * and 4 there, the datum positions {@link RawPositions#datum}, the inner constructor {@link RawInner#position}). Every
+ * comparison is {@link RawI8}'s, the decisions every rule 8 gate shares (#253 r7, #262 r4 C330):
  * <ul>
- *   <li>both accept: their complete trace lists are equal (every trace whole, in order);</li>
- *   <li>both refuse: the same checks ({@link RawI8#same}), or an I8 exception D12 lists ({@link RawI8#exception}, on the
- *   edit's position and the arm's inventory);</li>
- *   <li>JuLC accepts and the Aiken validator refuses: only at an exact D12 position ({@link RawContextsD12#position}), and
- *   only with the failure of that position's entry ({@link #atEntry}: the typed decode fails untraced, or a read's entry
- *   check names that read alone). Class 4, the ledger-built purpose argument, is decoded by the handler before any check
- *   of the arm (#262 C307);</li>
+ *   <li>both accept: their complete trace lists are equal ({@link RawI8#same});</li>
+ *   <li>both refuse: the same complete trace lists ({@link RawI8#same}), or an I8 exception D12 lists
+ *   ({@link RawI8#exception}, on the edit's position and the arm's inventory);</li>
+ *   <li>JuLC accepts and the Aiken validator refuses: only at an exact D12 position, and only with that position's entry
+ *   failure ({@link RawI8#refuseMore}: untraced, or for a read state its exact entry key alone);</li>
  *   <li>the Aiken validator accepts what JuLC refuses: never.</li>
  * </ul>
  */
@@ -35,7 +34,7 @@ public final class RawVerdict {
                                   RawI8.Position position, RawI8.Inventory inventory) {
         List<String> j = julcTraces == null ? List.of() : julcTraces, a = aikenTraces == null ? List.of() : aikenTraces;
         if (julcOk && aikenOk) {
-            return a.equals(j) ? new Decision(Kind.AGREE, null)
+            return RawI8.same(a, j) ? new Decision(Kind.AGREE, null)
                     : new Decision(Kind.PROBLEM, what + ": both accept, with different trace lists (Aiken " + a + ", JuLC " + j + ")");
         }
         if (aikenOk) return new Decision(Kind.PROBLEM, what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (JuLC traces " + j + ")");
@@ -56,14 +55,10 @@ public final class RawVerdict {
     }
 
     /**
-     * #262 C307: a refusal at a datum position is the failure of its entry only when it is untraced, as a typed decode fails
-     * (classes 2 and 3), or for a read state (class 1/2) untraced or with that read's own entry key alone, the entry
-     * check's trace ({@link RawI8.Position#entryKey}, as {@link RawI8#exception} admits it). #262 V1010: class 4 (the
-     * ledger-built purpose argument, whose typed decode refuses first) untraced too, as every class: a refusal at a named
-     * check, on a context JuLC accepts, is no refuse-more.
+     * Whether an Aiken refusal at {@code p} is the failure of its entry: {@link RawI8#refuseMore} (#262 r4 C330: the
+     * complete trace list, untraced, or for a read state exactly {@code [p.entryKey()]}; never a trace's first line).
      */
     public static boolean atEntry(RawI8.Position p, List<String> aikenTraces) {
-        if (aikenTraces == null || aikenTraces.isEmpty()) return true;
-        return p.klass().equals("1/2") && p.entryKey() != null && RawI8.classes(aikenTraces).equals(List.of(p.entryKey()));
+        return RawI8.refuseMore(p, aikenTraces) != null;
     }
 }

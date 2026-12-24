@@ -22,6 +22,8 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigInteger;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -42,17 +44,49 @@ class AikenLegRawI8Test {
     static final byte[] OWN = StateHarness.fill(28, 0xD0), READ = StateHarness.fill(28, 0xBB), OTHER_POLICY = StateHarness.fill(28, 0x33);
 
     static PlutusData context() {
+        return context(Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(OWN), new TokenName(ID), BigInteger.ONE)), false);
+    }
+
+    /** The read state's value: its instance token (a 32-byte name under its own script's policy, READ). */
+    static Value readValue() {
+        return Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(READ), new TokenName(READ_ID), BigInteger.ONE));
+    }
+
+    static final byte[] READ_ID = StateHarness.fill(32, 0x21);
+
+    /** The same, the read state holding its instance token ({@link #readValue}). */
+    static PlutusData context(Value value, boolean duplicate) {
+        return context(value, readValue(), duplicate);
+    }
+
+    /** The same, without a duplicate. */
+    static PlutusData context(Value value, Value read) {
+        return context(value, read, false);
+    }
+
+    /**
+     * A spend of the own input holding {@code value} (#245 r7 C231, #253 r6 C215: the own state holds its instance token,
+     * ID), reading a reference input holding {@code read} (the read state's instance token); {@code duplicate}: an earlier
+     * input under the same out-ref before it.
+     */
+    static PlutusData context(Value value, Value read, boolean duplicate) {
         var ownRef = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);
         var readRef = new TxOutRef(new TxId(StateHarness.fill(32, 0x01)), BigInteger.ONE);
         PlutusData state = PlutusData.constr(0, PlutusData.integer(7));
         // #262 C323: the own state is the spent input at the own script holding exactly one own instance token.
         var own = new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(OWN)), Optional.empty()),
-                Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(OWN), new TokenName(StateHarness.fill(32, 0x11)), BigInteger.ONE)),
-                new OutputDatum.OutputDatumInline(state), Optional.empty());
-        var read = new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(READ)), Optional.empty()),
-                Value.lovelace(BigInteger.valueOf(2_000_000)), new OutputDatum.OutputDatumInline(state), Optional.empty());
+                value, new OutputDatum.OutputDatumInline(state), Optional.empty());
+        var r = new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(READ)), Optional.empty()),
+                read, new OutputDatum.OutputDatumInline(state), Optional.empty());
+        if (duplicate) {
+            var earlier = new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(OWN)), Optional.empty()),
+                    Value.lovelace(BigInteger.valueOf(2_000_000)).merge(Value.singleton(new PolicyId(OWN), new TokenName(ID), BigInteger.ONE)),
+                    new OutputDatum.OutputDatumInline(state), Optional.empty());
+            return ScriptContextTestBuilder.spending(ownRef, state).redeemer(PlutusData.constr(0)).input(new TxInInfo(ownRef, earlier))
+                    .input(new TxInInfo(ownRef, own)).referenceInput(new TxInInfo(readRef, r)).output(own).buildPlutusData();
+        }
         return ScriptContextTestBuilder.spending(ownRef, state).redeemer(PlutusData.constr(0)).input(new TxInInfo(ownRef, own))
-                .referenceInput(new TxInInfo(readRef, read)).output(own).buildPlutusData();
+                .referenceInput(new TxInInfo(readRef, r)).output(own).buildPlutusData();
     }
 
     static RawContexts.Variant variant(String list, String nameEnd) {
@@ -80,9 +114,12 @@ class AikenLegRawI8Test {
     static final PlutusData READ_REF = PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(32, 0x01)), PlutusData.integer(1));
     static final PlutusData GOV_CRED = PlutusData.constr(1, PlutusData.bytes(GOV)), REG_CRED = PlutusData.constr(1, PlutusData.bytes(REG));
 
-    /** The arm of {@link #context()}: a spend under constructor 0 reading the reference input as read 1. */
+    /**
+     * The arm of {@link #context()}: a spend under constructor 0 reading the reference input as read 1, an instance-kind
+     * arm (#253 r7 C-kind: RawArm.of takes the kind from the description's call; a hand-built arm states it).
+     */
     static RawArm reader() {
-        return new RawArm("spend0", List.of(READ_REF), List.of(), null, false, false, false, null, -1);
+        return new RawArm("spend0", List.of(READ_REF), List.of(), null, false, false, false, null, -1).withSpent("own state", -1);
     }
 
     /** An arm of {@link #spend}: constructor 2, governed by GOV, its registry REG (sends, makes deposits, or receives). */
@@ -97,6 +134,18 @@ class AikenLegRawI8Test {
 
     static List<AikenLeg.Nested> nested(PlutusData ctx, RawArm arm) {
         return RawContexts.variants(ctx).stream().map(v -> AikenLeg.nestedCategory(v, ctx, arm)).filter(java.util.Objects::nonNull).toList();
+    }
+
+    @Test
+    void parity_comparesCompleteTraceStrings_whetherBothAcceptOrBothRefuse() {
+        // #253 r6 C217 (#262 r3 C324): an acceptance's lists and a refusal's baseline are compared as complete strings.
+        assertNull(AikenLeg.acceptedTraces("x", List.of("a\nb"), List.of("a\nb")));
+        assertNotNull(AikenLeg.acceptedTraces("x", List.of("same\nfirst"), List.of("same\nsecond")));
+        assertNotNull(AikenLeg.acceptedTraces("x", List.of("a"), List.of()));
+        assertNotNull(AikenLeg.acceptedTraces("x", List.of("a", "b"), List.of("b", "a")));
+        var differ = new AikenLeg.RawBase(false, false, "k", List.of("k\nfirst"), List.of("k\nsecond"));
+        assertFalse(differ.sameRefusal(), "a refusal's baseline: the complete strings");
+        assertTrue(new AikenLeg.RawBase(false, false, "k", List.of("k\nfirst"), List.of("k\nfirst")).sameRefusal());
     }
 
     @Test
@@ -219,6 +268,67 @@ class AikenLegRawI8Test {
         assertNull(AikenLeg.i8Exception(v, context(), reader(), ALL, List.of(), List.of("#params:mint0.0")));
         assertNotNull(AikenLeg.i8Exception(v, context(), reader(), ALL, List.of(), List.of("#arg:spend0.0")));
         assertNull(AikenLeg.refuseMoreClass(v, context(), RawArm.NONE), "no arm, no position");
+    }
+
+    @Test
+    void c215_theOwnStatesTypedDecode_onlyAtTheResolvedSpentInput_holdingTheOwnStatesToken() {
+        // #253 r6 C215 (Codex): class 2's own-state position needs the spent input as both validators resolve it (the last
+        // under the out-ref), its own policy's state token (one instance or object token, quantity 1), and only its datum edited.
+        String family = "datum field replaced by its fields under constructor 1";
+        java.util.function.Function<PlutusData, RawContexts.Variant> at = ctx -> RawContexts.variants(ctx).stream()
+                .filter(v -> v.list().equals("inputs") && v.name().startsWith("inputs 0: ") && v.name().endsWith(family)).findFirst().orElse(null);
+        Value ada = Value.lovelace(BigInteger.valueOf(2_000_000));
+        java.util.function.BiFunction<byte[], BigInteger, Value> own = (name, q) -> ada.merge(Value.singleton(new PolicyId(OWN), new TokenName(name), q));
+        // The positive control: the instance token, quantity 1; an object token (0x4F, 29 bytes).
+        assertEquals("2", AikenLeg.refuseMoreClass(at.apply(context()), context(), reader()).klass());
+        byte[] object = StateHarness.fill(29, 0x4F);
+        var holding = context(own.apply(object, BigInteger.ONE), false);
+        assertEquals("2", AikenLeg.refuseMoreClass(at.apply(holding), holding, reader().withSpent("Holding", -1)).klass());
+        // #253 r7 C-kind: the token kind must be the arm's own: an object token on an instance-kind arm, the instance on a
+        // Holding arm, either on an arm with no spent kind: no position.
+        assertNull(AikenLeg.refuseMoreClass(at.apply(holding), holding, reader()), "a Holding token on an instance-kind arm");
+        assertNull(AikenLeg.refuseMoreClass(at.apply(context()), context(), reader().withSpent("Holding", -1)), "the instance on a Holding arm");
+        assertNull(AikenLeg.refuseMoreClass(at.apply(context()), context(), reader().withSpent(null, -1)), "no spent kind");
+        // Negatives: lovelace only; the instance token with quantity 2; names of length 28, 29 (an intent's 0x49) and 32 (quantity 2).
+        var cases = new java.util.LinkedHashMap<String, Value>();
+        cases.put("lovelace only", ada);
+        cases.put("the instance token, quantity 2", own.apply(ID, BigInteger.TWO));
+        cases.put("a 28-byte name", own.apply(StateHarness.fill(28, 0x12), BigInteger.ONE));
+        cases.put("a 28-byte name, quantity 2", own.apply(StateHarness.fill(28, 0x12), BigInteger.TWO));
+        cases.put("a 29-byte intent name", own.apply(StateHarness.fill(29, 0x49), BigInteger.ONE));
+        cases.put("a 29-byte object name, quantity 2", own.apply(object, BigInteger.TWO));
+        cases.put("a 32-byte name, quantity 2", own.apply(StateHarness.fill(32, 0x13), BigInteger.TWO));
+        cases.put("another policy's instance token", ada.merge(Value.singleton(new PolicyId(OTHER_POLICY), new TokenName(ID), BigInteger.ONE)));
+        cases.put("the instance token beside a 28-byte own token (no fungible kind)", own.apply(ID, BigInteger.ONE)
+                .merge(Value.singleton(new PolicyId(OWN), new TokenName(StateHarness.fill(28, 0x12)), BigInteger.ONE)));
+        cases.forEach((what, value) -> {
+            var ctx = context(value, false);
+            assertNull(AikenLeg.refuseMoreClass(at.apply(ctx), ctx, reader()), what);
+        });
+        // Duplicate out-refs: the earlier input under the same out-ref is not the resolved one; the last is.
+        var dup = context(own.apply(ID, BigInteger.ONE), true);
+        var first = RawContexts.variants(dup).stream().filter(v -> v.list().equals("inputs") && v.name().startsWith("inputs 0: ") && v.name().endsWith(family)).findFirst().orElseThrow();
+        var last = RawContexts.variants(dup).stream().filter(v -> v.list().equals("inputs") && v.name().startsWith("inputs 1: ") && v.name().endsWith(family)).findFirst().orElseThrow();
+        assertEquals(1, RawArm.spentAt(dup));
+        assertNull(AikenLeg.refuseMoreClass(first, dup, reader()), "an earlier input under the spent out-ref");
+        assertEquals("2", AikenLeg.refuseMoreClass(last, dup, reader()).klass(), "the resolved spent input");
+        // Only the datum edited: the same datum edit with the input's value changed too is no position.
+        var v = at.apply(context());
+        var more = new RawContexts.Variant(v.list(), v.name(), (c, k) -> {
+            var e = (PlutusData.ConstrData) v.edit().apply(c, k);
+            var info = (PlutusData.ConstrData) e.fields().get(0);
+            var ins = new java.util.ArrayList<>(((PlutusData.ListData) info.fields().get(0)).items());
+            var in = (PlutusData.ConstrData) ins.get(0);
+            var o = (PlutusData.ConstrData) in.fields().get(1);
+            var ofs = new java.util.ArrayList<>(o.fields());
+            ofs.set(3, PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(28, 0x77))));   // a reference script too
+            ins.set(0, PlutusData.constr(0, in.fields().get(0), new PlutusData.ConstrData(o.constructorTag(), ofs)));
+            var fs = new java.util.ArrayList<>(info.fields());
+            fs.set(0, new PlutusData.ListData(ins));
+            return new PlutusData.ConstrData(e.constructorTag(), List.of(new PlutusData.ConstrData(info.constructorTag(), fs), e.fields().get(1), e.fields().get(2)));
+        });
+        assertNull(AikenLeg.refuseMoreClass(more, context(), reader()), "the datum and another field of the input edited");
+        assertTrue(RawArm.onlyInlinePayload(context(), v.edit().apply(context(), k -> k), 0, 0));
     }
 
     @Test
@@ -407,8 +517,9 @@ class AikenLegRawI8Test {
 
     static RawArm m3arm(boolean creation, boolean batch, boolean shared) {
         // A creation's redeemer names its instance at field 1 (recipe.redeemerFields [seed, instance, ctx]).
+        // #253 r7 C-kind: the batch arm spends the instance (as RawArm.of gives x-joust.intents.batch's Batch); others: no kind.
         return new RawArm(creation ? "mint2" : "spend3", List.of(), List.of(), null, false, false, false, null, -1, shared, false, creation, batch,
-                creation ? 1 : -1);
+                creation ? 1 : -1).withSpent(batch ? "own state" : null, -1);
     }
 
     /** A creation's context: minting under OWN, the instance at reference input 0, another script's token-holding output at 1. */
@@ -457,6 +568,7 @@ class AikenLegRawI8Test {
         assertNull(AikenLeg.refuseMoreClass(edit(ctx, intent), ctx, m3arm(true, false, false)), "a creation's inputs");
         // Review F49: an own 0x49 intent of another instance is no position.
         assertNull(AikenLeg.refuseMoreClass(edit(ctx, foreign), ctx, m3arm(false, true, false)), "an intent of another instance");
+        // #253 r7 C-kind: the batch arm spends the instance ("own state"; RawArm.of: x-joust.intents.batch's Batch).
         assertEquals("D12 class 2: the own state's typed decode", AikenLeg.refuseMoreClass(edit(ctx, self), ctx, m3arm(false, true, false)).description());
         // An owned call's intent input (objectCall's input 2, an intent whose field 0 is no instance): never.
         PlutusData call = objectCall(DEST);
@@ -527,11 +639,70 @@ class AikenLegRawI8Test {
                 .output(at.apply(ID, state)).buildPlutusData();
     }
 
+    /**
+     * #245 r7 C231 (Codex): D12's datum positions are edits inside the inline state payload, at the input's identity. The
+     * OutputDatum wrapper's edit ({@code resolved datum tag 3}: the payload untouched) is no position for the spent input
+     * (class 2) or a read's reference input (class 1/2); nor is a payload edit at an input without the state's token (the
+     * spent input lovelace only, the read's reference input without its instance token); the positive controls classify.
+     */
+    @Test
+    void c231_onlyAnEditInsideTheInlinePayload_atTheInputsIdentity() {
+        String payload = "datum field replaced by its fields under constructor 1";
+        assertEquals("2", AikenLeg.refuseMoreClass(variant("inputs", payload), context(), reader()).klass());
+        assertEquals("1/2", AikenLeg.refuseMoreClass(variant("reference inputs", payload), context(), reader()).klass());
+        // The wrapper only: OutputDatum's constructor 3, its payload kept.
+        for (String list : List.of("inputs", "reference inputs")) {
+            var v = variant(list, "resolved datum tag 3");
+            assertNull(AikenLeg.refuseMoreClass(v, context(), reader()), list + ": a wrapper edit");
+            assertNull(AikenLeg.i8Exception(v, context(), reader(), ALL, List.of(), List.of("Stamp: continues")), list + ": a wrapper edit");
+            assertFalse(RawArm.onlyInlinePayload(context(), v.edit().apply(context(), k -> k), list.equals("inputs") ? 0 : 1, 0), list);
+        }
+        // A missing token: the spent input lovelace only; the read's reference input without its instance token.
+        Value ada = Value.lovelace(BigInteger.valueOf(2_000_000));
+        var noOwn = context(ada, readValue());
+        var noRead = context(ada.merge(Value.singleton(new PolicyId(OWN), new TokenName(ID), BigInteger.ONE)), ada);
+        java.util.function.BiFunction<PlutusData, String, RawContexts.Variant> in = (ctx, list) -> RawContexts.variants(ctx).stream()
+                .filter(v -> v.list().equals(list) && v.name().endsWith(payload)).findFirst().orElseThrow();
+        assertNull(AikenLeg.refuseMoreClass(in.apply(noOwn, "inputs"), noOwn, reader()), "the spent input holds no own state token");
+        assertNull(AikenLeg.refuseMoreClass(in.apply(noRead, "reference inputs"), noRead, reader()), "the read's input holds no instance token");
+        assertEquals("1/2", AikenLeg.refuseMoreClass(in.apply(noOwn, "reference inputs"), noOwn, reader()).klass(), "the read still classifies");
+        assertEquals("2", AikenLeg.refuseMoreClass(in.apply(noRead, "inputs"), noRead, reader()).klass(), "the own state still classifies");
+        // A payload edit with more of the context changed (the input's value too) is no position.
+        var v = variant("inputs", payload);
+        var more = new RawContexts.Variant(v.list(), v.name(), (c, k) -> {
+            var e = (PlutusData.ConstrData) v.edit().apply(c, k);
+            return AikenLeg.with(e, 1, PlutusData.constr(9));
+        });
+        assertNull(AikenLeg.refuseMoreClass(more, context(), reader()), "the redeemer edited too");
+    }
+
     @Test
     void anEditAtNoRefuseMorePosition_neverClassifies() {
         var v = variant("outputs", "datum tag 3");
         assertNull(AikenLeg.refuseMoreClass(v, context(), reader()));
         assertNull(AikenLeg.i8Exception(v, context(), reader(), ALL, List.of(), List.of("Stamp: continues")));
+    }
+
+    /**
+     * #253 r7 (the coordinator, on C216): the M3 leg reads a purpose arm's conjuncts from examples/dsl's generated JuLC
+     * validator; a source without a handler the description lists (one removed; the Aiken build's holder class, which
+     * has none) throws instead of giving the arm an empty inventory.
+     */
+    @Test
+    void c216_thePurposeConjuncts_comeFromTheJulcValidator_aMissingListedHandlerThrows() throws Exception {
+        var description = new com.fasterxml.jackson.databind.ObjectMapper().readTree(resource("META-INF/joust/org.julclang.state.examples.dsl.Steward.json"));
+        String src = java.nio.file.Files.readString(AikenLeg.JULC_GENERATED.resolve("StewardValidator.java"));
+        var found = AikenLeg.purposeConjunctsOf("Steward", src, description);
+        assertEquals(java.util.Set.of("certify: authorized_0", "certify: allowed"), found.get("certify"));
+        assertTrue(found.containsKey("withdraw") && found.containsKey("vote"), found.toString());
+        for (String handler : List.of("withdraw", "certify", "vote")) {
+            String removed = src.replace("public static boolean " + handler + "(", "public static boolean " + handler + "Removed(");
+            assertNotEquals(src, removed, handler);
+            var e = assertThrows(IllegalStateException.class, () -> AikenLeg.purposeConjunctsOf("Steward", removed, description), handler);
+            assertTrue(e.getMessage().contains("no " + handler + " handler"), e.getMessage());
+        }
+        String holder = "public class StewardValidator {\n    public record Close(PlutusData ctx) {}\n}\n";
+        assertThrows(IllegalStateException.class, () -> AikenLeg.purposeConjunctsOf("Steward", holder, description), "the Aiken build's holder class");
     }
 
     /** A resource of examples/dsl's JuLC build (on this module's test class path), as text. */
@@ -645,8 +816,25 @@ class AikenLegRawI8Test {
         // The Unit arm's inventory: the program's "certify: ..." strings only (no method message, no helper, no other arm's).
         var strings = java.util.Set.of("certify: authorized_0", "certify: allowed", "withdraw: authorized_0", "Tip: settle(tx)",
                 "settle: valueOk", "#memo:spend0.1");
-        RawI8.Inventory inventory = RawI8.Inventory.of(description(handlers), ctx, null, strings);
+        // #253 r6 C216: the generated handler's conjuncts (its return), intersected with the program's strings.
+        var generated = RawI8.purposeConjuncts("public static boolean certify(PlutusData redeemer, ScriptContext ctx) {\n"
+                + "    boolean allowed = Steward.anything(params, cert);\n    return check(authorized_0, \"certify: authorized_0\") && check(allowed, \"certify: allowed\");\n}\n");
+        assertEquals(java.util.Map.of("certify", java.util.Set.of("certify: authorized_0", "certify: allowed")), generated);
+        assertEquals(generated, RawI8.purposeConjuncts("public static boolean certify(PlutusData redeemer, ScriptContext ctx) {\n    return authorized_0 && allowed;\n}\n"),
+                "the untraced build's return names the same conjuncts");
+        assertThrows(IllegalStateException.class, () -> RawI8.purposeConjuncts("public static boolean certify(PlutusData r, ScriptContext c) {\n    return a || b;\n}\n"));
+        // A handler returning its method's call alone (the unauthorized propose) has no conjunct; the others keep theirs.
+        assertEquals(java.util.Map.of("propose", java.util.Set.of(), "vote", java.util.Set.of("vote: any", "vote: all")),
+                RawI8.purposeConjuncts("public static boolean vote(PlutusData redeemer, ScriptContext ctx) {\n    return check(any, \"vote: any\") && check(all, \"vote: all\");\n}\n"
+                        + "public static boolean propose(PlutusData redeemer, ScriptContext ctx) {\n    return Staked.proposal(params, pi.procedure());\n}\n"));
+        assertThrows(IllegalStateException.class, () -> RawI8.purposeConjuncts("public static boolean propose(PlutusData r, ScriptContext c) {\n    return Staked.proposal(p) && x.y();\n}\n"));
+        var withMessage = new java.util.HashSet<>(strings);
+        withMessage.add("certify: ordinary message");   // Codex's case: a same-prefix string of the program, no conjunct
+        RawI8.Inventory inventory = RawI8.Inventory.of(description(handlers), ctx, null, withMessage, generated);
         assertEquals(java.util.Set.of("certify: authorized_0", "certify: allowed"), inventory.checks());
+        assertNull(AikenLeg.i8Exception(extra(ctx, "script info (purpose 3): field 1 with a field more"), ctx, arm, inventory, List.of(),
+                List.of("certify: ordinary message")), "a same-prefix message that is no generated conjunct");
+        assertEquals(java.util.Set.of(), RawI8.Inventory.of(description(handlers), ctx, null, withMessage).checks(), "no generated conjuncts: none");
         var edit = extra(ctx, "script info (purpose 3): field 1 with a field more");
         PlutusData edited = ctx;   // the leg classifies on the base (AikenLeg.raw: i8Exception(v, julcContext, ...))
         // Admitted: the exact class-4 position, Aiken untraced, every JuLC trace the purpose's conjunct.
@@ -674,13 +862,49 @@ class AikenLegRawI8Test {
         var own = new RawI8.Position("2", "D12 class 2: the own state's typed decode", "certify0", null, 0);
         assertNull(RawI8.exception(own, inventory, List.of(), List.of("certify: authorized_0")));
         // Two handlers of the purpose: no Unit arm, no inventory.
-        assertEquals(java.util.Set.of(), RawI8.Inventory.of(description(handlers + ", " + unitHandler("publish", 1)), ctx, null, strings).checks());
+        assertEquals(java.util.Set.of(), RawI8.Inventory.of(description(handlers + ", " + unitHandler("publish", 1)), ctx, null, strings, generated).checks());
         // The well-typed control: an edit that leaves the certificate well typed (a signatory's) is at no position; and
         // refusals alike are no difference.
         var control = RawContexts.variants(ctx).stream().filter(v -> v.list().equals("signatories")).findFirst().orElseThrow();
         assertNull(AikenLeg.refuseMoreClass(control, ctx, arm));
         assertNull(AikenLeg.i8Exception(control, ctx, arm, inventory, List.of(), List.of("certify: authorized_0")));
         assertNull(AikenLeg.i8Exception(edit, edited, arm, inventory, List.of("certify: authorized_0"), List.of("certify: authorized_0")));
+    }
+
+    @Test
+    void classFourCrossedCase_onADecodedRedeemerPurposeArm_usesTheGeneralInventory_ofExactConjuncts() {
+        // #253 r6 V645 (Fable): class 4's crossed case is not restricted to Unit arms (ADR-0026 D12 is general; ADR r35). A
+        // purpose arm whose redeemer decodes (a constructor) takes the general inventory, which for a purpose handler holds
+        // its generated conjuncts exactly (C216: never a same-prefix program string), as the Unit arm's does.
+        PlutusData cert = PlutusData.constr(0, CRED);
+        PlutusData ctx = withPurpose(context(), PlutusData.constr(3, PlutusData.integer(0), cert), PlutusData.constr(0, PlutusData.integer(1)), null);
+        String handlers = unitHandler("publish", 0);
+        RawArm arm = purposeArm(ctx, handlers);
+        assertEquals("certify0", arm.word(), "the decoded redeemer's constructor names the arm");
+        var generated = RawI8.purposeConjuncts("public static boolean certify(PlutusData redeemer, ScriptContext ctx) {\n"
+                + "    return check(authorized_0, \"certify: authorized_0\") && check(allowed, \"certify: allowed\");\n}\n");
+        var strings = java.util.Set.of("certify: authorized_0", "certify: allowed", "certify: ordinary message", "withdraw: authorized_0",
+                "settle: valueOk", "#memo:spend0.1");
+        RawI8.Inventory inventory = RawI8.Inventory.of(description(handlers), ctx, null, strings, generated);
+        assertFalse(inventory.unitPurpose(), "the general inventory");
+        assertEquals(java.util.Set.of("certify: authorized_0", "certify: allowed"), inventory.checks(), "the handler's conjuncts exactly");
+        var edit = extra(ctx, "script info (purpose 3): field 1 with a field more");
+        var c = AikenLeg.refuseMoreClass(edit, ctx, arm);
+        assertNotNull(c, "the certificate's field more is class 4's position on the decoded arm too");
+        assertEquals("4", c.klass());
+        assertNotNull(AikenLeg.i8Exception(edit, ctx, arm, inventory, List.of(), List.of("certify: authorized_0")));
+        assertNotNull(AikenLeg.i8Exception(edit, ctx, arm, inventory, List.of(), List.of("certify: allowed", "certify: authorized_0")));
+        // Exact strings: a same-prefix message, another purpose's conjunct, a helper's, a key: no exception.
+        assertNull(AikenLeg.i8Exception(edit, ctx, arm, inventory, List.of(), List.of("certify: ordinary message")));
+        assertNull(AikenLeg.i8Exception(edit, ctx, arm, inventory, List.of(), List.of("withdraw: authorized_0")));
+        assertNull(AikenLeg.i8Exception(edit, ctx, arm, inventory, List.of(), List.of("settle: valueOk")));
+        assertNull(AikenLeg.i8Exception(edit, ctx, arm, inventory, List.of(), List.of("certify: authorized_0", "#memo:spend0.1")));
+        // A conjunct with more after it (a second line or a trailing space) is not the conjunct (complete strings, C217).
+        assertNull(AikenLeg.i8Exception(edit, ctx, arm, inventory, List.of(), List.of("certify: authorized_0\nmore")));
+        assertNull(AikenLeg.i8Exception(edit, ctx, arm, inventory, List.of(), List.of("certify: authorized_0 ")));
+        // Aiken traced, or JuLC untraced: no exception.
+        assertNull(AikenLeg.i8Exception(edit, ctx, arm, inventory, List.of("certify: allowed"), List.of("certify: authorized_0")));
+        assertNull(AikenLeg.i8Exception(edit, ctx, arm, inventory, List.of(), List.of()));
     }
 
     static com.fasterxml.jackson.databind.JsonNode description(String purposes) {
@@ -721,6 +945,74 @@ class AikenLegRawI8Test {
         assertNull(AikenLeg.refuseMoreClass(extra(ctx, "voter 1 with a field more"), ctx, arm), "the voter itself: no position");
     }
 
+    @Test
+    void c214_eachOfTheVotersVotes_withAFieldMoreOrAnUnknownConstructor_aLaterDuplicateToo_onlyTheVotingVoter() {
+        // #253 r6 C214 (the coordinator's ruling; D12 class 4 at ADR-0026 line ~577): each vote of the voter the Voting
+        // purpose names (by value), with a field more or under an unknown constructor, and a later (duplicate-id) entry's
+        // vote (V111). Another voter's votes and a vote edit on a non-voting handler are no position.
+        PlutusData me = PlutusData.constr(1, PlutusData.bytes(OWN)), other = PlutusData.constr(1, PlutusData.bytes(OTHER_POLICY));
+        PlutusData a0 = PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(32, 0x44)), PlutusData.integer(0));
+        PlutusData a1 = PlutusData.constr(0, PlutusData.bytes(StateHarness.fill(32, 0x45)), PlutusData.integer(1));
+        PlutusData yes = PlutusData.constr(1), no = PlutusData.constr(0);
+        PlutusData mine = new PlutusData.MapData(List.of(new PlutusData.Pair(a0, yes), new PlutusData.Pair(a1, no)));
+        PlutusData votes = new PlutusData.MapData(List.of(new PlutusData.Pair(other, new PlutusData.MapData(List.of(new PlutusData.Pair(a0, yes)))),
+                new PlutusData.Pair(me, mine)));
+        PlutusData ctx = withPurpose(context(), PlutusData.constr(4, me), PlutusData.integer(5), votes);
+        RawArm arm = purposeArm(ctx, unitHandler("vote", 0));
+        assertEquals("vote0", arm.word());
+        for (int j = 0; j < 2; j++) {
+            for (String shape : List.of("voter 1's vote %d with a field more", "voter 1's vote %d under an unknown constructor 3",
+                    "voter 1's action id %d repeated after it, its vote with a field more",
+                    "voter 1's action id %d repeated after it, its vote under an unknown constructor 3")) {
+                String name = String.format(java.util.Locale.ROOT, shape, j);
+                var v = extra(ctx, name);
+                var c = AikenLeg.refuseMoreClass(v, ctx, arm);
+                assertNotNull(c, name);
+                assertEquals("4", c.klass(), name);
+                // The edit changes exactly the voter's inner map: that vote (or a later entry under its id), nothing else.
+                var edited = (PlutusData.ConstrData) v.edit().apply(ctx, k -> k);
+                var ev = (PlutusData.MapData) ((PlutusData.ConstrData) edited.fields().get(0)).fields().get(12);
+                assertEquals(((PlutusData.MapData) votes).entries().get(0), ev.entries().get(0), name + ": the other voter's entry unchanged");
+                assertTrue(org.julclang.state.testkit.RawTranslation.same(ev.entries().get(1).key(), me), name);
+                var inner = (PlutusData.MapData) ev.entries().get(1).value();
+                if (name.contains("repeated after it")) {
+                    // The duplicate follows the original, which keeps its well-typed vote (first-match readers see it first).
+                    assertEquals(3, inner.entries().size(), name);
+                    int first = -1, later = -1;
+                    for (int k = 0; k < inner.entries().size(); k++) {
+                        if (!org.julclang.state.testkit.RawTranslation.same(inner.entries().get(k).key(), j == 0 ? a0 : a1)) continue;
+                        if (first < 0) first = k; else later = k;
+                    }
+                    assertTrue(first >= 0 && later > first, name + ": a later entry under the same id");
+                    assertEquals(((PlutusData.MapData) mine).entries().get(j).value(), inner.entries().get(first).value(), name);
+                } else {
+                    assertEquals(2, inner.entries().size(), name);
+                    assertNotEquals(((PlutusData.MapData) mine).entries().get(j).value(), inner.entries().get(j).value(), name);
+                    assertEquals(((PlutusData.MapData) mine).entries().get(1 - j), inner.entries().get(1 - j), name + ": the other vote unchanged");
+                }
+            }
+        }
+        // Another voter's vote (each shape): not admitted (unclassified, the gate fails on a difference).
+        for (String name : List.of("voter 0's vote 0 with a field more", "voter 0's vote 0 under an unknown constructor 3",
+                "voter 0's action id 0 repeated after it, its vote with a field more", "voter 0's action id 0 repeated after it, its vote under an unknown constructor 3")) {
+            assertNull(AikenLeg.refuseMoreClass(extra(ctx, name), ctx, arm), "another voter's vote: " + name);
+        }
+        // A vote edit on a non-voting handler (a certify arm, a withdraw arm): not admitted.
+        RawArm certify = new RawArm("certify0", List.of(), List.of(), null, false, false, false, null, -1);
+        RawArm withdraw = new RawArm("withdraw0", List.of(), List.of(), null, false, false, false, null, -1);
+        for (RawArm off : List.of(certify, withdraw)) {
+            assertNull(AikenLeg.refuseMoreClass(extra(ctx, "voter 1's vote 0 with a field more"), ctx, off), off.word());
+            assertNull(AikenLeg.refuseMoreClass(extra(ctx, "voter 1's action id 0 repeated after it, its vote with a field more"), ctx, off), off.word());
+        }
+        // The nested coverage gate: every shape of every vote of the voting voter, paired; one missing is named.
+        var all = new java.util.HashSet<String>();
+        for (var v : org.julclang.state.testkit.RawContextsExtra.variants(ctx)) all.add(v.list() + ": " + v.name());
+        assertEquals(List.of(), AikenLeg.voteCoverage(ctx, arm, all));
+        all.remove("votes: voter 1's vote 1 under an unknown constructor 3");
+        assertEquals(List.of("votes: voter 1's vote 1 under an unknown constructor 3"), AikenLeg.voteCoverage(ctx, arm, all));
+        assertEquals(List.of(), AikenLeg.voteCoverage(ctx, certify, java.util.Set.of()), "off a vote arm: no requirement");
+    }
+
     /** A spend of an object (its Holding) or the instance ({@code name}, quantity {@code q}); the continuing output's datum {@code out}. */
     static PlutusData ownSpend(byte[] name, BigInteger q, PlutusData out) {
         var ref = new TxOutRef(new TxId(StateHarness.fill(32, 0x05)), BigInteger.ZERO);
@@ -741,19 +1033,23 @@ class AikenLegRawI8Test {
         byte[] object = new byte[29];
         object[0] = 0x4F;
         PlutusData next = PlutusData.constr(0, PlutusData.bytes(ID), PlutusData.integer(8));
-        RawArm arm = new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, -1);
+        RawArm arm = new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, -1).withSpent("own state", -1);
         // The spent input is input 1 (a wallet's input 0 holds an equal datum). The family leaves it (#253 r5: the spent datum
         // and the continuing output's only); an edit retagging it too (the retired every-equal family's) is no position.
         for (byte[] name : List.of(object, ID)) {
             PlutusData ctx = ownSpend(name, BigInteger.ONE, next);
             String kind = name.length == 32 ? "own state" : "Holding";
-            assertNotNull(AikenLeg.refuseMoreClass(extra(ctx, "inputs 1: resolved datum inner constructor 1"), ctx, arm), kind);
-            assertNull(AikenLeg.refuseMoreClass(everyEqual(1, 1), ctx, arm), kind + ": an equal datum elsewhere retagged too");
+            assertNotNull(AikenLeg.refuseMoreClass(extra(ctx, "inputs 1: resolved datum inner constructor 1"), ctx, arm.withSpent(kind, -1)), kind);
+            assertNull(AikenLeg.refuseMoreClass(everyEqual(1, 1), ctx, arm.withSpent(kind, -1)), kind + ": an equal datum elsewhere retagged too");
+            // #253 r7 C-kind: on an arm of the other kind, no position.
+            assertNull(AikenLeg.refuseMoreClass(extra(ctx, "inputs 1: resolved datum inner constructor 1"), ctx,
+                    arm.withSpent(name.length == 32 ? "Holding" : "own state", -1)), kind + " on an arm of the other kind");
         }
         // Without the equal datum elsewhere: the spent input's datum and the script info's datum only.
         for (byte[] name : List.of(object, ID)) {
             PlutusData ctx = withoutWalletDatum(ownSpend(name, BigInteger.ONE, next));
-            var c = AikenLeg.refuseMoreClass(extra(ctx, "inputs 1: resolved datum inner constructor 1"), ctx, arm);
+            var c = AikenLeg.refuseMoreClass(extra(ctx, "inputs 1: resolved datum inner constructor 1"), ctx,
+                    arm.withSpent(name.length == 32 ? "own state" : "Holding", -1));
             assertNotNull(c, name.length + " bytes");
             assertEquals("2", c.klass());
             assertTrue(c.description().contains(name.length == 32 ? "own state" : "Holding"), c.description());
@@ -811,26 +1107,35 @@ class AikenLegRawI8Test {
     @Test
     void rulingA_theInstanceBesideTheContractsFungibleTokens_isTheOwnState_noOtherReservedKind() {
         PlutusData next = PlutusData.constr(0, PlutusData.bytes(ID), PlutusData.integer(8));
-        RawArm arm = new RawArm("spend1", List.of(), List.of(), null, false, false, false, null, -1);
+        RawArm arm = new RawArm("spend1", List.of(), List.of(), null, false, false, false, null, -1).withSpent("own state", -1);
         String name = "inputs 1: resolved datum inner constructor 1";
         Value lovelace = Value.lovelace(BigInteger.valueOf(2_000_000));
         // Positive: the instance plus a fungible token (4 bytes, quantity 10), on a contract with a fungible kind.
         PlutusData gold = ownSpendHolding(lovelace.merge(own(ID, 1)).merge(own("GOLD".getBytes(), 10)), next);
-        var c = AikenLeg.refuseMoreClass(extra(gold, name), gold, arm, true);
+        var fungible = new org.julclang.state.testkit.LedgerShape.Mintable(false, false, false, true);
+        var keyedFungible = new org.julclang.state.testkit.LedgerShape.Mintable(false, false, true, true);
+        var c = AikenLeg.refuseMoreClass(extra(gold, name), gold, arm, fungible);
         assertNotNull(c);
         assertEquals("2", c.klass());
         assertTrue(c.description().contains("own state"), c.description());
         // The same without a fungible kind (no ByAction): no position.
-        assertNull(AikenLeg.refuseMoreClass(extra(gold, name), gold, arm, false), "no fungible kind");
+        assertNull(AikenLeg.refuseMoreClass(extra(gold, name), gold, arm, org.julclang.state.testkit.LedgerShape.Mintable.NONE), "no fungible kind");
         assertNull(AikenLeg.refuseMoreClass(extra(gold, name), gold, arm), "the default: no fungible kind");
-        // Negative: a second 32-byte token; an object (0x4F), intent (0x49) or keyed (0x4B) token beside the instance.
+        // Negative: a second 32-byte token; an object (0x4F) or intent (0x49) token beside the instance; a keyed (0x4B)
+        // token in a contract with a keyed type (#245 r8 C237: reserved there only).
         for (byte[] other : List.of(StateHarness.fill(32, 0x77), named(29, 0x4F), named(29, 0x49), named(29, 0x4B))) {
             PlutusData ctx = ownSpendHolding(lovelace.merge(own(ID, 1)).merge(own(other, 1)), next);
-            assertNull(AikenLeg.refuseMoreClass(extra(ctx, name), ctx, arm, true), other.length + " bytes, 0x" + Integer.toHexString(other[0] & 0xff));
+            assertNull(AikenLeg.refuseMoreClass(extra(ctx, name), ctx, arm, keyedFungible), other.length + " bytes, 0x" + Integer.toHexString(other[0] & 0xff));
+            if (other[0] != 0x4B) {
+                assertNull(AikenLeg.refuseMoreClass(extra(ctx, name), ctx, arm, fungible), other.length + " bytes, 0x" + Integer.toHexString(other[0] & 0xff));
+            }
         }
+        // #245 r8 C237: a 0x4B name beside the instance is a fungible kind's in a contract without a keyed type.
+        PlutusData k4b = ownSpendHolding(lovelace.merge(own(ID, 1)).merge(own(named(29, 0x4B), 1)), next);
+        assertEquals("2", AikenLeg.refuseMoreClass(extra(k4b, name), k4b, arm, fungible).klass(), "a fungible 0x4B name");
         // An object token beside a fungible token: the extension is the instance's only.
         PlutusData obj = ownSpendHolding(lovelace.merge(own(named(29, 0x4F), 1)).merge(own("GOLD".getBytes(), 10)), next);
-        assertNull(AikenLeg.refuseMoreClass(extra(obj, name), obj, arm, true), "an object beside a fungible token");
+        assertNull(AikenLeg.refuseMoreClass(extra(obj, name), obj, arm, fungible), "an object beside a fungible token");
     }
 
     @Test
@@ -839,14 +1144,14 @@ class AikenLegRawI8Test {
         Value v = Value.lovelace(BigInteger.valueOf(2_000_000)).merge(own(ID, 1));
         PlutusData carried = ownSpendHolding(v, spentDatum);   // the continuing output's datum is the spent one
         String name = "inputs 1: resolved datum inner constructor 1";
-        RawArm continuing = new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, 0);
+        RawArm continuing = new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, 0).withSpent("own state", -1);
         var c = AikenLeg.refuseMoreClass(extra(carried, name), carried, continuing);
         assertNotNull(c, "the continuing output (index 0) retagged alike");
         assertEquals("2", c.klass());
         assertTrue(c.description().contains("carried into the continuing output"), c.description());
         // The arm resolves no continuing output, or another index: no position.
-        assertNull(AikenLeg.refuseMoreClass(extra(carried, name), carried, new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, -1)));
-        assertNull(AikenLeg.refuseMoreClass(extra(carried, name), carried, new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, 1)));
+        assertNull(AikenLeg.refuseMoreClass(extra(carried, name), carried, new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, -1).withSpent("own state", -1)));
+        assertNull(AikenLeg.refuseMoreClass(extra(carried, name), carried, new RawArm("spend0", List.of(), List.of(), null, false, false, false, null, 1).withSpent("own state", -1)));
         // The equal datum inside the continuing output's datum (another path): the family leaves it (the spent datum only,
         // no carry); an edit retagging it there is no position.
         PlutusData nested = ownSpendHolding(v, PlutusData.constr(0, spentDatum));
@@ -876,5 +1181,71 @@ class AikenLegRawI8Test {
     static RawContexts.Variant everyEqual(int at, int tag) {
         return new RawContexts.Variant("inputs", "inputs " + at + ": resolved datum inner constructor " + tag,
                 (c, k) -> org.julclang.state.testkit.RawContextsExtra.everyEqualRetagged(c, at, tag));
+    }
+
+    // #253 r7 C-kind (the legs' half): the own state's class-2 position, through AikenLeg's refuse-more position and its
+    // ill-typed vectors' position, only where the spent input's token kind is the arm's own kind (RawKindCases).
+    static final java.nio.file.Path KIND_DIR = java.nio.file.Path.of("../julc-state-testkit/src/test/resources/raw-kind");
+
+    @Test
+    void cKind_theLegsOwnStatePosition_onlyWhereTheTokenKindIsTheArmsOwn() {
+        var d = org.julclang.state.testkit.RawKindCases.descriptions(KIND_DIR);
+        var refuseMore = org.julclang.state.testkit.RawKindCases.mismatches(d, (c, x) -> {
+            var arm = org.julclang.state.testkit.RawArm.of(x, null, c.context(), null);
+            var p = AikenLeg.refuseMoreClass(c.variant(), c.context(), arm, org.julclang.state.testkit.LedgerShape.Mintable.of(x));
+            return p == null ? null : p.description();
+        });
+        var illTyped = org.julclang.state.testkit.RawKindCases.mismatches(d, (c, x) -> {
+            var arm = org.julclang.state.testkit.RawArm.of(x, null, c.context(), null);
+            var p = AikenLeg.illTypedPosition("spent datum " + c.variant().name(), c.context(), c.variant().edit().apply(c.context(), k -> k),
+                    arm, org.julclang.state.testkit.LedgerShape.Mintable.of(x));
+            return p == null ? null : p.description();
+        });
+        assertTrue(refuseMore.isEmpty() && illTyped.isEmpty(), "refuse-more:\n" + String.join("\n", refuseMore) + "\nill-typed:\n" + String.join("\n", illTyped));
+    }
+
+    /** The descriptions RawKindCases is judged on are the JuLC build's (examples:dsl), not stale copies. */
+    @Test
+    void cKind_theCopiedDescriptions_areTheBuildsOwn() throws Exception {
+        var m = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (String c : java.util.List.of("Bank", "Counter2", "Coins", "Guild", "Keys", "Pool")) {
+            var built = java.nio.file.Path.of("../examples/dsl/build/classes/java/main/META-INF/joust/org.julclang.state.examples.dsl." + c + ".json");
+            assertEquals(m.readTree(built.toFile()), m.readTree(KIND_DIR.resolve(c + ".json").toFile()),
+                    c + ": julc-state-testkit/src/test/resources/raw-kind/" + c + ".json is stale; copy it from " + built);
+        }
+    }
+
+    // #253 r7 (C218's gate): an evaluated redeemer constructor no description arm names, refused by both validators, has no
+    // rule-8 base by construction and is listed apart; a described one, or one either validator accepts, stays a problem.
+    @Test
+    void c218_anUndescribedConstructorRefusedByBoth_isListed_notAProblem() {
+        PlutusData ctx = PlutusData.constr(0, PlutusData.constr(0), PlutusData.constr(1, PlutusData.integer(74)), PlutusData.constr(2));
+        var refused = new AikenLeg.StakedEvaluation("t", 0, "X", "WITHDRAW", null, ctx, false, List.of());
+        java.util.function.Function<AikenLeg.StakedEvaluation, org.julclang.core.Program> none = e -> { throw new AssertionError("no base, no evaluation"); };
+        var r = AikenLeg.rawVectors(List.of(refused), Map.of(), Set.of(), none, c -> Set.of("WITHDRAW #0"));
+        assertEquals(List.of(), r.problems());
+        assertEquals(List.of("X WITHDRAW #1"), r.undescribed());
+        // Described: a problem.
+        assertEquals(1, AikenLeg.rawVectors(List.of(refused), Map.of(), Set.of(), none, c -> Set.of("WITHDRAW #0", "WITHDRAW #1")).problems().size());
+        // No description known: a problem.
+        assertEquals(1, AikenLeg.rawVectors(List.of(refused), Map.of(), Set.of(), none, c -> null).problems().size());
+        assertEquals(1, AikenLeg.rawVectors(List.of(refused), Map.of(), Set.of(), none).problems().size());
+        // Accepted by Aiken, or by the JuLC run: a problem.
+        var accepted = new AikenLeg.StakedEvaluation("t", 0, "X", "WITHDRAW", null, ctx, true, List.of());
+        assertEquals(1, AikenLeg.rawVectors(List.of(accepted), Map.of(), Set.of(), none, c -> Set.of("WITHDRAW #0")).problems().size());
+        assertEquals(1, AikenLeg.rawVectors(List.of(refused), Map.of(), Set.of(refused.at()), none, c -> Set.of("WITHDRAW #0")).problems().size());
+    }
+
+    // #253 r7: the native pass's JuLC records, missing or empty, fail (never skip).
+    @Test
+    void theNativePass_failsWithoutTheJulcRunsRecords() throws Exception {
+        var dir = java.nio.file.Files.createTempDirectory("julc-records");
+        var f = dir.resolve("julc.jsonl");
+        assertTrue(assertThrows(IllegalStateException.class, () -> AikenLeg.julcRecords(f)).getMessage().contains("missing"));
+        assertThrows(IllegalStateException.class, () -> AikenLeg.julcRecords(null));
+        java.nio.file.Files.writeString(f, "\n  \n");
+        assertTrue(assertThrows(IllegalStateException.class, () -> AikenLeg.julcRecords(f)).getMessage().contains("no record"));
+        java.nio.file.Files.writeString(f, "{\"test\": \"t\"}\n\n");
+        assertEquals(1, AikenLeg.julcRecords(f).size());
     }
 }

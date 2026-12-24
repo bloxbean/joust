@@ -66,20 +66,49 @@ def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None, ca
 
 
 class ParityTest(unittest.TestCase):
-    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS + SITES, rule9=PROBE + RULE9 + PROBE, m2=False):
+    # #245 r7 C232: the mutation test's own case, which must have run and passed in a run with mutants.
+    MUTATION_CASES = {'everyAikenCheckIsKilledBySomeScenario()': 'ran', 'literalFalseProof_holdsOnCoinsAndDex_andOnNothingElse()': 'ran'}
+
+    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS + SITES, rule9=PROBE + RULE9 + PROBE, m2=False, m1=False):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'examples/dsl-aiken/build/test-results/test'
             d.mkdir(parents=True)
             for name in check.NEED:
-                kw = (overrides or {}).get(name, {})
+                kw = (overrides or {}).get(name, {} if name != 'AikenMutationTest' else {'cases': self.MUTATION_CASES})
                 if kw is None:
                     continue
                 text = out if name == 'AikenParityTest' else rule9 if name == 'AikenReaderAllowListTest' else ''
-                suite(d, name, out=text, **kw)
+                suite(d, 'state.examples.dsl.' + name if name == 'AikenMutationTest' else name, out=text, **kw)
             pins = Path(root) / check.PINNED_M3
             pins.parent.mkdir(parents=True)
             pins.write_text('# pins\n' + ''.join(f'{i}\t{r}\n' for i, r in PINS))
-            return check.check_parity(root, traced=traced, mutants=mutants, m2=m2)[0]
+            return check.check_parity(root, traced=traced, mutants=mutants, m2=m2, m1=m1)[0]
+
+    def test_theM1OnlyRun_needsTheMutationTest_scopeM1_andOnlyTheM2OnlySkips(self):
+        # #245 r7 C232 (Codex): the M1-only step's gate: everyAikenCheckIsKilledBySomeScenario ran and passed, the run
+        # printed one 'scope: M1' line, and only the two M2-only checks skipped.
+        m1 = '[aiken mutants] scope: M1, 23 contracts (0 on the toolchain\'s four-way tests), 9 support modules\n'
+        m2only = dict(self.MUTATION_CASES, **{'typedOnlyAddressHelpers_takeOnlyDecodedInputs()': 'skipped',
+                                              'adapterReachability_crossesSupportModules()': 'skipped'})
+        ok = {'AikenMutationTest': {'cases': m2only}}
+        self.assertEqual([], self.run_with(ok, out=LEGS + MUTANTS + SITES + m1, m1=True))
+        # Without --m1 those skips fail (the M2 runs skip nothing).
+        self.assertTrue(any('skipped' in p for p in self.run_with(ok, out=LEGS + MUTANTS + SITES + m1)))
+        # The scope: missing, M1+M2, or two lines.
+        self.assertTrue(any('scope lines' in p for p in self.run_with(ok, m1=True)))
+        both = '[aiken mutants] scope: M1+M2, 39 contracts, 16 support modules\n'
+        self.assertTrue(any('scope lines' in p for p in self.run_with(ok, out=LEGS + MUTANTS + SITES + both, m1=True)))
+        self.assertTrue(any('scope lines' in p for p in self.run_with(ok, out=LEGS + MUTANTS + SITES + m1 + m1, m1=True)))
+        # The mutation test skipped by its assumption, failed, or missing.
+        for state in ('skipped', 'failed'):
+            cases = dict(m2only, **{'everyAikenCheckIsKilledBySomeScenario()': state})
+            self.assertTrue(any('everyAikenCheckIsKilledBySomeScenario() did not run and pass' in p
+                                for p in self.run_with({'AikenMutationTest': {'cases': cases}}, out=LEGS + MUTANTS + SITES + m1, m1=True)), state)
+        gone = {k: v for k, v in m2only.items() if not k.startswith('every')}
+        self.assertTrue(any('not reported' in p for p in self.run_with({'AikenMutationTest': {'cases': gone}}, out=LEGS + MUTANTS + SITES + m1, m1=True)))
+        # Another test's skip is still a problem in the M1 run.
+        other = dict(m2only, **{'somethingElse()': 'skipped'})
+        self.assertTrue(any('somethingElse' in p for p in self.run_with({'AikenMutationTest': {'cases': other}}, out=LEGS + MUTANTS + SITES + m1, m1=True)))
 
     def test_aCompleteRun_passes(self):
         self.assertEqual([], self.run_with())
@@ -123,12 +152,16 @@ class ParityTest(unittest.TestCase):
         # an unexplained survivor, fails; so does a bad one before a good one.
         good = MUTANTS.splitlines()[0]
         for extra in ('[aiken mutants] 300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile\n',
+                      '[aiken mutants] 300 mutants,\n', '[aiken mutants] 300 mutants\n',   # #253 r6 C220
                       '[aiken mutants] 300 mutants, 260 killed, 40 survived (39 equivalent, 0 deferred to aikenLegM3NativeTest as pinned M3-only,'
                       ' 1 unexplained), 0 did not compile, 0 broken runs\n'):
             for out in (LEGS + MUTANTS + extra + SITES, LEGS + extra + MUTANTS + SITES):
                 problems = self.run_with(out=out)
                 self.assertTrue(any('summar' in p for p in problems), (extra, problems))
         self.assertIn(good, MUTANTS)
+        # The inventory line ('N mutants: ...') that precedes the summary in every mutation run is no summary.
+        inventory = '[aiken mutants] 332 mutants: 165 validator checks, 93 support-library checks, 53 transition requires\n'
+        self.assertEqual([], self.run_with(out=LEGS + inventory + MUTANTS + SITES))
 
     def test_deferredSurvivors_areReconciledWithThePins(self):
         # #253 r5 C198: 120 deferred against four pins, a count without its survivor lines, a line naming no pin, a pin
@@ -383,6 +416,44 @@ class LegTest(unittest.TestCase):
         self.assertTrue(any('AikenToolchainParityTest' in p for p in self.leg(parity={'failures': 1})))
 
 
+class M3NativeTest(unittest.TestCase):
+    # #253 r7 (C218, the coordinator's (a)): the native pass ran and passed, paired evaluations with no mismatch, and the
+    # undescribed constructors are exactly the reviewed set.
+    OUT = ('[aiken native m3] total: 18487 evaluations paired (6104 accepted, 12383 refused; 12078 malformed values); refusals with'
+           ' equal whole trace lists 12378 of 12383 (D12 refuse-more 5, I8 exceptions 0); mismatches 0\n'
+           '[aiken native m3] C218: rule-8 vectors on 30 stakeSelf arms {StakedVault WITHDRAW #0=900}, 1 undescribed constructors\n'
+           '[aiken native m3] C218 UNDESCRIBED CONSTRUCTOR\tStakedVault WITHDRAW #1\n')
+
+    def native(self, out=OUT, present=True, **kw):
+        with tempfile.TemporaryDirectory() as d:
+            if present:
+                suite(Path(d), 'state.toolchain.AikenLegM3NativeTest', out=out, **kw)
+            return check.check_m3_native(d)[0]
+
+    def test_aCleanRun_passes(self):
+        self.assertEqual([], self.native())
+
+    def test_aMissingFailedOrSkippedRun_fails(self):
+        self.assertTrue(any('did not run' in p for p in self.native(present=False)))
+        self.assertTrue(self.native(failures=1))
+        self.assertTrue(self.native(skipped=1))
+        self.assertTrue(self.native(tests=0))
+
+    def test_theUndescribedConstructors_areExactlyTheReviewedSet(self):
+        line = '[aiken native m3] C218 UNDESCRIBED CONSTRUCTOR\tStakedVault WITHDRAW #1\n'
+        extra = '[aiken native m3] C218 UNDESCRIBED CONSTRUCTOR\tStakedVault WITHDRAW #2\n'
+        self.assertTrue(self.native(out=self.OUT.replace(line, '')), 'one missing')
+        self.assertTrue(self.native(out=self.OUT.replace('1 undescribed', '2 undescribed') + extra), 'a new one')
+        self.assertTrue(self.native(out=self.OUT + line), 'listed twice')
+        self.assertTrue(self.native(out=self.OUT.replace('1 undescribed', '2 undescribed')), 'the count disagrees')
+        self.assertTrue(self.native(out=self.OUT.replace('[aiken native m3] C218: rule-8', 'C218: rule-8')), 'no summary line')
+
+    def test_theTotal_needsPairedEvaluationsAndNoMismatch(self):
+        self.assertTrue(self.native(out=self.OUT.replace('mismatches 0', 'mismatches 1')))
+        self.assertTrue(self.native(out=self.OUT.replace('total: 18487', 'total: 0')))
+        self.assertTrue(self.native(out=self.OUT.split('\n', 1)[1]))
+
+
 class FiveWayTest(unittest.TestCase):
     LINE = ('[five-way aiken] required=true off=false; 10 programs with the Aiken leg, 7 refused by the gate, 0 refused by the'
             ' backend; 360 contexts on both validators (123 accepted, 237 refused by the Aiken validator); ill-typed vectors 2856,'
@@ -396,6 +467,7 @@ class FiveWayTest(unittest.TestCase):
                   'savedReplays_neverCountAsGeneratedSeedCoverage()': 'ran',
                   'overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()': 'ran',
                   'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()': 'ran',
+                  'illTypedVectors_judgedByTheSharedDecisions_intoTheFiveWayGate()': 'ran',
                   '[1] plan=control-seed-11.plan': 'ran'}
 
     def five(self, line=LINE, corpus=CORPUS, drop=(), untr=UNTR, regression=REGRESSION, **kw):
@@ -477,7 +549,9 @@ class FiveWayTest(unittest.TestCase):
         c171 = dict(self.REGRESSION, **{'savedReplays_neverCountAsGeneratedSeedCoverage()': 'skipped'})
         self.assertTrue(any('savedReplays_neverCountAsGeneratedSeedCoverage() did not run' in p for p in self.five(regression=c171)))
         # #242 r13: the C200 and C202 regressions must have run too (skipped or missing fails).
-        for must in ('overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()', 'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()'):
+        # #245 r7 C230: and the ill-typed vectors' judging regression.
+        for must in ('overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()', 'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()',
+                     'illTypedVectors_judgedByTheSharedDecisions_intoTheFiveWayGate()'):
             self.assertTrue(any(must + ' did not run' in p for p in self.five(regression=dict(self.REGRESSION, **{must: 'skipped'}))), must)
             gone = {k: v for k, v in self.REGRESSION.items() if k != must}
             self.assertTrue(any(must + ' did not run' in p for p in self.five(regression=gone)), must)

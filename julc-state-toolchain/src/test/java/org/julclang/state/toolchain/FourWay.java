@@ -1280,6 +1280,32 @@ final class FourWay {
     }
 
     /**
+     * #253 r6 C219 (V616's all-constructor inventory, on M1/M2): BurnInstance (onlyBurns) on a contract with no destroy. The
+     * MINT script accepts a context burning the instance token (-1) while the state input's spend (any redeemer: no arm
+     * continues nothing) is refused; rule 8 edits each script evaluation both validators accept, so the MINT arm is edited.
+     * Burning two under BurnInstance is refused by the MINT script.
+     */
+    void burnTheInstance(Rec state, byte[] signer) throws Exception {
+        Object s = java(state);
+        var live = harness.live(s, BigInteger.valueOf(3_000_000));
+        var tx = new org.julclang.state.testkit.TxModel(org.julclang.state.testkit.TxModel.Kind.DESTROY);
+        tx.token = harness.instanceId();
+        tx.inputs.add(new TxInInfo(live.ref(), harness.stateOut(s, live.lovelace())));
+        tx.spendRedeemers.put(live.ref(), org.julclang.core.PlutusData.constr(0));
+        var policy = new org.julclang.ledger.PolicyId(harness.policy());
+        tx.mint = Value.singleton(policy, new org.julclang.ledger.TokenName(harness.instanceId()), BigInteger.ONE.negate());
+        tx.mintRedeemer = StateHarness.data(construct("BurnInstance", List.of()));
+        tx.outputs.add(new TxOut(StateHarness.pkhAddress(signer), Value.lovelace(live.lovelace()), new OutputDatum.NoOutputDatum(), Optional.empty()));
+        tx.signers.add(signer);
+        var v = eval(tx);
+        org.junit.jupiter.api.Assertions.assertTrue(v.results().get("MINT").isSuccess(), name + ": the burn alone: " + v);
+        org.junit.jupiter.api.Assertions.assertFalse(v.spend(live.ref()).isSuccess(), name + ": the spend: " + v);
+        var two = tx.copy();
+        two.mint = Value.singleton(policy, new org.julclang.ledger.TokenName(harness.instanceId()), BigInteger.TWO.negate());
+        org.junit.jupiter.api.Assertions.assertFalse(eval(two).results().get("MINT").isSuccess(), name + ": burning two");
+    }
+
+    /**
      * #245 r4 C115, C116: {@code run} (an evaluation of {@code tx}, whose evaluated purpose's redeemer, when the harness
      * takes it apart from the transaction, is {@code current}) with this FourWay's encodings bound to {@code tx}'s slots
      * ({@link AikenLeg.OwnScope#place}) as the active references, restored after it.
@@ -3559,12 +3585,16 @@ final class FourWay {
                 throw new IllegalStateException(e);
             }
             if (hostile != null) {
-                var v = eval(hostile);
+                var h0 = hostile;
+                var v = org.julclang.state.testkit.LedgerShape.underAttack(what.startsWith("a state UTxO") ? "otherKind" : "burnRedeemerCreate", () -> eval(h0));
                 assertFalse(v.accepted(), name + "." + method + ": " + what + " accepted\n" + v);
                 attacksRejected++;
             }
             for (var e : ledgerImpossible(tx).entrySet()) {
-                var v = eval(e.getValue());
+                // #245 r8: an off-ledger base such a vector yields (the instance token renamed to 30 bytes, accepted by both
+                // policies' burn arms while the spend refuses) is attributed to it in its pin row (LedgerShape.offLedger).
+                var t0 = e.getValue();
+                var v = org.julclang.state.testkit.LedgerShape.underAttack("ledgerImpossible (" + e.getKey() + ")", () -> eval(t0));
                 assertFalse(v.accepted(), name + "." + method + ": " + e.getKey() + " accepted\n" + v);
                 attacksRejected++;
             }

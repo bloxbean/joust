@@ -270,7 +270,21 @@ class AikenLegM4FourWayTest {
         System.out.println("[aiken leg m4] " + AikenLeg.legSummary("m4"));
         var unpaired = AikenLeg.unpairedProblems(AikenLeg.unpairedLeg("m4"));
         unpaired.forEach(x -> System.out.println("[aiken leg m4]   UNPAIRED PROBLEM: " + x));
+        // #262 r4 (after #253 r7's merge): the M3 leg's pins over M4 as well. The learned renamings (aiken-learned.tsv); the
+        // off-ledger bases (LedgerShape.unmintable), compared on verdicts only, pinned per leg and build (aiken-offledger.tsv);
+        // every name an off-ledger base excludes proved unmintable on both builds (MintProof), the proofs pinned.
+        AikenLeg.learnedPinLines(AikenLeg.unpairedLeg("m4")).forEach(x -> System.out.println("[aiken leg m4]   RAW LEARNED PIN\t" + x));
+        AikenLeg.offLedgerRows("m4").forEach(r -> System.out.println("[aiken leg m4]   OFF-LEDGER PIN\t" + r));
+        new TreeSet<>(AikenLeg.OFF_LEDGER_REFUSED).forEach(r -> System.out.println("[aiken leg m4]   OFF-LEDGER REFUSED " + r));
+        // #262 r4: the write-of-nothing family per arm after its guard (AikenMapClaimEdits: only a write that changes its entry).
+        AikenLeg.mapWriteLines().forEach(x -> System.out.println("[aiken leg m4]   MAP WRITE " + x));
+        var pins = new ArrayList<String>(AikenLeg.learnedProblems(AikenLeg.unpairedLeg("m4")));
+        pins.addAll(AikenLeg.mapWriteProblems());
+        pins.addAll(AikenLeg.offLedgerProblems("m4"));
+        pins.addAll(AikenLeg.mintProofs("m4", x -> System.out.println("[aiken leg m4]   " + x)));
+        pins.forEach(x -> System.out.println("[aiken leg m4]   RULE 8 GATE: " + x));
         assertEquals(List.of(), unpaired, "rule 8 over M4: the unpaired set (aiken-unpaired.tsv, leg " + AikenLeg.unpairedLeg("m4") + ")");
+        assertEquals(List.of(), pins, "rule 8 over M4: the learned renamings, the off-ledger bases and their mint proofs (as pinned)");
         assertEquals(List.of(), List.copyOf(AikenLeg.RAW_UNTRANSLATED), "rule 8 over M4: no edit left untranslated");
         int edits = perContract.values().stream().mapToInt(t -> t[0]).sum(), claims = perContract.values().stream().mapToInt(t -> t[1]).sum();
         System.out.println("[aiken leg m4] rule 8: " + edits + " edited contexts over " + AikenLeg.RAW_DONE.size() + " arms, " + claims

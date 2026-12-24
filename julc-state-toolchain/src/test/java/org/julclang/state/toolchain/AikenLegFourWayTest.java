@@ -182,7 +182,8 @@ class AikenLegFourWayTest {
         });
         int total = perList.values().stream().mapToInt(t -> t[0]).sum();
         int aikenOnly = perList.values().stream().mapToInt(t -> t[2]).sum();
-        long arms = AikenLeg.RAW_DONE.size();
+        var allArms = new java.util.TreeSet<>(AikenLeg.RAW_DONE);
+        long arms = allArms.size();
         System.out.println("[aiken leg] raw: " + total + " edited contexts over " + arms + " arms of " + perContract.size() + " contracts; "
                 + aikenOnly + " accepted by the Aiken validator alone; " + AikenLeg.RAW_REFUSE_MORE.size() + " refused by it alone in a D12"
                 + " refuse-more class; " + AikenLeg.RAW_PROBLEMS.size() + " problems");
@@ -213,6 +214,12 @@ class AikenLegFourWayTest {
         System.out.println("[aiken leg] raw I8 (#245 C86): " + AikenLeg.RAW_SAME_REFUSAL.get() + " edits both refuse naming the same check, "
                 + AikenLeg.RAW_I8_EXCEPTIONS.size() + " a D12 I8 exception");
         AikenLeg.RAW_I8_EXCEPTIONS.stream().sorted().forEach(x -> System.out.println("[aiken leg]   raw I8 exception: " + x));
+        // #245 r7: the off-ledger bases (LedgerShape.unmintable: compared on verdicts only), each pinned exactly per build.
+        AikenLeg.offLedgerRows("m1m2").forEach(r -> System.out.println("[aiken leg]   OFF-LEDGER PIN\t" + r));
+        new java.util.TreeSet<>(AikenLeg.OFF_LEDGER_REFUSED).forEach(r -> System.out.println("[aiken leg]   OFF-LEDGER REFUSED " + r));
+        AikenLeg.offLedgerProblems("m1m2").forEach(AikenLeg::rawProblem);
+        // #245 r7: every name an off-ledger base excludes, proved unmintable on every MINT arm of its contract, both builds.
+        AikenLeg.mintProofs("m1m2", x -> System.out.println("[aiken leg]   " + x)).forEach(AikenLeg::rawProblem);
         AikenLeg.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken leg]   RAW PROBLEM: " + x));
         for (String l : RAW_REQUIRED) {
             int[] t = perList.get(l);
@@ -223,7 +230,7 @@ class AikenLegFourWayTest {
         // required list edited under every arm kind.
         for (String c : COVERED) {
             try {
-                AikenLeg.RAW_COVERAGE.inventory(c, java.nio.file.Files.readString(AikenLeg.descriptionFile(c)));
+                AikenLeg.RAW_COVERAGE.inventoryAll(c, java.nio.file.Files.readString(AikenLeg.descriptionFile(c)));
             } catch (java.io.IOException e) {
                 throw new java.io.UncheckedIOException(e);
             }
@@ -246,7 +253,6 @@ class AikenLegFourWayTest {
         assertEquals(List.of(), coverage, "ADR-0026 D10 rule 8 (coverage per arm and arm kind)");
         assertEquals(AikenLeg.RAW_COVERAGE.expectedArms(), (int) arms, "rule 8: the edited arms are the inventory's");
         AikenLeg.RAW_UNTRANSLATED.forEach(x -> System.out.println("[aiken leg]   RAW UNTRANSLATED: " + x));
-        new java.util.TreeSet<>(AikenLeg.LEARNED).forEach(x -> System.out.println("[aiken leg]   RAW LEARNED RENAMING: " + x));
         // #253 r5: the order-dependent edits, on their own line, never rule-8 pairs (one way, pinned per contract and family).
         System.out.println("[aiken leg] " + AikenLeg.unpairedSummary());
         AikenLeg.unpairedPinLines(AikenLeg.unpairedLeg("m1m2")).forEach(x -> System.out.println("[aiken leg]   UNPAIRED PIN\t" + x));
@@ -254,7 +260,9 @@ class AikenLegFourWayTest {
         System.out.println("[aiken leg] " + AikenLeg.basesSummary(a -> true));
         System.out.println("[aiken leg] " + AikenLeg.legSummary("m1m2"));
         AikenLeg.VALUE_FAMILIES.forEach((k, n) -> System.out.println("[aiken leg]   VALUE FAMILY " + k.replace("\t", " | ") + ": " + n[0] + " paired, " + n[1] + " order-dependent"));
-        var unpaired = AikenLeg.unpairedProblems(AikenLeg.unpairedLeg("m1m2"));
+        AikenLeg.learnedPinLines(AikenLeg.unpairedLeg("m1m2")).forEach(x -> System.out.println("[aiken leg]   RAW LEARNED PIN\t" + x));
+        var unpaired = new ArrayList<>(AikenLeg.unpairedProblems(AikenLeg.unpairedLeg("m1m2")));
+        unpaired.addAll(AikenLeg.learnedProblems(AikenLeg.unpairedLeg("m1m2")));
         unpaired.forEach(x -> System.out.println("[aiken leg]   UNPAIRED PROBLEM: " + x));
         assertEquals(List.of(), unpaired, "#253 r5: the order-dependent edits (one way, pinned)");
         assertEquals(List.of(), List.copyOf(AikenLeg.RAW_UNTRANSLATED), "#245 r4, #253 r5: a raw edit left untranslated (a leaked hash, or edited contexts that are no translation of each other)");

@@ -17,7 +17,12 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class RawDeepDataTest {
     static PlutusData deepContext() {
-        PlutusData deep = PlutusData.integer(7);
+        return deepContext(PlutusData.integer(7));
+    }
+
+    /** The context with an output whose inline datum is {@code leaf} beneath 100,000 list levels. */
+    static PlutusData deepContext(PlutusData leaf) {
+        PlutusData deep = leaf;
         for (int i = 0; i < 100_000; i++) deep = new ListData(List.of(deep));
         var sc = (ConstrData) RawTranslationTest.burnPlusOtherMint();
         var info = (ConstrData) sc.fields().get(0);
@@ -50,5 +55,28 @@ class RawDeepDataTest {
             if (verdict.kind() == RawTranslation.Kind.PAIRED) paired++;
         }
         assertTrue(paired > 0, "no family paired on the deep context");
+    }
+
+    @Test
+    void theRepeatedKeyFamily_onAMapBeneath100000Levels_underAConstructorTagBeyondAnInt_isStackSafe() {
+        // #253 r6 C221 (Codex's cases): a map 100,000 list levels down (the repeated-key edits locate and rebuild it), its
+        // datum under constructor 2^33 (the full tag kept).
+        PlutusData map = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(1)),
+                new PlutusData.Pair(PlutusData.bytes(new byte[]{2}), PlutusData.integer(2))));
+        PlutusData j = deepContext(new ConstrData(java.math.BigInteger.TWO.pow(33), List.of(map)));
+        PlutusData a = RawTranslation.translated(j, RawTranslationTest.JULC, RawTranslationTest.AIKEN);
+        var r = RawTranslation.learn(j, a, RawTranslationTest.JULC, RawTranslationTest.AIKEN);
+        String base = RawTranslation.checkBase(j, a, r);
+        assertNull(base);
+        var variants = new ArrayList<>(RawContexts.variants(j));
+        variants.addAll(RawContextsExtra.variants(j));
+        var rename = RawContexts.renaming(RawTranslationTest.JULC, RawTranslationTest.AIKEN);
+        int deepMap = 0;
+        for (var v : variants) {
+            PlutusData jc = v.edit().apply(j, k -> k), ac = v.edit().apply(a, rename);
+            assertNotNull(RawTranslation.classify(j, base, jc, ac, r, RawTranslationTest.JULC, v.edit()).kind(), v.name());
+            if (RawTranslation.changes(j, jc, r, true).paths().stream().anyMatch(x -> x.length() > 300_000)) deepMap++;
+        }
+        assertTrue(deepMap > 0, "no edit of the deep map");
     }
 }

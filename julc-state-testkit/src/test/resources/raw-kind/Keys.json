@@ -1,0 +1,1528 @@
+{
+  "preamble": {
+    "title": "org.julclang.state.examples.dsl.Keys",
+    "description": "JOUST contract Keys (ADR-0013 D3)",
+    "version": "0.0.0",
+    "plutusVersion": "v3",
+    "compiler": {
+      "name": "joust"
+    }
+  },
+  "validators": [
+    {
+      "title": "KeysValidator.mint",
+      "redeemer": {
+        "title": "redeemer",
+        "schema": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Lifecycle"
+        }
+      }
+    },
+    {
+      "title": "KeysValidator.spend",
+      "datum": {
+        "title": "datum",
+        "schema": {
+          "title": "Datum",
+          "description": "The state (instance tokens), an owned object's Holding (0x4f tokens), or a keyed list's head, node or retired node (0x4b tokens)",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.Keys.State"
+            },
+            {
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Holding_Badge"
+            },
+            {
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Head_Seat"
+            },
+            {
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Keyed_Seat"
+            },
+            {
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Retired_Seat"
+            },
+            {
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Head_Pass"
+            },
+            {
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Keyed_Pass"
+            },
+            {
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Retired_Pass"
+            }
+          ]
+        }
+      },
+      "redeemer": {
+        "title": "redeemer",
+        "schema": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Calls"
+        }
+      }
+    }
+  ],
+  "x-joust": {
+    "version": 2,
+    "contract": "Keys",
+    "package": "org.julclang.state.examples.dsl",
+    "validator": "KeysValidator",
+    "client": "KeysClient",
+    "state": {
+      "$ref": "#/definitions/org.julclang.state.examples.dsl.Keys.State"
+    },
+    "stakeSelf": false,
+    "minAda": 10400000,
+    "maxDatumBytes": 2048,
+    "maxValidityMs": "600000",
+    "assetAware": false,
+    "owned": [
+      {
+        "type": "org.julclang.state.examples.dsl.Keys.Badge",
+        "simple": "Badge",
+        "lookup": "badge",
+        "holding": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Holding_Badge"
+        },
+        "tag": 0,
+        "multi": true
+      }
+    ],
+    "keyed": [
+      {
+        "type": "org.julclang.state.examples.dsl.Keys.Seat",
+        "simple": "Seat",
+        "lookup": "seat",
+        "key": "code",
+        "keyIndex": 1,
+        "maxKeyBytes": 32,
+        "signedKey": false,
+        "linkCooldownMs": 0,
+        "linkWindowMs": 30000,
+        "typeId": "0453656174",
+        "head": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Head_Seat"
+        },
+        "headTag": 1,
+        "node": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Keyed_Seat"
+        },
+        "nodeTag": 2,
+        "retired": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Retired_Seat"
+        },
+        "retiredTag": 3,
+        "link": {
+          "purpose": "spend",
+          "constructor": "Link",
+          "index": 7
+        },
+        "remove": {
+          "purpose": "mint",
+          "constructor": "Remove_Seat",
+          "index": 6
+        },
+        "inserts": [
+          "take",
+          "mine"
+        ],
+        "actions": [
+          "write"
+        ],
+        "removes": [
+          "free"
+        ],
+        "retires": [
+          "leave"
+        ]
+      },
+      {
+        "type": "org.julclang.state.examples.dsl.Keys.Pass",
+        "simple": "Pass",
+        "lookup": "pass",
+        "key": "holder",
+        "keyIndex": 0,
+        "maxKeyBytes": 64,
+        "signedKey": true,
+        "linkCooldownMs": 60500,
+        "linkWindowMs": 600000,
+        "typeId": "0450617373",
+        "head": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Head_Pass"
+        },
+        "headTag": 4,
+        "node": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Keyed_Pass"
+        },
+        "nodeTag": 5,
+        "retired": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.KeysValidator.Retired_Pass"
+        },
+        "retiredTag": 6,
+        "link": {
+          "purpose": "spend",
+          "constructor": "Link",
+          "index": 7
+        },
+        "remove": null,
+        "inserts": [
+          "issue"
+        ],
+        "actions": [
+          "use"
+        ],
+        "removes": [],
+        "retires": [
+          "end"
+        ]
+      }
+    ],
+    "creations": [
+      {
+        "name": "init",
+        "kind": "init",
+        "redeemer": {
+          "purpose": "mint",
+          "constructor": "CreateInstance",
+          "index": 0
+        },
+        "args": [],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "needsService": false,
+        "recipe": {
+          "transition": "init",
+          "redeemerFields": [
+            "seed",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Keys.State",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": true
+        }
+      },
+      {
+        "name": "award",
+        "kind": "ownedInit",
+        "redeemer": {
+          "purpose": "mint",
+          "constructor": "Award",
+          "index": 2
+        },
+        "args": [],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Keys.Badge",
+        "needsService": false,
+        "recipe": {
+          "transition": "award",
+          "redeemerFields": [
+            "seed",
+            "instance",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Keys.Badge",
+          "shared": true,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": true
+        }
+      },
+      {
+        "name": "take",
+        "kind": "keyedInit",
+        "redeemer": {
+          "purpose": "mint",
+          "constructor": "Insert_take",
+          "index": 3
+        },
+        "args": [
+          {
+            "name": "code",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          },
+          {
+            "name": "holder",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          },
+          {
+            "name": "guard",
+            "type": "Credential",
+            "schema": {
+              "$ref": "#/definitions/org.julclang.ledger.Credential"
+            }
+          }
+        ],
+        "ctx": false,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Keys.Seat",
+        "keyed": "Seat",
+        "needsService": false,
+        "recipe": {
+          "transition": "take",
+          "redeemerFields": [
+            "instance",
+            "anchor",
+            "code",
+            "holder",
+            "guard"
+          ],
+          "target": "org.julclang.state.examples.dsl.Keys.Seat",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "code",
+            "holder",
+            "guard"
+          ],
+          "stepEvents": true
+        }
+      },
+      {
+        "name": "mine",
+        "kind": "keyedInit",
+        "redeemer": {
+          "purpose": "mint",
+          "constructor": "Insert_mine",
+          "index": 4
+        },
+        "args": [
+          {
+            "name": "code",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          },
+          {
+            "name": "guard",
+            "type": "Credential",
+            "schema": {
+              "$ref": "#/definitions/org.julclang.ledger.Credential"
+            }
+          }
+        ],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Keys.Seat",
+        "keyed": "Seat",
+        "needsService": false,
+        "recipe": {
+          "transition": "mine",
+          "redeemerFields": [
+            "instance",
+            "anchor",
+            "code",
+            "guard",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Keys.Seat",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "code",
+            "guard"
+          ],
+          "stepEvents": true
+        }
+      },
+      {
+        "name": "issue",
+        "kind": "keyedInit",
+        "redeemer": {
+          "purpose": "mint",
+          "constructor": "Insert_issue",
+          "index": 5
+        },
+        "args": [
+          {
+            "name": "holder",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          },
+          {
+            "name": "owner",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          }
+        ],
+        "ctx": false,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Keys.Pass",
+        "keyed": "Pass",
+        "needsService": false,
+        "recipe": {
+          "transition": "issue",
+          "redeemerFields": [
+            "instance",
+            "anchor",
+            "holder",
+            "owner"
+          ],
+          "target": "org.julclang.state.examples.dsl.Keys.Pass",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "holder",
+            "owner"
+          ],
+          "stepEvents": true
+        }
+      }
+    ],
+    "actions": [
+      {
+        "name": "setOpen",
+        "kind": "action",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "SetOpen",
+          "index": 0
+        },
+        "fields": [
+          "nowOpen"
+        ],
+        "args": [
+          {
+            "name": "nowOpen",
+            "type": "boolean",
+            "schema": {
+              "title": "Bool",
+              "anyOf": [
+                {
+                  "title": "False",
+                  "dataType": "constructor",
+                  "index": 0,
+                  "fields": []
+                },
+                {
+                  "title": "True",
+                  "dataType": "constructor",
+                  "index": 1,
+                  "fields": []
+                }
+              ]
+            }
+          }
+        ],
+        "ctx": false,
+        "payable": false,
+        "takesAssets": false,
+        "policies": {
+          "signedBy": [
+            "admin"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "setOpen",
+          "redeemerFields": [
+            "nowOpen"
+          ],
+          "target": "org.julclang.state.examples.dsl.Keys.State",
+          "shared": false,
+          "signers": [
+            {
+              "field": "admin",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "nowOpen"
+          ],
+          "stepEvents": true
+        }
+      },
+      {
+        "name": "write",
+        "kind": "keyedAction",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Write",
+          "index": 1
+        },
+        "fields": [
+          "text",
+          "events"
+        ],
+        "args": [
+          {
+            "name": "text",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          }
+        ],
+        "ctx": false,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Keys.Seat",
+        "keyed": "Seat",
+        "policies": {
+          "signedBy": [],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [
+            "guard"
+          ],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": true,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "write",
+          "redeemerFields": [
+            "text",
+            "events"
+          ],
+          "target": "org.julclang.state.examples.dsl.Keys.Seat",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "text"
+          ],
+          "stepEvents": true
+        }
+      },
+      {
+        "name": "use",
+        "kind": "keyedAction",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Use",
+          "index": 2
+        },
+        "fields": [],
+        "args": [],
+        "ctx": false,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Keys.Pass",
+        "keyed": "Pass",
+        "policies": {
+          "signedBy": [
+            "owner"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "use",
+          "redeemerFields": [],
+          "target": "org.julclang.state.examples.dsl.Keys.Pass",
+          "shared": false,
+          "signers": [
+            {
+              "field": "owner",
+              "index": 1
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": true
+        }
+      },
+      {
+        "name": "drop",
+        "kind": "ownedDestroy",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Drop",
+          "index": 3
+        },
+        "fields": [
+          "ctx"
+        ],
+        "args": [],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Keys.Badge",
+        "policies": {
+          "signedBy": [
+            "owner"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": false,
+          "payouts": true,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "drop",
+          "redeemerFields": [
+            "ctx"
+          ],
+          "burn": {
+            "constructor": "BurnInstance",
+            "index": 1
+          },
+          "target": "org.julclang.state.examples.dsl.Keys.Badge",
+          "shared": false,
+          "signers": [
+            {
+              "field": "owner",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": true
+        }
+      },
+      {
+        "name": "free",
+        "kind": "keyedRemove",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Free",
+          "index": 4
+        },
+        "fields": [
+          "ctx"
+        ],
+        "args": [],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Keys.Seat",
+        "keyed": "Seat",
+        "policies": {
+          "signedBy": [
+            "holder"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": false,
+          "payouts": true,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "free",
+          "redeemerFields": [
+            "ctx"
+          ],
+          "burn": {
+            "constructor": "Remove_Seat",
+            "index": 6
+          },
+          "target": "org.julclang.state.examples.dsl.Keys.Seat",
+          "shared": false,
+          "signers": [
+            {
+              "field": "holder",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": true
+        }
+      },
+      {
+        "name": "leave",
+        "kind": "keyedRetire",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Leave",
+          "index": 5
+        },
+        "fields": [
+          "ctx"
+        ],
+        "args": [],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Keys.Seat",
+        "keyed": "Seat",
+        "policies": {
+          "signedBy": [
+            "holder"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": false,
+          "payouts": true,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "leave",
+          "redeemerFields": [
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Keys.Seat",
+          "shared": false,
+          "signers": [
+            {
+              "field": "holder",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": true
+        }
+      },
+      {
+        "name": "end",
+        "kind": "keyedRetire",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "End",
+          "index": 6
+        },
+        "fields": [
+          "ctx"
+        ],
+        "args": [],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Keys.Pass",
+        "keyed": "Pass",
+        "policies": {
+          "signedBy": [
+            "owner"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": false,
+          "payouts": true,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "end",
+          "redeemerFields": [
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Keys.Pass",
+          "shared": false,
+          "signers": [
+            {
+              "field": "owner",
+              "index": 1
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": true
+        }
+      }
+    ],
+    "views": [],
+    "tokens": {
+      "instance": "blake2b_256(seed txId ++ I2OSP(seed index, 2)), 32 bytes",
+      "object": "0x4f ++ blake2b_224(seed txId ++ I2OSP(seed index, 2)), 29 bytes",
+      "intent": "0x49 ++ blake2b_224(seed txId ++ I2OSP(seed index, 2)), 29 bytes",
+      "keyed": "0x4b ++ blake2b_224(instance ++ typeId ++ key), 29 bytes; a list head's key is empty"
+    },
+    "encoding": {
+      "canonicalMaps": true,
+      "note": "inline datums are canonical CBOR: map keys sorted (SortedMaps); records are constructor 0",
+      "json": {
+        "integer": "a decimal string (or a safe JavaScript integer)",
+        "bytes": "lowercase hex",
+        "constructor": "an object by field title; a sum type adds \"$variant\" (its constructor title)",
+        "Bool": "true or false",
+        "Optional": "null for None, else the value",
+        "list": "an array",
+        "map": "an array of [key, value] pairs, in canonical key order",
+        "Data": "hex CBOR of any Plutus data"
+      }
+    }
+  },
+  "definitions": {
+    "org.julclang.state.examples.dsl.Keys.Event": {
+      "title": "Event",
+      "anyOf": [
+        {
+          "title": "Noted",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "by",
+              "dataType": "bytes"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.api.Ctx": {
+      "title": "Ctx",
+      "anyOf": [
+        {
+          "title": "Ctx",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "caller",
+              "dataType": "bytes"
+            },
+            {
+              "title": "received",
+              "dataType": "integer"
+            },
+            {
+              "title": "balance",
+              "dataType": "integer"
+            },
+            {
+              "title": "validFrom",
+              "dataType": "integer"
+            },
+            {
+              "title": "validTo",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.KeysValidator.Calls": {
+      "title": "Calls",
+      "anyOf": [
+        {
+          "title": "SetOpen",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "nowOpen",
+              "anyOf": [
+                {
+                  "title": "False",
+                  "dataType": "constructor",
+                  "index": 0,
+                  "fields": []
+                },
+                {
+                  "title": "True",
+                  "dataType": "constructor",
+                  "index": 1,
+                  "fields": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Write",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": [
+            {
+              "title": "text",
+              "dataType": "bytes"
+            },
+            {
+              "title": "events",
+              "dataType": "list",
+              "items": {
+                "$ref": "#/definitions/org.julclang.state.examples.dsl.Keys.Event"
+              }
+            }
+          ]
+        },
+        {
+          "title": "Use",
+          "dataType": "constructor",
+          "index": 2,
+          "fields": []
+        },
+        {
+          "title": "Drop",
+          "dataType": "constructor",
+          "index": 3,
+          "fields": [
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "Free",
+          "dataType": "constructor",
+          "index": 4,
+          "fields": [
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "Leave",
+          "dataType": "constructor",
+          "index": 5,
+          "fields": [
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "End",
+          "dataType": "constructor",
+          "index": 6,
+          "fields": [
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "Link",
+          "dataType": "constructor",
+          "index": 7,
+          "fields": []
+        }
+      ]
+    },
+    "org.julclang.ledger.TxOutRef": {
+      "title": "TxOutRef",
+      "anyOf": [
+        {
+          "title": "TxOutRef",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "txId",
+              "dataType": "bytes"
+            },
+            {
+              "title": "index",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.ledger.Credential": {
+      "title": "Credential",
+      "anyOf": [
+        {
+          "title": "PubKeyCredential",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "hash",
+              "dataType": "bytes"
+            }
+          ]
+        },
+        {
+          "title": "ScriptCredential",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": [
+            {
+              "title": "hash",
+              "dataType": "bytes"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.KeysValidator.Lifecycle": {
+      "title": "Lifecycle",
+      "anyOf": [
+        {
+          "title": "CreateInstance",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "seed",
+              "$ref": "#/definitions/org.julclang.ledger.TxOutRef"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "BurnInstance",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": []
+        },
+        {
+          "title": "Award",
+          "dataType": "constructor",
+          "index": 2,
+          "fields": [
+            {
+              "title": "seed",
+              "$ref": "#/definitions/org.julclang.ledger.TxOutRef"
+            },
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "Insert_take",
+          "dataType": "constructor",
+          "index": 3,
+          "fields": [
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "anchor",
+              "$ref": "#/definitions/org.julclang.ledger.TxOutRef"
+            },
+            {
+              "title": "code",
+              "dataType": "bytes"
+            },
+            {
+              "title": "holder",
+              "dataType": "bytes"
+            },
+            {
+              "title": "guard",
+              "$ref": "#/definitions/org.julclang.ledger.Credential"
+            }
+          ]
+        },
+        {
+          "title": "Insert_mine",
+          "dataType": "constructor",
+          "index": 4,
+          "fields": [
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "anchor",
+              "$ref": "#/definitions/org.julclang.ledger.TxOutRef"
+            },
+            {
+              "title": "code",
+              "dataType": "bytes"
+            },
+            {
+              "title": "guard",
+              "$ref": "#/definitions/org.julclang.ledger.Credential"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "Insert_issue",
+          "dataType": "constructor",
+          "index": 5,
+          "fields": [
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "anchor",
+              "$ref": "#/definitions/org.julclang.ledger.TxOutRef"
+            },
+            {
+              "title": "holder",
+              "dataType": "bytes"
+            },
+            {
+              "title": "owner",
+              "dataType": "bytes"
+            }
+          ]
+        },
+        {
+          "title": "Remove_Seat",
+          "dataType": "constructor",
+          "index": 6,
+          "fields": [
+            {
+              "title": "anchor",
+              "$ref": "#/definitions/org.julclang.ledger.TxOutRef"
+            },
+            {
+              "title": "removed",
+              "$ref": "#/definitions/org.julclang.ledger.TxOutRef"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.Keys.State": {
+      "title": "State",
+      "anyOf": [
+        {
+          "title": "State",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "admin",
+              "dataType": "bytes"
+            },
+            {
+              "title": "isOpen",
+              "anyOf": [
+                {
+                  "title": "False",
+                  "dataType": "constructor",
+                  "index": 0,
+                  "fields": []
+                },
+                {
+                  "title": "True",
+                  "dataType": "constructor",
+                  "index": 1,
+                  "fields": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.Keys.Badge": {
+      "title": "Badge",
+      "anyOf": [
+        {
+          "title": "Badge",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "owner",
+              "dataType": "bytes"
+            },
+            {
+              "title": "level",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.KeysValidator.Holding_Badge": {
+      "title": "Holding_Badge",
+      "anyOf": [
+        {
+          "title": "Holding_Badge",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "value",
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.Keys.Badge"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.Keys.Seat": {
+      "title": "Seat",
+      "anyOf": [
+        {
+          "title": "Seat",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "holder",
+              "dataType": "bytes"
+            },
+            {
+              "title": "code",
+              "dataType": "bytes"
+            },
+            {
+              "title": "note",
+              "dataType": "bytes"
+            },
+            {
+              "title": "guard",
+              "$ref": "#/definitions/org.julclang.ledger.Credential"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.KeysValidator.Head_Seat": {
+      "title": "Head_Seat",
+      "anyOf": [
+        {
+          "title": "Head_Seat",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": [
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "next",
+              "dataType": "bytes"
+            },
+            {
+              "title": "linkedAt",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.KeysValidator.Keyed_Seat": {
+      "title": "Keyed_Seat",
+      "anyOf": [
+        {
+          "title": "Keyed_Seat",
+          "dataType": "constructor",
+          "index": 2,
+          "fields": [
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "next",
+              "dataType": "bytes"
+            },
+            {
+              "title": "linkedAt",
+              "dataType": "integer"
+            },
+            {
+              "title": "value",
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.Keys.Seat"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.KeysValidator.Retired_Seat": {
+      "title": "Retired_Seat",
+      "anyOf": [
+        {
+          "title": "Retired_Seat",
+          "dataType": "constructor",
+          "index": 3,
+          "fields": [
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "next",
+              "dataType": "bytes"
+            },
+            {
+              "title": "linkedAt",
+              "dataType": "integer"
+            },
+            {
+              "title": "key",
+              "dataType": "bytes"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.Keys.Pass": {
+      "title": "Pass",
+      "anyOf": [
+        {
+          "title": "Pass",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "holder",
+              "dataType": "bytes"
+            },
+            {
+              "title": "owner",
+              "dataType": "bytes"
+            },
+            {
+              "title": "uses",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.KeysValidator.Head_Pass": {
+      "title": "Head_Pass",
+      "anyOf": [
+        {
+          "title": "Head_Pass",
+          "dataType": "constructor",
+          "index": 4,
+          "fields": [
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "next",
+              "dataType": "bytes"
+            },
+            {
+              "title": "linkedAt",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.KeysValidator.Keyed_Pass": {
+      "title": "Keyed_Pass",
+      "anyOf": [
+        {
+          "title": "Keyed_Pass",
+          "dataType": "constructor",
+          "index": 5,
+          "fields": [
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "next",
+              "dataType": "bytes"
+            },
+            {
+              "title": "linkedAt",
+              "dataType": "integer"
+            },
+            {
+              "title": "value",
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.Keys.Pass"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.KeysValidator.Retired_Pass": {
+      "title": "Retired_Pass",
+      "anyOf": [
+        {
+          "title": "Retired_Pass",
+          "dataType": "constructor",
+          "index": 6,
+          "fields": [
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "next",
+              "dataType": "bytes"
+            },
+            {
+              "title": "linkedAt",
+              "dataType": "integer"
+            },
+            {
+              "title": "key",
+              "dataType": "bytes"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

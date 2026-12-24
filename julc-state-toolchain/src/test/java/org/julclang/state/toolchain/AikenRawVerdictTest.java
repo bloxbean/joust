@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * #262 C307, C317, C324: rule 8's verdict on one raw edit ({@link AikenLeg#rawVerdict}, the shared
  * {@link org.julclang.state.testkit.RawVerdict}), on the evaluated arm ({@link RawArm})
- * and the testkit's exact-position classifier ({@code RawContextsD12.position}, whose negative cases RawContextsD12Test
+ * and the shared exact-position classifier ({@link AikenLeg#refuseMoreClass} over {@code RawPositions.datum}, whose negative cases RawKindTest and RawInnerTest
  * holds). The regressions:
  * <ul>
  *   <li>both validators refuse with different trace lists outside a D12 position (Armory's take with a read entry's
@@ -90,15 +90,41 @@ class AikenRawVerdictTest {
                 new ConstrData(1, List.of(OWN_REF, new ConstrData(0, List.of())))));
     }
 
-    /** The arm: spend #0, reading the state at {@code READ_REF} (as RawArm.of resolves a read), or none. */
+    /**
+     * The arm: spend #0 of an action (its spent kind the own state, #253 r7 C-kind), reading the state at {@code READ_REF}
+     * (as RawArm.of resolves a read), or none.
+     */
     static RawArm arm(boolean reads) {
-        return new RawArm("spend0", reads ? List.of(READ_REF) : List.of(), List.of(), null, false, false, false, OWN_REF, -1);
+        return new RawArm("spend0", reads ? List.of(READ_REF) : List.of(), List.of(), null, false, false, false, OWN_REF, -1).withSpent("own state", -1);
     }
 
-    static final RawContexts.Variant READ = new RawContexts.Variant("reference inputs", "reference inputs 0: resolved datum tag 3", (c, k) -> c);
+    /**
+     * {@code c} with entry {@code at} of the tx info's list {@code list} (0: the inputs, 1: the reference inputs) holding the
+     * inline datum {@code 7} in place of its own: an edit of the inline state payload only (#245 r7 C231's positions).
+     */
+    static PlutusData payload(PlutusData c, int list, int at) {
+        var sc = (ConstrData) c;
+        var info = (ConstrData) sc.fields().get(0);
+        var xs = new java.util.ArrayList<>(((ListData) info.fields().get(list)).items());
+        var in = (ConstrData) xs.get(at);
+        var o = (ConstrData) in.fields().get(1);
+        var ofs = new java.util.ArrayList<>(o.fields());
+        ofs.set(2, new ConstrData(2, List.of(new IntData(BigInteger.valueOf(7)))));
+        xs.set(at, new ConstrData(0, List.of(in.fields().get(0), new ConstrData(0, ofs))));
+        var infs = new java.util.ArrayList<>(info.fields());
+        infs.set(list, new ListData(xs));
+        return new ConstrData(0, List.of(new ConstrData(0, infs), sc.fields().get(1), sc.fields().get(2)));
+    }
+
+    static final RawContexts.Variant READ = new RawContexts.Variant("reference inputs", "reference inputs 0: resolved datum field replaced by an integer",
+            (c, k) -> payload(c, 1, 0));
     static final RawContexts.Variant PRESENT = new RawContexts.Variant("redeemers", "a read entry's present retagged 2", (c, k) -> c);
-    static final RawContexts.Variant OWN_DATUM = new RawContexts.Variant("inputs", "inputs 0: resolved datum tag 3", (x, k) -> x);
-    static final RawContexts.Variant SIBLING_DATUM = new RawContexts.Variant("inputs", "inputs 1: resolved datum tag 3", (x, k) -> x);
+    static final RawContexts.Variant OWN_DATUM = new RawContexts.Variant("inputs", "inputs 0: resolved datum field replaced by an integer",
+            (x, k) -> payload(x, 0, 0));
+    static final RawContexts.Variant SIBLING_DATUM = new RawContexts.Variant("inputs", "inputs 1: resolved datum field replaced by an integer",
+            (x, k) -> payload(x, 0, 1));
+    /** The OutputDatum wrapper retagged (no payload edit): never a D12 position (#245 r7 C231). */
+    static final RawContexts.Variant OWN_WRAPPER = new RawContexts.Variant("inputs", "inputs 0: resolved datum tag 3", (x, k) -> x);
 
     /** The arm's check inventory (RawI8.Inventory): the checks these fixtures' JuLC refusals name. */
     static final RawI8.Inventory INVENTORY = new RawI8.Inventory(Set.of("not that many in the vault", "SetOpen: continues", "another check",
@@ -168,6 +194,49 @@ class AikenRawVerdictTest {
         assertTrue(verdict("Reader SPEND #0", READ, atKey, resolved, ok(), refused()).contains("refuses what the JuLC validator accepts"));
     }
 
+    /**
+     * {@link #context} with the spend's redeemer under constructor {@code index}, and the script info's datum argument the
+     * spent input's inline state (as the ledger builds a spend's).
+     */
+    static PlutusData contextAt(PlutusData ref, int index) {
+        var sc = (ConstrData) context(ref);
+        PlutusData state = new ConstrData(0, List.of(new IntData(BigInteger.ONE)));
+        return new ConstrData(0, List.of(sc.fields().get(0), new ConstrData(index, List.of()),
+                new ConstrData(1, List.of(OWN_REF, new ConstrData(0, List.of(state))))));
+    }
+
+    /** The own input's inline state retagged to constructor 1 (its fields kept), and the script info's datum with it. */
+    static final RawContexts.Variant OWN_INNER = new RawContexts.Variant("inputs", "inputs 0: resolved datum inner constructor 1 (the spent input only)",
+            (x, k) -> org.julclang.state.testkit.RawInner.retagged(x, 0, -1, new ConstrData(1, List.of(new IntData(BigInteger.ONE)))));
+
+    /**
+     * #262 r4 (the coordinator's ruling on C323 after #253 r7): a constructor the description does not list keeps its word
+     * (RawArm.of) but gets no datum, read or registry position: no spent kind (C-kind), no reads, governors or shared,
+     * creation, batch, move or migrate selection. Beside its control: the listed constructor's own state is class 2.
+     */
+    @Test
+    void anUnlistedConstructor_getsNoDatumReadOrRegistryPosition() throws Exception {
+        var description = new com.fasterxml.jackson.databind.ObjectMapper().readTree("""
+                {"x-joust": {"actions": [{"name": "a", "kind": "action", "redeemer": {"purpose": "spend", "index": 0}}]}}""");
+        PlutusData ref = out(address(script(READ_POLICY)), value(READ_POLICY, READ_ID));
+        PlutusData listedCtx = contextAt(ref, 0), unlistedCtx = contextAt(ref, 1);
+        RawArm listed = RawArm.of(description, null, listedCtx, null), unlisted = RawArm.of(description, null, unlistedCtx, null);
+        assertEquals("own state", listed.spentKind(), "the control's kind");
+        assertEquals("REFUSE-MORE: D12 class 2: the own state's typed decode", verdict("Safes SPEND #0", OWN_DATUM, listedCtx, listed, ok(), refused()));
+        String inner = verdict("Safes SPEND #0", OWN_INNER, listedCtx, listed, ok(), refused());
+        assertTrue(inner != null && inner.startsWith("REFUSE-MORE: D12 class 2: the inner constructor"), inner);
+        assertEquals("spend1", unlisted.word());
+        assertNull(unlisted.spentKind());
+        assertEquals(List.of(), unlisted.reads());
+        assertEquals(List.of(), unlisted.governors());
+        assertFalse(unlisted.shared() || unlisted.creation() || unlisted.batch() || unlisted.into());
+        assertNull(unlisted.migrated());
+        for (var v : List.of(OWN_DATUM, OWN_INNER, SIBLING_DATUM, READ)) {
+            String x = verdict("Safes SPEND #1", v, unlistedCtx, unlisted, ok(), refused());
+            assertTrue(x != null && x.contains("refuses what the JuLC validator accepts"), v.name() + ": " + x);
+        }
+    }
+
     /** The coordinator's correction on #262 r1: an edit that carries the JuLC script's hash into the Aiken context fails. */
     @Test
     void aResidueOfTheJulcHashInTheAikenContext_isAProblem() {
@@ -192,6 +261,11 @@ class AikenRawVerdictTest {
         assertEquals("REFUSE-MORE: D12 class 2: the own state's typed decode", verdict("Safes SPEND #0", OWN_DATUM, c, a, ok(), refused()));
         String v = verdict("Safes SPEND #0", SIBLING_DATUM, c, a, ok(), refused());
         assertTrue(v != null && v.contains("refuses what the JuLC validator accepts"), v);
+        // #262 r4 (after #253 r7): the OutputDatum wrapper's edit is no position (C231), nor the own state on an arm with no
+        // spent kind (C-kind: a keyed call, an unresolved constructor).
+        assertTrue(verdict("Safes SPEND #0", OWN_WRAPPER, c, a, ok(), refused()).contains("refuses what the JuLC validator accepts"));
+        RawArm kindless = new RawArm("spend0", List.of(READ_REF), List.of(), null, false, false, false, OWN_REF, -1);
+        assertTrue(verdict("Safes SPEND #0", OWN_DATUM, c, kindless, ok(), refused()).contains("refuses what the JuLC validator accepts"));
     }
 
     /**

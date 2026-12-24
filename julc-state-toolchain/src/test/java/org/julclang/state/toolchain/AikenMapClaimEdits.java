@@ -25,7 +25,7 @@ import java.util.function.UnaryOperator;
  *       less), its old root set to its new root and its new root to its old;</li>
  *   <li>each claim's reads: one missing, duplicated, its entry's {@code present} flipped, its value replaced, its key
  *       changed; each claim's writes, so that they do not net: one missing, duplicated, adjacent ones swapped, a write's
- *       {@code after} equal to its {@code before} (a write of nothing), its {@code after} value replaced, its
+ *       {@code after} equal to its {@code before} (a write of nothing; only on a write that changes its entry), its {@code after} value replaced, its
  *       {@code before}'s {@code present} flipped, its key changed in {@code before} and {@code after}.</li>
  * </ul>
  * Applied alike to both validators' contexts, by position, after or before the policy renaming ({@link AikenLeg#mapClaims}):
@@ -143,8 +143,12 @@ final class AikenMapClaimEdits {
                             return xs;
                         });
                     }
-                    proofs(out, write + "'s after = its before (a write of nothing)", rr, ci, 5,
-                            xs -> set(xs, wj, p -> withField(p, 1, field(p, 0))));
+                    // #262 r4 (after #253 r6 V643): only where the base's write changes its entry (as the roots' edits are, above);
+                    // on a write that already writes nothing, the edit would change neither base (a vacuous edit: a problem).
+                    if (!field(writes.get(wj), 0).equals(field(writes.get(wj), 1))) {
+                        proofs(out, write + "'s after = its before (a write of nothing)", rr, ci, 5,
+                                xs -> set(xs, wj, p -> withField(p, 1, field(p, 0))));
+                    }
                     proofs(out, write + "'s after value replaced", rr, ci, 5, xs -> entry(xs, wj, 1, e -> withField(e, 2, otherValue(field(e, 2)))));
                     proofs(out, write + "'s after present flipped", rr, ci, 5, xs -> entry(xs, wj, 1, e -> withField(e, 1, flip(field(e, 1)))));
                     proofs(out, write + "'s before present flipped", rr, ci, 5, xs -> entry(xs, wj, 0, e -> withField(e, 1, flip(field(e, 1)))));

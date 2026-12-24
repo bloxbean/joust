@@ -143,6 +143,28 @@ class AikenLegM3RawGateTest {
                 var moved = AikenLeg.unpairedProblems("test-leg", new AikenLeg.Pins(java.util.Map.of(x, 1), onA.getKey(), 1));
                 assertEquals(1, moved.size(), "the same identity on another base");
                 assertTrue(moved.get(0).contains("the edits by base differ"), moved.get(0));
+                // #253 r6 C213 (Codex's cases): on the same base and identity, another Aiken edit (a key moved, a repeated
+                // entry's quantity 2) changes the digest; a base 100,000 levels deep has a full name.
+                var base = new org.julclang.core.PlutusData.ListData(List.of(new org.julclang.core.PlutusData.IntData(java.math.BigInteger.ONE)));
+                var jc = new org.julclang.core.PlutusData.ListData(List.of(new org.julclang.core.PlutusData.IntData(java.math.BigInteger.TWO)));
+                var ac1 = new org.julclang.core.PlutusData.ListData(List.of(new org.julclang.core.PlutusData.IntData(java.math.BigInteger.TWO),
+                        new org.julclang.core.PlutusData.IntData(java.math.BigInteger.ONE)));
+                var ac2 = new org.julclang.core.PlutusData.ListData(List.of(new org.julclang.core.PlutusData.IntData(java.math.BigInteger.ONE),
+                        new org.julclang.core.PlutusData.IntData(java.math.BigInteger.TWO)));
+                AikenLeg.UNPAIRED_EDITS.clear();
+                AikenLeg.UNPAIRED_EDITS.put(AikenLeg.unpairedEdit(base, jc, ac1, x), new int[]{1});
+                var first = AikenLeg.unpairedDigest();
+                AikenLeg.UNPAIRED_EDITS.clear();
+                AikenLeg.UNPAIRED_EDITS.put(AikenLeg.unpairedEdit(base, jc, ac2, x), new int[]{1});
+                assertNotEquals(first.getKey(), AikenLeg.unpairedDigest().getKey(), "another Aiken edit on the same base");
+                AikenLeg.UNPAIRED_EDITS.clear();
+                AikenLeg.UNPAIRED_EDITS.put(AikenLeg.unpairedEdit(base, ac1, ac1, x), new int[]{1});
+                assertNotEquals(first.getKey(), AikenLeg.unpairedDigest().getKey(), "another JuLC edit on the same base");
+                org.julclang.core.PlutusData deep = new org.julclang.core.PlutusData.IntData(java.math.BigInteger.ZERO);
+                for (int i = 0; i < 100_000; i++) deep = new org.julclang.core.PlutusData.ListData(List.of(deep));
+                String name = AikenLeg.baseOf(deep);
+                assertEquals(5 + 64, name.length(), name);
+                assertNotEquals(name, AikenLeg.baseOf(new org.julclang.core.PlutusData.ListData(List.of(deep))));
             } finally {
                 AikenLeg.UNPAIRED_EDITS.clear();
                 AikenLeg.UNPAIRED.clear();

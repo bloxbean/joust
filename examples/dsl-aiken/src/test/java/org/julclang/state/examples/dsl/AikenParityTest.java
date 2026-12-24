@@ -521,7 +521,8 @@ class AikenParityTest {
                 }
             });
             int edits = perList.values().stream().mapToInt(t -> t[0]).sum();
-            System.out.println("[aiken parity] raw: " + edits + " edited contexts over " + AikenLegs.RAW_DONE.size() + " arms of " + perContract.size()
+            var allArms = new java.util.TreeSet<>(AikenLegs.RAW_DONE);
+            System.out.println("[aiken parity] raw: " + edits + " edited contexts over " + allArms.size() + " arms of " + perContract.size()
                     + " contracts; " + perList.values().stream().mapToInt(t -> t[2]).sum() + " accepted by the Aiken validator alone; "
                     + AikenLegs.RAW_REFUSE_MORE.size() + " refused by it alone in a D12 refuse-more class; " + AikenLegs.RAW_PROBLEMS.size() + " problems");
             perList.forEach((l, t) -> System.out.println("[aiken parity]   raw list " + l + ": " + t[0] + " edits, " + t[1] + " equal, " + t[2]
@@ -533,6 +534,12 @@ class AikenParityTest {
             System.out.println("[aiken parity] raw I8 (#245 C86): " + AikenLegs.RAW_SAME_REFUSAL.get() + " edits both refuse naming the same check, "
                     + AikenLegs.RAW_I8_EXCEPTIONS.size() + " a D12 I8 exception");
             AikenLegs.RAW_I8_EXCEPTIONS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   raw I8 exception: " + x));
+            // #245 r7: the off-ledger bases (LedgerShape.unmintable: compared on verdicts only), each pinned exactly per build.
+            AikenLegs.offLedgerRows("dsl-aiken").forEach(r -> System.out.println("[aiken parity]   OFF-LEDGER PIN\t" + r));
+            new java.util.TreeSet<>(AikenLegs.OFF_LEDGER_REFUSED).forEach(r -> System.out.println("[aiken parity]   OFF-LEDGER REFUSED " + r));
+            AikenLegs.RAW_PROBLEMS.addAll(AikenLegs.offLedgerProblems("dsl-aiken"));
+            // #245 r7: every name an off-ledger base excludes, proved unmintable on every MINT arm of its contract, both builds.
+            AikenLegs.RAW_PROBLEMS.addAll(AikenLegs.mintProofs("dsl-aiken", x -> System.out.println("[aiken parity]   " + x)));
             AikenLegs.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   RAW PROBLEM: " + x));
             for (String l : org.julclang.state.testkit.RawCoverage.REQUIRED) {
                 assertTrue(perList.containsKey(l) && perList.get(l)[0] > 0, "rule 8: no edited context for " + l);
@@ -544,14 +551,14 @@ class AikenParityTest {
                 String name = "META-INF/joust/org.julclang.state.examples.dsl." + c + ".json";
                 try (var in = getClass().getClassLoader().getResourceAsStream(name)) {
                     assertNotNull(in, "no description " + name);
-                    AikenLegs.RAW_COVERAGE.inventory(c, new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                    AikenLegs.RAW_COVERAGE.inventoryAll(c, new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
                 }
             }
             AikenLegs.RAW_COVERAGE.report("[aiken parity]", System.out::println);
             var coverage = AikenLegs.RAW_COVERAGE.problems();
             coverage.forEach(x -> System.out.println("[aiken parity]   RAW COVERAGE: " + x));
             assertEquals(List.of(), coverage, "ADR-0026 D10 rule 8 (coverage per arm and arm kind)");
-            assertEquals(AikenLegs.RAW_COVERAGE.expectedArms(), AikenLegs.RAW_DONE.size(), "rule 8: the edited arms are the inventory's");
+            assertEquals(AikenLegs.RAW_COVERAGE.expectedArms(), allArms.size(), "rule 8: the edited arms are the inventory's");
             AikenLegs.RAW_UNTRANSLATED.forEach(x -> System.out.println("[aiken parity]   RAW UNTRANSLATED: " + x));
             assertEquals(List.of(), List.copyOf(AikenLegs.RAW_UNTRANSLATED), "#245 r4: a raw edit carried the other build's script hash (untranslated)");
             assertEquals(List.of(), AikenLegs.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential)");

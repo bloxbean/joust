@@ -7,7 +7,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * #262 C324, V1010: {@link RawVerdict}, the one verdict-and-trace decision every rule 8 gate shares. A refuse-more is an
+ * #262 C324, V1010, r4 C330: {@link RawVerdict}, the one verdict-and-trace decision (on RawI8's comparisons). A refuse-more is an
  * Aiken refusal at a D12 position that JuLC accepts, and only its entry failure: untraced at every class (V1010: class 4
  * too, whose typed decode of the ledger-built purpose argument refuses first), or for a read state its one entry key.
  */
@@ -35,6 +35,22 @@ class RawVerdictTest {
         assertEquals(RawVerdict.Kind.REFUSE_MORE, decide(true, List.of(), false, List.of("#read:spend0.1"), READ).kind(), "the read's entry key");
         assertEquals(RawVerdict.Kind.PROBLEM, decide(true, List.of(), false, List.of("#read:spend0.2"), READ).kind(), "another read's key");
         assertEquals(RawVerdict.Kind.PROBLEM, decide(true, List.of(), false, List.of(), null).kind(), "no position");
+    }
+
+    /**
+     * #262 r4 C330: a read's entry failure is its exact entry key alone (RawI8.refuseMore, complete strings): a multiline
+     * key or a whitespace-modified key is no entry failure, beside the exact singleton and the empty list.
+     */
+    @Test
+    void aReadsEntryKey_isExact_notItsFirstLineOrTrimmed() {
+        assertEquals(RawVerdict.Kind.REFUSE_MORE, decide(true, List.of(), false, List.of("#read:spend0.1"), READ).kind(), "the exact singleton");
+        assertEquals(RawVerdict.Kind.REFUSE_MORE, decide(true, List.of(), false, List.of(), READ).kind(), "the empty list");
+        assertEquals(RawVerdict.Kind.PROBLEM, decide(true, List.of(), false, List.of("#read:spend0.1\nextra"), READ).kind(), "Codex r4's multiline key");
+        assertEquals(RawVerdict.Kind.PROBLEM, decide(true, List.of(), false, List.of(" #read:spend0.1"), READ).kind(), "a whitespace-modified key");
+        assertEquals(RawVerdict.Kind.PROBLEM, decide(true, List.of(), false, List.of("#read:spend0.1 "), READ).kind(), "a trailing space");
+        assertEquals(RawVerdict.Kind.PROBLEM, decide(true, List.of(), false, List.of("#read:spend0.1", "#read:spend0.1"), READ).kind(), "the key twice");
+        assertFalse(RawVerdict.atEntry(READ, List.of("#read:spend0.1\nextra")));
+        assertFalse(RawVerdict.atEntry(CLASS2, List.of("#read:spend0.1")), "an entry key at another class");
     }
 
     @Test
